@@ -1,0 +1,31 @@
+/* Shared look for the diagrams. Each page is a fixed-size canvas that render.sh turns into a PNG. */
+:root {
+  --bg: #0b0e13;
+  --panel: #131821;
+  --panel2: #19202b;
+  --line: #2a3342;
+  --text: #edf1f6;
+  --muted: #93a0b4;
+  --dim: #5f6b7e;
+  --eyes: #4fd1c5;
+  --brain: #a78bfa;
+  --hands: #fbbf24;
+  --imagine: #60a5fa;
+  --voice: #f472b6;
+  --judge: #86efac;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--bg); }
+body {
+  color: var(--text);
+  font-family: -apple-system, "SF Pro Display", "Inter", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.canvas { position: relative; overflow: hidden; background:
+  radial-gradient(1100px 620px at 82% -10%, rgba(167,139,250,.13), transparent 60%),
+  radial-gradient(900px 560px at 4% 110%, rgba(79,209,197,.09), transparent 60%),
+  var(--bg); }
+.kicker { font-size: 15px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.pi { background: linear-gradient(135deg, var(--brain) 10%, var(--hands) 95%); -webkit-background-clip: text; background-clip: text; color: transparent; }
