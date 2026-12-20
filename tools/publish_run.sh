@@ -140,6 +140,17 @@ if HEADS=$(git ls-remote --heads "$REMOTE" "$BRANCH" 2>/dev/null); then
 elif [ -n "$FALLBACK" ] && HEADS=$(git ls-remote --heads "$FALLBACK" "$BRANCH" 2>/dev/null); then
   say "port 22 failed; using port 443"
   REMOTE=$FALLBACK
+elif [ -n "$FALLBACK" ] && PROXY="${https_proxy:-${HTTPS_PROXY:-}}" && [ -n "$PROXY" ] && command -v nc >/dev/null 2>&1; then
+  # Machines with no direct internet often allow HTTPS through a web proxy. SSH to port 443
+  # can go through the same proxy with an HTTP CONNECT request (OpenBSD netcat's -X connect).
+  PROXY="${PROXY#*://}"; PROXY="${PROXY%%/*}"
+  export GIT_SSH_COMMAND="$GIT_SSH_COMMAND -o ProxyCommand='nc -X connect -x $PROXY %h %p'"
+  if HEADS=$(git ls-remote --heads "$FALLBACK" "$BRANCH" 2>/dev/null); then
+    say "direct connections failed; using port 443 through the web proxy"
+    REMOTE=$FALLBACK
+  else
+    die 4 "cannot reach the git remote, even through the web proxy"
+  fi
 else
   die 4 "cannot reach the git remote"
 fi
