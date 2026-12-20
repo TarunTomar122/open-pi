@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Download and process all of Bridge, then reproduce a public model's score to check the test pipeline",
+  "next": "Finish processing Bridge, train the 37.6M policy on it, and reproduce open-pi-zero's published 68.4% in my simulator test",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -48,17 +48,28 @@
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
-          "note": "Result: the full model trains on one 48 GB card if I use gradient checkpointing, at about 16 samples a second, so the first 5,000 steps take about a day. Running the model for tests needs only an 11 GB card. I measured these numbers on a stand-in model of the same size with random data."
+          "note": "First measurement: about 16 samples a second on one 48 GB card. I then fixed the projector so the language model reads 64 image tokens per frame instead of 256, and measured again. On a 71 GB slice of a larger GPU, full training with gradient checkpointing runs at 70 samples a second at batch 64 and uses 44 GB, so 5,000 steps take about 1.3 hours and 50,000 steps about 13 hours. Running the model for tests takes 252 ms per 8-action chunk on an 11 GB card. I measured these numbers on a stand-in action expert of the same size with random data."
+        },
+        {
+          "name": "I wrote a publisher that pushes training charts and examples from cluster jobs to this site every few hours, after a scan that refuses paths, names and keys.",
+          "weight": 0.25,
+          "status": "done",
+          "date": "2026-12-20",
+          "note": "Its local test passes all 55 checks; the first real push happens with the first training run."
         },
         {
           "name": "Download all 53,192 BridgeData V2 episodes and convert them into a format the training code can read quickly (packed shards with frames, actions and instructions).",
           "weight": 1.25,
-          "status": "todo"
+          "status": "doing",
+          "progress": 0.4,
+          "note": "I wrote the pipeline and tested every step on 96 episodes: the label join matched all 2,150 sample episodes, and frames take about 21 KB each as JPEG. The download of about 106,000 files is running on the cluster, and the processing jobs start when it ends."
         },
         {
           "name": "Run a published, already-trained model through my simulator test and check that I get its published score, which shows that my test pipeline works.",
           "weight": 1.25,
-          "status": "todo"
+          "status": "doing",
+          "progress": 0.35,
+          "note": "I set up open-pi-zero with its own evaluation script in the original SimplerEnv. The environment builds on the cluster; a 2-episode trial run waits for a GPU, then the full run of 4 tasks with 240 episodes each."
         }
       ],
       "short": "Setup"
@@ -87,7 +98,9 @@
         {
           "name": "Write the code for a 36M-parameter policy (a small CNN image encoder and a transformer with a flow-matching head) that predicts the next 8 actions from a camera frame and an instruction.",
           "weight": 1,
-          "status": "todo"
+          "status": "done",
+          "date": "2026-12-20",
+          "note": "The policy has 37,627,975 parameters. On a few episodes on my laptop, its loss falls, it fits 32 fixed frames almost perfectly, and stopping and resuming gives exactly the same losses."
         },
         {
           "name": "Train that small policy on Bridge to debug the data loading, action normalisation and flow-matching training on real data before the expensive model.",
@@ -144,7 +157,7 @@
           "status": "todo"
         },
         {
-          "name": "Keep training the same model to 20,000 to 50,000 steps or more on several 48 GB cards, checking the practice-scene score along the way, to get the highest score I can.",
+          "name": "Keep training the same model to 20,000 to 50,000 steps or more on 71 GB GPU slices and 48 GB cards, checking the practice-scene score along the way, to get the highest score I can.",
           "weight": 7,
           "status": "todo"
         }
