@@ -1,6 +1,6 @@
 # Evaluation
 
-> **Changed on 20 December 2026.** The brain is now a bigger model, Qwen3-VL-2B (see [decisions.md](decisions.md), section 3). The tasks, settings, splits and statistics in this document did not change. The lines on which card runs the tests have been updated, because the bigger model does not fit on an 11 GB card at full precision. The time estimates were made for the smaller model and are now too low.
+> **Changed on 20 December 2026.** The model is now a text-only language model with a fine-tuned SigLIP 2 vision encoder, about 2.5B parameters ([decisions.md](decisions.md), section 3), and the stages are renumbered (old stage 6 merged into stage 2, old stage 7 is now stage 6). There are no control runs for now: each stage's checkpoint is compared with the previous stage's, and section 5 says what such a comparison cannot show. The settings used when the model runs are now chosen on practice layouts in stage 2, the tested checkpoint is chosen from validation loss and practice layouts, an instruction check is added (section 4.9), and testing runs on 11 GB cards, as the stage-0 pilot showed.
 
 This document says how every model in this project is tested: which simulators, which tasks, which settings, how two models are compared, and what each stage reports. It is the final version of the evaluation plan, after three reviews. Where it disagrees with `decisions.md`, `decisions.md` is right and this document should be fixed.
 
@@ -23,16 +23,17 @@ So this document fixes every setting in advance, checks the whole testing pipeli
 | Policy, model | The trained network that looks at a camera image and an instruction and outputs robot actions. |
 | VLM | Vision-language model: an image encoder feeding a language model. |
 | VLA | Vision-language-action model: a VLM with an action output. |
-| Brain, hands | This project's names for the VLM backbone and the action network (see `decisions.md` §3). |
-| KI | Knowledge Insulation. The action network reads the brain's internal state, but its training signal is blocked from flowing back into the brain. |
-| Flow matching | The method the action network uses to turn random noise into an action sequence in a fixed number of small steps ("flow steps"). |
+| Language model, vision encoder, action expert | The main parts of our model (`decisions.md` §3). Older notes call them the brain, the eyes and the hands. |
+| KI | Knowledge insulation. The action expert reads the language model's internal state, but its training signal is blocked from flowing back into it. |
+| Flow matching | The method the action expert uses to turn random noise into an action sequence in a fixed number of small steps ("flow steps"). |
 | WidowX | The small robot arm used in the BridgeData V2 dataset and in the simulator tasks. |
 | Bridge | BridgeData V2, the real-robot dataset used for training (`decisions.md` §2). |
 | End effector (EE) | The gripper end of the arm. |
 | Episode | One attempt at a task, from a starting state until the step limit. |
 | Starting state, layout | One fixed arrangement of objects and robot at the start of an episode. Each has a number (its id). |
-| Twins | Two fine-tunes that start from the same parent model, see the same data in the same order with the same random noise, and differ only in the idea being tested (`decisions.md` §4). |
-| Parent | The stage-2 model that every later twin starts from. |
+| Checkpoint | A saved copy of a model at one training step. Each stage's checkpoint is compared with the previous stage's (`decisions.md` §4). |
+| Control run, ablation | A second run from the same checkpoint, with the same data and steps, that leaves one idea out. None are planned for now. |
+| Base model | The stage-2 model that every later stage builds on. |
 | Paired comparison | Two models run on exactly the same list of starting states, compared state by state. |
 | Disagreement rate | The share of starting states on which two models get different outcomes (one succeeds, the other fails). |
 | CI | 95% confidence interval: the range the true difference probably lies in. |
@@ -94,7 +95,7 @@ These settings are written once into a committed protocol file that the training
 
 **When success is judged: at the last step.** An episode counts as a success only if the task is complete when the step limit is reached [D §5], [FC, S6]. A model that puts the carrot on the plate and then knocks it off fails. The alternative rule, "success the first time it happens", rewards such episodes. We always log both ("succeeded at the last step" and "ever succeeded") and the step of first success, because the gap between them is itself informative: a large gap means the model often succeeds and then undoes it [EV §2.1]. Only the last-step result is the score.
 
-**How many predicted actions are executed: predict 8, execute 4.** The model predicts the next 8 actions at once (an "action chunk"). The robot executes the first 4, then the model looks at a new image and predicts again, so it re-plans every 0.8 seconds [D §3]. Executing fewer means more frequent correction but more model calls and jerkier motion; executing all 8 means acting longer on a stale view. This choice alone can change scores by many points, so it is fixed. A sweep over 1, 2, 4 and 8 executed actions is run once as a diagnostic, never to choose a setting after seeing test results [EV §2.1].
+**How many predicted actions are executed.** The model predicts several future actions at once (an "action chunk"). The robot executes some of them, then the model looks at a new image and predicts again. Executing fewer means more frequent correction but more model calls; executing all means acting longer on a stale view. Blending overlapping chunks smooths the motion. These choices alone can change scores by many points. So they are chosen once, in stage 2, on the practice dev split only: steps executed per chunk (1, 2, 4 or all), blending, and chunk length [D §4]. Until then the default is predict 8, execute 4, no blending [D §3]. Once chosen they are written into a new protocol version and fixed for every later model.
 
 ### 2.2 All fixed settings
 
@@ -102,10 +103,10 @@ These settings are written once into a committed protocol file that the training
 |---|---|---|
 | Step limit | Standard tasks and our own single-step tasks: 60 (eggplant and sink-scene tasks: 120). Chained tasks: 100 per goal. Google Robot: 80. Practice rollouts: 60 for every task, including the sink practice task. | [D §5], [FC, S3], [EV §2.1], [TR C36] |
 | Success rule | Standard tasks, own tasks and controlled changes: task condition true at the last step. Chained tasks: LADDER's own rule (stop at the first step where all goals hold; a distractor moved more than 5 cm fails the episode; ordered tasks check the order). Always log "ever succeeded", "succeeded at the last step" and the first-success step. | [D §5], [SC], [EV §2.1] |
-| Actions predicted and executed | Predict 8, execute 4. No averaging of overlapping chunks. | [D §3] |
+| Actions predicted and executed | Chosen once in stage 2 on the practice dev split (section 2.1), then fixed. Default before that: predict 8, execute 4, no blending of overlapping chunks. | [D §3, §4] |
 | Flow steps | 10. The starting noise for each model call comes from a random generator keyed on (task, starting state, evaluation seed, call number), identical for every model. This is called "common random numbers": it removes one source of noise from paired differences. | [D §3]; keying [EV §2.1] |
-| Inference precision | fp32 (full precision), because the reference model's authors measured drift between bf16 and fp32 inference. The 2.6B model needs about 10.4 GB for its weights alone in fp32 [est: 2.6B parameters at 4 bytes each], so it does not fit on an 11 GB card next to the simulator, and testing runs on a 48 GB card. If the stage-0 pilot shows that 16-bit weights on an 11 GB card give the same scores, that can be used instead, but then for every model that is compared. | [D §5], [EV §2.1] |
-| Image | Render the simulator's `3rd_view_camera` at 640×480. Resize to 256×256 the same way Bridge frames were stored (whether Bridge was squashed or centre-cropped must be checked on day 1; see section 11, job 3). Then apply the training transform: enlarge to 512 pixels, giving 64 image tokens, using the one resize function from the training code. Never render at a smaller size in the simulator. | [D §3], [FC #15], [TR §3.5, C1] |
+| Inference precision | fp32 (full precision), because the reference model's authors measured drift between bf16 and fp32 inference. In the stage-0 pilot a same-size stand-in ran one chunk in fp32 in 10.4 GB and 272 ms on an 11 GB card (measured), so the policy runs on an 11 GB card. That leaves little room on the same card, so the simulator may need its own card, using the split between a policy server and a simulator client. | [D §3, §5], [EV §2.1] |
+| Image | Render the simulator's `3rd_view_camera` at 640×480. Resize to 256×256 the same way Bridge frames were stored (whether Bridge was squashed or centre-cropped must be checked on day 1; see section 11, job 3). Then pass the 256×256 frame to the vision encoder unchanged (256 patches, merged to 64 tokens by the projector), using the one preprocessing function from the training code. No augmentation at test time. Never render at a smaller size in the simulator. | [D §3], [FC #15], [TR §3.5, C1] |
 | Robot state input | 7 numbers given as one token: gripper pose converted to Bridge's top-down frame, plus gripper opening. A unit test checks that both simulator adapters give the same numbers for the same pose, and that simulated starting states fall inside the range of first-frame states in Bridge. | [D §3], [EV §2.1] |
 | Control mode | Change in gripper pose (`arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos`), added to the previous target pose. Also used for the chained tasks, which LADDER itself runs with absolute poses. | [SC], [EV §2.1] |
 | Rotation convention | The model outputs Bridge rotation changes as roll, pitch and yaw. Original SimplerEnv: convert to axis-angle (its controller reads a rotation vector). ManiSkill 3 port: convert to a rotation matrix, then to intrinsic XYZ angles (its controller reads those). One adapter per simulator, each with a unit test. | [FC, S5], [EV §2.1] |
@@ -116,9 +117,9 @@ These settings are written once into a committed protocol file that the training
 | Starting states | Original SimplerEnv: `--obj-variation-mode episode --obj-episode-range 0 24`, with robot pose, scene and photo exactly as in its `octo_bridge.sh` script. ManiSkill 3 port: frozen, committed lists of episode ids. | [FC, S6], [EV §2.1] |
 | Evaluation seeds | Standard tasks on the original: seeds 0, 1 and 2 (provisional until job 7 measures run-to-run noise). ManiSkill 3 port: seed 0. Chained tasks: seeds 0 and 1. | [EV §2.1] |
 | Batch layout, port | 24 parallel environments in one environment object per process, reused with reset, because repeatedly creating environments leaks memory (ManiSkill issue #1474, SimplerEnv issue #87). Eggplant runs in batches of 8 that share one rotation (section 9.2). | [SC] |
-| Checkpoint tested | The final training step, declared in the run configuration before training starts. No best-checkpoint picking. No weight averaging (EMA) in version 1. | [D §5], [TR §4.1] |
+| Checkpoint tested | Chosen from validation loss and success on the practice dev split, and written into the stage's pre-registration file before any test-task evaluation of it. Never chosen from test scores. No weight averaging (EMA) in version 1. | [D §5], [TR §4.1] |
 | Stage-specific inference | Stage 3: video tokens are dropped at test time. Stage 4: greedy text decoding, subtask text refreshed every 4 steps (at every re-plan). Stage 5: the requested quality level and the guidance strength are fixed on the practice dev split, never on test tasks. | [D §4], [TR C8], [VA] |
-| Hardware and software | Every model of ours that is compared runs on the same GPU type, which is now a 48 GB card. The public reference model in the pipeline check needs 13.6 GB in fp32 and runs on the same kind of card. Driver, CUDA, PyTorch, `mani_skill`, `sapien` and every repository commit are logged. | [EV §2.1], [TR §4.1] |
+| Hardware and software | Every model of ours that is compared runs on the same GPU type, an 11 GB card. The public reference model in the pipeline check needs 13.6 GB in fp32 and runs on a 48 GB card. Driver, CUDA, PyTorch, `mani_skill`, `sapien` and every repository commit are logged. | [EV §2.1], [TR §4.1] |
 
 ---
 
@@ -158,13 +159,13 @@ The tasks are: put the spoon on the towel, put the carrot on the plate, stack th
 
 | Suite | Simulator | Starting states | Episodes per model | Used |
 |---|---|---|---|---|
-| Standard tasks, published setting | Original SimplerEnv | 24 per task (eggplant: 8 positions × 3 turns) = 96 | 96 × 3 seeds = 288 | At milestones only: the stage-1 model, the stage-2 parent and its twin, and the stage-7 pair. The only numbers placed next to published tables. [LT §2e] |
+| Standard tasks, published setting | Original SimplerEnv | 24 per task (eggplant: 8 positions × 3 turns) = 96 | 96 × 3 seeds = 288 | At milestones only: the stage-1 model, the chosen stage-2 checkpoint, and the final model in stage 6. The only numbers placed next to published tables. [LT §2e] |
 | Standard tasks, port | ManiSkill 3 port | 24, 24, 24, and all 64 eggplant configurations = 136 | 136 | Part of the main comparison set (section 5) |
-| Standard tasks, randomised | ManiSkill 3 port | 100 per task, sampled once inside each task's standard region (15 cm square for carrot and spoon, 20 cm for stack, the eggplant grid box), with turns from the standard range. Kept only if the scripted expert solves it. | 200 in the main set (the first 50 ids per task); all 400 in the optional three-seed upgrade | Main comparison set |
+| Standard tasks, randomised | ManiSkill 3 port | 100 per task, sampled once inside each task's standard region (15 cm square for carrot and spoon, 20 cm for stack, the eggplant grid box), with turns from the standard range. Kept only if the scripted expert solves it. | 200 in the main set (the first 50 ids per task); all 400 in the later ablations | Main comparison set |
 
 On the port, eggplant ids 0 to 23 would cover only 3 of the 8 positions, which is why all 64 are used [EV §3.1].
 
-**Published reference points for the original-SimplerEnv numbers**, always labelled with their protocol: open-pi-zero 68.4 (3.3B, Bridge only, author's fork); miniVLA with SALT 71.9 (0.5B, protocol not fully stated); Octo-Small 26.7 [BR], [FC, S12]. Scores around 95% use 1,200 steps and first-time success and are not comparable [FC, S10, S11].
+**Published reference points for the original-SimplerEnv numbers**, always labelled with their protocol: open-pi-zero 68.4 (3.3B, Bridge only, author's fork); miniVLA with SALT 71.9 (0.5B, protocol not fully stated); Octo-Small 26.7 [BR], [FC, S12]. Scores around 95% use 1,200 steps and first-time success and are not comparable [FC, S10, S11]. SimVLA 2.0's 91.7% was measured in a patched simulator, with the arm switched to absolute hand positions and the eggplant scene's camera and robot pose moved to match the Bridge camera, so it is not comparable either [D §1].
 
 ### 4.2 Chained tasks (LADDER SimplerEnv-Long)
 
@@ -173,7 +174,7 @@ LADDER is a published benchmark of chained tasks ("put everything on the plate",
 | Subset | Tasks (LADDER names) | Goals | Used |
 |---|---|---|---|
 | **The 14 short chains** | `all1_plate`, `all1_towel`, `all2_plate`, `all2_towel`, `all3_plate`, `split2`, `split3`, `ordered_plate_2`, `ordered_plate_3`, `except_eggplant_2`, `except_eggplant_3`, `spoons2`, `move_plate_to_towel_2`, `relay2e` | 30 in total | Every evaluation |
-| The 40 other chains | All remaining SimplerEnv-Long tasks | — | Optional, once, on the stage-7 pair only |
+| The 40 other chains | All remaining SimplerEnv-Long tasks | — | Optional, once, on the final model only |
 
 - **States:** LADDER's 24 standard layouts per task, 2 evaluation seeds, so 14 × 24 × 2 = 672 episodes per model [EV §3.2].
 - **Measures:** task success under LADDER's rule, and **progress**, the share of goals completed. Progress is the more sensitive measure at our level.
@@ -204,7 +205,7 @@ New tasks built from objects that already exist in the simulator, in the ManiSki
 - Tasks 3, 6, 7, 8 and 10 (the first five) are in the main comparison set: 5 × 48 = 240 states [LT §2e].
 - Tasks 12, 14, 15, 18 and 23 run at every evaluation once built, as a separate suite of 240 episodes. They matter most for stage 4.
 - **Gate before freezing a task:** the scripted expert must solve at least 90% of the candidate layouts. Failing layouts are replaced. A task with under 70% scripted success is dropped [EV §3.3].
-- A later batch (stacking on a block on the plate, eggplant into the sink, pushing, the YCB banana) is not part of the learning track.
+- A later batch (stacking on a block on the plate, eggplant into the sink, pushing, the YCB banana) is not part of the current plan.
 
 ### 4.4 Controlled changes (photo background kept)
 
@@ -220,20 +221,20 @@ Each change is measured as a **paired drop**: the same model, on the same starti
 | D7 | Target variants | a smaller plate, a larger towel, an unmodified carrot model |
 | D8 | Mismatched background | a flat-table photo from a slightly different view that no task uses |
 
-(D5, swapped instructions, is covered by own tasks 12, 14 and 15.) That is 9 levels × 6 anchors × 24 = 1,296 episodes. This suite runs once, on the stage-7 pair [TR §5.1].
+(D5, swapped instructions, is covered by own tasks 12, 14 and 15.) That is 9 levels × 6 anchors × 24 = 1,296 episodes. This suite runs once, on the final model in stage 6 [TR §5.1].
 
 ### 4.5 Camera test without the photo background
 
 The background photo is aligned to one camera pose, so the camera cannot move while the photo is used [D §5], [SC]. Camera changes are therefore tested only with the photo turned off (`rgb_overlay_mode="none"`), which shows the plain simulated table.
 
 - **Levels:** no photo at the standard camera (the baseline for this test); camera moved 2 cm; moved 4 cm; turned 5°; focal length +10%.
-- **Size:** 5 levels × 6 anchors × 24 = 720 episodes, once, on the stage-7 pair.
+- **Size:** 5 levels × 6 anchors × 24 = 720 episodes, once, on the final model in stage 6.
 - **Measure:** each drop is taken against the no-photo baseline, never against the photo version.
 - **Label:** every figure from this test is labelled "simulated rendering, not visually matched; less realistic". The step from photo to no photo is reported on its own: it measures the rendering gap, not camera robustness [EV §3.4].
 
 ### 4.6 Optional: a robot never trained on (Google Robot)
 
-No Google Robot data is used in training [D §2], so this tests a robot the model has never seen. It runs in the original SimplerEnv only, because these tasks were never ported [SC]. It is optional and run on the stage-7 pair only [D §4].
+No Google Robot data is used in training [D §2], so this tests a robot the model has never seen. It runs in the original SimplerEnv only, because these tasks were never ported [SC]. It is optional and run on the final model only [D §4].
 
 | Task | Starting states | Steps |
 |---|---|---|
@@ -276,13 +277,30 @@ These rules are enforced by **one committed task list** (`task_registry.yaml`), 
 | R7. No Google Robot data | No Google Robot (Fractal) data enters training. | [D §2] |
 | R8. Simulator-trained models are flagged | Any model that trained on simulator data (stage 5 onward) carries `sim_data=true`, and its results are reported separately from models trained on real data only. | [EV O8] |
 
+### 4.9 Instruction check
+
+**Why it exists.** SimVLA 2.0 scores 91.7% on the four standard tasks with no language model at all: its instructions go through a tokenizer into word vectors learned from the action loss alone [D §1]. Each standard scene comes with one instruction, so a model can succeed by reading the scene and ignoring the words. Our reading is that the standard tasks barely test language. This check asks whether the model does what the words say. It is a sanity check, not a baseline, and it has no pass mark.
+
+**What runs** [est: a proposal, to be fixed in the stage-2 pre-registration file]. A few scenes, each with two instructions that need different actions in the same layout. Each layout is run once with each instruction, with the same seed and flow-noise keys.
+
+| Scene | Instruction A | Instruction B |
+|---|---|---|
+| Carrot, plate and towel (the scene of own task 12) | put the carrot on the plate | put the carrot on the towel |
+| Carrot, spoon, eggplant and plate (the scene of own task 14) | put the carrot on the plate | put the eggplant on the plate |
+| Green and yellow blocks | stack the green block on the yellow block | stack the yellow block on the green block |
+
+- **Size:** 3 scenes × 24 layouts (ids 100 to 999) × 2 instructions = 144 episodes per model, in the ManiSkill 3 port, like everything except the four standard tasks [D §5].
+- **Measure:** for each layout, whether the model did what instruction A asked under A and what B asked under B. Also logged: how often it did the other instruction's task. A model that ignores the words can at best do one of the two in each layout.
+- **Rules:** all scenes are TEST tasks under section 4.8. None overlaps a practice task identity.
+- **Used:** on the chosen stage-2 checkpoint and on every later stage's checkpoint. It matters most for stage 4.
+
 ---
 
 ## 5. How two models are compared
 
 ### 5.1 The main comparison set
 
-Every learning-track comparison uses the same **576 fixed starting states**, all in the ManiSkill 3 port [D §5], [LT §2e]:
+Every comparison between two checkpoints uses the same **576 fixed starting states**, all in the ManiSkill 3 port [D §5], [LT §2e]:
 
 | Part | States |
 |---|---|
@@ -295,14 +313,14 @@ The set uses only the newer simulator, so it never mixes simulators [TR §4.3]. 
 
 ### 5.2 Pairing on identical starting states
 
-Both twins run the identical list of starting states, with the identical evaluation seed and the identical flow-noise keys (section 2.2). The unit of comparison is the starting state: for each state, the difference between the two models' outcomes (+1, 0 or −1). Pairing removes the variation that comes from some states being easier than others, which is most of the variation. When a suite has several evaluation seeds, the seeds of one state are averaged into one value first, because they are not independent [EV §4.2].
+Both checkpoints run the identical list of starting states, with the identical evaluation seed and the identical flow-noise keys (section 2.2). The unit of comparison is the starting state: for each state, the difference between the two models' outcomes (+1, 0 or −1). Pairing removes the variation that comes from some states being easier than others, which is most of the variation. When a suite has several evaluation seeds, the seeds of one state are averaged into one value first, because they are not independent [EV §4.2].
 
 ### 5.3 The test
 
 - **Test:** a two-sided paired sign-flip permutation test on the per-state differences, stratified by task, with 10,000 random flips. In plain words: if the two models were really equal, each state's difference would be equally likely to have either sign, so we flip signs at random many times and see how often a difference as large as the observed one appears by chance [EV §4.2], [TR §4.3].
 - **Interval:** a 95% CI for the difference from a bootstrap over states (resampling states with replacement within each task), 10,000 resamples. Single success rates get Wilson intervals [EV §4.2].
 - **Several comparisons in one stage:** each stage names at most 3 primary comparisons in its pre-registration file. They are corrected with the Holm–Bonferroni method at an overall error rate of 0.05. There is no correction across stages, because each stage asks a separate question [TR §4.3]. Everything else is labelled exploratory.
-- **Pre-registration:** before a stage's first evaluation, a file `prereg/stage_k.yaml` is committed with the protocol version, the twins and their checkpoint steps, the primary comparisons, the test, the pass marks and the suites. Results produced before that commit are not used for decisions [EV §4.4].
+- **Pre-registration:** before a stage's first evaluation, a file `prereg/stage_k.yaml` is committed with the protocol version, the two checkpoints and their steps, the primary comparisons, the test, the pass marks and the suites. Results produced before that commit are not used for decisions [EV §4.4].
 
 ### 5.4 What size of difference 576 paired states can detect
 
@@ -317,72 +335,71 @@ where d is the disagreement rate, z₁ = 1.96 for a 5% error rate and z₂ = 0.8
 | Smallest detectable difference (points) | 3.7 | 4.5 | 5.2 | 6.4 | 8.3 |
 | Same, with Holm correction over 3 comparisons | 4.3 | 5.2 | 6.0 | 7.4 | 9.5 |
 
-The rate matters because only states where the models disagree carry information. Two near-identical twins disagree rarely, which makes small differences easier to detect. The formula treats states as independent, which overstates precision a little, because states of one task are related.
+The rate matters because only states where the models disagree carry information. Two near-identical checkpoints disagree rarely, which makes small differences easier to detect. The formula treats states as independent, which overstates precision a little, because states of one task are related.
 
-**Measuring the disagreement rate.** It is measured between **two seeds of the baseline**, which is the "no real difference" case every later comparison resembles [TR §4.3]. In the learning track this is a second training seed of the stage-3 control twin (the parent continued without video), run on the main set next to the first. Measuring it between stage 1 and stage 2 would be useless: stage 1 scores about zero, so the disagreement rate there just equals stage 2's success rate.
+**The disagreement rate.** With no second training run, it is read from each comparison itself: the share of the 576 states on which the two checkpoints disagree. The table then says how large a difference that comparison could have missed. Comparing stage 1 with stage 2 says little: stage 1 scores about zero, so the disagreement rate there just equals stage 2's success rate.
 
-### 5.5 What one seed can and cannot support
+### 5.5 What a before-and-after comparison can and cannot support
 
-The learning track trains each twin once, with one random seed [D §1].
+Each stage trains one model, once, with one random seed, and compares it with the checkpoint it started from [D §1, §4].
 
-- **It can support:** "these two trained models differ by Δ points (CI) on 576 paired states" [D §1], [LT §2a]. Because twins share the parent, the data order and the noise, the comparison is cleaner than two runs from scratch.
-- **It cannot support:** "adding this idea helps". A different seed could give a different answer. Training-seed variation is about the size of the effects we hope to see: one published model's three-seed spread was 2.1 points on the four-task average and 9.6 points on the eggplant task alone [BR], [FC, S11]. So, although the test can detect differences of about 5 points between these two particular models, **differences below about 10 points are not treated as meaningful in the learning notes** [D §1].
-- It also cannot say how the idea would behave if trained in from the start, as π1 does. Every result answers "does adding this idea as a short fine-tune of one parent change it?" [D §1].
+- **It can support:** "this checkpoint and the previous one differ by Δ points (CI) on 576 paired states".
+- **It cannot support:** "the idea added in this stage caused the difference". The later checkpoint also trained for more steps, on more or different data, and with different random draws. A control run from the same checkpoint that leaves the idea out is needed to separate those, and none is planned for now [D §1].
+- **It cannot support:** "this idea helps" in general. Training-seed variation is about the size of the effects we hope to see: one published model's three-seed spread was 2.1 points on the four-task average and 9.6 points on the eggplant task alone [BR], [FC, S11]. So differences below about 10 points are not treated as meaningful in the learning notes [D §1].
+- It also cannot say how the idea would behave if trained in from the start, as π1 does.
 
-### 5.6 The optional three-seed upgrade
+### 5.6 Ablations, later
 
-The "minimum credible comparison" in `decisions.md` §1 adds:
-- three parent models with different seeds, each trained to the full 20,000 steps, each meeting the stricter stage-2 pass mark from the baseline recipe (at least 40% average on the original-SimplerEnv standard tasks, eggplant at least 60, spoon at least 40) [LT Part 4], [BR];
-- twins for three ideas only (video, text, advantage), one pair per parent;
-- one control matched for wall-clock time against the video twin;
-- a larger comparison set of 880 states, still ManiSkill 3 only: all 400 randomised standard-task states plus all 10 own tasks × 48 layouts [TR §4.3].
-
-What it adds: the claim rule becomes "the difference has the same sign across all three parents", which supports "adding this idea as a fine-tune helps" rather than "these two models differ". Effects of about 5 points become detectable if the models disagree on fewer than about 21% of states with Holm correction [TR §4.3]. The disagreement rate is then measured between parent seeds. It costs 138 to 235 large-GPU hours and 320 to 910 small-GPU hours in total, all estimates [D §1].
+Once the chain works, the ablations add a control run for each idea: a fine-tune from the same checkpoint, with the same data, order, noise and steps, that leaves the idea out [D §1]. A control run may also be added earlier, whenever a spare 48 GB card is free to run it at the same time. With control runs the claim becomes "these two runs differ only in this idea, and differ by this much". With three seeds and the same sign every time it becomes "this idea helped here". The disagreement rate is then measured between seeds of the control run. None of this is priced yet.
 
 ---
 
 ## 6. Stage by stage
 
-All stages after stage 2 compare twins branched from the parent [D §4]. "Full suites" below means: the main comparison set (576), the 14 short chains (672) and the other five own tasks (240). Every evaluation also logs the failure labels of section 8.
+Each stage after stage 2 compares its checkpoint with the previous stage's checkpoint [D §4]. "Full suites" below means: the main comparison set (576), the 14 short chains (672), the other five own tasks (240) and, from stage 2 on, the instruction check (144). Every evaluation also logs the failure labels of section 8.
 
 ### Stage 1: flow matching and a tiny policy
 
 - **What runs:** a two-dimensional toy that shows why flow matching is used, and a tiny policy of about 36M parameters trained on Bridge for 5,000 steps at batch 256 [D §4].
-- **Twins:** none. This stage tests that the whole evaluation runs end to end on our own model.
+- **Compared with:** nothing. This stage tests that the whole evaluation runs end to end on our own model.
 - **Suites:** the standard tasks in the original SimplerEnv once, as a smoke test of the harness [TR §2.7]; full suites on the port.
 - **Diagnostics:** error on held-out Bridge data against the "always predict the average action" baseline; "ever succeeded" against "succeeded at the last step"; the failure-label histogram; 8 rollout videos per task; the failure-labeller check against hand labels (section 8.3).
 - **Pass mark:** there is **no simulator pass mark**. A policy this small is expected to score near zero in the simulator. The stage passes if its error on held-out data beats the average-action baseline [D §4], [TR C20].
 - **Picture for the learning note:** a grid of rollout frames, each with its failure label.
 
-### Stage 2: the parent, with and without Knowledge Insulation
+### Stage 2: the base model
 
-- **Twins:** the parent (brain plus hands with KI) against a plain twin without KI, both branched from one shared 1,000-step warm-up, 5,000 steps × 256 each [D §4], [LT §2f].
-- **Suites:** full suites on both twins; the standard tasks in the original SimplerEnv on both twins (milestone); the main set at 1,000 and 2,500 steps to draw a learning curve (reported only, never used to choose a checkpoint).
-- **Diagnostics:** the executed-actions sweep (1, 2, 4, 8) on the port's standard tasks; the "ever succeeded" against "last step" gap; failure-type mix per task; the brain's text loss on 1,000 Bridge instructions before and after training, KI against plain (does the KI brain forget less?) [LT §3a].
-- **Pass mark:** the parent must score clearly above zero in the simulator, measured on the practice layouts and not on the test tasks [D §4]. The exact number is written in the stage-2 pre-registration file before the parent is tested; for reference, the learning-track note suggests 15%, the level at which twins still have room to differ by 10 points [LT §3a]. **The decision to train longer is made from validation loss and success on the practice dev split, never from test scores** [D §4], [TR C26]. If the parent needs more training by those measures, it is continued (it can continue to 20,000 steps with nothing wasted) before it is tested. If the tested parent still misses the pass mark, later twins are still run but are judged mainly on offline measures, and the notes say that simulator comparisons are floor against floor [LT §6a H4].
-- **Picture:** success against training steps, and the text-loss bars, plain against KI.
+- **What runs:** one base model, trained first for 5,000 steps × 256, then continued to 20,000 to 50,000 steps or more [D §4].
+- **Go/no-go:** after the first 5,000 steps, the model should reach about 15% on the practice dev split (our choice) [D §4]. The exact number is written in the stage-2 pre-registration file first. Test tasks are not run for this decision.
+- **Levers, on the practice dev split only:** steps executed per chunk (1, 2, 4 or all), blending of overlapping chunks, chunk length, image augmentation, action normalisation, and the step limit as a diagnostic of time-outs [D §4]. Run-time settings are compared on one checkpoint with the same layouts and noise keys. The chosen run-time settings become protocol version 2. Reported test scores always use the standard step limit.
+- **Along the way:** practice-dev-split success at saved checkpoints, to draw a learning curve and decide how long to train. **The checkpoint that goes forward is chosen from validation loss and the dev split, never from test scores** [D §5], [TR C26].
+- **Suites, on the chosen checkpoint:** full suites; the standard tasks in the original SimplerEnv (milestone); the instruction check.
+- **Diagnostics:** the "ever succeeded" against "last step" gap; failure-type mix per task; accuracy on held-out image questions with and without the image (does the language model read images?); next-token loss on held-out plain text before and after training (does it keep its text?).
+- **Compared with:** the stage-1 model on the main set, which mainly shows that the base model is well above zero.
+- **If it stays weak:** if the chosen checkpoint still misses the go/no-go level on the dev split after long training, later stages are still run but are judged mainly on offline measures, and the notes say that simulator comparisons are floor against floor [LT §6a H4].
+- **Picture:** dev-split success against training steps, and sample simulator clips from saved checkpoints.
 
 ### Stage 3: predicting future video
 
-- **Twins:** a video twin (loss weight fixed at 0.1, targets 5 and 10 steps ahead, brain frozen) against a no-video control twin, both from the parent, 4,000 steps × 128 each, trained on a 300,000-frame subset with cached video targets [D §2, §4]. The weight is fixed and not tuned [TR C28]. A second seed of the control twin is trained to measure the disagreement rate (section 5.4).
-- **Optional extra twin:** if a large GPU is free, a twin that lets the video training signal reach the brain, because that is the route behind the published gains on this data [D §4]. This is the cheap part of the review's two-by-two design; it is declared in the pre-registration file before any result, not added after a null result [TR change 5].
+- **What runs:** one fine-tune from the stage-2 checkpoint with video prediction added (loss weight fixed at 0.1, targets 5 and 10 steps ahead, language model frozen), 4,000 steps × 128, on a 300,000-frame subset with cached video targets [D §2, §4]. The weight is fixed and not tuned [TR C28].
+- **Compared with:** the stage-2 checkpoint, on the same states.
 - **Suites:** full suites.
 - **Diagnostics:**
-  - with the video loss weight at 0, the video twin must match the control twin exactly [D §4];
+  - with the video loss weight at 0, the run must match a run without the video modules exactly [D §4];
   - "video off" test: action outputs identical with and without video tokens;
   - video loss by action-noise level, drawn as a curve (if video uses the actions, its loss should fall when actions are less noisy);
   - future-frame quality against a "copy the current frame" baseline, compared as a clean-latent estimate at fixed noise levels, not from full samples (a sharp sample can lose to the copy baseline while being correct) [TR §2.4];
   - decoded predicted frames against real frames on held-out Bridge data, with the copy baseline alongside;
-  - a probe of future gripper position from the action network's features, video twin against control.
+  - a probe of future gripper position from the action expert's features, against the same probe on the stage-2 checkpoint.
 - **Pass mark:** the predicted future must beat the copy-the-current-frame baseline by at least 10% in latent error on held-out Bridge data. Otherwise the video branch is not learning anything about motion, and the comparison is reported as uninterpretable [EV §5].
-- **Carried forward:** stage 4 branches from the video twin regardless of its test score. This is fixed in advance so that no choice depends on test results [LT §2a].
+- **Carried forward:** stage 4 starts from the stage-3 checkpoint regardless of its test score. This is fixed in advance so that no choice depends on test results [LT §2a].
 - **Picture:** a frame strip (current, predicted 1 s ahead, real 1 s ahead, predicted 2 s ahead, real 2 s ahead, copy baseline), and the paired difference with its CI per suite.
 
 ### Stage 4: subtask text
 
-- **Twins:** a text twin (one short `Subtask:` field written before the actions, refreshed every 4 steps, randomly dropped in training with probability 0.5) against a no-text twin, both from the stage-3 video twin, 4,000 steps × 128 each [D §4], [LT §2f].
-- **Comparisons:** text twin with text against the no-text twin; text twin with text against the same twin with text dropped at test time.
-- **Suites:** full suites, with attention on own tasks 12, 14, 15 and 23 and the ordered and "except" chains.
+- **What runs:** one fine-tune from the stage-3 checkpoint that writes one short `Subtask:` field before the actions, refreshed at every re-plan and randomly dropped in training with probability 0.5, 4,000 steps × 128 [D §4], [LT §2f].
+- **Comparisons:** the stage-4 model with text against the stage-3 checkpoint; the stage-4 model with text against the same model with text dropped at test time. The second compares one model with itself, so the only difference is the text.
+- **Suites:** full suites, with attention on the instruction check, own tasks 12, 14, 15 and 23, and the ordered and "except" chains.
 - **Diagnostics:**
   - **All offline action measures use decoded text or no text, never the ground-truth text.** The training text summarises the target actions, so with ground-truth text the action network could copy instead of plan [TR change 7].
   - **Subtask-swap test:** in the task-12 and task-14 scenes (48 states), once the object is grasped, replace the subtask text with one naming the other target. The follow rate is the share of episodes that end with the object on the injected target, minus the same share without injection [EV §5].
@@ -393,37 +410,29 @@ All stages after stage 2 compare twins branched from the parent [D §4]. "Full s
 
 ### Stage 5: value model and advantage conditioning
 
-- **What runs first:** a check that episode lengths vary enough within a task to carry a signal [D §4]. Then about 2,400 rollouts on the practice tasks only (section 4.7) [D §2], a value model (version 1: a small head on stored features) [D §3], and the policy twins.
-- **Twins:** a policy conditioned on action rank against a twin trained with shuffled ranks, both from the stage-4 text twin, 4,000 steps × 128 [D §4].
-- **Comparisons:** requested quality 0.9 against 0 on the ranked twin (primary); the same on the shuffled twin (expected to show nothing).
+- **What runs first:** a check that episode lengths vary enough within a task to carry a signal [D §4]. Then about 2,400 rollouts on the practice tasks only (section 4.7) [D §2], a value model (version 1: a small head on stored features) [D §3], and the policy fine-tune.
+- **What runs:** one policy fine-tune from the stage-4 checkpoint, conditioned on action rank, 4,000 steps × 128 [D §4]. A control run with shuffled ranks is an ablation for later [D §4].
+- **Comparisons:** requested quality 0.9 against 0 on the same model (primary); the stage-5 model at its chosen quality against the stage-4 checkpoint.
 - **Suites:** the main set at requested quality 0, 0.3, 0.6 and 0.9; full suites at the value fixed beforehand on the practice dev split. The value model is also scored as a success predictor on logged test episodes, which involves no training [EV §5].
 - **Diagnostics:** the value checks from the value specification [VA]: V1, how well value tracks time-to-go on held-out successes (target above 0.8); V2, how well value separates success from failure halfway through an episode (area under the ROC curve, target above 0.75); V3, the same on training episodes against held-out ones, to catch memorisation (gap under 0.1); V7, whether value is just a clock (a fit from the step number alone). Value traces for 10 successes and 10 failures. A source-tag swap (simulator rollout against Bridge teleoperation). The two value-check tasks of section 4.7. The gap between dev-split and test success, as a sign of familiarity with the simulator.
-- **Pass mark:** V1, V2 and V3 meet their targets; the primary comparison passes its test and success does not fall from 0.6 to 0.9; the shuffled comparison does not pass. If the primary comparison is flat, the value checks and the shuffled control are the result [VA], [EV §5]. Every stage-5 result carries `sim_data=true`.
-- **Picture:** success against requested quality with a CI band and the shuffled-control line, and a panel of value traces.
+- **Pass mark:** V1, V2 and V3 meet their targets; the primary comparison passes its test and success does not fall from 0.6 to 0.9. Without the shuffled control, a rise with requested quality cannot be fully separated from the extra training; the note says so. If the primary comparison is flat, the value checks are the result [VA], [EV §5]. Every stage-5 result carries `sim_data=true`.
+- **Picture:** success against requested quality with a CI band, and a panel of value traces.
 
-### Stage 6: action training for a ready-made image encoder
+### Stage 6: the honest scorecard
 
-- **What runs:** a ready-made image encoder is given action-prediction training, then measured with probes on Bridge scenes it never saw [D §4].
-- **Twins:** the original encoder against the action-trained one, compared by frozen probes (a small head trained to predict the next actions from fixed features, with 3 probe seeds) on held-out scenes. Optionally, one small downstream pair: the stage-1 tiny policy with each encoder, frozen, on the main set. That pair is likely near zero in the simulator, so held-out action error is its main readout [LT §3b].
-- **Diagnostics:** the held-out-scene action probe; one general probe as a forgetting check; simulator probes (object position and "object grasped" from frozen features of test frames, with exact labels from simulator state).
-- **Pass mark:** none. The result counts as "action training helped the features" only if the action-trained encoder's probe error is lower than the original's by more than the spread across probe seeds [EV §5]. This stage says nothing about π1's from-scratch encoder [D §4].
-- **Picture:** a probe bar chart across encoders.
-
-### Stage 7: the stacked model against a control chain
-
-- **Twins:** the final stacked model (parent → video → text → advantage) against a control chain trained for the same number of steps with nothing added [D §4].
-- **Suites:** full suites; the standard tasks in the original SimplerEnv (milestone); controlled changes (section 4.4) and the camera test (section 4.5), run once here; optionally the 40 longer chains and the Google Robot test [D §4].
-- **Diagnostics:** a staircase of main-set success along the chain; the shift in failure types from the parent to the final model; chained-task progress against chain length.
+- **What runs:** no new training. Every checkpoint of the chain (stage 2, then 3, 4 and 5) on the full suites, the standard tasks in the original SimplerEnv for the final model (milestone), the controlled changes (section 4.4) and the camera test (section 4.5) once on the final model, and optionally the 40 longer chains and the Google Robot test [D §4].
+- **Diagnostics:** a staircase of main-set success along the chain; the shift in failure types from the base model to the final model; chained-task progress against chain length; the instruction check along the chain.
+- **What it cannot show:** which idea caused which step of the staircase. The control chain that could (the stage-2 checkpoint fine-tuned for the same steps with nothing added) is an ablation for later [D §4].
 - **Pass mark:** none; this is the report.
-- **Picture:** the staircase plot (parent, +video, +text, +advantage, against the control chain, with CIs and `sim_data` models marked).
+- **Picture:** the staircase plot (base model, +video, +text, +advantage, with CIs and `sim_data` models marked).
 
 ---
 
 ## 7. Reporting
 
 - **Per-episode release:** for every evaluated checkpoint, a JSONL file is published with `sim`, `suite`, `task`, `state_id`, `eval_seed`, `train_seed`, `ckpt_step`, `success_final`, `success_ever`, `first_success_step`, `progress`, `failure_label`, `exec_steps` and all versions [EV §4.6], [D §5].
-- **Every twin is reported,** including failed ones. No best checkpoint, no dropped seeds, no extra training decided from test scores [D §5].
-- **Protocol card** next to every original-SimplerEnv table: step limit, success rule, executed actions, control mode, number of episodes, checkpoint rule, and, for the parent, "25% of the standard training length" [LT Part 4].
+- **Every tested checkpoint is reported,** including failed ones. No checkpoint chosen from test scores, no extra training decided from test scores [D §5].
+- **Protocol card** next to every original-SimplerEnv table: step limit, success rule, executed actions, control mode, number of episodes, checkpoint rule, and the number of training steps [LT Part 4].
 
 ---
 
@@ -482,7 +491,7 @@ All figures in this section are **estimates**. They are replaced by measurements
 
 - **ManiSkill 3 port:** about 2,900 single-step episodes per hour on one small GPU, and about 45 seconds per batch of 24 episodes per 100-step chained goal. Up to 3 times slower in the pessimistic case [SC], [EV §7.1].
 - **Original SimplerEnv:** about 15 seconds per standard-task episode on average (eggplant runs 120 steps), and about 25 seconds per Google Robot episode [EV §7.1].
-- **Policy:** fp32, about 2.6B parameters, on a 48 GB card. Its speed has not been measured. The times in this section were estimated for a 0.5B model on a small GPU, and the policy's share of them will be several times larger. Text decoding from stage 4 on multiplies time by about 1.3 [EV §7.1].
+- **Policy:** fp32, about 2.5B parameters, on an 11 GB card. In the stage-0 pilot a same-size stand-in took about 272 ms per action chunk there (measured on a stand-in). The times in this section were estimated for a 0.5B model, so the policy's share of them will be larger, and larger again if the model re-plans after every step. Text decoding from stage 4 on multiplies time by about 1.3 [EV §7.1].
 
 ### 9.2 One evaluation of one model (small-GPU hours)
 
@@ -493,30 +502,30 @@ All figures in this section are **estimates**. They are replaced by measurements
 | Other five own tasks | 240 | 0.1 | 0.3 |
 | **Full suites (every evaluation)** | **1,488** | **about 1.05** | **about 3.2** |
 | Standard tasks, original SimplerEnv (milestones) | 288 | 1.2 | 3.6 |
-| Controlled changes and camera test (stage 7) | 2,016 | 0.8 | 2.4 |
-| Google Robot (optional, stage 7) | 540 | 3.5 | 10.5 |
+| Controlled changes and camera test (stage 6) | 2,016 | 0.8 | 2.4 |
+| Google Robot (optional, stage 6) | 540 | 3.5 | 10.5 |
 
 Sources: [EV §7.2], [LT §2e]; the totals are this document's arithmetic.
 
-### 9.3 The whole learning track
+### 9.3 The whole plan
 
 | Item | Small-GPU hours | Large-GPU hours |
 |---|---|---|
 | First jobs (section 11) other than the pipeline check | 10 to 30 [LT §2f] | — |
 | Pipeline check, both steps (2 × 960 episodes), plus the calibration run | — | 6 to 16 [est: twice the 3 to 8 of LT §2f] |
-| About 20 full-suite evaluations across stages 1 to 7 | 21 to 64 | — |
+| About 15 full-suite evaluations across stages 1 to 6, plus dev-split checks during stage 2 | 21 to 64 | — |
 | About 5 milestone runs on the original SimplerEnv | 6 to 18 | — |
-| Stage 7 extras (changes and camera; Google Robot optional) | 2 to 26 | — |
+| Stage 6 extras (changes and camera; Google Robot optional) | 2 to 26 | — |
 | Stage 5 rollouts | 1 to 3 [LT §2f] | — |
 | **Total for evaluation** | **about 40 to 140** | **about 6 to 16** |
 
-This is more than the learning-track note's evaluation estimate (about 25 to 70 small-GPU hours [LT §6b]), because the 14 short chains now run at every evaluation [D §5] and a second control-twin seed is evaluated. Evaluation is still not the main cost: training is. If simulator rendering works only on a rented GPU, the whole learning track's evaluation costs roughly $10 to $80 [D §6].
+This is more than the learning-track note's evaluation estimate (about 25 to 70 small-GPU hours [LT §6b]), because the 14 short chains now run at every evaluation [D §5]. It is a rough estimate made for a smaller model. If simulator rendering works only on a rented GPU, evaluation is paid for by the hour; an earlier estimate, made for a smaller model, was roughly $10 to $80 for all of it.
 
 ---
 
 ## 10. Before the first evaluation: rules that apply to every stage
 
-- The checkpoint tested is the last one, declared before training.
+- The checkpoint tested is chosen from validation loss and the practice dev split, and written down before it is tested.
 - No setting, checkpoint or training length is chosen from test scores. Tuning uses the practice dev split; training length uses validation loss and the dev split [D §5].
 - Every result is published per episode, including failures.
 
@@ -533,7 +542,7 @@ This is more than the learning-track note's evaluation estimate (about 25 to 70 
 | 5 | **Scripted completability and frozen lists.** Run LADDER's scripted policy through our change-in-pose runner on the 14 short chains (pass: at least 90% complete) and our scripted expert on the randomised and own-task candidates. Freeze, hash and commit the test layout lists and `task_registry.yaml`. Generate noisy scripted rollouts on practice tasks to give the failure labeller inputs with known causes. | Every test task is solvable, and all test lists exist before any model is tested. |
 | 6 | **Pipeline check** (section 3), step 1 then step 2, on a large GPU. Then the calibration run on the port. | The testing pipeline reproduces a published result. |
 | 7 | **Noise sizing.** The reference model, 12 repeats on the 24 states of the carrot and stack tasks, on two different machines. | How much scores vary between repeat runs; sets the number of evaluation seeds for the original-SimplerEnv standard tasks (3 is provisional). |
-| 8 | **Policy and simulator memory test.** A dummy 2.6B model in fp32 with 24 and 48 port environments in one process on a 48 GB card, and the same test with 16-bit weights on an 11 GB card to see whether the small cards can be used for testing at all. | Fixes the batch size and confirms both fit together. |
+| 8 | **Policy and simulator memory test.** The pilot showed that the policy alone fits on an 11 GB card in fp32 (10.4 GB, measured on a stand-in). Test whether 24 and 48 port environments fit beside it on the same card, or whether the simulator needs its own card through the policy-server and simulator-client split. | Fixes the batch size and the card layout for testing. |
 | 9 | **Stage-1 evaluation,** then the labeller check (section 8.3). | The evaluation runs end to end on our own model. |
 
 ---
@@ -541,10 +550,10 @@ This is more than the learning-track note's evaluation estimate (about 25 to 70 
 ## 12. What this evaluation cannot tell us
 
 1. **How the model would do on a real robot.** The match between this simulator and the real robot was checked on only 3 weak policies from 2024, and one well-known model worked on the real arm while scoring near zero in the simulator [EV §9]. Our numbers rank our own models in the simulator.
-2. **What an idea does when trained in from the start.** Every learning-track result is about adding an idea as a short fine-tune of one parent. π1 trains everything together, which is a different question [D §1].
+2. **What an idea does when trained in from the start.** Every result from stage 3 on is about adding an idea as a fine-tune of a trained model. π1 trains everything together, which is a different question [D §1].
 3. **Whether a difference would survive a different seed.** With one seed, results are "these two trained models differ", and differences under about 10 points are not treated as meaningful [D §1].
 4. **The effect of each idea on its own.** The stages are chained: the stage-4 comparison sits on top of the video model, and stage 5 on top of stage 4 [LT §2b].
-5. **Compute-matched effects.** Twins are matched by training steps, not by computing time; the video twin does more arithmetic per step [LT §2b].
+5. **What caused a change.** Each comparison is before and after: the later checkpoint also trained for more steps and on different data. Only the later ablations can separate the idea from the extra training (section 5.5).
 6. **Real-world behaviour after stage 5.** Practice rollouts share the robot, the photo background, the camera and the physics with every test task, so a stage-5 gain may be familiarity with the simulator. The `sim_data` flag marks this but cannot remove it [EV §9].
 7. **How well our port suites track reality.** The port's controller changed after validation, and our own tasks use objects whose textures are not matched to Bridge. These suites measure differences between models, not absolute ability [EV §9].
 8. **Camera robustness in a realistic setting.** The camera test exists only without the photo background, so its drops mix the camera change with a rendering style the model never saw.

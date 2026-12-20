@@ -7,3 +7,6 @@ wandb/
 *.ckpt
 *.safetensors
 .env
+
+# local run data for the run page (never published from main)
+docs/runs-local/

@@ -1,0 +1,275 @@
+{
+  "_about": [
+    "Progress of open-pi, read by the first section of index.html. To update the page, edit this file.",
+    "status is one of: done, doing, todo. Give a date (YYYY-MM-DD) when a task is done.",
+    "link is optional: a log entry (#log-...), a picture (assets/...), a commit or any URL.",
+    "Each stage's effort is a rough guess in days: build_days (writing and testing code) plus gpu_days (training and testing time). The overall percentage weights each stage by build_days + gpu_days.",
+    "Inside a stage, each task's weight is its share of that stage's effort, also in rough days. A task marked doing counts as half done unless it has its own 'progress' between 0 and 1.",
+    "current is the stage shown as 'Now'. next is the line shown as 'Next'. current_run is the run id the dashboard links to (null means: ask the run-data branch which run is current).",
+    "name is the full description shown in the details; short is the label under the stage track."
+  ],
+  "updated": "2026-12-20",
+  "current": 0,
+  "next": "Download and process all of Bridge, then reproduce a public model's score to check the test pipeline",
+  "current_run": null,
+  "weights_are_rough": true,
+  "stages": [
+    {
+      "n": 0,
+      "name": "Setup: data, simulator and cluster",
+      "color": "accent",
+      "build_days": 4,
+      "gpu_days": 1,
+      "tasks": [
+        {
+          "name": "I made the GitHub repository public with the plan, the design documents and the diagrams.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-19",
+          "link": "https://github.com/TarunTomar122/open-pi",
+          "link_text": "repository"
+        },
+        {
+          "name": "I checked that jobs on the cluster's GPU machines can download from Hugging Face, PyPI and GitHub, so training jobs can fetch models and data themselves.",
+          "weight": 0.25,
+          "status": "done",
+          "date": "2026-12-20"
+        },
+        {
+          "name": "I checked that the SimplerEnv simulator can draw the Bridge kitchen scene on a cluster GPU with no screen attached, which every simulator test depends on.",
+          "weight": 0.75,
+          "status": "done",
+          "date": "2026-12-20",
+          "link": "assets/sim-bridge-first-frame.png",
+          "link_text": "first frame"
+        },
+        {
+          "name": "I measured how much GPU memory the full-size model needs and how fast it trains, before writing any real training code.",
+          "weight": 1,
+          "status": "done",
+          "date": "2026-12-20",
+          "note": "Result: the full model trains on one 48 GB card if I use gradient checkpointing, at about 16 samples a second, so the first 5,000 steps take about a day. Running the model for tests needs only an 11 GB card. I measured these numbers on a stand-in model of the same size with random data."
+        },
+        {
+          "name": "Download all 53,192 BridgeData V2 episodes and convert them into a format the training code can read quickly (packed shards with frames, actions and instructions).",
+          "weight": 1.25,
+          "status": "todo"
+        },
+        {
+          "name": "Run a published, already-trained model through my simulator test and check that I get its published score, which shows that my test pipeline works.",
+          "weight": 1.25,
+          "status": "todo"
+        }
+      ],
+      "short": "Setup"
+    },
+    {
+      "n": 1,
+      "name": "Flow matching: a 2-D toy, then a 36M policy",
+      "color": "hands",
+      "build_days": 3,
+      "gpu_days": 1,
+      "tasks": [
+        {
+          "name": "I trained flow matching and plain regression on a 2-D toy with two valid routes round an obstacle: regression averages the routes and drives into the obstacle every time, while flow matching picks one route or the other.",
+          "weight": 1,
+          "status": "done",
+          "date": "2026-12-20",
+          "link": "assets/stage1-toy.png",
+          "link_text": "picture"
+        },
+        {
+          "name": "Re-run the toy over 5 random seeds and with longer training, to check that the toy's numbers are stable and not a fluke of one run.",
+          "weight": 0.5,
+          "status": "doing"
+        },
+        {
+          "name": "Write the code for a 36M-parameter policy (a small CNN image encoder and a transformer with a flow-matching head) that predicts the next 8 actions from a camera frame and an instruction.",
+          "weight": 1,
+          "status": "todo"
+        },
+        {
+          "name": "Train that small policy on Bridge to debug the data loading, action normalisation and flow-matching training on real data before the expensive model.",
+          "weight": 1,
+          "status": "todo"
+        },
+        {
+          "name": "Test the small policy in the simulator, check that its prediction error on held-out episodes beats always predicting the average action, and write the stage 1 note.",
+          "weight": 0.5,
+          "status": "todo"
+        }
+      ],
+      "short": "Flow matching"
+    },
+    {
+      "n": 2,
+      "name": "Base VLA: text-only Qwen3 + SigLIP 2 + action expert",
+      "color": "brain",
+      "build_days": 10,
+      "gpu_days": 9,
+      "tasks": [
+        {
+          "name": "I decided the stage 2 design: a text-only Qwen3-1.7B-Base language model, a SigLIP 2 vision encoder fine-tuned with the action losses, and a 0.45B flow-matching action expert, about 2.5B parameters in total.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-20",
+          "link": "#log-2026-12-20-design",
+          "link_text": "log"
+        },
+        {
+          "name": "Rewrite the plan and design documents so they describe the new stage 2 design instead of the old one.",
+          "weight": 1,
+          "status": "doing",
+          "progress": 0.8,
+          "note": "I wrote the new documents and will publish them with this page."
+        },
+        {
+          "name": "Write the stage 2 training code: the projector from SigLIP 2 into Qwen3, the action expert that reads every Qwen3 layer, the FAST action-token head, and the stop-gradient between them.",
+          "weight": 5,
+          "status": "todo"
+        },
+        {
+          "name": "Build the mix of about 100k image-text examples (VQAv2, Localized Narratives and object questions on Bridge frames) that teaches the text-only model to read images and keeps its language ability.",
+          "weight": 1.5,
+          "status": "todo"
+        },
+        {
+          "name": "Train for the first 5,000 steps and check in the simulator that the model scores clearly above zero (about 15% on the practice scenes); if it does not, something is broken and I fix it before training longer.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Try changes that raise SimplerEnv scores in published work: re-planning after every step, blending overlapping action chunks, image augmentation and action normalisation. I check each one on the practice scenes.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Keep training the same model to 20,000 to 50,000 steps or more on several 48 GB cards, checking the practice-scene score along the way, to get the highest score I can.",
+          "weight": 7,
+          "status": "todo"
+        }
+      ],
+      "short": "Base VLA"
+    },
+    {
+      "n": 3,
+      "name": "Video prediction: predict future frames",
+      "color": "imagine",
+      "build_days": 5,
+      "gpu_days": 4,
+      "tasks": [
+        {
+          "name": "Encode the camera frames 1 and 2 seconds ahead with the Wan 2.1 video encoder, so I can train the model to predict them.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Add a loss that makes the action expert also predict those future frames. I use this loss only in training, so it adds no cost when the robot runs.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Fine-tune the stage 2 model with this extra loss.",
+          "weight": 3.5,
+          "status": "todo"
+        },
+        {
+          "name": "Compare the result with the stage 2 model in the simulator and write the stage 3 note.",
+          "weight": 1.5,
+          "status": "todo"
+        }
+      ],
+      "short": "Video prediction"
+    },
+    {
+      "n": 4,
+      "name": "Subtask text: write the next subtask before acting",
+      "color": "voice",
+      "build_days": 4,
+      "gpu_days": 3,
+      "tasks": [
+        {
+          "name": "Prepare subtask labels for Bridge (such as \"pick up the carrot\") from the ECoT project, which annotated this dataset.",
+          "weight": 1.5,
+          "status": "todo"
+        },
+        {
+          "name": "Train the language model to write its next subtask as text before the action expert produces the actions.",
+          "weight": 1.5,
+          "status": "todo"
+        },
+        {
+          "name": "Fine-tune the stage 3 model with this subtask text.",
+          "weight": 2.5,
+          "status": "todo"
+        },
+        {
+          "name": "Compare the result with the stage 3 model in the simulator and write the stage 4 note.",
+          "weight": 1.5,
+          "status": "todo"
+        }
+      ],
+      "short": "Subtask text"
+    },
+    {
+      "n": 5,
+      "name": "Value model: learn from good and bad attempts",
+      "color": "judge",
+      "build_days": 7,
+      "gpu_days": 5,
+      "tasks": [
+        {
+          "name": "Run the model about 2,400 times in the simulator on practice tasks that I keep separate from the test tasks, and keep both the successes and the failures.",
+          "weight": 3,
+          "status": "todo"
+        },
+        {
+          "name": "Train a value model that looks at any moment of a run and predicts how many steps are left until success.",
+          "weight": 2.5,
+          "status": "todo"
+        },
+        {
+          "name": "Use the value model to score how much better than usual each recorded action was (its advantage), and give that score to the action expert as an input.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Fine-tune the stage 4 model with these scores, and at test time ask it for highly scored actions.",
+          "weight": 3,
+          "status": "todo"
+        },
+        {
+          "name": "Compare the result with the stage 4 model in the simulator and write the stage 5 note.",
+          "weight": 1.5,
+          "status": "todo"
+        }
+      ],
+      "short": "Value model"
+    },
+    {
+      "n": 6,
+      "name": "Final evaluation and write-up",
+      "color": "accent",
+      "build_days": 3,
+      "gpu_days": 2,
+      "tasks": [
+        {
+          "name": "Run the full simulator test on every stage's final model and publish the result of every test episode.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Write up what each stage changed in the score, and what a before-and-after comparison without control runs cannot show.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Release the training code, the model weights and the training-run data.",
+          "weight": 1,
+          "status": "todo"
+        }
+      ],
+      "short": "Final eval"
+    }
+  ]
+}

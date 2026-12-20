@@ -1,213 +1,198 @@
 # Plan
 
-**Changed on 20 December 2026:** the brain is now a bigger model, Qwen3-VL-2B, and the whole model is about 2.6 billion parameters in place of about 460 million. Stage 2, the budgets and the table of our choices below have been updated. The reasons and the new cost estimate are in [docs/decisions.md](docs/decisions.md). Some other passages still give hours that were worked out for the smaller design, and each one says so.
+**Changed on 20 December 2026:** stage 2 is now one base model in which a text-only language model (Qwen3-1.7B-Base) learns to see through a pretrained SigLIP 2 vision encoder and to act through an action expert, about 2.5 billion parameters in all. The old stage 6 is merged into stage 2 and the old stage 7 is now stage 6. Each stage now trains one model, with no control runs for now. Stage 2 aims for the highest score we can reach, and the budgets and the timeline are re-priced in days from the speed measured in the stage-0 pilot, which also showed that testing fits on 11 GB cards. The reasons are in [docs/decisions.md](docs/decisions.md).
 
-This is the plan for the whole project, written after four rounds of research and review. Nothing in it has been run yet. Every hour, size and score in this file is an estimate until the first measurements come in, and it is labelled as one. Where this file and [docs/decisions.md](docs/decisions.md) disagree, the decisions file is right and this file should be fixed.
+This is the plan for the whole project. Only the stage-1 toy and a memory and speed pilot have been run. Every other time, size and score in this file is an estimate until it is measured, and it is labelled as one. Where this file and [docs/decisions.md](docs/decisions.md) disagree, the decisions file is right and this file should be fixed.
 
-## What changed since the first draft
+## How the plan works
 
-The first draft planned to train and test everything in LIBERO, a simulated robot arm with its own recorded demonstrations. Two things changed.
+We train on BridgeData V2, a public set of about 53,000 recordings of a small real robot arm doing kitchen-table tasks, each with a camera video, the arm's movements and, for most of them, a written instruction. We test in SimplerEnv, a simulator that rebuilds the same robot and the same kind of table, with a real photo of the lab pasted behind it. Ready-made "thinking" labels exist for this dataset, which stage 4 needs.
 
-First, the training data is now real. We train on BridgeData V2, a public set of about 53,000 recordings of a small real robot arm doing kitchen-table tasks, each with a camera video, the arm's movements and, for most of them, a written instruction. We test in SimplerEnv, a simulator that rebuilds the same robot and the same kind of table, with a real photo of the lab pasted behind it, so a model trained on real video sees something familiar. This matters because there are ready-made "thinking" labels for this dataset, which stage 4 needs, and because a toy simulator turned out to be too easy to tell models apart.
+Stage 2 trains one **base model**, for as long as it keeps improving. Every later idea is added as a fine-tune, a shorter extra round of training that starts from the previous stage's checkpoint. Each new checkpoint is compared with the previous one on the same test.
 
-Second, the way each idea is tested changed. The first draft retrained the whole model from the start for every idea, which the research priced at well over a thousand hours on large graphics cards. Now we train one **parent** model once. Every later idea is added as a short fine-tune, which means a short extra round of training that starts from the parent's weights. Each fine-tune has a **twin**: a second fine-tune that starts from the same parent, sees the same data in the same order, uses the same random noise and runs for the same number of steps, but leaves the idea out. Comparing the twins shows what the idea changed, and the plan needs about fifty times fewer hours on large graphics cards (an estimate).
+A before-and-after comparison like this cannot show what caused a change. The later model differs in the added idea, but also in extra training steps, extra data and chance. To show cause, each idea needs a **control run**: a second fine-tune from the same checkpoint, with the same data and steps, that leaves the idea out. We first make things work, and run these ablations later. Until then, a control run is added only when a spare 48 GB card is free to run it at the same time.
 
 ## What every stage produces
 
 1. **A note** in `notes/` that explains the idea in plain words, says what π1 did, says what we did, and says what we are unsure about.
-2. **Code** that runs from one command.
+2. **Code** that runs from one command, in the stage's folder under `stages/`.
 3. **A picture** that shows the idea working or failing.
-4. **A number**: usually the difference between the two twins on the fixed test, with a confidence interval, which is the range the difference could plausibly move within just by chance.
+4. **A number**: the new checkpoint's score next to the previous checkpoint's, on the same starting states, with a confidence interval, which is the range the difference could plausibly move within just by chance.
 
-A stage is finished when all four exist and the note says plainly what the result cannot show.
+A stage is finished when all four exist and the note says plainly what the result cannot show. The logging every training run must write is listed in [docs/decisions.md](docs/decisions.md), section 4.
 
 ## The fixed test
 
-Every model is tested in the same way, so the numbers can be compared.
+Every model is tested in the same way, so the numbers can be compared. The full rules are in [docs/evaluation.md](docs/evaluation.md).
 
 ### What the robot is asked to do
 
-The test happens in a simulator, so no real robot is needed. The core of it is four standard tasks that every published paper on this robot uses: put the spoon on the towel, put the carrot on the plate, stack the green block on the yellow block, and put the eggplant in the basket. Each task starts from 24 fixed layouts of the objects. The robot gets 60 steps, which is 12 seconds at five steps a second (120 steps for the eggplant). It succeeds only if the task is done at the last step.
+The core of the test is four standard tasks that every published paper on this robot uses: put the spoon on the towel, put the carrot on the plate, stack the green block on the yellow block, and put the eggplant in the basket. Each task starts from 24 fixed layouts of the objects. The robot gets 60 steps, which is 12 seconds at five steps a second (120 steps for the eggplant). It succeeds only if the task is done at the last step.
 
 On top of that we run:
 
-- **The main comparison set:** 576 fixed starting layouts, made of the four standard tasks with the objects placed at random inside the usual area, plus our own tasks. Both twins are run from exactly the same 576 layouts, and we compare them layout by layout. Counting the layouts where one twin succeeds and the other fails is a much more sensitive test than comparing two averages. It can see a difference of about 10 percentage points between two models. It cannot reliably see a difference of 5 (an estimate from the research).
-- **Chained tasks:** 14 short chains from the LADDER SimplerEnv-Long suite, such as "put everything on the plate" or "put everything except the eggplant on the plate". We record whether the chain finished and how many of its goals were done.
-- **Extra tasks:** about 10 single-step tasks we build from objects the simulator already has, such as putting a new object on a familiar target, or picking the right object out of several.
+- **The main comparison set:** 576 fixed starting layouts, made of the four standard tasks with the objects placed at random inside the usual area, plus our own tasks. Each new checkpoint and the previous one are run from exactly the same 576 layouts and compared layout by layout. Counting the layouts where one succeeds and the other fails is a much more sensitive test than comparing two averages. It can see a difference of about 10 percentage points. It cannot reliably see a difference of 5 (an estimate from the research).
+- **An instruction check:** a few scenes where the same layout is run with different instructions, such as "put the carrot on the plate" and "put the carrot on the towel" with both targets present. It checks that the model follows the words. It is needed because SimVLA 2.0 scores 91.7% on the standard tasks with no language model at all, which suggests that those tasks barely test language.
+- **Chained tasks:** 14 short chains from the LADDER SimplerEnv-Long suite, such as "put everything on the plate". We record whether the chain finished and how many of its goals were done.
+- **Extra tasks:** about 10 single-step tasks we build from objects the simulator already has.
 
 ### Two copies of the simulator, never mixed
 
-There are two versions of this simulator. The four standard tasks run in the original SimplerEnv, because only that version can be compared with published tables. Everything else runs in a newer, faster copy of the same robot built on ManiSkill 3.0.1, which we can extend with new tasks. The two give slightly different numbers for the same model, so their results always go in separate columns and are never averaged together.
+The four standard tasks run in the original SimplerEnv, because only that version can be compared with published tables. Everything else runs in a newer, faster copy of the same robot built on ManiSkill 3.0.1, which we can extend with new tasks. The two give slightly different numbers for the same model, so their results always go in separate columns and are never averaged together.
 
-### Settings that are fixed before anything is trained
+### Rules
 
-- The model looks at one camera and predicts the next eight small moves, then carries out four of them before looking again.
-- Only the final checkpoint of each training run is tested. We never pick the best-looking checkpoint afterwards.
-- No decision about training (how long, which setting) is made from test scores. Such decisions use the validation data or the separate practice tasks.
+- The model looks at one camera. How many moves it predicts, how many it carries out before looking again, and whether overlapping predictions are blended are chosen once in stage 2 on practice layouts, then fixed before any test score of our base model is taken.
+- No decision about training (how long, which setting, which checkpoint) is made from test scores. Such decisions use the validation data or the separate practice layouts.
 - Every episode's result is published, not just the averages.
 - The camera cannot move while the real photo is in the background, because the photo only lines up from one viewpoint. Camera changes are tested only with the photo removed, and those results are labelled as less realistic.
 
 ### Practice tasks and test tasks are kept apart
 
-Stage 5 needs the robot to practise in the simulator. Practice happens only on 8 practice tasks, only from layouts numbered 1100 and up, and never with objects that appear in the test. One committed list says which task is which, and the collection code refuses to run on a test task. Without this rule, a model could simply learn the test.
+Tuning happens only on 8 practice tasks, on layouts numbered 1000 to 1099. Stage 5 collects practice runs only on the same tasks, from layouts numbered 1100 and up, and never with objects that appear in the test. One committed list says which task is which, and the collection code refuses to run on a test task. Without this rule, a model could simply learn the test.
 
 ### Checking the test before trusting it
 
-Before any of our models is tested, we check the testing pipeline on someone else's model. The public open-pi-zero model reports an average of 68.4% on the four standard tasks. First, its own testing script, run on our setup, must reproduce that within 6 points. Then our own testing code, run on the same model, must match that result within 3 points. If either step fails, the problem is in our setup, not in our models, and nothing else is tested until it is fixed.
+Before any of our models is tested, we check the testing pipeline on someone else's model. The public open-pi-zero model reports an average of 68.4% on the four standard tasks. First, its own testing script, run on our setup, must reproduce that within 6 points. Then our own testing code, run on the same model, must match that result within 3 points. If either step fails, the problem is in our setup, and nothing else is tested until it is fixed.
 
 ### Why some published scores above 90% are not comparable with ours
 
-Some recent papers report more than 90% on these same four tasks. Most of those use a much easier rule: the robot gets 1,200 steps (four minutes instead of twelve seconds), and an episode counts as a success the first moment the task is done, even if the robot then knocks the carrot off the plate. One small policy scored 94.8% after being trained on simulator demonstrations recorded next to the test itself. Under the standard rule we use, a good model trained only on BridgeData scores about 50 to 70%. So a score of 40% here is not "bad compared with 95%". It is a different test.
+Some papers report more than 90% on these same four tasks. Many use a much easier rule: the robot gets 1,200 steps, and an episode counts as a success the first moment the task is done, even if the robot then knocks the carrot off the plate. SimVLA 2.0 reports 91.7%, but its code patches the simulator, switching the arm to absolute hand positions and moving the camera and robot pose of the eggplant scene. Under the standard rule we use, a good model trained only on BridgeData scores about 50 to 70%.
 
 ## The stages
 
-Hours are given for two kinds of graphics card: a large one with 48 GB of memory, and a small one with 11 GB. All hours are estimates with a low and a high figure. "Steps" means rounds of training, and "batch" means how many examples the model sees in each round, so "5,000 steps at a batch of 256" means about 1.3 million examples.
+"Steps" means rounds of training, and "batch" means how many examples the model sees in each round, so "5,000 steps at a batch of 256" means about 1.3 million examples. Cards are described by memory: a 48 GB card and an 11 GB card. Times for stage 2 and later are worked out from the pilot's speeds, which were measured on a stand-in of the same size with random data, so real training will be somewhat slower.
 
-### Stage 0: data, simulators and the pipeline check
+### Stage 0: set the table
 
-- **What gets built:** the three cluster tests (below, under "What could block the plan"); the data downloaded and stored as ordinary image files; the thinking labels joined to the right recordings; the validation split and three whole scenes held out; both simulators running; a script that replays a recorded demonstration in the simulator; and the open-pi-zero pipeline check.
-- **What you learn:** what a robot dataset contains (camera frames five times a second, an instruction, and actions written as small moves of the hand plus open or close), how a photo-backed simulator works, how much the test rules change a score, and why you reproduce someone else's number before trusting your own.
-- **Twins:** none. This stage builds the test.
+- **What gets built:** the three cluster tests (below, under "What could block the plan"); the data downloaded and stored as ordinary image files; the thinking labels joined to the right recordings; the validation split and three whole scenes held out; both simulators running; a script that replays a recorded demonstration in the simulator; the open-pi-zero pipeline check; and a memory and speed pilot for the stage-2 model. The pilot has run on a stand-in of the same size: everything trains on one 48 GB card when activations are recomputed, at 15.7 examples a second, and the model can be run for testing on an 11 GB card. Still open: the speed on four cards, an 8-bit optimiser, real data loading, and the new vision encoder.
+- **What you learn:** what a robot dataset contains, how a photo-backed simulator works, how much the test rules change a score, and why you reproduce someone else's number before trusting your own.
 - **Picture:** one recorded demonstration as a strip of frames with its seven action values plotted underneath, next to the first frame the simulator draws.
 - **Pass mark:** replaying recorded actions in the simulator follows the recorded hand path with a median error under 2 cm; the open-pi-zero model passes the two-step check above; and the label join matches at least 99.5% of recordings (expected from a sample).
-- **Hardware and hours (estimate):** 10 to 30 hours on small cards, plus 3 to 8 hours on a large card for the public model, which is too big for 11 GB.
-- **Later, if wanted:** the full sets of controlled changes (lighting, extra objects, reworded instructions, camera moves without the photo) and the long reserve chains, run once at the end.
+- **Time (estimate):** 10 to 30 hours on 11 GB cards, plus about half a day on a 48 GB card for the public model, which is too big for 11 GB.
 
 ### Stage 1: turning noise into motion
 
-- **What gets built:** first, a two-dimensional toy that runs in minutes on a laptop: a dot has to get round an obstacle, and there are two equally good ways round. A flow-matching model and a plain "predict the answer" model both learn from examples of both ways. Then a tiny robot policy of about 36 million parameters (a small image network plus a small transformer) trained on BridgeData.
-- **What you learn:** an action chunk, which is a short run of future moves predicted all at once; why predicting the average move fails when there are two good options (the average path goes straight into the obstacle); and flow matching, where the network starts from random noise and reshapes it into a sensible motion in about ten small steps.
-- **Twins:** none in the usual sense. The toy compares flow matching with plain prediction on the same examples. The tiny policy is compared with the simplest possible baseline, "always predict the average action".
+- **What gets built:** first, a two-dimensional toy: a dot has to get round an obstacle, and there are two equally good ways round. A flow-matching model and a plain "predict the answer" model both learn from examples of both ways. This toy is done. Next, a tiny robot policy of about 36 million parameters trained on BridgeData.
+- **What you learn:** an action chunk, which is a short run of future moves predicted all at once; why predicting the average move fails when there are two good options; and flow matching, where the network starts from random noise and reshapes it into a sensible motion in about ten small steps.
 - **Picture:** the flow model's dots going round the obstacle both ways while the plain model's dots go into it, and an action chunk forming out of noise over ten steps on a real BridgeData frame.
-- **Pass mark:** the tiny policy's error on held-out recordings beats the "average action" baseline. There is no simulator pass mark, because a policy this small is expected to score near zero in the simulator. Its simulator score is still run once, as a test of the testing code.
-- **Hardware and hours (estimate):** 3 to 10 hours on a small card, for 5,000 steps at a batch of 256 plus testing.
-- **Later, if wanted:** a second run that picks noise levels evenly instead of favouring the noisy end, to see why the published choice was made.
+- **Pass mark:** the tiny policy's error on held-out recordings beats the "always predict the average action" baseline. There is no simulator pass mark, because a policy this small is expected to score near zero. Its simulator score is still run once, as a test of the testing code.
+- **Time (estimate):** 3 to 10 hours on an 11 GB card, for 5,000 steps at a batch of 256 plus testing.
 
-### Stage 2: the parent, a language model with an action network
+### Stage 2: the base model, a text-only language model learns to see and act
 
-- **What gets built:** the parent model. Its "brain" is Qwen3-VL-2B, a ready-made vision-language model of about 2.1 billion parameters, from the same family π1 started from. All 28 of its language layers are kept, so it can already write text. Its "hands" are an action network of about 0.45 billion parameters with one layer for each brain layer, laid out like a published model of the same size (arXiv 2610.19825), that reads the brain's internal state and produces motion by flow matching. With **knowledge insulation**, the action network can read the brain, but its training signal is blocked from flowing back into the brain. The brain still learns about motion, through a small extra output that predicts rough versions of the actions written as text-like symbols (FAST tokens, a published way of doing this). Before any long run, a pilot of a few hundred steps measures whether this fits in a 48 GB card and how fast it trains.
-- **What you learn:** how a vision-language-action model is put together, and why you might protect the brain from the rough, noisy training signal of motor control.
-- **Twins:** the parent (with knowledge insulation) against a plain twin without it. Both start from one shared 1,000-step warm-up in which the brain is frozen, and then share the data order, the noise and the number of steps.
-- **Picture:** the model diagram; the test score after 1,000, 2,500 and 5,000 steps; and how well the brain still predicts ordinary text before and after training, for the plain twin and the insulated one. If insulation works as claimed, the insulated brain forgets less.
-- **Pass mark:** the parent must score clearly above zero in the simulator. The working figure is about 15% (our choice), measured on the practice layouts and not on the test tasks, so that the test is not used to make decisions. It should also beat stage 1 on the main comparison set. Two models near zero cannot differ, so everything later depends on this. If it fails, the parent is trained for longer before anything is built on it, and how much longer is decided from validation loss and the practice tasks, never from test scores. This stage is the checkpoint for the whole plan.
-- **Hardware and hours (estimate):** about 40 to 60 hours on a large card for each twin (5,000 steps at a batch of 256), so 80 to 120 for both, plus testing. Each run is longer than a single job is allowed to last, so saving and resuming must work first. If the large cards cannot be had for that long, the fallback is the first, smaller design (SmolVLM2-500M, about 460 million parameters in total), which was priced at 20 to 31 hours for both twins.
-- **Later, if wanted:** continue the parent to the standard 20,000 steps, which wastes nothing because the learning rate stays constant after warm-up; and train two more parents with different random seeds.
+- **What gets built:** one model with four parts. The **language model** is Qwen3-1.7B-Base, a model of 1.7 billion parameters that has only ever read text. The **vision encoder** is SigLIP 2 (large, 256-pixel version, about 0.3 billion parameters), already trained to match pictures with captions. A new **projector** turns its output into 64 tokens per frame that the language model can read. The **action expert** is a network of about 0.44 billion parameters, with one layer for each language-model layer, that reads the language model's internal state and produces motion by flow matching. With **knowledge insulation**, the action expert can read the language model, but its training signal is stopped from flowing back. The language model still learns about motion, through a small extra output that predicts rough versions of the actions written as text-like symbols (FAST tokens). The vision encoder is fine-tuned with the action losses at a low learning rate, which is our small version of π1's "action-native" vision. The whole model is about 2.5 billion parameters.
+- **Data:** all language-labelled Bridge training episodes, plus about 100,000 image-text examples mixed in on every other training step, so the language model learns to read images and keeps its text ability: 40,000 VQAv2 questions and 40,000 Localized Narratives captions, and about 20,000 "what objects are here?" questions built from our own Bridge frames.
+- **How it trains:** for about the first 1,000 steps the vision encoder and the language model are frozen and only the new parts learn. Then everything unfreezes, with a gentle ramp in learning rate. Details are in [docs/architecture.md](docs/architecture.md), section 6.
+- **The goal:** the highest score we can reach on the standard tasks. The work goes in three steps.
+  1. A first run of 5,000 steps. Go/no-go: it should reach about 15% (our choice) on the practice layouts, never the test tasks. If it falls short, we debug and train longer.
+  2. The cheap levers, each chosen on the practice layouts: re-planning after every step, blending overlapping chunks, chunk length, image augmentation (random crops and colour changes, for the gap between real and simulated images), and careful action normalisation.
+  3. The same run continues to 20,000 to 50,000 steps or more, with practice-layout scores checked along the way. Nothing is wasted, because the learning rate stays constant after the warm-up. The checkpoint that goes forward is chosen from validation loss and practice layouts.
+- **What you learn:** how a vision-language-action model is put together; how a language model that has only read text learns to read images; why you might protect it from the rough training signal of motor control; and how much the boring settings matter.
+- **Picture:** the model diagram; practice-layout score against training steps; sample frames with the predicted action chunk drawn against the true one; and simulator clips from each saved checkpoint.
+- **Pass mark:** the go/no-go check above, and a check that the language model really reads images: its answers to held-out image questions must beat the same model answering without the image.
+- **Time:** on one 48 GB card at the pilot's 15.7 examples a second, about 23 hours for 5,000 steps, 3.8 days for 20,000, and 9.4 days for 50,000 (measured on a stand-in with random data; real training will be somewhat slower). Four cards have not been measured; if they are about 3.5 times faster, as we guess, 50,000 steps take about 2.7 days. Training uses as many 48 GB cards as we can fairly get, up to four on one machine, with sharded training (FSDP) and chained jobs that resume across the two-day job limit. Our rough guess for the final score is 40 to 60%, unmeasured.
 
 ### Stage 3: imagining the future
 
-- **What gets built:** the action network is also trained to predict what the camera will see 1 and 2 seconds ahead. It does not predict raw pictures. A frozen, open video compressor (the Wan 2.1 compressor) squeezes each frame into a small grid of numbers, and the network predicts that grid, cut into 128 pieces. Video pieces may look at action pieces, but action pieces never look at video pieces, so at run time the video part can be switched off and the robot is no slower. The video loss has a fixed weight of 0.1 against the action loss. The brain stays frozen, because under knowledge insulation the video signal could not reach it anyway.
+- **What gets built:** the action expert is also trained to predict what the camera will see 1 and 2 seconds ahead. It does not predict raw pictures. A frozen, open video compressor (the Wan 2.1 compressor) squeezes each frame into a small grid of numbers, and the network predicts that grid, cut into 128 pieces. Video pieces may look at action pieces, but action pieces never look at video pieces, so at run time the video part can be switched off and the robot is no slower. The video loss has a fixed weight of 0.1 against the action loss. The language model stays frozen, because under knowledge insulation the video signal could not reach it anyway.
 - **What you learn:** what a world model is, what a video compressor does, and how a one-way rule inside the network makes the imagination a teacher only.
-- **Twins:** the video twin against a no-video twin. Both start from the parent and share about 300,000 frames that have been pre-compressed, the data order, the noise and 4,000 steps at a batch of 128.
+- **Compared with:** the stage-2 checkpoint. One fine-tune of 4,000 steps at a batch of 128 on about 300,000 pre-compressed frames.
 - **Picture:** real future frames next to predicted ones, alongside the lazy guess "the future looks like now"; and the video loss plotted against how noisy the actions were, which shows whether the video part actually uses the actions.
-- **Pass mark:** none for the comparison. This is one seed, and the research expects the faithful version to show little or no difference, because the published gains on this data came through a route that π1's design blocks. The checks must pass, though: with the video weight set to zero the result must match the no-video twin exactly, and switching video off at run time must leave the actions unchanged.
-- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 9 to 44 hours on small cards (compressing the frames 0.3 to 21, training both twins 7 to 19, testing 2 to 4). If a large card is free, one extra twin lets the video signal reach the brain, because that is the route behind the published gains; its hours are not yet estimated.
-- **Later, if wanted:** compress all frames instead of a subset; a no-video twin given the same extra computing time as the video twin, for a fairer comparison; predicting image features instead of compressed pixels.
+- **Checks:** with the video weight set to zero, the run must match a run without the video modules exactly; switching video off at run time must leave the actions unchanged; and the predicted future must beat "the future looks like now". The research expects little or no difference in score, because the published gains on this data came through a route that π1's design blocks.
+- **Time (estimate):** about 3 to 8 hours on a 48 GB card, from the pilot's speeds, plus compressing the frames on 11 GB cards (0.3 to 21 hours).
+- **Later, if wanted:** a version that lets the video signal reach the language model; compressing all frames instead of a subset.
 
 ### Stage 4: saying what you are about to do
 
-- **What gets built:** before acting, the brain writes one short field, `Subtask:`, such as "pick up the spoon". It is refreshed every 4 steps, each time the robot looks again. During training the text is dropped at random half the time, so the same model also works without it. The labels come from the Embodied Chain-of-Thought project, which wrote them for this dataset with another AI model.
+- **What gets built:** before acting, the language model writes one short field, `Subtask:`, such as "pick up the spoon", refreshed each time the robot looks again. During training the text is dropped at random half the time, so the same model also works without it. The labels come from the Embodied Chain-of-Thought project, which wrote them for this dataset with another AI model.
 - **What you learn:** why writing down the next step might carry over to new situations better than the motion itself; where training labels like these come from and how reliable they are; and how to join two datasets that share no common key, by matching a fingerprint of the arm's motion.
-- **Twins:** the text twin against a no-text twin. Both start from the stage-3 video model. The image encoder is frozen and the language layers train, because the brain has to learn to write. They share data, order, noise and 4,000 steps at a batch of 128.
-- **Picture:** a simulator run with the model's written subtask under each frame; and bars for text on, text off, and the no-text twin.
-- **Pass mark:** the written subtasks must match the held-out labels in at least 60% of cases, which shows the text is real before we ask whether it helps. All offline action measurements use the model's own decoded text, never the true labels, which would let it copy. The comparison itself has no pass mark (one seed). A "swap test", where we hand the model the wrong subtask and see whether it follows, is reported as a diagnostic.
-- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 12 to 33 hours on small cards.
+- **Compared with:** the stage-3 checkpoint, and the same stage-4 model with its text switched off at test time. One fine-tune of 4,000 steps at a batch of 128; the vision encoder is frozen and the language model trains, because it has to learn to write.
+- **Picture:** a simulator run with the model's written subtask under each frame.
+- **Pass mark:** the written subtasks must match the held-out labels in at least 60% of cases, which shows the text is real before we ask whether it helps. All offline action measurements use the model's own decoded text, never the true labels. A "swap test", where we hand the model the wrong subtask and see whether it follows, is reported as a diagnostic.
+- **Time (estimate):** about 3 to 8 hours on a 48 GB card, from the pilot's speeds.
 - **Later, if wanted:** a second, longer motion field ("move down and close the gripper"), closer to π1's motion-level thoughts.
 
 ### Stage 5: learning from good and bad attempts
 
-- **What gets built:** first, about 2,400 practice runs in the simulator, on practice tasks only, keeping both successes and failures. Then a **value model**, the judge, which looks at a moment of a recording and estimates how long it will take to finish from there, with failure counted as very long. In this version it is a small head trained on stored features from the frozen brain, with the data split in two so that each half is scored by a judge that never saw it. From the value model, every action in the data gets a rank from 0 to 1 that says how much better than usual it did. The policy is given that rank as an extra input during training. At run time we ask for a high rank.
-- **What you learn:** value ("how well will this go from here"), advantage ("this action did better than expected"), and how a model might end up better than the demonstrations it learned from without new experiments. Also why a judge can memorise whole episodes, and why the judge must never see the thinking text or the rough action tokens (both give away the action it is meant to judge).
-- **Twins:** a policy trained with the real ranks against a twin trained with the ranks shuffled at random. Both start from the stage-4 text model and share everything else, including the practice runs.
-- **Picture:** the value model's estimate over time for 10 successful and 10 failed runs; and success rate as the requested rank goes from 0 to 0.3, 0.6 and 0.9, with the shuffled twin's line beside it.
-- **Pass mark:** a check before any training: the lengths of the recordings must vary enough to carry a signal, because the ranks come from how long things take. The value model must then tell held-out successes from failures better than chance, and must not do much better on runs it trained on than on runs it did not. The comparison has no pass mark (one seed).
-- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 14 to 36 hours on small cards (practice runs 1 to 3, value model 5 to 13, policies 5 to 12, testing 3 to 8). The small-head value model may come in under this.
-- **Later, if wanted:** the version closer to π1, where the judge learns both "how good is this moment" and "how good is this action" jointly with the policy; and the scripted recordings in BridgeData, if the judge needs more variety.
+- **What gets built:** first, about 2,400 practice runs in the simulator, on practice tasks only, keeping both successes and failures. Then a **value model**, which looks at a moment of a recording and estimates how long it will take to finish from there, with failure counted as very long. In this version it is a small head trained on stored features from the frozen language model, with the data split in two so that each half is scored by a value model that never saw it. From the value model, every action in the data gets a rank from 0 to 1 that says how much better than usual it did. The policy is given that rank as an extra input during training. At run time we ask for a high rank.
+- **What you learn:** value ("how well will this go from here"), advantage ("this action did better than expected"), and how a model might end up better than the demonstrations it learned from. Also why a value model can memorise whole episodes, and why it must never see the thinking text or the rough action tokens (both give away the action it is meant to judge).
+- **Compared with:** the stage-4 checkpoint, and the same stage-5 model asked for ranks of 0, 0.3, 0.6 and 0.9. A control run with shuffled ranks is an ablation for later.
+- **Picture:** the value model's estimate over time for 10 successful and 10 failed runs; and success rate against the requested rank.
+- **Pass mark:** a check before any training that the lengths of the recordings vary enough to carry a signal. The value model must then tell held-out successes from failures better than chance, and must not do much better on runs it trained on than on runs it did not.
+- **Time (estimate):** about 3 to 8 hours on a 48 GB card for the policy, a few hours on 11 GB cards for the practice runs and the value head.
+- **Later, if wanted:** the version closer to π1, where the value model learns both "how good is this moment" and "how good is this action" jointly with the policy.
 
-### Stage 6: eyes trained for acting
+### Stage 6: the honest scorecard
 
-- **What gets built:** a ready-made image encoder (SigLIP 2, base size) is given 3,000 steps of extra training to predict robot actions from images, while being held close to its original self so it does not forget everything else. Then we freeze it and ask what its features know. A **probe** is a tiny network trained on top of a frozen encoder to see how well its features predict something, here the next robot moves on three scenes no model has seen. We probe five encoders: a random one, the original SigLIP 2, ours, DINOv2, and the encoder inside our brain. Finally, one small pair of policies tests whether any difference shows up in the simulator.
-- **What you learn:** what "action-native" training means, why an encoder trained to match pictures with captions might miss what a hand needs (where things are, how far, which way round), and what a probe can and cannot show.
-- **Twins:** the original encoder against the action-trained one, under identical probes; and the stage-1 tiny policy with each of the two encoders frozen inside it, sharing data, order, noise and 5,000 steps.
-- **Picture:** a bar chart of probe error for the five encoders, and two bars for the small policies.
-- **Pass mark:** none. This stage measures, it does not build on anything. It can show whether action training made the features better at predicting actions on scenes they never saw. It cannot say anything about π1's encoder, which was trained from scratch, and a win may be home advantage from training on pictures like the test ones.
-- **Hardware and hours (estimate):** 10 to 29 hours on small cards, or the encoder training on a large card in 2 to 6 hours. It can run alongside stage 5.
-- **Later, if wanted:** an encoder trained from scratch, as π1 did, which is expected to lose at our size; and a full model built on our encoder.
-
-### Stage 7: putting it together, honestly
-
-- **What gets built:** no new idea. The last model in the chain (parent, then video, then text, then ranks) is compared against a **control chain**: the parent continued for the same number of fine-tuning steps with nothing added. Optionally, both are also tested on a different simulated robot (the Google Robot) that never appeared in training.
-- **What you learn:** how to read a chain of small results, why gains from separate pieces need not add up, why small gains need many test episodes, and how to report the pieces that did not help.
-- **Twins:** the final model against the control chain. They share the parent and the total number of fine-tuning steps.
-- **Picture:** a staircase from the parent to each added idea, with the control chain beside it and a confidence interval on every step.
+- **What gets built:** no new idea. Every checkpoint of the chain (base model, then video, then text, then ranks) is tested on the full test, including the controlled changes and the camera test that run only here. Optionally, the final model is tested on a different simulated robot (the Google Robot) that never appeared in training.
+- **What you learn:** how to read a chain of before-and-after results, why they cannot say which idea caused a change, why small gains need many test episodes, and how to report the pieces that did not help.
+- **Picture:** a staircase from the base model through each added idea, with a confidence interval on every step.
 - **Pass mark:** none. The result is the write-up. The unseen robot is expected to score near zero; it is reported as a curiosity, along with how often the gripper at least grasped the object.
-- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 20 to 56 hours on small cards (8 to 20 training, 12 to 36 testing, including the optional unseen robot).
-- **Later, if wanted:** a leave-one-out table, where each idea is removed from the full model in turn; three seeds of the full model; a short fine-tune on the unseen robot's own data.
+- **Time (estimate):** testing only, on 11 GB cards, part of the 2 to 6 testing days in the budget.
+- **Later:** the ablations: a control chain trained for the same steps with nothing added, a control run for each idea, and more seeds.
 
 ## The honest limit of this approach
 
-Adding an idea as a short fine-tune to a model that has already learned answers a different question from training with the idea from the start. π1 trained everything together from the beginning. An idea added late may matter less, because the model's way of seeing the world has already formed. So when a fine-tuned idea shows no difference, that is weaker evidence against the idea than a no-difference result from full training would be.
+Adding an idea as a fine-tune to a model that has already learned answers a different question from training with the idea from the start. π1 trained everything together from the beginning. An idea added late may matter less, because the model's way of seeing the world has already formed.
 
-The stages are also chained. The text twins sit on top of the video model, and the rank twins on top of the text model, so each result means "given everything earlier", not "this idea alone".
+The stages are also chained. The text model sits on top of the video model, and the rank model on top of the text model, so each result means "given everything earlier", not "this idea alone".
 
-Finally, each twin is trained once, with one random seed. Training the same model twice with different seeds gives slightly different results, and on this test that spread can be as large as the effects we hope to see. One seed supports the statement "these two trained models differ by this much". It does not support "this idea helps". Every note uses the first wording.
+Each model is trained once, with one random seed, and compared with the checkpoint before it. That supports the statement "this checkpoint scores this much and the previous one scored that much". It does not support "this idea helps". Every note uses the first wording until the ablations are run.
 
-## Three budgets side by side
+## Budget
 
-| | Learning track (the plan) | Minimum credible comparison (optional) | Full research version (not planned) |
+| | Build (the plan) | Ablations (later) | Full research version (not planned) |
 |---|---|---|---|
-| What it adds | One parent, each idea as a short fine-tune beside a twin, one seed | The parent trained to full length plus two more parents with different seeds, and twins on each for three ideas only: video, text and ranks | Every stage trained from the start, three seeds each, the from-scratch image encoder, a leave-one-out table |
-| Hours on a 48 GB card (estimate) | roughly 160 to 330 | not re-priced | not re-priced |
-| Hours on an 11 GB card (estimate) | not re-estimated, smaller than before | not re-priced | not re-priced |
-| What it lets us claim | "These two trained models differ by this much", with a confidence interval, meaningful from about 10 points. Each idea shown working or failing, with diagnostics. | Effects that have the same sign across three parents, detectable from about 5 points. Still only about "added as a fine-tune". | Claims about each piece of the recipe, at this small size. |
+| What it adds | One base model trained long, each later idea as one fine-tune, compared with the previous checkpoint | A matched control run for each idea, then more seeds | Every stage trained from the start, three seeds each, a leave-one-out table |
+| 48 GB card-days (estimate) | about 5 to 7 with stage 2 stopped at 20,000 steps; about 11 to 14 at 50,000. Testing adds about 2 to 6 days on 11 GB cards | not priced | not priced |
+| What it lets us claim | Before-and-after scores on the same starting states, with confidence intervals. Each idea shown working or failing, with diagnostics. | "These two runs differ only in this idea, and their scores differ by this much." | Claims about each piece of the recipe, at this small size. |
 
-These hours changed on 20 December 2026, when the brain was changed to a bigger one. With the first, smaller design the three tracks were priced at 23 to 45, 138 to 235 and 1,600 to 3,000 hours on a 48 GB card, plus 85 to 255, 320 to 910 and 200 to 1,100 hours on an 11 GB card. How the new figure was worked out is in [docs/decisions.md](docs/decisions.md), section 1.
+How these figures were worked out is in [docs/decisions.md](docs/decisions.md), section 1. They start from the pilot's measured speed on a stand-in with random data; the speed on four cards and with real data is not measured yet. The calendar is likely to be set as much by the time it takes to write and debug the code as by card-days.
 
-The learning track is not a detour. Its parent is the first quarter of a full-length run and can be continued later with nothing wasted. Whether to go on to the minimum credible comparison is decided after stage 3. The calendar is likely to be set less by graphics-card hours than by the time it takes to write and debug the code, which the research estimates at about 6,300 new lines across all stages.
+## The first weeks
 
-## The first eight weeks
-
-Each week should end with a note or a section of one, a picture and a number. No dates are given, because nothing has been measured yet. This is the fast path. On a slow path, with long queues or one debugging loop per stage, each item from week 3 onwards slips by one to three weeks (an estimate).
+Each week should end with a note or a section of one, a picture and a number. This is the fast path. On one 48 GB card, stage 2 to 50,000 steps takes about 9.4 days at the pilot's speed, which fits inside weeks 6 to 8; on four cards it takes about 2.7 days (an estimate). Slow queues or debugging can push every item from week 4 onwards back by one to three weeks (an estimate).
 
 | Week | Note | Picture | Number |
 |---|---|---|---|
-| 1 | A "cluster facts" box for the stage-0 note: disk space, downloads, whether the simulator can draw, queue waits | The first frame the simulator draws (carrot on plate, arm over the real photo), or the exact error if it failed | Disk space allowed; can the simulator draw, yes or no; how long a short job waits for a large card; how many recordings the label join matched |
-| 2 | Stage-0 note draft, "How do you test a robot brain without a robot?", and the toy section of stage 1 | A demonstration strip with its seven action values; the two-dimensional toy, flow going round the obstacle both ways and plain prediction going into it | Replaying recorded actions in the simulator: median hand-position error (pass under 2 cm) |
-| 3 | Stage-1 note, "Turning noise into motion" | An action chunk forming from noise over ten steps on a real frame | The open-pi-zero reproduction against 68.4%; the tiny policy's held-out error against the "average action" baseline |
-| 4 | Stage-1 results; stage-2 note draft (how the model is built, and knowledge insulation) | A grid of stage-1 simulator frames, each labelled with how it failed | The tiny policy's score on the four standard tasks (expected 0 to 30%, an estimate); how many examples per second the parent trains at |
-| 5 | Stage-2 note, "Giving the robot a language model, and protecting it" | Score against training steps; the brain's text loss before and after, plain against insulated | The parent's score on the four standard tasks; insulated against plain on the main comparison set |
-| 6 | Stage-3 note draft: what a video compressor does | BridgeData frames squeezed and rebuilt by the compressor (is the spoon still visible?) | How faithfully 200 frames are rebuilt; how big and how slow the compressed cache is |
-| 7 | Stage-3 note, "Imagining the future to act better" | Real against predicted frames 1 and 2 seconds ahead, next to the "looks like now" guess | Video twin against no-video twin on the main comparison set, with its confidence interval |
-| 8 | Stage-4 note, "Saying what you are about to do" | A simulator run with the written subtask under each frame | How often the subtask matches the label; how often the model follows a swapped subtask; text on against text off |
+| 1 | A "cluster facts" box for the stage-0 note | The first frame the simulator draws, or the exact error if it failed | Disk space allowed; can the simulator draw; queue wait for a 48 GB card; the pilot's memory and examples per second (done) |
+| 2 | Stage-0 note draft, and the toy section of stage 1 (the toy is done) | A demonstration strip with its seven action values; the obstacle toy | Replaying recorded actions in the simulator: median hand-position error (pass under 2 cm) |
+| 3 | Stage-1 note, "Turning noise into motion" | An action chunk forming from noise over ten steps on a real frame | The open-pi-zero reproduction against 68.4%; the tiny policy's held-out error against the average-action baseline |
+| 4 | Stage-2 note draft: how a text-only language model learns to see | The model diagram | The step-0 checks; examples per second with real data, on one and on four cards |
+| 5 | The first 5,000-step run | Predicted against true action chunks on sample frames | Practice-layout score at 5,000 steps: go or no-go |
+| 6 | The levers, chosen on practice layouts | Simulator clips of practice runs | Practice-layout score for each lever setting |
+| 7 to 8 | Stage-2 note, "A text-only language model learns to see and act" | Practice-layout score against steps | The chosen checkpoint's score on the four standard tasks; the instruction check |
 
-After week 8, on the fast path, stage 5 takes about weeks 9 to 11, stage 6 about weeks 11 to 12 (it can run at the same time as stage 5), and stage 7 about weeks 12 to 14. These are estimates, not promises.
+After week 8, on the fast path, stage 3 takes about weeks 9 to 10, stage 4 about weeks 10 to 11, stage 5 about weeks 12 to 14, and stage 6 about week 15. These are estimates, not promises.
 
-## Things the paper does not say, and our choices
+## Things the report does not say, and our choices
 
-Each choice is flagged by where it came from: **from a source** (a published value for this exact setting or data), **copied from a different model** (a published value from a related model), or **our choice**.
+Each choice is flagged by where it came from: **from a source** (a published value for this exact setting or data), **copied from a different model**, or **our choice**.
 
 | What | What the π1 report says | Our choice | Where it came from |
 |---|---|---|---|
-| The language model | 8 billion parameters, started from a text-only Qwen3 model | Qwen3-VL-2B, a ready-made vision-language model from the same family, with all 28 language layers kept | Copied from a different model (arXiv 2610.19825, starVLA) |
-| The image encoder | Trained from scratch with action goals | The ready-made encoder inside Qwen3-VL-2B; stage 6 tests action training on a copy of SigLIP 2 | Our choice |
+| The language model | 8 billion parameters, started from a text-only Qwen3 model; it does not say whether the base or the chat version | Qwen3-1.7B-Base, text only, all 28 layers | From a source (text-only Qwen3); the size and the base version are our choice |
+| The vision encoder | Trained from scratch, with captioning, action, grounding and depth goals | SigLIP 2 (large, patch 16, 256 pixels), pretrained, fine-tuned with the action losses at 0.05 to 0.1 times the base learning rate | Copied from a different model (SimVLA 2.0) |
+| Joining the two | Not described | A new projector that merges 2 × 2 patches, giving 64 tokens per frame; no projector-only stage; the vision encoder and language model frozen for the first 1,000 steps | Copied from different models (Qwen3-VL's merger, Prismatic, SimVLA 2.0's code) |
 | Cameras and memory | Several cameras, plus the last five seconds | One fixed camera, current frame only, at its own 256 pixels | Our choice, forced by the data |
-| Size of the action network | Not given | 28 layers, width 1,024, about 0.45 billion parameters | Copied from a different model (arXiv 2610.19825) |
-| Length of an action chunk | Not given | Predict 8 moves (1.6 seconds), carry out 4, then look again | Our choice, following published setups for this robot |
+| Size of the action expert | Not given | 28 layers, width 1,024, about 0.44 billion parameters | Copied from a different model (arXiv 2610.19825) |
+| Length of an action chunk | Not given | Start with 8 moves (1.6 seconds), carry out 4; tuned on practice layouts in stage 2 | Our choice, following published setups for this robot |
 | Flow steps when running | Not given | 10 | Copied from a different model (open-pi-zero, SmolVLA) |
-| The rough action tokens | Used, tokenizer not named | The FAST tokenizer with 1,024 symbols, predicted by a small separate output on the brain | Copied from a different model (FAST), with our own simplification |
-| Training data mixed in to protect the brain | The knowledge insulation paper also trains on web image and text data | None: robot data only | Our choice |
-| Training length | Not given | The parent: 5,000 steps at a batch of 256. Each twin: 4,000 steps at a batch of 128 | Our choice |
+| The rough action tokens | Used, tokenizer not named | The FAST tokenizer with 1,024 symbols, predicted by a small separate output on the language model | Copied from a different model (FAST), with our own simplification |
+| Image-text data mixed into robot training | A mix of internet data, human video and robot data | About 100,000 examples (VQAv2, Localized Narratives, Bridge object questions), on every other step at a loss weight of 0.1 | Copied from a different model (NEO-VLA) for the schedule and weight; the mix is our choice |
+| Training length | Not given | The base model: 5,000 steps at a batch of 256, then continued to 20,000 to 50,000 or more. Each later fine-tune: 4,000 steps at a batch of 128 | Our choice; VLM4VLA trained for 50,000 steps on Bridge |
 | How far ahead the video prediction looks | A figure suggests about two future steps | Frames 5 and 10 steps ahead (1 and 2 seconds) | Our choice |
 | Which video compressor | A frozen Wan compressor, version not given | Wan 2.1, applied to single frames at 256 pixels | Our choice, following a published comparison |
-| Weight of the video loss against the action loss | Not given | 0.1, fixed | Copied from a different model (published video-and-action papers on this robot) |
+| Weight of the video loss | Not given | 0.1, fixed | Copied from a different model (published video-and-action papers on this robot) |
 | The video noise schedule | "Heavily skewed towards noise", no numbers | A fixed shift towards high noise | Copied from a different model (an open video-and-action model in LeRobot) |
 | Where the thinking text comes from | Not given | Labels from the Embodied Chain-of-Thought project, joined to our recordings by a motion fingerprint | From a source |
-| What the thinking text says | A task-level plan every second or two, and a motion-level thought about four times a second | One `Subtask:` field, refreshed every 4 steps | Our choice |
+| What the thinking text says | A task-level plan every second or two, and a motion-level thought about four times a second | One `Subtask:` field, refreshed at every re-plan | Our choice |
 | How often the text is dropped in training | Not given | Half the time | Copied from a different model (ECoT-Lite) |
-| The reward for the judge | Not given | Minus one per step, a large penalty for failure, no discounting of the future | Copied from a different model (π\*0.6) |
-| What the judge sees | Reportedly the same as the policy | Image, instruction and robot state only; never the thinking text or rough action tokens | Our choice |
-| Where the rank goes in | In the model's input, next to the prompt | Added to the action network's inputs, starting at zero so the first step changes nothing | Our choice |
+| The reward for the value model | Not given | Minus one per step, a large penalty for failure, no discounting of the future | Copied from a different model (π\*0.6) |
+| What the value model sees | Reportedly the same as the policy | Image, instruction and robot state only; never the thinking text or rough action tokens | Our choice |
+| Where the rank goes in | In the model's input, next to the prompt | Added to the action expert's inputs, starting at zero so the first step changes nothing | Our choice |
 | The rank asked for at run time | A figure shows 0.9 | Tested at 0, 0.3, 0.6 and 0.9; the default is picked on practice tasks only | From a source (the figure), then our choice |
-| Loss weights for the image encoder | Not given | Action matching 1, action prediction 0.25, staying close to the original 1 | Our choice |
 
 ## What could block the plan
 
@@ -215,30 +200,31 @@ Each choice is flagged by where it came from: **from a source** (a published val
 
 These are tested on day one, before anything large is downloaded.
 
-1. **Can the simulator draw images on machines with no screen?** Both simulators need the same graphics driver, so if this fails, all simulator testing is blocked. Fallbacks, in order: fix the driver configuration by hand; run the simulator inside a container; try the large-card machines, whose drivers may differ; test on a rented graphics card (roughly $10 to $80 for the whole learning track, an estimate from unverified prices); and, last, switch to a different simulator. Switching to LIBERO would lose the real data, its thinking labels and the matching simulator, and would cost a re-plan of two to four weeks (an estimate). While this is being solved, stages 1 and 2 can continue using offline measures.
-2. **How much disk space is allowed?** The learning track needs about 60 to 70 GB (an estimate). If less is available, frames are decoded from the compressed videos while training instead of stored, fewer frames are pre-compressed for stage 3, and the stage-6 probes use fewer frames.
+1. **Can the simulator draw images on machines with no screen?** Both simulators need the same graphics driver, so if this fails, all simulator testing is blocked. Fallbacks, in order: fix the driver configuration by hand; run the simulator inside a container; try the 48 GB-card machines, whose drivers may differ; test on a rented graphics card; and, last, switch to a different simulator, which would lose the real data, its thinking labels and the matching simulator. While this is being solved, stages 1 and 2 can continue using offline measures.
+2. **How much disk space is allowed?** The plan needs about 80 to 90 GB at the peak (an estimate, from [docs/data.md](docs/data.md)). If less is available, frames are decoded from the compressed videos while training instead of stored, and fewer frames are pre-compressed for stage 3.
 3. **Can the graphics-card machines download from the internet?** If not, downloads run on the login machine in pieces. This changes the workflow, not the plan.
 
-### Three early measurements that decide which version of the plan runs
+### Early measurements that decide how fast the plan runs
 
-- **How long the queue for large cards is.** If a short test job waits more than about two days, the parent is trained on a smaller share of a large card (slower, two to four extra days, an estimate) or, failing that, the plan falls back to the first, smaller design, which can train on 11 GB cards.
-- **Whether the 2.6 billion parameter model trains inside a 48 GB card, and how fast.** Training every weight needs an estimated 35 to 45 GB for the weights and the optimiser alone, so it will need a memory-saving trick, such as recomputing activations or training small adapters on the brain. A pilot of a few hundred steps decides which, and gives the first real speed figure.
-- **Whether the model can be run for testing on an 11 GB card.** If not, simulator testing also needs the large cards.
+- **How long the queue for 48 GB cards is, and how many we can fairly use at once.** This sets whether stage 2 runs on one card or on four.
+- **How fast the model trains on four cards, with real data, and with the new vision encoder.** The pilot measured one card on a same-size stand-in with random data: with activations recomputed, everything trains at 15.7 examples a second in 43.5 GB. Four-card speed with sharded training (FSDP), an 8-bit optimiser and real data loading are still to be measured.
+- **Testing on 11 GB cards** works: the stand-in ran one action chunk at full precision in 10.4 GB and 272 ms on an 11 GB card (measured).
 
 ### Other risks
 
-| Problem | Early sign | Fallback |
+| Problem | Early sign | What we do |
 |---|---|---|
-| The parent is too weak to compare against, near zero | Validation loss looks fine but test scores stay low | Work through a debugging checklist (gripper sign, rotation conversion, scaling of actions); train longer. Freezing the image encoder, which the 11 GB fallback needs, is known to cost a large share of the score. If the parent stays under about 10% even after 10,000 steps, later twins are judged on offline measures, and the notes say so. As a last resort, BridgeData could be joined by a second robot dataset, which would cost the unseen-robot test. |
-| Traps in the reference code: it builds a randomly started model by default; it multiplies the inputs by a scale the language model was never trained with; it freezes the last layer and output head the brain needs to write text; and it reuses one memory cache that gets changed in place | Each has its own test before any long run | Load the real starting weights and check them at step 0; set the scale to 1; unfreeze the layers needed for text; give each reader its own copy of the cache |
-| The cut-down brain cannot write usable text | The text pilot | Keep all 32 layers, at about 25% more computing per step (an estimate) |
-| The test is too noisy to see small effects | Confidence intervals wider than the differences | Report "no difference larger than this was detected", never "no difference"; the minimum credible comparison is the remedy |
-| Training jobs are cut off by the cluster's time limit, or resuming has a bug | A jump in the loss at the resume step | Save everything, including the data position and random state, every hour or two; test resuming on purpose in stage 1 |
-| Loading data is too slow and the card sits idle | The card is busy less than 60% of the time in the pilot | Frames are decoded once and stored as images in advance; use more loading workers |
-| The judge memorises episodes | It scores training runs much better than held-out ones | Frozen brain, early stopping, and the two-halves split in which each half is judged by a model that never saw it |
+| The language model never learns to read images | Accuracy on held-out image questions is no better than answering without the image; the action-token accuracy stays flat | Check that the image tokens reach the language model; train the projector longer while the rest is frozen; raise the vision encoder's learning rate from 0.05 to 0.1 times the base rate |
+| Unfreezing damages the pretrained vision encoder | A jump in the loss when the encoder unfreezes | A lower vision learning rate and a longer ramp |
+| The base model stays weak | Validation loss looks fine but practice-layout scores stay low | Work through a debugging checklist (gripper sign, rotation conversion, action scaling, image preparation); turn on the levers; train longer. If it stays under about 10% after 20,000 steps, later stages are judged on offline measures, and the notes say so |
+| A before-and-after gain is read as proof that an idea works | Not applicable | Every note uses the before-and-after wording; the ablations come later |
+| The test is too noisy to see small effects | Confidence intervals wider than the differences | Report "no difference larger than this was detected", never "no difference" |
+| Training jobs are cut off by the two-day limit, or resuming has a bug | A jump in the loss at the resume step | Save everything, including the data position and random state, every hour or two; test resuming on purpose in stage 1 |
+| Loading data is too slow and the cards sit idle | The cards are busy less than 60% of the time in the pilot | Frames are decoded once and stored as images in advance; use more loading workers |
+| The value model memorises episodes | It scores training runs much better than held-out ones | Frozen language model, early stopping, and the two-halves split |
 | Practice in the simulator inflates test scores | A jump on the standard tasks after stage 5 that the other test tasks do not show | The strict practice and test split; models that saw simulator data are reported separately |
-| The label join goes wrong, so text is attached to the wrong recording | More than 0.5% unmatched, or text changing a frame early or late | Make the join strict: equal lengths, a perfect motion match, each label used once. Unmatched recordings are dropped |
-| Licences | Not applicable | The simulator's photos and objects have conflicting licence statements, and one label set has no licence. None of these files is committed here. The repository holds only scripts that download and join them |
+| The label join goes wrong | More than 0.5% unmatched, or text changing a frame early or late | Make the join strict: equal lengths, a perfect motion match, each label used once. Unmatched recordings are dropped |
+| Licences | Not applicable | The simulator's photos and objects have conflicting licence statements, one label set has no licence, and the COCO images follow Flickr's terms. None of these files is committed here. The repository holds only scripts that download and join them |
 
 ## Plan of learning notes
 
@@ -248,52 +234,39 @@ Every note is written for a reader who knows roughly what a language model is an
 
 What π1 is and why it is built the way it is. See [notes/00-the-big-picture.md](notes/00-the-big-picture.md).
 
-### Note for stage 0: "How do you test a robot brain without a robot?"
+### Note for stage 0: "How do you test a robot policy without a robot?"
 
 - **Ideas:** what a robot dataset holds; how a simulator with a real photo pasted behind it works; why the step limit and the success rule move published scores by tens of points; why a few hundred test episodes can only tell apart models that differ by a lot; why you reproduce someone else's number first.
-- **Picture:** a demonstration strip with its action plot, next to a simulator frame.
-- **Questions to argue about:** Is a photo-backed simulator a fair test for a model trained on real video, when a simple model trained on real data scored 0% in it? Should anyone report "succeeded at some point", and if so, where?
+- **Questions to argue about:** Is a photo-backed simulator a fair test for a model trained on real video? Should anyone report "succeeded at some point", and if so, where?
 
 ### Note for stage 1: "Turning noise into motion"
 
-- **Ideas:** action chunks; why predicting the average fails when there are two good options; flow matching as reshaping noise into motion in a few steps; why the noise levels you train on matter; why low error on recordings does not mean success in the simulator.
-- **Picture:** the obstacle toy, and a chunk forming from noise over ten steps.
+- **Ideas:** action chunks; why predicting the average fails when there are two good options; flow matching as reshaping noise into motion in a few steps; why low error on recordings does not mean success in the simulator.
 - **Questions to argue about:** Why not just predict the average action? Is error on held-out recordings a useful stand-in for task success?
 
-### Note for stage 2: "Giving the robot a language model, and protecting it"
+### Note for stage 2: "A text-only language model learns to see and act"
 
-- **Ideas:** a vision-language model is an image encoder feeding a language model; the action network is a small second network that reads the brain; rough action tokens let the brain learn about motion in its own format; knowledge insulation as a one-way street; why boring training details such as shuffling and scaling can matter more than the design.
-- **Picture:** the model diagram, and the brain's text loss before and after training, plain against insulated.
-- **Questions to argue about:** If insulation stops the action signal reaching the brain, how does the brain learn anything about robots? Is a half-billion-parameter model's general knowledge worth protecting when we train on one robot dataset?
+- **Ideas:** a vision-language-action model is a vision encoder, a projector, a language model and an action expert; how a language model that has only read text learns to read image tokens; why the vision encoder is fine-tuned with the actions, as a small version of π1's "action-native" vision; rough action tokens let the language model learn about motion in its own format; knowledge insulation as a one-way street; why boring settings such as re-planning, augmentation and action scaling can matter more than the design.
+- **Questions to argue about:** If insulation stops the action signal reaching the language model, how does it learn anything about robots? How much image-text data does a language model need before it can see well enough to act?
 
 ### Note for stage 3: "Imagining the future to act better"
 
-- **Ideas:** a video compressor squeezes a picture into a small grid of numbers; predicting that grid 1 and 2 seconds ahead; the one-way rule that makes the imagination free at run time; why the video part is trained mostly on noisy inputs, which forces it to use the actions; why a fair comparison would also give the plain twin the same extra computing.
-- **Picture:** real against predicted future frames, and the twins' bars.
+- **Ideas:** a video compressor squeezes a picture into a small grid of numbers; predicting that grid 1 and 2 seconds ahead; the one-way rule that makes the imagination free at run time; why the video part is trained mostly on noisy inputs, which forces it to use the actions.
 - **Questions to argue about:** If the actions never see the predicted video, by what route can predicting video change the actions? Would predicting image features be a better target than compressed pixels?
 
 ### Note for stage 4: "Saying what you are about to do"
 
-- **Ideas:** subtask text and motion text; where the labels come from (another AI wrote them, and their quality varies); joining two datasets with no shared key by a motion fingerprint; dropping text in training so one model works with or without it; why words might carry over to new situations better than raw motions.
-- **Picture:** a simulator run with the written subtask under each frame.
+- **Ideas:** subtask text and motion text; where the labels come from (another AI wrote them, and their quality varies); joining two datasets with no shared key by a motion fingerprint; dropping text in training so one model works with or without it.
 - **Questions to argue about:** Is a label written by a model that sometimes never saw the picture worth learning from? Should thinking help on short pick-and-place tasks at all, or only on chains?
 
 ### Note for stage 5: "Learning from good and bad attempts"
 
-- **Ideas:** value as "how long until done from here", with failure counted as very long; advantage as "this action did better than expected"; the rank as a dial you set at run time; a judge can memorise episodes, and splitting the data stops it marking its own homework; practising in the same scenes as the test inflates scores.
-- **Picture:** success against the requested rank, with the shuffled twin's line.
+- **Ideas:** value as "how long until done from here", with failure counted as very long; advantage as "this action did better than expected"; the rank as a dial you set at run time; splitting the data stops a value model marking its own homework; practising in the same scenes as the test inflates scores.
 - **Questions to argue about:** Can you do better than your demonstrations using only stored data? On data that is almost all successes, is "faster" the same as "better"?
 
-### Note for stage 6: "Eyes trained for acting"
+### Note for stage 6: "The honest scorecard"
 
-- **Ideas:** an encoder trained on captions may miss where, how far and which way round; contrastive learning, which pulls matching pairs together and pushes others apart, here with images and action chunks as the pairs; probes as a way of asking what frozen features know; published differences between encoders shrink a lot once the encoder is fine-tuned inside a policy; a win on BridgeData pictures may be home advantage.
-- **Picture:** the probe bar chart.
-- **Questions to argue about:** If fine-tuning erases differences between encoders, does the encoder matter? What result would count as evidence for "action-native" rather than "trained on the same kind of pictures"?
-
-### Note for stage 7: "Putting it together, honestly"
-
-- **Ideas:** reading a chain of fine-tunes against a control chain; paired tests and confidence intervals, with the rules fixed before looking; why small gains need many test episodes; what this track could not show, and what the larger budgets would add; reporting what did not help.
-- **Picture:** the staircase plot, with the control chain beside it.
+- **Ideas:** reading a chain of before-and-after results; why they cannot show cause, and what the ablations would add; paired tests and confidence intervals, with the rules fixed before looking; reporting what did not help.
 - **Questions to argue about:** Should gains from separate pieces add up when combined? What would convince a sceptic that our numbers are not tuned to the test?
 
 ## Open choices
@@ -304,9 +277,6 @@ Each has a default, so that work is never blocked.
 |---|---|
 | Licence for the code | Apache-2.0, the same as LeRobot, which this builds on |
 | Add a second robot dataset | No. BridgeData only, which also keeps the Google Robot unseen |
-| Go on to the minimum credible comparison after the learning track | Decide after stage 3 |
+| When to start the ablations | Once the chain works end to end |
 | Finish on a real arm | Decide after stage 5 |
-| Keep 16 language layers or all 32 | 16, unless the text pilot shows they cannot write usable text |
-| Keep knowledge insulation on after stage 2 | On, as in π1, even if it costs a few points; the gap is reported |
-| Run the extra stage-3 twin that lets video reach the brain | Yes, if a large card is free |
-| Test on the unseen Google Robot in stage 7 | Yes, reported as a curiosity |
+| Test on the unseen Google Robot in stage 6 | Yes, reported as a curiosity |

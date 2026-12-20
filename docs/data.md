@@ -1,6 +1,6 @@
 # Data
 
-> **Changed on 20 December 2026.** The brain is now a bigger model, Qwen3-VL-2B (see [decisions.md](decisions.md), section 3). The dataset, the labels and the splits in this document did not change. The lines that depend on the model have been updated: which weights are downloaded, the image size, and the token counts that must be measured again.
+> **Changed on 20 December 2026.** The model is now a text-only language model (`Qwen/Qwen3-1.7B-Base`) with a SigLIP 2 vision encoder ([decisions.md](decisions.md), section 3), so the weights to download changed. Stage 2 adds an image-text mix of about 100,000 examples (R13, R14 and the new built file D7, step P12). The old stage-6 items (probe encoders, probe sets, the feature cache and the stretch data) are removed, because that stage is merged into stage 2. Later stages train one model each, with no control runs, and the stage numbers follow the new list. The Bridge data, the labels and the splits did not change.
 
 This document is the data plan for the project. It lists every dataset and file the project uses, the order in which they are processed, how the reasoning labels are attached to the robot episodes, the exact text formats the model trains on, how many episodes each stage uses, how the simulator data is collected, and what may and may not appear in this public repository.
 
@@ -33,36 +33,37 @@ This document is the data plan for the project. It lists every dataset and file 
 - **Join**: matching each IPEC episode to its entry in the label files.
 - **JPEG**: a lossy image format. **AV1**: the video format the IPEC copy uses.
 - **VAE (variational autoencoder)**: a network that compresses an image into a small grid of numbers (a "latent") and can decode it back. Stage 3 uses the frozen Wan 2.1 video VAE to turn future frames into prediction targets.
-- **Simulator**: SimplerEnv and its ManiSkill 3 copy, physics simulators with a digital twin of the Bridge robot and table (see decisions.md section 5). **Rollout**: one episode run by a policy in the simulator.
+- **Simulator**: SimplerEnv and its ManiSkill 3 copy, physics simulators with a simulated copy of the Bridge robot and table (see decisions.md section 5). **Rollout**: one episode run by a policy in the simulator.
 - **Value model**: the part of stage 5 that predicts how soon an episode will succeed from a given frame. **Advantage**: how much better an action turned out than the value model expected.
 - **FAST tokens**: coarse action tokens: a robot action chunk written as a short sequence of discrete codes, so a language model can predict it like text.
 - **11 GB card, 48 GB card**: the two kinds of graphics card (GPU) the plan uses. **Login machine**: the shared entry machine of the compute cluster, used for downloads only. **Job**: a program run on a cluster machine through the scheduler (Slurm).
-- **Learning track**: the version of the plan this project follows (decisions.md section 1).
+- **Image-text mix**: about 100,000 image-and-text examples mixed into stage-2 training so the language model learns to read images (decisions.md section 2).
+- **The plan**: the current build phase in decisions.md section 1, in which each stage trains one model.
 
 ---
 
 ## 1. Manifest
 
-"First stage" is the earliest stage that needs the item; stage 0 is setup. "Track" says whether the learning track needs the item (**needed**) or not (**optional**, with the condition that would make it needed). Sizes are as downloaded, in decimal gigabytes (GB).
+"First stage" is the earliest stage that needs the item; stage 0 is setup. "Track" says whether the plan needs the item (**needed**) or not (**optional**, with the condition that would make it needed). Sizes are as downloaded, in decimal gigabytes (GB).
 
-### 1a. Downloads the learning track needs
+### 1a. Downloads the plan needs
 
 | # | Item | Exact repository name | Licence | Size | What it is for | First stage | Track |
 |---|---|---|---|---|---|---|---|
 | R1 | BridgeData V2, IPEC copy: the `image_0` camera only, plus the `data/` and `meta/` folders | Hugging Face dataset `IPEC-COMMUNITY/bridge_orig_lerobot` (include `meta/*`, `data/*`, `videos/*/observation.images.image_0/*`) | Card says Apache-2.0; the underlying Bridge data is CC BY 4.0 [card] | 11.69 GB (videos 11.34, data 0.35, meta 0.006) [card] | All robot training: 53,192 episodes, 1,893,026 frames, 5 frames per second | 0 | needed |
-| R2 | ECoT reasoning features | Hugging Face dataset `Embodied-CoT/embodied_features_bridge`, file `embodied_features_bridge.json` | MIT [card] | 1.40 GB [card] | The join fingerprint (move primitives); the fallback subtask for 172 episodes | 0 | needed |
+| R2 | ECoT reasoning features | Hugging Face dataset `Embodied-CoT/embodied_features_bridge`, file `embodied_features_bridge.json` | MIT [card] | 1.40 GB [card] | The join fingerprint (move primitives); the fallback subtask for 172 episodes; the object boxes for the stage-2 object questions | 0 | needed |
 | R3 | Steering labels | Hugging Face dataset `Embodied-CoT/steering_features_bridge`, all 4 JSON files | **None stated** [card] | 0.23 GB [card] | The stage-4 subtask label (main source); the map from label index to original episode used by the join | 0 | needed |
 | R4 | Wan 2.1 VAE weights | `Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, subfolder `vae/` (or file `Wan2.1_VAE.pth` in `Wan-AI/Wan2.1-T2V-1.3B`) | Apache-2.0 [card] | 0.51 GB [card] | Encoding future frames into stage-3 targets | 0 (cache), 3 (use) | needed |
-| R5 | Model weights and tokenizer | `Qwen/Qwen3-VL-2B-Instruct`; `physical-intelligence/fast` | Apache-2.0 for both [card] | about 4.3 GB [est: 2.13B parameters at 2 bytes each]; FAST is small (not measured) | The stage-2 model; token counts; FAST tokens | 2 (token check in 0) | needed |
-| R6 | Stage-1 and stage-6 encoders | `google/siglip2-base-patch16-256` (text embeddings for stage 1, encoder for stage 6); ResNet-18 ImageNet weights from torchvision | SigLIP2: Apache-2.0 [card]. ResNet-18 weights: licence not checked [unchecked] | SigLIP2 about 1 GB [est]; ResNet-18 small (not measured) | Stage-1 tiny policy; stage-6 encoder fine-tune | 1 | needed |
+| R5 | Model weights and tokenizers | `Qwen/Qwen3-1.7B-Base`; `google/siglip2-large-patch16-256`; `physical-intelligence/fast` | Apache-2.0 for all three [card] | about 3.4 GB for the language model [est: 1.72B parameters at 2 bytes each]; the SigLIP 2 file also holds a text tower and is not measured; FAST is small (not measured) | The stage-2 model; token counts; FAST tokens | 2 (token check in 0) | needed |
+| R6 | Stage-1 encoders | `google/siglip2-base-patch16-256` (text embeddings for stage 1); ResNet-18 ImageNet weights from torchvision | SigLIP2: Apache-2.0 [card]. ResNet-18 weights: licence not checked [unchecked] | SigLIP2 about 1 GB [est]; ResNet-18 small (not measured) | Stage-1 tiny policy | 1 | needed |
 | R7 | Simulator assets for the Bridge scenes (ManiSkill 3) | ManiSkill asset id `bridge_v2_real2sim` (Hugging Face `haosulab/ManiSkill_bridge_v2_real2sim`) plus the `widowx250s` robot asset | **Sources disagree** (section 9.3): ManiSkill README says CC BY-NC 4.0; the asset repository's card says MIT. Treated as CC BY-NC 4.0 | 0.08 GB, plus a small robot asset | All simulator testing; stage-5 rollouts | 0 | needed |
 | R8 | Original SimplerEnv and its assets | SimplerEnv (code MIT) with the ManiSkill2 real-to-sim assets (Apache-2.0) [card]. Which copy is used for the published-score comparison is set in decisions.md section 5 | as stated | not measured | The four standard tasks, comparable with published tables | 0 | needed |
 | R9 | LADDER code and assets | GitHub `insait-institute/ladder` at commit `eeddf1b` | MIT; its assets keep their own licences [card] | about 0.16 GB | The 14 chained test tasks from SimplerEnv-Long | 0 | needed |
 | R10 | open-pi-zero Bridge checkpoint | Hugging Face `allenzren/open-pi-zero`, file `bridge_beta_step19296_2024-12-26_22-30_42.pt` | MIT [card] | 11.77 GB [card] | The pipeline check: reproduce its 68.4% average before testing our own model | 0 | needed; can be deleted after the check |
-| R11 | Probe encoders for stage 6 | DINOv2-B (repository id to confirm, `facebook/dinov2-base` [unchecked]) | Apache-2.0 [unchecked] | not measured | Comparison bar in the stage-6 probe chart | 6 | needed |
-| R12 | A small general-image probe set | CIFAR-100 (a suggestion from the research, not a decision) | not checked | small (not measured) | Checks whether stage-6 fine-tuning made the encoder forget general features | 6 | needed if stage 6 runs its forgetting check |
+| R13 | VQAv2 question-answer pairs, 2 of 22 shards | Hugging Face dataset `HuggingFaceM4/the_cauldron`, config `vqav2` | Annotations CC BY 4.0; Cauldron prompts CC BY 4.0; COCO images follow Flickr's terms [card] | about 1.2 GB for about 40,000 pairs [est: about 20,000 pairs and 0.61 GB per shard] | Stage-2 image-text mix | 2 | needed |
+| R14 | Localized Narratives captions, about 40,000 rows | `HuggingFaceM4/the_cauldron`, config `localized_narratives` | CC BY 4.0; the images keep their own terms (COCO, Flickr30k, ADE20K, Open Images) [card] | about 4.4 GB [est: about 0.11 MB per row] | Stage-2 image-text mix | 2 | needed |
 
-### 1b. Files the project builds (learning track)
+### 1b. Files the project builds
 
 | # | Item | Built by | Licence it inherits | Size | What it is for | First stage | Track |
 |---|---|---|---|---|---|---|---|
@@ -71,12 +72,10 @@ This document is the data plan for the project. It lists every dataset and file 
 | D3 | Cached text embeddings for stage 1 | step P7 | ours | under 0.1 GB [est: 19,974 instructions × 768 numbers × 4 bytes ≈ 61 MB] | Stage-1 text conditioning | 1 | needed |
 | D4 | Wan 2.1 latent cache, about 300,000 frames, 16 × 32 × 32 in 16-bit floats | step P8 | derived from Bridge | about 10 GB (300,000 × 32,768 bytes ≈ 9.8 GB) | Stage-3 targets | 3 | needed |
 | D5 | Simulator rollouts, about 2,400 episodes | section 7 | renders of the R7 assets (treated as non-commercial) | about 2.6 GB [est, section 7.6] | Stage-5 value model and advantage fine-tune | 5 | needed |
-| D6 | Value and advantage tables | stage 5 | ours | under 0.5 GB [est] | Stage-5 policy twins | 5 | needed |
-| D7 | Stage-6 feature cache for the small downstream pair | stage 6 | derived | about 7 GB [est: 16 pooled tokens per frame, 300,000 frames] | Stage-6 downstream comparison | 6 | needed; delete after use |
+| D6 | Value and advantage tables | stage 5 | ours | under 0.5 GB [est] | Stage-5 policy fine-tune | 5 | needed |
+| D7 | Bridge object questions: about 20,000 "what objects are here?" pairs, answered with object lists from the ECoT boxes, from training episodes only | step P12 | MIT (labels) and CC BY 4.0 (Bridge frames, read from D1) | under 0.1 GB [est: text only; the frames stay in D1] | Stage-2 image-text mix | 2 | needed |
 
-Two caches are not sized yet, because their format is decided in the model documents, not here. Both need a decision before they are built:
-- **Version-1 value-head features.** The version-1 value model is a small head trained on stored features of the frozen model (decisions.md section 3). Stored unpooled (64 image tokens plus the state token at width 960, 16-bit), that is about 125 KB per frame [est: 65 × 960 × 2 bytes], or about 165 GB for all training frames. They must be pooled or limited to a subset.
-- **Stage-6 probe features** for five encoders on about 150,000 training frames and the 79,675 held-out-scene frames. The size depends on pooling.
+One cache is sized in the model document, not here: the **version-1 value-head features** for stage 5, pooled to 18 vectors of width 2,048 per frame, about 21 to 33 GB depending on how many frames are kept, deleted after labelling ([architecture.md](architecture.md), section 9.2).
 
 ### 1c. Optional downloads and builds
 
@@ -84,17 +83,15 @@ Two caches are not sized yet, because their format is decided in the model docum
 |---|---|---|---|---|---|
 | O1 | RoboArena real policy rollouts | Hugging Face `RoboArena/DataDump_07-17-2026` (10,783 episodes) | MIT [card]; **contains evaluator email addresses** | 21.67 GB [card] | Only if the stage-5 value model fails its real-versus-simulator check, or its success-versus-failure score on real data is too low. Personal-data rules in section 9.2 apply. |
 | O2 | Bridge validation split (original TensorFlow Datasets release, validation shards only) | the BridgeData release site, `bridge_dataset/1.0.0/` | CC BY 4.0 | 15.4 GB [measured] | An extra real test set of 6,872 episodes. Not planned. |
-| O3 | The rest of the Wan latent cache | built like D4 | derived | about 52 GB more (62.0 GB for all 1,893,026 frames) | If stage 3 is extended beyond the learning track. About 46 GB would cover all instruction-labelled training and validation frames [est]. |
+| O3 | The rest of the Wan latent cache | built like D4 | derived | about 52 GB more (62.0 GB for all 1,893,026 frames) | If stage 3 is extended to all frames. About 46 GB would cover all instruction-labelled training and validation frames [est]. |
 | O4 | Scripted-episode success labels | step P11 | ours | under 0.1 GB [est] | Only if the stage-5 value model needs more variety (decisions.md section 2) |
 | O5 | LADDER container image | LeRobot EnvHub `INSAIT-Institute/LADDER-SimplerEnv-Long` | MIT | about 11 GB | Only if the native LADDER install fails |
 | O6 | YCB object assets | ManiSkill `mani_skill2_ycb.zip` | YCB originals CC BY 4.0 [unchecked]; ManiSkill's packaging treated as non-commercial | 0.03 GB | Only if the banana test task is built |
-| O7 | Caption and instruction data for the stretch version of stage 6 | `liuhaotian/LLaVA-Pretrain`; `liuhaotian/LLaVA-Instruct-150K` (`llava_v1_5_mix665k.json`) plus its image sources; RefCOCO annotations; `Lin-Chen/ShareGPT4V`; `allenai/pixmo-points`; `HuggingFaceTB/SmolLM2-360M` | mixed web-image terms and OpenAI terms on generated text [unchecked]; ShareGPT4V CC BY-NC [unchecked]; PixMo ODC-BY; SmolLM2 Apache-2.0 | about 27 + 51 + 0.5 + 30 GB [unchecked], plus about 1 GB of weights | Only if the stretch version of stage 6 (building a vision-language model around our encoder) is attempted |
-| O8 | General probe sets for the stretch version of stage 6 | NYU Depth v2 (labelled), ADE20K, ImageNet-1k validation plus 10% of train | research-only terms; **ImageNet: non-commercial, no redistribution** [unchecked] | about 2.8 + 0.9 + 21 GB [unchecked] | Only for the stretch stage 6 |
-| O9 | Large caption set for a from-scratch encoder | `apple/DataCompDR-12M` or CC12M, fetched by URL at 256 px | per-image terms | about 180 GB [est: 12M × 15 KB] | Only if the from-scratch encoder (a stretch goal) is attempted |
 
 ### 1d. Not used
 
-- **The Google Robot (Fractal / RT-1) dataset**, so that robot stays never-trained-on for the stage-7 curiosity test.
+- **The Google Robot (Fractal / RT-1) dataset**, so that robot stays never-trained-on for the stage-6 curiosity test.
+- **Other image-text sets considered for the stage-2 mix:** `liuhaotian/LLaVA-Pretrain` (a 27 GB all-or-nothing archive of short web captions), the PixMo sets (images are URLs to fetch one by one), `Lin-Chen/ShareGPT4V` (CC BY-NC, text written by GPT-4V) and RoboVQA (about 87 GB of video from other robots).
 - **DROID** and **human video**. Possible later additions. If DROID is ever added, its `collector_id` and `building` fields are personal or location data and are dropped on arrival.
 - **`matCercola18/lerobotv2_bridge_ecot`**. Despite its name, its text columns are not ECoT text; they are wrong, and it covers only 9,996 episodes [measured].
 - **The full 132 GB TensorFlow Datasets copy of Bridge.** The join makes it unnecessary. It stays as the fallback if the join fails (section 4.7).
@@ -104,16 +101,13 @@ Two caches are not sized yet, because their format is decided in the model docum
 
 | Group | Items | Disk |
 |---|---|---|
-| Learning-track downloads | R1–R12 | about 28 GB plus a few unmeasured small items [est]. Without the open-pi-zero checkpoint, about 16 GB. |
-| Learning-track built files | D1–D7 | about 52–60 GB [est] |
-| **Learning track, peak** | everything above | **about 80–88 GB** [est] |
-| Learning track after clean-up | delete the AV1 videos once the JPEG store passes its checks (−11.34 GB), the open-pi-zero checkpoint after the pipeline check (−11.77 GB), and D7 after stage 6 (−7 GB) | about 50–58 GB [est] |
-| Optional, excluding the stretch stage 6 | O1–O6 | about 100 GB if all were taken [est]; realistically none |
-| Optional, stretch stage 6 | O7–O9 | about 135 GB, or about 315 GB with O9 [est] |
+| Downloads | R1–R10, R13, R14 | about 33 GB plus a few unmeasured items, such as the SigLIP 2 file [est]. Without the open-pi-zero checkpoint, about 21 GB. |
+| Built files | D1–D7 | about 45–53 GB [est] |
+| **Peak** | everything above | **about 80–88 GB** [est] |
+| After clean-up | delete the AV1 videos once the JPEG store passes its checks (−11.34 GB) and the open-pi-zero checkpoint after the pipeline check (−11.77 GB) | about 57–65 GB [est] |
+| Optional | O1–O6 | about 100 GB if all were taken [est]; realistically none |
 
-The decisions file gives about 60–70 GB for the data of the learning track. The sums here differ in two ways. The peak also counts the open-pi-zero checkpoint and the stage-6 cache, which are needed only for a short time. The clean-up line deletes the raw videos, which the decisions file keeps; with them kept, the steady state is about 61–69 GB, in line with the decisions file.
-
-Not counted above: Python environments, about 15–25 GB [est], and model checkpoints, about 6 GB each for a 0.5-billion-parameter model with its optimiser state [est].
+Not counted above: Python environments, about 15–25 GB [est], and model checkpoints. A stage-2 checkpoint that can resume training holds the weights and the optimiser state, about 36 to 40 GB [est: about 2.5B parameters at about 16 bytes, less for the frozen word table]. A weights-only copy in 16-bit is about 5 GB [est]. Keep the last two resumable checkpoints and weights-only copies of the checkpoints that are tested, which adds roughly 100 GB or more [est].
 
 ---
 
@@ -124,12 +118,14 @@ Everything lives under one root folder on the cluster's shared filesystem, writt
 ```
 $DATA_ROOT/raw/ipec/                      R1 as downloaded (videos deleted after P4 passes)
 $DATA_ROOT/raw/labels/                    R2, R3
-$DATA_ROOT/raw/weights/                   R4, R5, R6, R10, R11
+$DATA_ROOT/raw/image_text/                R13, R14
+$DATA_ROOT/raw/weights/                   R4, R5, R6, R10
 $DATA_ROOT/raw/sim_assets/                R7, R8, R9
 $DATA_ROOT/datasets/bridge_jpeg/          D1 and the label columns of D2
   meta/episode_table.parquet  splits.json  env_map.csv  stats.json
   data/chunk-XXX/episode_XXXXXX.parquet
 $DATA_ROOT/datasets/bridge_latents/       D4 plus its index
+$DATA_ROOT/datasets/bridge_objects/       D7
 $DATA_ROOT/datasets/sim_rollouts/         D5 (practice tasks only)
 $DATA_ROOT/datasets/sim_value_holdout/    evaluation-only rollouts (section 7.2), never read by a training loader
 $DATA_ROOT/derived/join/                  the join table and its log
@@ -153,7 +149,7 @@ The training loader is our own code. It reads the Parquet files and JPEG bytes d
 ### P1. Download
 
 - **Where:** login machine, or a job if compute machines can reach the internet (section 10, Q2). **Time:** under 1 hour at 10 MB/s or more [est]. **Disk:** about 28 GB.
-- **Input:** R1–R11. For R1:
+- **Input:** R1–R10, R13 and R14. For R1:
   ```
   huggingface-cli download IPEC-COMMUNITY/bridge_orig_lerobot --repo-type dataset \
     --include "meta/*" "data/*" "videos/*/observation.images.image_0/*" \
@@ -172,7 +168,7 @@ These are small checks that would quietly break everything later if they were wr
 - **Do and check:**
   1. **The LeRobot version.** The IPEC copy is LeRobot format v2.0. Current LeRobot releases (0.4 and later) read only format v3.0, and the 0.3 releases read v2.1, so no current LeRobot release can load this copy directly [card]. We therefore use our own loader and do not try to make the JPEG store LeRobot-compatible. If LeRobot's tools are ever wanted, the store would have to be converted to v3.0; this is not planned.
   2. **The decoder.** Decoding episode 0's `image_0` video gives exactly 26 frames, equal to the length of its Parquet file.
-  3. **The aspect ratio.** Bridge was recorded at 640 × 480 and stored at 256 × 256. Simulator frames are also rendered at 640 × 480 and resized to 256 × 256 for the model. That is only correct if Bridge squashed the frame rather than cropping its centre. Compare a Bridge frame of a known scene with a simulator frame of its digital twin, both at 256 × 256, and decide. A wrong guess distorts every test image.
+  3. **The aspect ratio.** Bridge was recorded at 640 × 480 and stored at 256 × 256. Simulator frames are also rendered at 640 × 480 and resized to 256 × 256 for the model. That is only correct if Bridge squashed the frame rather than cropping its centre. Compare a Bridge frame of a known scene with a simulator frame of its simulated copy, both at 256 × 256, and decide. A wrong guess distorts every test image.
 
 ### P3. Label join
 
@@ -215,7 +211,7 @@ Section 4 explains the join in full. This is the processing step.
 | `fold` | `hash(ECoT key) mod 2` on training episodes, for the stage-5 cross-fitting | |
 
 - **Rules for `test_env`:** never hold out a `toysink` scene, or any scene that looks like the photographs the simulator uses as backgrounds; the policy needs those scenes in training. The 18 scripted folders carry no scene name: view one first frame per folder, and if one shows a held-out scene, move its episodes to `test_env` too.
-- **Uses:** `val` gives every stage's validation loss and the stage-4 text accuracy. `test_env` gives the stage-6 probes and an out-of-distribution action error. Policy success is tested only in the simulator.
+- **Uses:** `val` gives every stage's validation loss and the stage-4 text accuracy. `test_env` gives an out-of-distribution action error. Policy success is tested only in the simulator.
 - **Checks:** no scene group appears in both `test_env` and `train` or `val`; the split table has one row for every episode left after the join.
 
 ### P6. Normalisation statistics
@@ -248,17 +244,17 @@ Section 4 explains the join in full. This is the processing step.
 
   The episode table (`meta/episode_table.parquet`) gets: episode index, `src` (`bridge_teleop` or `bridge_scripted`), normalised instruction, whether there is an instruction, length `L`, environment key, scene group, split, fold, `traj_idx`, and `success` (1 for teleoperated episodes; unknown for scripted ones).
 
-  The ECoT gripper pixel position and object boxes, and the motion text of section 5.4, are not built in the learning track. They can be added later by the same step.
+  The ECoT object boxes are used only for the stage-2 object questions (step P12). The ECoT gripper pixel positions and the motion text of section 5.4 are not built. They can be added later by the same step.
 - **Text embeddings for stage 1:** one SigLIP2 text embedding per distinct instruction, cached (D3).
 - **Checks:**
   1. The episode-0 unit test of section 4.6 passes.
   2. 1,298,818 frames carry a steering subtask before splits [measured].
-  3. The subtask field averages about 9 tokens, with the 95th percentile at about 14 [measured with the SmolLM2 tokenizer, for the first design. The brain now uses Qwen3-VL's tokenizer, so these counts must be measured again in stage 0].
+  3. The subtask field averages about 9 tokens, with the 95th percentile at about 14 [measured with the SmolLM2 tokenizer, for the first design. The language model now uses the Qwen3 tokenizer, so these counts must be measured again in stage 0].
 
 ### P8. Wan 2.1 latent cache, about 300,000 frames
 
 - **Where:** 11 GB-card jobs. **Time:** 0.3–21 GPU-hours [est; the wide range is because the speed and the safety of 16-bit precision are not yet measured]. **Disk:** about 10 GB.
-- **Which frames:** about 9,000 training episodes from the stage-2 training set, chosen at random by whole episode and stratified by task, plus the frames of a fixed sample of validation episodes for the stage-3 validation loss (proposal: 300 episodes, about 10,000 frames [est]). Both stage-3 twins use exactly this subset.
+- **Which frames:** about 9,000 training episodes from the stage-2 training set, chosen at random by whole episode and stratified by task, plus the frames of a fixed sample of validation episodes for the stage-3 validation loss (proposal: 300 episodes, about 10,000 frames [est]). The stage-3 fine-tune uses exactly this subset.
 - **Input:** the JPEG store, so the policy and the video targets see the same pixels.
 - **Encode:** each frame as its own one-frame video; pixels mapped from 0 … 1 to −1 … 1; take the centre (mode) of the VAE's output distribution; normalise each of the 16 channels with the Wan 2.1 channel constants from the VAE's configuration.
 - **Output:** memory-mappable arrays of shape [frames, 16, 32, 32] in 16-bit floats, plus an index table (episode, frame, row).
@@ -291,6 +287,21 @@ Scripted episodes are not used before stage 5, and in stage 5 only if the value 
 - **Where:** CPU job and laptop. **Disk:** negligible.
 - **Output:** `scripted_success.parquet` with episode index, rule features, hand label, `success ∈ {1, 0, unknown}` and the label's source.
 
+### P12. The image-text mix (stage 2)
+
+Any time before stage 2.
+
+- **Where:** login machine for R13 and R14; a CPU job for D7. **Time:** under 2 hours [est]. **Disk:** about 6 GB [est].
+- **VQAv2 (R13):** download 2 of the 22 `vqav2` shards and keep about 40,000 question-answer pairs.
+- **Localized Narratives (R14):** download enough `localized_narratives` shards for about 40,000 rows.
+- **Bridge object questions (D7):** for about 20,000 frames drawn from `train` episodes only (never `val` or `test_env`), read the ECoT `bboxes` at raw step `j + 1` and write one question, such as "What objects are on the table?", answered with the list of object names. Object lists only: no boxes, no gripper positions and no subtask text, so that stage 4 stays a clean test (decisions.md section 2).
+- **Format:** one table per source with an image reference (a row of the Cauldron file, or an episode and frame of D1), the question or caption prompt, and the answer.
+- **Checks:**
+  1. The row counts are about 40,000, 40,000 and 20,000.
+  2. No D7 frame comes from a `val` or `test_env` episode.
+  3. Look at 20 random examples from each source, with their images.
+  4. A held-out slice of each source (proposal: 1,000 examples) is kept apart for the stage-2 check that the language model reads images.
+
 ### Summary
 
 | Step | Where | Time [est] | New disk [est] |
@@ -307,6 +318,7 @@ Scripted episodes are not used before stage 5, and in stage 5 only if the value 
 | P9 loader test | 11 GB-card job | 15 min | none |
 | P10 rollouts | 11 GB-card jobs | 1–3 GPU-h | about 2.6 GB |
 | P11 scripted labels (if needed) | CPU job, laptop | minutes plus about 2 h of labelling | negligible |
+| P12 image-text mix | login machine, CPU job | under 2 h | about 6 GB |
 
 ---
 
@@ -417,9 +429,9 @@ ECoT's own training code paired its frames with labels one step too early. Copyi
 <64 image tokens> Task: put small spoon from basket to tray\n <state token>
 ```
 
-The model then predicts the 8-action chunk `action[5 : 13]` in two ways: the action network predicts it by flow matching, and the language model predicts it as FAST tokens through its own small output head (decisions.md section 3). The FAST tokens are not written as text in the sequence and need no delimiter words.
+The 64 image tokens come from the vision encoder's 256 patch tokens, merged 2 × 2 by the projector. The model then predicts the 8-action chunk `action[5 : 13]` in two ways: the action network predicts it by flow matching, and the language model predicts it as FAST tokens through its own small output head (decisions.md section 3). The FAST tokens are not written as text in the sequence and need no delimiter words.
 
-### 5.3 Stage 4, learning-track form: one `Subtask:` field
+### 5.3 Stage 4: one `Subtask:` field
 
 ```
 <64 image tokens> Task: put small spoon from basket to tray\n <state token>
@@ -439,7 +451,7 @@ Subtask: grasp the spoon in the basket\n
 
 ### 5.4 Later, if wanted: the motion text
 
-The learning track does not use this field. Its rules are kept here so it can be added later without new research. It is computed by `motion.py` from the actions alone, so it covers every frame.
+The current plan does not use this field. Its rules are kept here so it can be added later without new research. It is computed by `motion.py` from the actions alone, so it covers every frame.
 
 **Format, added after the subtask:**
 ```
@@ -458,7 +470,7 @@ Motion: <hand>; <motion phrase>\n
   - The value model never sees it, because it would reveal the action.
 - **Worked example (frame 5).** `Motion: gripper open; move down 3 cm, close gripper` [measured].
 
-### 5.5 Stage 5, learning-track form
+### 5.5 Stage 5
 
 **No new prompt text.** The prompt is the same as in stage 4. Two extra inputs go only to the action network, as numbers added to its tokens, never as text: the advantage rank `q` and the source tag `src` ∈ {`bridge_teleop`, `bridge_scripted`, `sim_rollout`, `null`}. A tag written into the prompt would leak into everything the language model computes, including what the value model reads.
 
@@ -474,7 +486,7 @@ Motion: <hand>; <motion phrase>\n
 - The rank `r` is the position of a frame's advantage among all frames of the same source (and, for simulator data, the same task), scaled to 0 … 1.
 - Cross-fitting: two value models, each trained on one fold and used to label the other, so no frame is labelled by a model that trained on it.
 - During training, `q` is drawn from the rank: with probability 0.25 it is 0; otherwise it is a random fraction of `r`.
-- **The shuffled twin** gets the same `q` values randomly permuted among frames of the same source, so it sees the same numbers with the link to action quality broken.
+- **A shuffled-rank control run,** an ablation for later, would get the same `q` values randomly permuted among frames of the same source, so it sees the same numbers with the link to action quality broken.
 
 **Stored per frame after labelling:** `g`, advantage, rank `r`, fold. Teleoperated episodes without an instruction are not in stage 5.
 
@@ -503,10 +515,10 @@ For contrast, a simulator episode that times out at 60 steps, seen from step 10:
 ### 6.2 Who is left out, and why
 
 - **Episodes without an instruction (14,532, 27%)** stay out of stages 1–4 (decisions.md section 2). The published Bridge results that set the stage-2 pass bar trained on instruction episodes, and an empty-prompt group would add a second, different kind of input for little gain. ECoT's machine-invented task text is never used as an instruction.
-  - The **5,858 teleoperated** ones are not used anywhere in the learning track. In stage 5 they have no task to compare speeds within.
+  - The **5,858 teleoperated** ones are not used anywhere in the plan. In stage 5 they have no task to compare speeds within.
   - The **8,674 scripted** ones are used only if the stage-5 value model needs more variety, after step P11.
 - **Unmatched episodes** are dropped from everything (section 4.7).
-- **`test_env` (2,523 episodes, 79,675 frames)** never trains anything. It is used for stage-6 probes and the out-of-distribution action error.
+- **`test_env` (2,523 episodes, 79,675 frames)** never trains anything. It is used for the out-of-distribution action error.
 - **`val` (about 2,027 episodes)** never trains anything.
 
 ### 6.3 What each stage uses [est after splits]
@@ -516,13 +528,11 @@ Training-split estimates: the 38,660 instruction episodes, minus about 2,513 in 
 | Stage | What it trains on | Episodes | Frames | Samples seen (steps × batch) |
 |---|---|---|---|---|
 | 1 tiny policy | Instruction episodes, training split | about 34,700 | about 1.18M | 5,000 × 256 = 1.28M per run, about 1.1 passes |
-| 2 parent and plain twin | The same set | about 34,700 | about 1.18M | 1.28M each |
-| 3 video twins | The latent subset: about 9,000 of the stage-2 episodes | about 9,000 | about 300,000 (including a validation slice) | 4,000 × 128 = 512,000 each, about 1.7 passes |
-| 4 subtask twins | The stage-2 set; the field is present when a label exists | about 34,700 (about 34,500 with a steering label) | about 1.18M | 512,000 each, under half a pass |
+| 2 base model | The same set, plus the image-text mix (about 100,000 examples) on every other step | about 34,700 | about 1.18M | 1.28M for the first 5,000 steps; 5.12M to 12.8M if continued to 20,000 to 50,000 steps, about 4 to 11 passes [est] |
+| 3 video fine-tune | The latent subset: about 9,000 of the stage-2 episodes | about 9,000 | about 300,000 (including a validation slice) | 4,000 × 128 = 512,000, about 1.7 passes |
+| 4 subtask fine-tune | The stage-2 set; the field is present when a label exists | about 34,700 (about 34,500 with a steering label) | about 1.18M | 512,000, under half a pass |
 | 5 value model | Stage-2 set (all successes) plus the rollouts; scripted episodes only if needed | about 34,700 + 2,400 | about 1.18M + up to 144,000 | 3,000 × 128 = 384,000 per model |
-| 5 policy twins | The same mix, with ranks | as above | as above | 512,000 each |
-| 6 encoder and probes | Training frames for the fine-tune and probes; `test_env` for probe testing | | about 150,000 training + 79,675 `test_env` frames for probes | encoder 3,000 × 128–256 |
-| 7 control chain | As stages 3–5 | | | two extra fine-tunes |
+| 5 policy fine-tune | The same mix, with ranks | as above | as above | 512,000 |
 | Validation (all stages) | `val` with an instruction | about 1,446 | about 49,000 | |
 
 **A check on whether stage 5 has a signal.** The advantage idea needs episodes of the same task to vary in length. Over the 399 instructions with at least 5 episodes (17,547 episodes), the median spread of episode length (standard deviation divided by mean) is 0.131 [measured], just above the 0.1 level below which differences are mostly noise. It is rechecked on the frozen splits before any stage-5 compute is spent.
@@ -554,7 +564,7 @@ One committed file, `task_registry.yaml`, lists every simulator task with its cl
 
 | Class | Contents | Rollouts for training | Used for |
 |---|---|---|---|
-| `test` | The 4 standard tasks (in both simulators, at any layout); our test single-step tasks 3, 6, 7, 8, 10, 12, 14, 15, 17, 18, 19, 21, 23, 24 and 26; all 54 LADDER SimplerEnv-Long tasks; our chains C1, C2, C5, C6, C8 and C9 | never | testing only |
+| `test` | The 4 standard tasks (in both simulators, at any layout); our test single-step tasks 3, 6, 7, 8, 10, 12, 14, 15, 17, 18, 19, 21, 23, 24 and 26; all 54 LADDER SimplerEnv-Long tasks; our chains C1, C2, C5, C6, C8 and C9; the instruction-check scenes (evaluation.md section 4.9) | never | testing only |
 | `practice` | The 8 tasks in section 7.1 | yes, layouts 1100 and up only | rollouts; tuning on layouts 1000–1099 (the **dev split**) |
 | `value_holdout` | "put the sponge on the towel" and "put the spoon into the yellow basket" | never | checking that the value model works on tasks it never saw. Neither collection nor any test suite may use them |
 
@@ -575,9 +585,9 @@ One committed file, `task_registry.yaml`, lists every simulator task with its cl
 
 ### 7.3 Policies and noise (proposed)
 
-The learning track collects about 2,400 episodes, against about 8,300 in earlier drafts. The split below scales the earlier design down and is a proposal, not a decision:
+The plan collects about 2,400 episodes, against about 8,300 in earlier drafts. The split below scales the earlier design down and is a proposal, not a decision:
 
-- **Policies:** three checkpoints from the chain: the stage-2 parent, the stage-3 video twin and the stage-4 subtask twin.
+- **Policies:** three checkpoints from the chain: the stage-2, stage-3 and stage-4 checkpoints.
 - **Noise:** Gaussian noise of 0, 0.15 or 0.3 times the Bridge action standard deviation, added to each executed action.
 - **Pilot:** 10 episodes per (checkpoint, noise level, task): 3 × 3 × 8 × 10 = **720 episodes**.
 - **Main collection:** for each task, choose the cells with 20–70% success (mixed outcomes teach the value model most) and collect 210 more episodes per task: **1,680 episodes**. If no cell reaches that range, use the closest ones and record it. Pilot episodes are kept, marked `phase=pilot`.
@@ -668,9 +678,7 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | open-pi-zero checkpoint (R10) | MIT | Free to use. |
 | Model weights R4, R5, SigLIP2 | Apache-2.0 | Free to use with notice. |
 | RoboArena (O1) | MIT | Usable, but contains personal data (section 9.2). |
-| ShareGPT4V (O7) | CC BY-NC [unchecked] | **No commercial use.** Stretch stage 6 only. |
-| LLaVA data (O7) | Mixed web-image terms plus OpenAI terms on generated text [unchecked] | Research use; **no redistribution**. |
-| ImageNet (O8) | Non-commercial research; **no redistribution** [unchecked] | Probes only; never store anything derived from it in the repository. |
+| VQAv2 and Localized Narratives through The Cauldron (R13, R14) | Annotations CC BY 4.0; images keep their own terms (COCO: Flickr's terms) | Allowed with attribution. We never redistribute the data or the images. |
 | DROID (not used) | Apache-2.0 | Not used. |
 | EgoDex (not used) | CC BY-NC-ND | Not used; "ND" forbids derived works. |
 
@@ -701,7 +709,7 @@ Each is one command or one short job. The first three can block the plan (decisi
 
 | # | Question | Short job that answers it |
 |---|---|---|
-| Q1 | What is the per-user storage quota on the shared filesystem? | The filesystem's quota command (for example `lfs quota -h -u $USER <home>` on a Lustre filesystem) and `df -h`. Ask the support team in any case, quoting about 90 GB of data at peak for the learning track, plus 15–25 GB of software environments and about 6 GB per saved checkpoint, and about 100 GB more if the non-stretch optional items are ever needed (section 1e). |
+| Q1 | What is the per-user storage quota on the shared filesystem? | The filesystem's quota command (for example `lfs quota -h -u $USER <home>` on a Lustre filesystem) and `df -h`. Ask the support team in any case, quoting about 90 GB of data at peak, plus 15–25 GB of software environments and roughly 100 GB or more for model checkpoints (about 36 to 40 GB for each resumable stage-2 checkpoint), and about 100 GB more if the optional items are ever needed (section 1e). |
 | Q2 | Can compute machines reach the internet (Hugging Face, pip, GitHub)? | A 5-minute job: `curl -sI https://huggingface.co` and `curl -sI https://github.com`, printing the first line of each. |
 | Q3 | Does headless Vulkan rendering (the graphics interface both simulators need) work on an 11 GB-card machine? | A 10-minute job: `nvidia-smi`; list the NVIDIA Vulkan and EGL libraries and the Vulkan driver description files; then a 25-line script that creates the `PutCarrotOnPlateInScene-v1` task with 4 copies and saves one frame. |
 | Q4 | Is there node-local scratch disk, and how big is it? | A 2-minute job: `df -h` on the candidate scratch folder. |
@@ -718,7 +726,7 @@ Each is one command or one short job. The first three can block the plan (decisi
 ## 11. First-week checklist
 
 1. **Day 1.** Ask the cluster support team about storage (Q1). Run Q1, Q6, Q10 and Q11. Run P0.
-2. **Day 1.** Start P1 on the login machine: the IPEC `image_0`, `data/` and `meta/` folders; ECoT; steering; the Wan VAE; Qwen3-VL-2B and FAST; SigLIP2; the simulator assets; LADDER; the open-pi-zero checkpoint.
+2. **Day 1.** Start P1 on the login machine: the IPEC `image_0`, `data/` and `meta/` folders; ECoT; steering; the Wan VAE; Qwen3-1.7B-Base, SigLIP 2 (large and base) and FAST; the two Cauldron subsets; the simulator assets; LADDER; the open-pi-zero checkpoint.
 3. **Day 1, laptop, in parallel.** Write `join.py` with the strict rules of section 4.5. Rerun the 2,153-episode sample with all scores saved; it must reproduce 2,153 of 2,153.
 4. **Day 2.** Run Q2, Q3, Q4 and Q5. Record the answers in the stage-0 note.
 5. **Day 2.** Run P2 (LeRobot version, decoder, aspect ratio).
@@ -739,6 +747,7 @@ Each is one command or one short job. The first three can block the plan (decisi
 - The storage quota, compute-machine internet access and Vulkan rendering (Q1–Q3).
 - Whether Bridge frames were squashed or cropped to 256 × 256 (P2).
 - The size of the version-1 value-head feature cache (section 1b).
+- How many image-text examples go into each stage-2 co-training step, and so how many times the mix is seen.
 - The real failure rate of the scripted episodes, if they are ever needed.
 - The licence of the steering labels, and the disagreement over the simulator assets.
 - Whether the proposed held-out scenes look like the simulator backgrounds (a visual check).

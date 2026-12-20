@@ -1,5 +1,7 @@
 # Note 0: the big picture
 
+**Changed on 20 December 2026:** the paragraph on the order we build in now matches the new plan, in which the eyes are trained together with the brain in stage 2 instead of last.
+
 This note explains what π1 is and why it is built the way it is. It has no code and needs no background beyond knowing roughly what a language model is. Every later note zooms in on one part of this picture.
 
 The source is the π1 [technical report](https://www.pi.website/download/pi1.pdf) and the team's own posts about it. All the numbers are theirs. Nobody outside the company has reproduced them.
@@ -84,7 +86,7 @@ It is also not clear how much of the gain from action-native training comes from
 
 We can copy the design, because every building block is either open or simple to write. We cannot copy the scale. So the honest question for this project is which of these ideas still help when the model and the data are small.
 
-The order we build in follows from that. We start with the parts that are well understood (the hands, then the brain), add the parts that are cheap to test (imagination, inner voice, judge), and leave the eyes for last because they are the most likely to need more data than we have.
+The order we build in follows from that. We start with the part that is best understood (the hands). Then we build the brain and the eyes together in one base model, as π1 did: a language model that has only read text learns to see and act at the same time. Training eyes from nothing would need more data than we have, so ours start from a ready-made image encoder and are fine-tuned with the robot actions. After that we add the parts that are cheap to test (imagination, inner voice, judge).
 
 ## Questions worth arguing about
 

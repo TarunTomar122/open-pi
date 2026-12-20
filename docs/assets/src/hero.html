@@ -33,27 +33,26 @@
   .chip .r { font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 23px; color: var(--c); line-height: 1.1; }
   .chip .w { font-size: 18.5px; color: var(--ink-soft); margin-top: 3px; line-height: 1.25; }
   .twin { font-size: 18.5px; font-style: italic; color: var(--muted); margin-top: 13px; line-height: 1.35; }
-  .track { display: grid; grid-template-columns: repeat(8, 1fr); margin-top: 16px; position: relative; }
-  .track::before { content: ""; position: absolute; left: 6.25%; right: 6.25%; top: 17px; border-top: 1px dotted var(--accent-light); }
+  .track { display: grid; grid-template-columns: repeat(7, 1fr); margin-top: 16px; position: relative; }
+  .track::before { content: ""; position: absolute; left: 7.14%; right: 7.14%; top: 17px; border-top: 1px dotted var(--accent-light); }
   .st { text-align: center; position: relative; }
   .st i { display: inline-flex; width: 35px; height: 35px; border-radius: 50%; align-items: center; justify-content: center; font-style: normal; font-size: 19px; background: var(--card); border: 1px solid var(--line-strong); color: var(--muted); }
   .st.on i { background: var(--hl); border-color: var(--hl); color: var(--paper); box-shadow: 0 0 0 5px rgba(154,91,46,.14); }
-  .st span { display: block; font-size: 16px; font-style: italic; color: var(--muted); margin-top: 8px; line-height: 1.15; }
+  .st span { display: block; padding: 0 6px; font-size: 16px; font-style: italic; color: var(--muted); margin-top: 8px; line-height: 1.15; }
   .st.on span { color: var(--ink); }
 </style>
 </head>
 <body>
 <div class="canvas">
   <div class="left">
-    <div class="kicker">day 0 · unofficial · built in public</div>
     <div class="word">open-<span class="pi">π</span></div>
-    <div class="head">Rebuilding the π1 robot recipe, small and in the open.</div>
-    <div class="body">One idea per stage, with a plain-words note for each. Real robot data, an open simulator, and every result published, including the ones that fail.</div>
-    <div class="fine">Not affiliated with Physical Intelligence. Nothing is trained yet.</div>
+    <div class="head">Can I build a small version of π1 all by myself?</div>
+    <div class="body">I am rebuilding the π1 recipe stage by stage on real robot data, testing each stage in the SimplerEnv simulator, and publishing every result.</div>
+    <div class="fine">Not affiliated with Physical Intelligence. No robot model is trained yet.</div>
     <div class="stats">
-      <div class="stat"><b>~2.6B</b><span>parameters planned,<br>π1 has 8B</span></div>
+      <div class="stat"><b>~2.5B</b><span>parameters planned,<br>π1 has 8B</span></div>
       <div class="stat"><b>53k</b><span>real robot clips<br>to learn from</span></div>
-      <div class="stat"><b>8</b><span>stages, each one<br>a single idea</span></div>
+      <div class="stat"><b>7</b><span>stages, each adds<br>one π1 component</span></div>
     </div>
     <div class="url mono"><i>github.com/</i>TarunTomar122/open-pi</div>
   </div>
@@ -68,30 +67,29 @@
     <div>
       <div class="cap">The model</div>
       <div class="flow">
-        <div class="node" style="--c:var(--eyes)"><div class="r">eyes</div><div class="w">look at the camera</div></div>
+        <div class="node" style="--c:var(--eyes)"><div class="r">vision encoder</div><div class="w">SigLIP 2 turns the camera frame into 64 tokens</div></div>
         <div class="arrow">→</div>
-        <div class="node" style="--c:var(--brain)"><div class="r">brain</div><div class="w">reads the instruction</div></div>
+        <div class="node" style="--c:var(--brain)"><div class="r">language model</div><div class="w">text-only Qwen3-1.7B learns to read those tokens</div></div>
         <div class="arrow">→</div>
-        <div class="node" style="--c:var(--hands)"><div class="r">hands</div><div class="w">make the next 8 moves</div></div>
+        <div class="node" style="--c:var(--hands)"><div class="r">action expert</div><div class="w">flow matching outputs the next 8 actions</div></div>
       </div>
       <div class="chips">
-        <div class="chip" style="--c:var(--voice)"><div class="r">inner voice</div><div class="w">writes its next step in words first</div></div>
-        <div class="chip" style="--c:var(--imagine)"><div class="r">imagination</div><div class="w">pictures the next two seconds</div></div>
-        <div class="chip" style="--c:var(--judge)"><div class="r">judge</div><div class="w">scores how good each move was</div></div>
+        <div class="chip" style="--c:var(--voice)"><div class="r">stage 4 · subtask text</div><div class="w">writes the next subtask before acting</div></div>
+        <div class="chip" style="--c:var(--imagine)"><div class="r">stage 3 · video prediction</div><div class="w">predicts frames 1 s and 2 s ahead</div></div>
+        <div class="chip" style="--c:var(--judge)"><div class="r">stage 5 · value model</div><div class="w">scores each action by its advantage</div></div>
       </div>
-      <div class="twin">The three dashed ideas are what π1 added. Each one gets tested next to a twin model that leaves it out.</div>
+      <div class="twin">Later stages add the three dashed parts, which π1 uses on top of the base VLA.</div>
     </div>
     <div>
       <div class="cap">The stages</div>
       <div class="track">
-        <div class="st on"><i>0</i><span>data and simulator</span></div>
-        <div class="st"><i>1</i><span>noise into motion</span></div>
-        <div class="st"><i>2</i><span>brain meets hands</span></div>
-        <div class="st"><i>3</i><span>imagination</span></div>
-        <div class="st"><i>4</i><span>inner voice</span></div>
-        <div class="st"><i>5</i><span>the judge</span></div>
-        <div class="st"><i>6</i><span>eyes that know action</span></div>
-        <div class="st"><i>7</i><span>honest scorecard</span></div>
+        <div class="st on"><i>0</i><span>setup</span></div>
+        <div class="st"><i>1</i><span>flow matching</span></div>
+        <div class="st"><i>2</i><span>base VLA</span></div>
+        <div class="st"><i>3</i><span>video prediction</span></div>
+        <div class="st"><i>4</i><span>subtask text</span></div>
+        <div class="st"><i>5</i><span>value model</span></div>
+        <div class="st"><i>6</i><span>final eval</span></div>
       </div>
     </div>
   </div>

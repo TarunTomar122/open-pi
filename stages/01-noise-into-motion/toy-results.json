@@ -1,0 +1,45 @@
+{
+  "setup": {
+    "demonstrations": 4000,
+    "test_start_points": 400,
+    "points_per_path": 16,
+    "training_steps": 8000,
+    "batch_size": 256,
+    "seed": 0,
+    "flow_sampling_steps": 10,
+    "obstacle_radius": 0.35,
+    "parameters": {
+      "plain": 140576,
+      "flow": 149024
+    }
+  },
+  "obstacle_hit_share": {
+    "demonstrations": 0.0,
+    "plain": 1.0,
+    "flow": 0.0425
+  },
+  "flow_over_share": 0.4625,
+  "demonstration_over_share": 0.54,
+  "mean_distance_to_nearest_demonstration": {
+    "demonstrations": 0.013587751425802708,
+    "plain": 0.28169289231300354,
+    "flow": 0.02446204423904419
+  },
+  "flow_obstacle_hit_share_by_sampling_steps": {
+    "1": 0.9925,
+    "2": 0.5025,
+    "5": 0.1025,
+    "10": 0.0425,
+    "50": 0.01
+  },
+  "training_loss": {
+    "plain_first_1000_mean": 0.11778784287720918,
+    "plain_steps_6001_7000_mean": 0.11625008201599121,
+    "plain_last_1000_mean": 0.11626652896404266,
+    "flow_last_1000_mean": 0.10871764618903398
+  },
+  "training_seconds": {
+    "plain": 27.8,
+    "flow": 20.9
+  }
+}

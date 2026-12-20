@@ -1,120 +1,148 @@
 # Decisions
 
-This file records the choices made after four rounds of research and review on 19 and 20 December 2026. Where another document in this repository disagrees with this file, this file is right and the other document should be fixed.
+This file records the choices made after research and review on 19 and 20 December 2026. Where another document in this repository disagrees with this file, this file is right and the other document should be fixed.
 
-Nothing here has been run yet. Every speed, cost and score is an estimate until the first measurements come in.
+**Changed on 20 December 2026.** Stage 2 is now one base model built the way π1 was built: a text-only language model (Qwen3-1.7B-Base) learns to read images from a pretrained SigLIP 2 vision encoder, which is fine-tuned along with the action losses, about 2.5B parameters in all (section 3). The old stage 6 (action training for an image encoder) is merged into stage 2, and the old stage 7 is now stage 6. There are no control runs for now (section 4). Stage 2 now aims for the highest simulator score we can reach, and the budget is re-priced in days from a measured pilot speed (section 1). The pilot also showed that testing fits on 11 GB cards. The previous design, built on Qwen3-VL-2B, is in the git history.
 
-**Changed on 20 December 2026: a bigger brain.** The first version of this file used SmolVLM2-500M, for a model of about 460M parameters. The brain is now Qwen3-VL-2B and the whole model is about 2.6B. The reason is in section 3. The data, the test and the list of stages are unchanged. The costs in section 1 and the hardware in section 4 changed a lot, and they are rougher than before because they have not been through the same review. The other documents in this repository have been updated to match, and each says at the top what changed.
+Only the stage-1 toy and a memory and speed pilot have been run. Every other speed, cost and score below is an estimate until it is measured.
 
 ## 1. What kind of project this is
 
-This is a learning project. The aim is to see each idea in the π1 recipe built and shown working or failing, with a readable note for each one. It follows the **learning track** below. Two larger tracks exist on paper and can be picked up later.
+This is a one-person open robotics lab, building in public. The aim is to see each idea in the π1 recipe built and shown working or failing, with a readable note for each, on top of a base model that is as strong as we can make it.
 
-| Track | What it adds | Large-GPU hours | Small-GPU hours | What can honestly be claimed |
-|---|---|---|---|---|
-| Learning track (the plan) | One trained parent model, then each idea as a short fine-tune next to a twin that leaves the idea out. One random seed. | roughly 160 to 330 | not re-estimated, and smaller than before | "These two trained models differ by this much", with a confidence interval, meaningful from about 10 points. Each idea shown working or failing, with diagnostics. |
-| Minimum credible comparison (optional) | Three parent seeds trained to full length, for video, text and advantage only. | not re-priced, expect several times the learning track | not re-priced | Effects with the same sign across three seeds, about 5 points detectable. Claims are about "added as a fine-tune". |
-| Full research version (not planned) | Every stage trained from the start with three seeds, the from-scratch image encoder, a leave-one-out table. | not re-priced | not re-priced | Per-stage claims about the recipe. |
+| Phase | What it does | 48 GB card-days (estimate) | What can honestly be claimed |
+|---|---|---|---|
+| Build (now) | One model per stage. Stage 2 trains the base model for as long as it keeps improving. Each later stage is one fine-tune of the previous stage's checkpoint. A matched control run is added only when a spare 48 GB card is free to run it at the same time. | about 5 to 7 with stage 2 stopped at 20,000 steps; about 11 to 14 with stage 2 at 50,000; testing on 11 GB cards on top | "This checkpoint scores this much, and the previous stage's checkpoint scored that much, on the same starting states." |
+| Ablations (later) | For each idea, a control run that starts from the same checkpoint, sees the same data for the same steps, and leaves the idea out. Then more random seeds. | not priced | "These two runs differ only in this idea, and their scores differ by this much." With several seeds, "this idea helped here". |
+| Full research version (not planned) | Every stage trained from the start, three seeds each, a leave-one-out table | not priced | Claims about each piece of the recipe. |
 
-"Large GPU" means a 48 GB card. "Small GPU" means an 11 GB card. All hours are estimates.
+**Why before-and-after comparisons are not enough.** A later checkpoint differs from the earlier one in the idea that was added, but also in extra training steps, extra data and chance. So a before-and-after comparison cannot show what caused a change. Every note says this plainly. The ablations that can show it come later, once the models work.
 
-Where the learning-track figure comes from. One published project (arXiv 2610.19825) trained this same layout, Qwen3-VL-2B with a 28-layer action network, and reports 6.4 million training examples in 69.7 GPU-hours on H100 cards (8 cards for 8.71 hours, by our notes). That is about 25 examples a second for each card. Our parent sees 1.28 million examples, so about 14 hours on one such card. We assume a 48 GB card is three to four times slower, which gives 40 to 60 hours for each stage-2 run. Each later fine-tune sees 40% as many examples, and we allow 10 to 25 hours for each of the eight of them. Two stage-2 runs, eight fine-tunes and the pipeline check add up to roughly 160 to 330 hours. The slowdown factor is a guess and nothing has been timed. With the smaller brain the same track was priced at 23 to 55 large-GPU hours plus 85 to 330 small-GPU hours.
+**Where the budget comes from.** The memory and speed pilot of 20 December 2026 ran a stand-in of the same size on one 48 GB card: the previous design's language model and vision encoder (Qwen3-VL-2B) with a 443M stand-in action expert, random data and no data loading. With everything training and activations recomputed, it reached 15.7 examples a second at a micro-batch of 32, using 43.5 GB. That is the setting we plan with; a batch of 256 is reached by accumulating 8 micro-batches. These speeds are measured on a stand-in with random data, so real training will be somewhat slower.
 
-The honest limit of the learning track: each result answers "does adding this idea as a short fine-tune help?". π1 trained everything together from the start, which is a different question.
+| Item | One 48 GB card | Four 48 GB cards on one machine |
+|---|---|---|
+| Stage 2, first 5,000 steps at a batch of 256 (1.28 million examples) | about 23 hours | about 7 hours (estimate) |
+| Stage 2 continued to 20,000 steps | about 3.8 days | about 1.1 days (estimate) |
+| Stage 2 continued to 50,000 steps | about 9.4 days | about 2.7 days (estimate) |
+| Stages 3, 4 and 5: one fine-tune each, 4,000 steps at a batch of 128 | about 3 to 8 hours each | |
+| Pipeline check with the public model | about half a day | |
+| Simulator testing across all stages | none: testing runs on 11 GB cards, about 2 to 6 days there (estimate) | |
+
+The one-card stage-2 rows are 1.28, 5.12 and 12.8 million examples at 15.7 a second (our arithmetic). The fine-tune row uses the pilot's other measured speeds: 60.7 examples a second with the language model frozen and 21.5 with the vision encoder frozen, plus about 20% for the video loss (our arithmetic and estimate). Training on four cards with sharded training (FSDP) has not been measured; the four-card column assumes it is about 3.5 times faster than one card, which is a guess, and costs about 15% more card-days (4 / 3.5 ≈ 1.14). The card-day totals in the first table add these rows and allow for real training being slower than the pilot (estimates).
+
+**What score to expect.** Our rough guess for the base model after long training is 40 to 60% on the four standard tasks. This is a guess, not a measurement. Published reference points, none of them directly comparable with ours:
+
+- VLM4VLA trained its models for 50,000 steps on Bridge (arXiv 2601.03309).
+- starVLA lists 69.8% for its Qwen3-VL-4B model with a flow-matching action head, trained on Bridge plus Google Robot data and tested with its own settings.
+- SimVLA 2.0 reports 91.7% (arXiv 2611.39682), but its code patches the simulator: it switches the arm to absolute hand positions and moves the camera and robot pose of the eggplant scene to match the Bridge camera. So our numbers cannot be compared one-to-one with it.
 
 ## 2. Data
 
 - **Core dataset:** BridgeData V2 in the LeRobot-format copy `IPEC-COMMUNITY/bridge_orig_lerobot`: 53,192 episodes, 1,893,026 frames, 5 frames per second, 7-number actions (change in position, change in rotation, gripper). The standard fixes are already applied in this copy and must not be applied twice.
 - **Camera:** only the fixed over-the-shoulder camera (`image_0`). That part of the dataset is 11.69 GB.
 - **Storage of frames:** decoded once and stored as JPEG at quality 90, about 30 to 38 GB (estimate).
-- **Which episodes train stages 1 to 4:** only episodes that have a written instruction (about 1.31 million frames). The 27% without an instruction stay out.
-- **Scripted episodes:** not used before stage 5, and only then if the value network needs more variety.
-- **Validation and held-out scenes:** 4% of episodes for validation, plus three whole scenes held out for probes (proposed: `robot_desk`, `tool_chest`, `realkitchen1`, pending a visual check).
-- **Thinking labels:** subtask labels from `Embodied-CoT/steering_features_bridge`; move labels, gripper pixel positions and boxes from `Embodied-CoT/embodied_features_bridge`. Neither is committed to this repository. The steering labels have no stated licence, so they are used for research only.
+- **Robot episodes used for training:** every training episode that has a written instruction (about 1.31 million frames before the splits). The 27% without an instruction stay out.
+- **Image-text mix for stage 2:** about 100,000 examples, so that the language model learns to read images and keeps its text ability. 40,000 VQAv2 question-answer pairs and 40,000 Localized Narratives captions, both from The Cauldron (`HuggingFaceM4/the_cauldron`), plus about 20,000 "what objects are here?" questions that we build from our own Bridge training frames and the ECoT object boxes. The Bridge questions use object lists only, so that the later subtask-text stage stays a clean test. About 6 GB on disk (estimate). The annotation licences are CC BY 4.0 and MIT; the COCO images follow Flickr's terms. None of it is committed here.
+- **Scripted episodes:** not used before stage 5, and only then if the value model needs more variety.
+- **Validation and held-out scenes:** 4% of episodes for validation, plus three whole scenes held out (proposed: `robot_desk`, `tool_chest`, `realkitchen1`, pending a visual check). They give an out-of-distribution action error.
+- **Thinking labels:** subtask labels from `Embodied-CoT/steering_features_bridge`; move labels, gripper pixel positions and object boxes from `Embodied-CoT/embodied_features_bridge`. Neither is committed to this repository. The steering labels have no stated licence, so they are used for research only.
 - **Joining labels to episodes:** the LeRobot copy has no key back to the labels. The join matches on instruction and length, then on a fingerprint of the motion, then on position in the file. It matched every episode in a 4% sample. Before the full run it must be made strict: record the best and second-best match, require equal lengths, require a perfect fingerprint match, and allow each label to be used once. Unmatched episodes are dropped.
 - **Alignment:** dataset frame `j` uses label step `j + 1`.
-- **Video targets:** the Wan 2.1 video compressor, applied to single frames at 256 pixels, cached to disk. The learning track caches about 300,000 frames first (about 10 GB). The full cache would be about 62 GB.
-- **Simulator rollouts for the value network:** about 2,400 episodes for the learning track, collected only on practice tasks (section 5).
+- **Video targets:** the Wan 2.1 video compressor, applied to single frames at 256 pixels, cached to disk. About 300,000 frames are cached first (about 10 GB). The full cache would be about 62 GB.
+- **Simulator rollouts for the value model:** about 2,400 episodes, collected only on practice tasks (section 5).
 - **Not used:** the Google Robot dataset (so that robot stays never-trained-on), DROID, and human video. These are possible later additions.
-- **Disk needed for the learning track:** about 80 to 88 GB at the peak and about 50 to 58 GB after clean-up (estimates). The peak includes the public model used for the pipeline check and the original video files before they are decoded. The bigger brain adds about 3 GB to these figures.
+- **Disk:** about 80 to 90 GB of data at the peak and about 55 to 65 GB after clean-up, plus roughly 100 GB or more for model checkpoints, because a stage-2 checkpoint that can resume training is about 36 to 40 GB (estimates, worked out in `docs/data.md`).
 
 ## 3. Model
 
-| Part | Choice | Size |
+| Part | Choice | Parameters |
 |---|---|---|
-| Brain | Qwen3-VL-2B (`Qwen/Qwen3-VL-2B-Instruct`, Apache-2.0), with all 28 language layers kept, width 2,048 | 2.13B including the image encoder (read from the model's files) |
-| Eyes | The image encoder that ships inside Qwen3-VL-2B: 24 layers, width 1,024 | about 0.4B (the total minus the language model) |
-| Hands | A flow-matching action network in the layout of arXiv 2610.19825: 28 layers, width 1,024, one layer for each brain layer | about 0.45B (our arithmetic, to be confirmed when it is built) |
-| Judge | Version 1: a small head on stored features. Version 2 (stretch): a separate network | small |
-| Whole model at the end of stage 5 | | about 2.6B |
+| Language model | `Qwen/Qwen3-1.7B-Base` (Apache-2.0), text only: 28 layers, width 2,048, word table shared with the output head | 1,720,574,976 (read from the model's files) |
+| Vision encoder | `google/siglip2-large-patch16-256` (Apache-2.0): 24 layers, width 1,024, 256 patch tokens for a 256 × 256 frame. Its pooling head is dropped. | about 303M (316.0M read from the files, minus the 12.6M pooling head) |
+| Projector | New. Merges each 2 × 2 group of patch tokens into one and maps it to width 2,048, giving 64 tokens per frame | about 25M (our arithmetic, same shape as Qwen3-VL's merger) |
+| Action expert | New. Flow matching, 28 layers of width 1,024, one for each language-model layer, reading that layer's keys and values, in the layout of arXiv 2610.19825 | about 0.44B (our arithmetic, to be confirmed when it is built) |
+| Action-token output, state input | New. A small head that predicts FAST action tokens, and the projection of the robot state | about 4M (our arithmetic) |
+| **Whole base model** | 1,721M + 303M + 25M + 444M + 4M | **about 2.5B** |
+| Value model, added in stage 5 | A small head on stored language-model features | about 4M |
 
-- **Why the bigger brain:** we found no published score on our test for a model as small as the first design, so there was a real chance it would sit near zero and show nothing. Qwen3-VL is the family π1 itself started from. A public recipe (starVLA) reports 60.9 to 69.8% on the four standard tasks with Qwen3-VL brains (69.8% is its flow-matching head, the closest to ours, in its model list as read on 20 December 2026). Those are the 4B size, trained on the Google Robot data as well, and tested with its own settings. So there is still no published number for exactly our setup.
-- **What it costs:** roughly five times more large-GPU time, and the twin fine-tunes no longer fit on small cards, so nearly all training needs the large cards.
-- **Fallback:** if the large cards cannot be had for long enough, the first design (SmolVLM2-500M, about 460M in total) is the fallback. It is summarised in Appendix A of `docs/architecture.md`, and the full first design is in that file's git history.
-- **Image size:** frames are used at their own 256 pixels, which gives 64 image tokens. No enlarging is needed. One preprocessing function is used in training and in testing.
-- **Robot state:** 7 numbers, given as one token.
-- **Actions:** the model predicts 8 future actions and the robot executes 4 before the model predicts again. Sampling uses 10 flow steps.
-- **Starting weights:** the Qwen3-VL-2B weights are loaded explicitly and checked at step 0, by confirming the model can still describe an image before any training.
-- **All layers kept:** the brain is not cut down, so it can already write text. The pilot that the first design needed for this is dropped.
-- **Reference code:** starVLA, which already trains Qwen3-VL with a flow-matching action network on this dataset and tests it in this simulator. It has no video prediction and no knowledge insulation, so those are ours to add. The code for arXiv 2610.19825 has not been released.
-- **Memory:** training all 2.6B parameters needs an estimated 35 to 45 GB for the weights and the optimiser alone. On a 48 GB card that only works with memory-saving tricks, such as recomputing activations or training small adapters on the brain in place of its full weights. A short pilot in stage 0 decides which.
-- **Knowledge insulation:** the action network reads the brain's internal state but its training signal is blocked from flowing back. The brain learns actions through a separate small output head that predicts coarse action tokens. The existing implementation in LeRobot (`fineart_vla`) is used as a reference to check ours against. Note that arXiv 2610.19825 trained this layout with no such wall and reports good results, so the plain twin in stage 2 is a real contest.
-- **Text-only twin of the brain, a stretch goal:** Qwen3-1.7B has the same shape as the language model inside Qwen3-VL-2B, but different weights. Pairing it with our own image encoder would be the closest small copy of what π1 did.
+The word "brain" in older notes means the language model, "eyes" means the vision encoder, "hands" means the action expert, and "judge" means the value model.
+
+- **Why a text-only language model.** π1 started from a text-only Qwen3 model (8B) and trained its vision encoder together with actions. In its own ablation, an off-the-shelf Qwen3-VL of the same size did worse. Qwen3-1.7B has the same shape as the language model inside Qwen3-VL-2B (28 layers, width 2,048), so the action-expert design carries over unchanged.
+- **Why Qwen3-VL-2B was replaced.** It is a ready-made vision-language model, so it could not test π1's main idea: a language model that learns to see at the same time as it learns to act.
+- **Why the Base model and not the chat model.** This is a judgement, not a measured result for robot models. The chat model `Qwen/Qwen3-1.7B` is post-trained for a "thinking" chat format that we would have to work around, while we train on short answers and action tokens. PaliGemma started from a raw pretrained language model, and Prismatic found no significant gain from an instruction-tuned language model over its base version, with more verbose answers. π1 does not say which version it used.
+- **Why a pretrained vision encoder, fine-tuned.** π1 trained its vision encoder from scratch, which needs far more data than we have. SimVLA 2.0 used this same SigLIP 2 checkpoint on Bridge. With a randomly initialised vision encoder its WidowX score fell from 91.7% to 11.5% (one seed). VLM4VLA found that freezing the vision encoder roughly halves the Bridge score of a Qwen2.5-VL-3B model (48.0% to 23.95%). So the encoder starts pretrained and is fine-tuned with the action losses.
+- **Image size:** frames are used at their own 256 × 256 pixels, with no resizing. The encoder gives 256 patch tokens, and the projector merges them into 64. One preprocessing function is used in training and in testing.
+- **Robot state:** 7 numbers, given to the language model as one token and also added to the action tokens.
+- **Actions:** by default the model predicts 8 future actions and the robot executes 4 before the model predicts again. Sampling uses 10 flow steps. Re-planning, chunk blending and chunk length are tuned on practice layouts in stage 2 (section 4).
+- **Knowledge insulation is on from the start.** The action expert reads the language model's keys and values, but its training signal is stopped from flowing back. The language model learns about actions through the FAST action-token loss. LeRobot's `fineart_vla` is the reference we check ours against. There is no comparison without insulation for now; that is an ablation for later.
+- **Training schedule (copied, untested for us).** For about the first 1,000 steps the vision encoder and the language model are frozen, and only the new parts train: the projector, the action expert, the action-token head and the state input. Then everything unfreezes. The learning rates of the vision encoder and the language model then rise linearly from zero over 2,000 steps and stay constant afterwards. The 1,000 frozen steps are copied from SimVLA 2.0's code. The 2,000-step ramp is an option in that code which its Bridge script leaves off; we switch it on (our choice).
+- **Learning rates:** 1e-4 for the new parts (copied from starVLA and SimVLA 2.0), 1e-5 for the language model (copied from starVLA), and 0.05 to 0.1 times 1e-4 for the vision encoder (SimVLA 2.0 used 0.05 on WidowX). The word table is frozen (our choice).
+- **No separate projector-only stage.** Prismatic found that a projector-only alignment stage is unnecessary and that single-stage training did better. Molmo skips it too. The frozen start above is the cheap safety step instead.
+- **Co-training:** image-text examples are added on every other optimiser step, with their next-token loss weighted 0.1 on those steps. This is copied from NEO-VLA, a model with a different design, and is untested for us.
+- **Memory:** on the pilot's same-size stand-in, training everything on one 48 GB card fits at a micro-batch of 32 (43.5 GB) when activations are recomputed, and only at a micro-batch of 8 (44.1 GB) without (measured on a stand-in with random data). Sharded training (FSDP) would split the weights, gradients and optimiser state, an estimated 36 GB, to roughly 9 GB per card on four cards (our arithmetic, not measured).
+- **Testing hardware:** running the stand-in for one action chunk (one language-model pass and 10 action-expert steps) at full precision needs 10.4 GB and took 272 ms on an 11 GB card (measured). So simulator testing runs on 11 GB cards.
+- **Starting weights are checked at step 0:** the language model's next-token loss on plain text through our code must equal the library's, and the vision encoder's features must equal the reference implementation's.
+- **Reference code:** starVLA for the Bridge data loader, the simulator client and a cross-check of the flow head; SimVLA 2.0's code (Apache-2.0) for the vision learning rate and the frozen start; LeRobot's `fineart_vla` for knowledge insulation. SimVLA 2.0 has released no trained weights.
+- **No small fallback.** The first small design (SmolVLM2-500M, about 460M in all) is dropped. It is a ready-made vision-language model, so it no longer fits the design, and the plan already depends on 48 GB cards. If those cards cannot be had, the plan is rethought then. The old design is in the git history.
 
 ## 4. Stages
 
-All later stages start from one **parent** model and are run as **twins**: two fine-tunes that share the parent, the data order and the random noise, and differ only in the idea being tested.
+There are no control runs for now. Each stage trains one model, which starts from the previous stage's checkpoint and is compared with it on the same starting states. A matched control run is added only when a spare 48 GB card is free to run it at the same time.
 
-| Stage | Experiment | Steps and batch | Hardware |
+The old stage 6 (action training for an image encoder) is merged into stage 2, and the old stage 7 is now stage 6.
+
+| Stage | What is built | Steps and batch | Hardware |
 |---|---|---|---|
-| 0 | Cluster tests, data download and processing, label join, both simulators running, reproduce a public model's score | none | small GPUs, a few short large-GPU jobs |
-| 1 | A two-dimensional toy that shows why flow matching is used, then a tiny policy (about 36M) on Bridge | 5,000 × 256 | small GPU |
-| 2 | The parent: brain plus hands with knowledge insulation, next to a plain twin without it | 5,000 × 256 each, continuable to 20,000 | large GPU, about 40 to 60 hours each |
-| 3 | Future-video prediction twin against a no-video twin, brain frozen | 4,000 × 128 each | large GPU |
-| 4 | Subtask-text twin against a no-text twin | 4,000 × 128 each | large GPU |
-| 5 | Rollout collection, value model, then a policy conditioned on action rank against a twin with shuffled ranks | value 3,000 × 128, policy 4,000 × 128 | large GPU for the policy, small GPU for the value head |
-| 6 | Give a ready-made image encoder action-prediction training, then measure with probes on scenes it never saw | 3,000 steps | small GPU |
-| 7 | The final stacked model against a control chain that trained for the same steps with nothing added | two extra fine-tunes | large GPU |
-
-A stage-2 run is longer than the two-day limit on a single job, so saving and resuming must work before it starts.
+| 0 | Set the table: cluster tests, data download and processing, label join, both simulators running, reproduce a public model's score, memory and speed pilot | none | 11 GB cards, a few short jobs on 48 GB cards |
+| 1 | Turning noise into motion: a two-dimensional toy (done), then a tiny policy of about 36M on Bridge | 5,000 × 256 | 11 GB card |
+| 2 | The base model: a text-only language model learns to see and act | 5,000 × 256 first, then continued to 20,000 to 50,000 or more | up to four 48 GB cards on one machine |
+| 3 | Imagining the future: future-video prediction added as a fine-tune, language model frozen | 4,000 × 128 | 48 GB card |
+| 4 | Saying what you are about to do: subtask text added as a fine-tune | 4,000 × 128 | 48 GB card |
+| 5 | Learning from good and bad attempts: rollouts, a value model, then a policy conditioned on action rank | value 3,000 × 128, policy 4,000 × 128 | 48 GB card for the policy, 11 GB card for the value head |
+| 6 | The honest scorecard: every checkpoint of the chain on the full test | none | 11 GB cards for testing |
 
 Stage details:
 
 - **Stage 1** has no simulator pass mark. A policy this small is expected to score near zero in the simulator. It passes if its error on held-out data beats the "always predict the average action" baseline.
-- **Stage 2** is the checkpoint for the whole plan. The parent must score clearly above zero in the simulator before anything is built on it. The working pass mark is about 15% (our choice), measured on the practice tuning layouts and not on test tasks. If it falls short, it is trained for longer. That decision is made from validation loss and the tuning layouts, never from test scores.
-- **Stage 3:** targets are the frames 5 and 10 steps ahead (1 and 2 seconds), cut into 128 tokens. Video tokens may look at action tokens; action tokens never look at video tokens. The video loss has a fixed weight of 0.1. If the weight is set to 0 the result must match the no-video twin exactly. If a large GPU is free, one extra arm lets the video training signal reach the brain, because that is the route behind the published gains on this data.
-- **Stage 4** uses one short `Subtask:` field, written before the actions and refreshed every 4 steps. It is randomly dropped during training so the model also works without it. The longer motion text is a stretch goal.
-- **Stage 5** starts with a check that episode lengths vary enough to carry a signal. The value model never sees the thinking text or the coarse action tokens, because both leak the action. Reward is minus one per step with a penalty for failure. The Q-and-TD version is a stretch goal.
-- **Stage 6** can show whether action training made the encoder's features better at predicting actions on unseen scenes. It cannot say anything about π1's from-scratch encoder. Training an encoder from scratch is a stretch goal.
-- **Stage 7** optionally tests both models on the never-trained-on Google Robot. The expected score is near zero and it is reported as a curiosity.
+- **Stage 2** aims for the highest SimplerEnv WidowX score we can reach.
+  1. A first run of 5,000 steps is a go/no-go check. The working mark is about 15% (our choice), measured on the practice layouts, never on the test tasks. If it falls short, the cause is found and the run is trained for longer.
+  2. Then the cheap levers are turned on, each chosen on the practice layouts: re-planning after every step, blending overlapping chunks, chunk length and the number of steps executed, image augmentation (random crops and colour jitter, for the gap between real and simulated images), and careful action normalisation. Settings used when the model runs are compared on one checkpoint. Settings used in training are switched on when the run continues and kept if practice-layout scores and validation loss do not get worse; that is a before-and-after check, not a controlled one.
+  3. Then the same run continues to 20,000 to 50,000 steps or more. Nothing is wasted, because the learning rate is constant after the warm-up. Practice-layout scores are checked along the way. The checkpoint that goes forward is chosen from validation loss and practice layouts, never from test scores.
+  - Training uses as many 48 GB cards as we can fairly get, up to four on one machine, with sharded training (FSDP). Runs are chained jobs that save and resume across the two-day job limit, so resuming must work before the first long run. We keep to shared-cluster etiquette: no idle reservations, and cards are given back between jobs.
+- **Stage 3:** targets are the frames 5 and 10 steps ahead (1 and 2 seconds), cut into 128 tokens. Video tokens may look at action tokens; action tokens never look at video tokens. The video loss has a fixed weight of 0.1. A code check: with the weight set to 0, the action loss must match a run without the video modules exactly. Letting the video signal reach the language model is a later option.
+- **Stage 4** uses one short `Subtask:` field, written before the actions and refreshed at every re-plan. It is randomly dropped during training so the model also works without it. The same model is tested with and without its text. The longer motion text is a stretch goal.
+- **Stage 5** starts with a check that episode lengths vary enough to carry a signal. The value model never sees the thinking text or the FAST tokens, because both leak the action. Reward is minus one per step with a penalty for failure. The same policy is tested at several requested ranks. A control run with shuffled ranks is an ablation for later. The Q-and-TD version is a stretch goal.
+- **Stage 6** tests every checkpoint of the chain on the full test and reports a staircase from the base model through each added idea. A control chain trained for the same steps with nothing added is an ablation for later. It optionally tests the final model on the never-trained-on Google Robot. The expected score is near zero and it is reported as a curiosity.
+
+**Logging, for every training run.** The training code writes `metrics.jsonl` (losses, learning rates and speed at each logging step), sample frames with the predicted action chunk drawn against the true one, and short simulator GIFs for each saved checkpoint, so the project page can show the current run.
 
 ## 5. Testing
 
 - **Two simulators, never mixed.** The four standard tasks run in the original SimplerEnv, because only that version can be compared with published tables. Everything else runs on the ManiSkill 3.0.1 copy of the same robot, which is faster and can be extended. Results from the two are reported in separate columns.
-- **Fixed settings:** 60 steps per episode (120 for the eggplant task), success judged at the last step, 24 fixed starting states per standard task, final checkpoint only, full-precision inference.
-- **Why not the easier setting:** some published scores above 90% use 1,200 steps and count success the first time it happens. Under the standard rule a good model trained on Bridge alone scores about 50 to 70%.
-- **Main comparison set:** 576 fixed starting states on the ManiSkill copy, run for both twins and compared pair by pair.
+- **Fixed settings:** 60 steps per episode (120 for the eggplant task), success judged at the last step, 24 fixed starting states per standard task, full-precision inference. The settings used when the model runs (re-planning, chunk blending, chunk length) are chosen once on practice layouts in stage 2 and then fixed in a new version of the protocol file before any test score of our base model is taken.
+- **Checkpoint choice:** from validation loss and practice layouts, written down before testing, never from test scores.
+- **Why not the easier setting:** some published scores above 90% use 1,200 steps and count success the first time it happens, and SimVLA 2.0 patches the simulator. Under the standard rule a good model trained on Bridge alone scores about 50 to 70%.
+- **Main comparison set:** 576 fixed starting states on the ManiSkill copy. Each stage's checkpoint is compared with the previous stage's checkpoint state by state.
+- **Instruction check:** a few test scenes where the same layout is run with different instructions, to check that the model follows the instruction. It is a sanity check, not a baseline. It is needed because SimVLA 2.0 scores 91.7% with no language model at all, which suggests that the standard Bridge tasks barely test language: each standard scene comes with one instruction. It runs on the ManiSkill copy.
 - **Extra tasks:** 14 short chained tasks from the LADDER SimplerEnv-Long suite at every evaluation, and about 10 of our own single-step tasks built from existing objects.
 - **The camera cannot move** when the real-photo background is used. Camera changes are tested only with the background removed, and labelled as less realistic.
-- **Practice and test tasks are kept apart** in one committed list. Rollouts for training are collected only on the 8 practice tasks, only from layouts numbered 1100 and up, and never with test objects.
+- **Practice and test tasks are kept apart** in one committed list. Rollouts for training are collected only on the 8 practice tasks, only from layouts numbered 1100 and up, and never with test objects. Tuning uses practice layouts 1000 to 1099.
 - **Pipeline check before our own model is tested:** first the public open-pi-zero model must reproduce its published average of 68.4% within 6 points using its own script, then our wrapper must match that within 3 points.
-- **Rules:** no best-checkpoint picking, no extra training decided from test scores, every episode's result published.
+- **Rules:** no checkpoint picked from test scores, no extra training decided from test scores, every episode's result published.
 
 ## 6. What could block the plan
 
 Three things about the cluster are unknown and are tested first:
 
-1. Whether the simulator can draw images on machines with no screen. Both simulators need the same graphics driver, so this blocks all simulator testing. Fallbacks, in order: a driver configuration fix, a container, the large-GPU machines, testing on a rented GPU (roughly $10 to $80 for the whole learning track), and finally a different simulator.
+1. Whether the simulator can draw images on machines with no screen. Both simulators need the same graphics driver, so this blocks all simulator testing. Fallbacks, in order: a driver configuration fix, a container, the 48 GB-card machines, testing on a rented GPU, and finally a different simulator.
 2. How much disk space is allowed.
 3. Whether the GPU machines can download from the internet.
 
-Three more early measurements decide which version of the plan runs:
+Early measurements that decide how fast the plan runs:
 
-- How long the queue for large GPUs is. With the bigger brain almost everything depends on this.
-- Whether the 2.6B model trains inside 48 GB, with which memory-saving trick, and how many examples a second it manages. A pilot of a few hundred steps answers this before any long run.
-- Whether the model can be run for testing on an 11 GB card. If not, simulator testing also needs the large cards.
-
-If the large cards turn out to be out of reach, the plan falls back to the first, smaller design.
+- How long the queue for 48 GB cards is, and how many of them we can fairly use at once.
+- The pilot answered two questions on a same-size stand-in: the model trains on one 48 GB card with activations recomputed, and it can be run for testing on an 11 GB card. Still open: the speed of FSDP across several cards, an 8-bit optimiser, speed with real data loading, and the new SigLIP 2 vision encoder in place of the stand-in's.
 
 ## 7. Open choices
 
@@ -124,5 +152,6 @@ Each has a default so that work is not blocked.
 |---|---|
 | Licence for the code | Apache-2.0, the same as LeRobot, which this builds on |
 | Add a second robot dataset | No |
-| Go on to the "minimum credible comparison" after the learning track | Decide after stage 3 |
+| Vision-encoder learning rate | 0.05 times the base rate, SimVLA 2.0's WidowX value; 0.1 if the encoder learns too slowly |
+| When to start the ablations | Once the chain works end to end |
 | Finish on a real arm | Decide after stage 5 |

@@ -18,7 +18,7 @@ shot() { # name width height
 want="${1:-all}"
 [ "$want" = all ] || [ "$want" = hero ] && shot hero 1600 900
 [ "$want" = all ] || [ "$want" = architecture ] && shot architecture 1600 850
-[ "$want" = all ] || [ "$want" = stages ] && shot stages 1600 690
+[ "$want" = all ] || [ "$want" = stages ] && shot stages 1600 726
 if [ "$want" = all ] || [ "$want" = bridge-samples ]; then
   shot bridge-samples 1600 920
   # photos compress far better as JPEG
