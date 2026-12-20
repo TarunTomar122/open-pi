@@ -65,7 +65,7 @@ def main():
             ep, L = e["episode_index"], e["length"]
             labels = steer.get(str(e["traj_idx"]))
             fallback = e["has_instruction"] and labels is None
-            reasoning = ecot[e["ecot_key"]]["reasoning"] if fallback else None
+            reasoning = (ecot.get(e["ecot_key"]) or {}).get("reasoning") if fallback else None  # some ECoT episodes have no reasoning
             got = collections.Counter()
             for j in range(L):
                 raw_step = j + 1
