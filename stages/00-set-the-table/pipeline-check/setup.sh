@@ -4,6 +4,8 @@
 # Needs no GPU. Safe to run again: each step skips work that is already done and verified.
 #
 # Usage: bash setup.sh [--steps clone,venv,tokenizer,checkpoint,check]   (default: all five)
+#        bash setup.sh --steps overlay   (stage 1's simulator client: torchvision, pyarrow and a
+#                                       serif font in a folder of their own; not in the default)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
@@ -11,7 +13,7 @@ STEPS="clone,venv,tokenizer,checkpoint,check"
 while [ $# -gt 0 ]; do
   case "$1" in
     --steps) STEPS="$2"; shift 2 ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -148,6 +150,37 @@ assert proc.image_token_id == 257152, proc.image_token_id  # image_token_index i
 print("[setup] tokenizer and processor OK; input_ids", tuple(out["input_ids"].shape))
 PYEOF
   )
+fi
+
+if want overlay; then
+  # Stage 1's simulator client (stages/01-noise-into-motion/policy/sim_eval.py) runs the tiny
+  # policy in this venv, next to the simulator. It also needs torchvision (the policy's ResNet-18)
+  # and pyarrow (the stage-0 loader), plus a serif font for the captions of its clips. They go
+  # into OVERLAY_DIR, which only that client puts on PYTHONPATH, so the locked venv stays as is.
+  # torchvision 0.20.0 is the release built for torch 2.5.0; pyarrow 18.1.0 supports numpy 1.26.
+  [ -x "$PY" ] || die "venv missing; run the venv step first"
+  if PYTHONPATH="$OVERLAY_DIR" "$PY" -c "import torchvision, pyarrow; assert torchvision.__version__.startswith('0.20.0') and pyarrow.__version__ == '18.1.0'" 2>/dev/null; then
+    say "overlay packages already in $OVERLAY_DIR"
+  else
+    say "installing torchvision and pyarrow into $OVERLAY_DIR"
+    uv pip install --quiet --python "$PY" --target "$OVERLAY_DIR" --no-deps "torchvision==0.20.0" "pyarrow==18.1.0"
+  fi
+  # Crimson Pro, the open-π1 site's body font (SIL Open Font License), from Google Fonts' repository.
+  FONT_COMMIT=b632a3237948eb290808b928e6835df565ef8822
+  mkdir -p "$OVERLAY_DIR/fonts"
+  while read -r sha name; do
+    f="$OVERLAY_DIR/fonts/$name"
+    if [ ! -f "$f" ] || [ "$(sha256sum "$f" | cut -d' ' -f1)" != "$sha" ]; then
+      url_name="${name//\[/%5B}"; url_name="${url_name//\]/%5D}"
+      curl -sfL -o "$f" "https://raw.githubusercontent.com/google/fonts/$FONT_COMMIT/ofl/crimsonpro/$url_name" \
+        || die "could not download $name"
+      [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sha" ] || die "$name does not match its pinned sha256"
+    fi
+  done <<FONTS
+16aa9fb7300a93637da51fac03a071b2ff08b6bbf65f99c794c25f040b58af6a CrimsonPro[wght].ttf
+a74dc11dcf2fbb1452064e42395a40a907ca630b49cff86012223785e52b2559 CrimsonPro-Italic[wght].ttf
+FONTS
+  PYTHONPATH="$OVERLAY_DIR" "$PY" -c "import torch, torchvision, pyarrow; print('[setup] overlay: torch', torch.__version__, '| torchvision', torchvision.__version__, '| pyarrow', pyarrow.__version__)"
 fi
 
 say "done"

@@ -113,7 +113,9 @@ A few files per checkpoint, in a folder per checkpoint, listed in `samples/index
 ```
 
 - `examples`: a camera frame (JPEG or PNG, about 256 pixels) with its instruction, and the 8-step action chunk the model predicted next to the recorded one. The page plots one small chart per action dimension.
-- `rollouts`: short simulator clips, one success and one failure per checkpoint, labelled on the page with the step.
+- `rollouts`: short simulator clips, labelled on the page with the step and the result. Practice clips can show one success and one failure. For the test, `stages/01-noise-into-motion/policy/sim_eval.py` adds one clip per task: the first test layout, whether it worked or not, so the clips never pick the good cases.
+
+A simulator test also leaves its summary next to `run.json`, as `sim-eval-<tag>.json` (for example `sim-eval-step020000-quick.json`): the success rate of every task and layout, the protocol and the software versions. Its `eval` line in `metrics.jsonl` carries two more fields, `sim` (which simulator) and `protocol` (`quick` for 24 layouts with one seed, `full` for three seeds).
 
 ## Publishing
 
@@ -144,7 +146,8 @@ It pushes over SSH with the deploy key `~/.ssh/open-pi-deploy` (`OPI_DEPLOY_KEY`
 
 - `metrics.jsonl` is thinned when it passes 2,000 lines: every line with `val` or `eval` is kept, the last 200 lines are kept, and the rest are sampled evenly.
 - Only `.json`, `.jsonl`, `.png`, `.jpg`, `.jpeg` and `.gif` files are copied. Hidden files, links and names with characters other than letters, digits, dots, dashes and underscores are skipped.
-- A GIF over 1 MB is left out with a warning. Keep clips short: about 3 seconds at 10 frames a second and 256 pixels.
+- A GIF over 1 MB is left out with a warning. Keep clips short: about 3 seconds at 10 frames a second and 256 pixels. Longer clips fit when they skip frames, as the simulator client's do.
+- Version numbers with four parts (such as `4.11.0.86`) look like IP addresses to the leak scan, so JSON files should give three.
 - Any other file over 5 MB stops the publish.
 - If all runs on the branch together pass 20 MB, the runs updated longest ago are removed from the branch. If the current run alone is over 20 MB, nothing is published.
 

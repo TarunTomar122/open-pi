@@ -77,6 +77,14 @@ A small slice of the data, rebuilt with the stage-0 scripts, served as the test 
 
 From the measured cost, our guess was that a 48 GB card in bf16 trains 1,000 to 2,000 examples a second, so the 5,000 steps at a batch of 256 take roughly 15 to 30 minutes, plus a few minutes of validation. This is a guess until the first run measures it; the data loading on the cluster's shared filesystem has not been measured yet.
 
+## The simulator test
+
+`sim_eval.py` puts the trained policy in the original SimplerEnv and runs the four standard WidowX tasks from Bridge: put the spoon on the towel, put the carrot on the plate, stack the green block on the yellow block, and put the eggplant in the basket. Each task gets 24 episodes by default, one per fixed object layout. We copy the robot-side conventions of open-pi-zero's Bridge evaluation, because that model learns from the same Bridge actions: the camera frame squashed to 256 × 256, the gripper pose turned into Bridge's top-down frame, the model's roll, pitch and yaw changes turned into an axis-angle vector, the gripper command cut at 0.5 into open or closed, 5 actions a second, and 4 of every 8 predicted actions executed before the next call. An episode counts as a success when the task's condition holds at its last step.
+
+The simulator needs Python 3.10, and our training code uses 3.12. The policy has no trouble with the older torch, so the client runs it inside the simulator's own environment, with torchvision and pyarrow added from a separate folder. Only the text encoder needs the newer environment: `sim_text.py` embeds the four instructions once, exactly as stage 0 embedded Bridge's, and the client reads the file.
+
+The script writes every episode's result to `results.json`, and for each task it films the first episode, success or failure, as a GIF and an MP4 to share. The same clips, smaller, and the success rates go onto the run page. `--dry-run` swaps the simulator for a drawn stand-in, so a laptop can test everything around it: the conversions, one policy call, the episode loop, the clips and the files.
+
 ## What this cannot show yet
 
 - The local runs train on 62 episodes and validate on 3, so their numbers show that the code works, not how well the policy does.

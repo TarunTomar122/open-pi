@@ -238,7 +238,7 @@
 
     if ((cp.rollouts || []).length) {
       box.appendChild(el("h3", null, "In the simulator"));
-      box.appendChild(el("p", "sub", "Short clips from the checkpoint at step " + num(cp.step) + ": one success and one failure."));
+      box.appendChild(el("p", "sub", "Short clips from the checkpoint at step " + num(cp.step) + ", each marked with its result. Test clips show the first test layout of each task, whether the arm succeeds or not."));
       var clips = el("div", "clips");
       cp.rollouts.forEach(function (r) {
         var fig = el("figure");

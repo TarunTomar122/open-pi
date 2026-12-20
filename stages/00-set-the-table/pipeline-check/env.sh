@@ -18,6 +18,9 @@ OPZ_DIR="$OPI_PC_HOME/open-pi-zero"
 SIMPLER_DIR="$OPI_PC_HOME/SimplerEnv"
 VENV_DIR="$OPI_PC_HOME/venv"
 PY="$VENV_DIR/bin/python"
+# Extra packages for stage 1's simulator client (setup.sh --steps overlay), kept out of the
+# locked venv and put on PYTHONPATH only by the jobs that need them.
+OVERLAY_DIR="$OPI_PC_HOME/overlay-s1"
 CKPT_PATH="$OPI_PC_CACHE/$CKPT_FILE"
 # open-pi-zero's eval config reads the tokenizer from ${TRANSFORMERS_CACHE}/paligemma-3b-pt-224.
 TOK_DIR="$OPI_PC_CACHE/paligemma-3b-pt-224"
