@@ -1,6 +1,6 @@
 # Data
 
-> **Note, 20 December 2026.** The brain has been changed to a bigger model, Qwen3-VL-2B. The dataset, the labels and the splits in this document are unchanged. Two things below are out of date: frames are no longer enlarged from 256 to 512 pixels, and the notes on which steps fit on an 11 GB card were written for the smaller model. The current model is set out in [decisions.md](decisions.md), section 3, and that file wins wherever the two disagree. This document will be rewritten once the stage-0 pilot has measured the bigger model's memory use and speed.
+> **Changed on 20 December 2026.** The brain is now a bigger model, Qwen3-VL-2B (see [decisions.md](decisions.md), section 3). The dataset, the labels and the splits in this document did not change. The lines that depend on the model have been updated: which weights are downloaded, the image size, and the token counts that must be measured again.
 
 This document is the data plan for the project. It lists every dataset and file the project uses, the order in which they are processed, how the reasoning labels are attached to the robot episodes, the exact text formats the model trains on, how many episodes each stage uses, how the simulator data is collected, and what may and may not appear in this public repository.
 
@@ -53,7 +53,7 @@ This document is the data plan for the project. It lists every dataset and file 
 | R2 | ECoT reasoning features | Hugging Face dataset `Embodied-CoT/embodied_features_bridge`, file `embodied_features_bridge.json` | MIT [card] | 1.40 GB [card] | The join fingerprint (move primitives); the fallback subtask for 172 episodes | 0 | needed |
 | R3 | Steering labels | Hugging Face dataset `Embodied-CoT/steering_features_bridge`, all 4 JSON files | **None stated** [card] | 0.23 GB [card] | The stage-4 subtask label (main source); the map from label index to original episode used by the join | 0 | needed |
 | R4 | Wan 2.1 VAE weights | `Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, subfolder `vae/` (or file `Wan2.1_VAE.pth` in `Wan-AI/Wan2.1-T2V-1.3B`) | Apache-2.0 [card] | 0.51 GB [card] | Encoding future frames into stage-3 targets | 0 (cache), 3 (use) | needed |
-| R5 | Model weights and tokenizer | `HuggingFaceTB/SmolVLM2-500M-Video-Instruct`; `physical-intelligence/fast` | Apache-2.0 for both [card] | about 1.0 GB [est]; FAST is small (not measured) | The stage-2 model; token counts; FAST tokens | 2 (token check in 0) | needed |
+| R5 | Model weights and tokenizer | `Qwen/Qwen3-VL-2B-Instruct`; `physical-intelligence/fast` | Apache-2.0 for both [card] | about 4.3 GB [est: 2.13B parameters at 2 bytes each]; FAST is small (not measured) | The stage-2 model; token counts; FAST tokens | 2 (token check in 0) | needed |
 | R6 | Stage-1 and stage-6 encoders | `google/siglip2-base-patch16-256` (text embeddings for stage 1, encoder for stage 6); ResNet-18 ImageNet weights from torchvision | SigLIP2: Apache-2.0 [card]. ResNet-18 weights: licence not checked [unchecked] | SigLIP2 about 1 GB [est]; ResNet-18 small (not measured) | Stage-1 tiny policy; stage-6 encoder fine-tune | 1 | needed |
 | R7 | Simulator assets for the Bridge scenes (ManiSkill 3) | ManiSkill asset id `bridge_v2_real2sim` (Hugging Face `haosulab/ManiSkill_bridge_v2_real2sim`) plus the `widowx250s` robot asset | **Sources disagree** (section 9.3): ManiSkill README says CC BY-NC 4.0; the asset repository's card says MIT. Treated as CC BY-NC 4.0 | 0.08 GB, plus a small robot asset | All simulator testing; stage-5 rollouts | 0 | needed |
 | R8 | Original SimplerEnv and its assets | SimplerEnv (code MIT) with the ManiSkill2 real-to-sim assets (Apache-2.0) [card]. Which copy is used for the published-score comparison is set in decisions.md section 5 | as stated | not measured | The four standard tasks, comparable with published tables | 0 | needed |
@@ -191,7 +191,7 @@ Section 4 explains the join in full. This is the processing step.
 - **Where:** 11 GB-card jobs, using CPU cores (8–16 per job), one job per data chunk (54 chunks). **Time:** 2–4 CPU-hours in total, about 15–30 minutes of wall-clock time across the jobs [est]. **Disk:** 30–38 GB [est].
 - **Input:** the IPEC `image_0` videos and the per-episode Parquet files.
 - **Output:** `datasets/bridge_jpeg/data/chunk-XXX/episode_XXXXXX.parquet`, with the IPEC columns (`observation.state` 8 numbers, `action` 7 numbers, `timestamp`, `frame_index`, `episode_index`, `index`, `task_index`) plus `observation.images.image_0` as JPEG bytes at quality 90 and 256 × 256 pixels.
-- **Rules:** do not resize here; the model's resize function enlarges frames to 512 pixels at load time (decisions.md section 3). Never decode the other three cameras. Run chunk 0 first and measure its size before running the rest.
+- **Rules:** do not resize here; frames stay at 256 pixels, which is the size the model uses (decisions.md section 3). Never decode the other three cameras. Run chunk 0 first and measure its size before running the rest.
 - **Checks:**
   1. The decoded frame count equals the Parquet length for all 53,192 episodes.
   2. Blank-view test: fewer than 0.1% of frames have a pixel standard deviation below 2.
@@ -253,7 +253,7 @@ Section 4 explains the join in full. This is the processing step.
 - **Checks:**
   1. The episode-0 unit test of section 4.6 passes.
   2. 1,298,818 frames carry a steering subtask before splits [measured].
-  3. The subtask field averages about 9 tokens, with the 95th percentile at about 14 [measured with the SmolLM2 tokenizer, which gave the same counts as SmolVLM2's on a test string].
+  3. The subtask field averages about 9 tokens, with the 95th percentile at about 14 [measured with the SmolLM2 tokenizer, for the first design. The brain now uses Qwen3-VL's tokenizer, so these counts must be measured again in stage 0].
 
 ### P8. Wan 2.1 latent cache, about 300,000 frames
 
@@ -718,7 +718,7 @@ Each is one command or one short job. The first three can block the plan (decisi
 ## 11. First-week checklist
 
 1. **Day 1.** Ask the cluster support team about storage (Q1). Run Q1, Q6, Q10 and Q11. Run P0.
-2. **Day 1.** Start P1 on the login machine: the IPEC `image_0`, `data/` and `meta/` folders; ECoT; steering; the Wan VAE; SmolVLM2 and FAST; SigLIP2; the simulator assets; LADDER; the open-pi-zero checkpoint.
+2. **Day 1.** Start P1 on the login machine: the IPEC `image_0`, `data/` and `meta/` folders; ECoT; steering; the Wan VAE; Qwen3-VL-2B and FAST; SigLIP2; the simulator assets; LADDER; the open-pi-zero checkpoint.
 3. **Day 1, laptop, in parallel.** Write `join.py` with the strict rules of section 4.5. Rerun the 2,153-episode sample with all scores saved; it must reproduce 2,153 of 2,153.
 4. **Day 2.** Run Q2, Q3, Q4 and Q5. Record the answers in the stage-0 note.
 5. **Day 2.** Run P2 (LeRobot version, decoder, aspect ratio).

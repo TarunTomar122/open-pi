@@ -4,7 +4,7 @@ This file records the choices made after four rounds of research and review on 1
 
 Nothing here has been run yet. Every speed, cost and score is an estimate until the first measurements come in.
 
-**Changed on 20 December 2026: a bigger brain.** The first version of this file used SmolVLM2-500M, for a model of about 460M parameters. The brain is now Qwen3-VL-2B and the whole model is about 2.6B. The reason is in section 3. The data, the test and the list of stages are unchanged. The costs in section 1 and the hardware in section 4 changed a lot, and they are rougher than before because they have not been through the same review. The other documents in this repository still describe the smaller design in places. Each one says so at the top.
+**Changed on 20 December 2026: a bigger brain.** The first version of this file used SmolVLM2-500M, for a model of about 460M parameters. The brain is now Qwen3-VL-2B and the whole model is about 2.6B. The reason is in section 3. The data, the test and the list of stages are unchanged. The costs in section 1 and the hardware in section 4 changed a lot, and they are rougher than before because they have not been through the same review. The other documents in this repository have been updated to match, and each says at the top what changed.
 
 ## 1. What kind of project this is
 
@@ -36,7 +36,7 @@ The honest limit of the learning track: each result answers "does adding this id
 - **Video targets:** the Wan 2.1 video compressor, applied to single frames at 256 pixels, cached to disk. The learning track caches about 300,000 frames first (about 10 GB). The full cache would be about 62 GB.
 - **Simulator rollouts for the value network:** about 2,400 episodes for the learning track, collected only on practice tasks (section 5).
 - **Not used:** the Google Robot dataset (so that robot stays never-trained-on), DROID, and human video. These are possible later additions.
-- **Disk needed for the learning track:** about 80 to 88 GB at the peak and about 50 to 58 GB after clean-up (estimates). The peak includes the public model used for the pipeline check and the original video files before they are decoded.
+- **Disk needed for the learning track:** about 80 to 88 GB at the peak and about 50 to 58 GB after clean-up (estimates). The peak includes the public model used for the pipeline check and the original video files before they are decoded. The bigger brain adds about 3 GB to these figures.
 
 ## 3. Model
 

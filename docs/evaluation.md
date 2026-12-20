@@ -1,6 +1,6 @@
 # Evaluation
 
-> **Note, 20 December 2026.** The brain has been changed to a bigger model, Qwen3-VL-2B. The tasks, settings, splits and statistics in this document are unchanged. The hours and the notes on which card runs the tests were written for the smaller model, and whether the bigger one can be tested on an 11 GB card is not yet known. The current model is set out in [decisions.md](decisions.md), section 3, and that file wins wherever the two disagree. This document will be rewritten once the stage-0 pilot has measured the bigger model's memory use and speed.
+> **Changed on 20 December 2026.** The brain is now a bigger model, Qwen3-VL-2B (see [decisions.md](decisions.md), section 3). The tasks, settings, splits and statistics in this document did not change. The lines on which card runs the tests have been updated, because the bigger model does not fit on an 11 GB card at full precision. The time estimates were made for the smaller model and are now too low.
 
 This document says how every model in this project is tested: which simulators, which tasks, which settings, how two models are compared, and what each stage reports. It is the final version of the evaluation plan, after three reviews. Where it disagrees with `decisions.md`, `decisions.md` is right and this document should be fixed.
 
@@ -104,7 +104,7 @@ These settings are written once into a committed protocol file that the training
 | Success rule | Standard tasks, own tasks and controlled changes: task condition true at the last step. Chained tasks: LADDER's own rule (stop at the first step where all goals hold; a distractor moved more than 5 cm fails the episode; ordered tasks check the order). Always log "ever succeeded", "succeeded at the last step" and the first-success step. | [D §5], [SC], [EV §2.1] |
 | Actions predicted and executed | Predict 8, execute 4. No averaging of overlapping chunks. | [D §3] |
 | Flow steps | 10. The starting noise for each model call comes from a random generator keyed on (task, starting state, evaluation seed, call number), identical for every model. This is called "common random numbers": it removes one source of noise from paired differences. | [D §3]; keying [EV §2.1] |
-| Inference precision | fp32 (full precision). The small cards do not support bf16, and the reference model's authors measured drift between bf16 and fp32 inference. | [D §5], [EV §2.1] |
+| Inference precision | fp32 (full precision), because the reference model's authors measured drift between bf16 and fp32 inference. The 2.6B model needs about 10.4 GB for its weights alone in fp32 [est: 2.6B parameters at 4 bytes each], so it does not fit on an 11 GB card next to the simulator, and testing runs on a 48 GB card. If the stage-0 pilot shows that 16-bit weights on an 11 GB card give the same scores, that can be used instead, but then for every model that is compared. | [D §5], [EV §2.1] |
 | Image | Render the simulator's `3rd_view_camera` at 640×480. Resize to 256×256 the same way Bridge frames were stored (whether Bridge was squashed or centre-cropped must be checked on day 1; see section 11, job 3). Then apply the training transform: enlarge to 512 pixels, giving 64 image tokens, using the one resize function from the training code. Never render at a smaller size in the simulator. | [D §3], [FC #15], [TR §3.5, C1] |
 | Robot state input | 7 numbers given as one token: gripper pose converted to Bridge's top-down frame, plus gripper opening. A unit test checks that both simulator adapters give the same numbers for the same pose, and that simulated starting states fall inside the range of first-frame states in Bridge. | [D §3], [EV §2.1] |
 | Control mode | Change in gripper pose (`arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos`), added to the previous target pose. Also used for the chained tasks, which LADDER itself runs with absolute poses. | [SC], [EV §2.1] |
@@ -118,7 +118,7 @@ These settings are written once into a committed protocol file that the training
 | Batch layout, port | 24 parallel environments in one environment object per process, reused with reset, because repeatedly creating environments leaks memory (ManiSkill issue #1474, SimplerEnv issue #87). Eggplant runs in batches of 8 that share one rotation (section 9.2). | [SC] |
 | Checkpoint tested | The final training step, declared in the run configuration before training starts. No best-checkpoint picking. No weight averaging (EMA) in version 1. | [D §5], [TR §4.1] |
 | Stage-specific inference | Stage 3: video tokens are dropped at test time. Stage 4: greedy text decoding, subtask text refreshed every 4 steps (at every re-plan). Stage 5: the requested quality level and the guidance strength are fixed on the practice dev split, never on test tasks. | [D §4], [TR C8], [VA] |
-| Hardware and software | Every model of ours that is compared runs on the same GPU type. The one exception is the public reference model in the pipeline check, which needs 13.6 GB in fp32 and so runs on a large GPU. Driver, CUDA, PyTorch, `mani_skill`, `sapien` and every repository commit are logged. | [EV §2.1], [TR §4.1] |
+| Hardware and software | Every model of ours that is compared runs on the same GPU type, which is now a 48 GB card. The public reference model in the pipeline check needs 13.6 GB in fp32 and runs on the same kind of card. Driver, CUDA, PyTorch, `mani_skill`, `sapien` and every repository commit are logged. | [EV §2.1], [TR §4.1] |
 
 ---
 
@@ -482,7 +482,7 @@ All figures in this section are **estimates**. They are replaced by measurements
 
 - **ManiSkill 3 port:** about 2,900 single-step episodes per hour on one small GPU, and about 45 seconds per batch of 24 episodes per 100-step chained goal. Up to 3 times slower in the pessimistic case [SC], [EV §7.1].
 - **Original SimplerEnv:** about 15 seconds per standard-task episode on average (eggplant runs 120 steps), and about 25 seconds per Google Robot episode [EV §7.1].
-- **Policy:** fp32, about 0.5B parameters, on a small GPU. Text decoding from stage 4 on multiplies time by about 1.3 [EV §7.1].
+- **Policy:** fp32, about 2.6B parameters, on a 48 GB card. Its speed has not been measured. The times in this section were estimated for a 0.5B model on a small GPU, and the policy's share of them will be several times larger. Text decoding from stage 4 on multiplies time by about 1.3 [EV §7.1].
 
 ### 9.2 One evaluation of one model (small-GPU hours)
 
@@ -533,7 +533,7 @@ This is more than the learning-track note's evaluation estimate (about 25 to 70 
 | 5 | **Scripted completability and frozen lists.** Run LADDER's scripted policy through our change-in-pose runner on the 14 short chains (pass: at least 90% complete) and our scripted expert on the randomised and own-task candidates. Freeze, hash and commit the test layout lists and `task_registry.yaml`. Generate noisy scripted rollouts on practice tasks to give the failure labeller inputs with known causes. | Every test task is solvable, and all test lists exist before any model is tested. |
 | 6 | **Pipeline check** (section 3), step 1 then step 2, on a large GPU. Then the calibration run on the port. | The testing pipeline reproduces a published result. |
 | 7 | **Noise sizing.** The reference model, 12 repeats on the 24 states of the carrot and stack tasks, on two different machines. | How much scores vary between repeat runs; sets the number of evaluation seeds for the original-SimplerEnv standard tasks (3 is provisional). |
-| 8 | **Policy and simulator memory test.** A dummy 0.5B model in fp32 with 24 and 48 port environments in one process on an 11 GB card. | Fixes the batch size and confirms both fit together. |
+| 8 | **Policy and simulator memory test.** A dummy 2.6B model in fp32 with 24 and 48 port environments in one process on a 48 GB card, and the same test with 16-bit weights on an 11 GB card to see whether the small cards can be used for testing at all. | Fixes the batch size and confirms both fit together. |
 | 9 | **Stage-1 evaluation,** then the labeller check (section 8.3). | The evaluation runs end to end on our own model. |
 
 ---
