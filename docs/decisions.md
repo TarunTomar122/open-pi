@@ -4,17 +4,21 @@ This file records the choices made after four rounds of research and review on 1
 
 Nothing here has been run yet. Every speed, cost and score is an estimate until the first measurements come in.
 
+**Changed on 20 December 2026: a bigger brain.** The first version of this file used SmolVLM2-500M, for a model of about 460M parameters. The brain is now Qwen3-VL-2B and the whole model is about 2.6B. The reason is in section 3. The data, the test and the list of stages are unchanged. The costs in section 1 and the hardware in section 4 changed a lot, and they are rougher than before because they have not been through the same review. The other documents in this repository still describe the smaller design in places. Each one says so at the top.
+
 ## 1. What kind of project this is
 
 This is a learning project. The aim is to see each idea in the π1 recipe built and shown working or failing, with a readable note for each one. It follows the **learning track** below. Two larger tracks exist on paper and can be picked up later.
 
 | Track | What it adds | Large-GPU hours | Small-GPU hours | What can honestly be claimed |
 |---|---|---|---|---|
-| Learning track (the plan) | One trained parent model, then each idea as a short fine-tune next to a twin that leaves the idea out. One random seed. | 23 to 45, possibly up to about 55 with the two-step pipeline check | 85 to 330 | "These two trained models differ by this much", with a confidence interval, meaningful from about 10 points. Each idea shown working or failing, with diagnostics. |
-| Minimum credible comparison (optional) | Three parent seeds trained to full length, for video, text and advantage only. | 138 to 235 | 320 to 910 | Effects with the same sign across three seeds, about 5 points detectable. Claims are about "added as a fine-tune". |
-| Full research version (not planned) | Every stage trained from the start with three seeds, the from-scratch image encoder, a leave-one-out table. | 1,600 to 3,000 | 200 to 1,100 | Per-stage claims about the recipe. |
+| Learning track (the plan) | One trained parent model, then each idea as a short fine-tune next to a twin that leaves the idea out. One random seed. | roughly 160 to 330 | not re-estimated, and smaller than before | "These two trained models differ by this much", with a confidence interval, meaningful from about 10 points. Each idea shown working or failing, with diagnostics. |
+| Minimum credible comparison (optional) | Three parent seeds trained to full length, for video, text and advantage only. | not re-priced, expect several times the learning track | not re-priced | Effects with the same sign across three seeds, about 5 points detectable. Claims are about "added as a fine-tune". |
+| Full research version (not planned) | Every stage trained from the start with three seeds, the from-scratch image encoder, a leave-one-out table. | not re-priced | not re-priced | Per-stage claims about the recipe. |
 
 "Large GPU" means a 48 GB card. "Small GPU" means an 11 GB card. All hours are estimates.
+
+Where the learning-track figure comes from. One published project (arXiv 2610.19825) trained this same layout, Qwen3-VL-2B with a 28-layer action network, and reports 6.4 million training examples in 69.7 hours of one H100 card. That is about 25 examples a second. Our parent sees 1.28 million examples, so about 14 hours on that card. We assume a 48 GB card is three to four times slower, which gives 40 to 60 hours for each stage-2 run. Each later fine-tune sees 40% as many examples, and we allow 10 to 25 hours for each of the eight of them. Two stage-2 runs, eight fine-tunes and the pipeline check add up to roughly 160 to 330 hours. The slowdown factor is a guess and nothing has been timed. With the smaller brain the same track was priced at 23 to 55 large-GPU hours plus 85 to 330 small-GPU hours.
 
 The honest limit of the learning track: each result answers "does adding this idea as a short fine-tune help?". π1 trained everything together from the start, which is a different question.
 
@@ -38,20 +42,24 @@ The honest limit of the learning track: each result answers "does adding this id
 
 | Part | Choice | Size |
 |---|---|---|
-| Brain | SmolVLM2-500M, keeping the first 16 of the language model's 32 layers | about 350M including the image encoder and the output head |
-| Eyes | The SigLIP image encoder that ships inside SmolVLM2 | 86M |
-| Hands | A flow-matching action network in the SmolVLA layout: 16 layers, width 720 | about 100M |
-| Judge | Version 1: a small head on stored features. Version 2 (stretch): a 16-layer network, width 576 | small, or about 65M |
-| Whole model at the end of stage 5 | | about 460M with the small judge, about 520M if the larger judge is built |
+| Brain | Qwen3-VL-2B (`Qwen/Qwen3-VL-2B-Instruct`, Apache-2.0), with all 28 language layers kept, width 2,048 | 2.13B including the image encoder (read from the model's files) |
+| Eyes | The image encoder that ships inside Qwen3-VL-2B: 24 layers, width 1,024 | about 0.4B (the total minus the language model) |
+| Hands | A flow-matching action network in the layout of arXiv 2610.19825: 28 layers, width 1,024, one layer for each brain layer | about 0.45B (our arithmetic, to be confirmed when it is built) |
+| Judge | Version 1: a small head on stored features. Version 2 (stretch): a separate network | small |
+| Whole model at the end of stage 5 | | about 2.6B |
 
-- **Image size:** frames are enlarged from 256 to 512 pixels, which gives 64 image tokens. (384 pixels would give only 36.) One resize function is used in training and in testing.
+- **Why the bigger brain:** we found no published score on our test for a model as small as the first design, so there was a real chance it would sit near zero and show nothing. Qwen3-VL is the family π1 itself started from. A public recipe (starVLA) reports 60.9 to 65.3% on the four standard tasks with Qwen3-VL brains, although our notes say that was the 4B size and it also trained on the Google Robot data. So there is still no published number for exactly our setup.
+- **What it costs:** roughly five times more large-GPU time, and the twin fine-tunes no longer fit on small cards, so nearly all training needs the large cards.
+- **Fallback:** if the large cards cannot be had for long enough, the first design (SmolVLM2-500M, about 460M in total) is the fallback. It is described in `docs/architecture.md`.
+- **Image size:** frames are used at their own 256 pixels, which gives 64 image tokens. No enlarging is needed. One preprocessing function is used in training and in testing.
 - **Robot state:** 7 numbers, given as one token.
 - **Actions:** the model predicts 8 future actions and the robot executes 4 before the model predicts again. Sampling uses 10 flow steps.
-- **Starting weights:** the SmolVLM2 weights are loaded explicitly and checked at step 0. (The reference code builds a randomly initialised model by default.)
-- **Known traps in the reference code,** each with a test before any long run: an embedding scale factor that the language model was never trained with; a frozen last layer, final norm and output head, which must train for the model to write text; a cache that is modified in place, so each reader needs its own copy.
-- **Sixteen layers or thirty-two:** a short text-only pilot decides whether the cut-down language model can write usable text. If not, all 32 layers are kept.
-- **Knowledge insulation:** the action network reads the brain's internal state but its training signal is blocked from flowing back. The brain learns actions through a separate small output head that predicts coarse action tokens. The existing implementation in LeRobot (`fineart_vla`) is used as a reference to check ours against.
-- **Larger pair, not planned:** Qwen3-VL-2B and Qwen3-1.7B. They have the same shape but different weights.
+- **Starting weights:** the Qwen3-VL-2B weights are loaded explicitly and checked at step 0, by confirming the model can still describe an image before any training.
+- **All layers kept:** the brain is not cut down, so it can already write text. The pilot that the first design needed for this is dropped.
+- **Reference code:** starVLA, which already trains Qwen3-VL with a flow-matching action network on this dataset and tests it in this simulator. It has no video prediction and no knowledge insulation, so those are ours to add. The code for arXiv 2610.19825 has not been released.
+- **Memory:** training all 2.6B parameters needs an estimated 35 to 45 GB for the weights and the optimiser alone. On a 48 GB card that only works with memory-saving tricks, such as recomputing activations or training small adapters on the brain in place of its full weights. A short pilot in stage 0 decides which.
+- **Knowledge insulation:** the action network reads the brain's internal state but its training signal is blocked from flowing back. The brain learns actions through a separate small output head that predicts coarse action tokens. The existing implementation in LeRobot (`fineart_vla`) is used as a reference to check ours against. Note that arXiv 2610.19825 trained this layout with no such wall and reports good results, so the plain twin in stage 2 is a real contest.
+- **Text-only twin of the brain, a stretch goal:** Qwen3-1.7B has the same shape as the language model inside Qwen3-VL-2B, but different weights. Pairing it with our own image encoder would be the closest small copy of what π1 did.
 
 ## 4. Stages
 
@@ -61,12 +69,14 @@ All later stages start from one **parent** model and are run as **twins**: two f
 |---|---|---|---|
 | 0 | Cluster tests, data download and processing, label join, both simulators running, reproduce a public model's score | none | small GPUs, one large-GPU job |
 | 1 | A two-dimensional toy that shows why flow matching is used, then a tiny policy (about 36M) on Bridge | 5,000 × 256 | small GPU |
-| 2 | The parent: brain plus hands with knowledge insulation, next to a plain twin without it | 5,000 × 256 each, continuable to 20,000 | large GPU |
-| 3 | Future-video prediction twin against a no-video twin, brain frozen | 4,000 × 128 each | small GPU |
-| 4 | Subtask-text twin against a no-text twin | 4,000 × 128 each | small GPU |
-| 5 | Rollout collection, value model, then a policy conditioned on action rank against a twin with shuffled ranks | value 3,000 × 128, policy 4,000 × 128 | small GPU |
+| 2 | The parent: brain plus hands with knowledge insulation, next to a plain twin without it | 5,000 × 256 each, continuable to 20,000 | large GPU, about 40 to 60 hours each |
+| 3 | Future-video prediction twin against a no-video twin, brain frozen | 4,000 × 128 each | large GPU |
+| 4 | Subtask-text twin against a no-text twin | 4,000 × 128 each | large GPU |
+| 5 | Rollout collection, value model, then a policy conditioned on action rank against a twin with shuffled ranks | value 3,000 × 128, policy 4,000 × 128 | large GPU for the policy, small GPU for the value head |
 | 6 | Give a ready-made image encoder action-prediction training, then measure with probes on scenes it never saw | 3,000 steps | small GPU |
-| 7 | The final stacked model against a control chain that trained for the same steps with nothing added | two extra fine-tunes | small GPU |
+| 7 | The final stacked model against a control chain that trained for the same steps with nothing added | two extra fine-tunes | large GPU |
+
+A stage-2 run is longer than the two-day limit on a single job, so saving and resuming must work before it starts.
 
 Stage details:
 
@@ -98,7 +108,13 @@ Three things about the cluster are unknown and are tested first:
 2. How much disk space is allowed.
 3. Whether the GPU machines can download from the internet.
 
-Two more early measurements decide which version of the plan runs: how long the queue for large GPUs is, and whether the model fits and trains on an 11 GB card with the image encoder frozen.
+Three more early measurements decide which version of the plan runs:
+
+- How long the queue for large GPUs is. With the bigger brain almost everything depends on this.
+- Whether the 2.6B model trains inside 48 GB, with which memory-saving trick, and how many examples a second it manages. A pilot of a few hundred steps answers this before any long run.
+- Whether the model can be run for testing on an 11 GB card. If not, simulator testing also needs the large cards.
+
+If the large cards turn out to be out of reach, the plan falls back to the first, smaller design.
 
 ## 7. Open choices
 

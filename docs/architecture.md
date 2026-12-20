@@ -1,5 +1,7 @@
 # Architecture
 
+> **Note, 20 December 2026.** This document describes the first design, built on SmolVLM2-500M (about 460M parameters). The brain has since been changed to Qwen3-VL-2B (about 2.6B in total). The way the parts connect is unchanged: knowledge insulation, flow matching, the video targets, the subtask text and the judge. The sizes, layer counts, image size, memory figures, hours and reference-code notes below are for the smaller design, which is now the fallback. The current model is set out in [decisions.md](decisions.md), section 3, and that file wins wherever the two disagree. This document will be rewritten once the stage-0 pilot has measured the bigger model's memory use and speed.
+
 This document describes every network in this project, how the parts connect, and what is trained at each stage. It is the build specification: someone writing the code should be able to work from it without going back to the research notes.
 
 **Nothing in this document has been run yet.** No model has been trained and no speed has been measured. Every speed, size on disk, run time and expected score below is an estimate, and is marked as one.

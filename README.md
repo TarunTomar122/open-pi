@@ -16,6 +16,8 @@ It is not affiliated with Physical Intelligence, and it is not their own [openpi
 
 There are three networks. The language model, the "brain", looks at the camera image, reads the instruction and the robot's hand position, and writes a short note to itself about the next subtask. The action and video network, the "hands", reads the brain's internal state and turns it into the next eight small moves of the arm. During training it also has to predict what the camera will see one and two seconds ahead, which is meant to teach it how the world responds to its actions. The scoring network, the "judge", estimates how good each recorded action was, and that score is given to the hands as a rank during training. When the robot runs, we ask for a highly ranked action.
 
+The brain is Qwen3-VL-2B, a ready-made model from the same family π1 started from, and the whole model is about 2.6 billion parameters. The first plan used a brain a fifth of that size. It was changed on 20 December 2026 because nothing published shows a model that small doing well on our test. The reasons and the cost are in [docs/decisions.md](docs/decisions.md).
+
 The two side networks can read the brain's internal state but are not allowed to change it. This rule is called knowledge insulation. The brain still learns about motion, through a small extra output that predicts rough versions of the actions written as text-like symbols.
 
 Our version differs from π1 in a few places, mostly because of size. π1 trained its image encoder from scratch with robot actions as one of its goals; ours is ready-made, and stage 6 only tests the idea on a copy. π1 sees several cameras and the last five seconds; ours sees one camera and the current frame. π1 feeds the rank into the brain; ours adds it to the hands, because under knowledge insulation the brain would barely learn from it. π1 writes thoughts at two speeds; ours writes only the next subtask.
@@ -81,7 +83,7 @@ Nothing yet. Every model is measured on the same fixed test, which is described 
 
 ## What this is not
 
-This will not match π1. Their model has 8 billion parameters and was trained on a very large mix of internet data, human video and real robot data from many robots, and it was tested on real robots. Ours has about half a billion parameters, is trained on one public dataset from one small robot arm, and is tested in a simulator.
+This will not match π1. Their model has 8 billion parameters and was trained on a very large mix of internet data, human video and real robot data from many robots, and it was tested on real robots. Ours has about 2.6 billion parameters, is trained on one public dataset from one small robot arm, and is tested in a simulator.
 
 It is also not a test of π1's recipe as π1 ran it. π1 trained all its ideas together from the start. We add each idea as a short fine-tune to a model that has already learned, which answers a different question, and each result comes from a single training run. So our results can say "these two trained models differ by this much". They cannot say "this idea helps". The point is to see each idea built and working or failing, and to learn how the recipe fits together.
 
@@ -93,8 +95,10 @@ This project depends on open work by others. Thank you to everyone who released 
 - [SimplerEnv](https://github.com/simpler-env/SimplerEnv): the simulator that rebuilds the BridgeData robot and table, used for the four standard test tasks.
 - [ManiSkill](https://github.com/haosulab/ManiSkill): the faster simulator copy of the same robot (version 3.0.1), used for every other test and for practice runs.
 - [LADDER SimplerEnv-Long](https://huggingface.co/INSAIT-Institute/LADDER-SimplerEnv-Long): the chained tasks in our test.
-- [LeRobot](https://github.com/huggingface/lerobot) and SmolVLA: the code our model is built from, including a reference implementation of knowledge insulation that we check ours against.
-- [SmolVLM2](https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct): the small ready-made vision-language model that serves as the brain.
+- [Qwen3-VL-2B](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct): the ready-made vision-language model that serves as the brain.
+- [starVLA](https://github.com/starVLA/starVLA): a public recipe that already trains this brain on this data, which our training code follows.
+- [arXiv 2610.19825](https://arxiv.org/abs/2610.19825): the published model whose action-network layout and timings we copy.
+- [LeRobot](https://github.com/huggingface/lerobot): the dataset format, and a reference implementation of knowledge insulation that we check ours against.
 - [The Wan video compressor](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers): the frozen model that squeezes future frames into the small form the video part predicts.
 - [Embodied Chain-of-Thought labels](https://huggingface.co/Embodied-CoT): the subtask and motion labels for BridgeData that stage 4 learns from. They are not copied into this repository.
 - [open-pi-zero](https://github.com/allenzren/open-pi-zero): a public model trained on BridgeData, whose published score we must reproduce before we trust our own testing.

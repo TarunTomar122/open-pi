@@ -1,5 +1,7 @@
 # Data
 
+> **Note, 20 December 2026.** The brain has been changed to a bigger model, Qwen3-VL-2B. The dataset, the labels and the splits in this document are unchanged. Two things below are out of date: frames are no longer enlarged from 256 to 512 pixels, and the notes on which steps fit on an 11 GB card were written for the smaller model. The current model is set out in [decisions.md](decisions.md), section 3, and that file wins wherever the two disagree. This document will be rewritten once the stage-0 pilot has measured the bigger model's memory use and speed.
+
 This document is the data plan for the project. It lists every dataset and file the project uses, the order in which they are processed, how the reasoning labels are attached to the robot episodes, the exact text formats the model trains on, how many episodes each stage uses, how the simulator data is collected, and what may and may not appear in this public repository.
 
 **Status (19 December 2026).** Nothing has been downloaded or processed for the project yet. The only exception is a test of the label join (section 4) on a random 4% of the robot episodes, run during the research phase. Every time, size and rate below is either measured from the real files during that research or marked as an estimate.

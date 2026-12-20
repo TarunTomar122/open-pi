@@ -1,5 +1,7 @@
 # Plan
 
+**Changed on 20 December 2026:** the brain is now a bigger model, Qwen3-VL-2B, and the whole model is about 2.6 billion parameters in place of about 460 million. Stage 2, the budgets and the table of our choices below have been updated. The reasons and the new cost estimate are in [docs/decisions.md](docs/decisions.md). Some other passages still give hours that were worked out for the smaller design, and each one says so.
+
 This is the plan for the whole project, written after four rounds of research and review. Nothing in it has been run yet. Every hour, size and score in this file is an estimate until the first measurements come in, and it is labelled as one. Where this file and [docs/decisions.md](docs/decisions.md) disagree, the decisions file is right and this file should be fixed.
 
 ## What changed since the first draft
@@ -83,12 +85,12 @@ Hours are given for two kinds of graphics card: a large one with 48 GB of memory
 
 ### Stage 2: the parent, a language model with an action network
 
-- **What gets built:** the parent model. Its "brain" is SmolVLM2-500M, a small ready-made vision-language model, cut down to the first 16 of its language model's 32 layers. Its "hands" are an action network of about 100 million parameters, laid out like SmolVLA, that reads the brain's internal state and produces motion by flow matching. With **knowledge insulation**, the action network can read the brain, but its training signal is blocked from flowing back into the brain. The brain still learns about motion, through a small extra output that predicts rough versions of the actions written as text-like symbols (FAST tokens, a published way of doing this). A short text-only pilot first decides whether the cut-down language model can still write usable text. If it cannot, all 32 layers are kept.
+- **What gets built:** the parent model. Its "brain" is Qwen3-VL-2B, a ready-made vision-language model of about 2.1 billion parameters, from the same family π1 started from. All 28 of its language layers are kept, so it can already write text. Its "hands" are an action network of about 0.45 billion parameters with one layer for each brain layer, laid out like a published model of the same size (arXiv 2610.19825), that reads the brain's internal state and produces motion by flow matching. With **knowledge insulation**, the action network can read the brain, but its training signal is blocked from flowing back into the brain. The brain still learns about motion, through a small extra output that predicts rough versions of the actions written as text-like symbols (FAST tokens, a published way of doing this). Before any long run, a pilot of a few hundred steps measures whether this fits in a 48 GB card and how fast it trains.
 - **What you learn:** how a vision-language-action model is put together, and why you might protect the brain from the rough, noisy training signal of motor control.
 - **Twins:** the parent (with knowledge insulation) against a plain twin without it. Both start from one shared 1,000-step warm-up in which the brain is frozen, and then share the data order, the noise and the number of steps.
 - **Picture:** the model diagram; the test score after 1,000, 2,500 and 5,000 steps; and how well the brain still predicts ordinary text before and after training, for the plain twin and the insulated one. If insulation works as claimed, the insulated brain forgets less.
 - **Pass mark:** the parent must score clearly above zero on the four standard tasks (the working figure is about 15%, an estimate) and beat stage 1 on the main comparison set. Two models near zero cannot differ, so everything later depends on this. If it fails, the parent is trained for longer before anything is built on it, and how much longer is decided from validation loss and the practice tasks, never from test scores. This stage is the checkpoint for the whole plan.
-- **Hardware and hours (estimate):** 20 to 31 hours on a large card for both twins (5,000 steps at a batch of 256 each), plus 3 to 8 hours of testing on small cards. If no large card is available, a fallback on small cards takes 22 to 66 hours but may score much lower (see "What could block the plan").
+- **Hardware and hours (estimate):** about 40 to 60 hours on a large card for each twin (5,000 steps at a batch of 256), so 80 to 120 for both, plus testing. Each run is longer than a single job is allowed to last, so saving and resuming must work first. If the large cards cannot be had for that long, the fallback is the first, smaller design (SmolVLM2-500M, about 460 million parameters in total), which was priced at 20 to 31 hours for both twins.
 - **Later, if wanted:** continue the parent to the standard 20,000 steps, which wastes nothing because the learning rate stays constant after warm-up; and train two more parents with different random seeds.
 
 ### Stage 3: imagining the future
@@ -98,7 +100,7 @@ Hours are given for two kinds of graphics card: a large one with 48 GB of memory
 - **Twins:** the video twin against a no-video twin. Both start from the parent and share about 300,000 frames that have been pre-compressed, the data order, the noise and 4,000 steps at a batch of 128.
 - **Picture:** real future frames next to predicted ones, alongside the lazy guess "the future looks like now"; and the video loss plotted against how noisy the actions were, which shows whether the video part actually uses the actions.
 - **Pass mark:** none for the comparison. This is one seed, and the research expects the faithful version to show little or no difference, because the published gains on this data came through a route that π1's design blocks. The checks must pass, though: with the video weight set to zero the result must match the no-video twin exactly, and switching video off at run time must leave the actions unchanged.
-- **Hardware and hours (estimate):** 9 to 44 hours on small cards (compressing the frames 0.3 to 21, training both twins 7 to 19, testing 2 to 4). If a large card is free, one extra twin lets the video signal reach the brain, because that is the route behind the published gains; its hours are not yet estimated.
+- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 9 to 44 hours on small cards (compressing the frames 0.3 to 21, training both twins 7 to 19, testing 2 to 4). If a large card is free, one extra twin lets the video signal reach the brain, because that is the route behind the published gains; its hours are not yet estimated.
 - **Later, if wanted:** compress all frames instead of a subset; a no-video twin given the same extra computing time as the video twin, for a fairer comparison; predicting image features instead of compressed pixels.
 
 ### Stage 4: saying what you are about to do
@@ -108,7 +110,7 @@ Hours are given for two kinds of graphics card: a large one with 48 GB of memory
 - **Twins:** the text twin against a no-text twin. Both start from the stage-3 video model. The image encoder is frozen and the language layers train, because the brain has to learn to write. They share data, order, noise and 4,000 steps at a batch of 128.
 - **Picture:** a simulator run with the model's written subtask under each frame; and bars for text on, text off, and the no-text twin.
 - **Pass mark:** the written subtasks must match the held-out labels in at least 60% of cases, which shows the text is real before we ask whether it helps. All offline action measurements use the model's own decoded text, never the true labels, which would let it copy. The comparison itself has no pass mark (one seed). A "swap test", where we hand the model the wrong subtask and see whether it follows, is reported as a diagnostic.
-- **Hardware and hours (estimate):** 12 to 33 hours on small cards.
+- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 12 to 33 hours on small cards.
 - **Later, if wanted:** a second, longer motion field ("move down and close the gripper"), closer to π1's motion-level thoughts.
 
 ### Stage 5: learning from good and bad attempts
@@ -118,7 +120,7 @@ Hours are given for two kinds of graphics card: a large one with 48 GB of memory
 - **Twins:** a policy trained with the real ranks against a twin trained with the ranks shuffled at random. Both start from the stage-4 text model and share everything else, including the practice runs.
 - **Picture:** the value model's estimate over time for 10 successful and 10 failed runs; and success rate as the requested rank goes from 0 to 0.3, 0.6 and 0.9, with the shuffled twin's line beside it.
 - **Pass mark:** a check before any training: the lengths of the recordings must vary enough to carry a signal, because the ranks come from how long things take. The value model must then tell held-out successes from failures better than chance, and must not do much better on runs it trained on than on runs it did not. The comparison has no pass mark (one seed).
-- **Hardware and hours (estimate):** 14 to 36 hours on small cards (practice runs 1 to 3, value model 5 to 13, policies 5 to 12, testing 3 to 8). The small-head value model may come in under this.
+- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 14 to 36 hours on small cards (practice runs 1 to 3, value model 5 to 13, policies 5 to 12, testing 3 to 8). The small-head value model may come in under this.
 - **Later, if wanted:** the version closer to π1, where the judge learns both "how good is this moment" and "how good is this action" jointly with the policy; and the scripted recordings in BridgeData, if the judge needs more variety.
 
 ### Stage 6: eyes trained for acting
@@ -138,7 +140,7 @@ Hours are given for two kinds of graphics card: a large one with 48 GB of memory
 - **Twins:** the final model against the control chain. They share the parent and the total number of fine-tuning steps.
 - **Picture:** a staircase from the parent to each added idea, with the control chain beside it and a confidence interval on every step.
 - **Pass mark:** none. The result is the write-up. The unseen robot is expected to score near zero; it is reported as a curiosity, along with how often the gripper at least grasped the object.
-- **Hardware and hours (estimate):** 20 to 56 hours on small cards (8 to 20 training, 12 to 36 testing, including the optional unseen robot).
+- **Hardware and hours (estimate):** **With the bigger brain the training in this stage moves to large cards, at an estimated 10 to 25 hours per fine-tune. The small-card figures that follow were worked out for the first, smaller design.** 20 to 56 hours on small cards (8 to 20 training, 12 to 36 testing, including the optional unseen robot).
 - **Later, if wanted:** a leave-one-out table, where each idea is removed from the full model in turn; three seeds of the full model; a short fine-tune on the unseen robot's own data.
 
 ## The honest limit of this approach
@@ -154,9 +156,11 @@ Finally, each twin is trained once, with one random seed. Training the same mode
 | | Learning track (the plan) | Minimum credible comparison (optional) | Full research version (not planned) |
 |---|---|---|---|
 | What it adds | One parent, each idea as a short fine-tune beside a twin, one seed | The parent trained to full length plus two more parents with different seeds, and twins on each for three ideas only: video, text and ranks | Every stage trained from the start, three seeds each, the from-scratch image encoder, a leave-one-out table |
-| Hours on a 48 GB card (estimate) | 23 to 45 | 138 to 235 | 1,600 to 3,000 |
-| Hours on an 11 GB card (estimate) | 85 to 255 (about 110 to 330 allowing one failed run per stage) | 320 to 910 | 200 to 1,100 |
+| Hours on a 48 GB card (estimate) | roughly 160 to 330 | not re-priced | not re-priced |
+| Hours on an 11 GB card (estimate) | not re-estimated, smaller than before | not re-priced | not re-priced |
 | What it lets us claim | "These two trained models differ by this much", with a confidence interval, meaningful from about 10 points. Each idea shown working or failing, with diagnostics. | Effects that have the same sign across three parents, detectable from about 5 points. Still only about "added as a fine-tune". | Claims about each piece of the recipe, at this small size. |
+
+These hours changed on 20 December 2026, when the brain was changed to a bigger one. With the first, smaller design the three tracks were priced at 23 to 45, 138 to 235 and 1,600 to 3,000 hours on a 48 GB card, plus 85 to 255, 320 to 910 and 200 to 1,100 hours on an 11 GB card. How the new figure was worked out is in [docs/decisions.md](docs/decisions.md), section 1.
 
 The learning track is not a detour. Its parent is the first quarter of a full-length run and can be continued later with nothing wasted. Whether to go on to the minimum credible comparison is decided after stage 3. The calendar is likely to be set less by graphics-card hours than by the time it takes to write and debug the code, which the research estimates at about 6,300 new lines across all stages.
 
@@ -183,10 +187,10 @@ Each choice is flagged by where it came from: **from a source** (a published val
 
 | What | What the π1 report says | Our choice | Where it came from |
 |---|---|---|---|
-| The language model | 8 billion parameters, started from a text-only Qwen3 model | SmolVLM2-500M, a ready-made vision-language model, keeping the first 16 of 32 language layers (all 32 if a short pilot shows 16 cannot write usable text) | Copied from a different model (SmolVLA) |
-| The image encoder | Trained from scratch with action goals | The ready-made SigLIP encoder inside SmolVLM2; stage 6 tests action training on a copy of SigLIP 2 | Our choice |
-| Cameras and memory | Several cameras, plus the last five seconds | One fixed camera, current frame only, enlarged from 256 to 512 pixels | Our choice, forced by the data |
-| Size of the action network | Not given | 16 layers, about 100 million parameters | Copied from a different model (SmolVLA) |
+| The language model | 8 billion parameters, started from a text-only Qwen3 model | Qwen3-VL-2B, a ready-made vision-language model from the same family, with all 28 language layers kept | Copied from a different model (arXiv 2610.19825, starVLA) |
+| The image encoder | Trained from scratch with action goals | The ready-made encoder inside Qwen3-VL-2B; stage 6 tests action training on a copy of SigLIP 2 | Our choice |
+| Cameras and memory | Several cameras, plus the last five seconds | One fixed camera, current frame only, at its own 256 pixels | Our choice, forced by the data |
+| Size of the action network | Not given | 28 layers, width 1,024, about 0.45 billion parameters | Copied from a different model (arXiv 2610.19825) |
 | Length of an action chunk | Not given | Predict 8 moves (1.6 seconds), carry out 4, then look again | Our choice, following published setups for this robot |
 | Flow steps when running | Not given | 10 | Copied from a different model (open-pi-zero, SmolVLA) |
 | The rough action tokens | Used, tokenizer not named | The FAST tokenizer with 1,024 symbols, predicted by a small separate output on the brain | Copied from a different model (FAST), with our own simplification |
@@ -215,10 +219,11 @@ These are tested on day one, before anything large is downloaded.
 2. **How much disk space is allowed?** The learning track needs about 60 to 70 GB (an estimate). If less is available, frames are decoded from the compressed videos while training instead of stored, fewer frames are pre-compressed for stage 3, and the stage-6 probes use fewer frames.
 3. **Can the graphics-card machines download from the internet?** If not, downloads run on the login machine in pieces. This changes the workflow, not the plan.
 
-### Two early measurements that decide which version of the plan runs
+### Three early measurements that decide which version of the plan runs
 
-- **How long the queue for large cards is.** If a short test job waits more than about two days, the parent is trained on a smaller share of a large card (slower, two to four extra days, an estimate) or, failing that, on 11 GB cards.
-- **Whether the model fits and trains on an 11 GB card with the image encoder frozen.** If it does not fit, or trains very slowly, the encoder's output is computed once and stored, at a smaller image size, or the brain is swapped for the smaller SmolVLM2-256M. The cost in score of the smaller brain is not known (a guess of 0 to 15 points).
+- **How long the queue for large cards is.** If a short test job waits more than about two days, the parent is trained on a smaller share of a large card (slower, two to four extra days, an estimate) or, failing that, the plan falls back to the first, smaller design, which can train on 11 GB cards.
+- **Whether the 2.6 billion parameter model trains inside a 48 GB card, and how fast.** Training every weight needs an estimated 35 to 45 GB for the weights and the optimiser alone, so it will need a memory-saving trick, such as recomputing activations or training small adapters on the brain. A pilot of a few hundred steps decides which, and gives the first real speed figure.
+- **Whether the model can be run for testing on an 11 GB card.** If not, simulator testing also needs the large cards.
 
 ### Other risks
 

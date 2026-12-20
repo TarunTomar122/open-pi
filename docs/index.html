@@ -138,7 +138,9 @@
       <div class="done">Read the π1 report and the team's own posts about it</div>
       <div class="done">Chose the data, the model size and the test</div>
       <div class="done">Wrote the plan and note 0</div>
+      <div class="done">Swapped the brain for a bigger one, about 2.6 billion parameters in all</div>
       <div class="next">Check the simulator can draw pictures on a machine with no screen <em>next</em></div>
+      <div>Check the bigger model fits on our cards, and time it</div>
       <div>Download the robot data and replay one clip in the simulator</div>
       <div>Reproduce a public model's published score</div>
     </div>
@@ -147,8 +149,8 @@
   <section id="model">
     <div class="rule"></div>
     <h2>The model</h2>
-    <div class="sub">Three networks, about 460 million parameters. π1 has 8 billion.</div>
-    <p class="t">The <b>brain</b> is a small language model that looks at the camera image, reads the instruction, and writes itself a short note about what to do next. The <b>hands</b> turn the brain's understanding into the arm's next eight small moves. The <b>judge</b> scores how good each recorded move was, so the hands can be asked for good ones.</p>
+    <div class="sub">Three networks, about 2.6 billion parameters. π1 has 8 billion.</div>
+    <p class="t">The <b>brain</b> is a ready-made language model that looks at the camera image, reads the instruction, and writes itself a short note about what to do next. The <b>hands</b> turn the brain's understanding into the arm's next eight small moves. The <b>judge</b> scores how good each recorded move was, so the hands can be asked for good ones.</p>
   </section>
 </div>
 
@@ -195,7 +197,7 @@
     <div style="margin-top:14px">
       <div class="stage"><div class="row"><span class="n">Stage 0</span><span class="ttl">Set the table</span><span class="lead"></span><span class="when next">next up</span></div><p>Get the robot data, get both simulators running, and reproduce a public model's published score.</p><div class="teach">teaches: what robot data looks like, and how a policy is tested without a robot</div></div>
       <div class="stage" style="--c:var(--hands)"><div class="row"><span class="n">Stage 1</span><span class="ttl">Noise into motion</span><span class="lead"></span><span class="when">later</span></div><p>A two-dimensional toy, then a tiny policy trained on real robot clips.</p><div class="teach">teaches: flow matching, the way these models turn noise into motion</div></div>
-      <div class="stage" style="--c:var(--brain)"><div class="row"><span class="n">Stage 2 · the parent</span><span class="ttl">Brain meets hands</span><span class="lead"></span><span class="when">later</span></div><p>A small language model with an action network attached, and a wall that stops the hands from changing the brain.</p><div class="teach">teaches: how a vision-language-action model is put together</div></div>
+      <div class="stage" style="--c:var(--brain)"><div class="row"><span class="n">Stage 2 · the parent</span><span class="ttl">Brain meets hands</span><span class="lead"></span><span class="when">later</span></div><p>A ready-made language model with an action network attached, and a wall that stops the hands from changing the brain.</p><div class="teach">teaches: how a vision-language-action model is put together</div></div>
       <div class="stage" style="--c:var(--imagine)"><div class="row"><span class="n">Stage 3</span><span class="ttl">Imagination</span><span class="lead"></span><span class="when">later</span></div><p>The hands also predict what the camera will see one and two seconds ahead.</p><div class="teach">teaches: world models, and whether imagining the future changes the actions</div></div>
       <div class="stage" style="--c:var(--voice)"><div class="row"><span class="n">Stage 4</span><span class="ttl">Inner voice</span><span class="lead"></span><span class="when">later</span></div><p>The model writes its next subtask in words before it moves.</p><div class="teach">teaches: reasoning before acting</div></div>
       <div class="stage" style="--c:var(--judge)"><div class="row"><span class="n">Stage 5</span><span class="ttl">The judge</span><span class="lead"></span><span class="when">later</span></div><p>Practice runs, a network that scores them, and a policy that is told how good each action was.</p><div class="teach">teaches: learning from good and bad attempts</div></div>
@@ -209,13 +211,14 @@
     <h2>Results</h2>
     <div class="empty">Nothing yet. The first numbers will appear here after stage 1.</div>
     <p class="t"><b>What this can show.</b> Each idea built in a small model and shown working or failing. For each pair of twins, how far apart they score on the same fixed test, with the result of every single test episode published.</p>
-    <p class="t"><b>What it cannot show.</b> That an idea "helps" in general. π1 trained all its ideas together from the start, on far more data, at seventeen times the size. We add each idea to a model that has already learned, and each result comes from one training run.</p>
+    <p class="t"><b>What it cannot show.</b> That an idea "helps" in general. π1 trained all its ideas together from the start, on far more data, at three times the size. We add each idea to a model that has already learned, and each result comes from one training run.</p>
   </section>
 
   <section id="log">
     <div class="rule"></div>
     <h2>Log</h2>
     <div class="log">
+      <div><span>20 Dec 2026</span><span>Changed the brain to a bigger model, Qwen3-VL-2B, which makes about 2.6 billion parameters in all. Nothing published shows a model of the first size, 460 million, doing well on this test. The cost is roughly five times more GPU time.</span></div>
       <div><span>20 Dec 2026</span><span>The repository goes public with the plan, the first note and the design documents. Nothing is trained yet.</span></div>
       <div><span>19 Dec 2026</span><span>Dropped the first plan, which used only simulated data. The model will learn from real robot clips and be tested in a simulator copy of the same robot.</span></div>
     </div>
@@ -229,8 +232,9 @@
       <li><a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a>, the simulator for the standard test tasks</li>
       <li><a href="https://github.com/haosulab/ManiSkill">ManiSkill</a>, the faster simulator for everything else</li>
       <li><a href="https://huggingface.co/INSAIT-Institute/LADDER-SimplerEnv-Long">LADDER SimplerEnv-Long</a>, the chained test tasks</li>
-      <li><a href="https://github.com/huggingface/lerobot">LeRobot</a> and SmolVLA, the code the model is built from</li>
-      <li><a href="https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct">SmolVLM2</a>, the small model that serves as the brain</li>
+      <li><a href="https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct">Qwen3-VL-2B</a>, the model that serves as the brain</li>
+      <li><a href="https://github.com/starVLA/starVLA">starVLA</a>, a public recipe that trains this brain on this data</li>
+      <li><a href="https://github.com/huggingface/lerobot">LeRobot</a>, the dataset format and a reference for knowledge insulation</li>
       <li><a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">The Wan video compressor</a>, used for the future frames</li>
       <li><a href="https://huggingface.co/Embodied-CoT">Embodied Chain-of-Thought labels</a>, the subtask labels</li>
       <li><a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a>, the public model whose score we reproduce first</li>

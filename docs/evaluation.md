@@ -1,5 +1,7 @@
 # Evaluation
 
+> **Note, 20 December 2026.** The brain has been changed to a bigger model, Qwen3-VL-2B. The tasks, settings, splits and statistics in this document are unchanged. The hours and the notes on which card runs the tests were written for the smaller model, and whether the bigger one can be tested on an 11 GB card is not yet known. The current model is set out in [decisions.md](decisions.md), section 3, and that file wins wherever the two disagree. This document will be rewritten once the stage-0 pilot has measured the bigger model's memory use and speed.
+
 This document says how every model in this project is tested: which simulators, which tasks, which settings, how two models are compared, and what each stage reports. It is the final version of the evaluation plan, after three reviews. Where it disagrees with `decisions.md`, `decisions.md` is right and this document should be fixed.
 
 **Nothing in this document has been run yet.** Every speed, cost and score below is an estimate or a published figure until the first measurements come in. Estimates are labelled as estimates.
