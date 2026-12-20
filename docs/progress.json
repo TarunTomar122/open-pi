@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Film the small policy in the simulator, check our simulator test against a published model, and finish the stage 2 training code.",
+  "next": "Film the small policy in the simulator, run stage 2 with real weights for the first time, and clean the wrong Bridge boxes before stage 2a.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -139,7 +139,9 @@
         {
           "name": "Write the stage 2 training code, working with either Qwen3-1.7B-Base or Granite-4.0-1B-Base.",
           "weight": 5,
-          "status": "todo"
+          "status": "doing",
+          "progress": 0.8,
+          "note": "Written and tested end to end on small stand-in models for both language models. A short run with the real weights comes next, to measure memory and speed."
         },
         {
           "name": "Build about 0.9M image-text examples that teach the text-only language model to see, including 250k on Bridge frames.",
