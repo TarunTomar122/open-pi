@@ -18,7 +18,7 @@ This is a learning project. The aim is to see each idea in the π1 recipe built 
 
 "Large GPU" means a 48 GB card. "Small GPU" means an 11 GB card. All hours are estimates.
 
-Where the learning-track figure comes from. One published project (arXiv 2610.19825) trained this same layout, Qwen3-VL-2B with a 28-layer action network, and reports 6.4 million training examples in 69.7 hours of one H100 card. That is about 25 examples a second. Our parent sees 1.28 million examples, so about 14 hours on that card. We assume a 48 GB card is three to four times slower, which gives 40 to 60 hours for each stage-2 run. Each later fine-tune sees 40% as many examples, and we allow 10 to 25 hours for each of the eight of them. Two stage-2 runs, eight fine-tunes and the pipeline check add up to roughly 160 to 330 hours. The slowdown factor is a guess and nothing has been timed. With the smaller brain the same track was priced at 23 to 55 large-GPU hours plus 85 to 330 small-GPU hours.
+Where the learning-track figure comes from. One published project (arXiv 2610.19825) trained this same layout, Qwen3-VL-2B with a 28-layer action network, and reports 6.4 million training examples in 69.7 GPU-hours on H100 cards (8 cards for 8.71 hours, by our notes). That is about 25 examples a second for each card. Our parent sees 1.28 million examples, so about 14 hours on one such card. We assume a 48 GB card is three to four times slower, which gives 40 to 60 hours for each stage-2 run. Each later fine-tune sees 40% as many examples, and we allow 10 to 25 hours for each of the eight of them. Two stage-2 runs, eight fine-tunes and the pipeline check add up to roughly 160 to 330 hours. The slowdown factor is a guess and nothing has been timed. With the smaller brain the same track was priced at 23 to 55 large-GPU hours plus 85 to 330 small-GPU hours.
 
 The honest limit of the learning track: each result answers "does adding this idea as a short fine-tune help?". π1 trained everything together from the start, which is a different question.
 
@@ -48,9 +48,9 @@ The honest limit of the learning track: each result answers "does adding this id
 | Judge | Version 1: a small head on stored features. Version 2 (stretch): a separate network | small |
 | Whole model at the end of stage 5 | | about 2.6B |
 
-- **Why the bigger brain:** we found no published score on our test for a model as small as the first design, so there was a real chance it would sit near zero and show nothing. Qwen3-VL is the family π1 itself started from. A public recipe (starVLA) reports 60.9 to 65.3% on the four standard tasks with Qwen3-VL brains, although our notes say that was the 4B size and it also trained on the Google Robot data. So there is still no published number for exactly our setup.
+- **Why the bigger brain:** we found no published score on our test for a model as small as the first design, so there was a real chance it would sit near zero and show nothing. Qwen3-VL is the family π1 itself started from. A public recipe (starVLA) reports 60.9 to 69.8% on the four standard tasks with Qwen3-VL brains (69.8% is its flow-matching head, the closest to ours, in its model list as read on 20 December 2026). Those are the 4B size, trained on the Google Robot data as well, and tested with its own settings. So there is still no published number for exactly our setup.
 - **What it costs:** roughly five times more large-GPU time, and the twin fine-tunes no longer fit on small cards, so nearly all training needs the large cards.
-- **Fallback:** if the large cards cannot be had for long enough, the first design (SmolVLM2-500M, about 460M in total) is the fallback. It is described in `docs/architecture.md`.
+- **Fallback:** if the large cards cannot be had for long enough, the first design (SmolVLM2-500M, about 460M in total) is the fallback. It is summarised in Appendix A of `docs/architecture.md`, and the full first design is in that file's git history.
 - **Image size:** frames are used at their own 256 pixels, which gives 64 image tokens. No enlarging is needed. One preprocessing function is used in training and in testing.
 - **Robot state:** 7 numbers, given as one token.
 - **Actions:** the model predicts 8 future actions and the robot executes 4 before the model predicts again. Sampling uses 10 flow steps.
@@ -67,7 +67,7 @@ All later stages start from one **parent** model and are run as **twins**: two f
 
 | Stage | Experiment | Steps and batch | Hardware |
 |---|---|---|---|
-| 0 | Cluster tests, data download and processing, label join, both simulators running, reproduce a public model's score | none | small GPUs, one large-GPU job |
+| 0 | Cluster tests, data download and processing, label join, both simulators running, reproduce a public model's score | none | small GPUs, a few short large-GPU jobs |
 | 1 | A two-dimensional toy that shows why flow matching is used, then a tiny policy (about 36M) on Bridge | 5,000 × 256 | small GPU |
 | 2 | The parent: brain plus hands with knowledge insulation, next to a plain twin without it | 5,000 × 256 each, continuable to 20,000 | large GPU, about 40 to 60 hours each |
 | 3 | Future-video prediction twin against a no-video twin, brain frozen | 4,000 × 128 each | large GPU |
