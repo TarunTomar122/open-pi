@@ -142,9 +142,16 @@
           "status": "todo"
         },
         {
-          "name": "Build the mix of about 100k image-text examples (VQAv2, Localized Narratives and object questions on Bridge frames) that teaches the text-only model to read images and keeps its language ability.",
+          "name": "Build about 0.9M image-text examples that teach the text-only language model to see: 250k grounding examples on Bridge frames (objects, boxes, gripper points and paths), 200k Visual Genome boxes and points, 127k spatial-relation questions (SAT, VSR, CLEVR), VQAv2, A-OKVQA and Visual7W questions, and 200k Localized Narratives captions.",
+          "weight": 2.5,
+          "status": "todo",
+          "note": "I first planned 100k examples. Every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6), so I grew the mix. All sets download with images and use CC BY 4.0, MIT or Apache-2.0 labels."
+        },
+        {
+          "name": "Train on image-text data alone first (stage 2a, about 7,000 steps, two passes over the mix), and start robot training only after the model passes three checks: at least 60% on held-out VQAv2, boxes on Bridge frames that overlap the labelled box by at least half, and a lower score when I shuffle the images.",
           "weight": 1.5,
-          "status": "todo"
+          "status": "todo",
+          "note": "This costs about 7 GPU-hours per language model. No paper tests skipping it for a text-only start, so I treat it as cheap insurance."
         },
         {
           "name": "Train two versions for the first 5,000 steps, one on Qwen3-1.7B-Base and one on Granite-4.0-1B-Base, with the same data, steps and settings. I test both on the same simulator scenes, check that each scores clearly above zero (about 15% on the practice scenes), and keep the better one for long training.",
