@@ -1,0 +1,200 @@
+{
+  "check1_seeds": {
+    "per_seed": {
+      "0": {
+        "plain_hit": 1.0,
+        "flow_hit_10_steps": 0.0425,
+        "flow_over_share": 0.4625,
+        "flow_hit_10_steps_4000_points": 0.0395
+      },
+      "1": {
+        "plain_hit": 1.0,
+        "flow_hit_10_steps": 0.0275,
+        "flow_over_share": 0.4875,
+        "flow_hit_10_steps_4000_points": 0.01575
+      },
+      "2": {
+        "plain_hit": 1.0,
+        "flow_hit_10_steps": 0.0375,
+        "flow_over_share": 0.5,
+        "flow_hit_10_steps_4000_points": 0.0175
+      },
+      "3": {
+        "plain_hit": 1.0,
+        "flow_hit_10_steps": 0.03,
+        "flow_over_share": 0.48,
+        "flow_hit_10_steps_4000_points": 0.0285
+      },
+      "4": {
+        "plain_hit": 1.0,
+        "flow_hit_10_steps": 0.0175,
+        "flow_over_share": 0.51,
+        "flow_hit_10_steps_4000_points": 0.01675
+      }
+    },
+    "flow_hit_10_steps_4000_points": {
+      "mean": 0.023600000000000003,
+      "min": 0.01575,
+      "max": 0.0395
+    },
+    "plain_hit": {
+      "mean": 1.0,
+      "min": 1.0,
+      "max": 1.0
+    },
+    "flow_hit_10_steps": {
+      "mean": 0.031000000000000007,
+      "min": 0.0175,
+      "max": 0.0425
+    },
+    "flow_over_share": {
+      "mean": 0.488,
+      "min": 0.4625,
+      "max": 0.51
+    }
+  },
+  "seed0_matches_toy_results": true,
+  "check2_training_length": {
+    "8000 steps, 3x256": {
+      "hit_10_steps": 0.0425,
+      "hit_50_steps": 0.01,
+      "hit_10_steps_4000_points": 0.0395,
+      "hit_50_steps_4000_points": 0.0155,
+      "flow_loss_last_1000": 0.10871764618903398,
+      "seconds": 89.9
+    },
+    "32000 steps, 3x256": {
+      "hit_10_steps": 0.025,
+      "hit_50_steps": 0.0075,
+      "hit_10_steps_4000_points": 0.019,
+      "hit_50_steps_4000_points": 0.00325,
+      "flow_loss_last_1000": 0.09086670238897204,
+      "seconds": 159.6
+    },
+    "100000 steps, 3x256": {
+      "hit_10_steps": 0.005,
+      "hit_50_steps": 0.0025,
+      "hit_10_steps_4000_points": 0.00925,
+      "hit_50_steps_4000_points": 0.0015,
+      "flow_loss_last_1000": 0.0809651199579239,
+      "seconds": 592.2
+    },
+    "32000 steps, 5x256": {
+      "hit_10_steps": 0.015,
+      "hit_50_steps": 0.0,
+      "hit_10_steps_4000_points": 0.0055,
+      "hit_50_steps_4000_points": 0.00025,
+      "flow_loss_last_1000": 0.08248471036925911,
+      "seconds": 265.6
+    }
+  },
+  "check2_border_walk": {
+    "8000 steps": {
+      "10_sampling_steps": {
+        "pairs": 100,
+        "mean_share_of_walk_inside_obstacle": 0.06470588235294117,
+        "pairs_with_any_walk_point_inside_obstacle": 0.98,
+        "median_biggest_single_step_change_in_middle_height": 0.34020334482192993,
+        "median_height_gap_between_the_two_ends": 1.3297033309936523
+      },
+      "50_sampling_steps": {
+        "pairs": 100,
+        "mean_share_of_walk_inside_obstacle": 0.025098039215686267,
+        "pairs_with_any_walk_point_inside_obstacle": 0.79,
+        "median_biggest_single_step_change_in_middle_height": 0.6725476384162903,
+        "median_height_gap_between_the_two_ends": 1.3623931407928467
+      }
+    },
+    "100000 steps": {
+      "10_sampling_steps": {
+        "pairs": 100,
+        "mean_share_of_walk_inside_obstacle": 0.015294117647058823,
+        "pairs_with_any_walk_point_inside_obstacle": 0.58,
+        "median_biggest_single_step_change_in_middle_height": 0.7926287651062012,
+        "median_height_gap_between_the_two_ends": 1.3338019847869873
+      },
+      "50_sampling_steps": {
+        "pairs": 100,
+        "mean_share_of_walk_inside_obstacle": 0.0029411764705882353,
+        "pairs_with_any_walk_point_inside_obstacle": 0.15,
+        "median_biggest_single_step_change_in_middle_height": 1.0260448455810547,
+        "median_height_gap_between_the_two_ends": 1.347051978111267
+      }
+    }
+  },
+  "check3_time_sampling": {
+    "0": {
+      "uniform": {
+        "1": 0.9925,
+        "2": 0.5025,
+        "5": 0.1025,
+        "10": 0.0425,
+        "50": 0.01
+      },
+      "beta": {
+        "1": 1.0,
+        "2": 0.3075,
+        "5": 0.04,
+        "10": 0.005,
+        "50": 0.0
+      },
+      "uniform_4000_points": {
+        "10": 0.0395,
+        "50": 0.0155
+      },
+      "beta_4000_points": {
+        "10": 0.0215,
+        "50": 0.00725
+      }
+    },
+    "1": {
+      "uniform": {
+        "1": 0.9925,
+        "2": 0.2675,
+        "5": 0.045,
+        "10": 0.0275,
+        "50": 0.005
+      },
+      "beta": {
+        "1": 0.9975,
+        "2": 0.395,
+        "5": 0.035,
+        "10": 0.0075,
+        "50": 0.0
+      },
+      "uniform_4000_points": {
+        "10": 0.01575,
+        "50": 0.00425
+      },
+      "beta_4000_points": {
+        "10": 0.01225,
+        "50": 0.0025
+      }
+    },
+    "2": {
+      "uniform": {
+        "1": 0.985,
+        "2": 0.36,
+        "5": 0.07,
+        "10": 0.0375,
+        "50": 0.0075
+      },
+      "beta": {
+        "1": 1.0,
+        "2": 0.3025,
+        "5": 0.045,
+        "10": 0.01,
+        "50": 0.0
+      },
+      "uniform_4000_points": {
+        "10": 0.0175,
+        "50": 0.00725
+      },
+      "beta_4000_points": {
+        "10": 0.01575,
+        "50": 0.004
+      }
+    }
+  },
+  "total_minutes": 33.7
+}
