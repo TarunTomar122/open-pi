@@ -136,7 +136,8 @@ def check_render(record: dict, task: str, out: Path) -> None:
     import simpler_env
     from simpler_env.utils.env.observation_utils import get_image_from_maniskill2_obs_dict
 
-    record["sapien"] = sapien.__version__
+    from importlib.metadata import version
+    record["sapien"] = version("sapien")
     record["numpy"] = np.__version__
     t0 = time.time()
     env = simpler_env.make(task)
