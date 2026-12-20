@@ -1,0 +1,137 @@
+"""A small fake data root for laptop tests of stage 2 (train.py --smoke, smoke_test.py).
+
+It writes the same files as the stage-0 pipeline, in the same formats, so the real loaders
+(stages/00-set-the-table/data/loader.py and imagetext_loader.py) read it unchanged:
+
+  datasets/bridge_jpeg/meta/episode_table.parquet, meta/stats.json
+  datasets/bridge_jpeg/data/chunk-000.parquet, frames/chunk-000.tar   Bridge-like episodes
+  derived/imagetext/index.parquet, images/smoke.tar                    image-text records
+
+The pictures are drawn, not real: a grey table with one coloured square. The image-text answers
+are true for the picture (the square's colour, its box on the 0-1000 grid, a caption), so a model
+that reads the image can learn them, and a shuffled image makes them wrong. The robot actions move
+towards the square, so they depend on the image too. Nothing here is downloaded.
+"""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+from PIL import Image, ImageDraw
+
+COLOURS = {"red": (200, 40, 40), "green": (40, 160, 60), "blue": (40, 70, 200), "yellow": (220, 200, 40)}
+OBJECTS = ["block", "cup", "sponge"]
+INSTRUCTIONS = ["put the {c} {o} on the plate", "move the {c} {o} to the left", "pick up the {c} {o}"]
+VERSION = 1
+
+
+def _picture(rng):
+    colour = list(COLOURS)[rng.integers(len(COLOURS))]
+    obj = OBJECTS[rng.integers(len(OBJECTS))]
+    side = int(rng.integers(40, 90))
+    x1, y1 = int(rng.integers(10, 246 - side)), int(rng.integers(10, 246 - side))
+    im = Image.new("RGB", (256, 256), (150, 145, 140))
+    d = ImageDraw.Draw(im)
+    d.rectangle([x1, y1, x1 + side, y1 + side], fill=COLOURS[colour])
+    noise = rng.integers(-12, 13, (256, 256, 3))
+    arr = np.clip(np.asarray(im, np.int16) + noise, 0, 255).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr).save(buf, format="JPEG", quality=90)
+    box = [round(1000 * v / 256) for v in (x1, y1, x1 + side, y1 + side)]
+    return buf.getvalue(), colour, obj, box, ((x1 + side / 2) / 256, (y1 + side / 2) / 256)
+
+
+def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_heldout=24, seed=0) -> Path:
+    """Write the fake root (once; a later call with the same root reuses it)."""
+    root = Path(root)
+    stamp = root / "smoke.json"
+    want = dict(version=VERSION, n_train_eps=n_train_eps, n_val_eps=n_val_eps, ep_len=ep_len, n_records=n_records,
+                n_heldout=n_heldout, seed=seed)
+    if stamp.exists() and json.loads(stamp.read_text()) == want:
+        return root
+    rng = np.random.default_rng(seed)
+    store = root / "datasets" / "bridge_jpeg"
+    for d in ("meta", "data", "frames"):
+        (store / d).mkdir(parents=True, exist_ok=True)
+
+    # ---- Bridge-like episodes: one picture per episode, the arm moves towards the square
+    eps, rows, blob = [], [], bytearray()
+    n_eps = n_train_eps + n_val_eps
+    for e in range(n_eps):
+        jpeg, colour, obj, _, (cx, cy) = _picture(rng)
+        instr = INSTRUCTIONS[rng.integers(len(INSTRUCTIONS))].format(c=colour, o=obj)
+        eps.append(dict(episode_index=e, split="train" if e < n_train_eps else "val", src="bridge_teleop",
+                        has_instruction=True, instruction=instr))
+        pos = rng.uniform(-0.1, 0.1, 3)
+        goal = np.array([cx - 0.5, cy - 0.5, 0.0]) * 0.2
+        for j in range(ep_len):
+            step = (goal - pos) * 0.25 + rng.normal(0, 0.002, 3)
+            grip = 1.0 if j < ep_len // 2 else 0.0
+            action = np.r_[step, rng.normal(0, 0.01, 3), grip].astype(np.float32)
+            state = np.r_[pos, np.zeros(3), 0.0, grip].astype(np.float32)   # index 6 is the padding number
+            rows.append(dict(episode_index=e, frame_index=j, state=state, action=action, offset=len(blob), size=len(jpeg)))
+            blob += jpeg
+            pos = pos + step
+    (store / "frames" / "chunk-000.tar").write_bytes(bytes(blob))
+    pq.write_table(pa.table({k: [r[k] for r in eps] for k in eps[0]}), store / "meta" / "episode_table.parquet")
+    st = np.stack([r["state"] for r in rows])
+    ac = np.stack([r["action"] for r in rows])
+    pq.write_table(pa.table({
+        "episode_index": pa.array([r["episode_index"] for r in rows], pa.int64()),
+        "frame_index": pa.array([r["frame_index"] for r in rows], pa.int64()),
+        "observation.state": pa.FixedSizeListArray.from_arrays(pa.array(st.ravel(), pa.float32()), 8),
+        "action": pa.FixedSizeListArray.from_arrays(pa.array(ac.ravel(), pa.float32()), 7),
+        "jpeg_offset": pa.array([r["offset"] for r in rows], pa.int64()),
+        "jpeg_size": pa.array([r["size"] for r in rows], pa.int64()),
+    }), store / "data" / "chunk-000.parquet")
+    train_rows = np.array([r["episode_index"] < n_train_eps for r in rows])
+    q = lambda a, p: np.percentile(a[train_rows], p, axis=0).tolist()
+    stats = dict(action=dict(p01=q(ac, 1), p99=q(ac, 99), mean=ac[train_rows].mean(0).tolist()),
+                 state=dict(p01=q(st, 1), p99=q(st, 99), mean=st[train_rows].mean(0).tolist()))
+    for part in stats.values():   # a dimension with no spread would divide by zero
+        part["p99"] = [hi if hi > lo else lo + 1e-3 for lo, hi in zip(part["p01"], part["p99"])]
+    (store / "meta" / "stats.json").write_text(json.dumps(stats))
+
+    # ---- Image-text records in the five groups, plus held-out VQAv2 and Bridge box questions
+    it = root / "derived" / "imagetext"
+    (it / "images").mkdir(parents=True, exist_ok=True)
+    kinds = [("A", "bridge", "box"), ("B", "vg", "point"), ("C", "sat", "spatial"), ("D", "vqav2", "vqa"),
+             ("E", "localized_narratives", "caption")]
+    recs, blob = [], bytearray()
+
+    def turns_for(task, colour, obj, box, centre):
+        if task == "box":
+            return [dict(q=f"Where is the {colour} {obj}? Answer with a box.", a=f"[{box[0]}, {box[1]}, {box[2]}, {box[3]}]")]
+        if task == "point":
+            return [dict(q=f"Point to the {colour} {obj}.", a=f"({round(1000 * centre[0])}, {round(1000 * centre[1])})")]
+        if task == "spatial":
+            side = "left" if centre[0] < 0.5 else "right"
+            return [dict(q=f"Is the {obj} on the left or the right?\nOptions: left, right.\nAnswer with one of the options.", a=side)]
+        if task == "vqa":
+            return [dict(q=f"What colour is the {obj}?", a=colour), dict(q="Is there a plate?", a="no")]
+        return [dict(q="Describe the image.", a=f"A {colour} {obj} sits on a grey table, in the {'top' if centre[1] < 0.5 else 'bottom'} half of the picture.")]
+
+    for i in range(n_records + n_heldout):
+        heldout = i >= n_records
+        group, source, task = kinds[i % 5] if not heldout else (kinds[3] if i % 2 else kinds[0])
+        jpeg, colour, obj, box, centre = _picture(rng)
+        recs.append(dict(id=f"smoke-{i}", source=source, group=group, task=task, split="heldout" if heldout else "train",
+                         licence="none (made up)", turns=turns_for(task, colour, obj, box, centre),
+                         image_tar="derived/imagetext/images/smoke.tar", image_offset=len(blob), image_size=len(jpeg)))
+        blob += jpeg
+    (it / "images" / "smoke.tar").write_bytes(bytes(blob))
+    turn_type = pa.list_(pa.struct([("q", pa.string()), ("a", pa.string())]))
+    cols = {k: [r[k] for r in recs] for k in recs[0]}
+    pq.write_table(pa.table({**{k: v for k, v in cols.items() if k != "turns"},
+                             "turns": pa.array(cols["turns"], turn_type)}), it / "index.parquet")
+    stamp.write_text(json.dumps(want))
+    return root
+
+
+if __name__ == "__main__":
+    import sys
+    print(make_root(sys.argv[1] if len(sys.argv) > 1 else "outputs/smoke/data"))

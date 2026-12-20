@@ -1,0 +1,212 @@
+"""Token sequences and batches for stage 2 (docs/architecture.md, section 1.3).
+
+Robot example (stage 2b):
+    [start] [64 image tokens] [end] Task: <instruction>\\n [STATE] [FAST codes]
+  The prefix is everything up to and including the state token. The LM predicts the first FAST
+  code from the state token, each next code from the one before, and the end token from the last
+  code. A chunk with more than 32 codes gets no FAST tokens at all and no FAST loss (its share is
+  logged). The action expert reads only the prefix.
+Image-text example (stages 2a and 2b):
+    [start] [64 image tokens] [end] Question: <q1>\\nAnswer: <a1>\\nQuestion: <q2>\\nAnswer: <a2>\\n ...
+  The loss falls on the answer tokens only, including the newline that ends each answer (it is the
+  stop signal when the model writes an answer). The turns of a record are shuffled for each draw
+  and as many as fit in --text-max-len tokens are kept; a first answer that alone is too long is cut.
+
+[start] and [end] are <|vision_start|> and <|vision_end|> for Qwen3 (architecture.md, section 1.3)
+and two unused special tokens for Granite, whose tokenizer has no image markers. Both are rows of
+the frozen word table that the text-only LMs never trained. Image tokens always sit at positions
+1 ... 64, so they are placed by position, not by a token id. Text is tokenized piece by piece
+(the prompt, each question, each answer), so the answer tokens are known exactly; training and the
+gate evaluation tokenize the same way.
+
+Every function here works on numpy and lists. collate() makes the tensors.
+"""
+from __future__ import annotations
+
+import numpy as np
+import torch
+from torch.utils.data import Dataset, Sampler
+
+from vla import (CHUNK, FAST_END, FAST_MAX, KIND_FAST, KIND_IMAGE, KIND_PAD, KIND_STATE, KIND_TEXT, LMS,
+                 N_IMAGE)
+
+TASK_CAP = 32          # tokens of "Task: <instruction>\n" (architecture.md, section 1.3)
+
+
+class Prompter:
+    def __init__(self, tokenizer, lm_key):
+        self.tok = tokenizer
+        ids = tokenizer.convert_tokens_to_ids(list(LMS[lm_key]["markers"]))
+        if any(i is None or i == tokenizer.unk_token_id for i in ids):
+            raise ValueError(f"the tokenizer has no marker tokens {LMS[lm_key]['markers']}")
+        self.start_id, self.end_id = ids
+        self.pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+        self.eos_id = tokenizer.eos_token_id
+
+    def ids(self, text: str) -> list[int]:
+        return self.tok(text, add_special_tokens=False)["input_ids"]
+
+    def image_head(self):
+        ids = [self.start_id] + [self.pad_id] * N_IMAGE + [self.end_id]
+        kind = [KIND_TEXT] + [KIND_IMAGE] * N_IMAGE + [KIND_TEXT]
+        return ids, kind
+
+    def question(self, q: str) -> list[int]:
+        return self.ids(f"Question: {q}\nAnswer:")
+
+    def answer(self, a: str) -> list[int]:
+        return self.ids(f" {a}\n")
+
+
+def robot_example(p: Prompter, instruction: str, codes: list[int] | None) -> dict:
+    ids, kind = p.image_head()
+    task = p.ids(f"Task: {instruction}\n")[:TASK_CAP]
+    ids += task + [p.pad_id]
+    kind += [KIND_TEXT] * len(task) + [KIND_STATE]
+    prefix_len = len(ids)
+    fast_code = [-1] * len(ids)
+    fast_tgt = [-100] * len(ids)
+    dropped = codes is None or len(codes) > FAST_MAX
+    if codes is not None and any(not 0 <= c < FAST_END for c in codes):
+        raise ValueError(f"a FAST code is outside 0 ... {FAST_END - 1}: {codes}")
+    if not dropped:
+        n = len(codes)
+        ids += [p.pad_id] * n
+        kind += [KIND_FAST] * n
+        fast_code += list(codes)
+        fast_tgt[prefix_len - 1] = codes[0] if n else FAST_END
+        fast_tgt += list(codes[1:]) + [FAST_END] if n else []
+    return dict(ids=ids, kind=kind, fast_code=fast_code, fast_tgt=fast_tgt, prefix_len=prefix_len,
+                fast_dropped=bool(dropped), n_codes=-1 if codes is None else len(codes))
+
+
+def text_example(p: Prompter, turns, max_len: int, rng: np.random.Generator | None) -> dict:
+    ids, kind = p.image_head()
+    tgt = [-100] * len(ids)
+    order = rng.permutation(len(turns)) if rng is not None else range(len(turns))
+    kept = 0
+    for t in order:
+        q, a = turns[t]
+        qi, ai = p.question(q), p.answer(a)
+        room = max_len - len(ids)
+        if len(qi) + len(ai) > room:
+            if kept:
+                break
+            qi = qi[: max(1, room - 8)]               # only if the first turn alone does not fit
+            ai = ai[: max(1, room - len(qi))]
+        ids += qi
+        start = len(ids)
+        ids += ai
+        kind += [KIND_TEXT] * (len(qi) + len(ai))
+        tgt += [-100] * (len(qi) + len(ai))
+        for j, tok in enumerate(ai):                  # position start + j - 1 predicts answer token j
+            tgt[start + j - 1] = tok
+        kept += 1
+    return dict(ids=ids, kind=kind, text_tgt=tgt, turns_kept=kept, turns_total=len(turns))
+
+
+def pad_to(rows, L, fill):
+    return [r + [fill] * (L - len(r)) for r in rows]
+
+
+def collate(samples):
+    """Right-pad to the longest sequence of the batch and make tensors."""
+    L = max(len(s["ids"]) for s in samples)
+    pad_id = samples[0]["pad_id"]
+    out = dict(
+        ids=torch.tensor(pad_to([s["ids"] for s in samples], L, pad_id), dtype=torch.long),
+        kind=torch.tensor(pad_to([s["kind"] for s in samples], L, KIND_PAD), dtype=torch.long),
+        image=torch.from_numpy(np.stack([s["image"] for s in samples])),
+        index=torch.tensor([s["index"] for s in samples], dtype=torch.long),
+    )
+    out["attn"] = (out["kind"] != KIND_PAD).long()
+    out["pos"] = torch.arange(L).expand(len(samples), L).contiguous()
+    if "text_tgt" in samples[0]:
+        out["text_tgt"] = torch.tensor(pad_to([s["text_tgt"] for s in samples], L, -100), dtype=torch.long)
+        out["turns_kept"] = torch.tensor([s["turns_kept"] for s in samples])
+        out["turns_total"] = torch.tensor([s["turns_total"] for s in samples])
+    if "fast_tgt" in samples[0]:
+        out["fast_tgt"] = torch.tensor(pad_to([s["fast_tgt"] for s in samples], L, -100), dtype=torch.long)
+        out["fast_code"] = torch.tensor(pad_to([s["fast_code"] for s in samples], L, -1), dtype=torch.long)
+        out["fast_dropped"] = torch.tensor([s["fast_dropped"] for s in samples])
+        out["n_codes"] = torch.tensor([s["n_codes"] for s in samples])
+        prefix = torch.tensor([s["prefix_len"] for s in samples])
+        out["prefix_len"] = prefix
+        out["read_mask"] = torch.arange(L)[None] < prefix[:, None]
+        out["act_pos"] = prefix[:, None] + torch.arange(CHUNK)[None]   # p + 1 + k, with p = prefix_len - 1
+        out["state"] = torch.from_numpy(np.stack([s["state"] for s in samples]))
+        out["actions"] = torch.from_numpy(np.stack([s["actions"] for s in samples]))
+        out["action_mask"] = torch.from_numpy(np.stack([s["action_mask"] for s in samples]))
+    return out
+
+
+def to_device(b, device):
+    return {k: (v.to(device, non_blocking=True) if torch.is_tensor(v) else v) for k, v in b.items()}
+
+
+# ---------- Datasets ----------
+class RobotSamples(Dataset):
+    """BridgeFrames samples as robot examples. fast: a fast_tokens.Fast, or None (no FAST tokens)."""
+
+    def __init__(self, frames, prompter: Prompter, fast=None):
+        self.frames, self.p, self.fast = frames, prompter, fast
+
+    def __len__(self):
+        return len(self.frames)
+
+    def __getitem__(self, i):
+        i = int(i[0] if isinstance(i, tuple) else i)
+        s = self.frames[i]
+        codes = self.fast.encode(s["actions"]) if self.fast is not None else None
+        ex = robot_example(self.p, s["instruction"], codes)
+        ex.update(image=s["image"], state=s["state"], actions=s["actions"], action_mask=s["action_mask"],
+                  index=i, pad_id=self.p.pad_id)
+        return ex
+
+
+class TextSamples(Dataset):
+    """ImageTextRecords as image-text examples. A key is (record, draw number); the draw number
+    seeds the turn order, so a resumed run sees the same sequences."""
+
+    def __init__(self, records, prompter: Prompter, max_len=384, seed=0, shuffle_turns=True):
+        self.records, self.p, self.max_len, self.seed, self.shuffle = records, prompter, max_len, seed, shuffle_turns
+
+    def __len__(self):
+        return len(self.records)
+
+    def __getitem__(self, key):
+        i, draw = (key if isinstance(key, tuple) else (key, 0))
+        r = self.records[int(i)]
+        rng = np.random.default_rng((self.seed, int(draw))) if self.shuffle else None
+        ex = text_example(self.p, r["turns"], self.max_len, rng)
+        ex.update(image=r["image"], index=int(i), pad_id=self.p.pad_id)
+        return ex
+
+
+# ---------- Samplers that can start at any position (so a resumed run continues the data order) ----------
+class Numbered(Sampler):
+    """Wraps an endless index stream and numbers each draw: yields (index, draw number)."""
+
+    def __init__(self, inner, start=0):
+        self.inner, self.start = inner, int(start)
+
+    def __iter__(self):
+        for k, i in enumerate(self.inner):
+            yield (int(i), self.start + k)
+
+
+class ResumableWeighted(Sampler):
+    """An endless stream of indices drawn with replacement with the given weights, in blocks of
+    `block` draws, each block from its own seeded generator. Starts at draw `start`."""
+
+    def __init__(self, weights, seed, start=0, block=1 << 16):
+        w = np.asarray(weights, np.float64)
+        self.p, self.seed, self.start, self.block = w / w.sum(), seed, int(start), block
+
+    def __iter__(self):
+        b, k = divmod(self.start, self.block)
+        while True:
+            draws = np.random.default_rng((self.seed, 7, b)).choice(len(self.p), self.block, p=self.p)
+            for i in draws[k:]:
+                yield int(i)
+            b, k = b + 1, 0

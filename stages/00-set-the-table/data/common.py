@@ -25,6 +25,7 @@ REVISIONS = {
     "Embodied-CoT/embodied_features_bridge": "854ee59c7c76868d63fac37c33e0f031ed678014",
     "Embodied-CoT/steering_features_bridge": "094f1f7259148e03619e73b45d7dff54995e7003",
     "Qwen/Qwen3-1.7B-Base": "ea980cb0a6c2ae4b936e82123acc929f1cec04c1",
+    "ibm-granite/granite-4.0-1b-base": "15148e99f8ca689325e2067ba282b23dec6670c7",   # read 20 December 2026
     "google/siglip2-large-patch16-256": "787800c8990e6f058423089178e718139608408c",
     "google/siglip2-base-patch16-256": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
     "physical-intelligence/fast": "ec4d7aa71691cac0b8bed6942be45684db2110f4",
