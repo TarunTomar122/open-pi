@@ -29,6 +29,7 @@ REVISIONS = {
     "google/siglip2-large-patch16-256": "787800c8990e6f058423089178e718139608408c",
     "google/siglip2-base-patch16-256": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
     "physical-intelligence/fast": "ec4d7aa71691cac0b8bed6942be45684db2110f4",
+    "google/owlv2-base-patch16-ensemble": "cfd3195ba4ea9592eec887ded089f4c08eff231d",   # P12 verify; read 20 December 2026
 }
 # Size of the ECoT label file in bytes, as the Hub listed it on 20 December 2026, and its SHA-256.
 ECOT_FILE = "embodied_features_bridge.json"

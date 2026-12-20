@@ -448,6 +448,8 @@ def main(argv=None):
         fit_info = json.loads((folder / "fit.json").read_text())
         print(f"FAST: {folder.name}, round trip on validation chunks: {json.dumps(fit_info['check'])}", flush=True)
     text_recs = ImageTextRecords("train", root=it_root)
+    print(f"image-text records: {len(text_recs)} (Bridge boxes checked by a second detector: {text_recs.bridge_verified})",
+          flush=True)
     text_ds = TextSamples(text_recs, prompter, a.text_max_len, seed=a.seed, shuffle_turns=not a.overfit)
     if a.stage == "2a" and not a.steps:
         a.steps = max(1, math.ceil(a.passes * len(text_recs) / a.batch))

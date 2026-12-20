@@ -47,7 +47,7 @@ bash cluster/run-imagetext-pipeline.sh                    # download, build, Bri
 bash cluster/run-imagetext-pipeline.sh --p3 ID --p5 ID    # the Bridge part waits for these jobs
 ```
 
-The chain is: P12 download → P12 build (an array of 98 tasks, 8 at a time); P3 and P5 → P12 Bridge; both → P12 check. All of it runs on CPUs only.
+The chain is: P12 download → P12 build (an array of 98 tasks, 8 at a time); P3 and P5 → P12 Bridge; both → P12 check. All of it runs on CPUs only. The second-detector check of the Bridge boxes (P12 verify) runs after P12 Bridge as its own job on one 71 GB GPU slice; fetch its weights on the login machine first with `bash cluster/opi-data-p12-verify.sbatch --fetch`, then `sbatch cluster/opi-data-p12-verify.sbatch`.
 
 Any step also runs on its own from the repo root, for example `uv run stages/00-set-the-table/data/p3_join.py --sample`. Most steps have a test option (`--episodes`, `--only-present` or `--partial`) so the chain can be tried on a few episodes on a laptop.
 
@@ -73,15 +73,16 @@ The download goes through `huggingface_hub`. The IPEC copy is about 106,000 smal
 
 **P9, `p9_loader_test.py`.** Draws 10,000 random samples from each of `train`, `val` and `test_env` through a PyTorch DataLoader with 8 workers. Checks: zero failures, correct shapes, every number finite and normalised, the action chunk padded with the last action past an episode's end; it reports samples per second. The loader itself is `loader.py` (no PyTorch inside), and training code will use the same class.
 
-**P12, the stage-2 image-text data.** Five scripts; docs/data.md, step P12, gives the targets and the reasons.
+**P12, the stage-2 image-text data.** Six scripts; docs/data.md, step P12, gives the targets and the reasons.
 
 - `imagetext.py` holds what they share: the sources and their pinned commits, the licences, the record format, the image transform and the text format of boxes and points. The docstring at its top is the reference for all three.
 - `p12_download.py` downloads The Cauldron's `vqav2`, `localized_narratives`, `aokvqa`, `visual7w`, `vsr` and 9 of 24 `clevr` shards, SAT's `SAT_static.parquet`, and Visual Genome 1.2 over HTTP (in 512 MiB segments over 8 connections, each resumable). It turns the Visual Genome JSON files into three Parquet tables and writes `raw/image_text/manifest.json` with every file, size, commit or checksum, and licence. Checks: every file has the size the Hub or the server lists.
 - `p12_build.py` turns each source into records, one task per Cauldron shard, one for SAT and one per 10,000 Visual Genome images. Every image is resized to 256 × 256 (a plain resize, no crop or padding) and stored as JPEG in one tar per task, as in the frame store. It keeps a fixed 1-in-83 slice of VQAv2 images apart as the held-out set of the stage-2a gate.
 - `p12_bridge.py` builds the Bridge grounding records (D7) from the ECoT boxes and gripper positions. The records point into the frame store, so no JPEG is copied. Checks: training records come only from `train` episodes and held-out ones only from `val`; every coordinate is on the 0–1000 grid; the gripper's pixel position correlates with the robot state; a sheet of 24 records with the answers drawn on the frames, for a person.
+- `p12_verify.py` checks every Bridge box question with a second detector, OWLv2, and drops the boxes it does not confirm: a box stays only if OWLv2 finds the named object with score at least 0.1 and overlap (IoU) at least 0.5. It runs in shards of 5,000 records on a GPU in bfloat16, resumes after an interruption, and keeps the raw detections, so `--merge-only --iou X --min-score Y` tries other thresholds in seconds. It writes `records/bridge_verified.parquet`, `reports/bridge_verify.json` (kept and dropped per object name, overlap and score histograms) and a sheet of 48 kept and 48 dropped boxes (`derived/checks/p12_verify_sheet.png`). The loader reads the verified file in place of the index's Bridge rows when it exists, so P12 check need not run again. `--fetch` downloads the pinned weights.
 - `p12_check.py` joins every table into `derived/imagetext/index.parquet`, marks as `excluded` any training image within 4 bits of a held-out VQAv2 image's hash (the same COCO photo appears in several sources), counts against the targets, runs the loader on 2,000 records and draws a sheet per group. The loader is `imagetext_loader.py`; like `loader.py`, it has no PyTorch in it.
 
-For a laptop test, `p12_download.py --sample 300` fetches only the first 300 rows of each source (by streaming Parquet batches and by HTTP range requests into the Visual Genome zips), in the same layout as the full download, and `p12_bridge.py --partial` and `p12_check.py --partial` skip the count checks.
+For a laptop test, `p12_download.py --sample 300` fetches only the first 300 rows of each source (by streaming Parquet batches and by HTTP range requests into the Visual Genome zips), in the same layout as the full download, and `p12_bridge.py --partial` and `p12_check.py --partial` skip the count checks. `p12_verify.py --max-records 400 --partial` checks 400 random box questions on a laptop's CPU or GPU.
 
 ## Choices that differ from docs/data.md
 
@@ -116,6 +117,9 @@ P12, on 300 rows of each web source and the 96-episode Bridge subset:
 | ECoT boxes inside the 256 × 256 frame | 96.95% (the rest overshoot the edge by a few pixels and are clipped) |
 | Gripper pixel x against the robot's y position | r = −0.76; pixel y against z: r = −0.40 |
 | Image-text loader, one process | about 2,000 records per second |
+| OWLv2 second detector, laptop GPU, 32-bit, batch 8 | 2.0 frames per second (200 episodes, 400 box questions) |
+| Box questions that pass the second detector (score ≥ 0.1, IoU ≥ 0.5) | 325 of 400 (81%); at score ≥ 0.05, 91%; at ≥ 0.2, 64%. The overlap cut matters little: 0.3 → 83%, 0.7 → 77% |
+| OWLv2 input prepared on the GPU against the reference processor | mean pixel difference 0.0003; top scores within 0.005 |
 
 The loader speed with several worker processes is not meaningful on the laptop, where passing images between processes is slow; P9 measures it on the cluster.
 

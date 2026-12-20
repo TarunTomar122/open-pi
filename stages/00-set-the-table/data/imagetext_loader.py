@@ -51,11 +51,22 @@ class TarReader:
 
 
 class ImageTextRecords:
-    """split: "train" or "heldout". sources / groups / tasks: keep only these (None = all)."""
+    """split: "train" or "heldout". sources / groups / tasks: keep only these (None = all).
 
-    def __init__(self, split: str = "train", root=None, sources=None, groups=None, tasks=None, index=None):
+    If p12_verify.py has written records/bridge_verified.parquet, its rows replace the Bridge rows
+    of the index (the second detector dropped the box records it could not confirm). The Bridge
+    rows of the index differ from bridge.parquet in nothing else, so p12_check.py need not rerun.
+    verified_bridge=False reads the index as it is."""
+
+    def __init__(self, split: str = "train", root=None, sources=None, groups=None, tasks=None, index=None,
+                 verified_bridge: bool = True):
         self.paths = paths = Paths(root)
         t = pq.read_table(index or paths.imagetext / "index.parquet")
+        verified = paths.imagetext / "records" / "bridge_verified.parquet"
+        self.bridge_verified = bool(index is None and verified_bridge and verified.exists())
+        if self.bridge_verified:
+            v = pq.read_table(verified).select(t.schema.names).cast(t.schema)
+            t = pa.concat_tables([t.filter(pc.not_equal(t["source"], "bridge")), v])
         mask = pc.equal(t["split"], split)
         for col, keep in (("source", sources), ("group", groups), ("task", tasks)):
             if keep is not None:
