@@ -28,7 +28,7 @@ A longer walk through the π1 design is in [notes/00-the-big-picture.md](notes/0
 
 ## What it learns from
 
-The model learns from real recordings, not simulated ones. [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) is a public set of about 53,000 short clips of a small robot arm doing kitchen-toy tasks. Each clip has the camera video, the arm's movements and, for most clips, an instruction a person wrote. In stage 2 we also mix in about 100,000 image-and-text examples, so that the language model learns to read images.
+The model learns from real recordings, not simulated ones. [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) is a public set of about 53,000 short clips of a small robot arm doing kitchen-toy tasks. Each clip has the camera video, the arm's movements and, for most clips, an instruction a person wrote. In stage 2 the language model also learns to read images from about 0.9 million image-and-text examples: first on their own, then mixed into robot training. About half of them ask where something is in the picture, many on our own robot frames.
 
 ![Four clips from the training data playing side by side](docs/assets/bridge-clips.gif)
 
@@ -99,12 +99,13 @@ This project depends on open work by others. Thank you to everyone who released 
 - [Qwen3-1.7B-Base](https://huggingface.co/Qwen/Qwen3-1.7B-Base): the text-only language model at the centre of the model.
 - [SigLIP 2](https://huggingface.co/google/siglip2-large-patch16-256): the pretrained vision encoder.
 - [SimVLA 2.0](https://github.com/LUOyk1999/SimVLA2): a public Bridge recipe whose vision-encoder learning rate and frozen start we copy.
-- [The Cauldron](https://huggingface.co/datasets/HuggingFaceM4/the_cauldron): the VQAv2 and Localized Narratives examples in our image-text mix.
+- [The Cauldron](https://huggingface.co/datasets/HuggingFaceM4/the_cauldron): the VQAv2, Localized Narratives, A-OKVQA, Visual7W, VSR and CLEVR examples in our image-text mix.
+- [Visual Genome](https://homes.cs.washington.edu/~ranjay/visualgenome/) and [SAT](https://huggingface.co/datasets/array/SAT): boxes and points on photos, and spatial questions, in our image-text mix.
 - [starVLA](https://github.com/starVLA/starVLA): a public recipe that trains a flow-matching action head on this data, whose data loader and simulator client our code follows.
 - [arXiv 2610.19825](https://arxiv.org/abs/2610.19825): the published model whose action-expert layout we copy.
 - [LeRobot](https://github.com/huggingface/lerobot): the dataset format, and a reference implementation of knowledge insulation that we check ours against.
 - [The Wan video compressor](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers): the frozen model that squeezes future frames into the small form the video part predicts.
-- [Embodied Chain-of-Thought labels](https://huggingface.co/Embodied-CoT): the subtask labels and object boxes for BridgeData. They are not copied into this repository.
+- [Embodied Chain-of-Thought labels](https://huggingface.co/Embodied-CoT): the subtask labels, object boxes and gripper positions for BridgeData. They are not copied into this repository.
 - [open-pi-zero](https://github.com/allenzren/open-pi-zero): a public model trained on BridgeData, whose published score we must reproduce before we trust our own testing.
 
 ## Licence

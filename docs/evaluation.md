@@ -1,5 +1,7 @@
 # Evaluation
 
+> **Changed again on 20 December 2026.** Stage 2 now starts with stage 2a, image-text training only, and a gate on held-out VQAv2 and Bridge box questions must pass before robot training starts (section 6, stage 2).
+
 > **Changed on 20 December 2026.** The model is now a text-only language model with a fine-tuned SigLIP 2 vision encoder, about 2.5B parameters ([decisions.md](decisions.md), section 3), and the stages are renumbered (old stage 6 merged into stage 2, old stage 7 is now stage 6). There are no control runs for now: each stage's checkpoint is compared with the previous stage's, and section 5 says what such a comparison cannot show. The settings used when the model runs are now chosen on practice layouts in stage 2, the tested checkpoint is chosen from validation loss and practice layouts, an instruction check is added (section 4.9), and testing runs on 11 GB cards, as the stage-0 pilot showed.
 
 This document says how every model in this project is tested: which simulators, which tasks, which settings, how two models are compared, and what each stage reports. It is the final version of the evaluation plan, after three reviews. Where it disagrees with `decisions.md`, `decisions.md` is right and this document should be fixed.
@@ -369,12 +371,18 @@ Each stage after stage 2 compares its checkpoint with the previous stage's check
 
 ### Stage 2: the base model
 
-- **What runs:** one base model, trained first for 5,000 steps × 256, then continued to 20,000 to 50,000 steps or more [D §4].
-- **Go/no-go:** after the first 5,000 steps, the model should reach about 15% on the practice dev split (our choice) [D §4]. The exact number is written in the stage-2 pre-registration file first. Test tasks are not run for this decision.
+- **What runs:** stage 2a, about 7,000 steps × 256 on image-text data only; then stage 2b, one base model trained first for 5,000 steps × 256 on robot data with image-text co-training, then continued to 20,000 to 50,000 steps or more [D §4].
+- **The stage-2a gate, before any robot training.** It needs no simulator. All three must pass, on held-out sets that no training step sees ([data.md](data.md), step P12) [D §4; thresholds our choice]:
+  1. **VQAv2:** exact-match accuracy of at least 60% on the held-out VQAv2 slice (about 1,000 images and 5,300 questions), after lower-casing and removing punctuation and articles. A language model given no image is thought to score about 44% [unverified]. This slice comes from the VQAv2 training split and has one answer per question, so it is not comparable with published VQAv2 scores.
+  2. **Bridge boxes:** on the 1,000 held-out Bridge box questions (from `val` episodes), the predicted box overlaps the labelled one with IoU ≥ 0.5 on at least half. An answer that does not parse as four numbers counts as a miss. The labels come from an automatic detector and are noisy, so this bar is deliberately modest.
+  3. **Shuffled images:** both scores fall when each question is paired with another question's image (a fixed permutation). This shows the model reads the image rather than guessing from the question.
+  - The same three numbers are logged for both language models (Qwen3 and Granite), as an early comparison. If the gate fails, stage 2a trains longer; robot training does not start until it passes.
+  - During stage 2b the VQAv2 and Bridge box scores are rerun at every saved checkpoint. If either falls by more than 5 points below its stage-2a value, the image-text loss weight is raised from 0.1 to 0.3 [D §4].
+- **Go/no-go:** after the first 5,000 steps of stage 2b (counted from the start of 2b, not of 2a), the model should reach about 15% on the practice dev split (our choice) [D §4]. The exact number is written in the stage-2 pre-registration file first. Test tasks are not run for this decision.
 - **Levers, on the practice dev split only:** steps executed per chunk (1, 2, 4 or all), blending of overlapping chunks, chunk length, image augmentation, action normalisation, and the step limit as a diagnostic of time-outs [D §4]. Run-time settings are compared on one checkpoint with the same layouts and noise keys. The chosen run-time settings become protocol version 2. Reported test scores always use the standard step limit.
 - **Along the way:** practice-dev-split success at saved checkpoints, to draw a learning curve and decide how long to train. **The checkpoint that goes forward is chosen from validation loss and the dev split, never from test scores** [D §5], [TR C26].
 - **Suites, on the chosen checkpoint:** full suites; the standard tasks in the original SimplerEnv (milestone); the instruction check.
-- **Diagnostics:** the "ever succeeded" against "last step" gap; failure-type mix per task; accuracy on held-out image questions with and without the image (does the language model read images?); next-token loss on held-out plain text before and after training (does it keep its text?).
+- **Diagnostics:** the "ever succeeded" against "last step" gap; failure-type mix per task; the stage-2a gate scores at every checkpoint (does the language model still read images?); next-token loss on held-out plain text before and after training (does it keep its text?).
 - **Compared with:** the stage-1 model on the main set, which mainly shows that the base model is well above zero.
 - **If it stays weak:** if the chosen checkpoint still misses the go/no-go level on the dev split after long training, later stages are still run but are judged mainly on offline measures, and the notes say that simulator comparisons are floor against floor [LT §6a H4].
 - **Picture:** dev-split success against training steps, and sample simulator clips from saved checkpoints.

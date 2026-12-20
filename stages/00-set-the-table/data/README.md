@@ -1,6 +1,6 @@
 # Stage 0: the Bridge data pipeline
 
-This folder turns the public BridgeData V2 copy on Hugging Face into the files every later stage trains on: a JPEG frame store, the label join, the splits, the normalisation statistics, per-frame subtask labels and the stage-1 text embeddings. It follows [docs/data.md](../../../docs/data.md), steps P0 to P7 and P9. P8 (the Wan 2.1 latents) and P12 (the image-text mix) come later; `p8_latents.py` holds the plan for P8 as a TODO list.
+This folder turns the public BridgeData V2 copy on Hugging Face into the files every later stage trains on: a JPEG frame store, the label join, the splits, the normalisation statistics, per-frame subtask labels and the stage-1 text embeddings. It follows [docs/data.md](../../../docs/data.md), steps P0 to P7, P9 and P12 (the stage-2 image-text data). P8 (the Wan 2.1 latents) comes later; `p8_latents.py` holds the plan for P8 as a TODO list.
 
 Each step is one script with its own dependencies written at the top (PEP 723), so `uv run` builds the right environment. Only `p7_text.py` and `p9_loader_test.py` need PyTorch. Every script writes its checks to `derived/checks/<step>.json` and exits with an error if an automatic check fails, so a chain of jobs stops at the first problem. Every step skips work that is already finished and writes each file under a temporary name before renaming it, so I can rerun any step after a failure.
 
@@ -21,6 +21,9 @@ datasets/bridge_jpeg/
   reports/chunk-XXX.json        what P4 measured for each chunk
   meta/episode_table.parquet  splits.json  env_map.csv  stats.json
   meta/text_siglip2_base.npy  text_siglip2_base.parquet
+raw/image_text/                 P12 downloads: cauldron/<config>/*.parquet, sat/SAT_static.parquet, vg/*.zip, manifest.json
+derived/imagetext/              P12 output: images/<task>.tar, records/<task>.parquet, reports/<task>.json,
+                                prep/vg_*.parquet, index.parquet (all records), manifest.json (licences, counts)
 derived/join/                   ipec_to_ecot.parquet, unmatched.csv, join_log.json (and sample/ for the 4% run)
 derived/checks/                 the checks of every step, and picture sheets to look at
 ```
@@ -36,6 +39,15 @@ bash cluster/run-data-pipeline.sh --no-download  # if the download ran on the lo
 ```
 
 The job scripts in `cluster/` are kept out of the repository because they name the cluster's partitions and cards. The chain is: P1 → P2 → P3 and P4 (P4 is an array of 54 tasks, 8 at a time) → P4 check → P5 → P6, and P7 → P7 text → P9.
+
+The image-text data (P12) has its own chain, because only its Bridge part needs the Bridge pipeline:
+
+```
+bash cluster/run-imagetext-pipeline.sh                    # download, build, Bridge grounding, check
+bash cluster/run-imagetext-pipeline.sh --p3 ID --p5 ID    # the Bridge part waits for these jobs
+```
+
+The chain is: P12 download → P12 build (an array of 98 tasks, 8 at a time); P3 and P5 → P12 Bridge; both → P12 check. All of it runs on CPUs only.
 
 Any step also runs on its own from the repo root, for example `uv run stages/00-set-the-table/data/p3_join.py --sample`. Most steps have a test option (`--episodes`, `--only-present` or `--partial`) so the chain can be tried on a few episodes on a laptop.
 
@@ -61,6 +73,16 @@ The download goes through `huggingface_hub`. The IPEC copy is about 106,000 smal
 
 **P9, `p9_loader_test.py`.** Draws 10,000 random samples from each of `train`, `val` and `test_env` through a PyTorch DataLoader with 8 workers. Checks: zero failures, correct shapes, every number finite and normalised, the action chunk padded with the last action past an episode's end; it reports samples per second. The loader itself is `loader.py` (no PyTorch inside), and training code will use the same class.
 
+**P12, the stage-2 image-text data.** Five scripts; docs/data.md, step P12, gives the targets and the reasons.
+
+- `imagetext.py` holds what they share: the sources and their pinned commits, the licences, the record format, the image transform and the text format of boxes and points. The docstring at its top is the reference for all three.
+- `p12_download.py` downloads The Cauldron's `vqav2`, `localized_narratives`, `aokvqa`, `visual7w`, `vsr` and 9 of 24 `clevr` shards, SAT's `SAT_static.parquet`, and Visual Genome 1.2 over HTTP (in 512 MiB segments over 8 connections, each resumable). It turns the Visual Genome JSON files into three Parquet tables and writes `raw/image_text/manifest.json` with every file, size, commit or checksum, and licence. Checks: every file has the size the Hub or the server lists.
+- `p12_build.py` turns each source into records, one task per Cauldron shard, one for SAT and one per 10,000 Visual Genome images. Every image is resized to 256 × 256 (a plain resize, no crop or padding) and stored as JPEG in one tar per task, as in the frame store. It keeps a fixed 1-in-83 slice of VQAv2 images apart as the held-out set of the stage-2a gate.
+- `p12_bridge.py` builds the Bridge grounding records (D7) from the ECoT boxes and gripper positions. The records point into the frame store, so no JPEG is copied. Checks: training records come only from `train` episodes and held-out ones only from `val`; every coordinate is on the 0–1000 grid; the gripper's pixel position correlates with the robot state; a sheet of 24 records with the answers drawn on the frames, for a person.
+- `p12_check.py` joins every table into `derived/imagetext/index.parquet`, marks as `excluded` any training image within 4 bits of a held-out VQAv2 image's hash (the same COCO photo appears in several sources), counts against the targets, runs the loader on 2,000 records and draws a sheet per group. The loader is `imagetext_loader.py`; like `loader.py`, it has no PyTorch in it.
+
+For a laptop test, `p12_download.py --sample 300` fetches only the first 300 rows of each source (by streaming Parquet batches and by HTTP range requests into the Visual Genome zips), in the same layout as the full download, and `p12_bridge.py --partial` and `p12_check.py --partial` skip the count checks.
+
 ## Choices that differ from docs/data.md
 
 - **Frames are stored in tar files, not inside one Parquet file per episode.** The shared filesystem is slow with many small files. One tar per chunk (54 files of about 0.75 GB) plus one Parquet table per chunk holds the same data; the table stores each frame's byte offset in the tar, so reading a frame is one seek and one read.
@@ -84,8 +106,21 @@ I ran every step on a small subset: 96 episodes with videos, the 4% sample for t
 | Reading the ECoT file | about 8 GB of memory, 5 seconds |
 | Loader, one process | about 650–800 samples per second |
 
+P12, on 300 rows of each web source and the 96-episode Bridge subset:
+
+| What | Result |
+|---|---|
+| Resize to 256 × 256 and JPEG encode, one core | 3.3–4.4 ms per image (Pillow decodes JPEGs at reduced scale first) |
+| JPEG size at 256 × 256, quality 90, 4:4:4 | 27–28 KB for COCO and Localized Narratives photos, 26 KB Visual Genome, 16 KB SAT, 7.6 KB CLEVR |
+| Records built | 300 per Cauldron source; SAT 56 records holding 241 of the 300 questions; Visual Genome 558 records from 300 images; Bridge 9,899 training and 473 held-out records. No failures |
+| ECoT boxes inside the 256 × 256 frame | 96.95% (the rest overshoot the edge by a few pixels and are clipped) |
+| Gripper pixel x against the robot's y position | r = −0.76; pixel y against z: r = −0.40 |
+| Image-text loader, one process | about 2,000 records per second |
+
 The loader speed with several worker processes is not meaningful on the laptop, where passing images between processes is slow; P9 measures it on the cluster.
 
 ## Disk
 
 About 21 GB of downloads (11.7 GB of Bridge, 1.6 GB of labels, 8.6 GB of weights), plus about 43 GB for the frame store and its tables. The peak is about 64 GB; deleting the videos after P4 passes brings it to about 53 GB.
+
+P12 adds about 64 GB of downloads (46 GB of The Cauldron, 2.6 GB of SAT, 15.4 GB of Visual Genome) and about 12 GB of built image tars (estimated from the sample sizes above). Once P12 check passes, `raw/image_text/` can be deleted, which brings P12 down to about 12 GB.

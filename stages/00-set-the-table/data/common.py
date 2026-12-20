@@ -74,12 +74,14 @@ class Paths:
         self.join = r / "derived" / "join"
         self.checks = r / "derived" / "checks"
         self.logs = r / "logs"
+        self.raw_imagetext = r / "raw" / "image_text"      # P12 downloads (R13-R17)
+        self.imagetext = r / "derived" / "imagetext"       # P12 output (D7, D8): images/, records/, reports/
 
     def all_dirs(self):
         return [self.raw_ipec, self.raw_ecot, self.raw_steering, self.raw_weights,
-                self.root / "raw" / "image_text", self.root / "raw" / "sim_assets",
+                self.raw_imagetext, self.root / "raw" / "sim_assets",
                 self.store_meta, self.store_frames, self.store_data, self.store_labels, self.store_reports,
-                self.root / "datasets" / "bridge_latents", self.root / "datasets" / "bridge_objects",
+                self.root / "datasets" / "bridge_latents", self.imagetext,
                 self.root / "datasets" / "sim_rollouts", self.root / "datasets" / "sim_value_holdout",
                 self.join, self.checks, self.logs]
 

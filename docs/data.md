@@ -1,6 +1,8 @@
 # Data
 
-> **Changed on 20 December 2026.** The model is now a text-only language model (`Qwen/Qwen3-1.7B-Base`) with a SigLIP 2 vision encoder ([decisions.md](decisions.md), section 3), so the weights to download changed. Stage 2 adds an image-text mix of about 100,000 examples (R13, R14 and the new built file D7, step P12). The old stage-6 items (probe encoders, probe sets, the feature cache and the stretch data) are removed, because that stage is merged into stage 2. Later stages train one model each, with no control runs, and the stage numbers follow the new list. The Bridge data, the labels and the splits did not change.
+> **Changed again on 20 December 2026.** The stage-2 image-text data grows from about 100,000 to about 0.9 million examples, and stage 2 now starts with a short image-text-only part, stage 2a ([decisions.md](decisions.md), section 4). R13 and R14 now take the whole VQAv2 and Localized Narratives sets, R15 to R17 are new (Visual Genome, SAT and four smaller Cauldron sets), D7 becomes a 250,000-example Bridge grounding set with boxes, gripper points and gripper traces, D8 is the new image-text store, and step P12 is rewritten. Disk totals grew by about 70 GB at the peak (section 1e).
+
+> **Changed on 20 December 2026.** The model is now a text-only language model (`Qwen/Qwen3-1.7B-Base`) with a SigLIP 2 vision encoder ([decisions.md](decisions.md), section 3), so the weights to download changed. Stage 2 adds an image-text mix (R13 onward and the built files D7 and D8, step P12). The old stage-6 items (probe encoders, probe sets, the feature cache and the stretch data) are removed, because that stage is merged into stage 2. Later stages train one model each, with no control runs, and the stage numbers follow the new list. The Bridge data, the labels and the splits did not change.
 
 This document is the data plan for the project. It lists every dataset and file the project uses, the order in which they are processed, how the reasoning labels are attached to the robot episodes, the exact text formats the model trains on, how many episodes each stage uses, how the simulator data is collected, and what may and may not appear in this public repository.
 
@@ -37,7 +39,8 @@ This document is the data plan for the project. It lists every dataset and file 
 - **Value model**: the part of stage 5 that predicts how soon an episode will succeed from a given frame. **Advantage**: how much better an action turned out than the value model expected.
 - **FAST tokens**: coarse action tokens: a robot action chunk written as a short sequence of discrete codes, so a language model can predict it like text.
 - **11 GB card, 48 GB card**: the two kinds of graphics card (GPU) the plan uses. **Login machine**: the shared entry machine of the compute cluster, used for downloads only. **Job**: a program run on a cluster machine through the scheduler (Slurm).
-- **Image-text mix**: about 100,000 image-and-text examples mixed into stage-2 training so the language model learns to read images (decisions.md section 2).
+- **Image-text mix**: about 0.9 million image-and-text examples that teach the language model to read images: alone in stage 2a, then mixed into robot training in stage 2b (decisions.md sections 2 and 4).
+- **Grounding**: questions whose answer is a place in the image: a box around an object, a point on it, or a path of points.
 - **The plan**: the current build phase in decisions.md section 1, in which each stage trains one model.
 
 ---
@@ -51,7 +54,7 @@ This document is the data plan for the project. It lists every dataset and file 
 | # | Item | Exact repository name | Licence | Size | What it is for | First stage | Track |
 |---|---|---|---|---|---|---|---|
 | R1 | BridgeData V2, IPEC copy: the `image_0` camera only, plus the `data/` and `meta/` folders | Hugging Face dataset `IPEC-COMMUNITY/bridge_orig_lerobot` (include `meta/*`, `data/*`, `videos/*/observation.images.image_0/*`) | Card says Apache-2.0; the underlying Bridge data is CC BY 4.0 [card] | 11.69 GB (videos 11.34, data 0.35, meta 0.006) [card] | All robot training: 53,192 episodes, 1,893,026 frames, 5 frames per second | 0 | needed |
-| R2 | ECoT reasoning features | Hugging Face dataset `Embodied-CoT/embodied_features_bridge`, file `embodied_features_bridge.json` | MIT [card] | 1.40 GB [card] | The join fingerprint (move primitives); the fallback subtask for 172 episodes; the object boxes for the stage-2 object questions | 0 | needed |
+| R2 | ECoT reasoning features | Hugging Face dataset `Embodied-CoT/embodied_features_bridge`, file `embodied_features_bridge.json` | MIT [card] | 1.40 GB [card] | The join fingerprint (move primitives); the fallback subtask for 172 episodes; the object boxes and gripper positions for the stage-2 grounding questions (D7) | 0 | needed |
 | R3 | Steering labels | Hugging Face dataset `Embodied-CoT/steering_features_bridge`, all 4 JSON files | **None stated** [card] | 0.23 GB [card] | The stage-4 subtask label (main source); the map from label index to original episode used by the join | 0 | needed |
 | R4 | Wan 2.1 VAE weights | `Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, subfolder `vae/` (or file `Wan2.1_VAE.pth` in `Wan-AI/Wan2.1-T2V-1.3B`) | Apache-2.0 [card] | 0.51 GB [card] | Encoding future frames into stage-3 targets | 0 (cache), 3 (use) | needed |
 | R5 | Model weights and tokenizers | `Qwen/Qwen3-1.7B-Base`; `google/siglip2-large-patch16-256`; `physical-intelligence/fast` | Apache-2.0 for all three [card] | about 3.4 GB for the language model [est: 1.72B parameters at 2 bytes each]; the SigLIP 2 file also holds a text tower and is not measured; FAST is small (not measured) | The stage-2 model; token counts; FAST tokens | 2 (token check in 0) | needed |
@@ -60,8 +63,11 @@ This document is the data plan for the project. It lists every dataset and file 
 | R8 | Original SimplerEnv and its assets | SimplerEnv (code MIT) with the ManiSkill2 real-to-sim assets (Apache-2.0) [card]. Which copy is used for the published-score comparison is set in decisions.md section 5 | as stated | not measured | The four standard tasks, comparable with published tables | 0 | needed |
 | R9 | LADDER code and assets | GitHub `insait-institute/ladder` at commit `eeddf1b` | MIT; its assets keep their own licences [card] | about 0.16 GB | The 14 chained test tasks from SimplerEnv-Long | 0 | needed |
 | R10 | open-pi-zero Bridge checkpoint | Hugging Face `allenzren/open-pi-zero`, file `bridge_beta_step19296_2024-12-26_22-30_42.pt` | MIT [card] | 11.77 GB [card] | The pipeline check: reproduce its 68.4% average before testing our own model | 0 | needed; can be deleted after the check |
-| R13 | VQAv2 question-answer pairs, 2 of 22 shards | Hugging Face dataset `HuggingFaceM4/the_cauldron`, config `vqav2` | Annotations CC BY 4.0; Cauldron prompts CC BY 4.0; COCO images follow Flickr's terms [card] | about 1.2 GB for about 40,000 pairs [est: about 20,000 pairs and 0.61 GB per shard] | Stage-2 image-text mix | 2 | needed |
-| R14 | Localized Narratives captions, about 40,000 rows | `HuggingFaceM4/the_cauldron`, config `localized_narratives` | CC BY 4.0; the images keep their own terms (COCO, Flickr30k, ADE20K, Open Images) [card] | about 4.4 GB [est: about 0.11 MB per row] | Stage-2 image-text mix | 2 | needed |
+| R13 | VQAv2 question-answer pairs, all 22 shards | Hugging Face dataset `HuggingFaceM4/the_cauldron`, config `vqav2`, commit `847a98a` | Annotations CC BY 4.0 (visualqa.org terms); Cauldron prompts CC BY 4.0; COCO images follow Flickr's terms | 13.48 GB: 82,772 images, 443,757 question-answer pairs [card] | Stage-2 image-text mix, group D; the held-out VQAv2 check of the stage-2a gate | 2 | needed |
+| R14 | Localized Narratives captions, all 43 shards | `HuggingFaceM4/the_cauldron`, config `localized_narratives` | CC BY 4.0 (google.github.io/localized-narratives); the images keep their own terms (COCO, Flickr30k, ADE20K, Open Images) | 22.16 GB: 199,998 images [card] | Stage-2 image-text mix, group E | 2 | needed |
+| R15 | Visual Genome 1.2: images, region descriptions, objects | `images.zip` (9.73 GB) and `images2.zip` (5.47 GB) from `cs.stanford.edu/people/rak248/VG_100K_2/`; `image_data.json.zip`, `region_descriptions.json.zip` (0.13 GB) and `objects.json.zip` (0.06 GB) from `homes.cs.washington.edu/~ranjay/visualgenome/data/dataset/`. No version pin exists, so P12 records each file's size, date and SHA-256 | CC BY 4.0, annotations and images (the Visual Genome site) | 15.4 GB: 108,077 images [measured: file sizes from the servers, image count from `image_data.json`] | Stage-2 image-text mix, group B: boxes and points on photos | 2 | needed |
+| R16 | SAT, the single-image ("static") split | Hugging Face dataset `array/SAT`, file `SAT_static.parquet`, commit `bda5dde` | MIT [card]; the images are synthetic (ProcTHOR) | 2.63 GB: 127,405 questions [card] | Stage-2 image-text mix, group C: spatial relations | 2 | needed |
+| R17 | Four smaller Cauldron sets | `HuggingFaceM4/the_cauldron`, configs `aokvqa` (16,539 rows), `visual7w` (14,366), `vsr` (2,157) and `clevr` (shards 0–8 of 24, about 26,000 of 70,000 rows) | A-OKVQA Apache-2.0; Visual7W MIT (the repository's licence; its data page states none); VSR Apache-2.0; CLEVR CC BY 4.0. Images: COCO and Visual Genome photos; CLEVR is synthetic | 0.89 + 4.44 + 0.11 + 4.97 = 10.41 GB [card] | Stage-2 image-text mix: A-OKVQA and Visual7W in group D, VSR and CLEVR in group C | 2 | needed |
 
 ### 1b. Files the project builds
 
@@ -73,7 +79,8 @@ This document is the data plan for the project. It lists every dataset and file 
 | D4 | Wan 2.1 latent cache, about 300,000 frames, 16 × 32 × 32 in 16-bit floats | step P8 | derived from Bridge | about 10 GB (300,000 × 32,768 bytes ≈ 9.8 GB) | Stage-3 targets | 3 | needed |
 | D5 | Simulator rollouts, about 2,400 episodes | section 7 | renders of the R7 assets (treated as non-commercial) | about 2.6 GB [est, section 7.6] | Stage-5 value model and advantage fine-tune | 5 | needed |
 | D6 | Value and advantage tables | stage 5 | ours | under 0.5 GB [est] | Stage-5 policy fine-tune | 5 | needed |
-| D7 | Bridge object questions: about 20,000 "what objects are here?" pairs, answered with object lists from the ECoT boxes, from training episodes only | step P12 | MIT (labels) and CC BY 4.0 (Bridge frames, read from D1) | under 0.1 GB [est: text only; the frames stay in D1] | Stage-2 image-text mix | 2 | needed |
+| D7 | Bridge grounding: 250,000 questions on our own `train` frames, answered from the ECoT labels: 50,000 object lists, 100,000 object boxes, 50,000 gripper points and 50,000 five-point gripper traces; plus 2,500 held-out questions from `val` frames for the stage-2a gate | step P12 | MIT (labels) and CC BY 4.0 (Bridge frames, read from D1) | under 0.1 GB [est: text only; the records point into D1] | Stage-2 image-text mix, group A | 2 | needed |
+| D8 | Image-text store: every R13–R17 image resized to 256 × 256 and stored as JPEG in tar files, one Parquet table of records per build task, and one joined index | step P12 | inherits each source's licence | about 12 GB [est: 26–28 KB per photo, 8–16 KB per synthetic image, measured on samples, × about 470,000 images] | Stage-2 image-text mix | 2 | needed |
 
 One cache is sized in the model document, not here: the **version-1 value-head features** for stage 5, pooled to 18 vectors of width 2,048 per frame, about 21 to 33 GB depending on how many frames are kept, deleted after labelling ([architecture.md](architecture.md), section 9.2).
 
@@ -91,7 +98,7 @@ One cache is sized in the model document, not here: the **version-1 value-head f
 ### 1d. Not used
 
 - **The Google Robot (Fractal / RT-1) dataset**, so that robot stays never-trained-on for the stage-6 curiosity test.
-- **Other image-text sets considered for the stage-2 mix:** `liuhaotian/LLaVA-Pretrain` (a 27 GB all-or-nothing archive of short web captions), the PixMo sets (images are URLs to fetch one by one), `Lin-Chen/ShareGPT4V` (CC BY-NC, text written by GPT-4V) and RoboVQA (about 87 GB of video from other robots).
+- **Other image-text sets considered for the stage-2 mix:** `liuhaotian/LLaVA-Pretrain` (short, noisy web captions; Localized Narratives is better, ShareGPT4V Table 5), the LLaVA instruction sets (text written by GPT, under OpenAI's terms), the PixMo sets including PixMo-Points (images are URLs, and the only copy of the images is a third-party mirror of mixed licence), RefCOCO (the annotation licence is not stated; Visual Genome covers the same skill), RoboPoint (good affordance points but 217 GB of images), `Lin-Chen/ShareGPT4V` (CC BY-NC), Objects365 (academic use only) and RoboVQA (about 87 GB of video from other robots). PixMo-Points is the first to add if the Bridge and Visual Genome points look weak.
 - **DROID** and **human video**. Possible later additions. If DROID is ever added, its `collector_id` and `building` fields are personal or location data and are dropped on arrival.
 - **`matCercola18/lerobotv2_bridge_ecot`**. Despite its name, its text columns are not ECoT text; they are wrong, and it covers only 9,996 episodes [measured].
 - **The full 132 GB TensorFlow Datasets copy of Bridge.** The join makes it unnecessary. It stays as the fallback if the join fails (section 4.7).
@@ -101,10 +108,10 @@ One cache is sized in the model document, not here: the **version-1 value-head f
 
 | Group | Items | Disk |
 |---|---|---|
-| Downloads | R1–R10, R13, R14 | about 33 GB plus a few unmeasured items, such as the SigLIP 2 file [est]. Without the open-pi-zero checkpoint, about 21 GB. |
-| Built files | D1–D7 | about 45–53 GB [est] |
-| **Peak** | everything above | **about 80–88 GB** [est] |
-| After clean-up | delete the AV1 videos once the JPEG store passes its checks (−11.34 GB) and the open-pi-zero checkpoint after the pipeline check (−11.77 GB) | about 57–65 GB [est] |
+| Downloads | R1–R10, R13–R17 | about 92 GB plus a few unmeasured items, such as the SigLIP 2 file [est]: about 28 GB for R1–R10 and 64.1 GB for the image-text sets R13–R17. Without the open-pi-zero checkpoint, about 80 GB. |
+| Built files | D1–D8 | about 57–65 GB [est], of which about 12 GB is the image-text store D8 |
+| **Peak** | everything above | **about 150–160 GB** [est] |
+| After clean-up | delete the AV1 videos once the JPEG store passes its checks (−11.34 GB), the open-pi-zero checkpoint after the pipeline check (−11.77 GB), and the image-text downloads R13–R17 once P12's checks pass (−64.1 GB; D8 holds everything training needs) | about 60–70 GB [est] |
 | Optional | O1–O6 | about 100 GB if all were taken [est]; realistically none |
 
 Not counted above: Python environments, about 15–25 GB [est], and model checkpoints. A stage-2 checkpoint that can resume training holds the weights and the optimiser state, about 36 to 40 GB [est: about 2.5B parameters at about 16 bytes, less for the frozen word table]. A weights-only copy in 16-bit is about 5 GB [est]. Keep the last two resumable checkpoints and weights-only copies of the checkpoints that are tested, which adds roughly 100 GB or more [est].
@@ -118,14 +125,15 @@ Everything lives under one root folder on the cluster's shared filesystem, writt
 ```
 $DATA_ROOT/raw/ipec/                      R1 as downloaded (videos deleted after P4 passes)
 $DATA_ROOT/raw/labels/                    R2, R3
-$DATA_ROOT/raw/image_text/                R13, R14
+$DATA_ROOT/raw/image_text/                R13–R17 and manifest.json (sources, commits, sizes, checksums, licences)
 $DATA_ROOT/raw/weights/                   R4, R5, R6, R10
 $DATA_ROOT/raw/sim_assets/                R7, R8, R9
 $DATA_ROOT/datasets/bridge_jpeg/          D1 and the label columns of D2
   meta/episode_table.parquet  splits.json  env_map.csv  stats.json
   data/chunk-XXX/episode_XXXXXX.parquet
 $DATA_ROOT/datasets/bridge_latents/       D4 plus its index
-$DATA_ROOT/datasets/bridge_objects/       D7
+$DATA_ROOT/derived/imagetext/             D7 and D8: images/ (tar files), records/ (one table per build task),
+                                          index.parquet (all records), manifest.json
 $DATA_ROOT/datasets/sim_rollouts/         D5 (practice tasks only)
 $DATA_ROOT/datasets/sim_value_holdout/    evaluation-only rollouts (section 7.2), never read by a training loader
 $DATA_ROOT/derived/join/                  the join table and its log
@@ -149,7 +157,7 @@ The training loader is our own code. It reads the Parquet files and JPEG bytes d
 ### P1. Download
 
 - **Where:** login machine, or a job if compute machines can reach the internet (section 10, Q2). **Time:** under 1 hour at 10 MB/s or more [est]. **Disk:** about 28 GB.
-- **Input:** R1–R10, R13 and R14. For R1:
+- **Input:** R1–R10. The image-text sets R13–R17 are downloaded by step P12. For R1:
   ```
   huggingface-cli download IPEC-COMMUNITY/bridge_orig_lerobot --repo-type dataset \
     --include "meta/*" "data/*" "videos/*/observation.images.image_0/*" \
@@ -244,7 +252,7 @@ Section 4 explains the join in full. This is the processing step.
 
   The episode table (`meta/episode_table.parquet`) gets: episode index, `src` (`bridge_teleop` or `bridge_scripted`), normalised instruction, whether there is an instruction, length `L`, environment key, scene group, split, fold, `traj_idx`, and `success` (1 for teleoperated episodes; unknown for scripted ones).
 
-  The ECoT object boxes are used only for the stage-2 object questions (step P12). The ECoT gripper pixel positions and the motion text of section 5.4 are not built. They can be added later by the same step.
+  The ECoT object boxes and gripper pixel positions are used only for the stage-2 grounding questions (step P12, D7). The motion text of section 5.4 is not built.
 - **Text embeddings for stage 1:** one SigLIP2 text embedding per distinct instruction, cached (D3).
 - **Checks:**
   1. The episode-0 unit test of section 4.6 passes.
@@ -289,18 +297,62 @@ Scripted episodes are not used before stage 5, and in stage 5 only if the value 
 
 ### P12. The image-text mix (stage 2)
 
-Any time before stage 2.
+Any time before stage 2. Only the Bridge part (D7) needs the Bridge pipeline: it waits for P3 and P5. The code is in `stages/00-set-the-table/data/` (`p12_download.py`, `p12_build.py`, `p12_bridge.py`, `p12_check.py`, the shared `imagetext.py` and the loader `imagetext_loader.py`).
 
-- **Where:** login machine for R13 and R14; a CPU job for D7. **Time:** under 2 hours [est]. **Disk:** about 6 GB [est].
-- **VQAv2 (R13):** download 2 of the 22 `vqav2` shards and keep about 40,000 question-answer pairs.
-- **Localized Narratives (R14):** download enough `localized_narratives` shards for about 40,000 rows.
-- **Bridge object questions (D7):** for about 20,000 frames drawn from `train` episodes only (never `val` or `test_env`), read the ECoT `bboxes` at raw step `j + 1` and write one question, such as "What objects are on the table?", answered with the list of object names. Object lists only: no boxes, no gripper positions and no subtask text, so that stage 4 stays a clean test (decisions.md section 2).
-- **Format:** one table per source with an image reference (a row of the Cauldron file, or an episode and frame of D1), the question or caption prompt, and the answer.
+- **Where:** CPU jobs only. **Time:** the download is 64.1 GB, about 1–2 hours [est: the Visual Genome image server gave about 3 MB/s per connection in a test, so its zips are fetched over 8 connections]; the build is 98 tasks of 8 cores, under 1 hour of wall-clock time [est: 3.3–4.4 ms per image per core, measured, × about 470,000 images is under 1 CPU-hour, so reading the downloads from the shared filesystem dominates]; the Bridge part takes under 30 minutes and about 8 GB of memory, mostly to read the ECoT file [est]. **Disk:** about 76 GB at the peak, about 12 GB after the downloads are deleted [est].
+
+**The mix, by group.** The groups are the units of the stage-2b sampling weights (decisions.md section 4).
+
+| Group | Source | Records | Questions (turns) | What it teaches |
+|---|---|---|---|---|
+| A | D7, Bridge grounding, `train` frames only | 250,000 | 250,000 | In-domain objects, boxes, gripper points and gripper traces |
+| B | R15, Visual Genome: region description → box; unique object name → point (the box centre) | about 150,000 box and 50,000 point records | about 600,000, up to 3 per record [est from the sample] | Boxes and points on real photos |
+| C | R16 SAT (about 100,000 of 127,405 questions); R17 VSR (2,157 images) and CLEVR (about 26,000 images) | about 51,000 | about 100,000 + 4,700 + 260,000 [est from the samples] | Spatial relations, counting |
+| D | R13 VQAv2 (all), R17 A-OKVQA and Visual7W | 113,677 | about 520,000 | General looking, short answers |
+| E | R14 Localized Narratives (all) | 199,998 | 199,998 | Dense captions, fluent text |
+| | **Total** | **about 815,000 records on about 470,000 web images plus 250,000 Bridge frames** | **about 1.9 million** | |
+
+The round figure of about 0.9 million examples used elsewhere counts SAT by questions (100,000). P12 stores consecutive SAT questions about the same image as one record, so its record count is lower.
+
+**The record format.** Every source becomes the same table, one row per record: `id`, `source`, `group`, `task` (`objects`, `box`, `point`, `trace`, `vqa`, `spatial` or `caption`), `split` (`train`, `heldout` or `excluded`), `licence`, `turns` (a list of question-answer pairs about the same image), `image_tar`, `image_offset` and `image_size` (where the JPEG bytes sit; for Bridge this points into the D1 frame store, so no frame is copied), the original `width` and `height`, the source's own `image_key`, and a 64-bit image hash `dhash`. The text loss falls on the answers only.
+
+**The image transform.** Every web image is resized to 256 × 256 pixels with a plain resize: no crop and no padding, bicubic with antialiasing, then stored as JPEG at quality 90 with full colour resolution, the frame store's settings. I chose a plain resize over the two other options: padding to a square would add bars that robot frames never have, and a centre crop would cut objects, and so boxes, off the edge. A plain resize changes the aspect ratio of most photos (4:3 becomes 1:1), which is also what happens to the simulator's 640 × 480 renders if P2 finds that Bridge frames were squashed rather than cropped. Because coordinates are written as fractions of the image's width and height (below), the resize leaves every box and point correct with no conversion. Bridge frames are already 256 × 256 and are used as they are.
+
+**The text format of boxes and points.** Coordinates are integers on a 0–1000 grid over the image: `x = round(1000 · px / width)`, `y = round(1000 · py / height)`, clipped to 0 … 1000, with (0, 0) at the top-left corner, x to the right and y down. No new tokens are needed, so the word table stays frozen.
+
+| Kind | Question (fixed template) | Answer |
+|---|---|---|
+| Box | `Where is the <name>? Answer with a box.` | `[x1, y1, x2, y2]`, the top-left and bottom-right corners |
+| Point | `Point to the <name>.` or `Where is the gripper? Answer with a point.` | `(x, y)` |
+| Trace | `Where will the gripper go next? Answer with five points.` | `(x, y), (x, y), (x, y), (x, y), (x, y)`, in time order |
+| Object list | `What objects are in the scene?` | names separated by `, `, left to right |
+
+Example from the test run (episode 0, frame 0): `Where is the green sponge? Answer with a box.` → `[371, 609, 465, 762]`.
+
+**Bridge grounding (D7).**
+- **Frames:** only `train` episodes, all of them (teleoperated and scripted, with or without an instruction, because only the image is used), drawn at random with a fixed seed, with no frame used twice for the same kind of question. `test_env` is never read.
+- **Labels:** read at raw step `j + 1` for frame `j` (section 4.6). ECoT made its labels on the 256 × 256 `numpy_256` release of Bridge, which holds the same frames as the IPEC copy, so its pixel coordinates are already in our frames' pixels. The test run confirmed this three ways: 96.95% of ECoT boxes lie inside the 256 × 256 frame (the rest overshoot the edge by a few pixels and are clipped); the gripper's pixel x correlates with the robot's sideways position at r = −0.76; and the boxes and gripper points drawn on 24 frames sit on the named objects and the gripper [measured, on 96 episodes]. P12 redraws that sheet on the full set for a person to check.
+- **Object names:** the ECoT box labels come from an automatic detector and are noisy. A label is cleaned (lower case, leading articles dropped, a repeated phrase written once) and dropped if it names the scene, the robot, a wall, a table or a counter; is vague ("various …", "green object"); is a piece of a sentence ("microwave and", "there are also red green"); has an article inside (two labels run together, as in "stove the plate"); has more than 3 words or a word twice; or contains a word seen fewer than 100 times in the whole file (a broken token, as in "ula cloth"). This drops about 59% of all ECoT boxes [measured]. A box question also needs a name that appears once in the frame and a box under half the frame.
+- **Gripper:** points outside the frame and the "not found" value (−1, −1) are dropped. A trace is the gripper at frames `j + 2`, `j + 4`, `j + 6`, `j + 8` and `j + 10` (0.4 seconds apart; our choice), needs all five points, and must move at least 5 pixels.
+- **What changed from the earlier plan, and why it is safe.** The earlier plan allowed object lists only, with no boxes and no gripper positions, to keep the stage-4 comparison clean. That rule is dropped: grounding on robot images is the best-supported kind of image-text data for manipulation (ST4VLA, Table 6: WidowX 54.9 → 73.1 with robot-scene points, boxes and traces; InternVLA-M1, Table 3; ECoT, Table 1). It is safe for the current stage 4, which trains and tests only `Subtask:` text: no box, point or trace is ever written into the robot prompt, and no subtask text appears in D7. It would confound a later stage that adds boxes or gripper positions as thinking text; in that case the trace questions (50,000) are held back first.
+
+**Web sources.**
+- **Cauldron sets (R13, R14, R17):** their question-answer turns are kept unchanged, with The Cauldron's prompt wording. Rows with more than one image are skipped.
+- **SAT (R16):** `<question>\nOptions: <a>, <b>.\nAnswer with one of the options.`, with the options in a fixed random order (the card asks for this). About 100,000 of the 127,405 questions are kept, picked by a fixed hash of the row number. Consecutive questions about the same image (up to 8) share one record.
+- **Visual Genome (R15):** box records hold up to 3 region descriptions each, picked at random with overlap (IoU) below 0.5, from regions that cover 0.5% to 80% of the image, are at least 8 pixels wide and high, and are a name rather than a sentence (1 to 12 words, no "is", "are" and similar). Every image gives one box record and a fixed 39% a second one. Point records, for a fixed 52% of images, hold up to 3 objects whose name is unique in the image and that cover 0.25% to 80% of it. An image whose real aspect ratio differs by more than 2% from the size `image_data.json` lists gets no records, because the coordinates refer to that size.
+
+**Held-out sets for the stage-2a gate** (evaluation.md, stage 2).
+- **VQAv2:** The Cauldron holds only the VQAv2 training split, so the held-out set is a fixed 1-in-83 hash slice of its images: about 1,000 images and 5,300 questions, never trained on. Scores on it are not comparable with published VQAv2 numbers: each question has one answer here, not ten, and it is a slice of the training split.
+- **The same photo in other sources.** COCO photos appear in VQAv2, A-OKVQA, Visual7W, VSR, Localized Narratives and Visual Genome, stored as different files. Any training record in those sources whose image hash is within 4 bits of a held-out VQAv2 image's is marked `excluded`.
+- **Bridge:** 1,000 box questions and 500 each of object lists, gripper points and traces, built the same way from `val` episodes.
+
 - **Checks:**
-  1. The row counts are about 40,000, 40,000 and 20,000.
-  2. No D7 frame comes from a `val` or `test_env` episode.
-  3. Look at 20 random examples from each source, with their images.
-  4. A held-out slice of each source (proposal: 1,000 examples) is kept apart for the stage-2 check that the language model reads images.
+  1. Every download has the size the Hub or the server lists. The licences, commits and checksums are in `manifest.json`.
+  2. Every build task finished, record ids are unique, and the counts are within 10% of the table above.
+  3. No D7 training record comes from a `val` or `test_env` episode, and no held-out record from a `train` one.
+  4. Every coordinate in every answer is on the 0–1000 grid, with `x1 ≤ x2` and `y1 ≤ y2`.
+  5. The loader reads 2,000 random records, each with a 256 × 256 image and a non-empty answer.
+  6. Look at the Bridge sheet (24 records with their answers drawn on the frames) and one sheet of 20 records per group.
 
 ### Summary
 
@@ -318,7 +370,7 @@ Any time before stage 2.
 | P9 loader test | 11 GB-card job | 15 min | none |
 | P10 rollouts | 11 GB-card jobs | 1–3 GPU-h | about 2.6 GB |
 | P11 scripted labels (if needed) | CPU job, laptop | minutes plus about 2 h of labelling | negligible |
-| P12 image-text mix | login machine, CPU job | under 2 h | about 6 GB |
+| P12 image-text mix | CPU jobs | download 1–2 h, build under 1 h | about 76 GB at the peak, about 12 GB after clean-up |
 
 ---
 
@@ -528,7 +580,8 @@ Training-split estimates: the 38,660 instruction episodes, minus about 2,513 in 
 | Stage | What it trains on | Episodes | Frames | Samples seen (steps × batch) |
 |---|---|---|---|---|
 | 1 tiny policy | Instruction episodes, training split | about 34,700 | about 1.18M | 5,000 × 256 = 1.28M per run, about 1.1 passes |
-| 2 base model | The same set, plus the image-text mix (about 100,000 examples) on every other step | about 34,700 | about 1.18M | 1.28M for the first 5,000 steps; 5.12M to 12.8M if continued to 20,000 to 50,000 steps, about 4 to 11 passes [est] |
+| 2a image-text only | The image-text mix alone, no robot data | — | — | 7,000 × 256 = 1.79M image-text examples, about 2 passes over the 0.9M mix |
+| 2b base model | The same set, plus the image-text mix on every other step | about 34,700 | about 1.18M | 1.28M for the first 5,000 steps; 5.12M to 12.8M if continued to 20,000 to 50,000 steps, about 4 to 11 passes [est]. Image-text: a batch of 256 on every other step, so 2.56M draws over 20,000 steps, about 3 passes over the mix [our arithmetic] |
 | 3 video fine-tune | The latent subset: about 9,000 of the stage-2 episodes | about 9,000 | about 300,000 (including a validation slice) | 4,000 × 128 = 512,000, about 1.7 passes |
 | 4 subtask fine-tune | The stage-2 set; the field is present when a label exists | about 34,700 (about 34,500 with a steering label) | about 1.18M | 512,000, under half a pass |
 | 5 value model | Stage-2 set (all successes) plus the rollouts; scripted episodes only if needed | about 34,700 + 2,400 | about 1.18M + up to 144,000 | 3,000 × 128 = 384,000 per model |
@@ -678,7 +731,10 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | open-pi-zero checkpoint (R10) | MIT | Free to use. |
 | Model weights R4, R5, SigLIP2 | Apache-2.0 | Free to use with notice. |
 | RoboArena (O1) | MIT | Usable, but contains personal data (section 9.2). |
-| VQAv2 and Localized Narratives through The Cauldron (R13, R14) | Annotations CC BY 4.0; images keep their own terms (COCO: Flickr's terms) | Allowed with attribution. We never redistribute the data or the images. |
+| VQAv2, Localized Narratives and CLEVR through The Cauldron (R13, R14, R17) | Annotations CC BY 4.0; Cauldron prompts CC BY 4.0; images keep their own terms (COCO: Flickr's terms; CLEVR is synthetic, CC BY 4.0) | Allowed with attribution. We never redistribute the data or the images. |
+| A-OKVQA, Visual7W and VSR through The Cauldron (R17) | Apache-2.0, MIT (the repository's licence; the data page states none) and Apache-2.0; COCO and Visual Genome images | Allowed with notice. The Cauldron's card has no licence per subset, so each was read upstream. |
+| Visual Genome 1.2 (R15) | CC BY 4.0, annotations and images | Allowed with attribution. |
+| SAT (R16) | MIT; synthetic images | Free to use with notice. |
 | DROID (not used) | Apache-2.0 | Not used. |
 | EgoDex (not used) | CC BY-NC-ND | Not used; "ND" forbids derived works. |
 
@@ -709,7 +765,7 @@ Each is one command or one short job. The first three can block the plan (decisi
 
 | # | Question | Short job that answers it |
 |---|---|---|
-| Q1 | What is the per-user storage quota on the shared filesystem? | The filesystem's quota command (for example `lfs quota -h -u $USER <home>` on a Lustre filesystem) and `df -h`. Ask the support team in any case, quoting about 90 GB of data at peak, plus 15–25 GB of software environments and roughly 100 GB or more for model checkpoints (about 36 to 40 GB for each resumable stage-2 checkpoint), and about 100 GB more if the optional items are ever needed (section 1e). |
+| Q1 | What is the per-user storage quota on the shared filesystem? | The filesystem's quota command (for example `lfs quota -h -u $USER <home>` on a Lustre filesystem) and `df -h`. Ask the support team in any case, quoting about 160 GB of data at peak (about 64 GB of it image-text downloads that are deleted once built), plus 15–25 GB of software environments and roughly 100 GB or more for model checkpoints (about 36 to 40 GB for each resumable stage-2 checkpoint), and about 100 GB more if the optional items are ever needed (section 1e). |
 | Q2 | Can compute machines reach the internet (Hugging Face, pip, GitHub)? | A 5-minute job: `curl -sI https://huggingface.co` and `curl -sI https://github.com`, printing the first line of each. |
 | Q3 | Does headless Vulkan rendering (the graphics interface both simulators need) work on an 11 GB-card machine? | A 10-minute job: `nvidia-smi`; list the NVIDIA Vulkan and EGL libraries and the Vulkan driver description files; then a 25-line script that creates the `PutCarrotOnPlateInScene-v1` task with 4 copies and saves one frame. |
 | Q4 | Is there node-local scratch disk, and how big is it? | A 2-minute job: `df -h` on the candidate scratch folder. |
@@ -726,7 +782,7 @@ Each is one command or one short job. The first three can block the plan (decisi
 ## 11. First-week checklist
 
 1. **Day 1.** Ask the cluster support team about storage (Q1). Run Q1, Q6, Q10 and Q11. Run P0.
-2. **Day 1.** Start P1 on the login machine: the IPEC `image_0`, `data/` and `meta/` folders; ECoT; steering; the Wan VAE; Qwen3-1.7B-Base, SigLIP 2 (large and base) and FAST; the two Cauldron subsets; the simulator assets; LADDER; the open-pi-zero checkpoint.
+2. **Day 1.** Start P1 on the login machine: the IPEC `image_0`, `data/` and `meta/` folders; ECoT; steering; the Wan VAE; Qwen3-1.7B-Base, SigLIP 2 (large and base) and FAST; the image-text sets of step P12 (in their own CPU job); the simulator assets; LADDER; the open-pi-zero checkpoint.
 3. **Day 1, laptop, in parallel.** Write `join.py` with the strict rules of section 4.5. Rerun the 2,153-episode sample with all scores saved; it must reproduce 2,153 of 2,153.
 4. **Day 2.** Run Q2, Q3, Q4 and Q5. Record the answers in the stage-0 note.
 5. **Day 2.** Run P2 (LeRobot version, decoder, aspect ratio).
@@ -747,7 +803,8 @@ Each is one command or one short job. The first three can block the plan (decisi
 - The storage quota, compute-machine internet access and Vulkan rendering (Q1–Q3).
 - Whether Bridge frames were squashed or cropped to 256 × 256 (P2).
 - The size of the version-1 value-head feature cache (section 1b).
-- How many image-text examples go into each stage-2 co-training step, and so how many times the mix is seen.
+- Whether stage 2a is needed at all. Testing it takes one ablation: stage 2b from step 0 with the same data.
+- How noisy the ECoT boxes are once the full Bridge grounding sheet has been checked by eye, and whether the Bridge and Visual Genome points are enough without PixMo-Points.
 - The real failure rate of the scripted episodes, if they are ever needed.
 - The licence of the steering labels, and the disagreement over the simulator assets.
 - Whether the proposed held-out scenes look like the simulator backgrounds (a visual check).
