@@ -16,7 +16,7 @@ The instruction enters as one token: its SigLIP 2 base text embedding (768 numbe
 
 ## Flow matching
 
-I use the convention of docs/architecture.md, section 0.3. Time τ = 1 is pure noise and τ = 0 is data. The noisy chunk is x_τ = τ·ε + (1 − τ)·x, and the network learns to output ε − x. Training times are τ = 0.999 · Beta(1.5, 1) + 0.001, which favours the noisy end; this helped slightly in the toy's checks. At run time the policy starts from noise at τ = 1 and takes 10 Euler steps of size −0.1 down to τ = 0.
+This stage follows the convention of docs/architecture.md, section 0.3. Time τ = 1 is pure noise and τ = 0 is data. The noisy chunk is x_τ = τ·ε + (1 − τ)·x, and the network learns to output ε − x. Training times are τ = 0.999 · Beta(1.5, 1) + 0.001, which favours the noisy end; this helped slightly in the toy's checks. At run time the policy starts from noise at τ = 1 and takes 10 Euler steps of size −0.1 down to τ = 0.
 
 The toy in the folder above writes time the other way round (t = 0 is noise), so its t is 1 − τ here. Its Beta(1.5, 1) times map to the same distribution, and it is the same process.
 
@@ -26,7 +26,7 @@ The loss is the mean squared error between the predicted velocity and ε − x, 
 
 The training script reads the stage-0 data through `stages/00-set-the-table/data/loader.py`: the JPEG frame store, the splits, `stats.json` and the cached text embeddings. It trains on the `train` split and validates on `val`, both restricted to teleoperated episodes with an instruction. The first 6 numbers of every action and of the state (x, y, z, roll, pitch, yaw) are mapped from their 1st–99th percentile range on the training split to −1 … 1 and clipped. The gripper action stays as it is in the data, 1 for open and 0 for closed. Frames are used at their own 256 × 256 pixels, with no augmentation in this stage.
 
-I added one method to the loader's `Normaliser`: `action_inverse`, which maps the model's output back to metres and radians, clipping the first 6 numbers to −1 … 1 and the gripper to 0 … 1. The training script checks at start-up that it undoes the forward mapping to within 1e-5.
+We added one method to the loader's `Normaliser`: `action_inverse`, which maps the model's output back to metres and radians, clipping the first 6 numbers to −1 … 1 and the gripper to 0 … 1. The training script checks at start-up that it undoes the forward mapping to within 1e-5.
 
 ## Training
 
@@ -35,7 +35,7 @@ I added one method to the loader's `Normaliser`: `action_inverse`, which maps th
 | Steps × batch | 5,000 × 256 | docs/decisions.md, section 4 |
 | Optimiser | AdamW, β = (0.9, 0.95), weight decay 0, gradient clipping at 1.0 | architecture.md, section 5 |
 | Learning rate | 1e-4, and 1e-5 for the ResNet-18; linear warm-up over 500 steps, then constant | architecture.md, section 5 |
-| Precision | bf16 autocast on a 48 GB card; fp16 autocast with loss scaling on an 11 GB card, which has no bf16; fp32 on a laptop | my choice |
+| Precision | bf16 autocast on a 48 GB card; fp16 autocast with loss scaling on an 11 GB card, which has no bf16; fp32 on a laptop | our choice |
 | Sampling | 10 Euler steps | docs/decisions.md, section 3 |
 
 Run it from the repo root with [uv](https://docs.astral.sh/uv/). The data root is the folder named by `OPI_DATA`, as in stage 0.
@@ -55,13 +55,13 @@ The second command is check 1 of architecture.md, section 5: train on 32 fixed f
 - the error of the sampled chunk (10 Euler steps, fixed noise) against the recorded chunk: the mean squared and mean absolute error per action dimension in the model's units, the mean absolute error in metres and radians, and the gripper accuracy (predicted and recorded command on the same side of 0.5);
 - the same errors for the baseline that always predicts the average training action.
 
-At the end it measures the same on every validation frame, and on the held-out scenes of `test_env` if that split exists, and writes `outputs/stage1/<run id>/results.json`. The pass mark of this stage is that the sampled chunk beats the average-action baseline on held-out data. A sampled chunk pays a price the baseline does not: even a perfect sampler draws one plausible future, not the average of all of them, so its squared error is twice the spread of the futures, while the average pays that spread once plus its own bias. I report both the squared and the absolute error.
+At the end it measures the same on every validation frame, and on the held-out scenes of `test_env` if that split exists, and writes `outputs/stage1/<run id>/results.json`. The pass mark of this stage is that the sampled chunk beats the average-action baseline on held-out data. A sampled chunk pays a price the baseline does not: even a perfect sampler draws one plausible future, not the average of all of them, so its squared error is twice the spread of the futures, while the average pays that spread once plus its own bias. The results report both the squared and the absolute error.
 
 **The run page.** The script writes the run in the format of [tools/RUN_FORMAT.md](../../../tools/RUN_FORMAT.md) through `tools/run_logger.py`: losses, the learning rate and speed every 50 steps, the validation numbers, three validation frames per checkpoint with the predicted and recorded chunks, and the status with the step and an estimated finish time. Each frame gets a small panel in its corner with the x-y path of the 8 recorded actions (dark) and the 8 predicted ones (brown), seen from above and not to the image's scale, and the gripper command per step (a filled square means closed). The page plots every number of both chunks. `run_logger.py` publishes the run every 30 minutes (`--publish-every-min`); `--no-publish` turns that off.
 
-## What I measured on a laptop
+## What we measured on a laptop
 
-I rebuilt a small slice of the data with the stage-0 scripts: 96 episodes, of which the stage-1 set holds 62 training episodes (2,119 frames) and 3 validation episodes (135 frames). All runs used the laptop's built-in GPU in 32-bit floats, except the precision checks.
+A small slice of the data, rebuilt with the stage-0 scripts, served as the test set: 96 episodes, of which the stage-1 set holds 62 training episodes (2,119 frames) and 3 validation episodes (135 frames). All runs used the laptop's built-in GPU in 32-bit floats, except the precision checks.
 
 | Check | Result |
 |---|---|
@@ -71,11 +71,11 @@ I rebuilt a small slice of the data with the stage-0 scripts: 96 episodes, of wh
 | Stop at step 200, then resume to 400 | The losses and gradient norms at steps 210 to 260 equal those of a run that never stopped, to every printed digit. The same holds with 2 loader worker processes. |
 | Stop on a signal, as the job scheduler sends before its time limit | The run saved a checkpoint at the next step, marked itself paused on the run page, and exited without an error. |
 | bf16, and fp16 with loss scaling, with a batch split into two micro-batches | Both run (on the CPU, only to test the code path). |
-| Run page | I wrote the run into `docs/runs-local/`, served `docs/` locally, and fetched `run.html` and every file it loads: `run.json`, `status.json`, all 45 lines of `metrics.jsonl` and the sample index parse, and all 9 example frames load. |
+| Run page | We wrote the run into `docs/runs-local/`, served `docs/` locally, and fetched `run.html` and every file it loads: `run.json`, `status.json`, all 45 lines of `metrics.jsonl` and the sample index parse, and all 9 example frames load. |
 | Cost of one training example | 25.1 GFLOP for the forward and backward pass, of which the ResNet-18 forward pass is 4.7 GFLOP. |
 | Speed on the laptop | About 57 examples a second for the model alone and about 50 with data loading in the same process; the loader alone gives about 2,100 examples a second in one process. |
 
-From the measured cost, I guess that a 48 GB card in bf16 trains 1,000 to 2,000 examples a second, so the 5,000 steps at a batch of 256 take roughly 15 to 30 minutes, plus a few minutes of validation. This is a guess until the first run measures it; the data loading on the cluster's shared filesystem has not been measured yet.
+From the measured cost, our guess was that a 48 GB card in bf16 trains 1,000 to 2,000 examples a second, so the 5,000 steps at a batch of 256 take roughly 15 to 30 minutes, plus a few minutes of validation. This is a guess until the first run measures it; the data loading on the cluster's shared filesystem has not been measured yet.
 
 ## What this cannot show yet
 

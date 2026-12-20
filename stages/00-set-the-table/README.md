@@ -9,6 +9,6 @@ Each setting and batch size runs in a fresh process, and larger batches are skip
 Run on a 48 GB card from the repo root: `uv run stages/00-set-the-table/pilot.py`, then the same with `--eyes so400m`.
 Run B and C on several cards of one machine with FSDP: `uv run stages/00-set-the-table/pilot.py --only B,C --gpus 4`. The script starts `torchrun` itself.
 Run on an 11 GB card, which has no bf16: `uv run stages/00-set-the-table/pilot.py --only E --precisions fp16`
-A 71 GB slice of a larger GPU runs the same command as a whole card. I made sure the script reads nothing from the card's total memory, so a slice needs no special handling.
+A 71 GB slice of a larger GPU runs the same command as a whole card. The script reads nothing from the card's total memory, so a slice needs no special handling.
 Smoke test with small random models on any computer: `uv run stages/00-set-the-table/pilot.py --smoke` (the same as `--tiny`). It runs all five settings on a CPU in about a minute.
 Results go to `outputs/pilot-<design>-<time>.json` with a short table at the end. Each record stores the device name, its total and free memory, whether it is a slice of a larger GPU, and the software versions, so look at the JSON before committing it.

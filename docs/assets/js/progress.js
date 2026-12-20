@@ -124,7 +124,7 @@
     box.appendChild(meta);
 
     box.appendChild(el("p", "how",
-      "Each stage is as wide as the effort I expect it to take, in days of building plus days of GPU time, and the percentage is weighted the same way" +
+      "Each stage is as wide as the effort we expect it to take, in days of building plus days of GPU time, and the percentage is weighted the same way" +
       (d.weights_are_rough ? ". These are rough guesses." : ".")));
 
     if (FULL) box.appendChild(details(stages, cur, totalEffort));

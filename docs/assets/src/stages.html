@@ -28,14 +28,14 @@
   <h1>The stages of open-<span class="pi">π1</span></h1>
   <div class="sub">Each stage adds one part of the π1 recipe and ends with a note, working code, a figure and a SimplerEnv score.</div>
   <div class="grid">
-    <div class="card"><div class="n">Stage 0</div><span class="pill next">now</span><div class="t">Setup</div><div class="d">I download BridgeData V2, run SimplerEnv with headless rendering, reproduce a published score to check the test, and measure memory and speed.</div></div>
-    <div class="card" style="--c:var(--hands)"><div class="n">Stage 1</div><span class="pill">started</span><div class="t">Flow matching</div><div class="d">I compare flow matching with regression on a 2-D toy, then train a 36M policy on Bridge to debug the training pipeline.</div></div>
+    <div class="card"><div class="n">Stage 0</div><span class="pill next">now</span><div class="t">Setup</div><div class="d">This stage downloads BridgeData V2, runs SimplerEnv with headless rendering, reproduces a published score to check the test, and measures memory and speed.</div></div>
+    <div class="card" style="--c:var(--hands)"><div class="n">Stage 1</div><span class="pill">started</span><div class="t">Flow matching</div><div class="d">We compare flow matching with regression on a 2-D toy, then train a 36M policy on Bridge to debug the training pipeline.</div></div>
     <div class="card parent" style="--c:var(--brain)"><div class="n">Stage 2 · about 2.5B</div><span class="pill">later</span><div class="t">Base VLA</div><div class="d">Text-only Qwen3-1.7B, SigLIP 2 and a 0.45B flow-matching action expert, with knowledge insulation, trained for as long as the score improves.</div></div>
     <div class="card" style="--c:var(--imagine)"><div class="n">Stage 3</div><span class="pill">later</span><div class="t">Video prediction</div><div class="d">The action expert also predicts Wan 2.1 latents of the frames 1 s and 2 s ahead, as a training-only loss.</div></div>
     <div class="card" style="--c:var(--voice)"><div class="n">Stage 4</div><span class="pill">later</span><div class="t">Subtask text</div><div class="d">The language model writes its next subtask before the action expert acts, using ECoT labels.</div></div>
-    <div class="card" style="--c:var(--judge)"><div class="n">Stage 5</div><span class="pill">later</span><div class="t">Value model</div><div class="d">A value model trained on 2,400 simulator rollouts scores each action, and I condition the action expert on that advantage.</div></div>
-    <div class="card"><div class="n">Stage 6</div><span class="pill">later</span><div class="t">Final evaluation</div><div class="d">I run the full SimplerEnv test on every stage's model, publish every episode, and write up the results.</div></div>
-    <div class="card how"><div class="n">How I compare stages</div><div class="d" style="margin-top:10px">Each stage fine-tunes the previous stage's model, and I compare the two on the same SimplerEnv test. I add control runs later.</div></div>
+    <div class="card" style="--c:var(--judge)"><div class="n">Stage 5</div><span class="pill">later</span><div class="t">Value model</div><div class="d">A value model trained on 2,400 simulator rollouts scores each action, and we condition the action expert on that advantage.</div></div>
+    <div class="card"><div class="n">Stage 6</div><span class="pill">later</span><div class="t">Final evaluation</div><div class="d">We run the full SimplerEnv test on every stage's model, publish every episode, and write up the results.</div></div>
+    <div class="card how"><div class="n">How we compare stages</div><div class="d" style="margin-top:10px">Each stage fine-tunes the previous stage's model, and we compare the two on the same SimplerEnv test. Control runs come later.</div></div>
   </div>
   <div class="foot">Stage 2 is the largest: about ten days of building and one to ten days of training on 48 GB GPUs.</div>
 </div>

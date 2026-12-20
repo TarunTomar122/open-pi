@@ -2,7 +2,7 @@
 
 This folder turns the public BridgeData V2 copy on Hugging Face into the files every later stage trains on: a JPEG frame store, the label join, the splits, the normalisation statistics, per-frame subtask labels and the stage-1 text embeddings. It follows [docs/data.md](../../../docs/data.md), steps P0 to P7, P9 and P12 (the stage-2 image-text data). P8 (the Wan 2.1 latents) comes later; `p8_latents.py` holds the plan for P8 as a TODO list.
 
-Each step is one script with its own dependencies written at the top (PEP 723), so `uv run` builds the right environment. Only `p7_text.py` and `p9_loader_test.py` need PyTorch. Every script writes its checks to `derived/checks/<step>.json` and exits with an error if an automatic check fails, so a chain of jobs stops at the first problem. Every step skips work that is already finished and writes each file under a temporary name before renaming it, so I can rerun any step after a failure.
+Each step is one script with its own dependencies written at the top (PEP 723), so `uv run` builds the right environment. Only `p7_text.py` and `p9_loader_test.py` need PyTorch. Every script writes its checks to `derived/checks/<step>.json` and exits with an error if an automatic check fails, so a chain of jobs stops at the first problem. Every step skips work that is already finished and writes each file under a temporary name before renaming it, so any step can rerun after a failure.
 
 ## Where the data goes
 
@@ -57,7 +57,7 @@ The download goes through `huggingface_hub`. The IPEC copy is about 106,000 smal
 
 **P0, `p0_setup.py`.** Creates the folders and checks that PyAV can decode AV1 and Pillow can write JPEG. It records the package versions and the pinned repository commits in `versions.json`. (The simulator packages of docs/data.md P0 belong to the simulator setup, not here.)
 
-**P1, `p1_download.py`.** Downloads R1 (the IPEC copy: `meta/`, `data/` and the `image_0` videos), R2 (ECoT), R3 (steering), R5 and R6 (model weights), each pinned to a fixed commit. Checks: 53,192 Parquet files and 53,192 videos; `meta/info.json` says 1,893,026 frames and format v2.0; the ECoT file's size equals the Hub listing and its SHA-256 equals the one I recorded; the checksums of all label files are written to `raw/labels/checksums.json`.
+**P1, `p1_download.py`.** Downloads R1 (the IPEC copy: `meta/`, `data/` and the `image_0` videos), R2 (ECoT), R3 (steering), R5 and R6 (model weights), each pinned to a fixed commit. Checks: 53,192 Parquet files and 53,192 videos; `meta/info.json` says 1,893,026 frames and format v2.0; the ECoT file's size equals the Hub listing and its SHA-256 equals the one we recorded; the checksums of all label files are written to `raw/labels/checksums.json`.
 
 **P2, `p2_format_checks.py`.** Checks that the IPEC copy is LeRobot format v2.0 (no current LeRobot release reads it, which is why this project has its own loader), and that episode 0's video decodes to exactly 26 frames, its Parquet length. It saves a sheet of frames for the squash-or-crop question, which needs a person to compare it with simulator frames.
 
@@ -86,14 +86,14 @@ For a laptop test, `p12_download.py --sample 300` fetches only the first 300 row
 ## Choices that differ from docs/data.md
 
 - **Frames are stored in tar files, not inside one Parquet file per episode.** The shared filesystem is slow with many small files. One tar per chunk (54 files of about 0.75 GB) plus one Parquet table per chunk holds the same data; the table stores each frame's byte offset in the tar, so reading a frame is one seek and one read.
-- **JPEG with full colour resolution (4:4:4).** At quality 90 with Pillow's default half-resolution colour (4:2:0), about 20% of frames fell below the 38 dB PSNR bar in my test, because the video is already stored with half-resolution colour and subsampling it a second time adds error. At 4:4:4 every tested frame passed, for about 17% more disk. `common.JPEG_SUBSAMPLING` switches it back.
+- **JPEG with full colour resolution (4:4:4).** At quality 90 with Pillow's default half-resolution colour (4:2:0), about 20% of frames fell below the 38 dB PSNR bar in our test, because the video is already stored with half-resolution colour and subsampling it a second time adds error. At 4:4:4 every tested frame passed, for about 17% more disk. `common.JPEG_SUBSAMPLING` switches it back.
 - **The tie-break window of the join is wider.** docs/data.md proposed ±300 around the local offset. On the 4% sample that missed the true candidate in 5 of the ties, because the two episode orders are shuffled locally by up to about 870 positions around the local median. The join tries ±750 first and ±1,500 only when that resolves nothing more; a tie is resolved only when exactly one free candidate lies inside the window.
 - **Environment keys for `icra/` and `flap/` use the scene folder one level down.** In those sources the first folder is a collection name, not a scene. This gives 50 teleoperated environment keys instead of the 46 that docs/data.md counted. Scripted folders get the key `scripted/<folder>`, so each folder can be moved into a held-out scene in `env_map.csv`.
 - **The episode table is written by P5, not P7,** because every one of its columns is known at P5, and P6, P7 and the loader all read it.
 
-## What I measured on a laptop
+## What we measured on a laptop
 
-I ran every step on a small subset: 96 episodes with videos, the 4% sample for the join, and the full label files.
+We ran every step on a small subset: 96 episodes with videos, the 4% sample for the join, and the full label files.
 
 | What | Result |
 |---|---|

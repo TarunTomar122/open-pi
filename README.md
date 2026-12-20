@@ -4,7 +4,9 @@
 
 # open-π1
 
-Can I build a small version of π1 all by myself? π1 is the robot model that Physical Intelligence released in December 2026, and I want to find out how much of its recipe one person can rebuild with public data and a shared cluster. I am running this as a one-person open robotics lab and building it in public. I am aiming high: the base model should score as well as I can make it, and each idea in the recipe is then built on top of it, tested, and explained in a plain-words note.
+Can I build a small version of π1 all by myself? π1 is the robot model that Physical Intelligence released in December 2026, and we want to find out how much of its recipe one person can rebuild with public data and a shared cluster. This project runs as a one-person open robotics lab and builds in public. The aim is high: the base model should score as well as we can make it, and each later stage builds one idea from the recipe on top of it, tests it, and explains it in a plain-words note.
+
+In this repository, “we” means Tarat and Claude, Anthropic's AI model, who build this project together.
 
 **Changed on 20 December 2026:** the base model is now a text-only language model (Qwen3-1.7B-Base) that learns to see through a pretrained SigLIP 2 vision encoder and to act through an action expert, about 2.5 billion parameters in all. The stages are renumbered, and each stage now trains one model, with control runs left for later.
 

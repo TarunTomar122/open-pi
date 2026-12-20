@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Reproduce open-pi-zero's published 68.4% in my simulator test, train the 37.6M policy to 20,000 steps and film it in the simulator, and write the stage 2 training code",
+  "next": "Reproduce open-pi-zero's published 68.4% in our simulator test, train the 37.6M policy to 20,000 steps and film it in the simulator, and write the stage 2 training code",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -22,7 +22,7 @@
       "gpu_days": 1,
       "tasks": [
         {
-          "name": "I made the GitHub repository public with the plan, the design documents and the diagrams.",
+          "name": "We made the GitHub repository public with the plan, the design documents and the diagrams.",
           "weight": 0.5,
           "status": "done",
           "date": "2026-12-19",
@@ -30,13 +30,13 @@
           "link_text": "repository"
         },
         {
-          "name": "I checked that jobs on the cluster's GPU machines can download from Hugging Face, PyPI and GitHub, so training jobs can fetch models and data themselves.",
+          "name": "A test job confirmed that the cluster's GPU machines can download from Hugging Face, PyPI and GitHub, so training jobs can fetch models and data themselves.",
           "weight": 0.25,
           "status": "done",
           "date": "2026-12-20"
         },
         {
-          "name": "I checked that the SimplerEnv simulator can draw the Bridge kitchen scene on a cluster GPU with no screen attached, which every simulator test depends on.",
+          "name": "The SimplerEnv simulator drew the Bridge kitchen scene on a cluster GPU with no screen attached, which every simulator test depends on.",
           "weight": 0.75,
           "status": "done",
           "date": "2026-12-20",
@@ -44,14 +44,14 @@
           "link_text": "first frame"
         },
         {
-          "name": "I measured how much GPU memory the full-size model needs and how fast it trains, before writing any real training code.",
+          "name": "A first benchmark measured how much GPU memory the full-size model needs and how fast it trains, before we wrote any real training code.",
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
-          "note": "First measurement: about 16 samples a second on one 48 GB card. I then fixed the projector so the language model reads 64 image tokens per frame instead of 256, and measured again. On a 71 GB slice of a larger GPU, full training with gradient checkpointing runs at 70 samples a second at batch 64 and uses 44 GB, so 5,000 steps take about 1.3 hours and 50,000 steps about 13 hours. One 48 GB card runs the same setting at 27 samples a second, about 3.3 hours for 5,000 steps. My first try at splitting training over four 48 GB cards hung, and I have not fixed it yet. Running the model for tests takes 252 ms per 8-action chunk on an 11 GB card. I measured these numbers on a stand-in action expert of the same size with random data."
+          "note": "First measurement: about 16 samples a second on one 48 GB card. We then fixed the projector so the language model reads 64 image tokens per frame instead of 256, and measured again. On a 71 GB slice of a larger GPU, full training with gradient checkpointing runs at 70 samples a second at batch 64 and uses 44 GB, so 5,000 steps take about 1.3 hours and 50,000 steps about 13 hours. One 48 GB card runs the same setting at 27 samples a second, about 3.3 hours for 5,000 steps. Our first try at splitting training over four 48 GB cards hung, and we have not fixed it yet. Running the model for tests takes 252 ms per 8-action chunk on an 11 GB card. These numbers come from a stand-in action expert of the same size with random data."
         },
         {
-          "name": "I wrote a publisher that pushes training charts and examples from cluster jobs to this site every few hours, after a scan that refuses paths, names and keys.",
+          "name": "We wrote a publisher that pushes training charts and examples from cluster jobs to this site every few hours, after a scan that refuses paths, names and keys.",
           "weight": 0.25,
           "status": "done",
           "date": "2026-12-20",
@@ -61,15 +61,15 @@
           "name": "Download all 53,192 BridgeData V2 episodes and convert them into a format the training code can read quickly (packed shards with frames, actions and instructions).",
           "weight": 1.25,
           "status": "done",
-          "note": "I downloaded all of Bridge on the cluster (about 106,000 files in 3.5 hours) and turned the camera videos into 1.9M JPEG frames in tar shards. The label join matched 53,163 of 53,192 episodes (99.95%; the bar was 99.5%), and the loader read 30,000 samples with zero failures.",
+          "note": "We downloaded all of Bridge on the cluster (about 106,000 files in 3.5 hours) and turned the camera videos into 1.9M JPEG frames in tar shards. The label join matched 53,163 of 53,192 episodes (99.95%; the bar was 99.5%), and the loader read 30,000 samples with zero failures.",
           "date": "2026-12-20"
         },
         {
-          "name": "Run a published, already-trained model through my simulator test and check that I get its published score, which shows that my test pipeline works.",
+          "name": "Run a published, already-trained model through our simulator test and check that it gets its published score, which shows that our test pipeline works.",
           "weight": 1.25,
           "status": "doing",
           "progress": 0.6,
-          "note": "open-pi-zero runs end to end in my simulator setup: a 2-episode trial succeeded once. The full run of 4 tasks with 240 episodes each runs now."
+          "note": "open-pi-zero runs end to end in our simulator setup: a 2-episode trial succeeded once. The full run of 4 tasks with 240 episodes each runs now."
         }
       ],
       "short": "Setup"
@@ -82,7 +82,7 @@
       "gpu_days": 1,
       "tasks": [
         {
-          "name": "I trained flow matching and plain regression on a 2-D toy with two valid routes round an obstacle: regression averages the routes and drives into the obstacle every time, while flow matching picks one route or the other.",
+          "name": "We trained flow matching and plain regression on a 2-D toy with two valid routes round an obstacle: regression averages the routes and drives into the obstacle every time, while flow matching picks one route or the other.",
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
@@ -100,14 +100,14 @@
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
-          "note": "The policy has 37,627,975 parameters. On a few episodes on my laptop, its loss falls, it fits 32 fixed frames almost perfectly, and stopping and resuming gives exactly the same losses."
+          "note": "The policy has 37,627,975 parameters. On a few episodes on a laptop, its loss falls, it fits 32 fixed frames almost perfectly, and stopping and resuming gives exactly the same losses."
         },
         {
           "name": "Train that small policy on Bridge to debug the data loading, action normalisation and flow-matching training on real data before the expensive model.",
           "weight": 1,
           "status": "doing",
           "progress": 0.5,
-          "note": "The first 5,000 steps (about one pass over 1.18M frames) took 15 minutes on a 71 GB GPU slice. Held-out flow loss fell from 1.35 to 0.24. The gripper prediction is right 78% of the time against 54% for always predicting the average, but the sampled 8-step chunks do not beat the average-action baseline yet (squared error 0.152 against 0.130). I am continuing the same run to 20,000 steps."
+          "note": "The first 5,000 steps (about one pass over 1.18M frames) took 15 minutes on a 71 GB GPU slice. Held-out flow loss fell from 1.35 to 0.24. The gripper prediction is right 78% of the time against 54% for always predicting the average, but the sampled 8-step chunks do not beat the average-action baseline yet (squared error 0.152 against 0.130). The same run now continues to 20,000 steps."
         },
         {
           "name": "Test the small policy in the simulator, check that its prediction error on held-out episodes beats always predicting the average action, and write the stage 1 note.",
@@ -125,7 +125,7 @@
       "gpu_days": 9,
       "tasks": [
         {
-          "name": "I decided the stage 2 design: a text-only Qwen3-1.7B-Base language model, a SigLIP 2 vision encoder fine-tuned with the action losses, and a 0.45B flow-matching action expert, about 2.5B parameters in total.",
+          "name": "We decided the stage 2 design: a text-only Qwen3-1.7B-Base language model, a SigLIP 2 vision encoder fine-tuned with the action losses, and a 0.45B flow-matching action expert, about 2.5B parameters in total.",
           "weight": 0.5,
           "status": "done",
           "date": "2026-12-20",
@@ -136,7 +136,7 @@
           "name": "Rewrite the plan and design documents so they describe the new stage 2 design instead of the old one.",
           "weight": 1,
           "status": "done",
-          "note": "I published the new documents on 20 December 2026."
+          "note": "We published the new documents on 20 December 2026."
         },
         {
           "name": "Write the stage 2 training code: the projector from SigLIP 2 into the language model, the action expert that reads every language-model layer, the FAST action-token head, and the stop-gradient between them. The code takes either Qwen3-1.7B-Base or Granite-4.0-1B-Base.",
@@ -147,28 +147,28 @@
           "name": "Build about 0.9M image-text examples that teach the text-only language model to see: 250k grounding examples on Bridge frames (objects, boxes, gripper points and paths), 200k Visual Genome boxes and points, 127k spatial-relation questions (SAT, VSR, CLEVR), VQAv2, A-OKVQA and Visual7W questions, and 200k Localized Narratives captions.",
           "weight": 2.5,
           "status": "doing",
-          "note": "I wrote the pipeline and built a few hundred examples from every source on my laptop with no failed checks. I downloaded the 64 GB of image-text data on the cluster in 21 minutes and built every public set into shards; the Bridge grounding part waits for the Bridge frames. The Embodied-CoT boxes on Bridge frames are noisy: my cleaning drops 59% of them, and some wrong boxes still get through, so I will filter them further before training. Earlier note: I first planned 100k examples, but every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6).",
+          "note": "We wrote the pipeline and built a few hundred examples from every source on a laptop with no failed checks. A cluster job then downloaded the 64 GB of image-text data in 21 minutes and built every public set into shards; the Bridge grounding part waits for the Bridge frames. The Embodied-CoT boxes on Bridge frames are noisy: our cleaning drops 59% of them, and some wrong boxes still get through, so we will filter them further before training. Earlier note: the first plan had 100k examples, but every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6).",
           "progress": 0.6
         },
         {
-          "name": "Train on image-text data alone first (stage 2a, about 7,000 steps, two passes over the mix), and start robot training only after the model passes three checks: at least 60% on held-out VQAv2, boxes on Bridge frames that overlap the labelled box by at least half, and a lower score when I shuffle the images.",
+          "name": "Train on image-text data alone first (stage 2a, about 7,000 steps, two passes over the mix), and start robot training only after the model passes three checks: at least 60% on held-out VQAv2, boxes on Bridge frames that overlap the labelled box by at least half, and a lower score on shuffled images.",
           "weight": 1.5,
           "status": "todo",
-          "note": "This costs about 7 GPU-hours per language model. No paper tests skipping it for a text-only start, so I treat it as cheap insurance."
+          "note": "This costs about 7 GPU-hours per language model. No paper tests skipping it for a text-only start, so we treat it as cheap insurance."
         },
         {
-          "name": "Train two versions for the first 5,000 steps, one on Qwen3-1.7B-Base and one on Granite-4.0-1B-Base, with the same data, steps and settings. I test both on the same simulator scenes, check that each scores clearly above zero (about 15% on the practice scenes), and keep the better one for long training.",
+          "name": "Train two versions for the first 5,000 steps, one on Qwen3-1.7B-Base and one on Granite-4.0-1B-Base, with the same data, steps and settings. Test both on the same simulator scenes, check that each scores clearly above zero (about 15% on the practice scenes), and keep the better one for long training.",
           "weight": 3,
           "status": "todo",
-          "note": "I surveyed the small text-only base models released up to December 2026 and found no clear reason to leave Qwen3-1.7B-Base. Granite-4.0-1B-Base is the closest match in size and width from a different lab and different training data, so it tests whether the choice of language model matters for seeing and acting."
+          "note": "We surveyed the small text-only base models released up to December 2026 and found no clear reason to leave Qwen3-1.7B-Base. Granite-4.0-1B-Base is the closest match in size and width from a different lab and different training data, so it tests whether the choice of language model matters for seeing and acting."
         },
         {
-          "name": "Try changes that raise SimplerEnv scores in published work: re-planning after every step, blending overlapping action chunks, image augmentation and action normalisation. I check each one on the practice scenes.",
+          "name": "Try changes that raise SimplerEnv scores in published work: re-planning after every step, blending overlapping action chunks, image augmentation and action normalisation. Check each one on the practice scenes.",
           "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Keep training the same model to 20,000 to 50,000 steps or more on 71 GB GPU slices and 48 GB cards, checking the practice-scene score along the way, to get the highest score I can.",
+          "name": "Keep training the same model to 20,000 to 50,000 steps or more on 71 GB GPU slices and 48 GB cards, checking the practice-scene score along the way, to get the highest score we can.",
           "weight": 7,
           "status": "todo"
         }
@@ -183,12 +183,12 @@
       "gpu_days": 4,
       "tasks": [
         {
-          "name": "Encode the camera frames 1 and 2 seconds ahead with the Wan 2.1 video encoder, so I can train the model to predict them.",
+          "name": "Encode the camera frames 1 and 2 seconds ahead with the Wan 2.1 video encoder, so the model can learn to predict them.",
           "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Add a loss that makes the action expert also predict those future frames. I use this loss only in training, so it adds no cost when the robot runs.",
+          "name": "Add a loss that makes the action expert also predict those future frames. The loss applies only in training, so it adds no cost when the robot runs.",
           "weight": 2,
           "status": "todo"
         },
@@ -243,7 +243,7 @@
       "gpu_days": 5,
       "tasks": [
         {
-          "name": "Run the model about 2,400 times in the simulator on practice tasks that I keep separate from the test tasks, and keep both the successes and the failures.",
+          "name": "Run the model about 2,400 times in the simulator on practice tasks that stay separate from the test tasks, and keep both the successes and the failures.",
           "weight": 3,
           "status": "todo"
         },

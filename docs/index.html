@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1: can I build a small version of π1 all by myself?</title>
-<meta name="description" content="Can I build a small version of π1 all by myself? I am rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
+<meta name="description" content="Can I build a small version of π1 all by myself? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
 <meta property="og:title" content="open-π1">
-<meta property="og:description" content="Can I build a small version of π1 all by myself? I am rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
+<meta property="og:description" content="Can I build a small version of π1 all by myself? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/hero.png">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="open-π1">
-<meta name="twitter:description" content="Can I build a small version of π1 all by myself? I am rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
+<meta name="twitter:description" content="Can I build a small version of π1 all by myself? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
 <meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/hero.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -32,11 +32,11 @@
   </header>
 
   <section id="progress" data-mode="summary">
-    <p class="fallback">I am on stage 0, setting up the data, the simulator and the cluster. The two-dimensional toy for stage 1 is done. (20 Dec 2026)</p>
+    <p class="fallback">We are on stage 0, setting up the data, the simulator and the cluster. The two-dimensional toy for stage 1 is done. (20 Dec 2026)</p>
   </section>
 
   <section id="about">
-    <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. They published a report but no code, weights or data. I am rebuilding each idea in that report in a smaller model, testing it in a simulator, and explaining it in a note anyone can read. My aim is the highest score I can reach on the standard simulator test for this robot.</p>
+    <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. They published a report but no code, weights or data. We are rebuilding each idea in that report in a smaller model, testing it in a simulator, and explaining it in a note anyone can read. Our aim is the highest score we can reach on the standard simulator test for this robot.</p>
     <p class="intro">You can start with <a href="https://github.com/TarunTomar122/open-pi/blob/main/notes/00-the-big-picture.md">note 0, the big picture</a>, read <a href="https://github.com/TarunTomar122/open-pi/blob/main/PLAN.md">the full plan</a>, or browse <a href="https://github.com/TarunTomar122/open-pi">the repository</a>.</p>
     <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
   </section>
@@ -44,10 +44,10 @@
   <section id="model">
     <div class="rule"></div>
     <h2>The model</h2>
-    <div class="sub">The model I build in stage 2 has about 2.5 billion parameters. π1 has 8 billion.</div>
+    <div class="sub">The model we build in stage 2 has about 2.5 billion parameters. π1 has 8 billion.</div>
     <div class="whybox">
       <h4>Why this design</h4>
-      <p>Most VLAs start from a ready-made vision-language model and add actions at the end, so the vision encoder only ever learned to match images with captions. π1 instead starts from a text-only LLM and trains vision with action losses from the start, treating actions as a first-class citizen. Swapping in an off-the-shelf VLM cut its long-horizon successes per hour from 9.8 to 3.4. I copy that idea at small scale: a text-only Qwen3-1.7B, and a pretrained SigLIP 2 fine-tuned with the action losses from step 0, since a vision encoder trained from scratch on 53k clips would not work.</p>
+      <p>Most VLAs start from a ready-made vision-language model and add actions at the end, so the vision encoder only ever learned to match images with captions. π1 instead starts from a text-only LLM and trains vision with action losses from the start, treating actions as a first-class citizen. Swapping in an off-the-shelf VLM cut its long-horizon successes per hour from 9.8 to 3.4. Our model copies that idea at small scale: a text-only Qwen3-1.7B, and a pretrained SigLIP 2 fine-tuned with the action losses from step 0, since a vision encoder trained from scratch on 53k clips would not work.</p>
       <p class="src">π1 technical report, Fig. 17.</p>
     </div>
     <p class="t">The <b>language model</b> is Qwen3-1.7B-Base, a ready-made model that has only ever read text. In stage 2 it learns to see through a ready-made <b>vision encoder</b>, SigLIP 2, and a small new <b>projector</b>. It learns about motion by predicting short action codes called FAST tokens.</p>
@@ -61,7 +61,7 @@
 
 <div class="wrap">
   <div class="ideas">
-    <div><i style="--c:var(--eyes)">vision encoder</i><span>π1 trained its vision encoder on robot actions from the start. Mine starts ready-made and keeps training with the action losses, at a lower learning rate than the rest.</span></div>
+    <div><i style="--c:var(--eyes)">vision encoder</i><span>π1 trained its vision encoder on robot actions from the start. Ours starts ready-made and keeps training with the action losses, at a lower learning rate than the rest.</span></div>
     <div><i style="--c:var(--imagine)">future frames</i><span>In stage 3, the model also has to predict what the camera will see one and two seconds later while it learns.</span></div>
     <div><i style="--c:var(--voice)">subtask text</i><span>In stage 4, the model writes its next subtask in words before it moves, such as “move to the carrot”.</span></div>
     <div><i style="--c:var(--judge)">value model</i><span>In stage 5, a value model scores every step of practice runs, and the action expert learns how good each recorded action was.</span></div>
@@ -93,12 +93,12 @@
     <div class="rule"></div>
     <h2>The stages <small>(7)</small></h2>
     <div class="sub">Each stage adds one part of the π1 recipe and ends with a note, working code, a figure and a SimplerEnv number.</div>
-    <p class="t">Each stage trains one model, starting from the previous stage's checkpoint, and compares it with that checkpoint on the same fixed test. I am not running control runs for now, so part of any gain could come from the extra training alone. Each note will say so.</p>
+    <p class="t">Each stage trains one model, starting from the previous stage's checkpoint, and compares it with that checkpoint on the same fixed test. We are not running control runs for now, so part of any gain could come from the extra training alone. Each note will say so.</p>
 
     <div style="margin-top:14px">
       <div class="stage"><div class="row"><span class="n">Stage 0</span><span class="ttl">Setup: data, simulator and cluster</span><span class="lead"></span><span class="when next">now</span></div><p>Download and preprocess BridgeData V2 (53,192 episodes, one 256×256 camera at 5 Hz). Run SimplerEnv on ManiSkill 3 with headless GPU rendering. Reproduce a published SimplerEnv WidowX score to validate the evaluation pipeline, and measure memory use and throughput for the stage 2 model.</p></div>
       <div class="stage" style="--c:var(--hands)"><div class="row"><span class="n">Stage 1</span><span class="ttl">Flow matching: a 2-D toy, then a 36M policy</span><span class="lead"></span><span class="when">started</span></div><p>Compare flow matching with plain MSE regression on a 2-D task with two valid routes (done: regression averages the routes and hits the obstacle every time). Then train a 36M policy (small CNN, transformer, flow-matching head, 8-step action chunks) on Bridge. It passes if its held-out error beats always predicting the mean action.</p></div>
-      <div class="stage" style="--c:var(--brain)"><div class="row"><span class="n">Stage 2</span><span class="ttl">Base VLA: text-only Qwen3 + SigLIP 2 + action expert</span><span class="lead"></span><span class="when">later</span></div><p>Qwen3-1.7B-Base, which has never seen images, gets a SigLIP 2 ViT-L/16 vision encoder and an MLP projector (64 tokens per frame). A 0.45B flow-matching action expert reads the language model's hidden states at every layer. Knowledge insulation: a stop-gradient blocks the action expert's gradients, and the language model learns actions through a FAST-token loss. The vision encoder is fine-tuned with the action losses at 0.1× the learning rate. First, about 7,000 image-text-only steps on about 0.9M examples (half of them boxes, points and gripper paths) teach the language model to see, with a gate before any robot data. Then robot training uses all of Bridge, with image-text examples on every other step. A go/no-go check at 5k robot-training steps (about 15% on practice layouts) is followed by training to 20k–50k+ steps for the highest score I can get.</p></div>
+      <div class="stage" style="--c:var(--brain)"><div class="row"><span class="n">Stage 2</span><span class="ttl">Base VLA: text-only Qwen3 + SigLIP 2 + action expert</span><span class="lead"></span><span class="when">later</span></div><p>Qwen3-1.7B-Base, which has never seen images, gets a SigLIP 2 ViT-L/16 vision encoder and an MLP projector (64 tokens per frame). A 0.45B flow-matching action expert reads the language model's hidden states at every layer. Knowledge insulation: a stop-gradient blocks the action expert's gradients, and the language model learns actions through a FAST-token loss. The vision encoder is fine-tuned with the action losses at 0.1× the learning rate. First, about 7,000 image-text-only steps on about 0.9M examples (half of them boxes, points and gripper paths) teach the language model to see, with a gate before any robot data. Then robot training uses all of Bridge, with image-text examples on every other step. A go/no-go check at 5k robot-training steps (about 15% on practice layouts) is followed by training to 20k–50k+ steps for the highest score we can get.</p></div>
       <div class="stage" style="--c:var(--imagine)"><div class="row"><span class="n">Stage 3</span><span class="ttl">Video prediction: predict future frames</span><span class="lead"></span><span class="when">later</span></div><p>The action expert also predicts Wan 2.1 VAE latents of the camera frames 1 s and 2 s ahead, as an auxiliary loss with weight 0.1 that is used only in training. Video tokens can attend to action tokens but not the reverse, so inference cost does not change.</p></div>
       <div class="stage" style="--c:var(--voice)"><div class="row"><span class="n">Stage 4</span><span class="ttl">Subtask text: write the next subtask before acting</span><span class="lead"></span><span class="when">later</span></div><p>The language model generates a <span class="mono">Subtask:</span> string (labels from the ECoT project) before the action chunk, re-generated every 4 steps. The text is dropped from half the training examples, so the model also works without it.</p></div>
       <div class="stage" style="--c:var(--judge)"><div class="row"><span class="n">Stage 5</span><span class="ttl">Value model: learn from good and bad attempts</span><span class="lead"></span><span class="when">later</span></div><p>Collect about 2,400 simulator rollouts on practice tasks, keeping successes and failures. Train a value model that predicts the steps left to success, turn its advantage estimates into a rank between 0 and 1, and feed the rank to the action expert. At test time the model is conditioned on a high rank.</p></div>
@@ -110,15 +110,15 @@
     <div class="rule"></div>
     <h2>Results</h2>
     <div class="empty">There are no results yet. The first numbers will appear here after stage 1.</div>
-    <p class="t"><b>What this can show.</b> Each idea is built in a smaller model and shown working or failing. For each stage, I can show how far its model moves from the previous checkpoint on the same fixed test, with the result of every single test episode published.</p>
-    <p class="t"><b>What it cannot show.</b> It cannot show that an idea "helps" in general. π1 trained all its ideas together from the start, on far more data, at about three times the size. I add each idea to a model that has already learned, with no control run that trains just as long with nothing added, and each result comes from one training run.</p>
+    <p class="t"><b>What this can show.</b> Each idea is built in a smaller model and shown working or failing. For each stage, we can show how far its model moves from the previous checkpoint on the same fixed test, with the result of every single test episode published.</p>
+    <p class="t"><b>What it cannot show.</b> It cannot show that an idea "helps" in general. π1 trained all its ideas together from the start, on far more data, at about three times the size. We add each idea to a model that has already learned, with no control run that trains just as long with nothing added, and each result comes from one training run.</p>
   </section>
 
   <section id="log">
     <div class="rule"></div>
     <h2>Log</h2>
     <div class="log">
-      <div id="log-2026-12-20-design"><span>20 Dec 2026</span><span>I changed the design for stage 2. The language model is now Qwen3-1.7B-Base, which has only read text and learns to see through the SigLIP 2 vision encoder. With a new action expert of about 0.45 billion parameters, that makes about 2.5 billion in all. The old stage "eyes that know action" is folded into stage 2, which leaves seven stages. There are no control runs for now: each stage is compared with the previous checkpoint.</span></div>
+      <div id="log-2026-12-20-design"><span>20 Dec 2026</span><span>We changed the design for stage 2. The language model is now Qwen3-1.7B-Base, which has only read text and learns to see through the SigLIP 2 vision encoder. With a new action expert of about 0.45 billion parameters, that makes about 2.5 billion in all. The old stage "eyes that know action" is folded into stage 2, which leaves seven stages. There are no control runs for now: each stage is compared with the previous checkpoint.</span></div>
       <div id="log-2026-12-20-sim"><span>20 Dec 2026</span><span>The simulator draws the Bridge scene on a GPU with no screen (<a href="assets/sim-bridge-first-frame.png">first frame</a>), and the two-dimensional flow matching toy for stage 1 works (<a href="assets/stage1-toy.png">picture</a>).</span></div>
       <div><span>20 Dec 2026</span><span>Changed the brain to a bigger model, Qwen3-VL-2B, which makes about 2.6 billion parameters in all. Nothing published shows a model of the first size, 460 million, doing well on this test. The cost is roughly five times more GPU time.</span></div>
       <div><span>20 Dec 2026</span><span>The repository goes public with the plan, the first note and the design documents. Nothing is trained yet.</span></div>
@@ -141,12 +141,12 @@
       <li><a href="https://github.com/huggingface/lerobot">LeRobot</a>, the dataset format and a reference for knowledge insulation</li>
       <li><a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">The Wan video compressor</a>, used for the future frames</li>
       <li><a href="https://huggingface.co/Embodied-CoT">Embodied Chain-of-Thought labels</a>, the subtask labels</li>
-      <li><a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a>, the public model whose score I reproduce first</li>
+      <li><a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a>, the public model whose score we reproduce first</li>
       <li>The <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies</li>
     </ul>
   </section>
 
-  <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. Code under Apache-2.0.</footer>
+  <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. Code under Apache-2.0.</footer>
 </div>
 
 <script src="assets/js/progress.js"></script>

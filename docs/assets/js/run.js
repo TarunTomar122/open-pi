@@ -348,7 +348,7 @@
     $("#title").textContent = d.run.title || d.run.id;
     $("#fake").hidden = !d.run.fake;
     var r = d.run;
-    $("#lede").textContent = "I am training " + (r.model || "the model") + (r.params ? " (" + r.params + ")" : "") +
+    $("#lede").textContent = "We are training " + (r.model || "the model") + (r.params ? " (" + r.params + ")" : "") +
       (r.data ? " on " + r.data.charAt(0).toLowerCase() + r.data.slice(1) : "") + ", with a batch of " + num(r.batch_size || 0) + ".";
     main.hidden = false;
     $("#loading").hidden = true;
