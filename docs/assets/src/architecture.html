@@ -3,46 +3,40 @@
 <head>
 <meta charset="utf-8">
 <title>open-π architecture</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=block" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <style>
   .canvas { width: 1600px; height: 850px; }
-  h1 { position: absolute; left: 48px; top: 38px; font-size: 34px; font-weight: 700; letter-spacing: -.01em; }
-  .sub { position: absolute; left: 48px; top: 88px; font-size: 18px; color: var(--muted); }
-  .box { position: absolute; border-radius: 16px; background: var(--panel); border: 1.5px solid var(--line); padding: 16px 18px; }
-  .role { font-size: 14px; letter-spacing: .16em; font-weight: 700; text-transform: uppercase; }
-  .name { font-size: 22px; font-weight: 650; margin-top: 5px; line-height: 1.2; }
-  .det { font-size: 15.5px; color: var(--muted); margin-top: 7px; line-height: 1.4; }
-  .quote { font-size: 17px; margin-top: 8px; color: var(--text); font-style: italic; }
-  .in .role, .out .role { color: var(--dim); }
-  .eyes { border-color: var(--eyes); box-shadow: 0 0 0 1px rgba(79,209,197,.18), 0 12px 40px rgba(79,209,197,.08); }
-  .eyes .role { color: var(--eyes); }
-  .brain { border-color: var(--brain); box-shadow: 0 0 0 1px rgba(167,139,250,.2), 0 12px 50px rgba(167,139,250,.1); }
-  .brain .role { color: var(--brain); }
-  .hands { border-color: var(--hands); box-shadow: 0 0 0 1px rgba(251,191,36,.18), 0 12px 40px rgba(251,191,36,.07); }
-  .hands .role { color: var(--hands); }
-  .judge { border-color: var(--judge); box-shadow: 0 0 0 1px rgba(134,239,172,.16), 0 12px 40px rgba(134,239,172,.06); }
-  .judge .role { color: var(--judge); }
-  .voice { border-color: var(--voice); }
-  .voice .role { color: var(--voice); }
-  .imagine { border-color: var(--imagine); border-style: dashed; }
-  .imagine .role { color: var(--imagine); }
+  h1 { position: absolute; left: 48px; top: 30px; font-size: 48px; }
+  .sub { position: absolute; left: 48px; top: 92px; font-size: 22px; font-style: italic; color: var(--muted); }
+  .box { position: absolute; border-radius: 10px; background: var(--card); border: 1px solid var(--line-strong); padding: 13px 18px; box-shadow: 0 8px 26px rgba(74,70,64,.05); }
+  .role { font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 24px; line-height: 1.1; color: var(--accent); }
+  .name { font-family: "Cormorant Garamond", serif; font-size: 28px; font-weight: 600; margin-top: 2px; line-height: 1.12; }
+  .det { font-size: 18.5px; color: var(--ink-soft); margin-top: 6px; line-height: 1.3; }
+  .quote { font-size: 21px; margin-top: 5px; font-style: italic; line-height: 1.2; }
+  .eyes { border: 1.5px solid var(--eyes); } .eyes .role { color: var(--eyes); }
+  .brain { border: 1.5px solid var(--brain); } .brain .role { color: var(--brain); }
+  .hands { border: 1.5px solid var(--hands); } .hands .role { color: var(--hands); }
+  .judge { border: 1.5px solid var(--judge); } .judge .role { color: var(--judge); }
+  .voice { border: 1.5px solid var(--voice); } .voice .role { color: var(--voice); }
+  .imagine { border: 1.5px dashed var(--imagine); } .imagine .role { color: var(--imagine); }
   .train { border-style: dashed; }
-  .tag { display: inline-block; font-size: 12.5px; letter-spacing: .08em; text-transform: uppercase; font-weight: 650; color: var(--dim); border: 1px solid var(--line); border-radius: 99px; padding: 3px 9px; margin-top: 9px; }
+  .tag { display: inline-block; font-size: 15px; font-style: italic; color: var(--hl); border: 1px solid var(--accent-light); border-radius: 99px; padding: 0 10px 1px; margin-top: 7px; }
   .cam { display: flex; gap: 14px; align-items: center; }
-  .cam img { width: 104px; height: 104px; border-radius: 10px; display: block; }
+  .cam img { width: 94px; height: 94px; border-radius: 7px; display: block; }
   .layers { position: absolute; left: 18px; right: 18px; bottom: 18px; display: grid; gap: 7px; }
-  .layers i { display: block; height: 11px; border-radius: 6px; background: linear-gradient(90deg, rgba(167,139,250,.55), rgba(167,139,250,.12)); }
-  .layers i.off { background: none; border: 1.5px dashed #3a3358; }
-  .layers span { font-size: 13.5px; color: var(--dim); }
+  .layers i { display: block; height: 10px; border-radius: 5px; background: linear-gradient(90deg, rgba(115,89,166,.62), rgba(115,89,166,.16)); }
+  .layers i.off { background: none; border: 1.25px dashed rgba(115,89,166,.4); }
+  .layers span { font-size: 16.5px; font-style: italic; color: var(--muted); }
   svg { position: absolute; left: 0; top: 0; }
-  .lbl { position: absolute; font-size: 14px; color: var(--muted); }
-  .wall { position: absolute; left: 1010px; top: 150px; height: 450px; width: 0; border-left: 3px dotted #55607a; }
-  .walltop { position: absolute; left: 930px; width: 160px; top: 122px; text-align: center; font-size: 13.5px; letter-spacing: .14em; text-transform: uppercase; font-weight: 700; color: #aab4c8; }
-  .foot { position: absolute; left: 48px; right: 48px; bottom: 30px; display: flex; justify-content: space-between; align-items: center; font-size: 16px; color: var(--muted); }
-  .foot b { color: var(--text); font-weight: 650; }
-  .key { display: flex; gap: 26px; align-items: center; }
+  .lbl { position: absolute; font-size: 17.5px; font-style: italic; color: var(--muted); }
+  .wall { position: absolute; left: 1010px; top: 152px; height: 448px; width: 0; border-left: 2px dotted var(--accent-light); }
+  .walltop { position: absolute; left: 920px; width: 180px; top: 118px; text-align: center; font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 23px; color: var(--hl); }
+  .foot { position: absolute; left: 48px; right: 48px; bottom: 26px; display: flex; justify-content: space-between; align-items: center; font-size: 19px; color: var(--muted); }
+  .foot b { color: var(--ink); font-weight: 600; }
+  .key { display: flex; gap: 26px; align-items: center; font-style: italic; }
   .key span { display: inline-flex; align-items: center; gap: 9px; }
-  .key i { display: inline-block; width: 38px; height: 0; border-top: 2.5px solid #aab4c8; }
+  .key i { display: inline-block; width: 38px; height: 0; border-top: 1.75px solid var(--ink-soft); }
   .key i.d { border-top-style: dashed; }
 </style>
 </head>
@@ -52,27 +46,27 @@
   <div class="sub">Three networks. The brain reads the scene, the hands turn that into motion, the judge says how good the motion was.</div>
 
   <!-- what goes in -->
-  <div class="box in" style="left:48px; top:170px; width:250px; height:150px;">
+  <div class="box" style="left:48px; top:170px; width:250px; height:150px; padding-top:22px">
     <div class="cam">
       <img src="../bridge/carrot.jpg" alt="">
-      <div><div class="role">In</div><div class="name" style="font-size:20px">Camera image</div><div class="det" style="margin-top:4px">one fixed camera</div></div>
+      <div><div class="role">in</div><div class="name" style="font-size:24px">Camera image</div><div class="det" style="margin-top:2px">one camera</div></div>
     </div>
   </div>
-  <div class="box in" style="left:48px; top:350px; width:250px; height:100px;">
-    <div class="role">In</div><div class="quote">“put carrot on plate”</div>
+  <div class="box" style="left:48px; top:350px; width:250px; height:100px;">
+    <div class="role">in</div><div class="quote">“put carrot on plate”</div>
   </div>
-  <div class="box in" style="left:48px; top:480px; width:250px; height:100px;">
-    <div class="role">In</div><div class="name" style="font-size:20px">Hand position</div><div class="det" style="margin-top:3px">7 numbers</div>
+  <div class="box" style="left:48px; top:480px; width:250px; height:100px;">
+    <div class="role">in</div><div class="name" style="font-size:24px">Hand position</div><div class="det" style="margin-top:0">7 numbers</div>
   </div>
 
   <!-- eyes -->
   <div class="box eyes" style="left:360px; top:175px; width:210px; height:140px;">
-    <div class="role">Eyes</div><div class="name">Image encoder</div><div class="det">SigLIP-B/16 · 86M<br>ready-made</div>
+    <div class="role">eyes</div><div class="name">Image encoder</div><div class="det">SigLIP-B/16 · 86M<br>ready-made</div>
   </div>
 
   <!-- brain -->
   <div class="box brain" style="left:630px; top:170px; width:320px; height:410px;">
-    <div class="role">Brain</div><div class="name">Language model</div>
+    <div class="role">brain</div><div class="name">Language model</div>
     <div class="det">SmolLM2 from SmolVLM2-500M<br>about 350M with the eyes</div>
     <div class="layers">
       <span>kept: the first 16 layers</span>
@@ -84,10 +78,10 @@
 
   <!-- what the brain writes -->
   <div class="box voice" style="left:548px; top:650px; width:250px; height:116px;">
-    <div class="role">Inner voice</div><div class="quote" style="font-size:16px">“Subtask: move to the carrot”</div><div class="det" style="margin-top:5px">written before it acts</div>
+    <div class="role">inner voice</div><div class="quote" style="font-size:19.5px">“Subtask: move to the carrot”</div><div class="det" style="margin-top:3px">written before it acts</div>
   </div>
   <div class="box train" style="left:818px; top:650px; width:250px; height:116px;">
-    <div class="role" style="color:var(--dim)">Rough action words</div><div class="det" style="margin-top:6px">how the brain itself learns about motion</div><div class="tag" style="margin-top:6px">training only</div>
+    <div class="role">rough action words</div><div class="det" style="margin-top:3px; line-height:1.2">how the brain itself learns about motion</div><div class="tag" style="margin-top:4px">training only</div>
   </div>
 
   <!-- the wall -->
@@ -96,28 +90,28 @@
 
   <!-- hands and judge -->
   <div class="box hands" style="left:1070px; top:170px; width:240px; height:180px;">
-    <div class="role">Hands</div><div class="name">Action and video network</div><div class="det">flow matching · about 100M</div>
+    <div class="role">hands</div><div class="name">Action and video network</div><div class="det">flow matching · ~100M</div>
   </div>
   <div class="box judge" style="left:1070px; top:430px; width:240px; height:150px;">
-    <div class="role">Judge</div><div class="name">Scoring network</div><div class="det">a small head to begin with</div>
+    <div class="role">judge</div><div class="name">Scoring network</div><div class="det">a small head to begin with</div>
   </div>
 
   <!-- what comes out -->
-  <div class="box out" style="left:1372px; top:150px; width:190px; height:112px; border-color:var(--hands)">
-    <div class="role" style="color:var(--hands)">Out</div><div class="name" style="font-size:20px">Next 8 moves</div><div class="det" style="margin-top:3px">do 4, look again</div>
+  <div class="box hands" style="left:1372px; top:150px; width:190px; height:112px;">
+    <div class="role">out</div><div class="name" style="font-size:25px">Next 8 moves</div><div class="det" style="margin-top:1px">do 4, look again</div>
   </div>
-  <div class="box imagine" style="left:1372px; top:282px; width:190px; height:132px;">
-    <div class="role">Imagination</div><div class="det" style="margin-top:6px; color:var(--text)">the camera view 1 and 2 seconds ahead</div><div class="tag" style="margin-top:6px">training only</div>
+  <div class="box imagine" style="left:1372px; top:278px; width:190px; height:150px;">
+    <div class="role">imagination</div><div class="det" style="margin-top:3px; color:var(--ink); line-height:1.2">the camera view 1 and 2 seconds ahead</div><div class="tag" style="margin-top:5px">training only</div>
   </div>
-  <div class="box out" style="left:1372px; top:448px; width:190px; height:114px; border-color:var(--judge)">
-    <div class="role" style="color:var(--judge)">Out</div><div class="det" style="margin-top:6px; color:var(--text); font-size:17px">How good was that action?</div>
+  <div class="box judge" style="left:1372px; top:448px; width:190px; height:114px;">
+    <div class="role">out</div><div class="det" style="margin-top:3px; color:var(--ink); font-size:20px; line-height:1.2">How good was that action?</div>
   </div>
 
   <svg width="1600" height="850" viewBox="0 0 1600 850" fill="none">
     <defs>
-      <marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#aab4c8"/></marker>
+      <marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0.8 L10 5 L0 9.2 z" fill="#4a4640"/></marker>
     </defs>
-    <g stroke="#aab4c8" stroke-width="2.5" marker-end="url(#a)">
+    <g stroke="#4a4640" stroke-width="1.75" marker-end="url(#a)">
       <path d="M298 245 H356"/>
       <path d="M570 245 H626"/>
       <path d="M298 400 H626"/>
@@ -126,7 +120,7 @@
       <path d="M950 260 H1066"/>
       <path d="M1310 206 H1368"/>
     </g>
-    <g stroke="#aab4c8" stroke-width="2.5" stroke-dasharray="7 7" marker-end="url(#a)">
+    <g stroke="#4a4640" stroke-width="1.75" stroke-dasharray="6 6" marker-end="url(#a)">
       <path d="M943 580 V646"/>
       <path d="M1310 320 H1368"/>
       <path d="M1190 430 V354"/>
@@ -135,8 +129,8 @@
     </g>
   </svg>
 
-  <div class="lbl" style="left:1204px; top:372px; width:150px; line-height:1.3">a rank for each action</div>
-  <div class="lbl" style="left:1090px; top:604px; width:470px; line-height:1.45">The hands and the judge can read the brain but cannot change it. This is called knowledge insulation.</div>
+  <div class="lbl" style="left:1204px; top:368px; width:160px; line-height:1.15">a rank for each action</div>
+  <div class="lbl" style="left:1090px; top:604px; width:470px; line-height:1.3">The hands and the judge can read the brain but cannot change it. This is called knowledge insulation.</div>
 
   <div class="foot">
     <div class="key"><span><i></i> used when the robot runs</span><span><i class="d"></i> used only in training</span></div>

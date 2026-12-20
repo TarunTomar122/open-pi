@@ -67,7 +67,7 @@ Nothing yet. Every model is measured on the same fixed test, which is described 
 - [docs/architecture.md](docs/architecture.md) describes the model in detail: its parts, their sizes and how they connect.
 - [docs/data.md](docs/data.md) describes the data: what is downloaded, how it is stored and split, and how the thinking labels are joined to the recordings.
 - [docs/evaluation.md](docs/evaluation.md) describes the fixed test: the tasks, the settings, the practice and test split, and the statistics.
-- [docs/assets/](docs/assets/) holds the pictures. The pages they are drawn from are in [docs/assets/src/](docs/assets/src/), with a script that turns them into images.
+- [docs/assets/](docs/assets/) holds the pictures. The pages they are drawn from are in [docs/assets/src/](docs/assets/src/), with two scripts that turn them into images and looping clips.
 - The code will live in one folder per stage, added as each stage starts.
 
 ## Rules we follow

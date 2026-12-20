@@ -3,55 +3,55 @@
 <head>
 <meta charset="utf-8">
 <title>open-π</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=block" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <style>
-  .canvas { width: 1600px; height: 900px; display: grid; grid-template-columns: 730px 1fr; gap: 54px; padding: 64px 60px 56px 68px; }
+  .canvas { width: 1600px; height: 900px; display: grid; grid-template-columns: 720px 1fr; gap: 60px; padding: 62px 60px 56px 72px; }
   .left { display: flex; flex-direction: column; }
-  .word { font-size: 196px; font-weight: 760; letter-spacing: -.045em; line-height: .95; margin-top: 26px; margin-left: -8px; }
-  .word .pi { font-weight: 700; padding-right: 10px; }
-  .head { font-size: 41px; font-weight: 680; letter-spacing: -.015em; line-height: 1.16; margin-top: 30px; }
-  .body { font-size: 22px; color: var(--muted); line-height: 1.5; margin-top: 20px; max-width: 640px; }
-  .stats { display: flex; gap: 44px; margin-top: auto; }
-  .stat b { display: block; font-size: 44px; font-weight: 720; letter-spacing: -.02em; }
-  .stat span { display: block; font-size: 16.5px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
-  .url { margin-top: 30px; font-size: 21px; color: var(--text); }
-  .url i { font-style: normal; color: var(--dim); }
+  .word { font-family: "Cormorant Garamond", "EB Garamond", serif; font-size: 216px; font-weight: 300; letter-spacing: .015em; line-height: 1.02; margin-top: 2px; margin-left: -8px; }
+  .word .pi { font-size: 200px; padding-left: 4px; }
+  .head { font-family: "Cormorant Garamond", "EB Garamond", serif; font-size: 49px; font-weight: 500; line-height: 1.12; margin-top: 30px; letter-spacing: .005em; }
+  .body { font-size: 25px; color: var(--ink-soft); line-height: 1.42; margin-top: 18px; max-width: 650px; }
+  .fine { font-size: 20px; font-style: italic; color: var(--accent-light); margin-top: 16px; }
+  .stats { display: flex; gap: 48px; margin-top: auto; }
+  .stat b { display: block; font-family: "Cormorant Garamond", serif; font-size: 58px; font-weight: 500; line-height: 1; }
+  .stat span { display: block; font-size: 19px; font-style: italic; color: var(--accent); margin-top: 6px; line-height: 1.25; }
+  .url { margin-top: 28px; font-size: 19px; color: var(--ink); }
+  .url i { font-style: normal; color: var(--accent-light); }
 
-  .right { background: rgba(19,24,33,.82); border: 1.5px solid var(--line); border-radius: 26px; padding: 28px 28px 26px; display: flex; flex-direction: column; justify-content: space-between; }
-  .twin { font-size: 16px; color: var(--muted); margin-top: 14px; line-height: 1.45; }
-  .fine { font-size: 16.5px; color: var(--dim); margin-top: 18px; }
-  .cap { font-size: 13.5px; letter-spacing: .15em; text-transform: uppercase; font-weight: 700; color: var(--dim); }
-  .frames { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; }
-  .frames img { display: block; width: 100%; aspect-ratio: 1; border-radius: 12px; }
-  .flow { display: flex; align-items: stretch; gap: 0; margin-top: 12px; }
-  .node { flex: 1; border-radius: 14px; border: 1.5px solid var(--c); background: var(--panel2); padding: 15px 16px 17px; box-shadow: 0 10px 34px color-mix(in srgb, var(--c) 12%, transparent); }
-  .node .r { font-size: 13px; letter-spacing: .16em; font-weight: 750; text-transform: uppercase; color: var(--c); }
-  .node .w { font-size: 18px; font-weight: 620; margin-top: 5px; line-height: 1.25; }
-  .arrow { width: 34px; display: flex; align-items: center; justify-content: center; color: #aab4c8; font-size: 22px; }
+  .right { background: var(--card); border: 1px solid var(--line-strong); border-radius: 14px; padding: 28px 30px 26px; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 0 18px 50px rgba(74,70,64,.07); }
+  .cap { font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 25px; color: var(--accent); line-height: 1; }
+  .frames { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 14px; }
+  .frames img { display: block; width: 100%; aspect-ratio: 1; border-radius: 8px; }
+  .flow { display: flex; align-items: stretch; margin-top: 14px; }
+  .node { flex: 1; border-radius: 10px; border: 1.5px solid var(--c); background: var(--paper); padding: 12px 16px 14px; }
+  .node .r { font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 23px; color: var(--c); line-height: 1.1; }
+  .node .w { font-size: 21px; margin-top: 3px; line-height: 1.2; }
+  .arrow { width: 34px; display: flex; align-items: center; justify-content: center; color: var(--accent-light); font-size: 22px; }
   .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
-  .chip { border-radius: 14px; border: 1.5px dashed var(--c); padding: 12px 14px 13px; }
-  .chip .r { font-size: 13px; letter-spacing: .14em; font-weight: 750; text-transform: uppercase; color: var(--c); }
-  .chip .w { font-size: 16px; color: var(--muted); margin-top: 5px; line-height: 1.35; }
-  .sec { margin-top: 24px; }
+  .chip { border-radius: 10px; border: 1.5px dashed var(--c); padding: 11px 14px 12px; }
+  .chip .r { font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 23px; color: var(--c); line-height: 1.1; }
+  .chip .w { font-size: 18.5px; color: var(--ink-soft); margin-top: 3px; line-height: 1.25; }
+  .twin { font-size: 18.5px; font-style: italic; color: var(--muted); margin-top: 13px; line-height: 1.35; }
   .track { display: grid; grid-template-columns: repeat(8, 1fr); margin-top: 16px; position: relative; }
-  .track::before { content: ""; position: absolute; left: 6.25%; right: 6.25%; top: 17px; border-top: 2px solid var(--line); }
+  .track::before { content: ""; position: absolute; left: 6.25%; right: 6.25%; top: 17px; border-top: 1px dotted var(--accent-light); }
   .st { text-align: center; position: relative; }
-  .st i { display: inline-flex; width: 36px; height: 36px; border-radius: 50%; align-items: center; justify-content: center; font-style: normal; font-weight: 700; font-size: 16px; background: var(--panel2); border: 1.5px solid var(--line); color: var(--muted); }
-  .st.on i { background: var(--hands); border-color: var(--hands); color: #0b0e13; box-shadow: 0 0 0 6px rgba(251,191,36,.16); }
-  .st span { display: block; font-size: 13.5px; color: var(--muted); margin-top: 9px; line-height: 1.25; }
-  .st.on span { color: var(--text); font-weight: 600; }
+  .st i { display: inline-flex; width: 35px; height: 35px; border-radius: 50%; align-items: center; justify-content: center; font-style: normal; font-size: 19px; background: var(--card); border: 1px solid var(--line-strong); color: var(--muted); }
+  .st.on i { background: var(--hl); border-color: var(--hl); color: var(--paper); box-shadow: 0 0 0 5px rgba(154,91,46,.14); }
+  .st span { display: block; font-size: 16px; font-style: italic; color: var(--muted); margin-top: 8px; line-height: 1.15; }
+  .st.on span { color: var(--ink); }
 </style>
 </head>
 <body>
 <div class="canvas">
   <div class="left">
-    <div class="kicker">Day 0 · unofficial · built in public</div>
+    <div class="kicker">day 0 · unofficial · built in public</div>
     <div class="word">open-<span class="pi">π</span></div>
     <div class="head">Rebuilding the π1 robot recipe, small and in the open.</div>
     <div class="body">One idea per stage, with a plain-words note for each. Real robot data, an open simulator, and every result published, including the ones that fail.</div>
     <div class="fine">Not affiliated with Physical Intelligence. Nothing is trained yet.</div>
     <div class="stats">
-      <div class="stat"><b>~460M</b><span>parameters planned<br>π1 has 8B</span></div>
+      <div class="stat"><b>~460M</b><span>parameters planned,<br>π1 has 8B</span></div>
       <div class="stat"><b>53k</b><span>real robot clips<br>to learn from</span></div>
       <div class="stat"><b>8</b><span>stages, each one<br>a single idea</span></div>
     </div>
@@ -60,41 +60,39 @@
 
   <div class="right">
     <div>
-    <div class="cap">It learns from real robot clips</div>
-    <div class="frames">
-      <img src="../bridge/carrot.jpg" alt=""><img src="../bridge/burner.jpg" alt=""><img src="../bridge/dog.jpg" alt=""><img src="../bridge/oven.jpg" alt="">
-    </div>
-
-    </div>
-    <div>
-    <div class="cap">The model</div>
-    <div class="flow">
-      <div class="node" style="--c:var(--eyes)"><div class="r">Eyes</div><div class="w">look at the camera</div></div>
-      <div class="arrow">→</div>
-      <div class="node" style="--c:var(--brain)"><div class="r">Brain</div><div class="w">reads the instruction</div></div>
-      <div class="arrow">→</div>
-      <div class="node" style="--c:var(--hands)"><div class="r">Hands</div><div class="w">make the next 8 moves</div></div>
-    </div>
-    <div class="chips">
-      <div class="chip" style="--c:var(--voice)"><div class="r">Inner voice</div><div class="w">writes its next step in words first</div></div>
-      <div class="chip" style="--c:var(--imagine)"><div class="r">Imagination</div><div class="w">pictures the next two seconds</div></div>
-      <div class="chip" style="--c:var(--judge)"><div class="r">Judge</div><div class="w">scores how good each move was</div></div>
-    </div>
-
-    <div class="twin">The three dashed ideas are what π1 added. Each one gets tested next to a twin model that leaves it out.</div>
+      <div class="cap">It learns from real robot clips</div>
+      <div class="frames">
+        <img src="../bridge/carrot.jpg" alt=""><img src="../bridge/burner.jpg" alt=""><img src="../bridge/dog.jpg" alt=""><img src="../bridge/oven.jpg" alt="">
+      </div>
     </div>
     <div>
-    <div class="cap">The stages</div>
-    <div class="track">
-      <div class="st on"><i>0</i><span>data and simulator</span></div>
-      <div class="st"><i>1</i><span>noise into motion</span></div>
-      <div class="st"><i>2</i><span>brain meets hands</span></div>
-      <div class="st"><i>3</i><span>imagination</span></div>
-      <div class="st"><i>4</i><span>inner voice</span></div>
-      <div class="st"><i>5</i><span>the judge</span></div>
-      <div class="st"><i>6</i><span>eyes that know action</span></div>
-      <div class="st"><i>7</i><span>honest scorecard</span></div>
+      <div class="cap">The model</div>
+      <div class="flow">
+        <div class="node" style="--c:var(--eyes)"><div class="r">eyes</div><div class="w">look at the camera</div></div>
+        <div class="arrow">→</div>
+        <div class="node" style="--c:var(--brain)"><div class="r">brain</div><div class="w">reads the instruction</div></div>
+        <div class="arrow">→</div>
+        <div class="node" style="--c:var(--hands)"><div class="r">hands</div><div class="w">make the next 8 moves</div></div>
+      </div>
+      <div class="chips">
+        <div class="chip" style="--c:var(--voice)"><div class="r">inner voice</div><div class="w">writes its next step in words first</div></div>
+        <div class="chip" style="--c:var(--imagine)"><div class="r">imagination</div><div class="w">pictures the next two seconds</div></div>
+        <div class="chip" style="--c:var(--judge)"><div class="r">judge</div><div class="w">scores how good each move was</div></div>
+      </div>
+      <div class="twin">The three dashed ideas are what π1 added. Each one gets tested next to a twin model that leaves it out.</div>
     </div>
+    <div>
+      <div class="cap">The stages</div>
+      <div class="track">
+        <div class="st on"><i>0</i><span>data and simulator</span></div>
+        <div class="st"><i>1</i><span>noise into motion</span></div>
+        <div class="st"><i>2</i><span>brain meets hands</span></div>
+        <div class="st"><i>3</i><span>imagination</span></div>
+        <div class="st"><i>4</i><span>inner voice</span></div>
+        <div class="st"><i>5</i><span>the judge</span></div>
+        <div class="st"><i>6</i><span>eyes that know action</span></div>
+        <div class="st"><i>7</i><span>honest scorecard</span></div>
+      </div>
     </div>
   </div>
 </div>

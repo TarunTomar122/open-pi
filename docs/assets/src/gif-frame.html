@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>open-π clip frame</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&family=Crimson+Pro:ital,wght@0,400;1,400&family=EB+Garamond:ital,wght@0,400;1,400&display=block" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+  /* The four empty squares are where gifs.sh lays the moving clips: 256 px each, at x = 40, 328, 616, 904 and y = 96. */
+  .canvas { width: 1200px; height: 440px; }
+  h1 { position: absolute; left: 40px; top: 22px; font-size: 38px; }
+  .tag { position: absolute; right: 40px; top: 40px; font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 23px; color: var(--accent); }
+  .slot { position: absolute; top: 95px; width: 258px; height: 258px; background: var(--paper-soft); border: 1px solid var(--line-strong); }
+  .capt { position: absolute; top: 360px; width: 270px; font-size: 20px; font-style: italic; line-height: 1.15; }
+  .foot { position: absolute; right: 40px; bottom: 12px; font-size: 15px; font-style: italic; color: var(--accent-light); }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <h1>What open-<span class="pi">π</span> learns from</h1>
+  <div class="tag">real robot clips, with the instruction a person wrote</div>
+  <div id="slots"></div>
+  <div class="foot">BridgeData V2 (Walke et al., 2023)</div>
+</div>
+<script>
+  const sets = {
+    a: ["put carrot on plate", "put the chicken leg on the right burner", "put the stuffed dog inside the pot", "open oven"],
+    b: ["fold the cloth from bottom right to top left", "put the bottle in the pot", "open fridge", "open the drawer"],
+  };
+  const set = sets[new URLSearchParams(location.search).get("set") || "a"];
+  document.getElementById("slots").innerHTML = set.map((text, i) =>
+    `<div class="slot" style="left:${39 + i * 288}px"></div><div class="capt" style="left:${40 + i * 288}px">“${text}”</div>`).join("");
+</script>
+</body>
+</html>

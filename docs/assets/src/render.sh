@@ -2,7 +2,7 @@
 # Turns the diagram pages in this folder into PNG files one level up.
 # Usage: ./render.sh            (all pages)
 #        ./render.sh hero       (one page)
-# Needs Google Chrome. Set CHROME to its path if it lives somewhere else.
+# Needs Google Chrome and an internet connection (the fonts load from Google Fonts). Set CHROME to its path if it lives somewhere else.
 set -e
 cd "$(dirname "$0")"
 CHROME="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
@@ -11,7 +11,7 @@ PROFILE="$(mktemp -d)"
 shot() { # name width height
   "$CHROME" --headless=new --disable-gpu --hide-scrollbars --no-first-run \
     --user-data-dir="$PROFILE" --force-device-scale-factor=2 \
-    --window-size="$2,$3" --screenshot="../$1.png" "file://$PWD/$1.html" >/dev/null 2>&1
+    --window-size="$2,$3" --virtual-time-budget=9000 --screenshot="../$1.png" "file://$PWD/$1.html" >/dev/null 2>&1
   echo "wrote ../$1.png"
 }
 

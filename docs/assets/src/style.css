@@ -1,31 +1,44 @@
-/* Shared look for the diagrams. Each page is a fixed-size canvas that render.sh turns into a PNG. */
+/* Shared look for the diagrams: warm paper, a faint dot grid, serif type.
+   Each page is a fixed-size canvas that render.sh turns into an image. */
 :root {
-  --bg: #0b0e13;
-  --panel: #131821;
-  --panel2: #19202b;
-  --line: #2a3342;
-  --text: #edf1f6;
-  --muted: #93a0b4;
-  --dim: #5f6b7e;
-  --eyes: #4fd1c5;
-  --brain: #a78bfa;
-  --hands: #fbbf24;
-  --imagine: #60a5fa;
-  --voice: #f472b6;
-  --judge: #86efac;
+  --paper: #fdfbf7;
+  --paper-soft: #f6f4ef;
+  --card: #fffefb;
+  --ink: #1a1a1a;
+  --ink-soft: #4a4640;
+  --muted: #6b6b6b;
+  --accent: #8b7355;
+  --accent-light: #b09a7e;
+  --hl: #9a5b2e;
+  --line: #e8e3dc;
+  --line-strong: #d6d1c8;
+  --dot: #78706447;
+  /* one colour per part of the model */
+  --eyes: #3f8079;
+  --brain: #7359a6;
+  --hands: #b06a1f;
+  --imagine: #4f7391;
+  --voice: #ad5674;
+  --judge: #5f8244;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { background: var(--bg); }
+html, body { background: var(--paper); }
 body {
-  color: var(--text);
-  font-family: -apple-system, "SF Pro Display", "Inter", "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  font-family: "Crimson Pro", "EB Garamond", Georgia, serif;
   -webkit-font-smoothing: antialiased;
+  font-variant-numeric: lining-nums;
   overflow: hidden;
 }
-.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-.canvas { position: relative; overflow: hidden; background:
-  radial-gradient(1100px 620px at 82% -10%, rgba(167,139,250,.13), transparent 60%),
-  radial-gradient(900px 560px at 4% 110%, rgba(79,209,197,.09), transparent 60%),
-  var(--bg); }
-.kicker { font-size: 15px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
-.pi { background: linear-gradient(135deg, var(--brain) 10%, var(--hands) 95%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.display { font-family: "Cormorant Garamond", "EB Garamond", Georgia, serif; }
+.mono { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; }
+.canvas {
+  position: relative; overflow: hidden;
+  background-color: var(--paper);
+  background-image: radial-gradient(circle at center, var(--dot) 1px, transparent 1.5px);
+  background-size: 29px 29px;
+}
+h1 { font-family: "Cormorant Garamond", "EB Garamond", Georgia, serif; font-weight: 400; letter-spacing: .01em; }
+.kicker { font-family: "Cormorant Garamond", "EB Garamond", Georgia, serif; font-style: italic; font-size: 24px; color: var(--accent); }
+.pi { font-family: "EB Garamond", "Cormorant Garamond", Georgia, serif; font-style: italic; color: var(--hl); }
+.rule { width: 44px; border-top: 1px solid var(--line-strong); margin-bottom: 12px; }
