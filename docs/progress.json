@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Film the small policy in the simulator, run stage 2 with real weights for the first time, and clean the wrong Bridge boxes before stage 2a.",
+  "next": "Clean the wrong Bridge boxes, then start stage 2a for both language models, and finish checking our simulator test against a published model.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -110,8 +110,10 @@
         {
           "name": "Test the small policy in the simulator and write the stage 1 note.",
           "weight": 0.5,
-          "status": "doing",
-          "note": "The simulator test is queued. Each task gets a short clip, success or failure."
+          "status": "done",
+          "note": "The small policy succeeded on 2 of 96 simulator tries (one spoon, one carrot). That is about what a 37M model with no pretraining should get; it reaches for the right objects but rarely finishes. Clips are on the run page.",
+          "date": "2026-12-20",
+          "link": "run.html"
         }
       ],
       "short": "Flow matching"
