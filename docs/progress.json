@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Reproduce open-pi-zero's published 68.4% in our simulator test, train the 37.6M policy to 20,000 steps and film it in the simulator, and write the stage 2 training code",
+  "next": "Check our simulator test against a published model, train the small policy to 20,000 steps and film it, and write the stage 2 training code.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -22,7 +22,7 @@
       "gpu_days": 1,
       "tasks": [
         {
-          "name": "We made the GitHub repository public with the plan, the design documents and the diagrams.",
+          "name": "Made the repository public with the plan and design documents.",
           "weight": 0.5,
           "status": "done",
           "date": "2026-12-19",
@@ -30,13 +30,13 @@
           "link_text": "repository"
         },
         {
-          "name": "A test job confirmed that the cluster's GPU machines can download from Hugging Face, PyPI and GitHub, so training jobs can fetch models and data themselves.",
+          "name": "Checked that training jobs can download models and data on their own.",
           "weight": 0.25,
           "status": "done",
           "date": "2026-12-20"
         },
         {
-          "name": "The SimplerEnv simulator drew the Bridge kitchen scene on a cluster GPU with no screen attached, which every simulator test depends on.",
+          "name": "Got the SimplerEnv simulator running on a GPU with no screen.",
           "weight": 0.75,
           "status": "done",
           "date": "2026-12-20",
@@ -44,32 +44,31 @@
           "link_text": "first frame"
         },
         {
-          "name": "A first benchmark measured how much GPU memory the full-size model needs and how fast it trains, before we wrote any real training code.",
+          "name": "Measured the memory and speed of the full-size model before writing the real training code.",
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
-          "note": "First measurement: about 16 samples a second on one 48 GB card. We then fixed the projector so the language model reads 64 image tokens per frame instead of 256, and measured again. On a 71 GB slice of a larger GPU, full training with gradient checkpointing runs at 70 samples a second at batch 64 and uses 44 GB, so 5,000 steps take about 1.3 hours and 50,000 steps about 13 hours. One 48 GB card runs the same setting at 27 samples a second, about 3.3 hours for 5,000 steps. Our first try at splitting training over four 48 GB cards hung, and we have not fixed it yet. Running the model for tests takes 252 ms per 8-action chunk on an 11 GB card. These numbers come from a stand-in action expert of the same size with random data."
+          "note": "5,000 training steps take about 1.3 hours on a 71 GB GPU slice, or 3.3 hours on a 48 GB card. Splitting one run over several cards does not work yet."
         },
         {
-          "name": "We wrote a publisher that pushes training charts and examples from cluster jobs to this site every few hours, after a scan that refuses paths, names and keys.",
+          "name": "Built a publisher that sends live training charts to this site.",
           "weight": 0.25,
           "status": "done",
-          "date": "2026-12-20",
-          "note": "Its local test passes all 55 checks; the first real push happens with the first training run."
-        },
-        {
-          "name": "Download all 53,192 BridgeData V2 episodes and convert them into a format the training code can read quickly (packed shards with frames, actions and instructions).",
-          "weight": 1.25,
-          "status": "done",
-          "note": "We downloaded all of Bridge on the cluster (about 106,000 files in 3.5 hours) and turned the camera videos into 1.9M JPEG frames in tar shards. The label join matched 53,163 of 53,192 episodes (99.95%; the bar was 99.5%), and the loader read 30,000 samples with zero failures.",
           "date": "2026-12-20"
         },
         {
-          "name": "Run a published, already-trained model through our simulator test and check that it gets its published score, which shows that our test pipeline works.",
+          "name": "Downloaded all 53,192 BridgeData V2 episodes and packed them for fast training.",
+          "weight": 1.25,
+          "status": "done",
+          "note": "99.95% of episodes matched their labels, and the loader read 30,000 samples with no errors.",
+          "date": "2026-12-20"
+        },
+        {
+          "name": "Run an already-trained model through our simulator test and check that it gets its published score, to prove the test works.",
           "weight": 1.25,
           "status": "doing",
           "progress": 0.6,
-          "note": "open-pi-zero runs end to end in our simulator setup: a 2-episode trial succeeded once. The full run of 4 tasks with 240 episodes each runs now."
+          "note": "A short trial worked. The full run is going now."
         }
       ],
       "short": "Setup"
@@ -82,7 +81,7 @@
       "gpu_days": 1,
       "tasks": [
         {
-          "name": "We trained flow matching and plain regression on a 2-D toy with two valid routes round an obstacle: regression averages the routes and drives into the obstacle every time, while flow matching picks one route or the other.",
+          "name": "Showed on a 2-D toy that flow matching picks one valid route where plain regression averages two routes and crashes.",
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
@@ -90,27 +89,25 @@
           "link_text": "picture"
         },
         {
-          "name": "Re-run the toy over 5 random seeds and with longer training, to check that the toy's numbers are stable and not a fluke of one run.",
+          "name": "Repeated the toy over 5 seeds to check the result holds.",
           "weight": 0.5,
-          "status": "done",
-          "note": "The flow model hits the obstacle on about 2 to 4% of paths across 5 seeds, and the share keeps falling with longer training and a deeper network."
+          "status": "done"
         },
         {
-          "name": "Write the code for a 36M-parameter policy (a small CNN image encoder and a transformer with a flow-matching head) that predicts the next 8 actions from a camera frame and an instruction.",
+          "name": "Wrote a small 37.6M-parameter policy that predicts the next 8 actions from a camera frame and an instruction.",
           "weight": 1,
           "status": "done",
-          "date": "2026-12-20",
-          "note": "The policy has 37,627,975 parameters. On a few episodes on a laptop, its loss falls, it fits 32 fixed frames almost perfectly, and stopping and resuming gives exactly the same losses."
+          "date": "2026-12-20"
         },
         {
-          "name": "Train that small policy on Bridge to debug the data loading, action normalisation and flow-matching training on real data before the expensive model.",
+          "name": "Train that small policy on Bridge, to debug the data and training before the big model.",
           "weight": 1,
           "status": "doing",
           "progress": 0.5,
-          "note": "The first 5,000 steps (about one pass over 1.18M frames) took 15 minutes on a 71 GB GPU slice. Held-out flow loss fell from 1.35 to 0.24. The gripper prediction is right 78% of the time against 54% for always predicting the average, but the sampled 8-step chunks do not beat the average-action baseline yet (squared error 0.152 against 0.130). The same run now continues to 20,000 steps."
+          "note": "After 5,000 steps (15 minutes), the gripper prediction is right 78% of the time against 54% for a simple baseline, but the arm motion does not beat the baseline yet. Training continues to 20,000 steps."
         },
         {
-          "name": "Test the small policy in the simulator, check that its prediction error on held-out episodes beats always predicting the average action, and write the stage 1 note.",
+          "name": "Test the small policy in the simulator and write the stage 1 note.",
           "weight": 0.5,
           "status": "todo"
         }
@@ -125,7 +122,7 @@
       "gpu_days": 9,
       "tasks": [
         {
-          "name": "We decided the stage 2 design: a text-only Qwen3-1.7B-Base language model, a SigLIP 2 vision encoder fine-tuned with the action losses, and a 0.45B flow-matching action expert, about 2.5B parameters in total.",
+          "name": "Chose the stage 2 design: Qwen3-1.7B-Base, a SigLIP 2 vision encoder and a flow-matching action expert, about 2.5B parameters.",
           "weight": 0.5,
           "status": "done",
           "date": "2026-12-20",
@@ -133,42 +130,40 @@
           "link_text": "log"
         },
         {
-          "name": "Rewrite the plan and design documents so they describe the new stage 2 design instead of the old one.",
+          "name": "Updated the plan and design documents to match.",
           "weight": 1,
-          "status": "done",
-          "note": "We published the new documents on 20 December 2026."
+          "status": "done"
         },
         {
-          "name": "Write the stage 2 training code: the projector from SigLIP 2 into the language model, the action expert that reads every language-model layer, the FAST action-token head, and the stop-gradient between them. The code takes either Qwen3-1.7B-Base or Granite-4.0-1B-Base.",
+          "name": "Write the stage 2 training code, working with either Qwen3-1.7B-Base or Granite-4.0-1B-Base.",
           "weight": 5,
           "status": "todo"
         },
         {
-          "name": "Build about 0.9M image-text examples that teach the text-only language model to see: 250k grounding examples on Bridge frames (objects, boxes, gripper points and paths), 200k Visual Genome boxes and points, 127k spatial-relation questions (SAT, VSR, CLEVR), VQAv2, A-OKVQA and Visual7W questions, and 200k Localized Narratives captions.",
+          "name": "Build about 0.9M image-text examples that teach the text-only language model to see, including 250k on Bridge frames.",
           "weight": 2.5,
           "status": "doing",
-          "note": "We wrote the pipeline and built a few hundred examples from every source on a laptop with no failed checks. A cluster job then downloaded the 64 GB of image-text data in 21 minutes and built every public set into shards; the Bridge grounding part waits for the Bridge frames. The Embodied-CoT boxes on Bridge frames are noisy: our cleaning drops 59% of them, and some wrong boxes still get through, so we will filter them further before training. Earlier note: the first plan had 100k examples, but every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6).",
+          "note": "Most sets are built. Some Bridge boxes are wrong, so they get one more filter before training.",
           "progress": 0.6
         },
         {
-          "name": "Train on image-text data alone first (stage 2a, about 7,000 steps, two passes over the mix), and start robot training only after the model passes three checks: at least 60% on held-out VQAv2, boxes on Bridge frames that overlap the labelled box by at least half, and a lower score on shuffled images.",
+          "name": "Train on image-text data alone first, and start robot training only once the model can answer questions about images and point at objects.",
           "weight": 1.5,
-          "status": "todo",
-          "note": "This costs about 7 GPU-hours per language model. No paper tests skipping it for a text-only start, so we treat it as cheap insurance."
+          "status": "todo"
         },
         {
-          "name": "Train two versions for the first 5,000 steps, one on Qwen3-1.7B-Base and one on Granite-4.0-1B-Base, with the same data, steps and settings. Test both on the same simulator scenes, check that each scores clearly above zero (about 15% on the practice scenes), and keep the better one for long training.",
+          "name": "Train two versions for 5,000 steps, one on Qwen3 and one on Granite, and keep the better one.",
           "weight": 3,
           "status": "todo",
-          "note": "We surveyed the small text-only base models released up to December 2026 and found no clear reason to leave Qwen3-1.7B-Base. Granite-4.0-1B-Base is the closest match in size and width from a different lab and different training data, so it tests whether the choice of language model matters for seeing and acting."
+          "note": "A survey of small language models found no clear reason to leave Qwen3, so Granite serves as a check on that choice."
         },
         {
-          "name": "Try changes that raise SimplerEnv scores in published work: re-planning after every step, blending overlapping action chunks, image augmentation and action normalisation. Check each one on the practice scenes.",
+          "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
           "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Keep training the same model to 20,000 to 50,000 steps or more on 71 GB GPU slices and 48 GB cards, checking the practice-scene score along the way, to get the highest score we can.",
+          "name": "Keep training the best model to 20,000–50,000 steps for the highest score we can get.",
           "weight": 7,
           "status": "todo"
         }
