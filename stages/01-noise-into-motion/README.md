@@ -7,3 +7,5 @@ Run it from the repo root (it needs [uv](https://docs.astral.sh/uv/) and takes a
     uv run stages/01-noise-into-motion/toy.py
 
 It writes the measured numbers to `toy-results.json` in this folder, and three pictures to `docs/assets/`: `stage1-toy.png` (demonstrations, plain prediction and flow matching side by side), `stage1-toy-denoise.gif` (paths forming out of noise) and `stage1-toy-steps.png` (the same batch after 0, 2, 4, 6, 8 and 10 steps).
+
+The tiny policy, the first model trained on Bridge, is in [policy/](policy/README.md).

@@ -87,7 +87,7 @@
     tile(last ? Math.round(last.eval.success * 100) + "%" : "–", last ? "practice success at step " + num(last.step) : "no simulator test yet");
     var left = st.eta ? (new Date(st.eta) - Date.now()) / 864e5 : null;
     tile(st.status === "done" ? "done" : (left != null ? (left >= 1 ? left.toFixed(1) + " days" : Math.max(1, Math.round(left * 24)) + " h") : "–"), st.status === "done" ? "finished" : "left to train");
-    tile((run.cards || 1) + " × 48 GB", "GPUs");
+    tile((run.cards || 1) + " × " + (run.card || "48 GB card").replace(/ card$/, ""), "GPUs");
     box.appendChild(tiles);
   }
 
