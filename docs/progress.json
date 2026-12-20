@@ -61,8 +61,8 @@
           "name": "Download all 53,192 BridgeData V2 episodes and convert them into a format the training code can read quickly (packed shards with frames, actions and instructions).",
           "weight": 1.25,
           "status": "doing",
-          "progress": 0.4,
-          "note": "I wrote the pipeline and tested every step on 96 episodes: the label join matched all 2,150 sample episodes, and frames take about 21 KB each as JPEG. The download of about 106,000 files is running on the cluster, and the processing jobs start when it ends."
+          "progress": 0.75,
+          "note": "I downloaded all of Bridge on the cluster (about 106,000 files in 3.5 hours). The label join matched 53,163 of 53,192 episodes (99.95%; the bar was 99.5%); 27 of the 29 misses are too short to match. The jobs that turn the camera videos into JPEG frames run now, at about one minute per chunk of 1,000 episodes."
         },
         {
           "name": "Run a published, already-trained model through my simulator test and check that I get its published score, which shows that my test pipeline works.",
@@ -145,8 +145,8 @@
           "name": "Build about 0.9M image-text examples that teach the text-only language model to see: 250k grounding examples on Bridge frames (objects, boxes, gripper points and paths), 200k Visual Genome boxes and points, 127k spatial-relation questions (SAT, VSR, CLEVR), VQAv2, A-OKVQA and Visual7W questions, and 200k Localized Narratives captions.",
           "weight": 2.5,
           "status": "doing",
-          "note": "I wrote the pipeline and built a few hundred examples from every source on my laptop with no failed checks. The 64 GB download runs on the cluster now. The Embodied-CoT boxes on Bridge frames are noisy: my cleaning drops 59% of them, and some wrong boxes still get through, so I will filter them further before training. Earlier note: I first planned 100k examples, but every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6).",
-          "progress": 0.4
+          "note": "I wrote the pipeline and built a few hundred examples from every source on my laptop with no failed checks. I downloaded the 64 GB of image-text data on the cluster in 21 minutes and built every public set into shards; the Bridge grounding part waits for the Bridge frames. The Embodied-CoT boxes on Bridge frames are noisy: my cleaning drops 59% of them, and some wrong boxes still get through, so I will filter them further before training. Earlier note: I first planned 100k examples, but every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6).",
+          "progress": 0.6
         },
         {
           "name": "Train on image-text data alone first (stage 2a, about 7,000 steps, two passes over the mix), and start robot training only after the model passes three checks: at least 60% on held-out VQAv2, boxes on Bridge frames that overlap the labelled box by at least half, and a lower score when I shuffle the images.",
