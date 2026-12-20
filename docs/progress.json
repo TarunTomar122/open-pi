@@ -10,8 +10,8 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Finish processing Bridge, train the 37.6M policy on it, and reproduce open-pi-zero's published 68.4% in my simulator test",
-  "current_run": null,
+  "next": "Reproduce open-pi-zero's published 68.4% in my simulator test, train the 37.6M policy to 20,000 steps and film it in the simulator, and write the stage 2 training code",
+  "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
     {
@@ -60,16 +60,16 @@
         {
           "name": "Download all 53,192 BridgeData V2 episodes and convert them into a format the training code can read quickly (packed shards with frames, actions and instructions).",
           "weight": 1.25,
-          "status": "doing",
-          "progress": 0.75,
-          "note": "I downloaded all of Bridge on the cluster (about 106,000 files in 3.5 hours). The label join matched 53,163 of 53,192 episodes (99.95%; the bar was 99.5%); 27 of the 29 misses are too short to match. The jobs that turn the camera videos into JPEG frames run now, at about one minute per chunk of 1,000 episodes."
+          "status": "done",
+          "note": "I downloaded all of Bridge on the cluster (about 106,000 files in 3.5 hours) and turned the camera videos into 1.9M JPEG frames in tar shards. The label join matched 53,163 of 53,192 episodes (99.95%; the bar was 99.5%), and the loader read 30,000 samples with zero failures.",
+          "date": "2026-12-20"
         },
         {
           "name": "Run a published, already-trained model through my simulator test and check that I get its published score, which shows that my test pipeline works.",
           "weight": 1.25,
           "status": "doing",
-          "progress": 0.35,
-          "note": "I set up open-pi-zero with its own evaluation script in the original SimplerEnv. The environment builds on the cluster; a 2-episode trial run waits for a GPU, then the full run of 4 tasks with 240 episodes each."
+          "progress": 0.6,
+          "note": "open-pi-zero runs end to end in my simulator setup: a 2-episode trial succeeded once. The full run of 4 tasks with 240 episodes each runs now."
         }
       ],
       "short": "Setup"
@@ -105,7 +105,9 @@
         {
           "name": "Train that small policy on Bridge to debug the data loading, action normalisation and flow-matching training on real data before the expensive model.",
           "weight": 1,
-          "status": "todo"
+          "status": "doing",
+          "progress": 0.5,
+          "note": "The first 5,000 steps (about one pass over 1.18M frames) took 15 minutes on a 71 GB GPU slice. Held-out flow loss fell from 1.35 to 0.24. The gripper prediction is right 78% of the time against 54% for always predicting the average, but the sampled 8-step chunks do not beat the average-action baseline yet (squared error 0.152 against 0.130). I am continuing the same run to 20,000 steps."
         },
         {
           "name": "Test the small policy in the simulator, check that its prediction error on held-out episodes beats always predicting the average action, and write the stage 1 note.",
