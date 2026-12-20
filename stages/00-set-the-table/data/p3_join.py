@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11,<3.13"
+# requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "orjson==3.13.0"]
 # ///
 """P3: join every IPEC episode to its entry in the ECoT and steering label files (docs/data.md, section 4).

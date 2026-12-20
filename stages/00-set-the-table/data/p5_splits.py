@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11,<3.13"
+# requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0"]
 # ///
 """P5: environment names, the splits and the episode table (docs/data.md, step P5).

@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11,<3.13"
+# requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "orjson==3.13.0"]
 # ///
 """P7: the per-frame subtask labels (docs/data.md, step P7 and section 5.3).

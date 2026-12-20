@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11,<3.13"
+# requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pandas==3.1.2", "pillow==13.0.0", "av==19.1.0",
 #                 "orjson==3.13.0", "huggingface_hub==2.8.0"]
 # ///
