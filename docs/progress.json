@@ -144,8 +144,9 @@
         {
           "name": "Build about 0.9M image-text examples that teach the text-only language model to see: 250k grounding examples on Bridge frames (objects, boxes, gripper points and paths), 200k Visual Genome boxes and points, 127k spatial-relation questions (SAT, VSR, CLEVR), VQAv2, A-OKVQA and Visual7W questions, and 200k Localized Narratives captions.",
           "weight": 2.5,
-          "status": "todo",
-          "note": "I first planned 100k examples. Every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6), so I grew the mix. All sets download with images and use CC BY 4.0, MIT or Apache-2.0 labels."
+          "status": "doing",
+          "note": "I wrote the pipeline and built a few hundred examples from every source on my laptop with no failed checks. The 64 GB download runs on the cluster now. The Embodied-CoT boxes on Bridge frames are noisy: my cleaning drops 59% of them, and some wrong boxes still get through, so I will filter them further before training. Earlier note: I first planned 100k examples, but every published model that turned a text-only language model into a working vision-language model saw about 1M image-text examples or more, and grounding data on robot scenes raised WidowX scores from 54.9 to 73.1 in ST4VLA (Table 6).",
+          "progress": 0.4
         },
         {
           "name": "Train on image-text data alone first (stage 2a, about 7,000 steps, two passes over the mix), and start robot training only after the model passes three checks: at least 60% on held-out VQAv2, boxes on Bridge frames that overlap the labelled box by at least half, and a lower score when I shuffle the images.",
