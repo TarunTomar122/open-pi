@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Check our simulator test against a published model, train the small policy to 20,000 steps and film it, and write the stage 2 training code.",
+  "next": "Film the small policy in the simulator, check our simulator test against a published model, and finish the stage 2 training code.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -102,14 +102,16 @@
         {
           "name": "Train that small policy on Bridge, to debug the data and training before the big model.",
           "weight": 1,
-          "status": "doing",
+          "status": "done",
           "progress": 0.5,
-          "note": "After 5,000 steps (15 minutes), the gripper prediction is right 78% of the time against 54% for a simple baseline, but the arm motion does not beat the baseline yet. Training continues to 20,000 steps."
+          "note": "After 20,000 steps (about an hour), the policy beats the simple baseline on held-out episodes: the gripper is right 82% of the time against 53%, and the arm motion now has lower error too (0.123 against 0.129).",
+          "date": "2026-12-20"
         },
         {
           "name": "Test the small policy in the simulator and write the stage 1 note.",
           "weight": 0.5,
-          "status": "todo"
+          "status": "doing",
+          "note": "The simulator test is queued. Each task gets a short clip, success or failure."
         }
       ],
       "short": "Flow matching"
