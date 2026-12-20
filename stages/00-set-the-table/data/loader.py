@@ -1,0 +1,202 @@
+"""The Bridge training loader: frames from the JPEG store, actions, state and labels.
+
+This module has no PyTorch in it. BridgeFrames has __len__ and __getitem__, so it plugs straight
+into torch.utils.data.DataLoader, and it works the same way without PyTorch. It needs numpy,
+pyarrow and Pillow.
+
+What one sample is (docs/data.md, P9 and section 5): for frame j of an episode of length L,
+  image        the camera frame j, uint8, 256 x 256 x 3
+  state        the 7 state numbers at frame j (the padding number is dropped)
+  actions      the 8-action chunk action[j : j + 8]. Past the episode's end the last action is
+               repeated, and action_mask is False there
+  instruction  the normalised task sentence, and text_row, its row in the stage-1 text
+               embedding cache (-1 if the cache is not built)
+  subtask      the label of P7 at this frame ("" if none) and its source: steer, ecot or none
+  future_frames  frames j + 5 and j + 10, clamped to the last frame. Stage 3 reads the Wan
+               latents of these frames. The latent cache (P8) is not built yet, so only the
+               frame indices are returned.
+With normalise=True the first 6 numbers of the state and of each action are mapped from their
+1st-99th percentile range to -1 ... 1 and clipped (docs/data.md, P6); the gripper numbers are
+left as they are.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+from PIL import Image
+
+from common import CHUNK_SIZE, STATE_KEEP, Paths
+
+CHUNK_LEN = 8
+FUTURE = (5, 10)
+SUBTASK_SOURCES = ["none", "steer", "ecot"]
+
+
+class FrameStore:
+    """Reads JPEG bytes out of the chunk tar files: one seek and one read per frame. File handles
+    are opened lazily and per process, so the object is safe to use in DataLoader workers."""
+
+    def __init__(self, paths: Paths):
+        self.paths = paths
+        self._fds, self._pid = {}, None
+
+    def read(self, chunk: int, offset: int, size: int) -> bytes:
+        if self._pid != os.getpid():          # a fresh process (a forked worker): do not share handles
+            self._fds, self._pid = {}, os.getpid()
+        fd = self._fds.get(chunk)
+        if fd is None:
+            fd = self._fds[chunk] = os.open(self.paths.chunk_tar(chunk), os.O_RDONLY)
+        data = os.pread(fd, size, offset)
+        if len(data) != size:
+            raise IOError(f"short read in chunk {chunk} at {offset}: {len(data)} of {size} bytes")
+        return data
+
+    def image(self, chunk: int, offset: int, size: int) -> np.ndarray:
+        return np.array(Image.open(io.BytesIO(self.read(chunk, offset, size))).convert("RGB"))
+
+
+def load_stats(paths: Paths) -> dict:
+    return json.load(open(paths.store_meta / "stats.json"))
+
+
+class Normaliser:
+    """Maps actions and states to -1 ... 1 (first 6 numbers only), from stats.json. A class rather
+    than closures so that it can be sent to DataLoader worker processes."""
+
+    def __init__(self, stats: dict):
+        self.a_lo = np.array(stats["action"]["p01"][:6], np.float32)
+        self.a_hi = np.array(stats["action"]["p99"][:6], np.float32)
+        self.s_lo = np.array(stats["state"]["p01"][:6], np.float32)
+        self.s_hi = np.array(stats["state"]["p99"][:6], np.float32)
+
+    def action(self, a):
+        a = np.array(a, np.float32, copy=True)
+        a[..., :6] = np.clip(2 * (a[..., :6] - self.a_lo) / (self.a_hi - self.a_lo) - 1, -1, 1)
+        return a
+
+    def state7(self, s7):   # s7: the 7-number state (padding already dropped)
+        s7 = np.array(s7, np.float32, copy=True)
+        s7[..., :6] = np.clip(2 * (s7[..., :6] - self.s_lo) / (self.s_hi - self.s_lo) - 1, -1, 1)
+        return s7
+
+    def action_inverse(self, a):
+        """From the model's -1 ... 1 back to the dataset's units (metres and radians), the way a
+        policy's output goes to the robot. The first 6 numbers are clipped to -1 ... 1 first and the
+        gripper to 0 ... 1, because training never showed the model a value outside those ranges."""
+        a = np.array(a, np.float32, copy=True)
+        a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi - self.a_lo) + self.a_lo
+        a[..., 6] = np.clip(a[..., 6], 0, 1)
+        return a
+
+
+def fixed_list_to_numpy(col: pa.ChunkedArray, width: int) -> np.ndarray:
+    arr = col.combine_chunks()
+    return arr.values.to_numpy(zero_copy_only=False).reshape(-1, width)
+
+
+class BridgeFrames:
+    """Every frame of the chosen episodes, as one flat list of samples.
+
+    split:    "train", "val" or "test_env" (from meta/episode_table.parquet, built by P5)
+    episodes: "instruction" (the stage 1-4 set: teleoperated, with an instruction), or "all"
+    """
+
+    def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
+                 normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE):
+        self.paths = paths = Paths(root)
+        self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
+        et = pq.read_table(paths.store_meta / "episode_table.parquet")
+        mask = pc.equal(et["split"], split)
+        if episodes == "instruction":
+            mask = pc.and_(mask, pc.and_(pc.equal(et["src"], "bridge_teleop"), et["has_instruction"]))
+        et = et.filter(mask).sort_by("episode_index")
+        eps = et["episode_index"].to_numpy()
+        self.episode_instruction = dict(zip(eps.tolist(), et["instruction"].to_pylist()))
+
+        # The frame table rows of these episodes, chunk by chunk.
+        parts, label_parts = [], []
+        cols = ["episode_index", "frame_index", "observation.state", "action", "jpeg_offset", "jpeg_size"]
+        wanted = pa.array(eps)
+        for c in sorted(set((eps // CHUNK_SIZE).tolist())):
+            t = pq.read_table(paths.chunk_table(c), columns=cols)
+            t = t.filter(pc.is_in(t["episode_index"], wanted))
+            parts.append(t.append_column("chunk", pa.array(np.full(len(t), c, np.int16))))
+            lp = paths.chunk_labels(c)
+            if lp.exists():
+                lt = pq.read_table(lp, columns=["episode_index", "frame_index", "subtask", "subtask_src"])
+                label_parts.append(lt.filter(pc.is_in(lt["episode_index"], wanted)))
+        t = pa.concat_tables(parts).sort_by([("episode_index", "ascending"), ("frame_index", "ascending")])
+        self.ep = t["episode_index"].to_numpy().astype(np.int32)
+        self.frame = t["frame_index"].to_numpy().astype(np.int32)
+        self.state = fixed_list_to_numpy(t["observation.state"], 8).astype(np.float32)
+        self.action = fixed_list_to_numpy(t["action"], 7).astype(np.float32)
+        self.chunk = t["chunk"].to_numpy()
+        self.offset = t["jpeg_offset"].to_numpy()
+        self.size = t["jpeg_size"].to_numpy()
+        missing = set(eps.tolist()) - set(np.unique(self.ep).tolist())
+        if missing:
+            raise ValueError(f"{len(missing)} episodes of the split have no frames in the store, e.g. {sorted(missing)[:5]}")
+
+        # Where each row's episode starts and how long it is, so a chunk of actions is one slice.
+        starts = np.flatnonzero(np.r_[True, self.ep[1:] != self.ep[:-1]])
+        lengths = np.diff(np.r_[starts, len(self.ep)])
+        self.row_start = np.repeat(starts, lengths).astype(np.int64)
+        self.row_len = np.repeat(lengths, lengths).astype(np.int32)
+        assert (self.frame == np.arange(len(self.ep)) - self.row_start).all(), "frames are not 0..L-1 in order"
+
+        # Subtask labels, stored as codes into a list of distinct strings to keep memory small.
+        self.subtask_text, self.subtask_code = [""], np.zeros(len(self.ep), np.int32)
+        self.subtask_src = np.zeros(len(self.ep), np.int8)
+        if label_parts:
+            lt = pa.concat_tables(label_parts).sort_by([("episode_index", "ascending"), ("frame_index", "ascending")])
+            assert (lt["episode_index"].to_numpy() == self.ep).all() and (lt["frame_index"].to_numpy() == self.frame).all(), \
+                "label rows do not line up with frame rows"
+            enc = pc.dictionary_encode(lt["subtask"].combine_chunks())
+            self.subtask_text = enc.dictionary.to_pylist()
+            self.subtask_code = enc.indices.to_numpy().astype(np.int32)
+            src = lt["subtask_src"].to_pylist()
+            self.subtask_src = np.array([SUBTASK_SOURCES.index(s) for s in src], np.int8)
+
+        # The stage-1 text embedding cache (P7), if it is built.
+        self.text_row = {}
+        tp = paths.store_meta / "text_siglip2_base.parquet"
+        if tp.exists():
+            tt = pq.read_table(tp)
+            self.text_row = dict(zip(tt["instruction"].to_pylist(), tt["row"].to_pylist()))
+
+        self.store = FrameStore(paths)
+        self.norm = Normaliser(load_stats(paths)) if normalise else None
+
+    def __len__(self):
+        return len(self.ep)
+
+    def __getitem__(self, i: int) -> dict:
+        s, L, j = int(self.row_start[i]), int(self.row_len[i]), int(self.frame[i])
+        idx = np.arange(j, j + self.chunk_len)
+        mask = idx < L
+        actions = self.action[s + np.minimum(idx, L - 1)]       # past the end: the last action, repeated
+        state7 = self.state[i, STATE_KEEP]
+        if self.normalise:
+            actions, state7 = self.norm.action(actions), self.norm.state7(state7)
+        ep = int(self.ep[i])
+        instruction = self.episode_instruction[ep]
+        return dict(
+            image=self.store.image(int(self.chunk[i]), int(self.offset[i]), int(self.size[i])),
+            state=state7.astype(np.float32),
+            actions=actions.astype(np.float32),
+            action_mask=mask,
+            instruction=instruction,
+            text_row=self.text_row.get(instruction, -1),
+            subtask=self.subtask_text[self.subtask_code[i]],
+            subtask_src=SUBTASK_SOURCES[self.subtask_src[i]],
+            future_frames=np.minimum(np.array([j + k for k in self.future]), L - 1),
+            # TODO(P8): read the Wan 2.1 latent rows of future_frames here once the cache exists.
+            episode=ep,
+            frame=j,
+        )

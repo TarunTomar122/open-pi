@@ -10,3 +10,9 @@ wandb/
 
 # local run data for the run page (never published from main)
 docs/runs-local/
+
+# cluster job scripts (they name partitions and GPU types, so they stay private)
+cluster/
+
+# Slurm job logs (they name hosts and user names)
+logs/

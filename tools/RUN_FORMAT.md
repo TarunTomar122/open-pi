@@ -4,7 +4,7 @@ The run page (`docs/run.html`) shows one training run: a run card, charts, input
 
 ## Where the data lives
 
-- **Published:** the `run-data` branch of this repository. It holds only the latest snapshot, as a single commit that is force-pushed each time, so the main branch's history stays small. The page reads it from `https://raw.githubusercontent.com/TarunTomar122/open-pi/run-data/`. That host sends `access-control-allow-origin: *` and caches files for up to 5 minutes.
+- **Published:** the `run-data` branch of this repository. It holds only the latest snapshot of each run, as a single commit with no history that is force-pushed each time, so neither branch grows with every picture. The page reads it from `https://raw.githubusercontent.com/TarunTomar122/open-pi/run-data/`. That host sends `access-control-allow-origin: *` and caches files for up to 5 minutes.
 - **Local:** `docs/runs-local/`, with the same layout. It is git-ignored. When the page is served from `localhost` it looks there first, then on the branch. Add `?local=1` to force the local folder, or `?src=remote` to force the branch.
 
 ## Layout
@@ -115,20 +115,46 @@ A few files per checkpoint, in a folder per checkpoint, listed in `samples/index
 - `examples`: a camera frame (JPEG or PNG, about 256 pixels) with its instruction, and the 8-step action chunk the model predicted next to the recorded one. The page plots one small chart per action dimension.
 - `rollouts`: short simulator clips, one success and one failure per checkpoint, labelled on the page with the step.
 
+## Publishing
+
+A training job publishes its run folder (the one that holds `run.json`) like this:
+
+```
+OPI_LEAK_PATTERNS=~/.config/open-pi/private-patterns.txt \
+  tools/publish_run.sh "$OUT/runs/$RUN_ID" || true
+```
+
+The `|| true` matters: a failed publish must never stop training. The script needs only `bash`, `git` and `ssh`; it uses `python3` too when it is there, to check that JSON files parse and to read picture metadata. It prints nothing when it succeeds. `-v` says what it does, `--dry-run` builds and scans the snapshot without pushing, and `--force` ignores the rate limit.
+
+What it does, in order:
+
+1. It skips the run if the last push was less than `OPI_PUBLISH_EVERY_MIN` minutes ago (default 60). Use `--force` for the last publish of a run.
+2. It updates a persistent clone of `run-data` in `~/.cache/open-pi-run-data` (`OPI_CACHE`) from the remote, so other runs on the branch are kept.
+3. It replaces `runs/<run id>/` with the allowed files from the run folder and sets the run as current in `index.json`.
+4. It checks the size limits and scans for leaks (below). If either fails, nothing is pushed.
+5. It makes one commit with no parent and force-pushes it to `run-data`.
+
+It pushes over SSH with the deploy key `~/.ssh/open-pi-deploy` (`OPI_DEPLOY_KEY`) to `git@github.com:TarunTomar122/open-pi.git` (`OPI_REMOTE`). If port 22 is blocked, it tries port 443 on `ssh.github.com`. Exit codes: 0 published or skipped by the rate limit, 1 usage or setup error, 2 leak found, 3 over a size limit, 4 git or network error.
+
+`tools/run_logger.py` is a small class a training script can use instead of writing these files by hand. It appends to `metrics.jsonl`, keeps `status.json` and `samples/index.json` up to date, and runs `publish_run.sh` in the background every 3 hours and once more when the run ends. `tools/test_publish_run.sh` tests the publish script against a local stand-in repository.
+
 ## Size limits
 
 `publish_run.sh` keeps the snapshot small:
 
 - `metrics.jsonl` is thinned when it passes 2,000 lines: every line with `val` or `eval` is kept, the last 200 lines are kept, and the rest are sampled evenly.
-- Only `.json`, `.jsonl`, `.png`, `.jpg`, `.jpeg` and `.gif` files are copied.
+- Only `.json`, `.jsonl`, `.png`, `.jpg`, `.jpeg` and `.gif` files are copied. Hidden files, links and names with characters other than letters, digits, dots, dashes and underscores are skipped.
 - A GIF over 1 MB is left out with a warning. Keep clips short: about 3 seconds at 10 frames a second and 256 pixels.
-- If the snapshot is still over 20 MB, nothing is published.
+- Any other file over 5 MB stops the publish.
+- If all runs on the branch together pass 20 MB, the runs updated longest ago are removed from the branch. If the current run alone is over 20 MB, nothing is published.
+
+Each limit can be changed with an environment variable, listed at the top of the script.
 
 ## Privacy
 
-The branch is public. `publish_run.sh` scans every file before it pushes:
+The branch is public. Before every push, `publish_run.sh` scans the whole branch: the contents of every JSON file, the metadata of every picture and clip (EXIF, XMP, comments, PNG text chunks, GIF extensions and any bytes after the image ends), and every file name. It uses two pattern files, each with one extended regular expression per line, matched without regard to case:
 
-1. Generic patterns kept in this repository (`tools/leak_patterns.txt`): home-folder paths such as `/home/` and `/Users/`, email addresses, IP addresses, private-key headers and access tokens.
-2. A private pattern file outside the repository, named by the `OPI_LEAK_PATTERNS` environment variable: one pattern per line for names that must never appear in public, such as people and machines. Those names are never written into this repository.
+1. Generic patterns kept in this repository (`tools/leak_patterns.txt`): home-folder and shared-disk paths such as `/home/` and `/Users/`, email addresses, IPv4 addresses, private-key headers and access tokens.
+2. A private pattern file outside the repository, named by the `OPI_LEAK_PATTERNS` environment variable: names that must never appear in public, such as people, machines and hardware. Those names are never written into this repository. The script refuses to run if the variable is not set or the file cannot be read.
 
-If either scan matches anything, nothing is pushed and the script exits with an error. So write run ids, notes and messages without names, paths or machine details.
+If either scan matches anything, nothing is pushed and the script exits with code 2. It reports the file and the pattern's line number, never the matched text. So write run ids, notes and messages without names, paths or machine details.

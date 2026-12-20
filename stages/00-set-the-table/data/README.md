@@ -1,0 +1,91 @@
+# Stage 0: the Bridge data pipeline
+
+This folder turns the public BridgeData V2 copy on Hugging Face into the files every later stage trains on: a JPEG frame store, the label join, the splits, the normalisation statistics, per-frame subtask labels and the stage-1 text embeddings. It follows [docs/data.md](../../../docs/data.md), steps P0 to P7 and P9. P8 (the Wan 2.1 latents) and P12 (the image-text mix) come later; `p8_latents.py` holds the plan for P8 as a TODO list.
+
+Each step is one script with its own dependencies written at the top (PEP 723), so `uv run` builds the right environment. Only `p7_text.py` and `p9_loader_test.py` need PyTorch. Every script writes its checks to `derived/checks/<step>.json` and exits with an error if an automatic check fails, so a chain of jobs stops at the first problem. Every step skips work that is already finished and writes each file under a temporary name before renaming it, so I can rerun any step after a failure.
+
+## Where the data goes
+
+All data lives under one root folder, named by the environment variable `OPI_DATA` (default `~/open-pi-data`). docs/data.md calls it `$DATA_ROOT`.
+
+```
+raw/ipec/                       the IPEC copy: meta/, data/ (one Parquet file per episode), videos/ (image_0 only)
+raw/labels/ecot/                embodied_features_bridge.json
+raw/labels/steering/            the four steering label files
+raw/weights/<org>--<name>/      Qwen3-1.7B-Base, SigLIP 2 base and large, FAST; torchvision/resnet18-*.pth
+datasets/bridge_jpeg/
+  frames/chunk-XXX.tar          the JPEG bytes, one tar member per frame (XXX = 000 ... 053)
+  data/chunk-XXX.parquet        one row per frame: the IPEC columns, the frame's offset and size in the tar,
+                                pixel_std and jpeg_psnr
+  labels/chunk-XXX.parquet      raw_step, subtask, subtask_src (P7)
+  reports/chunk-XXX.json        what P4 measured for each chunk
+  meta/episode_table.parquet  splits.json  env_map.csv  stats.json
+  meta/text_siglip2_base.npy  text_siglip2_base.parquet
+derived/join/                   ipec_to_ecot.parquet, unmatched.csv, join_log.json (and sample/ for the 4% run)
+derived/checks/                 the checks of every step, and picture sheets to look at
+```
+
+## How to run it
+
+On the cluster, from the login machine, one command submits the whole chain as Slurm jobs that wait for each other:
+
+```
+bash cluster/run-data-pipeline.sh                # download in a CPU job, then everything
+bash cluster/run-data-pipeline.sh --chunk0       # or first: P2 and P4 on chunk 0 only, to measure size and time
+bash cluster/run-data-pipeline.sh --no-download  # if the download ran on the login machine instead
+```
+
+The job scripts in `cluster/` are kept out of the repository because they name the cluster's partitions and cards. The chain is: P1 → P2 → P3 and P4 (P4 is an array of 54 tasks, 8 at a time) → P4 check → P5 → P6, and P7 → P7 text → P9.
+
+Any step also runs on its own from the repo root, for example `uv run stages/00-set-the-table/data/p3_join.py --sample`. Most steps have a test option (`--episodes`, `--only-present` or `--partial`) so the chain can be tried on a few episodes on a laptop.
+
+The download goes through `huggingface_hub`. The IPEC copy is about 106,000 small files, and the Hub limits how many files one client may fetch per few minutes, so this step takes hours rather than minutes. It is resumable: `p1_download.py` restarts the download after a network error, and a rerun skips files that are complete.
+
+## The steps, what they make, and their checks
+
+**P0, `p0_setup.py`.** Creates the folders and checks that PyAV can decode AV1 and Pillow can write JPEG. It records the package versions and the pinned repository commits in `versions.json`. (The simulator packages of docs/data.md P0 belong to the simulator setup, not here.)
+
+**P1, `p1_download.py`.** Downloads R1 (the IPEC copy: `meta/`, `data/` and the `image_0` videos), R2 (ECoT), R3 (steering), R5 and R6 (model weights), each pinned to a fixed commit. Checks: 53,192 Parquet files and 53,192 videos; `meta/info.json` says 1,893,026 frames and format v2.0; the ECoT file's size equals the Hub listing and its SHA-256 equals the one I recorded; the checksums of all label files are written to `raw/labels/checksums.json`.
+
+**P2, `p2_format_checks.py`.** Checks that the IPEC copy is LeRobot format v2.0 (no current LeRobot release reads it, which is why this project has its own loader), and that episode 0's video decodes to exactly 26 frames, its Parquet length. It saves a sheet of frames for the squash-or-crop question, which needs a person to compare it with simulator frames.
+
+**P3, `p3_join.py`.** Matches every IPEC episode to its ECoT and steering labels, as docs/data.md section 4 describes, with all the strict rules of section 4.5. Run it with `--sample` first: on the fixed 2,153-episode sample every episode that is long enough to fingerprint must match. Checks after the full run (docs/data.md 4.8): every match scores 1.0 at offset 1 and about 0.59 at offsets 0 and 2; no ECoT key is used twice; 38,454 rows map to steering labels and 8,674 are scripted, less any unmatched; at least 99.5% match and at most 266 do not; the near-miss count is reported.
+
+**P4, `p4_frames.py` and `p4_check.py`.** Decodes the `image_0` video of every episode once and stores each frame as a JPEG at quality 90, at its own 256 × 256 pixels, in one tar file per chunk of 1,000 episodes. Each frame also gets its pixel standard deviation and the PSNR between the JPEG and the decoded video frame. Checks: the decoded frame count equals the Parquet length for all 53,192 episodes; fewer than 0.1% of frames are blank (pixel standard deviation below 2); 200 random frames, read back through the tar index, are within 38 dB PSNR of a fresh decode of the video; the store's size. Two sheets need a person: 20 random first frames, and strips of frames around the moment the gripper is told to close, for 20 episodes (the image half of the alignment test in docs/data.md 4.6). After everything passes and the sheets look right, `p4_check.py --delete-videos` removes the 11.34 GB of videos.
+
+**P5, `p5_splits.py`.** Gives each episode an environment key from its ECoT path and a scene group from `env_map.csv`, then makes the splits: `test_env` holds the scene groups `robot_desk`, `tool_chest` and `realkitchen1`; `val` is 4% of the rest, stratified by source and by whether there is an instruction; `train` is everything else; `fold` is a fixed hash of the ECoT key, mod 2. It writes `meta/episode_table.parquet` and `meta/splits.json`. Checks: no scene group is in both `test_env` and `train` or `val`; one row per matched episode; `test_env` is 2,523 episodes. Two sheets need a person: one first frame per scripted folder (a folder that shows a held-out scene must be moved to it in `env_map.csv`), and first frames of the held-out scenes, to compare with the simulator's background photographs.
+
+**P6, `p6_stats.py`.** Computes the mean, standard deviation, 1st and 99th percentiles, minimum and maximum of every action and state number on the training split of the stage 1–4 set, and writes `meta/stats.json`. Checks: on 100 episodes each action equals the next state minus the current one, within 1e-5 (so the standard Bridge fix is present exactly once); the percentiles of a random 10% of episodes agree within 3% of the range; over 95% of normalised values fall in −1 … 1.
+
+**P7, `p7_labels.py` and `p7_text.py`.** Writes the per-frame `subtask` and `subtask_src` columns, read at raw step `j + 1`: the cleaned steering subtask, or for instruction episodes without steering labels the cleaned ECoT subtask (unless it is only movement words), or nothing. Then `p7_text.py` caches one SigLIP 2 text embedding per distinct instruction for stage 1, and counts the subtask's length in Qwen3 tokens. Checks: the episode-0 unit test of docs/data.md 4.6 (frame 5 gives "grasp the spoon in the basket" and the ECoT primitive "close gripper"; frame 0 gives "reach for the spoon in the basket"); about 1,298,818 frames carry a steering subtask; one finite embedding per instruction.
+
+**P9, `p9_loader_test.py`.** Draws 10,000 random samples from each of `train`, `val` and `test_env` through a PyTorch DataLoader with 8 workers. Checks: zero failures, correct shapes, every number finite and normalised, the action chunk padded with the last action past an episode's end; it reports samples per second. The loader itself is `loader.py` (no PyTorch inside), and training code will use the same class.
+
+## Choices that differ from docs/data.md
+
+- **Frames are stored in tar files, not inside one Parquet file per episode.** The shared filesystem is slow with many small files. One tar per chunk (54 files of about 0.75 GB) plus one Parquet table per chunk holds the same data; the table stores each frame's byte offset in the tar, so reading a frame is one seek and one read.
+- **JPEG with full colour resolution (4:4:4).** At quality 90 with Pillow's default half-resolution colour (4:2:0), about 20% of frames fell below the 38 dB PSNR bar in my test, because the video is already stored with half-resolution colour and subsampling it a second time adds error. At 4:4:4 every tested frame passed, for about 17% more disk. `common.JPEG_SUBSAMPLING` switches it back.
+- **The tie-break window of the join is wider.** docs/data.md proposed ±300 around the local offset. On the 4% sample that missed the true candidate in 5 of the ties, because the two episode orders are shuffled locally by up to about 870 positions around the local median. The join tries ±750 first and ±1,500 only when that resolves nothing more; a tie is resolved only when exactly one free candidate lies inside the window.
+- **Environment keys for `icra/` and `flap/` use the scene folder one level down.** In those sources the first folder is a collection name, not a scene. This gives 50 teleoperated environment keys instead of the 46 that docs/data.md counted. Scripted folders get the key `scripted/<folder>`, so each folder can be moved into a held-out scene in `env_map.csv`.
+- **The episode table is written by P5, not P7,** because every one of its columns is known at P5, and P6, P7 and the loader all read it.
+
+## What I measured on a laptop
+
+I ran every step on a small subset: 96 episodes with videos, the 4% sample for the join, and the full label files.
+
+| What | Result |
+|---|---|
+| AV1 decode with PyAV's own wheels (dav1d) | 0.32 ms per frame, about 11 ms per episode, one core |
+| JPEG encode, quality 90 | 0.28 ms per frame, one core |
+| JPEG size, quality 90, 4:4:4 | 21.1 KB per frame on 96 episodes, so about 41 GB for all frames (4:2:0: 18.5 KB, about 35 GB) |
+| JPEG PSNR to the video frame, 4:4:4 | minimum 38.3 dB, mean 40.6 dB |
+| Join on the 4% sample | 2,150 of 2,150 episodes that can be fingerprinted matched (2,130 unique, 20 by the window); 3 were too short |
+| Episode-0 unit test | passes |
+| Reading the ECoT file | about 8 GB of memory, 5 seconds |
+| Loader, one process | about 650–800 samples per second |
+
+The loader speed with several worker processes is not meaningful on the laptop, where passing images between processes is slow; P9 measures it on the cluster.
+
+## Disk
+
+About 21 GB of downloads (11.7 GB of Bridge, 1.6 GB of labels, 8.6 GB of weights), plus about 43 GB for the frame store and its tables. The peak is about 64 GB; deleting the videos after P4 passes brings it to about 53 GB.

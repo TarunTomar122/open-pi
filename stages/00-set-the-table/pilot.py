@@ -34,11 +34,15 @@ about 0.45B. Its details (how it reads the brain, how time is given, the loss we
 change in stage 2.
 
 Two designs can be measured.
-  --design base (the default). The brain is Qwen3-1.7B, a language model that reads only text.
-    The eyes are a ready-made SigLIP 2 image encoder (--eyes so400m or --eyes large). A new
-    projector (Linear, GELU, Linear, as in LLaVA) turns the eyes' 256 patch features into 256
-    tokens of width 2,048, which take the place of 256 placeholder tokens in the prompt. The eyes
-    train from the first step at a lower learning rate (--eyes-lr-mult, 0.1 by default).
+  --design base (the default). The brain is Qwen3-1.7B-Base, a language model that reads only
+    text. The eyes are a ready-made SigLIP 2 image encoder (--eyes large, the default, or --eyes
+    so400m). A new projector, shaped like Qwen3-VL's merger, joins each 2 x 2 group of
+    neighbouring patch features into one vector, so the 16 x 16 grid of 256 patch features
+    becomes 64 vectors of 4 x the eyes' width. It applies a LayerNorm over the eyes' width to
+    each patch feature before the merge, then Linear(4w -> 4w), GELU, Linear(4w -> 2,048). With
+    the large eyes (w = 1,024) that is 25,174,016 parameters. The 64 tokens take the place of 64
+    placeholder tokens in the prompt. The eyes train from the first step at a lower learning
+    rate (--eyes-lr-mult, 0.1 by default).
   --design vl2b. The earlier design: the brain is Qwen3-VL-2B, whose own image encoder and
     merger play the part of eyes and projector. Kept so that its numbers can be compared.
 In both, the hands are the stand-in above, and the brain learns from its own next-token loss on
@@ -68,30 +72,32 @@ The PyTorch 2.14 documentation (https://docs.pytorch.org/docs/2.14/distributed.f
 tells users of the older FullyShardedDataParallel to move to `fully_shard`, and says the
 optimizer must be built after sharding, from the sharded parameters. That is what is done here.
 
+The device is whatever torch.cuda sees as device 0, so a slice of a larger GPU (NVIDIA MIG)
+works like a whole card. Nothing reads the card's total memory to decide anything; each record
+stores the device name, its total and free memory as torch sees them, and whether it is a slice.
+
 Run from the repo root, for example:
-  uv run stages/00-set-the-table/pilot.py                          # base design, so400m eyes, A to E
-  uv run stages/00-set-the-table/pilot.py --eyes large
+  uv run stages/00-set-the-table/pilot.py                          # base design, large eyes, A to E
+  uv run stages/00-set-the-table/pilot.py --eyes so400m
   uv run stages/00-set-the-table/pilot.py --only B,C --gpus 4
-  uv run stages/00-set-the-table/pilot.py --only E --precisions fp16,fp32
+  uv run stages/00-set-the-table/pilot.py --only E --precisions fp16
   uv run stages/00-set-the-table/pilot.py --design vl2b            # the earlier design
   uv run stages/00-set-the-table/pilot.py --tiny                   # small random model, CPU is fine
 
 What was checked for --design base (fetched on 20 December 2026):
-  * https://huggingface.co/Qwen/Qwen3-1.7B/blob/main/config.json : class Qwen3ForCausalLM,
+  * https://huggingface.co/Qwen/Qwen3-1.7B-Base/blob/main/config.json : class Qwen3ForCausalLM,
     28 layers, width 2,048, 16 attention heads with 8 key-value heads, head size 128, MLP 6,144,
-    vocabulary 151,936, tied input and output embeddings, written with transformers 4.51.0.
-  * https://huggingface.co/api/models/Qwen/Qwen3-1.7B : 2,031,739,904 numbers stored in bf16
-    (about 4.1 GB). The files store the output layer as well as the input embedding, although
-    the two are tied. Built with transformers 4.57.6 the model has 1,720,574,976 parameters
-    (the shared table counted once). This is exactly the size of the language part of
-    Qwen3-VL-2B, built the same way.
-  * The Qwen3-1.7B tokenizer has <|vision_start|> (151652), <|image_pad|> (151655) and
-    <|vision_end|> (151653). The prompt is built with the model's chat template, with
-    enable_thinking=False, from "<|vision_start|><|image_pad|><|vision_end|>" and the task
-    sentence; the one <|image_pad|> is then repeated 256 times. The prompt is 287 tokens, of
-    which 256 are image tokens and 17 are the task sentence. With 30 target tokens the brain
-    reads 317 tokens. (Run with transformers 4.57.6.) A text-only model has never seen these
-    three tokens; here they only mark places.
+    vocabulary 151,936, tied input and output embeddings. Built with transformers 4.57.6 the
+    model has 1,720,574,976 parameters (the shared table counted once), the same as Qwen3-1.7B
+    and as the language part of Qwen3-VL-2B.
+  * The Qwen3-1.7B-Base tokenizer has <|vision_start|> (151652), <|image_pad|> (151655) and
+    <|vision_end|> (151653). The base model has no chat format, so the prompt is the layout of
+    docs/architecture.md, section 1.3, without the state token:
+    "<|vision_start|>" + 64 x "<|image_pad|>" + "<|vision_end|>Task: " + task sentence + "\n".
+    The prompt is 86 tokens: 64 image tokens, the 2 markers, and 20 for "Task: ...\n" (17 of
+    them the task sentence). With 30 target tokens the brain reads 116 tokens. (Run with
+    transformers 4.57.6.) A text-only model has never seen these three tokens; here they only
+    mark places.
   * The SigLIP 2 list (https://huggingface.co/models?search=google/siglip2) has 256-pixel
     versions of both encoders:
       https://huggingface.co/google/siglip2-large-patch16-256   (the ViT-L/16 one)
@@ -101,9 +107,13 @@ What was checked for --design base (fetched on 20 December 2026):
     for the NaFlex versions only), so the image tower is SiglipVisionModel with
     SiglipVisionConfig. image_size is 256; the patch size is not written in config.json, so the
     class default of 16 applies, and the position table in the weights has 256 rows (16 x 16),
-    which agrees. One 256 x 256 frame gives 256 patch features, so 256 image tokens.
+    which agrees. One 256 x 256 frame gives a 16 x 16 grid of 256 patch features in both
+    encoders, and the projector's 2 x 2 merge makes them 64 image tokens. (The projector checks
+    that the grid side is even and refuses to build otherwise.)
       large:  24 layers, width 1,024, MLP 4,096, 16 heads; 303,361,024 parameters.
+              Projector: merged width 4,096; 25,174,016 parameters.
       so400m: 27 layers, width 1,152, MLP 4,304, 16 heads; 412,649,712 parameters.
+              Projector: merged width 4,608, same rule; 30,679,808 parameters.
     Both counts leave out the pooling head (about 12.6M and 15.2M), which is not used here, and
     they match the "vision_model." tensors listed in the header of each model.safetensors
     (read without downloading the weights). Each file holds both the image and the text tower
@@ -126,10 +136,15 @@ What was checked for --design vl2b (fetched on 20 December 2026):
   * https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/main/preprocessor_config.json : one
     image token covers 32 x 32 pixels, so a 256 x 256 frame gives 64 image tokens. The script
     pins the pixel limits to 256 x 256 and checks the count when it runs.
+Checked on a CPU: the smoke test (--tiny) runs settings A to E, and setting E runs at full size
+with --random-weights (real configs, tokenizer and image processor; 2,491,729,927 parameters with
+the large eyes, prompt of 86 tokens with 64 image tokens). A test that replaces the projector's
+norm and layers with identities confirmed that each of the 64 tokens holds one 2 x 2 block of
+neighbouring patches.
 Not verified here: that the real weights load cleanly (the full files were not downloaded on
-the machine where this was written), any speed or memory number on a GPU, the 8-bit optimizer
-and FSDP on a GPU, and whether flash-attention would change the results (this script uses
-PyTorch's built-in attention).
+the machine where this was written), any speed or memory number on a GPU or a GPU slice, the
+8-bit optimizer and FSDP on a GPU, and whether flash-attention would change the results (this
+script uses PyTorch's built-in attention).
 """
 import argparse, contextlib, json, math, os, platform, resource, signal, subprocess, sys, tempfile, time, traceback
 from pathlib import Path
@@ -139,21 +154,22 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 HERE = Path(__file__).resolve().parent
-BRAINS = {"base": "Qwen/Qwen3-1.7B", "vl2b": "Qwen/Qwen3-VL-2B-Instruct"}
-EYES = {"so400m": "google/siglip2-so400m-patch16-256", "large": "google/siglip2-large-patch16-256"}
+BRAINS = {"base": "Qwen/Qwen3-1.7B-Base", "vl2b": "Qwen/Qwen3-VL-2B-Instruct"}
+EYES = {"large": "google/siglip2-large-patch16-256", "so400m": "google/siglip2-so400m-patch16-256"}
 IMAGE_PAD, VISION_START, VISION_END = "<|image_pad|>", "<|vision_start|>", "<|vision_end|>"
 TINY_IMAGE, TINY_VIDEO, TINY_START, TINY_END = 2001, 2002, 2003, 2004  # token ids of the tiny models
 IMAGE_SIDE = 256          # frames are used at their own 256 pixels
+MERGE = 2                 # the projector joins each MERGE x MERGE group of patch features
 ACTION_DIM, CHUNK = 7, 8  # 8 future moves of 7 numbers each
 STATE_DIM = 7
 N_TARGET = 30             # text-like action tokens the brain predicts itself
 FLOW_STEPS = 10           # flow steps at inference time
 TASK = "put the small green spoon into the metal pot on the left side of the wooden table"  # 16 words
 SAMPLES_FOR_RUN = 1_280_000  # 5,000 steps at a batch of 256
-# The base design's sequence is about three times longer than vl2b's (317 against about 120
-# tokens), so its batches start lower.
-DEFAULT_BATCHES = {"base": "2,4,8,16,32,64", "vl2b": "8,16,32,64"}
-TINY_BATCHES = "2,4"  # the CPU is slow at bf16 gradients over 317 tokens, so the smoke test stays small
+# With 64 image tokens the base design's sequence (about 115 tokens with the targets) is close
+# to vl2b's (about 120), so its batches go as high; the first out-of-memory stops a setting.
+DEFAULT_BATCHES = {"base": "4,8,16,32,64,128", "vl2b": "8,16,32,64"}
+TINY_BATCHES = "2,4"  # the CPU is slow at bf16 gradients, so the smoke test stays small
 
 _S = dict(checkpointing=False, insulate=True, brain_8bit=False)
 SETTINGS = {
@@ -246,6 +262,34 @@ class Hands(nn.Module):
         return self.action_out(self.norm_out(x[:, 1:1 + CHUNK]))
 
 
+class MergeProjector(nn.Module):
+    """The new projector of the base design, shaped like Qwen3-VL's merger: a LayerNorm over the
+    eyes' width on each patch feature, then each MERGE x MERGE group of neighbouring patches in
+    the grid is joined into one vector (space-to-depth), then Linear, GELU, Linear to the
+    brain's width. The hidden size equals the merged width, as in Qwen3-VL."""
+
+    def __init__(self, eye_width, grid, out_width, merge=MERGE):
+        super().__init__()
+        if grid % merge:
+            raise ValueError(f"the eyes give a {grid} x {grid} grid of patches, which cannot be "
+                             f"split into {merge} x {merge} groups; use eyes with an even grid side")
+        self.grid, self.merge = grid, merge
+        self.n_tokens = (grid // merge) ** 2
+        merged = eye_width * merge * merge
+        self.norm = nn.LayerNorm(eye_width, eps=1e-6)
+        self.fc1 = nn.Linear(merged, merged)
+        self.act = nn.GELU()
+        self.fc2 = nn.Linear(merged, out_width)
+
+    def forward(self, x):  # x: (B, grid * grid, eye width), patches in row-major order
+        B, N, C = x.shape
+        g, m = self.grid, self.merge
+        assert N == g * g, f"expected {g * g} patch features, got {N}"
+        x = self.norm(x).view(B, g // m, m, g // m, m, C)          # (B, row block, dy, col block, dx, C)
+        x = x.permute(0, 1, 3, 2, 4, 5).reshape(B, self.n_tokens, m * m * C)
+        return self.fc2(self.act(self.fc1(x)))                    # (B, 64, brain width)
+
+
 def count(params):
     return sum(p.numel() for p in params)
 
@@ -304,7 +348,7 @@ class Policy(nn.Module):
 
 
 class BasePolicy(Policy):
-    """Qwen3-1.7B brain, SigLIP 2 eyes, a new LLaVA-style projector."""
+    """Qwen3-1.7B-Base brain, SigLIP 2 eyes, a new 2 x 2 merging projector."""
 
     def __init__(self, brain, eyes, projector, hands):
         super().__init__(brain, hands)
@@ -318,7 +362,7 @@ class BasePolicy(Policy):
         ids = b["input_ids"] if with_targets else b["input_ids"][:, :-N_TARGET]
         pv = b["pixel_values"].to(next(self.eyes.parameters()).dtype)
         feats = self.eyes(pixel_values=pv).last_hidden_state  # (B, 256, eye width), after the final norm
-        image_tokens = self.projector(feats)                  # (B, 256, 2048)
+        image_tokens = self.projector(feats)                  # (B, 64, 2048) after the 2 x 2 merge
         emb = self.brain.model.embed_tokens(ids)
         mask = (ids == self.image_token_id).unsqueeze(-1)     # the count was checked in describe_sample
         emb = emb.masked_scatter(mask, image_tokens.to(emb.dtype))
@@ -434,8 +478,8 @@ def build_policy(args, dtype, meta=False):
                 eyes = SiglipVisionModel.from_pretrained(eyes_id(args), config=eyes_cfg, dtype=dtype)
             else:
                 eyes = SiglipVisionModel._from_config(eyes_cfg, dtype=dtype)
-            width = brain_cfg.hidden_size
-            projector = nn.Sequential(nn.Linear(eyes_cfg.hidden_size, width), nn.GELU(), nn.Linear(width, width))
+            projector = MergeProjector(eyes_cfg.hidden_size, eyes_cfg.image_size // eyes_cfg.patch_size,
+                                       brain_cfg.hidden_size)
             policy = BasePolicy(brain, eyes, projector, hands)
     if meta:
         return policy
@@ -484,7 +528,7 @@ def make_sample(args, policy):
                     note="real processor", task_tokens=len(proc.tokenizer(TASK)["input_ids"]), text=text)
 
     ec = policy.eyes.config
-    n_img = (ec.image_size // ec.patch_size) ** 2  # one token per patch: 256 for a 256 x 256 frame
+    n_img = policy.projector.n_tokens  # 256 patches merged 2 x 2: 64 tokens for a 256 x 256 frame
     if args.tiny:
         ids = words[:3] + [TINY_START] + [TINY_IMAGE] * n_img + [TINY_END] + words[3:]
         return dict(input_ids=torch.tensor([ids]), pixel_values=torch.randn(1, 3, IMAGE_SIDE, IMAGE_SIDE, generator=g),
@@ -495,9 +539,9 @@ def make_sample(args, policy):
     proc = AutoImageProcessor.from_pretrained(eyes_id(args))
     pixel_values = proc(images=image, return_tensors="pt")["pixel_values"]
     assert tuple(pixel_values.shape) == (1, 3, ec.image_size, ec.image_size), pixel_values.shape
-    messages = [{"role": "user", "content": VISION_START + IMAGE_PAD + VISION_END + TASK}]
-    text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-    ids = tok(text.replace(IMAGE_PAD, IMAGE_PAD * n_img), return_tensors="pt")["input_ids"]
+    # The base model has no chat format; this is the layout of docs/architecture.md, section 1.3.
+    text = VISION_START + IMAGE_PAD * n_img + VISION_END + "Task: " + TASK + "\n"
+    ids = tok(text, return_tensors="pt")["input_ids"]
     specials = [tok.convert_tokens_to_ids(t) for t in (IMAGE_PAD, VISION_START, VISION_END)]
     return dict(input_ids=ids, pixel_values=pixel_values, image_token_id=specials[0], image_tokens_expected=n_img,
                 specials=specials, note="real tokenizer and image processor",
@@ -576,8 +620,14 @@ def env_info(device):
     except Exception as e:
         info["bitsandbytes"] = f"not importable: {type(e).__name__}"
     if device == "cuda":
+        # Only recorded, never used to decide anything, so a slice of a GPU (MIG) works like a
+        # whole card. On a slice, torch reports the slice's own memory, and the name holds "MIG"
+        # and the slice profile.
         p = torch.cuda.get_device_properties(torch.cuda.current_device())
+        free, total = torch.cuda.mem_get_info()
         info.update(gpu_name=p.name, gpu_total_gb=round(p.total_memory / 1e9, 2),
+                    gpu_free_gb_at_start=round(free / 1e9, 2), gpu_count_visible=torch.cuda.device_count(),
+                    gpu_is_mig_slice="MIG" in p.name or "MIG-" in os.environ.get("CUDA_VISIBLE_DEVICES", ""),
                     gpu_capability=".".join(map(str, torch.cuda.get_device_capability())),
                     native_bf16=torch.cuda.get_device_capability() >= (8, 0))
     return info
@@ -825,7 +875,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--design", choices=["base", "vl2b"], default="base",
                     help="base: Qwen3-1.7B with SigLIP 2 eyes (default); vl2b: the earlier Qwen3-VL-2B design")
-    ap.add_argument("--eyes", default="so400m", help=f"base design only: {', '.join(EYES)}, or a SigLIP repo id")
+    ap.add_argument("--eyes", default="large", help=f"base design only: {', '.join(EYES)}, or a SigLIP repo id")
     ap.add_argument("--only", default="A,B,C,D,E", help="settings to run, for example A,B or E")
     ap.add_argument("--batches", default=None, help="batch sizes for A to D (per card), raised in this order; "
                     f"default {DEFAULT_BATCHES['base']} for base, {DEFAULT_BATCHES['vl2b']} for vl2b, {TINY_BATCHES} with --tiny")
@@ -837,7 +887,8 @@ def main():
     ap.add_argument("--eyes-lr-mult", type=float, default=0.1, help="the eyes' learning rate is lr times this")
     ap.add_argument("--model-id", default=None, help="brain repo id (default depends on --design)")
     ap.add_argument("--hands-mlp", type=int, default=3072, help="hidden size of each stand-in MLP")
-    ap.add_argument("--tiny", action="store_true", help="small random models, no download, for a smoke test")
+    ap.add_argument("--tiny", "--smoke", dest="tiny", action="store_true",
+                    help="small random models, no download, for a smoke test on any computer")
     ap.add_argument("--random-weights", action="store_true",
                     help="full-size models from the real configs but random weights (no weight download)")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds allowed for one job")
@@ -868,8 +919,12 @@ def main():
     tiny = " (tiny random stand-in for it)" if args.tiny else ""
     print(f"  brain {brain_id(args)}{tiny}: {c['brain_params']:.1f}")
     print(f"  eyes {eyes_id(args) + tiny if args.design == 'base' else '(inside the brain)'}: {c['eyes_params']:.1f}")
-    print(f"  projector {'(new: Linear, GELU, Linear)' if args.design == 'base' else '(merger and deepstack mergers)'}: "
-          f"{c['projector_params']:.1f}")
+    if args.design == "base":
+        pj = policy.projector
+        print(f"  projector (new: {pj.merge} x {pj.merge} merge of a {pj.grid} x {pj.grid} grid into {pj.n_tokens} tokens, "
+              f"LayerNorm, Linear, GELU, Linear): {c['projector_params']:.3f} ({count(pj.parameters()):,})")
+    else:
+        print(f"  projector (merger and deepstack mergers): {c['projector_params']:.1f}")
     print(f"  stand-in hands: {c['hands_params']:.1f} (of which "
           f"{count(p for l in policy.hands.layers for p in l.brain_proj.parameters()) / 1e6:.1f} are the projections from the brain)")
     print(f"  total: {c['total_params']:.1f}")
