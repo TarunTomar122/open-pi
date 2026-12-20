@@ -137,7 +137,7 @@
           "note": "I published the new documents on 20 December 2026."
         },
         {
-          "name": "Write the stage 2 training code: the projector from SigLIP 2 into Qwen3, the action expert that reads every Qwen3 layer, the FAST action-token head, and the stop-gradient between them.",
+          "name": "Write the stage 2 training code: the projector from SigLIP 2 into the language model, the action expert that reads every language-model layer, the FAST action-token head, and the stop-gradient between them. The code takes either Qwen3-1.7B-Base or Granite-4.0-1B-Base.",
           "weight": 5,
           "status": "todo"
         },
@@ -147,9 +147,10 @@
           "status": "todo"
         },
         {
-          "name": "Train for the first 5,000 steps and check in the simulator that the model scores clearly above zero (about 15% on the practice scenes); if it does not, something is broken and I fix it before training longer.",
-          "weight": 2,
-          "status": "todo"
+          "name": "Train two versions for the first 5,000 steps, one on Qwen3-1.7B-Base and one on Granite-4.0-1B-Base, with the same data, steps and settings. I test both on the same simulator scenes, check that each scores clearly above zero (about 15% on the practice scenes), and keep the better one for long training.",
+          "weight": 3,
+          "status": "todo",
+          "note": "I surveyed the small text-only base models released up to December 2026 and found no clear reason to leave Qwen3-1.7B-Base. Granite-4.0-1B-Base is the closest match in size and width from a different lab and different training data, so it tests whether the choice of language model matters for seeing and acting."
         },
         {
           "name": "Try changes that raise SimplerEnv scores in published work: re-planning after every step, blending overlapping action chunks, image augmentation and action normalisation. I check each one on the practice scenes.",
