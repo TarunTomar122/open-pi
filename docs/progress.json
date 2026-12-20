@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 0,
-  "next": "Clean the wrong Bridge boxes, then start stage 2a for both language models, and finish checking our simulator test against a published model.",
+  "next": "Finish checking the Bridge boxes, then train stage 2a for both language models at the same time.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -141,16 +141,16 @@
         {
           "name": "Write the stage 2 training code, working with either Qwen3-1.7B-Base or Granite-4.0-1B-Base.",
           "weight": 5,
-          "status": "doing",
-          "progress": 0.8,
-          "note": "Written and tested end to end on small stand-in models for both language models. A short run with the real weights comes next, to measure memory and speed."
+          "status": "done",
+          "note": "Both language models trained cleanly with their real weights in a short test run.",
+          "date": "2026-12-20"
         },
         {
           "name": "Build about 0.9M image-text examples that teach the text-only language model to see, including 250k on Bridge frames.",
           "weight": 2.5,
           "status": "doing",
-          "note": "Most sets are built. Some Bridge boxes are wrong, so they get one more filter before training.",
-          "progress": 0.6
+          "note": "All sets are built. A second detector now checks the Bridge boxes and keeps the 81% that sit on the right object.",
+          "progress": 0.9
         },
         {
           "name": "Train on image-text data alone first, and start robot training only once the model can answer questions about images and point at objects.",
