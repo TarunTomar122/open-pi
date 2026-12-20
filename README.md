@@ -1,8 +1,8 @@
 <p align="center">
-  <a href="https://taruntomar122.github.io/open-pi/"><img src="docs/assets/hero.png" alt="open-π: can I build a small version of π1 all by myself?" width="100%"></a>
+  <a href="https://taruntomar122.github.io/open-pi/"><img src="docs/assets/hero.png" alt="open-π1: can I build a small version of π1 all by myself?" width="100%"></a>
 </p>
 
-# open-π
+# open-π1
 
 Can I build a small version of π1 all by myself? π1 is the robot model that Physical Intelligence released in December 2026, and I want to find out how much of its recipe one person can rebuild with public data and a shared cluster. I am running this as a one-person open robotics lab and building it in public. I am aiming high: the base model should score as well as I can make it, and each idea in the recipe is then built on top of it, tested, and explained in a plain-words note.
 
@@ -14,7 +14,7 @@ This is an unofficial project. It is not affiliated with Physical Intelligence, 
 
 ## The model in one picture
 
-![How open-π is put together: the camera image goes through the vision encoder and projector into the language model with the instruction and hand position; the action expert and the value model read the language model through a one-way wall](docs/assets/architecture.png)
+![How open-π1 is put together: the camera image goes through the vision encoder and projector into the language model with the instruction and hand position; the action expert and the value model read the language model through a one-way wall](docs/assets/architecture.png)
 
 There are four main parts. The **vision encoder** turns the camera image into numbers, and a small **projector** turns those into 64 tokens that the **language model** can read next to the instruction and the robot's hand position. Later, the language model also writes a short note to itself about the next subtask. The **action expert** reads the language model's internal state and turns it into the next few small moves of the arm. During training it can also be asked to predict what the camera will see one and two seconds ahead, which is meant to teach it how the world responds to its actions. Finally, a **value model** estimates how good each recorded action was, and that score is given to the action expert as a rank during training. When the robot runs, we ask for a highly ranked action.
 
@@ -38,7 +38,7 @@ The model is then tested in a simulator that rebuilds the same robot and the sam
 
 ## The stages
 
-![The stages of open-π](docs/assets/stages.png)
+![The stages of open-π1](docs/assets/stages.png)
 
 Stage 2 trains one **base model**, for as long as it keeps improving. Every later idea is added to it as a fine-tune, which is a shorter extra round of training, and the new checkpoint is compared with the previous one. Each stage ends with a note, code that runs, a picture and a number.
 

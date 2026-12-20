@@ -344,7 +344,7 @@
   }
   function renderAll() {
     var d = state.data;
-    document.title = "open-π · " + (d.run.title || d.run.id);
+    document.title = "open-π1 · " + (d.run.title || d.run.id);
     $("#title").textContent = d.run.title || d.run.id;
     $("#fake").hidden = !d.run.fake;
     var r = d.run;
