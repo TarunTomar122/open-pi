@@ -48,7 +48,7 @@
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
-          "note": "First measurement: about 16 samples a second on one 48 GB card. I then fixed the projector so the language model reads 64 image tokens per frame instead of 256, and measured again. On a 71 GB slice of a larger GPU, full training with gradient checkpointing runs at 70 samples a second at batch 64 and uses 44 GB, so 5,000 steps take about 1.3 hours and 50,000 steps about 13 hours. Running the model for tests takes 252 ms per 8-action chunk on an 11 GB card. I measured these numbers on a stand-in action expert of the same size with random data."
+          "note": "First measurement: about 16 samples a second on one 48 GB card. I then fixed the projector so the language model reads 64 image tokens per frame instead of 256, and measured again. On a 71 GB slice of a larger GPU, full training with gradient checkpointing runs at 70 samples a second at batch 64 and uses 44 GB, so 5,000 steps take about 1.3 hours and 50,000 steps about 13 hours. One 48 GB card runs the same setting at 27 samples a second, about 3.3 hours for 5,000 steps. My first try at splitting training over four 48 GB cards hung, and I have not fixed it yet. Running the model for tests takes 252 ms per 8-action chunk on an 11 GB card. I measured these numbers on a stand-in action expert of the same size with random data."
         },
         {
           "name": "I wrote a publisher that pushes training charts and examples from cluster jobs to this site every few hours, after a scan that refuses paths, names and keys.",
