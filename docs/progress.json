@@ -81,7 +81,8 @@
         {
           "name": "Re-run the toy over 5 random seeds and with longer training, to check that the toy's numbers are stable and not a fluke of one run.",
           "weight": 0.5,
-          "status": "doing"
+          "status": "done",
+          "note": "The flow model hits the obstacle on about 2 to 4% of paths across 5 seeds, and the share keeps falling with longer training and a deeper network."
         },
         {
           "name": "Write the code for a 36M-parameter policy (a small CNN image encoder and a transformer with a flow-matching head) that predicts the next 8 actions from a camera frame and an instruction.",
@@ -119,9 +120,8 @@
         {
           "name": "Rewrite the plan and design documents so they describe the new stage 2 design instead of the old one.",
           "weight": 1,
-          "status": "doing",
-          "progress": 0.8,
-          "note": "I wrote the new documents and will publish them with this page."
+          "status": "done",
+          "note": "I published the new documents on 20 December 2026."
         },
         {
           "name": "Write the stage 2 training code: the projector from SigLIP 2 into Qwen3, the action expert that reads every Qwen3 layer, the FAST action-token head, and the stop-gradient between them.",
