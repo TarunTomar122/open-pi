@@ -246,7 +246,8 @@
           "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
           "weight": 3,
           "status": "doing",
-          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate."
+          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. The first batch of about 5,000 episodes is being written now, at about 100 multi-step sequences an hour.",
+          "progress": 0.3
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
