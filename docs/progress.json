@@ -573,8 +573,8 @@
             "from": 14,
             "to": 14,
             "cls": "end",
-            "title": "eval",
-            "sub": "+ release",
+            "title": "final",
+            "sub": "evals, release",
             "detail": {
               "title": "Final evals and release",
               "when": "day 14",

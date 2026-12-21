@@ -188,8 +188,36 @@
     for (var i = 1; i <= days; i++) g.appendChild(el("div", "dn", String(i)));
     var all = {}, nodes = [];
     var panel = el("div", "plan-panel");
+    // A line in the left margin from the chosen block down to its details, so it is clear
+    // that the details below belong to the block.
+    var NS = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "plan-link");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS(NS, "path");
+    var head = document.createElementNS(NS, "path");
+    var dot = document.createElementNS(NS, "circle");
+    dot.setAttribute("r", "4");
+    svg.appendChild(path); svg.appendChild(head); svg.appendChild(dot);
+    var current = null;
+    function draw() {
+      var n = nodes.filter(function (n) { return n._k === current; })[0];
+      var h = panel.querySelector("h3");
+      if (!n || !h || !w.isConnected) return;
+      var p = w.getBoundingClientRect(), b = n.getBoundingClientRect(), t = h.getBoundingClientRect();
+      var gx = -Math.max(10, Math.min(40, p.left - 8));
+      // Down out of the block's bottom edge, left along the gap under its row, down the margin.
+      var x0 = Math.max(b.left - p.left, 0) + 16, y0 = b.bottom - p.top, yg = y0 + 5;
+      var y1 = t.top - p.top + t.height * 0.55, x1 = t.left - p.left - 9;
+      path.setAttribute("d", "M" + x0 + " " + y0 + " V" + yg + " H" + gx + " V" + y1 + " H" + x1);
+      head.setAttribute("d", "M" + (x1 - 6) + " " + (y1 - 5) + " L" + x1 + " " + y1 + " L" + (x1 - 6) + " " + (y1 + 5));
+      dot.setAttribute("cx", String(x0)); dot.setAttribute("cy", String(y0));
+    }
+    window.addEventListener("resize", draw);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
     function show(k) {
       var x = all[k]; if (!x) return;
+      current = k;
       nodes.forEach(function (n) { n.classList.toggle("on", n._k === k); n.setAttribute("aria-pressed", String(n._k === k)); });
       var dt = x.detail || {};
       panel.textContent = "";
@@ -212,6 +240,7 @@
         ps.appendChild(document.createTextNode(dt.pass));
         panel.appendChild(ps);
       }
+      requestAnimationFrame(draw);
     }
     (p.lanes || []).forEach(function (ln) {
       g.appendChild(el("div", "lane", ln.label));
@@ -239,6 +268,8 @@
       g.appendChild(ms);
     }
     scroll.appendChild(g);
+    scroll.addEventListener("scroll", draw);
+    w.appendChild(svg);
     w.appendChild(scroll);
     w.appendChild(panel);
     show(p.open || (nodes[0] && nodes[0]._k));

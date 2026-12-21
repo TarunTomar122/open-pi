@@ -335,7 +335,12 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 @media (max-width: 640px) { .tiles4 { grid-template-columns: repeat(2, 1fr); } }
 
 /* The plan timeline (progress.js, d.plan) */
-#progress .plan { margin-top: 18px; }
+#progress .plan { margin-top: 18px; position: relative; }
+#progress .plan-link { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 0; }
+#progress .plan-link path { fill: none; stroke: var(--hl); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#progress .plan-link circle { fill: var(--hl); }
+#progress .plan-scroll, #progress .plan-panel { position: relative; z-index: 1; }
+#progress .plan .blk { position: relative; z-index: 1; }
 #progress .plan-hd { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
 #progress .plan h2 { margin: 0; }
 #progress .plan-sub { font-style: italic; color: var(--ink-soft); font-size: 17px; margin-top: 2px; }
@@ -347,9 +352,9 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 #progress .plan-now { margin-top: 12px; color: var(--ink-soft); line-height: 1.45; }
 #progress .plan .chip { display: inline-block; font-size: 11px; line-height: 1.5; color: var(--hl); border: 1px solid var(--accent-light); border-radius: 99px; padding: 0 9px; margin-right: 8px; white-space: nowrap; vertical-align: 2px; }
 #progress .plan-scroll { overflow-x: auto; margin-top: 16px; padding: 2px; }
-#progress .plan-grid { display: grid; gap: 3px; min-width: 640px; }
+#progress .plan-grid { display: grid; gap: 10px 3px; min-width: 640px; }
 #progress .plan .dn { font-size: 10.5px; color: var(--muted); text-align: center; padding-bottom: 3px; border-bottom: 1px solid var(--line-strong); }
-#progress .plan .lane { grid-column: 1 / -1; font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--accent); margin: 12px 0 1px; }
+#progress .plan .lane { grid-column: 1 / -1; font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--accent); margin: 6px 0 -6px; }
 #progress .plan .blk { display: block; text-align: left; font-size: inherit; border: 0; border-radius: 5px; padding: 6px 8px; min-height: 52px; overflow: hidden; cursor: pointer; transition: box-shadow .12s; }
 #progress .plan .blk:hover, #progress .plan .blk.on { box-shadow: 0 0 0 2px var(--ink); }
 #progress .plan .blk:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
