@@ -4,6 +4,8 @@ This folder trains the base model of the project and, with `--video`, stage 3: a
 
 **Nothing here has trained at full size yet.** The numbers at the end come from laptop tests on small random models of the same classes and a made-up data root. They show that the code runs and that its parts are wired as the design says, not how well the model does.
 
+Run v2 (visual memory, reasoning, the value expert and several robots in one joint run) uses the same script behind `--recipe v2`; [V2.md](V2.md) describes it, with the sample format its data loader gives.
+
 ## The model
 
 The script builds the model for either of two language models, picked with `--lm`. Both runs use the same script, settings and data. The parameter counts come from `vla.count_parts` on the full-size shapes:

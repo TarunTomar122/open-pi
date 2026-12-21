@@ -1,0 +1,1116 @@
+"""Run v2's model and training parts (docs/decisions.md, sections 10 to 14; docs/architecture.md,
+sections 8 and 9; V2.md in this folder). Everything here is behind train.py flags that are off in
+v1, so a v1 run builds, draws and trains exactly as before.
+
+  visual memory   the current frame (64 tokens) and up to 5 past frames 1 s apart, each pooled to
+                  16 tokens (V2.md, "Token budget"), with a fixed sinusoidal time offset that is zero
+                  for the current frame. Past frames go through the vision encoder without a graph.
+                  History dropout is the guard against copying the last action; copycat_report()
+                  is the check.
+  reasoning       memory -> effort, think, subtask, updated memory -> motion -> FAST, in the P13
+                  format (docs/reasoning.md), with about 50% of the text dropped (25% no text, 25%
+                  subtask only), a text loss on the written fields, and the action expert reading
+                  whatever text is there.
+  value expert    a half-width expert (about 0.15B) reading the same keys and values, with V and Q
+                  tokens and a distributional TD loss over 201 return bins; an EMA copy gives TD
+                  targets and advantages; the advantage's quantile q enters the LM as one quality
+                  token after the input memory (pi-1, section 3.4).
+  multi-robot     actions and state padded to one size with masks, an embodiment tag in the prompt;
+                  normalisation per embodiment happens on the data side.
+
+The sample format the data side hands over is in V2.md ("Interface").
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import math
+import zlib
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import Dataset, Sampler
+
+import vla as V
+import batches as B
+import reason_format as RF   # noqa: E402  (vla puts the stage-0 data folder on the path)
+
+KIND_QUALITY = 5            # the quality token's slot (vla's kinds are 0 ... 4)
+N_PAST = 5                  # past frames in a sample, oldest first
+PAST_SECONDS = (5.0, 4.0, 3.0, 2.0, 1.0)
+D_MAX = 32                  # shared action and state size in v2, as pi-0 pads to 32
+N_BINS = 201                # return bins on [-1, 0] (pi*0.6)
+VALUE_N = 4                 # TD step: one re-plan of 4 actions
+EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka": "franka", "so100": "so100",
+                   "so101": "so101"}
+# Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
+CAPS = dict(memory=240, effort=12, think=160, subtask=24, motion=100)
+REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5)
+
+
+# ---------- Settings ----------
+def settings_from_args(a) -> dict | None:
+    """The V2Parts and sequence settings from train.py's arguments (or a checkpoint's "args"), or
+    None for a v1 run (every v2 flag off)."""
+    a = a if isinstance(a, dict) else vars(a)
+    keys = ("history", "reasoning", "value", "quality")
+    if not any(a.get(k) for k in keys) and int(a.get("act_dim") or V.ACT_DIM) == V.ACT_DIM:
+        return None
+    act = int(a.get("act_dim") or V.ACT_DIM)
+    return dict(history=int(a.get("history") or 0), history_tokens=int(a.get("history_tokens") or 16),
+                history_grad=bool(a.get("history_grad")), history_dropout=float(a.get("history_dropout", 0.2)),
+                frame_dropout=float(a.get("frame_dropout", 0.1)),
+                reasoning=bool(a.get("reasoning")), corrupt_memory=float(a.get("corrupt_memory", 0.15)),
+                value=bool(a.get("value")), quality=bool(a.get("quality")),
+                value_width=int(a.get("value_width") or 512), value_mlp=int(a.get("value_mlp") or 1536),
+                value_scale=float(a.get("value_scale") or 120.0), fail_penalty=float(a.get("fail_penalty") or 60.0),
+                act_dim=act, state_dim=act)
+
+
+# ---------- The parts ----------
+class ValueExpert(nn.Module):
+    """pi-1's value expert (section 3.4) in the action expert's layout: one layer per LM layer,
+    each reading that layer's keys and values (gradient stopped) beside its own. Its tokens: a
+    learned V token, the data's clean action chunk (Linear(act_dim -> width) per step) and a learned
+    Q token. V sees only the LM prefix (images, prompt, state, input memory) and itself; the action
+    tokens see the prefix and each other; Q sees the prefix, the actions and itself. Each of V and Q
+    gives a distribution over N_BINS return bins on [-1, 0]."""
+
+    def __init__(self, n_layers, width, heads, kv_heads, head_dim, mlp, act_dim, bins=N_BINS):
+        super().__init__()
+        self.width = width
+        self.v_tok = nn.Parameter(torch.randn(width) * 0.02)
+        self.q_tok = nn.Parameter(torch.randn(width) * 0.02)
+        self.action_in = nn.Linear(act_dim, width)
+        self.layers = nn.ModuleList(V.ExpertLayer(width, heads, kv_heads, head_dim, mlp) for _ in range(n_layers))
+        self.norm = nn.RMSNorm(width, eps=1e-6)
+        self.v_head, self.q_head = nn.Linear(width, bins), nn.Linear(width, bins)
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.normal_(m.weight, std=0.02)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+        for m in (self.v_head, self.q_head):     # a flat distribution at step 0, so every advantage starts at 0
+            nn.init.zeros_(m.weight)
+
+    def context(self, kv, positions, read_mask, rope):
+        return V.ActionExpert.context(self, kv, positions, read_mask, rope, insulate=True)
+
+    def forward(self, ctx, actions, vlen, rope, dim_mask=None):
+        """V and Q logits [B, bins] each. actions [B, chunk, act_dim], the data's clean chunk;
+        vlen [B], the length of each row's value prefix (its last position is vlen - 1)."""
+        Bn, C = actions.shape[:2]
+        a = actions if dim_mask is None else actions * dim_mask[:, None].to(actions.dtype)
+        x = torch.cat([self.v_tok.expand(Bn, 1, -1), self.action_in(a.to(self.v_tok.dtype)),
+                       self.q_tok.expand(Bn, 1, -1)], 1)
+        T = C + 2
+        pos = vlen[:, None].to(actions.device) + torch.arange(T, device=actions.device)[None]
+        cos, sin = rope(x, pos)
+        own = torch.zeros(T, T, dtype=torch.bool, device=x.device)
+        own[0, 0] = True                       # V: itself only
+        own[1:C + 1, 1:C + 1] = True           # actions: each other
+        own[C + 1, 1:] = True                  # Q: the actions and itself
+        rm = ctx["read_mask"]
+        mask = torch.cat([rm[:, None, None, :].expand(Bn, 1, T, rm.shape[1]), own.expand(Bn, 1, T, T)], dim=-1)
+        for layer, (k, v) in zip(self.layers, ctx["kv"]):
+            x = layer(x, k, v, cos, sin, mask)
+        h = self.norm(x)
+        return self.v_head(h[:, 0]).float(), self.q_head(h[:, C + 1]).float()
+
+
+class V2Parts(nn.Module):
+    """What v2 adds to the stage-2b model. Built by vla.VLA from its own seed, after every v1 part,
+    so the v1 parts start as in a v1 run with the same seed."""
+
+    def __init__(self, lm, s, act_dim):
+        super().__init__()
+        self.s = dict(s)
+        self.width = lm.width
+        self.history, self.history_tokens = int(s.get("history", 0)), int(s.get("history_tokens", 16))
+        self.register_buffer("word_rms", torch.ones(()))
+        tiny = bool(s.get("tiny"))
+        self.value = self.quality = None
+        if s.get("value"):
+            w, mlp = (16, 32) if tiny else (int(s.get("value_width", 512)), int(s.get("value_mlp", 1536)))
+            self.value = ValueExpert(lm.n_layers, w, lm.heads, lm.kv_heads, lm.head_dim, mlp, act_dim)
+        if s.get("quality"):
+            hid = 16 if tiny else 256
+            self.quality = nn.Sequential(nn.Linear(3, hid), nn.SiLU(), nn.Linear(hid, lm.width))
+            nn.init.zeros_(self.quality[-1].weight)     # the quality token starts as a zero vector
+            nn.init.zeros_(self.quality[-1].bias)
+
+    def groups(self) -> dict:
+        d = {}
+        if self.value is not None:
+            d["value"] = list(self.value.parameters())
+        if self.quality is not None:
+            d["quality"] = list(self.quality.parameters())
+        return d
+
+    def time_embedding(self, seconds):
+        """A fixed sinusoid of the time before now, zero at 0 s (MEM sets e(0) = 0): sin(w t) and
+        1 - cos(w t) at periods from 0.5 s to 100 s, at half the root mean square of the word vectors."""
+        H = self.width
+        frac = torch.linspace(0, 1, H // 2, device=seconds.device, dtype=torch.float32)
+        period = 0.5 * (100.0 / 0.5) ** frac
+        ang = seconds.float()[:, None] * (2 * math.pi / period)[None]
+        e = torch.cat([ang.sin(), 1 - ang.cos()], -1)
+        return e * (0.5 * self.word_rms.float())
+
+    def pool(self, tok):
+        """[P, 64, H] -> [P, history_tokens, H]: average pooling of the 8 x 8 token grid."""
+        n = self.history_tokens
+        if n == tok.shape[1]:
+            return tok
+        P, N, H = tok.shape
+        g, s = int(round(math.sqrt(N))), int(round(math.sqrt(n)))
+        x = F.adaptive_avg_pool2d(tok.view(P, g, g, H).permute(0, 3, 1, 2), s)
+        return x.permute(0, 2, 3, 1).reshape(P, s * s, H)
+
+    def quality_embed(self, q):
+        f = torch.stack([q, q * q, torch.sin(math.pi * q)], -1).to(self.quality[0].weight.dtype)
+        return self.quality(f)
+
+
+# ---------- Value distributions ----------
+def atoms(device=None, n=N_BINS):
+    return torch.linspace(-1.0, 0.0, n, device=device)
+
+
+def two_hot(x, n=N_BINS):
+    """Values in [-1, 0] -> [..., n] two-hot distributions on the bins."""
+    pos = (x.float().clamp(-1, 0) + 1) * (n - 1)
+    lo = pos.floor().clamp(0, n - 1)
+    hi = (lo + 1).clamp(max=n - 1)
+    w = pos - lo
+    out = torch.zeros(*x.shape, n, device=x.device)
+    out.scatter_add_(-1, lo.long()[..., None], (1 - w)[..., None])
+    out.scatter_add_(-1, hi.long()[..., None], w[..., None])
+    return out
+
+
+def project(probs, shift, n=N_BINS):
+    """The distribution of shift + Z (Z ~ probs over the bins), clipped to [-1, 0] and put back
+    onto the bins (C51's projection). probs [B, n], shift [B]."""
+    z = atoms(probs.device, n)[None] + shift[:, None].float()
+    return torch.einsum("bi,bij->bj", probs.float(), two_hot(z, n))
+
+
+def expectation(logits):
+    return (logits.float().softmax(-1) * atoms(logits.device, logits.shape[-1])).sum(-1)
+
+
+def scaled_return(frame, ep_len, success, scale, fail):
+    """Return to go: -1 per step left, -fail at a failed end, divided by scale, clipped to [-1, 0]."""
+    g = -(ep_len - 1 - frame) - (0.0 if success else fail)
+    return float(np.clip(g / scale, -1.0, 0.0))
+
+
+class AdvantageBuffer:
+    """The latest advantages per source key; a new advantage's quantile is its rank among them."""
+
+    def __init__(self, size=4096):
+        self.size, self.data = size, {}
+
+    def rank_and_push(self, keys, adv):
+        r = np.zeros(len(keys), np.float32)
+        for i, (k, a) in enumerate(zip(keys, adv)):
+            buf = self.data.get(k)
+            r[i] = 0.5 if buf is None or not len(buf) else float((np.asarray(buf) < a).mean())
+        for k, a in zip(keys, adv):
+            buf = self.data.setdefault(k, [])
+            buf.append(float(a))
+            if len(buf) > self.size:
+                del buf[: len(buf) - self.size]
+        return r
+
+    def state_dict(self):
+        return {k: list(v) for k, v in self.data.items()}
+
+    def load_state_dict(self, d):
+        self.data = {k: list(v) for k, v in d.items()}
+
+
+class ValueEma(nn.Module):
+    """The slow copy of the value expert: TD targets and advantages. Never trained by the optimiser."""
+
+    def __init__(self, value):
+        super().__init__()
+        self.value = copy.deepcopy(value)
+        for p in self.value.parameters():
+            p.requires_grad_(False)
+
+    @torch.no_grad()
+    def update(self, value, decay):
+        t, s = list(self.value.parameters()), list(value.parameters())
+        torch._foreach_lerp_(t, s, 1.0 - decay)
+
+
+# ---------- Sequences ----------
+def corrupt_memory(text, rng):
+    """A wrong input memory with the correct target (MEM): flip one plan flag, or drop one object
+    line. Returns the text unchanged if there is nothing to corrupt."""
+    lines = text.split("\n")
+    flags = [i for i, l in enumerate(lines) if l.startswith(("[x] ", "[ ] "))]
+    objs = [i for i, l in enumerate(lines) if ": " in l and not l.startswith(("<", "["))]
+    if not flags and not objs:
+        return text
+    if flags and (not objs or rng.random() < 0.5):
+        i = flags[int(rng.integers(len(flags)))]
+        lines[i] = ("[ ] " if lines[i].startswith("[x] ") else "[x] ") + lines[i][4:]
+    else:
+        del lines[objs[int(rng.integers(len(objs)))]]
+    return "\n".join(lines)
+
+
+def reason_pieces(r, mode, rng=None, corrupt=0.0):
+    """(input memory text or None, [(text, written?, cap)]) for a sample's reasoning dict r and a
+    mode: "full", "subtask" or "none". r["role"]: "task" (a task-level step: writes effort, think,
+    subtask, the updated memory and motion), "motion" (reads the latest subtask, writes motion) or
+    "context" (between keyframes: the latest subtask and motion as context, nothing written)."""
+    if r is None or mode == "none":
+        return None, []
+    role = r["role"]
+    write = role in ("task", "motion")
+    sub = (r.get("subtask") if role == "task" else r.get("latest_subtask")) or ""
+    if mode == "subtask":
+        return None, [(f"<subtask>{sub.strip().lower()}</subtask>\n", write, CAPS["subtask"])]
+    mem = r.get("memory_in") or RF.render_memory(None)
+    if role == "task":
+        if rng is not None and corrupt and rng.random() < corrupt:
+            mem = corrupt_memory(mem, rng)
+        return mem, [(f"<effort>{r.get('effort') or 'low'}</effort>\n", True, CAPS["effort"]),
+                     (f"<think>{r.get('think') or ''}</think>\n", True, CAPS["think"]),
+                     (f"<subtask>{sub.strip().lower()}</subtask>\n", True, CAPS["subtask"]),
+                     ((r.get("memory_out") or RF.render_memory(None)) + "\n", True, CAPS["memory"]),
+                     (RF.render_motion(r.get("motion") or "") + "\n", True, CAPS["motion"])]
+    return mem, [(f"<subtask>{sub.strip().lower()}</subtask>\n", False, CAPS["subtask"]),
+                 (RF.render_motion(r.get("motion") or "") + "\n", role == "motion", CAPS["motion"])]
+
+
+def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past=None) -> dict:
+    """One training or evaluation sequence from a raw sample (V2.md, "Interface"):
+        [start] [past frames, 16 tokens each, oldest first] [current frame, 64] [end]
+        Robot: <tag>\\nTask: <instruction>\\n [STATE] <memory> ... </memory>\\n [QUALITY]
+        <effort> <think> <subtask> <memory> <motion>   (or <subtask> alone, or nothing)
+        [FAST codes]
+    rng: training draws (history dropout, reasoning dropout, memory corruption); None = evaluation,
+    every past frame the data marks valid and the reasoning in `mode` (default "full").
+    keep_past: a bool mask over the 5 past frames that replaces the draws (checks)."""
+    hist = int(s.get("history", 0))
+    pv = np.asarray(raw.get("past_valid", np.zeros(N_PAST, bool)), bool).copy()
+    if hist < N_PAST:
+        pv[: N_PAST - hist] = False
+    if keep_past is not None:
+        pv &= np.asarray(keep_past, bool)
+    elif rng is not None and hist:
+        if rng.random() < s.get("history_dropout", 0.2):        # 20% of samples see 0 to 4 past frames
+            k = int(rng.integers(0, N_PAST))
+            pv[: N_PAST - k] = False
+        pv &= rng.random(N_PAST) >= s.get("frame_dropout", 0.1)
+    past_idx = np.flatnonzero(pv)
+    n_img = len(past_idx) * int(s.get("history_tokens", 16)) + V.N_IMAGE
+
+    ids = [p.start_id] + [p.pad_id] * n_img + [p.end_id]
+    kind = [V.KIND_TEXT] + [V.KIND_IMAGE] * n_img + [V.KIND_TEXT]
+    tag = EMBODIMENT_TAGS.get(raw.get("embodiment", "widowx"), str(raw.get("embodiment", "")).replace("_", " "))
+    head = p.ids(f"Robot: {tag}\n")[:8] + p.ids(f"Task: {raw['instruction']}\n")[:B.TASK_CAP]
+    ids += head + [p.pad_id]
+    kind += [V.KIND_TEXT] * len(head) + [V.KIND_STATE]
+    tgt = [-100] * len(ids)
+
+    r = raw.get("reason") if s.get("reasoning") else None
+    if r is None:
+        mode = "none"
+    elif mode is None:
+        if rng is None:
+            mode = "full"
+        else:
+            u = rng.random()
+            mode = "full" if u < REASON_SPLIT[0] else ("subtask" if u < REASON_SPLIT[0] + REASON_SPLIT[1] else "none")
+    mem, pieces = reason_pieces(r, mode, rng, s.get("corrupt_memory", 0.0) if rng is not None else 0.0)
+
+    def add(text, loss, cap):
+        toks = p.ids(text)[:cap]
+        start = len(ids)
+        ids.extend(toks)
+        kind.extend([V.KIND_TEXT] * len(toks))
+        tgt.extend([-100] * len(toks))
+        if loss:
+            for j, t in enumerate(toks):      # position start + j - 1 predicts token j
+                tgt[start + j - 1] = t
+
+    if mem is not None:
+        add(mem + "\n", False, CAPS["memory"])
+    vlen = len(ids)                           # the value expert reads positions 0 ... vlen - 1
+    if s.get("quality"):
+        ids.append(p.pad_id)
+        kind.append(KIND_QUALITY)
+        tgt.append(-100)
+    for text, loss, cap in pieces:
+        add(text, loss, cap)
+    prefix_len = len(ids)
+
+    codes = raw.get("codes")
+    fast_code = [-1] * len(ids)
+    fast_tgt = [-100] * len(ids)
+    dropped = codes is None or len(codes) > V.FAST_MAX
+    if not dropped:
+        n = len(codes)
+        ids += [p.pad_id] * n
+        kind += [V.KIND_FAST] * n
+        fast_code += list(codes)
+        fast_tgt[prefix_len - 1] = codes[0] if n else V.FAST_END
+        fast_tgt += list(codes[1:]) + [V.FAST_END] if n else []
+    tgt += [-100] * (len(ids) - len(tgt))
+
+    D = int(s.get("act_dim", V.ACT_DIM))
+    ex = dict(ids=ids, kind=kind, fast_code=fast_code, fast_tgt=fast_tgt, reason_tgt=tgt, prefix_len=prefix_len,
+              vlen=vlen, fast_dropped=bool(dropped), n_codes=-1 if codes is None else len(codes), reason_mode=mode,
+              image=raw["image"], past_images=np.asarray(raw["past_images"])[past_idx] if len(past_idx) else
+              np.zeros((0, *np.asarray(raw["image"]).shape), np.uint8),
+              past_seconds=np.asarray(raw.get("past_seconds", PAST_SECONDS), np.float32)[past_idx],
+              state=_pad(raw["state"], D), state_dim_mask=_pad(raw.get("state_dim_mask", np.ones(len(raw["state"]), bool)), D),
+              actions=_pad(raw["actions"], D), action_mask=np.asarray(raw["action_mask"], bool),
+              action_dim_mask=_pad(raw.get("action_dim_mask", np.ones(np.asarray(raw["actions"]).shape[-1], bool)), D),
+              prev_action=_pad(raw.get("prev_action", np.zeros(np.asarray(raw["actions"]).shape[-1], np.float32)), D),
+              embodiment=raw.get("embodiment", "widowx"), index=raw.get("index", 0), pad_id=p.pad_id)
+    v = raw.get("value")
+    if v is not None:
+        sc, fail = s.get("value_scale", 120.0), s.get("fail_penalty", 60.0)
+        ex.update(v_has=True, v_return=scaled_return(v["frame"], v["ep_len"], v["success"], sc, fail),
+                  v_reward=-VALUE_N / sc, v_ep=int(zlib.crc32(str(v["episode"]).encode())), v_frame=int(v["frame"]),
+                  v_len=int(v["ep_len"]), v_success=bool(v["success"]), v_key=str(v.get("key", ex["embodiment"])))
+    else:
+        ex.update(v_has=False, v_return=0.0, v_reward=0.0, v_ep=-1, v_frame=-1, v_len=0, v_success=False, v_key="")
+    if "latents" in raw:
+        ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
+    return ex
+
+
+def _pad(x, D):
+    x = np.asarray(x)
+    if x.shape[-1] == D:
+        return x.copy()
+    out = np.zeros((*x.shape[:-1], D), x.dtype)
+    out[..., : x.shape[-1]] = x
+    return out
+
+
+def collate(samples):
+    """batches.collate plus the v2 fields."""
+    out = B.collate(samples)
+    L = out["ids"].shape[1]
+    out["reason_tgt"] = torch.tensor(B.pad_to([s["reason_tgt"] for s in samples], L, -100), dtype=torch.long)
+    out["vlen"] = torch.tensor([s["vlen"] for s in samples])
+    out["vread_mask"] = torch.arange(L)[None] < out["vlen"][:, None]
+    out["past_images"] = torch.from_numpy(np.concatenate([s["past_images"] for s in samples]))
+    out["past_seconds"] = torch.from_numpy(np.concatenate([s["past_seconds"] for s in samples]))
+    out["past_count"] = torch.tensor([len(s["past_images"]) for s in samples])
+    for k in ("state_dim_mask", "action_dim_mask", "prev_action"):
+        out[k] = torch.from_numpy(np.stack([s[k] for s in samples]))
+    out["v_has"] = torch.tensor([s["v_has"] for s in samples])
+    out["v_return"] = torch.tensor([s["v_return"] for s in samples], dtype=torch.float32)
+    out["v_reward"] = torch.tensor([s["v_reward"] for s in samples], dtype=torch.float32)
+    nxt = [-1] * len(samples)          # the TD partner: the next sample, if it is the same episode VALUE_N frames on
+    for i in range(len(samples) - 1):
+        a, b = samples[i], samples[i + 1]
+        if a["v_has"] and b["v_has"] and a["v_ep"] == b["v_ep"] and b["v_frame"] == a["v_frame"] + VALUE_N:
+            nxt[i] = i + 1
+    out["v_next"] = torch.tensor(nxt)
+    out["v_frame"] = torch.tensor([s["v_frame"] for s in samples])
+    out["v_len"] = torch.tensor([s["v_len"] for s in samples])
+    out["v_success"] = torch.tensor([s["v_success"] for s in samples])
+    out["v_key"] = [s["v_key"] for s in samples]
+    out["embodiment"] = [s["embodiment"] for s in samples]
+    out["reason_mode"] = [s["reason_mode"] for s in samples]
+    return out
+
+
+class V2Samples(Dataset):
+    """Raw samples (V2.md, "Interface") as v2 sequences. A key is (index, draw number); the draw
+    seeds history dropout, reasoning dropout, memory corruption and the source's augmentation, so a
+    resumed run sees the same sequences. train=False: no draws (validation)."""
+
+    def __init__(self, source, prompter, settings, seed=0, train=True):
+        self.src, self.p, self.s, self.seed, self.train = source, prompter, settings, seed, train
+
+    def __len__(self):
+        return len(self.src)
+
+    def __getitem__(self, key):
+        i, draw = (int(key[0]), int(key[1])) if isinstance(key, tuple) else (int(key), None)
+        raw = self.src.get(i, draw if self.train else None)
+        rng = np.random.default_rng((self.seed, 9, i if draw is None else draw)) if self.train else None
+        return v2_example(self.p, raw, self.s, rng)
+
+
+def _order(pool, seed, start):
+    """As stage 1's ResumableOrder: a fresh random order of the pool on every pass, from any position."""
+    n, pos = len(pool), int(start)
+    while True:
+        epoch, k = divmod(pos, n)
+        order = np.random.default_rng((seed, epoch)).permutation(n)
+        for i in order[k:]:
+            yield int(pool[i])
+        pos = (epoch + 1) * n
+
+
+class PairedNumbered(Sampler):
+    """(index, draw number) in pairs: a sample, then its TD partner VALUE_N frames later in the same
+    episode (source.partner), or another random sample when there is none. Starts at any draw, so a
+    resumed run continues the order (architecture.md, section 9.5: the next state's keys and values
+    come from a sample the batch trains on anyway)."""
+
+    def __init__(self, pool, seed, partner, start=0):
+        self.pool, self.seed, self.partner, self.start = np.asarray(pool), seed, partner, int(start)
+
+    def __iter__(self):
+        m, odd = divmod(self.start, 2)
+        a, b = _order(self.pool, self.seed, m), _order(self.pool, self.seed + 99, m)
+        k, first = self.start, True
+        while True:
+            i, j = next(a), next(b)
+            p = self.partner(i)
+            if not (first and odd):
+                yield (i, k)
+                k += 1
+            yield (p if p >= 0 else j, k)
+            k += 1
+            first = False
+
+
+# ---------- Data: Bridge as a v2 source (until the v2 loader exists; the smoke runs) ----------
+class BridgeV2Source:
+    """BridgeFrames samples in the v2 raw format: the current frame, the 5 frames 1 to 5 s before
+    it (5, 10, ..., 25 frames back at 5 Hz; frames before the episode start are marked invalid),
+    the embodiment "widowx", the 7 numbers padded on the model side, the FAST codes, the
+    reasoning labels of the frame if any (reasoning rows from P13's reasoning.parquet, or
+    synthetic_reasoning()), and the value fields (Bridge demonstrations count as successes;
+    `outcomes` overrides that per episode, for tests and practice runs)."""
+
+    def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
+                 source="demo", fps=5):
+        self.f, self.fast, self.codes, self.augment, self.latents = frames, fast, codes, augment, latents
+        self.fps = fps
+        self.outcomes, self.source = outcomes or {}, source
+        self.reason = index_reasoning(reasoning) if reasoning is not None else {}
+
+    def __len__(self):
+        return len(self.f)
+
+    def partner(self, i):
+        f = self.f
+        return i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
+
+    def image(self, row):
+        f = self.f
+        return f.store.image(int(f.chunk[row]), int(f.offset[row]), int(f.size[row]))
+
+    def get(self, i, draw=None):
+        f = self.f
+        s = f[i]
+        j, L, ep = int(f.frame[i]), int(f.row_len[i]), int(f.ep[i])
+        back = [int(round(sec * self.fps)) for sec in PAST_SECONDS]
+        past_valid = np.array([j - k >= 0 for k in back])
+        h, w = s["image"].shape[:2]
+        past = np.zeros((N_PAST, h, w, 3), np.uint8)
+        for n, k in enumerate(back):
+            if past_valid[n]:
+                past[n] = self.image(i - k)
+        image = s["image"]
+        if self.augment is not None:          # one draw for every frame of the sample
+            stack = self.augment(np.concatenate([past, image[None]]), i if draw is None else draw)
+            past, image = stack[:-1], stack[-1]
+        if self.fast is None:
+            codes = None
+        elif self.codes is not None:
+            codes = self.codes[i]
+        else:
+            codes = self.fast.encode(s["actions"])
+        prev = f.action[i - 1] if j > 0 else f.action[i]
+        prev = f.norm.action(prev[None])[0] if f.norm is not None else prev
+        out = dict(image=image, past_images=past, past_valid=past_valid, past_seconds=np.array(PAST_SECONDS, np.float32),
+                   instruction=s["instruction"], embodiment="widowx", state=s["state"],
+                   state_dim_mask=np.ones(len(s["state"]), bool), actions=s["actions"], action_mask=s["action_mask"],
+                   action_dim_mask=np.ones(s["actions"].shape[-1], bool), codes=codes,
+                   prev_action=prev.astype(np.float32), index=i,
+                   reason=reason_at(self.reason.get(ep), j),
+                   value=dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=bool(self.outcomes.get(ep, True)),
+                              key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}"))
+        if self.latents is not None:
+            has = ep in self.latents
+            out["latents"] = (self.latents.frames(ep, np.r_[j, s["future_frames"]]) if has else
+                              np.zeros((1 + len(s["future_frames"]), 16, 32, 32), np.float16))
+            out["has_video"] = has
+        return out
+
+
+def index_reasoning(rows):
+    """Reasoning rows (P13's reasoning.parquet, as dicts) -> {episode: sorted [(frame, row)]}."""
+    by = {}
+    for r in rows:
+        by.setdefault(int(r["episode_index"]), []).append((int(r["frame"]), r))
+    return {e: sorted(v, key=lambda x: x[0]) for e, v in by.items()}
+
+
+def reason_at(rows, j):
+    """The reasoning dict for frame j of an episode: its own keyframe if it has one (role "task" or
+    "motion"), else the latest keyframe's text as context. The input memory at a motion or context
+    frame is the latest task step's updated memory."""
+    if not rows:
+        return None
+    last_task, here = None, None
+    for fr, r in rows:
+        if fr > j:
+            break
+        if r["is_task"]:
+            last_task = r
+        here = (fr, r)
+    if here is None:
+        return None
+    fr, r = here
+    role = ("task" if r["is_task"] else "motion") if fr == j else "context"
+    if role == "task":
+        return dict(role=role, memory_in=r["memory_in"], effort=r["effort"], think=r["think"], subtask=r["subtask"],
+                    memory_out=r["memory_out"], motion=r["motion"], latest_subtask=r["subtask"])
+    mem = last_task["memory_out"] if last_task is not None else None
+    sub = r.get("latest_subtask") or (last_task["subtask"] if last_task is not None else "")
+    return dict(role=role, memory_in=mem, motion=r["motion"], latest_subtask=sub)
+
+
+def load_reasoning(path):
+    import pyarrow.parquet as pq
+    cols = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
+            "latest_subtask"]
+    return pq.read_table(path, columns=cols).to_pylist()
+
+
+def synthetic_reasoning(frames, episodes=None):
+    """Reasoning rows in P13's reasoning.parquet layout for made-up episodes (smoke tests), written
+    with reason_format's own cadence and rendering: one plan step per episode, effort high at the
+    start, points on the 0-1000 grid in think and motion."""
+    rows = []
+    eps = np.unique(frames.ep) if episodes is None else episodes
+    for ep in eps:
+        ep = int(ep)
+        instr = frames.episode_instruction[ep]
+        import re
+        found = re.search(r"\bthe (\w+ \w+)", instr)
+        obj = found.group(1) if found else instr
+        L = int(frames.row_len[np.flatnonzero(frames.ep == ep)[0]])
+        task, motion = RF.keyframes(L)
+        reply = dict(plan=[instr])
+        mem_prev, sub = None, None
+        for fr in motion:
+            x, y = 300 + 20 * (fr % 7), 400 + 15 * (fr % 5)
+            row = dict(episode_index=ep, frame=fr, is_task=fr in task, memory_in=None, effort=None, think=None,
+                       subtask=None, memory_out=None)
+            if fr in task:
+                done = fr == task[-1]
+                mem = RF.expand_memory(reply, dict(event="" if mem_prev is None else f"moved towards the {obj}",
+                                                   done=[done], objects=[dict(name=obj, state="on the table")]))
+                sub = "done" if done else f"reach the {obj}"
+                row.update(memory_in=RF.render_memory(mem_prev), effort="high" if fr == 0 else "low",
+                           think=f"The {obj} ({x}, {y}) is on the table. Reach it next.", subtask=sub,
+                           memory_out=RF.render_memory(mem))
+                mem_prev = mem
+            row.update(latest_subtask=sub, motion=f"The gripper ({x}, {y - 100}) is open. Goal: the {obj}. Move down.")
+            rows.append(row)
+    return rows
+
+
+# ---------- The forward pass ----------
+def image_tokens(vla, b, train_vision=True):
+    """SigLIP features of the current frame (for the ViT head) and the image tokens of every
+    sample in slot order: its past frames (pooled, with their time embedding), then the current
+    frame's 64 tokens. Past frames run without a graph unless history_grad is on."""
+    parts = vla.v2
+    feats = vla.vision_features(b["image"], train_vision)
+    cur = vla.projector(feats)
+    counts = b["past_count"].tolist()
+    if sum(counts):
+        grad = train_vision and parts.s.get("history_grad", False)
+        ctx = contextlib.nullcontext() if grad else torch.no_grad()
+        with ctx:
+            pf = vla.vision(pixel_values=V.prepare_image(b["past_images"])).last_hidden_state
+        pt = parts.pool(vla.projector(pf))
+        pt = pt + parts.time_embedding(b["past_seconds"]).to(pt.dtype)[:, None]
+        per = torch.split(pt, counts)
+        img = torch.cat([torch.cat([per[i].flatten(0, 1), cur[i]]) for i in range(len(counts))])
+    else:
+        img = cur.flatten(0, 1)
+    return feats, img
+
+
+def lm_inputs(vla, b, img, q=None):
+    """Word vectors with the image tokens, the state token, the FAST tokens and (q given) the
+    quality token put in at their slots."""
+    emb = vla.lm.embed(b["ids"])
+    kind = b["kind"]
+    m = kind == V.KIND_IMAGE
+    assert int(m.sum()) == img.shape[0], f"{int(m.sum())} image slots for {img.shape[0]} image tokens"
+    emb = emb.masked_scatter(m[..., None], img.to(emb.dtype))
+    k3 = kind[..., None]
+    emb = torch.where(k3 == V.KIND_STATE, vla.state_lm(b["state"].to(emb.dtype)).to(emb.dtype)[:, None], emb)
+    if "fast_code" in b:
+        emb = torch.where(k3 == V.KIND_FAST, vla.fast_embed(b["fast_code"].clamp(min=0)).to(emb.dtype), emb)
+    if q is not None:
+        emb = with_quality(vla, emb, kind, q)
+    return emb
+
+
+def with_quality(vla, emb, kind, q):
+    if vla.v2.quality is None:
+        return emb
+    qe = vla.v2.quality_embed(q.to(emb.device).float()).to(emb.dtype)
+    return torch.where((kind == KIND_QUALITY)[..., None], qe[:, None], emb)
+
+
+def value_pass(vla, b, emb, ema=None):
+    """The value prefix (images, prompt, state, input memory) through the LM without a graph, then
+    the value expert (with its graph) and its slow copy on those keys and values. The quality token
+    and everything after it sit beyond the value prefix, so q, the reasoning, the FAST tokens and
+    the policy never reach V or Q. Returns the online V and Q logits and the slow copy's."""
+    Lv = int(b["vlen"].max())
+    rm = b["vread_mask"][:, :Lv]
+    with torch.no_grad():
+        _, kv = vla.lm(emb[:, :Lv].detach(), b["attn"][:, :Lv] * rm, b["pos"][:, :Lv], capture=True)
+    dm = b.get("action_dim_mask")
+    ctx = vla.v2.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
+    vl, ql = vla.v2.value(ctx, b["actions"], b["vlen"], vla.lm.rope, dm)
+    ev = eq = None
+    if ema is not None:
+        with torch.no_grad():
+            ectx = ema.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
+            ev, eq = ema.value(ectx, b["actions"], b["vlen"], vla.lm.rope, dm)
+    return vl, ql, ev, eq
+
+
+def value_loss(b, vl, ql, ev):
+    """Distributional TD (architecture.md, section 9.5): the target of both V(s_t) and Q(s_t, a_t)
+    is the slow copy's V at s_{t+4} shifted by the 4 rewards in between, when that sample is the
+    next one in the batch; otherwise (and at an episode end within 4 steps) the scaled return to go
+    as a two-hot point mass. Cross-entropy, summed over the samples with value data."""
+    has = b["v_has"].to(vl.device).float()
+    tgt = two_hot(b["v_return"].to(vl.device))
+    nxt = b["v_next"].to(vl.device)
+    if ev is not None and bool((nxt >= 0).any()):
+        i = (nxt >= 0).nonzero().squeeze(1)
+        tgt[i] = project(ev[nxt[i]].softmax(-1), b["v_reward"].to(vl.device)[i])
+    ce = lambda lg: -(tgt * lg.float().log_softmax(-1)).sum(-1)
+    return dict(value_sum=((ce(vl) + ce(ql)) * has).sum(), value_n=float(has.sum()),
+                td_share=float(((nxt >= 0).float() * has).sum()) / max(float(has.sum()), 1.0))
+
+
+def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True):
+    """FAST, reasoning text, flow (and video) and ViT terms, as vla.robot_loss, on a v2 batch."""
+    h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
+    sel = b["fast_tgt"] >= 0
+    out = dict(fast_n=int(sel.sum()))
+    logits = vla.fast_head(h[sel]).float()
+    tgt = b["fast_tgt"][sel]
+    out["fast_sum"] = F.cross_entropy(logits, tgt, reduction="sum") if out["fast_n"] else h.sum() * 0
+    out["fast_correct"] = int((logits.argmax(-1) == tgt).sum())
+    rsel = b["reason_tgt"] >= 0
+    out["reason_n"] = int(rsel.sum())
+    if out["reason_n"]:
+        out["reason_sum"], out["reason_correct"] = V.word_ce(vla.lm, h[rsel], b["reason_tgt"][rsel])
+    else:
+        out["reason_sum"], out["reason_correct"] = h.sum() * 0, 0
+    ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope, insulate=insulate)
+    use_video = vla.video is not None and "latents" in b and video_gen is not None
+    out.update(vla.flow_terms(ctx, b, generator, video_gen if use_video else None, teacher=teacher, kv=kv))
+    out["vit_sum"] = vla.vit_terms(feats, b) if vit else h.sum() * 0
+    out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()
+    return out
+
+
+def draw_quality(r, has, gen, p_zero=0.25):
+    """What the policy sees (quac-rl; pi-1's q = 0 is behaviour cloning): q = 0 with probability
+    0.25, otherwise u * r with u uniform on [0, 1]; 0 for samples without value data."""
+    n = len(r)
+    zero = torch.rand(n, generator=gen) < p_zero
+    u = torch.rand(n, generator=gen)
+    q = torch.where(zero, torch.zeros(n), u * torch.as_tensor(r, dtype=torch.float32))
+    return q * has.float().cpu()
+
+
+class Trainer:
+    """train.py's hooks for v2: the robot loss with every v2 term, the slow value copy, the
+    advantage buffer and the quality draws, and their checkpoint state."""
+
+    def __init__(self, vla, s, seed=0, quality_start=1000, ema_decay=0.999, p_zero=0.25):
+        self.vla, self.s = vla, s
+        self.ema = ValueEma(vla.v2.value) if vla.v2.value is not None else None
+        self.buffer = AdvantageBuffer()
+        self.qgen = torch.Generator().manual_seed(seed + 11)
+        self.quality_start, self.ema_decay, self.p_zero = quality_start, ema_decay, p_zero
+
+    def to(self, device):
+        if self.ema is not None:
+            self.ema.to(device)
+        return self
+
+    def robot_loss(self, b, generator, step, train_vision=True, vit=True, video_gen=None, teacher=None, q=None):
+        vla = self.vla
+        feats, img = image_tokens(vla, b, train_vision)
+        emb = lm_inputs(vla, b, img)
+        out = {}
+        Bn = b["ids"].shape[0]
+        if vla.v2.value is not None:
+            vl, ql, ev, eq = value_pass(vla, b, emb, self.ema)
+            out.update(value_loss(b, vl, ql, ev))
+            adv = (expectation(eq) - expectation(ev)).cpu().numpy()
+            has = b["v_has"].cpu().numpy().astype(bool)
+            r = np.zeros(Bn, np.float32)
+            if has.any():
+                keys = [k for k, h_ in zip(b["v_key"], has) if h_]
+                r[has] = self.buffer.rank_and_push(keys, adv[has])
+            out.update(adv_sum=float(adv[has].sum()), adv_sq=float((adv[has] ** 2).sum()), v_mean_sum=float(
+                expectation(ev)[torch.as_tensor(has, device=ev.device)].sum()))
+            if q is None:
+                if vla.v2.quality is not None and step >= self.quality_start:
+                    q = draw_quality(r, b["v_has"], self.qgen, self.p_zero)
+                else:
+                    q = torch.zeros(Bn)
+        if vla.v2.quality is not None:
+            q = torch.zeros(Bn) if q is None else q
+            emb = with_quality(vla, emb, b["kind"], q)
+            out["q_sum"] = float(q.sum())
+        out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher))
+        out.pop("h_state")
+        return out
+
+    def after_step(self, step):
+        if self.ema is not None:
+            self.ema.update(self.vla.v2.value, min(self.ema_decay, (1 + step) / (10 + step)))
+
+    def state_dict(self):
+        return dict(ema=None if self.ema is None else self.ema.state_dict(), buffer=self.buffer.state_dict(),
+                    qgen=self.qgen.get_state())
+
+    def load_state_dict(self, d):
+        if self.ema is not None:
+            self.ema.load_state_dict(d["ema"])
+        self.buffer.load_state_dict(d["buffer"])
+        self.qgen.set_state(d["qgen"])
+
+
+# ---------- Run time ----------
+@torch.no_grad()
+def decode(vla, p, b, stop, max_new=400, q=None):
+    """Greedy decoding of one sample (batch of 1) after its prefix, with the key-value cache,
+    until the text ends with `stop` or max_new tokens. Returns the new token ids."""
+    feats, img = image_tokens(vla, b, False)
+    emb = lm_inputs(vla, b, img, q)
+    L = emb.shape[1]
+    cache = vla.lm.new_cache(1, emb.device)
+    attn = torch.ones(1, L, dtype=torch.long, device=emb.device)
+    h = vla.lm.step(emb, attn, b["pos"], cache)
+    out = []
+    for n in range(max_new):
+        nxt = int(vla.lm.logits(h[:, -1]).argmax(-1))
+        out.append(nxt)
+        if p.tok.decode(out).endswith(stop) or nxt == p.eos_id:
+            break
+        attn = torch.ones(1, L + n + 1, dtype=torch.long, device=emb.device)
+        h = vla.lm.step(vla.lm.embed(torch.tensor([[nxt]], device=emb.device)), attn,
+                        torch.tensor([[L + n]], device=emb.device), cache)
+    return out
+
+
+@torch.no_grad()
+def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, generator=None):
+    """The action chunk for one raw sample at run time. mode: "off" (no text), "subtask" (the model
+    writes <subtask> first) or "on" (it writes effort, think, subtask, memory and motion after
+    raw["reason"]["memory_in"], or writes motion only when raw["reason"]["role"] is "motion").
+    q: the quality level (stage 5; None or 0 = behaviour cloning). Returns (actions [chunk, dims],
+    the written text)."""
+    vla.eval()
+    dev = next(vla.parameters()).device
+    qv = torch.tensor([float(q or 0.0)]) if vla.v2.quality is not None else None
+    D = int(s.get("act_dim", V.ACT_DIM))
+    raw = dict(raw, codes=None)
+    raw.setdefault("actions", np.zeros((V.CHUNK, D), np.float32))      # not read: only fills the batch layout
+    raw.setdefault("action_mask", np.ones(V.CHUNK, bool))
+    r = raw.get("reason") or dict(role="task", memory_in=None)
+    text = ""
+    if mode != "off":
+        role = r.get("role", "task") if mode == "on" else "task"
+        if mode == "subtask" or role == "task":
+            ex = v2_example(p, dict(raw, reason=None), s, None, mode="none")
+            if mode == "on":       # the input memory comes before the quality token
+                mem = r.get("memory_in") or RF.render_memory(None)
+                ex = _with_memory(p, ex, mem, s)
+            stop = "</subtask>\n" if mode == "subtask" else "</motion>\n"
+        else:                      # a motion step: the latest subtask as context, then motion
+            ex = v2_example(p, dict(raw, reason=dict(r, role="context", motion="")), s, None, mode="full")
+            ex = _drop_tail(p, ex, "<motion></motion>\n")
+            stop = "</motion>\n"
+        bt = B.to_device(collate([ex]), dev)
+        new = decode(vla, p, bt, stop, max_new, qv)
+        text = p.tok.decode(new)
+        ex = _append_text(ex, new)
+    else:
+        ex = v2_example(p, dict(raw, reason=None), s, None, mode="none")
+    bt = B.to_device(collate([ex]), dev)
+    feats, img = image_tokens(vla, bt, False)
+    emb = lm_inputs(vla, bt, img, qv)
+    _, kv = vla.lm(emb, bt["attn"], bt["pos"], capture=True)
+    ctx = vla.expert.context(kv, bt["pos"], bt["read_mask"], vla.lm.rope)
+    noise = noise if noise is not None else torch.randn(1, V.CHUNK, D, generator=generator)
+    x = V.S1.sample_actions(V._Velocity(vla, bt), ctx, noise.to(dev), steps=steps)
+    return x[0], text
+
+
+def _append_text(ex, new_ids):
+    """The example with written text appended to its prefix (no loss), and no FAST tokens."""
+    n = ex["prefix_len"]
+    ex = dict(ex)
+    for k, fill in (("ids", None), ("kind", V.KIND_TEXT), ("reason_tgt", -100), ("fast_code", -1), ("fast_tgt", -100)):
+        base = ex[k][:n]
+        ex[k] = base + (list(new_ids) if fill is None else [fill] * len(new_ids))
+    ex["prefix_len"] = n + len(new_ids)
+    ex["fast_dropped"] = True
+    return ex
+
+
+def _drop_tail(p, ex, tail):
+    """Remove the trailing text `tail` (an empty motion field) from the prefix."""
+    t = p.ids(tail)
+    n = ex["prefix_len"]
+    assert ex["ids"][n - len(t):n] == t, "unexpected tail"
+    ex = dict(ex)
+    for k in ("ids", "kind", "reason_tgt", "fast_code", "fast_tgt"):
+        ex[k] = ex[k][: n - len(t)]
+    ex["prefix_len"] = n - len(t)
+    ex["fast_dropped"] = True
+    return ex
+
+
+def _with_memory(p, ex, mem, s):
+    """Insert the input memory before the quality token of a no-text example."""
+    toks = p.ids(mem + "\n")[: CAPS["memory"]]
+    at = ex["vlen"]
+    ex = dict(ex)
+    for k, fill in (("ids", None), ("kind", V.KIND_TEXT), ("reason_tgt", -100), ("fast_code", -1), ("fast_tgt", -100)):
+        ex[k] = ex[k][:at] + (toks if fill is None else [fill] * len(toks)) + ex[k][at:]
+    ex["vlen"] = at + len(toks)
+    ex["prefix_len"] += len(toks)
+    return ex
+
+
+# ---------- Checks ----------
+@torch.no_grad()
+def copycat_report(vla, p, s, raws, steps=10, seed=0, sharp_share=0.25):
+    """The copycat check of decisions.md, section 13, offline: the sampled chunk's error with the
+    history as recorded, with no history, and with another sample's history (shuffled); each on all
+    samples and on the samples with the sharpest action change (the top sharp_share by |a_t -
+    a_{t-1}|), where copying the last action fails; how often the first predicted action is closer
+    to the previous action than to the true one (repeat rate); and a linear probe of the previous
+    action from the LM's state-token features, with history against without. A copycat shows as a
+    gap on the sharp samples, a high repeat rate, and a probe that reads the previous action much
+    better with history."""
+    vla.eval()
+    dev = next(vla.parameters()).device
+    n = len(raws)
+    shuffled = [dict(r, past_images=raws[(i + 1) % n]["past_images"], past_valid=raws[(i + 1) % n]["past_valid"])
+                for i, r in enumerate(raws)]
+    variants = dict(history=raws, none=[dict(r, past_valid=np.zeros(N_PAST, bool)) for r in raws], shuffled=shuffled)
+    g = torch.Generator().manual_seed(seed)
+    D = int(s.get("act_dim", V.ACT_DIM))
+    noise = torch.randn(n, V.CHUNK, D, generator=g)
+    res, feats = {}, {}
+    true = torch.stack([torch.as_tensor(_pad(r["actions"], D)) for r in raws]).float()
+    prev = torch.stack([torch.as_tensor(_pad(r.get("prev_action", np.zeros(D)), D)) for r in raws]).float()
+    dm = torch.stack([torch.as_tensor(_pad(r.get("action_dim_mask", np.ones(np.asarray(r["actions"]).shape[-1], bool)), D))
+                      for r in raws]).float()
+    am = torch.stack([torch.as_tensor(np.asarray(r["action_mask"])) for r in raws]).float()
+    change = (((true[:, 0] - prev) ** 2) * dm).sum(-1).sqrt()
+    sharp = change >= torch.quantile(change, 1 - sharp_share)
+    for name, rs in variants.items():
+        b = B.to_device(collate([v2_example(p, dict(r, reason=None), s, None, mode="none") for r in rs]), dev)
+        feats_, img = image_tokens(vla, b, False)
+        emb = lm_inputs(vla, b, img, torch.zeros(n) if vla.v2.quality is not None else None)
+        h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
+        ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
+        pred = V.S1.sample_actions(V._Velocity(vla, b), ctx, noise.to(dev), steps=steps).float().cpu()
+        err = ((((pred - true) ** 2) * dm[:, None]).sum(-1) / dm.sum(-1)[:, None] * am).sum(1) / am.sum(1)
+        to_prev = (((pred[:, 0] - prev) ** 2) * dm).sum(-1)
+        to_true = (((pred[:, 0] - true[:, 0]) ** 2) * dm).sum(-1)
+        res[name] = dict(mse=float(err.mean()), mse_sharp=float(err[sharp].mean()),
+                         repeat_rate=float((to_prev < to_true).float().mean()))
+        feats[name] = h[b["kind"] == V.KIND_STATE].float().cpu()
+    res["probe_r2_history"] = probe_r2(feats["history"], prev, dm)
+    res["probe_r2_none"] = probe_r2(feats["none"], prev, dm)
+    res["n"], res["n_sharp"] = n, int(sharp.sum())
+    return res
+
+
+def probe_r2(x, y, dm, ridge=1.0):
+    """Two-fold ridge regression of y from x; the R^2 over y's valid numbers on the held-out folds."""
+    n = len(x)
+    idx = torch.arange(n)
+    pred = torch.zeros_like(y)
+    for fold in (0, 1):
+        tr, te = idx[idx % 2 != fold], idx[idx % 2 == fold]
+        xm, ym = x[tr].mean(0), y[tr].mean(0)
+        xt = x[tr] - xm
+        w = torch.linalg.solve(xt.T @ xt + ridge * torch.eye(x.shape[1]), xt.T @ (y[tr] - ym))
+        pred[te] = (x[te] - xm) @ w + ym
+    ss_res = (((y - pred) ** 2) * dm).sum()
+    ss_tot = (((y - (y * dm).sum(0) / dm.sum(0).clamp(min=1)) ** 2) * dm).sum()
+    return float(1 - ss_res / ss_tot.clamp(min=1e-9))
+
+
+def value_diagnostics(v, frame, ep_len, success):
+    """architecture.md, section 9.7, check 4: on successes, the rank correlation of V with minus the
+    time to go; the area under the ROC curve for success against failure from V half-way through
+    (40 to 60% of the episode); and the share of V's spread on successes that the step number alone
+    explains (R^2 of a line in the step)."""
+    v, frame, ep_len, success = (np.asarray(x, np.float64) for x in (v, frame, ep_len, success))
+    success = success.astype(bool)
+    out = {}
+    ok = success
+    if ok.sum() > 2:
+        ttg = -(ep_len[ok] - 1 - frame[ok])
+        rk = lambda x: np.argsort(np.argsort(x)).astype(np.float64)
+        out["rank_corr_time_to_go"] = float(np.corrcoef(rk(v[ok]), rk(ttg))[0, 1])
+        A = np.c_[frame[ok], np.ones(ok.sum())]
+        fit = A @ np.linalg.lstsq(A, v[ok], rcond=None)[0]
+        spread = ((v[ok] - v[ok].mean()) ** 2).sum()
+        out["step_r2"] = float(1 - ((v[ok] - fit) ** 2).sum() / spread) if spread > 1e-10 else float("nan")
+    mid = (frame / np.maximum(ep_len - 1, 1) >= 0.4) & (frame / np.maximum(ep_len - 1, 1) <= 0.6)
+    pos, neg = v[mid & success], v[mid & ~success]
+    if len(pos) and len(neg):
+        out["auroc_mid"] = float(((pos[:, None] > neg[None]).mean() + 0.5 * (pos[:, None] == neg[None]).mean()))
+    return out
+
+
+# ---------- Sizes and cost ----------
+def count(vla) -> dict:
+    return V.count_parts(vla)
+
+
+def estimate_cost(past_frames=4.0, labelled=1.0, video=True):
+    """Training FLOPs per optimiser step of 256 robot and 256 image-text samples, v2 against v1's
+    plain 2b and 2b with video, from token counts: 8 N T for a part that trains with its activations
+    recomputed (forward, backward, forward again), 6 N T without recomputing, 2 N T for a pass
+    without a graph. Attention's own T^2 term is left out (about 2% at these lengths). Token counts
+    are our estimates (architecture.md, sections 1.3 and 8.2); past_frames is the mean number of
+    valid past frames after history dropout; labelled the share of robot samples with reasoning
+    labels. An estimate, not a measurement: the v2 pilot measures it."""
+    lm, vis, exp, val = 1.4094e9, 303.4e6, 443.6e6, 154.4e6
+    fast, prompt_v1, prompt_v2 = 22, 18 + 1, 22 + 1
+    # reasoning tokens per labelled sample in the full mode, by role, over a 40-frame episode:
+    # 6 task steps (~315 tokens: memory in 90, effort 6, think ~50, subtask 12, memory out 90, motion 65),
+    # 34 motion or context frames (~167: memory 90, subtask 12, motion 65)
+    full = (6 * 315 + 34 * 167) / 40
+    reason = labelled * (REASON_SPLIT[0] * full + REASON_SPLIT[1] * 12)
+    mem_in = labelled * REASON_SPLIT[0] * 90
+    img_v1, img_v2 = 2 + V.N_IMAGE, 2 + V.N_IMAGE + past_frames * 16
+    t_v1 = img_v1 + prompt_v1 + fast
+    t_v2 = img_v2 + prompt_v2 + 1 + reason + fast
+    v_prefix = img_v2 + prompt_v2 + mem_in
+    video_exp = (8 * exp * 200 + 2 * 0.7 * exp * 200) if video else 0.0     # 8 actions + 192 video tokens; self-flow teacher
+    robot_v1 = 8 * lm * t_v1 + 8 * vis * 256 + 6 * exp * 8
+    robot_v1_video = 8 * lm * t_v1 + 8 * vis * 256 + video_exp
+    robot_v2 = (8 * lm * t_v2 + 2 * lm * v_prefix + 8 * vis * 256 + 2 * vis * 256 * past_frames
+                + (video_exp or 6 * exp * 8) + 8 * val * 10 + 2 * val * 10)
+    text = 8 * lm * 160 + 8 * vis * 256          # an image-text sample of about 160 tokens (the same in v1 and v2)
+    step = lambda r: 256 * (r + text)
+    return dict(lm_tokens_v1=t_v1, lm_tokens_v2=round(t_v2, 1), value_prefix_tokens=round(v_prefix, 1),
+                robot_flops_v1=robot_v1, robot_flops_v1_video=robot_v1_video, robot_flops_v2=robot_v2,
+                step_flops_v1=step(robot_v1), step_flops_v1_video=step(robot_v1_video), step_flops_v2=step(robot_v2),
+                ratio_robot=robot_v2 / robot_v1, ratio_step=step(robot_v2) / step(robot_v1),
+                ratio_step_vs_video=step(robot_v2) / step(robot_v1_video))
+
+
+# ---------- train.py's data and validation for v2 ----------
+def make_source(a, split, frames_cls, fast, codes, augment, latents):
+    """The raw-sample source of a v2 run. --v2-data bridge: Bridge alone through BridgeV2Source
+    (reasoning from --reasoning-parquet; synthetic reasoning and a few made-up failures with
+    --smoke). --v2-data <module>:<function>: the v2 loader, called as function(split=, args=,
+    fast=, augment=, latents=); it returns an object with __len__, get(i, draw) and partner(i)
+    (V2.md, "Interface")."""
+    if a.v2_data == "bridge":
+        frames = frames_cls(split, root=a.data_root)
+        reasoning = None
+        if a.reasoning:
+            if a.reasoning_parquet:
+                reasoning = load_reasoning(a.reasoning_parquet)
+            elif a.smoke:
+                reasoning = synthetic_reasoning(frames)
+        outcomes = None
+        if a.smoke:      # a made-up failure in every fourth episode, so the value loss sees both outcomes
+            outcomes = {int(e): False for e in np.unique(frames.ep)[::4]}
+        return BridgeV2Source(frames, fast, codes=codes, augment=augment, reasoning=reasoning, latents=latents,
+                              outcomes=outcomes, fps=1 if a.smoke else 5)
+    import importlib
+    mod, fn = a.v2_data.split(":")
+    return getattr(importlib.import_module(mod), fn)(split=split, args=a, fast=fast, augment=augment, latents=latents)
+
+
+@torch.no_grad()
+def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True):
+    """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
+    chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
+    value checks of architecture.md, section 9.7; and (with history) the copycat check."""
+    vla.eval()
+    acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
+               mse=0.0, base=0.0, n=0.0)
+    vs, fr, ln, ok = [], [], [], []
+    for bi, b in enumerate(loader):
+        b = B.to_device(b, device)
+        g = torch.Generator().manual_seed(10_000 + bi)
+        Bn = b["ids"].shape[0]
+        with amp:
+            feats, img = image_tokens(vla, b, False)
+            emb = lm_inputs(vla, b, img)
+            if vla.v2.value is not None:
+                vl, ql, _, _ = value_pass(vla, b, emb, None)
+                o = value_loss(b, vl, ql, None)
+                acc["value"] += float(o["value_sum"])
+                acc["value_n"] += o["value_n"]
+                has = b["v_has"].bool()
+                vs += expectation(vl)[has].cpu().tolist()
+                fr += b["v_frame"][has].cpu().tolist()
+                ln += b["v_len"][has].cpu().tolist()
+                ok += b["v_success"][has].cpu().tolist()
+            q = torch.zeros(Bn) if vla.v2.quality is not None else None
+            emb = lm_inputs(vla, b, img, q)
+            o = policy_terms(vla, b, emb, feats, g, vit=False)
+            h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
+            ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
+            noise = torch.randn(b["actions"].shape, generator=g).to(device)
+            pred = V.S1.sample_actions(V._Velocity(vla, b), ctx, noise, steps=sample_steps).float()
+        acc["flow"] += float(o["flow_sum"])
+        acc["flow_n"] += o["flow_n"]
+        acc["fast"] += float(o["fast_sum"])
+        acc["fast_n"] += o["fast_n"]
+        acc["reason"] += float(o["reason_sum"])
+        acc["reason_n"] += o["reason_n"]
+        acc["reason_ok"] += o["reason_correct"]
+        m = b["action_mask"].float()
+        true = b["actions"].float()
+        acc["mse"] += float((V.dim_mean((pred - true) ** 2, b) * m).sum())
+        acc["base"] += float((V.dim_mean(true ** 2, b) * m).sum())
+        acc["n"] += float(m.sum())
+    out = dict(flow=acc["flow"] / max(acc["flow_n"], 1), fast=acc["fast"] / max(acc["fast_n"], 1),
+               chunk_mse=acc["mse"] / max(acc["n"], 1), zero_action_mse=acc["base"] / max(acc["n"], 1))
+    if acc["reason_n"]:
+        out.update(reason=acc["reason"] / acc["reason_n"], reason_acc=acc["reason_ok"] / acc["reason_n"])
+    if acc["value_n"]:
+        out["value"] = acc["value"] / acc["value_n"]
+        out.update({f"value_{k}": round(v, 4) for k, v in value_diagnostics(vs, fr, ln, ok).items()})
+    if copycat and s.get("history") and len(raws) >= 4:
+        cc = copycat_report(vla, prompter, s, raws, steps=sample_steps)
+        out["copycat"] = {k: (round(v, 5) if isinstance(v, float) else v) for k, v in
+                          ((k2, v2) for k2, v2 in cc.items() if not isinstance(v2, dict))}
+        for name in ("history", "none", "shuffled"):
+            out["copycat"].update({f"{name}_{k}": round(v, 5) for k, v in cc[name].items()})
+    vla.train()
+    return out

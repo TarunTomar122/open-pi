@@ -66,6 +66,17 @@ comparison run.
 --recipe old brings back the schedule of 20 December 2026 (2a: two passes over all records, the
 vision encoder joining at step 500 at 1e-5; 2b: image-text every other step with the old mix, the
 vision encoder ramping with the LM, no ViT head loss).
+--recipe v2 (run v2; docs/decisions.md, sections 10 to 14; V2.md): stage 2b from the same stage-2a
+checkpoint with every v2 piece on from step 0, as pi-1 trains them: video (as --video), visual
+memory (--history 5 past frames 1 s apart, --history-tokens 16 each), reasoning in the P13 format
+with about half the text dropped (--reasoning, text loss at --reason-weight 0.8), the value expert
+with a distributional TD loss (--value, weight 1) and the quality token (--quality, from step
+--quality-start), and actions and state padded to --act-dim 32 for several robots. The robot
+samples come from --v2-data: "bridge" (Bridge alone, until the v2 loader is ready) or the v2
+loader's <module>:<function>. Each v2 flag also works on its own with --recipe pi1; with every
+one of them off, a run is v1 exactly.
+  uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3 --run-id v2-qwen3-1 \\
+      --init outputs/stage2/s2a-qwen3-1/final.pt --v2-data <module>:<function>
 Both: AdamW (0.9, 0.95), weight decay 0, gradient clipping at 1.0, float32 weights with bfloat16
 autocast, activations recomputed in the LM and the vision encoder. Losses are averaged over the
 answer tokens, FAST tokens and valid chunk steps of the whole batch, so splitting a batch into
@@ -147,6 +158,15 @@ DEFAULTS = {
                    vision_freeze_steps=300, vision_ramp_steps=500, text_weight=0.1, text_every=1, mix="2b",
                    vit_action_loss_weight=0.25),
     },
+    "v2": {       # run v2: 2a as pi1 (v2 starts from the same 2a checkpoint); 2b with every v2 piece on
+        "2a": dict(steps=2000, lr_new=1e-4, lr_lm=2e-5, lr_vision=0.0, freeze_steps=400, ramp_steps=200,
+                   vision_freeze_steps=-1, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a",
+                   vit_action_loss_weight=0.0),
+        "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=5e-6, freeze_steps=1000, ramp_steps=2000,
+                   vision_freeze_steps=300, vision_ramp_steps=500, text_weight=0.1, text_every=1, mix="2b",
+                   vit_action_loss_weight=0.25, history=5, history_tokens=16, reasoning=1, value=1, quality=1,
+                   act_dim=32),
+    },
     "old": {      # the schedule of 20 December 2026
         "2a": dict(steps=0, lr_new=1e-4, lr_lm=2e-5, lr_vision=1e-5, freeze_steps=500, ramp_steps=0,
                    vision_freeze_steps=500, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a-old",
@@ -214,7 +234,7 @@ def groups_of(vla):
     """Optimiser groups. The word table is in none of them."""
     parts = vla.parts()
     new = (parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
-           + parts.get("vit_head", []) + parts.get("video", []))
+           + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []))
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
 
 
@@ -356,6 +376,12 @@ def latent_stats(cache, n, seed):
 video_settings = V.video_settings      # the VideoParts settings of vla.build, or None for a plain run
 
 
+def v2_settings(a):
+    """The v2 settings of vla.build, or None for a v1 run (every v2 flag off)."""
+    import v2 as W
+    return W.settings_from_args(a)
+
+
 # ---------- Main ----------
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -434,6 +460,28 @@ def parse_args(argv=None):
     vg.add_argument("--val-video-samples", type=int, default=1024, help="held-out frames with latents for the video checks")
     vg.add_argument("--video-debug-from", default=None,
                     help="a short debug run: start every non-video part from this stage-2b checkpoint (not the comparison run)")
+    wg = ap.add_argument_group("run v2 (stage 2b; all off in v1; --recipe v2 turns them on)")
+    wg.add_argument("--history", type=int, default=None, help="past frames, 1 s apart (0 = current frame only; at most 5)")
+    wg.add_argument("--history-tokens", type=int, default=None, help="image tokens per past frame: 64, 16 or 4")
+    wg.add_argument("--history-grad", action="store_true", help="train the vision encoder on past frames too (default: no graph)")
+    wg.add_argument("--history-dropout", type=float, default=0.2, help="share of samples that see 0 to 4 past frames")
+    wg.add_argument("--frame-dropout", type=float, default=0.1, help="chance of dropping each past frame")
+    wg.add_argument("--reasoning", type=int, default=None, help="1: reasoning text in the robot sequences (P13 format)")
+    wg.add_argument("--reason-weight", type=float, default=0.8, help="weight of the reasoning text loss")
+    wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
+    wg.add_argument("--reasoning-parquet", default=None, help="P13's reasoning.parquet (with --v2-data bridge)")
+    wg.add_argument("--value", type=int, default=None, help="1: the value expert (V and Q, distributional TD)")
+    wg.add_argument("--value-weight", type=float, default=1.0)
+    wg.add_argument("--value-width", type=int, default=512, help="the value expert's width (512: about 0.15B)")
+    wg.add_argument("--value-mlp", type=int, default=1536)
+    wg.add_argument("--value-ema", type=float, default=0.999, help="decay of the value expert's slow copy")
+    wg.add_argument("--value-scale", type=float, default=120.0, help="returns are divided by this and clipped to [-1, 0]")
+    wg.add_argument("--fail-penalty", type=float, default=60.0, help="reward at a failed end, before scaling")
+    wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
+    wg.add_argument("--quality-start", type=int, default=1000, help="q stays 0 before this step (value warm-up)")
+    wg.add_argument("--act-dim", type=int, default=None, help="shared action and state size (7 = Bridge, v1)")
+    wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
+    wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -456,13 +504,18 @@ def parse_args(argv=None):
     for k, v in DEFAULTS[a.recipe][a.stage].items():
         if getattr(a, k) is None:
             setattr(a, k, v)
+    if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
+        a.video = True
+    if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
+        ap.error("the v2 flags belong to stage 2b")
     if a.high_text_weight:
         a.text_weight = 0.3
     a.text_batch = a.text_batch or a.batch
     # Crop and colour jitter on the robot training frames: 2b only, and not in the overfitting check.
     a.image_aug = a.stage == "2b" and not a.no_image_aug and not a.overfit
     a.text_micro_batch = a.text_micro_batch or a.micro_batch
-    a.run_id = a.run_id or f"s{a.stage}{'-video' if a.video else ''}-{a.lm}-{'smoke' if a.smoke else 'test'}"
+    a.run_id = a.run_id or (f"s{a.stage}{'-v2' if a.recipe == 'v2' else ''}{'-video' if a.video else ''}-{a.lm}-"
+                            f"{'smoke' if a.smoke else 'test'}")
     if a.overfit:
         a.batch = a.micro_batch = a.text_batch = a.text_micro_batch = a.overfit
     for big, small in ((a.batch, a.micro_batch), (a.text_batch, a.text_micro_batch)):
@@ -479,7 +532,7 @@ def build_model(a, device):
         what = ("small random stand-ins of the same classes (a laptop test)" if a.tiny else
                 f"the pretrained {LM_NAMES[a.lm]} and SigLIP 2; a new projector")
         return V.build(a.lm, "2a", weights=stage_weights, tiny=a.tiny, seed=a.seed), what
-    vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a))
+    vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a), v2=v2_settings(a))
     if a.video_debug_from:
         ck = torch.load(a.video_debug_from, map_location="cpu", weights_only=False, mmap=True)
         if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny or ck["args"]["stage"] != "2b":
@@ -550,7 +603,8 @@ def main(argv=None):
     # ---- model
     resume = ckpt_path.exists()
     if resume:
-        vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a))
+        vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
+                      v2=v2_settings(a) if a.stage == "2b" else None)
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
@@ -574,10 +628,16 @@ def main(argv=None):
     gen = torch.Generator().manual_seed(a.seed + 1)          # flow noise and times (CPU, so resumes match)
     vgen = torch.Generator().manual_seed(a.seed + 7)         # video noise, times and self-flow tokens: their own stream
     teacher = V.EmaTeacher(vla).to(device) if a.video and a.self_flow_weight > 0 else None
+    v2s = v2_settings(a) if a.stage == "2b" else None
+    v2t = None
+    if v2s is not None:        # run v2: the value expert's slow copy, the advantage buffer and the quality draws
+        import v2 as W
+        v2t = W.Trainer(vla, v2s, seed=a.seed, quality_start=a.quality_start, ema_decay=a.value_ema).to(device)
     step = 0
     if resume:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False, mmap=True)
-        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video"):
+        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
+                  "history", "reasoning", "value", "quality", "act_dim"):
             # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
             # a video setting: it was made without video.
             was = ck["args"].get(k, {"recipe": "old", "video": False}.get(k, getattr(a, k)))
@@ -591,6 +651,8 @@ def main(argv=None):
             vgen.set_state(ck["vgen"])
             if teacher is not None:
                 teacher.load_state_dict(ck["ema"])
+        if v2t is not None:
+            v2t.load_state_dict(ck["v2"])
         torch.set_rng_state(ck["torch_rng"])
         step, starts_from = ck["step"], ck["starts_from"]
         del ck
@@ -630,7 +692,31 @@ def main(argv=None):
     text_it = iter(text_loader)
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
     video_val_loader = None
-    if a.stage == "2b":
+    v2_val_raws = []
+    if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
+        import v2 as W
+        aug = ImageAug(seed=a.seed) if a.image_aug else None
+        tf_ = BridgeFrames("train", root=a.data_root)
+        train_codes = FC.load_checked(codes_dir, tf_, fast, "train", seed=a.seed) if codes_dir and a.v2_data == "bridge" else None
+        src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, cache)
+        vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, cache)
+        pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
+        robot_loader = DataLoader(W.V2Samples(src, prompter, v2s, seed=a.seed), batch_size=a.micro_batch,
+                                  sampler=W.PairedNumbered(pool, a.seed, src.partner, step * a.batch),
+                                  collate_fn=W.collate, drop_last=True, num_workers=workers,
+                                  **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {}))
+        robot_it = iter(robot_loader)
+        val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
+        val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
+                                batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers)
+        v2_val_raws = [vsrc.get(i) for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
+        train_frames = getattr(src, "f", tf_)
+        print(f"v2: {len(src):,} robot training samples from {a.v2_data}; history {a.history} x {a.history_tokens} tokens "
+              f"(vision graph on past frames: {'yes' if a.history_grad else 'no'}); reasoning "
+              f"{'on' if a.reasoning else 'off'} (weight {a.reason_weight:g}); value expert {'on' if a.value else 'off'} "
+              f"(weight {a.value_weight:g}); quality token {'on from step ' + str(a.quality_start) if a.quality else 'off'}; "
+              f"action and state size {a.act_dim}", flush=True)
+    elif a.stage == "2b":
         train_frames = BridgeFrames("train", root=a.data_root)
         val_frames = BridgeFrames("val", root=a.data_root)
         norm = train_frames.norm
@@ -691,7 +777,7 @@ def main(argv=None):
                  "We score the gate on the projector-only model first, so the final gate can show how much the language "
                  "model's training added. The learning-rate chart shows the language model's rate.")
     else:
-        n_eps = len(np.unique(train_frames.ep))
+        n_eps = len(np.unique(train_frames.ep)) if train_frames is not None else 0
         data_text = (f"the Bridge training split ({n_eps:,} episodes, {len(train_frames):,} frames), with image-text "
                      f"examples on {every}")
         losses = [{"key": "flow", "label": "Flow matching (action expert)"},
@@ -701,6 +787,11 @@ def main(argv=None):
             losses.append({"key": "vit", "label": "Actions from the vision encoder alone (l1)"})
         title = f"Stage 2b: {lm_name} learns to act"
         highlight = ["vision", "projector", "lm", "fast", "expert"]
+        if v2t is not None:
+            if a.reasoning:
+                losses.append({"key": "reason", "label": "Reasoning text (language model)"})
+            if a.value:
+                losses.append({"key": "value", "label": "Value, distributional TD (value expert)"})
         if a.video:
             losses.append({"key": "video", "label": "Future video latents (action expert)"})
             if a.self_flow_weight > 0:
@@ -739,6 +830,8 @@ def main(argv=None):
         extra = dict(vgen=vgen.get_state()) if a.video else {}
         if teacher is not None:
             extra["ema"] = teacher.state_dict()
+        if v2t is not None:
+            extra["v2"] = v2t.state_dict()
         save_checkpoint(ckpt_path, dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
                                         torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
                                         starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))
@@ -750,7 +843,15 @@ def main(argv=None):
         tv = validate_text(vla, held_batches(), device, amp)
         row["val"] = {"text": round(tv["text"], 5)}
         detail = dict(text_acc=round(tv["text_acc"], 4))
-        if a.stage == "2b":
+        if v2t is not None:
+            import v2 as W
+            res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps)
+            row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
+            detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
+                           if k not in ("flow", "fast", "reason", "value")})
+            print(f"[val {at}] v2: " + " | ".join(f"{k} {v:.4f}" for k, v in res.items() if isinstance(v, float))
+                  + (f" | copycat {res['copycat']}" if "copycat" in res else ""), flush=True)
+        elif a.stage == "2b":
             res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx)
             row["val"].update(flow=round(res["flow"], 5), fast=round(res["fast"], 5))
             if a.vit_action_loss_weight > 0:
@@ -825,6 +926,10 @@ def main(argv=None):
     agg = dict(n=0, samples=0, gnorm=0.0)
     sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
                              "dropped", "robot", "video", "selfflow", "with_video")}
+    if v2t is not None:
+        sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
+                                      "n_reason_steps", "n_value_steps")})
+    v2acc = {}
     NBINS = 4
     vbins = np.zeros((2, NBINS))      # the video loss by action noise level: sums, token counts
     status = "done"
@@ -854,13 +959,28 @@ def main(argv=None):
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
                 use_vit = a.vit_action_loss_weight > 0
                 n_vid = count(rb, "has_video", lambda t: t.float()) * V.N_PER_FRAME * len(V.VIDEO_OFFSETS) if a.video else 0
+                if v2t is not None:
+                    n_reason = count(rb, "reason_tgt", lambda t: t >= 0)
+                    n_value = count(rb, "v_has", lambda t: t.float())
                 for b in rb:
                     b = to_device(b, device)
                     with amp:
-                        o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit, video_gen=vgen if a.video else None,
-                                           teacher=teacher)
+                        if v2t is not None:
+                            o = v2t.robot_loss(b, gen, step, train_vision=vision_on, vit=use_vit,
+                                               video_gen=vgen if a.video else None, teacher=teacher)
+                        else:
+                            o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit,
+                                               video_gen=vgen if a.video else None, teacher=teacher)
                         loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
                                 + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1))
+                        if v2t is not None:
+                            loss = loss + a.reason_weight * o["reason_sum"] / max(n_reason, 1)
+                            if "value_sum" in o:
+                                loss = loss + a.value_weight * o["value_sum"] / max(n_value, 1)
+                            for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum"):
+                                if k in o:
+                                    v2acc[k] = v2acc.get(k, 0.0) + (o[k].item() if torch.is_tensor(o[k]) else float(o[k]))
+                            v2acc["reason_ok"] = v2acc.get("reason_ok", 0.0) + o["reason_correct"]
                         if "video_sum" in o:
                             vterm = o["video_sum"] + (a.self_flow_weight * o["selfflow_sum"] if "selfflow_sum" in o else 0)
                             loss = loss + a.video_weight * vterm / max(n_vid, 1)
@@ -875,6 +995,20 @@ def main(argv=None):
                     sums["fast_ok"] += o["fast_correct"]
                     sums["dropped"] += int(b["fast_dropped"].sum())
                 losses_now.update(fast=f_sum / max(n_fast, 1), flow=fl_sum / max(n_flow, 1))
+                if v2t is not None:
+                    if n_reason:
+                        losses_now["reason"] = v2acc.pop("reason_sum", 0.0) / n_reason
+                        sums["reason_tok"] += n_reason
+                        sums["n_reason_steps"] += 1
+                        sums["reason_ok"] += v2acc.pop("reason_ok", 0.0)
+                    if n_value:
+                        losses_now["value"] = v2acc.pop("value_sum", 0.0) / n_value
+                        sums["adv"] += v2acc.pop("adv_sum", 0.0)
+                        sums["adv_sq"] += v2acc.pop("adv_sq", 0.0)
+                        sums["value_samples"] += n_value
+                        sums["n_value_steps"] += 1
+                    sums["q"] += v2acc.pop("q_sum", 0.0)
+                    v2acc.clear()
                 if use_vit:
                     losses_now["vit"] = v_sum / max(n_flow, 1)
                 if a.video and n_vid:
@@ -913,6 +1047,8 @@ def main(argv=None):
             opt.step()
             if teacher is not None:      # an EMA with a warm-up, so the teacher follows a short run too
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
+            if v2t is not None:
+                v2t.after_step(step)
             step += 1
             for k, v in losses_now.items():
                 sums[k] += v
@@ -926,6 +1062,10 @@ def main(argv=None):
                     loss_row.update(flow=round(sums["flow"] / agg["n"], 5), fast=round(sums["fast"] / agg["n"], 5))
                     if a.vit_action_loss_weight > 0:
                         loss_row["vit"] = round(sums["vit"] / agg["n"], 5)
+                    if v2t is not None:
+                        for k in ("reason", "value"):
+                            if sums[f"n_{k}_steps"]:
+                                loss_row[k] = round(sums[k] / sums[f"n_{k}_steps"], 5)
                     if a.video and vbins[1].sum():
                         loss_row["video"] = round(float(vbins[0].sum() / vbins[1].sum()), 5)
                         if teacher is not None:
@@ -939,6 +1079,13 @@ def main(argv=None):
                                  fast_dropped=round(sums["dropped"] / max(sums["robot"], 1), 4))
                 if sums["text_tok"]:
                     extra["text_acc"] = round(sums["text_ok"] / sums["text_tok"], 4)
+                if v2t is not None:
+                    if sums["reason_tok"]:
+                        extra["reason_acc"] = round(sums["reason_ok"] / sums["reason_tok"], 4)
+                    if sums["value_samples"]:
+                        m_ = sums["adv"] / sums["value_samples"]
+                        extra["advantage_std"] = round(max(sums["adv_sq"] / sums["value_samples"] - m_ * m_, 0.0) ** 0.5, 5)
+                    extra["quality_mean"] = round(sums["q"] / max(sums["robot"], 1), 4)
                 if a.video:
                     extra["grad_norm_video_parts"] = round(agg.get("gnorm_video", 0.0) / agg["n"], 4)
                     extra["video_share"] = round(sums["with_video"] / max(sums["robot"], 1), 4)

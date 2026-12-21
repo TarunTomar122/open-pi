@@ -378,8 +378,12 @@ def load_checkpoint_model(path, device, tiny=None):
     """Build the model a checkpoint was trained with and load its weights."""
     ck = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     a = ck["args"]
+    v2 = None
+    if any(a.get(k) for k in ("history", "reasoning", "value", "quality")) or int(a.get("act_dim") or V.ACT_DIM) != V.ACT_DIM:
+        import v2 as W                           # a run-v2 checkpoint also holds the v2 parts
+        v2 = W.settings_from_args(a)
     vla = V.build(a["lm"], a["stage"], weights="random", tiny=a["tiny"] if tiny is None else tiny,
-                  video=V.video_settings(a))     # a stage-3 (--video) checkpoint also holds the video parts
+                  video=V.video_settings(a), v2=v2)     # a stage-3 (--video) checkpoint also holds the video parts
     vla.load_state_dict(ck["model"], strict=True)
     return vla.to(device), ck
 

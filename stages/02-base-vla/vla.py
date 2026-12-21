@@ -239,15 +239,15 @@ class ExpertLayer(nn.Module):
 
 
 class ActionExpert(nn.Module):
-    def __init__(self, n_layers, width, heads, kv_heads, head_dim, mlp):
+    def __init__(self, n_layers, width, heads, kv_heads, head_dim, mlp, act_dim=ACT_DIM, state_dim=STATE_DIM):
         super().__init__()
         self.width = width
-        self.action_in = nn.Linear(ACT_DIM, width)
+        self.action_in = nn.Linear(act_dim, width)
         self.action_time = nn.Sequential(nn.Linear(2 * width, width), nn.SiLU(), nn.Linear(width, width))
-        self.state_in = nn.Linear(STATE_DIM, width)    # the state is also added to every action token
+        self.state_in = nn.Linear(state_dim, width)    # the state is also added to every action token
         self.layers = nn.ModuleList(ExpertLayer(width, heads, kv_heads, head_dim, mlp) for _ in range(n_layers))
         self.norm = nn.RMSNorm(width, eps=1e-6)
-        self.action_out = nn.Linear(width, ACT_DIM)
+        self.action_out = nn.Linear(width, act_dim)
         self.checkpoint = False     # recompute each layer in the backward pass (stage 3: 200 tokens, not 8)
         for m in self.modules():
             if isinstance(m, nn.Linear):
@@ -461,12 +461,13 @@ class VitActionHead(nn.Module):
     learned query attends over the 256 patch features (attention pooling, as in SigLIP's own
     pooling head), then LayerNorm and an MLP give CHUNK x ACT_DIM numbers."""
 
-    def __init__(self, width, heads=8, hidden=1024):
+    def __init__(self, width, heads=8, hidden=1024, act_dim=ACT_DIM):
         super().__init__()
+        self.act_dim = act_dim
         self.query = nn.Parameter(torch.randn(1, 1, width) * 0.02)
         self.attn = nn.MultiheadAttention(width, heads, batch_first=True)
         self.norm = nn.LayerNorm(width)
-        self.mlp = nn.Sequential(nn.Linear(width, hidden), nn.GELU(), nn.Linear(hidden, CHUNK * ACT_DIM))
+        self.mlp = nn.Sequential(nn.Linear(width, hidden), nn.GELU(), nn.Linear(hidden, CHUNK * act_dim))
         # Start near the zero action, the middle of the normalised range. Small, not zero, weights:
         # a zero last layer would pass no gradient back to the pooling or the vision encoder.
         nn.init.normal_(self.mlp[-1].weight, std=0.01)
@@ -475,34 +476,46 @@ class VitActionHead(nn.Module):
     def forward(self, feats):
         q = self.query.expand(feats.shape[0], -1, -1).to(feats.dtype)
         pooled, _ = self.attn(q, feats, feats, need_weights=False)
-        return self.mlp(self.norm(pooled[:, 0])).view(-1, CHUNK, ACT_DIM)
+        return self.mlp(self.norm(pooled[:, 0])).view(-1, CHUNK, self.act_dim)
 
 
 # ---------- The whole model ----------
 class VLA(nn.Module):
     """stage "2a": vision encoder, projector, LM. stage "2b": also the state token, the FAST parts
-    and the action expert."""
+    and the action expert. v2 (run v2 only; None in v1): the settings of v2.V2Parts (visual memory,
+    reasoning, value expert, quality input, padded multi-robot action and state); see V2.md."""
 
     def __init__(self, vision, projector, lm, expert_mlp=None, expert_width=EXPERT_WIDTH,
-                 expert_heads=EXPERT_HEADS, action_parts=False, video=None):
+                 expert_heads=EXPERT_HEADS, action_parts=False, video=None, v2=None):
         super().__init__()
         self.vision, self.projector, self.lm = vision, projector, lm
         self.action_parts = action_parts
         self.video = None
+        self.v2 = None
+        # v2 pads actions and state to a shared size; v1 keeps Bridge's 7 (the same shapes, so the
+        # same random draws as before).
+        act_dim = (v2 or {}).get("act_dim", ACT_DIM)
+        state_dim = (v2 or {}).get("state_dim", STATE_DIM)
         if action_parts:
             H = lm.width
-            self.state_lm = nn.Linear(STATE_DIM, H)
+            self.state_lm = nn.Linear(state_dim, H)
             self.fast_embed = nn.Embedding(FAST_CLASSES, H)
             self.fast_head = nn.Linear(H, FAST_CLASSES)
-            self.expert = ActionExpert(lm.n_layers, expert_width, expert_heads, lm.kv_heads, lm.head_dim, expert_mlp)
+            self.expert = ActionExpert(lm.n_layers, expert_width, expert_heads, lm.kv_heads, lm.head_dim, expert_mlp,
+                                       act_dim=act_dim, state_dim=state_dim)
             vw = vision.config.hidden_size
-            self.vit_head = VitActionHead(vw, heads=8 if vw % 8 == 0 else 1)
+            self.vit_head = VitActionHead(vw, heads=8 if vw % 8 == 0 else 1, act_dim=act_dim)
             if video is not None:
                 # Drawn from its own seed, and the global random state is put back afterwards, so
                 # every other part starts exactly as in a plain stage-2b run with the same seed.
                 with torch.random.fork_rng(devices=[]):
                     torch.manual_seed(1234)
                     self.video = VideoParts(expert_width, lm.n_layers, **video)
+            if v2 is not None:
+                from v2 import V2Parts     # here, not at the top: v2 imports this module
+                with torch.random.fork_rng(devices=[]):
+                    torch.manual_seed(4321)
+                    self.v2 = V2Parts(lm, v2, act_dim)
 
     # -- parameter groups
     def parts(self) -> dict:
@@ -519,6 +532,8 @@ class VLA(nn.Module):
                      vit_head=list(self.vit_head.parameters()))
         if self.video is not None:
             d["video"] = list(self.video.parameters())
+        if self.v2 is not None:
+            d.update(self.v2.groups())
         n_all = sum(1 for _ in self.parameters())
         assert sum(len(v) for v in d.values()) == n_all, "a parameter is in no group, or in two"
         return d
@@ -539,12 +554,14 @@ class VLA(nn.Module):
             self.projector.fc2.weight.mul_(rms / got)
             self.projector.fc2.bias.mul_(rms / got)
         if self.action_parts and "state" in which:
-            nn.init.normal_(self.state_lm.weight, std=rms / STATE_DIM ** 0.5)
+            nn.init.normal_(self.state_lm.weight, std=rms / self.state_lm.in_features ** 0.5)
             nn.init.zeros_(self.state_lm.bias)
         if self.action_parts and "fast" in which:
             nn.init.normal_(self.fast_embed.weight, std=rms)
             nn.init.normal_(self.fast_head.weight, std=0.02)
             nn.init.zeros_(self.fast_head.bias)
+        if self.v2 is not None:
+            self.v2.word_rms.fill_(rms)       # the scale of the history time embedding (no random draws)
         return rms
 
     # -- the LM's input
@@ -605,12 +622,17 @@ class VLA(nn.Module):
         out.update(self.flow_terms(ctx, b, generator, video_gen if use_video else None,
                                    teacher=teacher if self_flow else None, kv=kv))
         if vit:
-            pred = self.vit_head(feats).float()
-            err = (pred - b["actions"].float()).abs().mean(-1)
-            out["vit_sum"] = (err * b["action_mask"].float()).sum()
+            out["vit_sum"] = self.vit_terms(feats, b)
         else:
             out["vit_sum"] = h.sum() * 0
         return out
+
+    def vit_terms(self, feats, b):
+        """The ViT action head's summed l1 error over the valid chunk steps, averaged over the
+        action numbers (v2: over the valid ones only)."""
+        pred = self.vit_head(feats).float()
+        err = dim_mean((pred - b["actions"].float()).abs(), b)
+        return (err * b["action_mask"].float()).sum()
 
     def flow_terms(self, ctx, b, generator, video_gen=None, teacher=None, kv=None, tau=None, noise=None):
         actions, mask = b["actions"], b["action_mask"].float()
@@ -626,7 +648,7 @@ class VLA(nn.Module):
         has = b["has_video"].to(actions.device).bool() if video_gen is not None else None
         if video_gen is None or not bool(has.any()):
             v = self.action_velocity(ctx, x_tau, tau, b)
-            err = ((v.float() - (noise - actions)) ** 2).mean(-1)
+            err = dim_mean((v.float() - (noise - actions)) ** 2, b)
             return dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
         if bool(has.all()):
             v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
@@ -636,14 +658,16 @@ class VLA(nn.Module):
             v_v, vl = self.video_pass(_ctx_rows(ctx, iv), x_tau[iv], tau[iv], _rows(b, iv), video_gen, teacher,
                                       None if kv is None else [(k[iv], w[iv]) for k, w in kv])
             v = torch.cat([v_p, v_v.to(v_p.dtype)])[torch.argsort(torch.cat([ip, iv]))]
-        err = ((v.float() - (noise - actions)) ** 2).mean(-1)
+        err = dim_mean((v.float() - (noise - actions)) ** 2, b)
         out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
         out.update(vl)
         return out
 
     def action_velocity(self, ctx, x_tau, tau, b):
         """The action expert's velocity with no video tokens (plain 2b, or the action rows' adaptive
-        norms alone with --action-adarms)."""
+        norms alone with --action-adarms). A v2 batch zeroes the padded action numbers of the input,
+        so they never reach the robot's own numbers."""
+        x_tau = mask_dims(x_tau, b)
         if self.video is not None and self.video.action_adarms:
             return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b))[0]
         return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope)
@@ -651,6 +675,7 @@ class VLA(nn.Module):
     def video_pass(self, ctx, x_tau, tau, b, video_gen, teacher=None, kv=None):
         """One expert pass over the action and video tokens of samples that all have latents.
         Returns the action velocity and the video terms (and the self-flow term with a teacher)."""
+        x_tau = mask_dims(x_tau, b)
         vd = self.video_draws(b, video_gen, dual=teacher is not None)
         vid = self.video_inputs(b, vd, tau, keep=(self.video.student_layer,) if teacher is not None else ())
         v, extra = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid)
@@ -803,7 +828,24 @@ class _Velocity:
 
 
 KIND_TEXT, KIND_IMAGE, KIND_STATE, KIND_FAST, KIND_PAD = 0, 1, 2, 3, 4
-_ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask")
+_ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask", "action_dim_mask")
+
+
+def mask_dims(x, b):
+    """v2: zero the padded action numbers ([B, chunk, dims] x); v1 batches pass through untouched."""
+    dm = b.get("action_dim_mask")
+    return x if dm is None else x * dm.to(x.device, x.dtype)[:, None]
+
+
+def dim_mean(err, b):
+    """The mean over the last axis (the action numbers). A v2 batch pads actions from several robots
+    to one size and carries action_dim_mask [B, dims]: then only the robot's own numbers count.
+    Without it (v1), the plain mean, exactly as before."""
+    dm = b.get("action_dim_mask")
+    if dm is None:
+        return err.mean(-1)
+    dm = dm.to(err.device, err.dtype)[:, None]
+    return (err * dm).sum(-1) / dm.sum(-1).clamp(min=1)
 
 
 def _rows(b, idx):
@@ -869,10 +911,11 @@ def configs(lm_key, tiny=False):
     return lm, vision
 
 
-def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None):
+def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, v2=None):
     """weights: "hub" (pretrained LM and vision encoder, strictly checked), or "random".
     meta=True builds shapes only (to count parameters without memory or downloads).
-    video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan)."""
+    video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan).
+    v2: None (v1), or the v2.V2Parts settings (stage 2b only; v2.settings_from_args)."""
     from transformers import AutoModelForCausalLM, SiglipVisionModel
     if lm_key not in LMS:
         raise ValueError(f"unknown --lm {lm_key}; choose from {', '.join(LMS)}")
@@ -905,8 +948,11 @@ def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=No
             ew, eh, emlp = 32, lm.heads, 64
         else:
             ew, eh, emlp = EXPERT_WIDTH, EXPERT_HEADS, LMS[lm_key]["expert_mlp"]
+        if v2 is not None and tiny:
+            v2 = dict(v2, tiny=True)
         vla = VLA(vision, projector, lm, expert_mlp=emlp, expert_width=ew, expert_heads=eh,
-                  action_parts=stage == "2b", video=video if stage == "2b" else None)
+                  action_parts=stage == "2b", video=video if stage == "2b" else None,
+                  v2=v2 if stage == "2b" else None)
     if meta:
         return vla
     if tiny:
