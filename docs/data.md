@@ -287,6 +287,7 @@ Section 4 explains the join in full. This is the processing step.
   | All Bridge frames | 1,893,026 | 62.0 GB |
 
   Dropping frames 0–4 saves only 15% and loses the current-frame baseline for early frames, so we keep whole episodes.
+- **Extended to every training episode (21 December 2026):** so that stage 3 puts the video loss on every robot sample instead of padding most of them with zeros, `--all-train` keeps the subset as shards 0–72 and adds the other 25,699 training episodes as shards 73–273: 34,999 episodes, 1,187,185 frames, about 38.9 GB in all. The subset's plan stays in `plan-subset.parquet`.
 - **Input:** the JPEG store, so the policy and the video targets see the same pixels.
 - **Encode:** each frame as its own one-frame clip; pixels mapped from 0 … 255 to −1 … 1; take the mean of the latent distribution; normalise each of the 16 channels with the VAE's `latents_mean` and `latents_std`, as (z − mean) / std. A causal 3D convolution pads a one-frame clip with zero frames, so on one frame it equals a 2D convolution with the last time slice of its kernel. We run it that way: the same result (largest difference 5 × 10⁻⁶ against the stock code in 32-bit) at a third of the work, 153 instead of 436 GFLOP per frame.
 - **Precision:** float16, because the 11 GB cards have no bfloat16. On 256 laptop frames float16 gave no infinite or missing number and cost 0.001 dB of decode PSNR next to float32 [measured]. Any batch that does go non-finite is encoded again in float32 and counted in the report.

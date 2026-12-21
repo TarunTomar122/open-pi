@@ -160,6 +160,10 @@ def test_plan(root):
     assert plan["shard"].to_pylist() == [0, 0, 1, 1]
     again, _ = make_plan(Paths(root), 3, 1, 2, only_present=False)
     assert again.equals(plan)                           # every array task makes the same plan
+    # --all-train: the subset's rows and shards first, unchanged, then the other training episode.
+    full, _ = make_plan(Paths(root), 3, 1, 2, only_present=False, all_train=True)
+    assert full.slice(0, len(plan)).equals(plan)
+    assert full["split"].to_pylist().count("train") == 4 and full["shard"].to_pylist()[len(plan):] == [2]
 
 
 if __name__ == "__main__":

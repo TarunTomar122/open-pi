@@ -33,7 +33,7 @@ def ok(msg: str) -> None:
     print(f"[preflight] ok: {msg}", flush=True)
 
 
-def check_gpu(record: dict) -> None:
+def check_gpu(record: dict, min_gb: float = 16) -> None:
     import torch
 
     if not torch.cuda.is_available():
@@ -52,9 +52,9 @@ def check_gpu(record: dict) -> None:
         record["nvidia_driver"] = None
     # The name goes to the job log only, not into the saved record.
     print(f"[preflight] GPU 0: {props.name}, {mem_gb:.1f} GB, driver {record['nvidia_driver']}")
-    if mem_gb < 16:
-        fail(f"GPU has {mem_gb:.1f} GB; the reference model needs 13.6 GB in fp32 plus the "
-             "simulator. Use a 48 GB card.")
+    if mem_gb < min_gb:
+        fail(f"GPU has {mem_gb:.1f} GB, under {min_gb:g} GB; the reference model needs 13.6 GB in fp32 "
+             "plus the simulator. Use a 48 GB card.")
     ok("GPU visible with enough memory")
 
 
@@ -170,12 +170,14 @@ def main() -> None:
     ap.add_argument("--task", default="widowx_carrot_on_plate")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--no-compile", action="store_true", help="torch.compile will be off")
+    ap.add_argument("--min-gb", type=float, default=16,
+                    help="smallest card accepted (16 for the reference model; less for a policy served elsewhere)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     home = Path(os.environ.get("OPI_PC_HOME", Path.home() / "open-pi-envs" / "openpizero"))
 
     record = {"python": sys.version.split()[0]}
-    check_gpu(record)
+    check_gpu(record, args.min_gb)
     check_vulkan(record, home)
     check_compiler(record, compile_on=not args.no_compile)
     check_render(record, args.task, args.out)

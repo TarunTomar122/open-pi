@@ -130,9 +130,11 @@ SETS: list[Set] = [
     Set("bridge-latents", False, "Wan 2.1 VAE latents of Bridge frames (CC BY 4.0 data, Apache-2.0 VAE)",
         [Part("datasets/bridge_latents")], "cc-by-4.0",
         "open-π1: Bridge video latents",
-        "Wan 2.1 VAE latents (16 × 32 × 32, float16) of 314,886 frames from 9,300 whole Bridge episodes "
-        "(9,000 train, 300 validation), in 73 shards of 128 episodes (`shards/shard-NNN.npy` with a Parquet "
-        "table of episode and frame per shard, and `index.parquet` over all of them), plus the plan. "
+        "Wan 2.1 VAE latents (16 × 32 × 32, float16) of 1,187,185 frames from 34,999 whole Bridge episodes "
+        "(every one of the 34,699 stage-2 training episodes and 300 validation episodes), in 274 shards of 128 "
+        "episodes (`shards/shard-NNN.npy` with a Parquet table of episode and frame per shard, and "
+        "`index.parquet` over all of them), plus the plan. Shards 0 to 72 are the first, evenly spread "
+        "subset of 9,300 episodes (`plan-subset.parquet`). "
         "`report.json` holds the per-channel mean and standard deviation. These are the stage-3 "
         "video-prediction targets.",
         f"Step P8 ({script('p8_latents.py')}), with `Wan-AI/Wan2.1-T2V-1.3B-Diffusers` (`vae/`, Apache-2.0).",
@@ -182,6 +184,16 @@ SETS: list[Set] = [
         "actions, each with its fit report (`fit.json`).",
         f"Fit as described in [docs/data.md]({DATA_DOC}), starting from `physical-intelligence/fast`.",
         f"Base tokenizer: `physical-intelligence/fast` (Apache-2.0). Actions: {BRIDGE_CREDIT}"),
+    Set("fast-codes", False, "codes of Bridge action chunks (CC BY 4.0 data, Apache-2.0 tokenizer)",
+        [Part("derived/fast_codes")], "cc-by-4.0",
+        "open-π1: precomputed FAST codes of Bridge chunks",
+        "The FAST codes of every 8-action chunk of the stage-2 Bridge episodes (train and validation splits), "
+        "one Parquet table per split (`episode_index`, `frame_index`, `codes`) for each fitted tokenizer, with "
+        "a JSON report holding the tokenizer's fingerprint and the code lengths. Stage-2b training reads them "
+        "instead of encoding every chunk while loading.",
+        f"[`fast_codes.py`]({GH}/blob/main/stages/02-base-vla/fast_codes.py), with the tokenizers of `open-pi-fast`.",
+        f"Tokenizer: `physical-intelligence/fast` (Apache-2.0), fit on Bridge actions. Actions: {BRIDGE_CREDIT}",
+        optional=True),
     Set("join", False, "episode ids, match scores and relative paths only",
         [Part("derived/join")], "cc-by-4.0",
         "open-π1: Bridge to ECoT label join",

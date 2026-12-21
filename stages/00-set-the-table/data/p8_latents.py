@@ -61,6 +61,12 @@ Run from the repo root:
   uv run stages/00-set-the-table/data/p8_latents.py                    # every shard, then --merge
   uv run stages/00-set-the-table/data/p8_latents.py --task 2 --tasks 8 # shards 2, 10, 18, ...
   uv run stages/00-set-the-table/data/p8_latents.py --merge            # index, checks, decode sheet
+  uv run stages/00-set-the-table/data/p8_latents.py --all-train --plan-only   # extend to every train episode
+
+--all-train extends the cache to every stage-2 training episode, so that stage 3 puts the video loss
+on every robot sample. The subset above stays as it is, shards 0 ... 72; the other training
+episodes follow in episode order, 128 to a shard, from shard 73 on. The plan then holds both
+(plan.json: all_train, subset_shards), and later runs pick the flag up from plan.json by themselves.
 In a Slurm array job, --task and --tasks default to $SLURM_ARRAY_TASK_ID and $SLURM_ARRAY_TASK_COUNT,
 and the merge runs as its own job afterwards. A finished shard is skipped, so a job can simply be
 submitted again after a time limit or a failure.
@@ -135,7 +141,8 @@ def stage2_episodes(paths: Paths, only_present: bool) -> pa.Table:
     return et.append_column("n_frames", pa.array([lengths[e] for e in et["episode_index"].to_pylist()], pa.int32()))
 
 
-def make_plan(paths: Paths, n_train: int, n_val: int, shard_episodes: int, only_present: bool):
+def make_plan(paths: Paths, n_train: int, n_val: int, shard_episodes: int, only_present: bool,
+              all_train: bool = False):
     et = stage2_episodes(paths, only_present)
     rows = et.select(["episode_index", "split", "scene_group", "instruction", "n_frames"]).to_pylist()
     chosen, pool = [], {}
@@ -147,6 +154,16 @@ def make_plan(paths: Paths, n_train: int, n_val: int, shard_episodes: int, only_
     chosen.sort(key=lambda r: r["episode_index"])     # shards then read the tar files in order
     for i, r in enumerate(chosen):
         r["shard"] = i // shard_episodes
+    if all_train:
+        # Every other training episode, after the subset's shards, so the subset's rows and shards
+        # stay exactly as they were.
+        n0 = -(-len(chosen) // shard_episodes)
+        have = {r["episode_index"] for r in chosen}
+        rest = sorted((r for r in rows if r["split"] == "train" and r["episode_index"] not in have),
+                      key=lambda r: r["episode_index"])
+        for i, r in enumerate(rest):
+            r["shard"] = n0 + i // shard_episodes
+        chosen += rest
     plan = pa.Table.from_pylist(chosen, schema=pa.schema([
         ("episode_index", pa.int64()), ("split", pa.string()), ("scene_group", pa.string()),
         ("instruction", pa.string()), ("n_frames", pa.int32()), ("shard", pa.int32())]))
@@ -171,18 +188,34 @@ def disk_options(plan: pa.Table, pool: dict) -> dict:
 
 
 def load_or_write_plan(paths: Paths, args):
-    plan, pool = make_plan(paths, args.train_episodes, args.val_episodes, args.shard_episodes, args.only_present)
     d = latents_dir(paths)
     p = d / "plan.parquet"
+    if not args.all_train and (d / "plan.json").exists() and json.load(open(d / "plan.json")).get("all_train"):
+        print("plan.json says the cache covers every training episode: running with --all-train", flush=True)
+        args.all_train = True
+    plan, pool = make_plan(paths, args.train_episodes, args.val_episodes, args.shard_episodes, args.only_present,
+                           args.all_train)
+    n_sub = (min(args.train_episodes, pool["train"]["episodes"]) + min(args.val_episodes, pool["val"]["episodes"]))
+    subset_shards = -(-n_sub // args.shard_episodes)
+    write = not p.exists()
     if p.exists():
         old = pq.read_table(p)
-        if not old.equals(plan):
+        extends = args.all_train and len(old) < len(plan) and plan.slice(0, len(old)).equals(old)
+        if extends:
+            # The subset's plan is the start of this one: keep a copy of it, then write the larger plan.
+            atomic_copy(p, d / "plan-subset.parquet")
+            if (d / "plan.json").exists():
+                atomic_copy(d / "plan.json", d / "plan-subset.json")
+            write = True
+        elif not old.equals(plan):
             raise SystemExit(f"{p} exists and differs from the plan made now (other options or a new episode "
                              f"table?). Delete datasets/bridge_latents/ to start again.")
-    else:
+    if write:
         write_parquet(plan, p)    # every array task makes the same plan, so a race writes the same bytes
         atomic_write_json(d / "plan.json", dict(
             train_episodes=args.train_episodes, val_episodes=args.val_episodes, shard_episodes=args.shard_episodes,
+            all_train=bool(args.all_train),
+            subset_shards=subset_shards,
             seed=SEED, vae=VAE_REPO, vae_revision=REVISIONS[VAE_REPO], pool=pool,
             chosen={s: dict(episodes=int(pc.sum(pc.equal(plan["split"], s)).as_py()),
                             frames=int(pc.sum(plan.filter(pc.equal(plan["split"], s))["n_frames"]).as_py() or 0))
@@ -540,8 +573,14 @@ def merge(paths: Paths, plan: pa.Table, checks: Checks, args, device):
     if not args.partial:
         n_tr = int(pc.sum(pc.equal(plan["split"], "train")).as_py())
         n_va = int(pc.sum(pc.equal(plan["split"], "val")).as_py())
-        checks.check("about 9,000 train and 300 val episodes", n_tr == args.train_episodes and n_va == args.val_episodes,
-                     dict(train=n_tr, val=n_va))
+        if args.all_train:
+            pool = json.load(open(d / "plan.json"))["pool"]
+            checks.check("every training episode and 300 val episodes",
+                         n_tr == pool["train"]["episodes"] and n_va == args.val_episodes,
+                         dict(train=n_tr, val=n_va, train_pool=pool["train"]["episodes"]))
+        else:
+            checks.check("about 9,000 train and 300 val episodes",
+                         n_tr == args.train_episodes and n_va == args.val_episodes, dict(train=n_tr, val=n_va))
     cache = LatentCache(paths=paths)
     checks.check("LatentCache opens the index", len(cache.episodes()) == len(plan), len(cache.episodes()))
 
@@ -610,6 +649,8 @@ def main():
     ap.add_argument("--dtype", default="auto", choices=["auto", "float16", "float32"],
                     help="auto: float16 on a GPU, float32 on a CPU")
     ap.add_argument("--device", default=None, help="cuda, mps or cpu (default: the best available)")
+    ap.add_argument("--all-train", action="store_true",
+                    help="every stage-2 training episode: the subset's shards, then the rest from the next shard on")
     ap.add_argument("--only-present", action="store_true", help="for tests: plan only episodes the store holds")
     ap.add_argument("--partial", action="store_true", help="for tests: skip the episode-count check")
     args = ap.parse_args()

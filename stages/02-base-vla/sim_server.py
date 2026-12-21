@@ -1,0 +1,284 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "torch==2.14.1",
+#   "torchvision==0.29.1",
+#   "transformers==4.57.6",
+#   "numpy==2.5.5",
+#   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
+#   "scipy==1.18.1",
+# ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu126"
+# url = "https://download.pytorch.org/whl/cu126"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# ///
+"""Serve a stage-2 policy to the simulator over localhost (the policy half of the SimplerEnv bridge).
+
+The simulator runs in the pipeline-check environment (Python 3.10, torch 2.5, SAPIEN 2); the
+stage-2 model needs Python 3.12, torch 2.14 and transformers 4.57. They cannot share a process,
+so this server holds the model and sim_client.py drives the simulator and calls it. One call:
+
+  POST /act   body: an .npz with
+                image        [256, 256, 3] uint8, the camera frame already resized by the client
+                             (sim_eval.resize_frame: 640 x 480 squashed with cv2 Lanczos, the
+                             way the Bridge frames were made)
+                state        [7] float32, the raw Bridge state (x y z, roll pitch yaw, gripper)
+                instruction  a string
+                noise        [8, 7] float32, the starting noise of the flow (the client keys it on
+                             task, layout, seed and call number, as stage 1 does)
+              answer: an .npz with chunk_raw [8, 7] (metres, radians, gripper 0 ... 1),
+                chunk_norm [8, 7] (the model's units), state_norm [7], seconds (model time) and
+                nonfinite (how many chunk numbers were infinite or missing and were replaced)
+  GET /info   JSON: the checkpoint, its step, the precision, the stats file's hash
+
+What happens to a call is what training does to a Bridge sample (loader.BridgeFrames and
+batches.robot_example / collate): the instruction is normalised (lower case, no full stop), the
+first 6 state numbers are mapped to -1 ... 1 with stats.json's 1st-99th percentiles, the prompt is
+"[start] [64 image tokens] [end] Task: <instruction>\\n [STATE]" with the same positions, read mask
+and action positions, and the image goes through vla.prepare_image. The action expert then takes
+10 Euler steps from the noise (vla.sample_actions), and the chunk goes back to metres and radians
+with loader.Normaliser.action_inverse. The client turns that into simulator actions exactly as
+stage 1 does (sim_eval.actions_to_simpler) and executes the first 4 of the 8.
+
+The whole frame is used by default. A model trained with random crops (batches.ImageAug) can be
+evaluated on a centre crop instead with --center-crop 0.9 (the share of the area kept).
+
+Precision: on a card with bfloat16 the weights stay float32 under bfloat16 autocast, as in training.
+An 11 GB card has no bfloat16 and cannot hold the 2.8B weights in float32, so there the weights are
+cast to float16 and run under float16 autocast.
+
+Run from the repo root:
+  uv run stages/02-base-vla/sim_server.py --ckpt outputs/stage2/s2b-qwen3-1/final.pt
+  uv run stages/02-base-vla/sim_server.py --random qwen3            # random weights, for a smoke test
+  uv run stages/02-base-vla/sim_server.py --random qwen3 --tiny --self-test   # laptop check, no client
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import numpy as np
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import vla as V  # noqa: E402  (also puts the stage-0 data folder on the path)
+from batches import Prompter, collate, robot_example, to_device  # noqa: E402
+from common import REVISIONS, Paths, normalise_instruction  # noqa: E402
+from loader import Normaliser  # noqa: E402
+
+
+def video_settings(a: dict):
+    """The VideoParts settings a stage-3 (--video) checkpoint was built with; train.video_settings
+    on the saved arguments."""
+    if not a.get("video"):
+        return None
+    return dict(context=not a.get("no_video_context", False), action_adarms=a.get("action_adarms", False),
+                shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1))
+
+
+def load_model(args):
+    """(model, info) from a checkpoint, or a random stage-2b model for a smoke test."""
+    if args.random:
+        vla = V.build(args.random, "2b", weights="random", tiny=args.tiny, seed=0)
+        return vla, dict(lm=args.random, stage="2b", step=0, ckpt="random weights", tiny=args.tiny, run_id=None)
+    ck = torch.load(args.ckpt, map_location="cpu", weights_only=False, mmap=True)
+    a = ck["args"]
+    if a["stage"] != "2b":
+        raise SystemExit(f"{args.ckpt} is a stage-{a['stage']} checkpoint, which has no action expert")
+    # Built as gate.load_checkpoint_model does, with the video parts of a stage-3 run (not used at
+    # run time, but the weights load strictly); kept on the CPU until the precision is chosen.
+    vla = V.build(a["lm"], "2b", weights="random", tiny=a["tiny"], video=getattr(V, "video_settings", video_settings)(a))
+    vla.load_state_dict(ck["model"], strict=True)
+    p = Path(args.ckpt).resolve()
+    run = p.parent.parent if p.parent.name == "ckpt" else p.parent
+    return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
+                     video=bool(a.get("video")))
+
+
+class Policy:
+    def __init__(self, args):
+        t0 = time.time()
+        self.device = "cuda" if args.device == "auto" and torch.cuda.is_available() else (
+            "cpu" if args.device == "auto" else args.device)
+        prec = args.precision
+        if prec == "auto":
+            prec = ("bf16" if torch.cuda.get_device_capability()[0] >= 8 else "fp16") if self.device == "cuda" else "fp32"
+        self.precision, self.flow_steps = prec, args.flow_steps
+        vla, self.info = load_model(args)
+        if prec == "fp16":
+            vla.half()     # 11 GB cards: the float32 weights do not fit
+        self.vla = vla.to(self.device).eval()
+        self.amp = (torch.autocast(device_type=self.device.split(":")[0], enabled=False) if prec == "fp32" else
+                    torch.autocast(device_type=self.device.split(":")[0],
+                                   dtype=torch.bfloat16 if prec == "bf16" else torch.float16))
+        from transformers import AutoTokenizer
+        repo = V.LMS[self.info["lm"]]["repo"]
+        self.p = Prompter(AutoTokenizer.from_pretrained(repo, revision=REVISIONS[repo]), self.info["lm"])
+        stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
+        if not stats_file.exists():
+            raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")
+        self.norm = Normaliser(json.loads(stats_file.read_text()))
+        self.info.update(params=sum(p.numel() for p in self.vla.parameters()), precision=prec,
+                         flow_steps=self.flow_steps, stats_sha256=hashlib.sha256(stats_file.read_bytes()).hexdigest(),
+                         device=card_label(self.device), torch=torch.__version__,
+                         load_seconds=round(time.time() - t0, 1))
+        self.crop = args.center_crop
+        self.info["center_crop"] = self.crop
+        self.calls = self.nonfinite_calls = 0
+
+    @torch.no_grad()
+    def act(self, image: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray) -> dict:
+        if image.shape != (V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or image.dtype != np.uint8:
+            raise ValueError(f"image must be {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got {image.shape} {image.dtype}")
+        if noise.shape != (V.CHUNK, V.ACT_DIM):
+            raise ValueError(f"noise must be {V.CHUNK} x {V.ACT_DIM}, got {noise.shape}")
+        t0 = time.time()
+        if self.crop < 1:
+            image = center_crop(image, self.crop)
+        state = self.norm.state7(np.asarray(state_raw, np.float32).reshape(V.STATE_DIM))
+        ex = robot_example(self.p, normalise_instruction(instruction), None)
+        ex.update(image=image, state=state, actions=np.zeros((V.CHUNK, V.ACT_DIM), np.float32),
+                  action_mask=np.ones(V.CHUNK, bool), index=0, pad_id=self.p.pad_id)
+        b = to_device(collate([ex]), self.device)
+        x0 = torch.from_numpy(np.asarray(noise, np.float32))[None].to(self.device)
+        with self.amp:
+            chunk = self.vla.sample_actions(b, x0, steps=self.flow_steps)
+        norm_chunk = chunk[0].float().cpu().numpy()
+        bad = int((~np.isfinite(norm_chunk)).sum())
+        if bad:   # an overflow (float16): send the middle of the range rather than NaN, and count it
+            norm_chunk = np.nan_to_num(norm_chunk, nan=0.0, posinf=1.0, neginf=-1.0)
+            self.nonfinite_calls += 1
+        self.calls += 1
+        return dict(chunk_norm=norm_chunk, chunk_raw=self.norm.action_inverse(norm_chunk), state_norm=state,
+                    seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad))
+
+
+def center_crop(frame: np.ndarray, area: float) -> np.ndarray:
+    """The middle `area` share of the frame, resized back (bicubic, as batches.ImageAug resizes its
+    random crops). For a model trained with random crops, if the evaluation should match."""
+    from PIL import Image
+    H, W = frame.shape[:2]
+    h, w = round(H * area ** 0.5), round(W * area ** 0.5)
+    top, left = (H - h) // 2, (W - w) // 2
+    return np.asarray(Image.fromarray(frame).crop((left, top, left + w, top + h)).resize((W, H), Image.Resampling.BICUBIC))
+
+
+def card_label(device: str) -> str:
+    if device.startswith("cuda") and torch.cuda.is_available():
+        return f"{round(torch.cuda.get_device_properties(0).total_memory / 2**30)} GB card"
+    return device
+
+
+def npz_bytes(d: dict) -> bytes:
+    buf = io.BytesIO()
+    np.savez(buf, **d)
+    return buf.getvalue()
+
+
+def make_handler(policy: Policy):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"      # keep the connection open between calls
+
+        def _send(self, code, body: bytes, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/info":
+                self._send(200, json.dumps(dict(policy.info, calls=policy.calls,
+                                                     nonfinite_calls=policy.nonfinite_calls)).encode(), "application/json")
+            else:
+                self._send(404, b"not found", "text/plain")
+
+        def do_POST(self):
+            if self.path != "/act":
+                return self._send(404, b"not found", "text/plain")
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                z = np.load(io.BytesIO(self.rfile.read(n)), allow_pickle=False)
+                out = policy.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
+                self._send(200, npz_bytes(out), "application/octet-stream")
+            except Exception as e:  # noqa: BLE001 - report to the client, keep serving
+                self._send(500, f"{type(e).__name__}: {e}".encode(), "text/plain")
+                raise
+
+        def log_message(self, fmt, *a):   # one line per request is too much at 5 calls a second
+            pass
+
+    return Handler
+
+
+def self_test(policy: Policy, n=5):
+    """A few calls on a made-up frame and state, timed."""
+    rng = np.random.default_rng(0)
+    img = rng.integers(0, 256, (V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
+    state = np.array([0.30, 0.02, 0.07, 0.05, -0.10, 0.20, 1.0], np.float32)
+    times = []
+    for k in range(n):
+        out = policy.act(img, state, "Put the carrot on the plate.", rng.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32))
+        times.append(float(out["seconds"]))
+    raw = out["chunk_raw"]
+    assert raw.shape == (V.CHUNK, V.ACT_DIM) and np.isfinite(raw).all(), raw
+    assert np.all(raw[:, :6] >= policy.norm.a_lo - 1e-5) and np.all(raw[:, :6] <= policy.norm.a_hi + 1e-5)
+    print(f"self-test: {n} calls, first {times[0] * 1000:.0f} ms, then median {np.median(times[1:]) * 1000:.0f} ms; "
+          f"chunk range {out['chunk_norm'].min():.3f} ... {out['chunk_norm'].max():.3f}", flush=True)
+    return times
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--ckpt", help="a stage-2b (or stage-3) final.pt or ckpt/latest.pt")
+    g.add_argument("--random", choices=list(V.LMS), help="random weights of this LM's stage-2b model (a smoke test)")
+    ap.add_argument("--tiny", action="store_true", help="with --random: the small laptop config")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--data-root", default=None, help="for datasets/bridge_jpeg/meta/stats.json (default $OPI_DATA)")
+    ap.add_argument("--stats", default=None, help="the stats.json to use instead")
+    ap.add_argument("--device", default="auto")
+    ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp16", "fp32"])
+    ap.add_argument("--flow-steps", type=int, default=10)
+    ap.add_argument("--center-crop", type=float, default=1.0,
+                    help="share of the frame's area to keep around the middle, resized back (default 1: the whole frame)")
+    ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--self-test", action="store_true", help="time a few calls on a made-up frame and exit")
+    args = ap.parse_args()
+    torch.set_num_threads(max(1, args.threads))
+    policy = Policy(args)
+    i = policy.info
+    print(f"== policy server | {i['ckpt']} step {i['step']} | {i['lm']} | {i['params'] / 1e9:.2f}B parameters | "
+          f"{i['device']} {i['precision']} | {i['flow_steps']} flow steps | loaded in {i['load_seconds']} s", flush=True)
+    times = self_test(policy)          # also the warm-up
+    policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
+    policy.calls = policy.nonfinite_calls = 0
+    if args.self_test:
+        return
+    if policy.device.startswith("cuda"):
+        print(f"memory: {torch.cuda.max_memory_allocated() / 2**30:.1f} GB peak on the card", flush=True)
+    srv = HTTPServer((args.host, args.port), make_handler(policy))
+    print(f"serving on http://{args.host}:{args.port}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

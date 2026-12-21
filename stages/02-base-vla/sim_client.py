@@ -1,0 +1,256 @@
+"""Run a stage-2 policy in the original SimplerEnv on the four WidowX tasks, through sim_server.py.
+
+The simulator half of the bridge. It runs in the pipeline-check environment (Python 3.10, torch
+2.5, SAPIEN 2.2.2, the open-pi-zero authors' SimplerEnv fork) with stage 1's overlay on PYTHONPATH,
+and reuses stage 1's client (stages/01-noise-into-motion/policy/sim_eval.py) for everything on the
+simulator side, so stage 1 and stage 2 are scored the same way:
+  image    3rd_view_camera 640 x 480 -> 256 x 256, squashed, cv2 Lanczos (sim_eval.resize_frame)
+  state    the fork's eef_pos -> x y z, sxyz Euler angles in Bridge's top-down frame, gripper
+           opening (sim_eval.sim_state_raw); the server normalises it
+  action   the server's chunk in metres and radians -> position change as is, roll-pitch-yaw
+           change as an axis-angle vector, gripper +1 open if above 0.5 else -1
+           (sim_eval.actions_to_simpler, from open-pi-zero's Bridge adapter)
+  chunks   8 predicted, the first 4 executed, then a new call (open-pi-zero executes 4 too)
+  layouts  episode_id 0 ... 23 of simpler_env.make(task); success = the task condition at the last
+           step (60 steps, 120 for the eggplant)
+  noise    keyed on (task, layout, seed, call), the same for every model (sim_eval.noise_for)
+Only the policy call differs: it goes to the server as one small HTTP request on a kept-open
+connection (the frame, the raw state, the instruction text and the noise).
+
+Run from the repo root, with the server already started (the job script starts both):
+  $PY stages/02-base-vla/sim_client.py --server http://127.0.0.1:8765                  # 4 tasks x 24 layouts
+  $PY stages/02-base-vla/sim_client.py --server ... --tasks widowx_carrot_on_plate --episodes 3
+  $PY stages/02-base-vla/sim_client.py --server ... --full                             # 24 layouts x 3 seeds
+  python stages/02-base-vla/sim_client.py --server ... --dry-run   # stage 1's drawn stand-in, no simulator
+
+It writes results.json (with per-episode times), an .npz per episode, clips of the first episode
+of each task, under outputs/stage2/<run id>/sim/<tag>/, and, if that run has a run page folder,
+the clips and one eval line there (as sim_eval.py does); --publish then pushes the page.
+"""
+from __future__ import annotations
+
+import argparse
+import http.client
+import io
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlparse
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "stages" / "01-noise-into-motion" / "policy"))
+import sim_eval as S  # noqa: E402  (stage 1's simulator client: conversions, clips, run page)
+from common import normalise_instruction  # noqa: E402  (sim_eval put the stage-0 data folder on the path)
+
+
+class RemotePolicy:
+    """The policy behind sim_server.py, on one kept-open HTTP connection."""
+
+    def __init__(self, url: str, wait: float):
+        u = urlparse(url)
+        self.host, self.port = u.hostname, u.port or 80
+        self.conn = None
+        t0 = time.time()
+        while True:
+            try:
+                self.info = json.loads(self._request("GET", "/info"))
+                break
+            except (OSError, http.client.HTTPException):
+                self.conn = None
+                if time.time() - t0 > wait:
+                    sys.exit(f"no policy server at {url} after {wait:.0f} s")
+                time.sleep(5)
+        self.server_seconds, self.nonfinite = 0.0, 0
+
+    def _request(self, method, path, body=None):
+        if self.conn is None:
+            self.conn = http.client.HTTPConnection(self.host, self.port, timeout=600)
+        self.conn.request(method, path, body=body,
+                          headers={"Content-Type": "application/octet-stream"} if body is not None else {})
+        r = self.conn.getresponse()
+        data = r.read()
+        if r.status != 200:
+            raise RuntimeError(f"policy server: {r.status} {data[:400].decode(errors='replace')}")
+        return data
+
+    def act(self, frame256: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray):
+        buf = io.BytesIO()
+        np.savez(buf, image=np.ascontiguousarray(frame256, np.uint8), state=np.asarray(state_raw, np.float32),
+                 instruction=np.array(instruction), noise=np.asarray(noise, np.float32).reshape(8, 7))
+        z = np.load(io.BytesIO(self._request("POST", "/act", buf.getvalue())), allow_pickle=False)
+        self.server_seconds += float(z["seconds"])
+        self.nonfinite += int(z["nonfinite"]) > 0
+        return z["chunk_norm"], z["chunk_raw"], z["state_norm"]
+
+
+def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
+    """sim_eval.run_episode with the policy behind the server; the instruction goes as text."""
+    obs, _ = env.reset(options={"obj_init_options": {"episode_id": state_id}})
+    instruction = normalise_instruction(env.get_language_instruction())
+    limit = env.spec.max_episode_steps
+    frames = [S.camera_frame(obs)]
+    states, chunks, sim_actions, ever, first, step, call = [], [], [], False, None, 0, 0
+    t_policy, done, terminated, info, state0_norm = 0.0, False, False, {}, None
+    s0, n0 = policy.server_seconds, policy.nonfinite
+    while not done:
+        raw_state = S.sim_state_raw(obs["agent"]["eef_pos"])
+        t0 = time.time()
+        _, raw_chunk, state_n = policy.act(S.resize_frame(frames[-1]), raw_state, instruction,
+                                           S.noise_for(task, state_id, seed, call)[0].numpy())
+        t_policy += time.time() - t0
+        state0_norm = state_n if state0_norm is None else state0_norm
+        env_actions = S.actions_to_simpler(raw_chunk)
+        states.append(raw_state)
+        chunks.append(raw_chunk)
+        call += 1
+        for a in env_actions[:act_steps]:
+            obs, _, terminated, truncated, info = env.step(a)
+            step += 1
+            sim_actions.append(a)
+            frames.append(S.camera_frame(obs))
+            if info.get("success") and not ever:
+                ever, first = True, step
+            if truncated:
+                done = True
+                break
+        instruction = normalise_instruction(env.get_language_instruction())   # fixed in these four tasks
+    stats = {k: bool(v) for k, v in (info.get("episode_stats") or {}).items()}
+    rec = dict(task=task, instruction=instruction, state_id=state_id, eval_seed=seed,
+               success_final=bool(terminated), success_ever=ever, first_success_step=first,
+               exec_steps=step, step_limit=limit, policy_calls=call, text_source="instruction text (stage 2)",
+               episode_stats=stats, state0_raw=np.round(states[0], 5).tolist(),
+               state0_clipped_dims=int(np.sum(np.abs(state0_norm[:6]) >= 1.0)),
+               policy_seconds=round(t_policy, 2), server_seconds=round(policy.server_seconds - s0, 2),
+               nonfinite_calls=policy.nonfinite - n0)
+    traj = dict(states_raw=np.stack(states), chunks_raw=np.stack(chunks), sim_actions=np.stack(sim_actions))
+    return rec, frames, traj
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--server", default="http://127.0.0.1:8765")
+    ap.add_argument("--wait", type=float, default=1800, help="seconds to wait for the server to load its model")
+    ap.add_argument("--run-id", default=None, help="default: the checkpoint's run folder, or s2-sim-random")
+    ap.add_argument("--out", default=None, help="default outputs/stage2/<run id>/sim/<tag>")
+    ap.add_argument("--page-out", default=None, help="run page folder (default outputs/run-page)")
+    ap.add_argument("--no-page", action="store_true", help="do not touch the run page folder")
+    ap.add_argument("--publish", action="store_true", help="run tools/publish_run.sh --force on the run folder at the end")
+    ap.add_argument("--tasks", nargs="+", default=S.TASKS, choices=S.TASKS)
+    ap.add_argument("--episodes", "--states", dest="states", type=int, default=24)
+    ap.add_argument("--state-start", type=int, default=0)
+    ap.add_argument("--seeds", type=int, nargs="+", default=[0])
+    ap.add_argument("--full", action="store_true", help="24 layouts x seeds 0, 1, 2")
+    ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8")
+    ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
+                    help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
+    ap.add_argument("--max-gif-kb", type=int, default=S.SHARE_GIF_BYTES // 1000)
+    ap.add_argument("--dry-run", action="store_true", help="stage 1's drawn stand-in instead of the simulator")
+    args = ap.parse_args()
+    if args.full:
+        args.states, args.state_start, args.seeds = 24, 0, [0, 1, 2]
+    import cv2
+    cv2.setNumThreads(1)
+
+    t_start = time.time()
+    policy = RemotePolicy(args.server, args.wait)
+    info = policy.info
+    args.run_id = args.run_id or info.get("run_id") or "s2-sim-random"
+    if not S.RUN_ID_RE.match(args.run_id):
+        sys.exit(f"bad run id {args.run_id!r}: pass --run-id (lowercase letters, digits and dashes)")
+    if args.dry_run:
+        make_env = S.FakeEnv
+    else:
+        import simpler_env
+        make_env = simpler_env.make
+    step = int(info["step"])
+    tag = f"step{step:06d}-{'full' if args.full else 'quick'}" + ("-dry-run" if args.dry_run else "")
+    out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
+    out.mkdir(parents=True, exist_ok=True)
+    states = list(range(args.state_start, args.state_start + args.states))
+    sim_name = "drawn stand-in, not a simulator (dry run)" if args.dry_run else "original SimplerEnv"
+    ck = f"{step / 1000:g}k" if step >= 1000 else str(step)
+    meta = f"open-π1 · stage 2 · ckpt {ck} · layout {{sid}}" + (" · stand-in" if args.dry_run else "")
+    print(f"== stage-2 sim eval | run {args.run_id} | {info['ckpt']} step {step} | server {info['device']} "
+          f"{info['precision']}, warm call {info.get('warm_call_ms')} ms | {len(args.tasks)} tasks x {len(states)} "
+          f"layouts x seeds {args.seeds} | act {args.act_steps} of 8 | {info['flow_steps']} flow steps | {sim_name} | "
+          f"out {out}", flush=True)
+
+    episodes, clips, task_meta = [], [], {}
+    for task in args.tasks:
+        env = make_env(task)
+        uw = env.unwrapped
+        task_meta[task] = dict(step_limit=env.spec.max_episode_steps, control_mode=getattr(uw, "control_mode", None),
+                               control_freq=getattr(uw, "control_freq", getattr(uw, "_control_freq", None)),
+                               sim_freq=getattr(uw, "sim_freq", getattr(uw, "_sim_freq", None)))
+        for seed in args.seeds:
+            for sid in states:
+                t0 = time.time()
+                rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps)
+                if rec["instruction"] != S.INSTRUCTIONS[task]:
+                    print(f"warning: {task} instruction is '{rec['instruction']}', expected '{S.INSTRUCTIONS[task]}'", flush=True)
+                rec["sim_seconds"] = round(time.time() - t0 - rec["policy_seconds"], 2)
+                name = f"{S.SHORT[task]}-s{sid:02d}-seed{seed}-{'ok' if rec['success_final'] else 'fail'}"
+                m = meta.format(sid=sid)
+                (out / task).mkdir(parents=True, exist_ok=True)
+                if args.videos == "all":
+                    S.write_mp4(S.episode_frames(frames, rec, m, 640), out / task / f"{name}.mp4")
+                    rec["video"] = f"{task}/{name}.mp4"
+                np.savez_compressed(out / task / f"{name}.npz", **traj)
+                if not any(c["task"] == task for c in clips):
+                    clips.append(S.make_clips(frames, rec, m, out, task, args))
+                rec["seconds"] = round(time.time() - t0, 1)
+                episodes.append(rec)
+                print(f"{task} layout {sid:2d} seed {seed}: {'SUCCESS' if rec['success_final'] else 'fail'} "
+                      f"(ever {rec['success_ever']}, first {rec['first_success_step']}) | {rec['exec_steps']} steps, "
+                      f"{rec['policy_calls']} calls | policy {rec['policy_seconds']} s (model {rec['server_seconds']} s), "
+                      f"simulator {rec['sim_seconds']} s, total {rec['seconds']} s", flush=True)
+        env.close()
+
+    # The summary in sim_eval's format, so the run page reads it the same way.
+    pol = SimpleNamespace(ckpt_name=info["ckpt"], step=step, params=info["params"], stats_sha256=info["stats_sha256"])
+    sargs = SimpleNamespace(**vars(args), flow_steps=info["flow_steps"], precision=info["precision"], device="cpu")
+    summary = S.summarise(sargs, pol, episodes, task_meta, clips, tag, sim_name, time.time() - t_start)
+    summary["card"] = info["device"]
+    summary["protocol"]["policy"] = (f"stage-2 model behind sim_server.py on localhost ({info['lm']}, "
+                                     f"{info['precision']}); the client sends the 256 x 256 frame, the raw state, "
+                                     "the instruction text and the noise")
+    summary["protocol"]["state"] = "eef_pos -> xyz, sxyz Euler of R @ DEFAULT_ROT.T, gripper opening; normalised by the server"
+    summary["server"] = {k: info.get(k) for k in ("lm", "precision", "torch", "warm_call_ms", "load_seconds", "video")}
+    summary["nonfinite_calls"] = int(sum(e["nonfinite_calls"] for e in episodes))
+    if summary["nonfinite_calls"]:
+        print(f"warning: {summary['nonfinite_calls']} policy calls gave infinite or missing numbers (replaced)", flush=True)
+    secs = np.array([e["seconds"] for e in episodes]) if episodes else np.zeros(1)
+    summary["timing"] = dict(
+        seconds_per_episode_mean=round(float(secs.mean()), 2), seconds_per_episode_max=round(float(secs.max()), 2),
+        policy_seconds_per_call=round(sum(e["policy_seconds"] for e in episodes) / max(1, sum(e["policy_calls"] for e in episodes)), 4),
+        model_seconds_per_call=round(sum(e["server_seconds"] for e in episodes) / max(1, sum(e["policy_calls"] for e in episodes)), 4),
+        simulator_seconds_per_step=round(sum(e["sim_seconds"] for e in episodes) / max(1, sum(e["exec_steps"] for e in episodes)), 4))
+    S._write_json(out / "results.json", dict(summary, episodes=episodes))
+    t = summary["timing"]
+    print("== success at the last step: " + ", ".join(f"{S.SHORT[k]} {v['success']:.3f}" for k, v in summary["tasks"].items())
+          + f" | mean {summary['mean_success']:.3f} | {summary['wall_seconds'] / 60:.1f} min | {out / 'results.json'}", flush=True)
+    print(f"== timing: {t['seconds_per_episode_mean']} s per episode (max {t['seconds_per_episode_max']}), policy call "
+          f"{t['policy_seconds_per_call'] * 1000:.0f} ms (model {t['model_seconds_per_call'] * 1000:.0f} ms), simulator "
+          f"{t['simulator_seconds_per_step'] * 1000:.0f} ms per step", flush=True)
+
+    if args.no_page:
+        return
+    run_dir = Path(args.page_out or REPO / "outputs" / "run-page") / "runs" / args.run_id
+    if not (run_dir / "run.json").exists():
+        print(f"note: no run page folder at {run_dir}; the clips stay in {out}", flush=True)
+        return
+    S.update_run_page(run_dir, step, summary, [c for c in clips if c.get("page_gif")], tag)
+    print(f"run page updated: {sum(1 for c in clips if c.get('page_gif'))} clips, sim-eval-{tag}.json", flush=True)
+    if args.publish:
+        S.publish(run_dir)
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    main()
