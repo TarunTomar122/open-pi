@@ -3,7 +3,7 @@
 It writes the same files as the stage-0 pipeline, in the same formats, so the real loaders
 (stages/00-set-the-table/data/loader.py and imagetext_loader.py) read it unchanged:
 
-  datasets/bridge_jpeg/meta/episode_table.parquet, meta/stats.json
+  datasets/bridge_jpeg/meta/episode_table.parquet, meta/stats.json, meta/text_siglip2_base.{npy,parquet}
   datasets/bridge_jpeg/data/chunk-000.parquet, frames/chunk-000.tar   Bridge-like episodes
   derived/imagetext/index.parquet, images/smoke.tar                    image-text records
   derived/imagetext/records/d7/shard-00{0,1}.parquet, images/d7.tar    two extra Bridge grounding
@@ -34,7 +34,7 @@ from PIL import Image, ImageDraw
 COLOURS = {"red": (200, 40, 40), "green": (40, 160, 60), "blue": (40, 70, 200), "yellow": (220, 200, 40)}
 OBJECTS = ["block", "cup", "sponge"]
 INSTRUCTIONS = ["put the {c} {o} on the plate", "move the {c} {o} to the left", "pick up the {c} {o}"]
-VERSION = 3
+VERSION = 5
 LATENT_EPISODES = dict(train=16, val=2)
 
 
@@ -106,6 +106,15 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
                              "shard": pa.array(np.zeros(len(lat_index), np.int32)),
                              "row": pa.array(np.arange(len(lat_index), dtype=np.int64))}), lat / "index.parquet")
     pq.write_table(pa.table({k: [r[k] for r in eps] for k in eps[0]}), store / "meta" / "episode_table.parquet")
+    # The instruction text embeddings of stage 0, P7 (768 random numbers per instruction, from their own
+    # generator so the rest of the root is unchanged). The first training instruction is left out on
+    # purpose, so its frames exercise the ViT head's null vector.
+    left_out = sorted({r["instruction"] for r in eps if r["split"] == "train"})[0]
+    texts = sorted({r["instruction"] for r in eps} - {left_out})
+    np.save(store / "meta" / "text_siglip2_base.npy",
+            np.random.default_rng(seed + 7).normal(0, 1, (len(texts), 768)).astype(np.float32))
+    pq.write_table(pa.table({"row": pa.array(range(len(texts)), pa.int32()), "instruction": texts}),
+                   store / "meta" / "text_siglip2_base.parquet")
     st = np.stack([r["state"] for r in rows])
     ac = np.stack([r["action"] for r in rows])
     pq.write_table(pa.table({

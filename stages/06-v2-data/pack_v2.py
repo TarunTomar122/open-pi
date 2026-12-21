@@ -55,7 +55,7 @@ import convert  # noqa: E402
 from common import JPEG_QUALITY, JPEG_SUBSAMPLING, atomic_write_json, data_root, normalise_instruction, write_parquet  # noqa: E402
 from lerobot_io import LeRobotSet, column, decode_range  # noqa: E402
 from sources import (ACT_DIM, CHUNK, EMBODIMENTS, IMAGE_SIZE, MODEL_HZ, PAST_SECONDS, SOURCES, STATE_DIM,  # noqa: E402
-                     manifest_rows, source_step, tag_of)
+                     manifest_rows, set_camera, source_step, tag_of)
 
 FORMAT = "open-pi v2 frame store 1"
 SHARD_FRAMES = 40_000            # stored frames per shard, about 0.8 GB of JPEG
@@ -93,9 +93,10 @@ def list_units(src, raw: Path, max_episodes: int | None) -> list[dict]:
     """Every episode worth packing, in a fixed order, with its instruction(s)."""
     units = []
     for set_name, root, robot in set_roots(src, raw):
-        ds = LeRobotSet(root, cameras=(src.camera,))
+        cam = set_camera(src, set_name)               # community sets: the manifest's main_camera
+        ds = LeRobotSet(root, cameras=(cam,))
         step = source_step(src, ds.fps)
-        eps = [e for e in ds.episodes if ds.available(e["episode_index"], src.camera)]
+        eps = [e for e in ds.episodes if ds.available(e["episode_index"], cam)]
         if max_episodes:
             eps = eps[:max_episodes]
         if src.kind == "lerobot_v3":                 # DROID: success flag and the three instructions
@@ -113,8 +114,9 @@ def list_units(src, raw: Path, max_episodes: int | None) -> list[dict]:
                 texts = list(dict.fromkeys(normalise_instruction(r[c] or "") for c in DROID_TEXT))
                 texts = [x for x in texts if x]
                 if texts:
-                    units.append(dict(set=set_name, root=str(root), robot=robot, src_episode=e["episode_index"],
-                                      length=e["length"], fps=ds.fps, step=step, instructions=texts))
+                    units.append(dict(set=set_name, root=str(root), robot=robot, camera=cam,
+                                      src_episode=e["episode_index"], length=e["length"], fps=ds.fps, step=step,
+                                      instructions=texts))
         else:
             task_text = tasks_v2(root)
             for e in eps:
@@ -124,8 +126,9 @@ def list_units(src, raw: Path, max_episodes: int | None) -> list[dict]:
                 ti = int(t["task_index"][0].as_py()) if len(t) else -1
                 text = normalise_instruction(task_text.get(ti) or (e["tasks"][0] if e["tasks"] else ""))
                 if text:
-                    units.append(dict(set=set_name, root=str(root), robot=robot, src_episode=e["episode_index"],
-                                      length=e["length"], fps=ds.fps, step=step, instructions=[text]))
+                    units.append(dict(set=set_name, root=str(root), robot=robot, camera=cam,
+                                      src_episode=e["episode_index"], length=e["length"], fps=ds.fps, step=step,
+                                      instructions=[text]))
     for u in units:
         key = f"{src.name}/{u['set']}/{u['src_episode']}"
         u["split"] = split_of(key)
@@ -138,6 +141,11 @@ def make_plan(src, raw: Path, out: Path, max_episodes: int | None) -> dict:
     path = out / "meta" / "plan.json"
     if path.exists():
         plan = json.load(open(path))
+        stale = [u["set"] for s in plan["shards"] for u in s
+                 if u.get("camera", src.camera) != set_camera(src, u["set"])]
+        if stale:
+            raise SystemExit(f"{path}: the camera of {len(stale)} episodes (first: {stale[0] or src.name}) differs "
+                             "from the manifest's; delete the store and pack again")
         if plan["max_episodes"] == max_episodes:
             return plan
         raise SystemExit(f"{path} was made with --max-episodes {plan['max_episodes']}; delete the store to change it")
@@ -162,7 +170,7 @@ def pack_episode(job):
     """In a worker process: read one episode's table, convert it, decode its grid frames to JPEG."""
     name, u = job
     src = SOURCES[name]
-    ds = LeRobotSet(u["root"], cameras=(src.camera,))
+    ds = LeRobotSet(u["root"], cameras=(u.get("camera", src.camera),))
     ep, step, L = u["src_episode"], u["step"], u["length"]
     try:
         if name == "droid":
@@ -178,7 +186,7 @@ def pack_episode(job):
                 state, action = convert.so100(S, A, step)
             else:
                 state, action = convert.ipec_delta(S, A, step, name)
-        path, t0 = ds.video(ep, src.camera)
+        path, t0 = ds.video(ep, u.get("camera", src.camera))
         frames = convert.grid(L, step)
         try:
             imgs = decode_range(path, t0, L, ds.fps, IMAGE_SIZE, keep=frames)
@@ -286,6 +294,7 @@ def finalize(src, out: Path, plan: dict):
             if n != u["n_rows"]:
                 raise SystemExit(f"shard {k} episode {u['episode']}: {n} rows, expected {u['n_rows']}")
             rows.append(dict(episode=u["episode"], set=u["set"], robot=u["robot"], tag=tag_of(src.name, u["robot"]),
+                             camera=u.get("camera", src.camera),
                              src_episode=u["src_episode"], length=u["length"],
                              fps=u["fps"], step=u["step"], n_rows=n, shard=k, split=u["split"],
                              stats_key=u["stats_key"], instruction=u["instructions"][0],
@@ -294,7 +303,8 @@ def finalize(src, out: Path, plan: dict):
     bad = sum(len(r["bad_episodes"]) for r in reports)
     frames = sum(r["frames"] for r in reports)
     info = dict(format=FORMAT, source=src.name, repo=src.repo, revision=src.revision, licence=src.licence,
-                embodiment=src.embodiment, embodiment_id=EMBODIMENTS[src.embodiment], camera=src.camera,
+                embodiment=src.embodiment, embodiment_id=EMBODIMENTS[src.embodiment],
+                camera=src.camera if src.kind != "community" else "per set (episodes.parquet)",
                 action=src.action, horizon=src.horizon, model_hz=MODEL_HZ, chunk=CHUNK, past_seconds=PAST_SECONDS,
                 image_size=IMAGE_SIZE, jpeg_quality=JPEG_QUALITY, jpeg_subsampling=JPEG_SUBSAMPLING,
                 dim_mask=convert.DIM_MASK[src.embodiment], state_angles=convert.STATE_ANGLES[src.embodiment],

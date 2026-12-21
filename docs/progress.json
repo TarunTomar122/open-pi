@@ -11,7 +11,7 @@
   ],
   "updated": "2026-12-21",
   "current": 2,
-  "next": "v1: run the short warm-up (2a) on a Google Colab GPU now, then a short pilot of 2b, then score it in the simulator. Meanwhile we write the first batch of the reasoning dataset.",
+  "next": "v1: run the short warm-up (2a) as soon as our training GPU is up, then train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the first batch of the reasoning dataset.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -155,9 +155,10 @@
         {
           "name": "Build the image-text data, now led by robot scenes: about 2M questions on Bridge frames plus up to 1M from other robots and rooms.",
           "weight": 2.5,
-          "status": "doing",
-          "note": "The first 0.9M set is built. A second detector checks the Bridge boxes.",
-          "progress": 0.9
+          "status": "done",
+          "note": "About 1.01M training records with 2.5M questions and answers, every Bridge box checked by a second detector, and all of it backed up on Hugging Face. Three of the other-robot sources came out smaller than planned after filtering (RoboPoint 87k, RefSpatial 86k, LIBERO 23k), which still leaves about 196k records from other robots.",
+          "progress": 1.0,
+          "date": "2026-12-21"
         },
         {
           "name": "Sped up the training code: the gate check now answers about 4 to 9 times faster with the same answers, action codes are precomputed, and robot frames get light crop and colour changes in training.",
@@ -246,7 +247,8 @@
           "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
           "weight": 3,
           "status": "doing",
-          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate."
+          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. The first batch of about 5,000 episodes is being written now, at about 100 multi-step sequences an hour.",
+          "progress": 0.3
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -375,5 +377,338 @@
       "from": 4,
       "to": 6
     }
-  ]
+  ],
+  "plan": {
+    "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first.",
+    "days": 14,
+    "now": "Stage 2a is next: it starts the moment we get a GPU. Meanwhile the reasoning labels are being written.",
+    "open": "2a",
+    "lanes": [
+      {
+        "label": "GPU · run v1 · one robot (Bridge, WidowX)",
+        "blocks": [
+          {
+            "k": "2a",
+            "from": 1,
+            "to": 1,
+            "cls": "v1",
+            "title": "2a",
+            "sub": "VLM warm-up",
+            "detail": {
+              "title": "Stage 2a · teach the LLM to see",
+              "when": "day 1 · 2,000 steps",
+              "from": "Qwen3-1.7B-Base, which has only seen text, and SigLIP 2, a ready-made image encoder. Nothing trained by us yet.",
+              "want": "To join the two and train on about 1M image–question–answer records, so the language model learns to answer questions about robot scenes. Both runs start from this checkpoint.",
+              "specs": [
+                [
+                  "model",
+                  "Qwen3-1.7B-Base + SigLIP 2 (256 px)"
+                ],
+                [
+                  "data",
+                  "1.0M image–text records, 2.5M Q&A"
+                ],
+                [
+                  "schedule",
+                  "projector first, LLM unfrozen at step 400"
+                ],
+                [
+                  "image",
+                  "64 tokens per 256 px frame"
+                ]
+              ],
+              "pass": "at step 400, answers on held-out pictures beat the step-0 baseline, or we stop and fix it"
+            },
+            "status": "next",
+            "status_note": "starts when we get a GPU"
+          },
+          {
+            "k": "2b",
+            "from": 2,
+            "to": 4,
+            "cls": "v1b",
+            "title": "2b · joint VLA",
+            "sub": "flow + FAST, KI · 5k → eval → 30k",
+            "detail": {
+              "title": "Stage 2b · the joint VLA run",
+              "when": "days 2–4 · 5k → ~30k steps",
+              "from": "The 2a checkpoint, if it passes the gate. It can answer questions about Bridge scenes but has never output an action.",
+              "want": "To teach it to turn a camera image and an instruction into arm moves on Bridge. At 5k steps we get its first simulator score and check that its actions change when we swap the instruction. If both look right, we train on to about 30k. Knowledge insulation is meant to protect what 2a learned; the image-text validation loss tells us if it does.",
+              "specs": [
+                [
+                  "actions",
+                  "flow matching, the next 8 moves at 5 Hz"
+                ],
+                [
+                  "tokens",
+                  "FAST, scale 10, ≤32 codes"
+                ],
+                [
+                  "KI",
+                  "stop-gradient on the shared KV"
+                ],
+                [
+                  "batch",
+                  "256 (micro-batch 64)"
+                ],
+                [
+                  "eval",
+                  "SimplerEnv WidowX at 5k"
+                ],
+                [
+                  "check",
+                  "swap the instruction or image, actions must change"
+                ]
+              ],
+              "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k"
+            },
+            "status": "todo"
+          },
+          {
+            "k": "3",
+            "from": 5,
+            "to": 6,
+            "cls": "v1c",
+            "title": "3 · + video",
+            "sub": "Wan 2.1 latents, matched steps",
+            "detail": {
+              "title": "Stage 3 · add video prediction",
+              "when": "days 5–6 · same steps as 2b",
+              "from": "The same 2a checkpoint, with 2b's score as the bar to beat.",
+              "want": "To train the same recipe for the same number of steps, with one extra target: what the camera will see 1 s and 2 s later. Comparing it with 2b tells us whether this target helps.",
+              "specs": [
+                [
+                  "target",
+                  "Wan 2.1 VAE latents of frames +1 s and +2 s"
+                ],
+                [
+                  "attention",
+                  "video sees actions, never the reverse"
+                ],
+                [
+                  "init",
+                  "the same 2a checkpoint as 2b"
+                ],
+                [
+                  "inference",
+                  "no video at run time, same speed"
+                ]
+              ],
+              "pass": "same or better SimplerEnv score than 2b at the same step count"
+            },
+            "status": "todo"
+          },
+          {
+            "k": "ro",
+            "from": 7,
+            "to": 7,
+            "cls": "rl",
+            "title": "RO",
+            "sub": "rollouts",
+            "detail": {
+              "title": "Rollouts · practice in the simulator",
+              "when": "day 7",
+              "from": "The best v1 model, 2b or 3.",
+              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, as training data for v2's value expert. The practice tasks are still to write: the simulator has only the four WidowX test tasks so far.",
+              "specs": [
+                [
+                  "policy",
+                  "best of 2b and 3"
+                ],
+                [
+                  "output",
+                  "episodes with success or fail"
+                ],
+                [
+                  "used by",
+                  "the v2 value expert"
+                ],
+                [
+                  "place",
+                  "SimplerEnv, WidowX tasks"
+                ]
+              ],
+              "pass": "enough wins and fails on each task to train a value head on"
+            },
+            "status": "todo"
+          }
+        ]
+      },
+      {
+        "label": "GPU · run v2 · every π1 idea, several robots",
+        "blocks": [
+          {
+            "k": "v2",
+            "from": 8,
+            "to": 13,
+            "cls": "v2",
+            "title": "v2 · 2.67B · from the 2a checkpoint",
+            "sub": "4 robots · 5-frame memory · reasoning chain · value expert · ~1.9× the cost of 2b",
+            "detail": {
+              "title": "Run v2 · all of π1 in one model",
+              "when": "days 8–13",
+              "from": "The 2a checkpoint again, plus everything v1 told us: which settings worked and whether video helped. It also uses the rollouts, the reasoning labels and the multi-robot data.",
+              "want": "One run with every π1 idea switched on, compared with v1 on the same WidowX tasks.",
+              "specs": [
+                [
+                  "robots",
+                  "WidowX, Google, Franka, SO-100; actions padded to 32 dims"
+                ],
+                [
+                  "memory",
+                  "5 past frames at 1 s, pooled to 16 tokens each (144 image tokens)"
+                ],
+                [
+                  "reasoning",
+                  "memory → think → subtask → motion → FAST"
+                ],
+                [
+                  "value",
+                  "154M expert, C51 201 bins, TD at t+0.8 s"
+                ],
+                [
+                  "quality",
+                  "success token from step 3000"
+                ],
+                [
+                  "cost",
+                  "~1.9× 2b, micro-batch 32"
+                ]
+              ],
+              "pass": "beats v1 on the WidowX tasks and does not fall apart on the other robots"
+            },
+            "status": "todo"
+          },
+          {
+            "k": "ev",
+            "from": 14,
+            "to": 14,
+            "cls": "end",
+            "title": "final",
+            "sub": "evals, release",
+            "detail": {
+              "title": "Final evals and release",
+              "when": "day 14",
+              "from": "Every checkpoint from both runs.",
+              "want": "The full simulator test on each one, with the weights, code, data and curves uploaded.",
+              "specs": [
+                [
+                  "evals",
+                  "full SimplerEnv suite"
+                ],
+                [
+                  "models",
+                  "2b, 3, v2"
+                ],
+                [
+                  "release",
+                  "weights, code, data, curves"
+                ],
+                [
+                  "license",
+                  "Apache 2.0"
+                ]
+              ],
+              "pass": "every checkpoint scored and uploaded"
+            },
+            "status": "todo"
+          }
+        ]
+      },
+      {
+        "label": "Off the GPU · CPU jobs and an LLM API",
+        "blocks": [
+          {
+            "k": "rs",
+            "from": 1,
+            "to": 6,
+            "cls": "side",
+            "title": "Reasoning labels",
+            "sub": "~24k chains · open 397B model",
+            "detail": {
+              "title": "Reasoning labels for v2",
+              "when": "days 1–6, off the GPU",
+              "from": "Bridge episodes and the object boxes from our detector.",
+              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. The first batch of about 5,000 episodes is running now.",
+              "specs": [
+                [
+                  "chains",
+                  "~24k (≈36k episodes)"
+                ],
+                [
+                  "speed",
+                  "~100 chains per hour"
+                ],
+                [
+                  "fallback",
+                  "an open 27B model on the GPU between stages"
+                ],
+                [
+                  "checks",
+                  "format check and re-check of each reply"
+                ]
+              ],
+              "pass": "labels done and checked before v2 starts on day 8"
+            },
+            "status": "now",
+            "progress": 0.05,
+            "status_note": "first batch running"
+          },
+          {
+            "k": "dt",
+            "from": 3,
+            "to": 7,
+            "cls": "side",
+            "title": "v2 data",
+            "sub": "fetch ~25 h · pack ~13 h → JPEG shards",
+            "detail": {
+              "title": "Multi-robot data for v2",
+              "when": "days 3–7, off the GPU",
+              "from": "Our list of sources and the 929 checked SO-100 sets.",
+              "want": "To download, convert and pack all of it, tested and ready before v2 starts.",
+              "specs": [
+                [
+                  "sources",
+                  "Fractal, BC-Z, Taco Play, DROID, 929 SO-100 sets"
+                ],
+                [
+                  "disk",
+                  "~920 GB peak, ~615 GB final"
+                ],
+                [
+                  "format",
+                  "JPEG shards, 32-dim actions + masks"
+                ],
+                [
+                  "FAST",
+                  "one shared tokenizer, refit on all robots"
+                ]
+              ],
+              "pass": "packed, stats computed and loader tested before day 8"
+            },
+            "status": "ready",
+            "status_note": "code ready, download waits for the GPU machine"
+          }
+        ]
+      }
+    ],
+    "milestones": [
+      {
+        "day": 1,
+        "text": "gate\n@400"
+      },
+      {
+        "day": 2,
+        "text": "first\nsim score"
+      },
+      {
+        "day": 6.5,
+        "text": "3 vs 2b"
+      },
+      {
+        "day": 14,
+        "text": "open\nrelease"
+      }
+    ]
+  }
 }

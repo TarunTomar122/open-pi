@@ -53,8 +53,9 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from convert import wrap  # noqa: E402
-from sources import CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES  # noqa: E402
+from convert import GRIPPER_ACTION, GRIPPER_STATE, wrap  # noqa: E402
+from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
+                     label_mode, manifest_rows, set_camera)
 
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
 FUTURE_SECONDS = (1, 2)
@@ -99,7 +100,8 @@ class ShardStore:
 
 class Normaliser:
     """One statistics entry of stats.json (stats_v2.py). A class, not closures, so it can be sent to
-    DataLoader workers."""
+    DataLoader workers. A community set whose gripper value falls as the jaws open
+    (sources.gripper_low_open) has its scaled gripper turned over, so 1 = open on every set."""
 
     def __init__(self, stats: dict, key: str):
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
@@ -109,6 +111,7 @@ class Normaliser:
         self.center = np.array(e["state_center"], np.float32)
         self.angles = list(stats["state_angles"])
         self.grip_a, self.grip_s = stats["gripper_action"], stats["gripper_state"]
+        self.flip = gripper_low_open(key)
 
     @staticmethod
     def _scale(x, lo, hi):
@@ -127,6 +130,8 @@ class Normaliser:
         s[..., :6] = self._scale(s[..., :6], self.s_lo[:6], self.s_hi[:6])
         if self.grip_s == "minmax":
             s[..., 6] = self._unit(s[..., 6], self.s_lo[6], self.s_hi[6])
+            if self.flip:
+                s[..., 6] = 1 - s[..., 6]
         return s
 
     def action(self, a):
@@ -134,6 +139,8 @@ class Normaliser:
         a[..., :6] = self._scale(a[..., :6], self.a_lo[:6], self.a_hi[:6])
         if self.grip_a == "minmax":
             a[..., 6] = self._unit(a[..., 6], self.a_lo[6], self.a_hi[6])
+            if self.flip:
+                a[..., 6] = 1 - a[..., 6]
         return a
 
     def action_inverse(self, a):
@@ -142,6 +149,8 @@ class Normaliser:
         a = np.array(a, np.float32, copy=True)
         a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi[:6] - self.a_lo[:6]) + self.a_lo[:6]
         g = np.clip(a[..., 6], 0, 1)
+        if self.grip_a == "minmax" and self.flip:
+            g = 1 - g
         a[..., 6] = g * (self.a_hi[6] - self.a_lo[6]) + self.a_lo[6] if self.grip_a == "minmax" else g
         return a
 
@@ -164,19 +173,49 @@ class V2Frames:
     root:    the store root (default $OPI_DATA/datasets/v2)
     prev:    optional {episode: previous episode} for chains: past frames that fall before an
              episode's start come from the end of its predecessor
+    labels:  community sets only: "off", "drop" or "strict" (sources.label_mode; default
+             $OPI_V2_LABELS, else "drop"): episodes whose instruction is unusable are left out
     """
 
     def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
                  chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=FUTURE_SECONDS,
-                 prev: dict[int, int] | None = None):
+                 prev: dict[int, int] | None = None, labels: str | None = None):
         self.dir = Path(root if root is not None else store_root()) / source
         self.info = json.load(open(self.dir / "meta" / "info.json"))
+        emb = self.info["embodiment"]
+        if (self.info.get("gripper_state"), self.info.get("gripper_action")) != (GRIPPER_STATE[emb], GRIPPER_ACTION[emb]):
+            # A store packed before a change of the gripper conversion (Taco Play's state gripper,
+            # 21 December): its numbers mean something else; pack it again (and run stats_v2.py).
+            raise RuntimeError(f"{self.dir} was packed with gripper {self.info.get('gripper_state')}/"
+                               f"{self.info.get('gripper_action')}, the code now gives {GRIPPER_STATE[emb]}/"
+                               f"{GRIPPER_ACTION[emb]}: pack {source} again")
         self.source, self.chunk_len, self.normalise = source, chunk_len, normalise
         self.embodiment_id = EMBODIMENTS[self.info["embodiment"]]
         self.horizon = int(self.info["horizon"])
         self.dim_mask = np.array(self.info["dim_mask"], bool)
         et = pq.read_table(self.dir / "meta" / "episodes.parquet")
+        if SOURCES[source].kind == "community":
+            # A store packed before the camera check (21 December) holds the wrist view of some sets and
+            # sets the manifest now leaves out: pack it again. (Sets the manifest does not list pass.)
+            src = SOURCES[source]
+            keep = {r["set"]: r["keep"] for r in manifest_rows(source, keep_only=False)}
+            cams = et["camera"].to_pylist() if "camera" in et.column_names else [src.camera] * len(et)
+            stale = sorted({st for st, c in zip(et["set"].to_pylist(), cams)
+                            if st in keep and (keep[st] != "yes" or c != set_camera(src, st))})
+            if stale:
+                raise RuntimeError(f"{self.dir}: {len(stale)} sets (first: {stale[0]}) were packed from a camera or a "
+                                   f"set the manifest no longer uses: pack {source} again")
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
+        self.label_drops: dict[str, int] = {}
+        if SOURCES[source].kind == "community" and label_mode(labels) != "off" and len(et):
+            why = [label_dropped(t, st, labels) for t, st in zip(et["instruction"].to_pylist(), et["set"].to_pylist())]
+            for w in why:
+                if w:
+                    self.label_drops[w] = self.label_drops.get(w, 0) + 1
+            et = et.filter(pa.array([w is None for w in why]))
+            if self.label_drops:
+                print(f"{source} ({split}): {sum(self.label_drops.values())} episodes left out for their instruction "
+                      f"({', '.join(f'{k} {v}' for k, v in sorted(self.label_drops.items()))})", flush=True)
         if len(et) == 0:
             raise ValueError(f"{self.dir}: no {split} episodes")
         eps = et["episode"].to_numpy().tolist()

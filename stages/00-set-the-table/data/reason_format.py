@@ -197,7 +197,8 @@ def validate(reply: dict, expect: dict) -> list[str]:
             if not st.strip() or "{" in st or re.search(r"\d", st) or over(words(st), "object_state"):
                 err.append(f"{sid} memory state of {o.get('name')!r}: 1-{LIMITS['object_state']} words, no braces, no digits")
         # Done steps stay done.
-        # A step finished at this or the previous task step may still get its last move (release, back away).
+        # A step finished at this or the previous task step may still get its last move (release, back away),
+        # and the arm may retract or stop at the end of an episode.
         just_done = [t for i, t in enumerate(plan) if done[i] and (older_done is None or not older_done[i])]
         if prev_done is not None:
             for i, (was, now) in enumerate(zip(prev_done, done)):
@@ -209,7 +210,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
         s_norm = norm_step(sub)
         if any(not d for d in done):
             if s_norm == DONE_SUBTASK or not (any(content_words(sub) & content_words(t) for t in open_steps)
-                                              or s_norm.split()[:1] in (["release"], ["retreat"], ["return"])
+                                              or s_norm.split()[:1] in (["release"], ["retreat"], ["return"], ["retract"], ["withdraw"], ["stop"])
                                               or s_norm.startswith(("move away", "back away", "open the gripper"))):
                 err.append(f"{sid}: the subtask {sub!r} shares no object or verb with any open plan step")
         elif s_norm != DONE_SUBTASK:

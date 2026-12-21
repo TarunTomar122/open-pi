@@ -29,7 +29,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lerobot_io import LeRobotSet, decode_at, decode_range  # noqa: E402
-from sources import IMAGE_SIZE, PAST_SECONDS, SOURCES, source_step  # noqa: E402
+from sources import IMAGE_SIZE, PAST_SECONDS, SOURCES, set_camera, source_step  # noqa: E402
 
 JPEG_Q, JPEG_SUB = 90, 0
 
@@ -45,17 +45,24 @@ def sets_of(sample: Path):
         for r in roots:
             if not (r / "meta" / "info.json").exists():
                 continue
-            ds = LeRobotSet(r, cameras=(src.camera,))
-            eps = [e["episode_index"] for e in ds.episodes if ds.available(e["episode_index"], src.camera)]
+            cam = cam_of(name, r)
+            ds = LeRobotSet(r, cameras=(cam,))
+            eps = [e["episode_index"] for e in ds.episodes if ds.available(e["episode_index"], cam)]
             if eps:
                 out.append((name, str(r), eps))
     return out
 
 
+def cam_of(name, root) -> str:
+    """The camera we use for a source folder (a community set: its manifest main_camera)."""
+    return set_camera(SOURCES[name], "/".join(Path(root).parts[-2:]))
+
+
 def one_sample_jobs(name, root, eps, n, seed):
     rng = random.Random(seed)
     src = SOURCES[name]
-    ds = LeRobotSet(root, cameras=(src.camera,))
+    cam = cam_of(name, root)
+    ds = LeRobotSet(root, cameras=(cam,))
     step = source_step(src, ds.fps)
     jobs = []
     for _ in range(n):
@@ -63,7 +70,7 @@ def one_sample_jobs(name, root, eps, n, seed):
         L = ds.episode(ep)["length"]
         f = rng.randrange(0, L, step)
         past = [max(0, f - int(round(s * ds.fps))) // step * step for s in PAST_SECONDS]
-        jobs.append((root, src.camera, ep, past + [f]))
+        jobs.append((root, cam, ep, past + [f]))
     return jobs
 
 
@@ -157,12 +164,13 @@ def main():
         src = SOURCES[name]
         packs = []
         for root, eps in sets:
-            ds = LeRobotSet(root, cameras=(src.camera,))
-            packs += [run_pack((root, src.camera, ep, source_step(src, ds.fps))) for ep in eps[:3]]
+            ds = LeRobotSet(root, cameras=(cam_of(name, root),))
+            packs += [run_pack((root, cam_of(name, root), ep, source_step(src, ds.fps))) for ep in eps[:3]]
         secs, nat, kept = sum(p[0] for p in packs), sum(p[1] for p in packs), sum(p[2] for p in packs)
         kb = float(np.mean([s for p in packs for s in p[3]])) / 1000
-        ds0 = LeRobotSet(sets[0][0], cameras=(src.camera,))
-        shape = ds0.features[src.camera]["shape"]
+        cam0 = cam_of(name, sets[0][0])
+        ds0 = LeRobotSet(sets[0][0], cameras=(cam0,))
+        shape = ds0.features[cam0]["shape"]
         r = dict(native=f"{shape[1]}x{shape[0]} @ {ds0.fps:g} fps",
                  fly_ms=round(1000 * float(np.median(fly)), 1), window_ms=round(1000 * float(np.median(win)), 1),
                  jpeg_ms=round(1000 * float(np.median(jp)), 2),

@@ -51,6 +51,7 @@ def eval_line(results: str, stage: str, run: str, step: str, kind: str) -> str:
     return json.dumps(dict(stage=stage, run=run, step=int(step), kind=kind, tasks=tasks,
                            overall=round(float(r.get("mean_success", float("nan"))), 4),
                            episodes=len(r.get("episodes", [])), nonfinite_calls=r.get("nonfinite_calls"),
+                           weights=r.get("weights", "raw"), grasp=r.get("grasp"),
                            time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
 
 
@@ -65,7 +66,9 @@ def has_nan(log: str, offset: str) -> bool:
 def bf16(src: str, dst: str):
     import torch
     ck = torch.load(src, map_location="cpu", weights_only=False, mmap=True)
-    ck["model"] = {k: (v.to(torch.bfloat16) if v.is_floating_point() else v) for k, v in ck["model"].items()}
+    for key in ("model", "ema"):       # "ema": the evaluation EMA of train.py --eval-ema, if saved
+        if key in ck:
+            ck[key] = {k: (v.to(torch.bfloat16) if v.is_floating_point() else v) for k, v in ck[key].items()}
     ck["note"] = "weights stored in bfloat16 to save space; they load into the float32 model as usual"
     tmp = Path(dst).with_suffix(".tmp")
     Path(dst).parent.mkdir(parents=True, exist_ok=True)

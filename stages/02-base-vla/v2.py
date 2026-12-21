@@ -403,6 +403,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
                   v_success=False, v_key="")
     if "latents" in raw:
         ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
+    if "text_emb" in raw:      # the ViT head's instruction embedding (train.py --vit-head-text), optional
+        ex.update(text_emb=np.asarray(raw["text_emb"], np.float32), has_text=bool(raw["has_text"]))
     return ex
 
 
@@ -416,7 +418,13 @@ def _pad(x, D):
 
 
 def collate(samples):
-    """batches.collate plus the v2 fields."""
+    """batches.collate plus the v2 fields. The ViT head's instruction embedding is optional per
+    sample (a robot whose loader has none): when any sample of the batch has one, the others get
+    zeros and has_text False (the head's null vector)."""
+    with_text = [s for s in samples if "text_emb" in s]
+    if with_text and len(with_text) < len(samples):
+        z = np.zeros_like(with_text[0]["text_emb"])
+        samples = [s if "text_emb" in s else {**s, "text_emb": z, "has_text": False} for s in samples]
     out = B.collate(samples)
     L = out["ids"].shape[1]
     out["reason_tgt"] = torch.tensor(B.pad_to([s["reason_tgt"] for s in samples], L, -100), dtype=torch.long)
@@ -443,6 +451,27 @@ def collate(samples):
     out["v_key"] = [s["v_key"] for s in samples]
     out["embodiment"] = [s["embodiment"] for s in samples]
     out["reason_mode"] = [s["reason_mode"] for s in samples]
+    return out
+
+
+def head(b, n):
+    """The first n samples of a collated v2 batch (train.py's vision-gradient check): the per-sample
+    tensors and lists, the past frames of those samples (past_images and past_seconds are
+    concatenated over the batch), and TD partners that fall outside the slice dropped."""
+    Bn = len(b["index"])
+    n = min(int(n), Bn)
+    keep = int(b["past_count"][:n].sum())
+    out = {}
+    for k, v in b.items():
+        if k in ("past_images", "past_seconds"):
+            out[k] = v[:keep]
+        elif torch.is_tensor(v) and v.dim() and v.shape[0] == Bn:
+            out[k] = v[:n]
+        elif isinstance(v, list) and len(v) == Bn:
+            out[k] = v[:n]
+        else:
+            out[k] = v
+    out["v_next"] = torch.where(out["v_next"] < n, out["v_next"], torch.full_like(out["v_next"], -1))
     return out
 
 
@@ -509,8 +538,11 @@ class BridgeV2Source:
     `outcomes` overrides that per episode, for tests and practice runs)."""
 
     def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
-                 source="demo", fps=5, value_step=VALUE_STEP_S):
+                 source="demo", fps=5, value_step=VALUE_STEP_S, text=None, text_dropout=0.0, text_seed=0):
         self.f, self.fast, self.codes, self.augment, self.latents = frames, fast, codes, augment, latents
+        # text: the cached SigLIP 2 instruction embeddings for the ViT head (batches.load_text_table),
+        # given as text_emb / has_text with the same per-draw dropout as batches.RobotSamples.
+        self.text, self.text_dropout, self.text_seed = text, float(text_dropout), int(text_seed)
         self.fps, self.td = fps, td_frames(fps, value_step)
         self.outcomes, self.source = outcomes or {}, source
         self.reason = index_reasoning(reasoning) if reasoning is not None else {}
@@ -563,6 +595,13 @@ class BridgeV2Source:
             out["latents"] = (self.latents.frames(ep, np.r_[j, s["future_frames"]]) if has else
                               np.zeros((1 + len(s["future_frames"]), 16, 32, 32), np.float16))
             out["has_video"] = has
+        if self.text is not None:
+            row = int(s.get("text_row", -1))
+            has = 0 <= row < len(self.text)
+            if has and self.text_dropout > 0 and draw is not None:
+                has = np.random.default_rng((self.text_seed, 5151, draw)).random() >= self.text_dropout
+            out["text_emb"] = np.asarray(self.text[row], np.float32) if has else np.zeros(self.text.shape[1], np.float32)
+            out["has_text"] = has
         return out
 
 
@@ -724,8 +763,9 @@ def value_loss(b, vl, ql, ev):
                 td_share=float(((nxt >= 0).float() * has).sum()) / max(float(has.sum()), 1.0))
 
 
-def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True):
-    """FAST, reasoning text, flow (and video) and ViT terms, as vla.robot_loss, on a v2 batch."""
+def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True, vit_text=False):
+    """FAST, reasoning text, flow (and video) and ViT terms, as vla.robot_loss, on a v2 batch.
+    vit_text: the ViT head reads the batch's instruction embeddings (null vector without them)."""
     h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
     sel = b["fast_tgt"] >= 0
     out = dict(fast_n=int(sel.sum()))
@@ -742,7 +782,7 @@ def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teache
     ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope, insulate=insulate)
     use_video = vla.video is not None and "latents" in b and video_gen is not None
     out.update(vla.flow_terms(ctx, b, generator, video_gen if use_video else None, teacher=teacher, kv=kv))
-    out["vit_sum"] = vla.vit_terms(feats, b) if vit else h.sum() * 0
+    out["vit_sum"] = vla.vit_terms(feats, b, vla.vit_text(b) if vit_text else None) if vit else h.sum() * 0
     out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()
     return out
 
@@ -773,7 +813,8 @@ class Trainer:
             self.ema.to(device)
         return self
 
-    def robot_loss(self, b, generator, step, train_vision=True, vit=True, video_gen=None, teacher=None, q=None):
+    def robot_loss(self, b, generator, step, train_vision=True, vit=True, video_gen=None, teacher=None, q=None,
+                   vit_text=False):
         vla = self.vla
         feats, img = image_tokens(vla, b, train_vision)
         emb = lm_inputs(vla, b, img)
@@ -799,7 +840,17 @@ class Trainer:
             q = torch.zeros(Bn) if q is None else q
             emb = with_quality(vla, emb, b["kind"], q)
             out["q_sum"] = float(q.sum())
-        out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher))
+        out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher, vit_text=vit_text))
+        out.pop("h_state")
+        return out
+
+    def policy_loss(self, b, generator, train_vision=True, vit=True, vit_text=False):
+        """The policy terms alone at q = 0, with no value pass: no advantage enters the buffer and
+        no quality draw is made (train.py's vision-gradient check, which must not change training)."""
+        vla = self.vla
+        feats, img = image_tokens(vla, b, train_vision)
+        q = torch.zeros(b["ids"].shape[0]) if vla.v2.quality is not None else None
+        out = policy_terms(vla, b, lm_inputs(vla, b, img, q), feats, generator, vit, vit_text=vit_text)
         out.pop("h_state")
         return out
 
@@ -1051,12 +1102,13 @@ def estimate_cost(past_frames=4.0, labelled=1.0, video=True):
 
 
 # ---------- train.py's data and validation for v2 ----------
-def make_source(a, split, frames_cls, fast, codes, augment, latents):
+def make_source(a, split, frames_cls, fast, codes, augment, latents, text=None):
     """The raw-sample source of a v2 run. --v2-data bridge: Bridge alone through BridgeV2Source
     (reasoning from --reasoning-parquet; synthetic reasoning and a few made-up failures with
     --smoke). --v2-data <module>:<function>: the v2 loader, called as function(split=, args=,
     fast=, augment=, latents=); it returns an object with __len__, get(i, draw) and partner(i)
-    (V2.md, "Interface")."""
+    (V2.md, "Interface"). text: the ViT head's instruction embeddings for Bridge (--vit-head-text;
+    a v2 loader gives its own optional text_emb / has_text)."""
     if a.v2_data == "bridge":
         frames = frames_cls(split, root=a.data_root)
         reasoning = None
@@ -1070,7 +1122,9 @@ def make_source(a, split, frames_cls, fast, codes, augment, latents):
             outcomes = {int(e): False for e in np.unique(frames.ep)[::4]}
         return BridgeV2Source(frames, fast, codes=codes, augment=augment, reasoning=reasoning, latents=latents,
                               outcomes=outcomes, fps=1 if a.smoke else 5,
-                              value_step=getattr(a, "value_step", None) or VALUE_STEP_S)
+                              value_step=getattr(a, "value_step", None) or VALUE_STEP_S, text=text,
+                              text_dropout=getattr(a, "vit_text_dropout", 0.0) if split == "train" else 0.0,
+                              text_seed=a.seed)
     import importlib
     mod, fn = a.v2_data.split(":")
     return getattr(importlib.import_module(mod), fn)(split=split, args=a, fast=fast, augment=augment, latents=latents)

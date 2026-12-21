@@ -10,7 +10,7 @@ These scripts run the v1 chain of stage 2 on a rented GPU machine that we reach 
 | `run.sh` | machine, in tmux | one milestone per call (below) |
 | `hf_runs.py` | machine | backs runs up to a public Hugging Face model repository, cleaned of anything private, and brings them back |
 | `pipeline_tools.py` | machine | small helpers for `run.sh`: the gate verdict, the eval line, the nan check, the bf16 copy |
-| `fetch_v2.sh` | machine, in the background at the lowest priority | a hook for fetching v2 data; nothing waits on it |
+| `fetch_v2.sh` | machine, in the background at the lowest priority | fetches, packs and cleans the v2 robot data one source at a time once `~/opi-job/state/fetch_v2.on` exists; nothing waits on it |
 
 ## Milestones
 

@@ -333,3 +333,72 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 .t4 span { font-style: italic; font-size: 15px; color: var(--muted); }
 .arch-first { margin-top: 26px; }
 @media (max-width: 640px) { .tiles4 { grid-template-columns: repeat(2, 1fr); } }
+
+/* The plan timeline (progress.js, d.plan) */
+#progress .plan { margin-top: 18px; position: relative; }
+#progress .plan-link { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 0; }
+#progress .plan-link path { fill: none; stroke: var(--hl); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#progress .plan-link circle { fill: var(--hl); }
+#progress .plan-scroll, #progress .plan-panel { position: relative; z-index: 1; }
+#progress .plan .blk { position: relative; z-index: 1; }
+#progress .plan-hd { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+#progress .plan h2 { margin: 0; }
+#progress .plan-sub { font-style: italic; color: var(--ink-soft); font-size: 17px; margin-top: 2px; }
+#progress .plan-pct { text-align: right; }
+#progress .plan-cap, #progress .plan .chip, #progress .plan .dn, #progress .plan .lane, #progress .plan .blk, #progress .plan .ms, #progress .plan .k { font-family: var(--monof); }
+#progress .plan-cap { font-size: 11px; color: var(--accent); margin-top: 4px; }
+#progress .plan .bar.big { margin-top: 12px; height: 6px; }
+#progress .plan .bar.big > i { background: var(--hl); }
+#progress .plan-now { margin-top: 12px; color: var(--ink-soft); line-height: 1.45; }
+#progress .plan .chip { display: inline-block; font-size: 11px; line-height: 1.5; color: var(--hl); border: 1px solid var(--accent-light); border-radius: 99px; padding: 0 9px; margin-right: 8px; white-space: nowrap; vertical-align: 2px; }
+#progress .plan-scroll { overflow-x: auto; margin: 10px -8px 0; padding: 6px 8px; }
+#progress .plan-grid { display: grid; gap: 10px 3px; min-width: 640px; }
+#progress .plan .dn { font-size: 10.5px; color: var(--muted); text-align: center; padding-bottom: 3px; border-bottom: 1px solid var(--line-strong); }
+#progress .plan .lane { grid-column: 1 / -1; font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--accent); margin: 6px 0 -6px; }
+#progress .plan .blk { display: block; text-align: left; font-size: inherit; border: 0; border-radius: 5px; padding: 6px 8px; min-height: 52px; overflow: hidden; cursor: pointer; transition: box-shadow .12s; }
+#progress .plan .blk:hover, #progress .plan .blk.on { box-shadow: 0 0 0 2px var(--ink); }
+#progress .plan .blk:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+#progress .plan .blk b { display: block; font-size: 12px; font-weight: 500; }
+#progress .plan .blk span { display: block; font-size: 10.5px; line-height: 1.3; opacity: .88; margin-top: 2px; }
+#progress .plan .blk.v1 { background: #a8755a; color: #fff; }
+#progress .plan .blk.v1b { background: #bf8f72; color: #fff; }
+#progress .plan .blk.v1c { background: #8a6a4f; color: #fff; }
+#progress .plan .blk.rl { background: #d6b59c; color: #3b2f24; }
+#progress .plan .blk.v2 { background: #e9dfcf; color: #3b3127; box-shadow: inset 0 0 0 1px #cdbda3; }
+#progress .plan .blk.v2.on, #progress .plan .blk.v2:hover { box-shadow: 0 0 0 2px var(--ink); }
+#progress .plan .blk.end { background: var(--ink); color: var(--paper); }
+#progress .plan .blk.side { background: var(--card); color: #3b3127; min-height: 40px; box-shadow: inset 0 0 0 1px var(--line-strong); }
+#progress .plan .blk.side.on, #progress .plan .blk.side:hover { box-shadow: 0 0 0 2px var(--ink); }
+#progress .plan .ms-row { grid-column: 1 / -1; position: relative; height: 46px; margin-top: 4px; }
+#progress .plan .ms { position: absolute; top: 0; transform: translateX(-50%); font-size: 10.5px; line-height: 1.25; text-align: center; color: var(--ink-soft); white-space: pre; }
+#progress .plan .ms::before { content: "◆"; display: block; color: var(--hl); font-size: 10px; }
+#progress .plan .ms:first-child { transform: translateX(-35%); }
+#progress .plan .ms:last-child { transform: translateX(-70%); }
+#progress .plan-panel { margin-top: 12px; border-top: 1px solid var(--line-strong); padding-top: 14px; }
+#progress .plan-panel .pt { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+#progress .plan-panel h3 { margin: 0; }
+#progress .plan-panel .chip { color: var(--ink-soft); }
+#progress .plan-panel .pd { color: var(--ink-soft); line-height: 1.45; margin: 6px 0 10px; }
+#progress .plan-panel .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 4px 22px; }
+#progress .plan-panel .kv > div { display: grid; grid-template-columns: 92px 1fr; gap: 10px; font-size: 16.5px; line-height: 1.35; padding: 5px 0; border-top: 1px dotted var(--line-strong); color: var(--ink); }
+#progress .plan .k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); padding-top: 3px; }
+#progress .plan-panel .pass { margin-top: 12px; padding: 9px 14px; background: var(--paper-soft); border-radius: 6px; color: var(--ink); line-height: 1.4; }
+#progress .plan-panel .pass .k { margin-right: 10px; }
+#progress .plan-hint { font-style: italic; font-size: 15px; color: var(--accent-light); margin-top: 10px; }
+#progress .plan-panel .pd.fw { display: grid; grid-template-columns: 112px 1fr; gap: 10px; margin: 6px 0; }
+#progress .plan-panel .pd.fw + .kv { margin-top: 12px; }
+@media (max-width: 560px) { #progress .plan-panel .pd.fw { grid-template-columns: 1fr; gap: 0; } }
+/* Where we are: status on the plan blocks */
+#progress .plan .blk .tag { float: right; font-style: normal; font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase; padding: 0 6px; border-radius: 99px; margin: 0 0 2px 6px; background: var(--hl); color: #fff; }
+#progress .plan .blk.st-ready .tag { background: transparent; color: var(--hl); box-shadow: inset 0 0 0 1px var(--hl); }
+#progress .plan .blk.st-todo { opacity: .5; }
+#progress .plan .blk.st-todo:hover, #progress .plan .blk.st-todo.on { opacity: 1; }
+#progress .plan .blk.st-now, #progress .plan .blk.st-next { outline: 2px solid var(--hl); outline-offset: 2px; }
+#progress .plan .blk.st-next { outline-style: dashed; }
+#progress .plan .blk.st-now { animation: plan-pulse 2.4s ease-in-out infinite; }
+@keyframes plan-pulse { 50% { outline-color: rgba(154,91,46,.25); } }
+@media (prefers-reduced-motion: reduce) { #progress .plan .blk.st-now { animation: none; } }
+#progress .plan .blk .pf { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--hl); border-radius: 0 2px 0 0; }
+#progress .plan-panel .chip.st { color: #fff; background: var(--hl); border-color: var(--hl); }
+#progress .plan-panel .chip.st-todo { color: var(--muted); background: transparent; border-color: var(--line-strong); }
+#progress .plan-panel .chip.st-ready { color: var(--hl); background: transparent; }

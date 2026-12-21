@@ -9,8 +9,9 @@
 #                              continues the same run                             key 2b-N
 #   run.sh video --to N        stage 3: 2b with --video (RUN_3), from the same 2a
 #                              checkpoint, seed and data order                    key video-N
-#   run.sh eval CKPT [--full]  the SimplerEnv eval of a checkpoint: 2b:N, video:N or a path;
-#                              quick (4 tasks x 24 layouts) or --full (x 3 seeds)  key eval-<run>-<N>-quick|full
+#   run.sh eval CKPT [--full] [--ema]  the SimplerEnv eval of a checkpoint: 2b:N, video:N or a path;
+#                              quick (4 tasks x 24 layouts) or --full (x 3 seeds); --ema: the
+#                              EMA weights saved with them                      key eval-<run>-<N>-quick|full[-ema]
 #   run.sh rollouts            practice rollouts for stage 5 (not written yet)   key rollouts
 #   run.sh bench               30 steps of 2a without and with --compile          key bench
 #   run.sh status | summary | stop
@@ -371,8 +372,9 @@ cmd_2a() {
 
 cmd_eval() {   # $1 a checkpoint: 2b:N, video:N or a path; $2 optional --full; more arguments go to sim_client.py
     local spec="$1"; shift
-    local kind=quick extra=()
-    while [ $# -gt 0 ]; do case "$1" in --full) kind=full; extra+=(--full) ;; *) extra+=("$1") ;; esac; shift; done
+    local kind=quick extra=() ema=()
+    while [ $# -gt 0 ]; do case "$1" in --full) kind=full; extra+=(--full) ;; --ema) ema=(--ema) ;; *) extra+=("$1") ;; esac; shift; done
+    [ "${#ema[@]}" -gt 0 ] && kind="$kind-ema"
     local run step ck
     case "$spec" in
         2b:*|video:*)
@@ -399,11 +401,12 @@ cmd_eval() {   # $1 a checkpoint: 2b:N, video:N or a path; $2 optional --full; m
     note "eval $run ($kind) from $ck"
     local rc=0
     if [ "$MODE" = smoke ]; then
+        SMOKE_SERVER_ARGS="${ema[*]:-}"
         smoke_eval "$ck" --run-id "$run" --out "$dir" "${extra[@]}" || rc=$?
     else
         if running "$JOB/sim_setup.pid"; then note "waiting for the simulator setup"; while running "$JOB/sim_setup.pid"; do sleep 30; done; fi
         local setup=(); [ "$(cat "$JOB/sim_setup.rc" 2>/dev/null)" = 0 ] || setup=(--setup)
-        bash stages/02-base-vla/sim_eval.sh "${setup[@]}" "$ck" --run-id "$run" --out "$dir" "${extra[@]}" || rc=$?
+        bash stages/02-base-vla/sim_eval.sh "${setup[@]}" "${ema[@]}" "$ck" --run-id "$run" --out "$dir" "${extra[@]}" || rc=$?
         [ "${#setup[@]}" -gt 0 ] && [ "$rc" = 0 ] && echo 0 > "$JOB/sim_setup.rc"
     fi
     if [ "$rc" != 0 ] || [ ! -f "$dir/results.json" ]; then
@@ -423,7 +426,7 @@ print(json.dumps(d))" "$line" "$ck" "$dir" "$MIN_SR" "$MIN_SR_FROM")
 smoke_eval() {   # the laptop test: the policy server and the client with stage 1's drawn stand-in
     local ck="$1"; shift
     local port=$((21000 + $$ % 1000)) log="$JOB/smoke-server.log"
-    uv run -q stages/02-base-vla/sim_server.py --ckpt "$ck" --port "$port" --stats "$DATA_ROOT/datasets/bridge_jpeg/meta/stats.json" > "$log" 2>&1 &
+    uv run -q stages/02-base-vla/sim_server.py --ckpt "$ck" ${SMOKE_SERVER_ARGS:-} --port "$port" --stats "$DATA_ROOT/datasets/bridge_jpeg/meta/stats.json" > "$log" 2>&1 &
     local spid=$! rc=0
     uv run -q --no-project --python 3.12 --with "torch==2.14.1" --with "torchvision==0.29.1" --with "numpy==2.5.5" \
         --with "pillow==13.0.0" --with opencv-python-headless --with transforms3d --with imageio --with "pyarrow==26.0.1" \
@@ -495,8 +498,8 @@ cmd_milestone() {
         2a) KEY=2a ;;
         2b|video) [[ "$to" =~ ^[0-9]+$ ]] || { echo "run.sh $what needs --to STEPS" >&2; exit 2; }; KEY="$what-$to" ;;
         eval) [ "${#args[@]}" -ge 1 ] || { echo "run.sh eval needs a checkpoint (2b:N, video:N or a path)" >&2; exit 2; }
-              local k=quick; for a in "${args[@]}"; do [ "$a" = --full ] && k=full; done
-              KEY="eval-$(echo "${args[0]}" | tr ':/' '--' | sed 's/^-*//' | cut -c1-80)-$k" ;;
+              local k=quick e=""; for a in "${args[@]}"; do [ "$a" = --full ] && k=full; [ "$a" = --ema ] && e=-ema; done
+              KEY="eval-$(echo "${args[0]}" | tr ':/' '--' | sed 's/^-*//' | cut -c1-80)-$k$e" ;;
         bench|rollouts) KEY="$what" ;;
         *) echo "run.sh: unknown milestone $what" >&2; exit 2 ;;
     esac

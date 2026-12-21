@@ -47,8 +47,13 @@ and action positions, and the image goes through vla.prepare_image. The action e
 with loader.Normaliser.action_inverse. The client turns that into simulator actions exactly as
 stage 1 does (sim_eval.actions_to_simpler) and executes the first 4 of the 8.
 
-The whole frame is used by default. A model trained with random crops (batches.ImageAug) can be
-evaluated on a centre crop instead with --center-crop 0.9 (the share of the area kept).
+The whole frame is used by default, also for a model trained with random crops (batches.ImageAug):
+evaluation keeps the full frame. --center-crop 0.9 (the share of the area kept) exists for
+comparisons only.
+
+--ema evaluates the EMA weights that train.py --eval-ema saves in final.pt (and in the bf16
+eval-step copies) instead of the raw weights. Whether raw or EMA weights go forward is chosen on
+practice layouts only, before any test score (docs/evaluation.md).
 
 Precision: on a card with bfloat16 the weights stay float32 under bfloat16 autocast, as in training.
 An 11 GB card has no bfloat16 and cannot hold the 2.8B weights in float32, so there the weights are
@@ -56,6 +61,7 @@ cast to float16 and run under float16 autocast.
 
 Run from the repo root:
   uv run stages/02-base-vla/sim_server.py --ckpt outputs/stage2/s2b-qwen3-1/final.pt
+  uv run stages/02-base-vla/sim_server.py --ckpt outputs/stage2/s2b-qwen3-1/final.pt --ema   # the EMA weights
   uv run stages/02-base-vla/sim_server.py --random qwen3            # random weights, for a smoke test
   uv run stages/02-base-vla/sim_server.py --random qwen3 --tiny --self-test   # laptop check, no client
 """
@@ -93,8 +99,11 @@ def video_settings(a: dict):
 def load_model(args):
     """(model, info) from a checkpoint, or a random stage-2b model for a smoke test."""
     if args.random:
+        if getattr(args, "ema", False):
+            raise SystemExit("--ema needs a checkpoint")
         vla = V.build(args.random, "2b", weights="random", tiny=args.tiny, seed=0)
-        return vla, dict(lm=args.random, stage="2b", step=0, ckpt="random weights", tiny=args.tiny, run_id=None)
+        return vla, dict(lm=args.random, stage="2b", step=0, ckpt="random weights", tiny=args.tiny, run_id=None,
+                         weights="random")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False, mmap=True)
     a = ck["args"]
     if a["stage"] != "2b":
@@ -102,11 +111,17 @@ def load_model(args):
     # Built as gate.load_checkpoint_model does, with the video parts of a stage-3 run (not used at
     # run time, but the weights load strictly); kept on the CPU until the precision is chosen.
     vla = V.build(a["lm"], "2b", weights="random", tiny=a["tiny"], video=getattr(V, "video_settings", video_settings)(a))
-    vla.load_state_dict(ck["model"], strict=True)
+    V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
+    which = "raw"
+    if getattr(args, "ema", False):
+        if "ema" not in ck:
+            raise SystemExit(f"{args.ckpt} holds no EMA weights (train.py --eval-ema writes them into final.pt)")
+        V.apply_ema(vla, ck["ema"])
+        which = f"EMA ({ck.get('ema_info', {}).get('decay', '?')})"
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name == "ckpt" else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
-                     video=bool(a.get("video")))
+                     video=bool(a.get("video")), weights=which)
 
 
 class Policy:
@@ -248,6 +263,7 @@ def main():
     g.add_argument("--ckpt", help="a stage-2b (or stage-3) final.pt or ckpt/latest.pt")
     g.add_argument("--random", choices=list(V.LMS), help="random weights of this LM's stage-2b model (a smoke test)")
     ap.add_argument("--tiny", action="store_true", help="with --random: the small laptop config")
+    ap.add_argument("--ema", action="store_true", help="evaluate the EMA weights saved with train.py --eval-ema")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--data-root", default=None, help="for datasets/bridge_jpeg/meta/stats.json (default $OPI_DATA)")
@@ -263,7 +279,7 @@ def main():
     torch.set_num_threads(max(1, args.threads))
     policy = Policy(args)
     i = policy.info
-    print(f"== policy server | {i['ckpt']} step {i['step']} | {i['lm']} | {i['params'] / 1e9:.2f}B parameters | "
+    print(f"== policy server | {i['ckpt']} step {i['step']} ({i['weights']} weights) | {i['lm']} | {i['params'] / 1e9:.2f}B parameters | "
           f"{i['device']} {i['precision']} | {i['flow_steps']} flow steps | loaded in {i['load_seconds']} s", flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)

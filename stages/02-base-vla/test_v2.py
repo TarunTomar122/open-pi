@@ -156,13 +156,14 @@ def metrics(page, run_id):
 
 # ---------- v1 is unchanged ----------
 def test_v1_unchanged():
-    """train.py --smoke from git HEAD's stage-2 folder and from the working tree: the same losses,
-    validation numbers and final weights, bit for bit, for 2a, 2b and 2b --video."""
+    """train.py --smoke from git HEAD's stage-2 folder (or $OPI_V1_REF's, e.g. origin/main while a
+    merge from main is open) and from the working tree: the same losses, validation numbers and
+    final weights, bit for bit, for 2a, 2b and 2b --video."""
     tmp = Path(tempfile.mkdtemp(prefix="opi-head-"))
     try:
         head = tmp / "repo"
         (head / "stages").mkdir(parents=True)
-        arch = subprocess.run(["git", "archive", "HEAD", "stages/02-base-vla"], cwd=V.REPO, capture_output=True, check=True)
+        arch = subprocess.run(["git", "archive", os.environ.get("OPI_V1_REF", "HEAD"), "stages/02-base-vla"], cwd=V.REPO, capture_output=True, check=True)
         subprocess.run(["tar", "-x", "-C", str(head)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, head / d)

@@ -5,7 +5,7 @@ Only numpy here. Every robot ends up with 7 numbers of state and 7 of action per
   slot      end-effector robots (Bridge, Fractal, BC-Z, Taco Play, DROID)    SO-100 / SO-101
   0, 1, 2   x, y, z                                                          shoulder pan, shoulder lift, elbow flex
   3, 4, 5   roll, pitch, yaw                                                 wrist flex, wrist roll, (unused, masked)
-  6         gripper, 1 = open, 0 = closed                                    gripper (min-max scaled, high = open)
+  6         gripper, 1 = open, 0 = closed                                    gripper (min-max scaled per set, 1 = open)
 
 Action slots 0-5 are end-effector changes over one model step for the end-effector robots, and
 absolute joint targets for SO-100 (as in its own data, and as SmolVLA trains it).
@@ -46,7 +46,10 @@ STATE_ANGLES = {"widowx_bridge": [3, 4, 5], "google_fractal": [3, 4, 5], "google
 GRIPPER_ACTION = {"widowx_bridge": "none", "google_fractal": "none", "google_bcz": "none", "franka_taco": "none",
                   "franka_droid": "none", "so100": "minmax"}
 GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bcz": "minmax",
-                 "franka_taco": "minmax", "franka_droid": "minmax", "so100": "minmax"}
+                 "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax"}
+# SO-100 / SO-101: a larger value means wider jaws on almost every set; the sets of
+# sources.GRIPPER_LOW_OPEN_OWNERS are turned over by the loader after scaling (v2_frames.Normaliser),
+# and a set whose gripper does not move takes the range of its robot type (stats_v2).
 
 
 def wrap(a):
@@ -95,15 +98,18 @@ def ipec_delta(state8: np.ndarray, action7: np.ndarray, step: int, kind: str):
       fractal: x, y, z, quaternion (x, y, z, w), gripper closedness (1 = closed): turned into
                x, y, z, roll, pitch, yaw, openness
       bc_z:    x, y, z, roll, pitch, yaw, pad, gripper closedness: pad dropped, gripper turned over
-      taco:    x, y, z, roll, pitch, yaw, pad, gripper value: pad dropped, gripper kept as it is
-               (its meaning is not documented; it is min-max scaled per source)"""
+      taco:    x, y, z, roll, pitch, yaw, pad, a value stored as "gripper": that value is not the
+               gripper (it follows the arm's base rotation and stays put while the jaws open and
+               close: the first arm joint of the original robot_obs). The jaws follow the binary
+               command, so the state's gripper is the command in force at the frame, the previous
+               frame's action gripper (1 = open, 0 = closed; the first frame takes its own)."""
     S, A = np.asarray(state8, np.float64), np.asarray(action7, np.float64)
     if kind == "fractal":
         st = np.concatenate([S[:, :3], quat_xyzw_to_rpy(S[:, 3:7]), 1 - S[:, 7:8]], 1)
     elif kind == "bc_z":
         st = np.concatenate([S[:, :6], 1 - S[:, 7:8]], 1)
     elif kind == "taco_play":
-        st = np.concatenate([S[:, :6], S[:, 7:8]], 1)
+        st = np.concatenate([S[:, :6], np.r_[A[:1, 6], A[:-1, 6]][:, None]], 1)
     else:
         raise ValueError(kind)
     f = grid(len(S), step)

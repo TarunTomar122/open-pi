@@ -2,7 +2,7 @@
 
 **Changed again on 21 December 2026: no bolt-ons.** Stages 4 and 5 are rewritten (sections 8 and 9). Stage 4 is π1's full reasoning stack (memory, task-level thinking with coordinates, a subtask, motion-level thinking) and stage 5 is a value expert that learns V and Q with a distributional TD loss; both train inside the joint run from the stage-2a checkpoint, as video does, and are measured by switching them off at test time ([decisions.md](decisions.md), sections 10 to 12). v2 adds visual memory (5 past frames) and broad robot data (decisions.md, sections 13 and 14). The summary tables in sections 1, 11, 12, 13 and 14 follow. Anything not yet decided is marked [open].
 
-**Changed on 21 December 2026.** Stage 2 follows π1's joint recipe ([decisions.md](decisions.md), section 8). Stage 2a is now 2,000 steps that only connect the LM to the image, with the vision encoder fixed; its gate compares with a projector-only baseline. Stage 2b is the joint run: image-text on every step at weight 0.1, the vision encoder training from step 300, and a new ViT action head that puts an ℓ1 action loss directly on the vision encoder (sections 1.2, 6.1, 6.3, 6.4, 6.6 and 11).
+**Changed on 21 December 2026.** Stage 2 follows π1's joint recipe ([decisions.md](decisions.md), section 8). Stage 2a is now 2,000 steps that only connect the LM to the image, with the vision encoder fixed; its gate compares with a projector-only baseline. Stage 2b is the joint run: image-text on every step at weight 0.1, the vision encoder training from step 300, and a new ViT action head that puts an ℓ1 action loss directly on the vision encoder (sections 1.2, 6.1, 6.3, 6.4, 6.6 and 11). After a second research round the same day, the LM and the vision encoder in 2b both start at step 200 and reach their full rates at step 500, the backbone and the action expert are clipped apart, an EMA of the weights is kept for evaluation, the ViT action head reads the instruction, and the training crop is wider (section 6.4).
 
 **Changed again on 20 December 2026.** Stage 2 now starts with stage 2a, about 7,000 image-text-only steps that teach the language model to read images, followed by a gate, before robot training (stage 2b) begins. The image-text data grows to about 0.9 million examples, about half of them grounding (sections 2.1, 6.3 and 6.4).
 
@@ -157,7 +157,7 @@ flowchart LR
 | **Projector** [ours] | norm over 1,024 (2,048); Linear(4,096 → 4,096); Linear(4,096 → 2,048), the shape of Qwen3-VL's merger | **25,174,016** [est] |
 | State input into the LM [ours] | Linear(7 → 2,048) | 16,384 |
 | FAST input embedding and FAST head [ours] | 1,025 × 2,048, and Linear(2,048 → 1,025) | 4,199,425 |
-| ViT action head [ours] (stage 2b) | a learned query (1,024), attention over the patch features (4 × 1,024 × 1,024 with biases), LayerNorm (2,048), MLP(1,024 → 1,024 → 56) | 5,308,472 |
+| ViT action head [ours] (stage 2b) | a learned query (1,024), attention over the patch features (4 × 1,024 × 1,024 with biases), LayerNorm (2,048), MLP(1,024 → 1,024 → 56); since 21 Dec its instruction input Linear(768 → 1,024) and a null vector (1,024): 788,480 | 6,096,952 |
 
 **The action expert, our estimate.** The paper gives 28 layers, width 1,024 and 16 heads [src: arXiv 2610.19825, from our notes]. Two more sizes are our choices: the attention uses the LM's shapes (16 query heads and 8 key and value heads of size 128), so the action expert can read the LM's keys and values directly; and the MLP is 3,072 wide, three times the width, which is the LM's own ratio [ours]. The paper's MLP size is not in our notes [check].
 
@@ -176,20 +176,20 @@ With an MLP four times the width it would be about 0.53B [est].
 
 | Part | Parameters | Trains in | Source |
 |---|---|---|---|
-| Language model layers and final norm | 1,409.4M | stage 2a (after step 400) and the joint run (after step 1,000) | [src: files] |
+| Language model layers and final norm | 1,409.4M | stage 2a (after step 400) and the joint run (after step 200) | [src: files] |
 | Word table (also the output head) | 311.2M | never [ours] | [src: files] |
-| Vision encoder | 303.4M | stage 2b (after step 300), at a low learning rate; fixed in stage 2a | [est from files] |
+| Vision encoder | 303.4M | stage 2b (after step 200), at a low learning rate; fixed in stage 2a | [est from files] |
 | Projector | 25.2M | stage 2 | [ours; est] |
 | State input and FAST parts | 4.2M | the joint run | [ours] |
-| ViT action head | 5.3M | stage 2b, training only | [ours; counted by `vla.count_parts`] |
+| ViT action head | 6.1M | stage 2b, training only | [ours; counted by `vla.count_parts`] |
 | Action expert | 443.6M | the joint run | [est] |
-| **Base model at the end of stage 2** | 1,720.6 + 303.4 + 25.2 + 4.2 + 443.6 + 5.3 | **about 2,502M ≈ 2.5B** | [est] |
+| **Base model at the end of stage 2** | 1,720.6 + 303.4 + 25.2 + 4.2 + 443.6 + 6.1 | **about 2,503M ≈ 2.5B** | [est] |
 | Video parts (section 7.3) | 16.4M, 8.4M of it the self-flow head | stage 3 (2b with `--video`), training only | [ours; counted by `vla.count_parts`] |
 | Self-flow teacher (section 7.4) | an EMA copy of the action expert and the video parts, 460M, never trained | stage 3, training only | [ours; counted] |
 | History time embedding (v2, decisions.md, section 13) | none: a fixed sinusoid, zero for the current frame | v2 | [src: MEM] |
 | Quality input (section 9.4) | 0.53M: MLP(3 → 256 → 2,048) | stage 5, in the joint run | [ours; est] |
 | Value expert (section 9.2) | about 154M at half width, about 444M at full width [open] | stage 5, in the joint run, training only | [ours; est] |
-| **Total in v2 training** | 2,502 + 16.4 + 0.5 + 154 to 444 | **about 2.67B to 2.96B**; the robot runs about 2.50B | [est] |
+| **Total in v2 training** | 2,503 + 16.4 + 0.5 + 154 to 444 | **about 2.67B to 2.96B**; the robot runs about 2.50B | [est] |
 
 ### 1.3 The token sequence
 
@@ -436,7 +436,7 @@ The LM (Qwen3-1.7B-Base), the vision encoder (SigLIP 2 L/16-256), the projector,
 - **State input into the action expert** [ours]. Under KI the LM's state token is trained only through token losses, so Linear(7 → 1,024)(state) is also added to each action token.
 - **FAST parts** [ours]: an input embedding with 1,025 rows (1,024 codes plus an end token) and a separate head Linear(2,048 → 1,025) on the LM's last layer. This leaves the 151,936-word table untouched.
 - **FAST tokenizer:** fitted on normalised chunks from the training split, vocabulary 1,024 [copied: miniVLA on Bridge, [paper](https://arxiv.org/abs/2608.10484)], starting from the public `physical-intelligence/fast` tokenizer. Chunks longer than 32 codes are dropped from the FAST loss and their share is logged [ours].
-- **ViT action head** [ours, after π1 section 3.1]: one learned query attends over SigLIP's 256 patch features, then LayerNorm and an MLP(1,024 → 1,024 → 56) predict the normalised 8 × 7 action chunk from the image alone, with an ℓ1 loss over the valid chunk steps. π1 trains its vision encoder with an ℓ1 action-prediction loss among its own objectives. The head reads the encoder's output, not the projector's, so the loss shapes the encoder itself and not the LM's input. Its gradient reaches only the head and the vision encoder; the KI path between the action expert and the LM is untouched. Weight 0.25, `--vit-action-loss-weight` (0 turns it off) [dec; weight ours].
+- **ViT action head** [ours, after π1 section 3.1]: one learned query attends over SigLIP's 256 patch features, then LayerNorm and an MLP(1,024 → 1,024 → 56) predict the normalised 8 × 7 action chunk from the image, with an ℓ1 loss over the valid chunk steps. Since 21 December the query also reads the instruction: the cached SigLIP 2 base text embedding of the instruction (768 numbers, stage 0, P7) goes through Linear(768 → 1,024) and is added to the query; a frame without one, and 10% of training frames, use a learned null vector instead (`--vit-head-text`, on by default in 2b). Both start at zero, so an older head loads and works as before. The head does not run when the robot acts. π1 trains its vision encoder with an ℓ1 action-prediction loss among its own objectives. The head reads the encoder's output, not the projector's, so the loss shapes the encoder itself and not the LM's input. Its gradient reaches only the head and the vision encoder; the KI path between the action expert and the LM is untouched. Weight 0.25, `--vit-action-loss-weight` (0 turns it off) [dec; weight ours].
 - **Reference for KI:** LeRobot's `fineart_vla` stops the gradient on the VLM's keys and values for the action queries and adds FAST and text losses on the VLM. Our mask and gradient tests are checked against it [dec].
 
 ### 6.3 Co-training with image-text data
@@ -455,10 +455,12 @@ The LM (Qwen3-1.7B-Base), the vision encoder (SigLIP 2 L/16-256), the projector,
 
 | Part | Steps 0 to 399 | From step 400 | Source |
 |---|---|---|---|
-| Projector | 1e-4 | 1e-4, constant | [copied: starVLA config; SimVLA 2.0] |
+| Projector | warm-up over 50 steps to 3e-4 | down to 1e-4 over 200 steps, then constant | 1e-4 [copied: starVLA config; SimVLA 2.0]; warm-up and 3e-4 [ours, between 1e-4 and LLaVA's 1e-3; decisions.md, section 8] |
 | LM layers and final norm | frozen | rises over 200 steps to 2e-5, then constant | rate [copied: LLaVA-1.5's language-model rate]; ramp [ours] |
 | Vision encoder | frozen | frozen | [dec: VLM4VLA Table 4; Prismatic, PaliGemma, BitVLA] |
 | Word table | frozen | frozen | [ours] |
+
+Over the last 15% of 2a (steps 1,700 to 1,999) every rate cools down along a half cosine to a tenth of its value [ours; decisions.md, section 8]. The 2a mix is Bridge grounding 40%, VQA 12%, captions 48%.
 
 - Loss: CE_text on answer and caption tokens, weight 1. 2,000 steps × batch 256 = 512,000 examples, close to LLaVA-1.5's 558,000-example alignment stage [dec]. The vision encoder runs without a graph, so 2a is cheaper per step than before.
 - At step 400 the projector alone has trained. `train.py` scores the gate on that model (the same held-out questions as the final gate, with and without shuffled images), writes the scores to `gate-baseline.json` and the weights to `baseline.pt`, and only then lets the LM train [ours].
@@ -470,20 +472,29 @@ The LM (Qwen3-1.7B-Base), the vision encoder (SigLIP 2 L/16-256), the projector,
 
 - **Every step:** L = CE_FAST + α · L_flow + 0.25 · L1_ViT + 0.1 · CE_text, with **α = 1** [α src: KI paper; 0.1 copied: NEO-VLA; 0.25 ours]. Robot and image-text batches are both 256.
 
-| Part | Steps 0 to 299 | Steps 300 to 999 | From step 1,000 | Source |
+| Part | Steps 0 to 199 | Steps 200 to 499 | From step 500 | Source |
 |---|---|---|---|---|
 | Action expert, projector, state inputs, FAST parts, ViT action head | 1e-4 | 1e-4 | 1e-4, constant | [copied: starVLA config; SimVLA 2.0] |
-| Vision encoder | frozen | rises over 500 steps to 5e-6, then constant | 5e-6 | rate [copied: SimVLA 2.0, Table 12 and code]; start [dec; ours] |
-| LM layers and final norm | frozen | frozen | rises from 0 to 1e-5 over 2,000 steps, then constant | rate [copied: starVLA; check, section 3.6]; ramp [dec] |
+| Vision encoder | frozen | rises over 300 steps to 5e-6 | 5e-6, constant | rate [copied: SimVLA 2.0, Table 12 and code]; start and ramp [dec, 21 Dec research round] |
+| LM layers and final norm | frozen | rises over 300 steps to 1e-5 | 1e-5, constant | rate [copied: starVLA; check, section 3.6]; start and ramp [dec, 21 Dec research round] |
 | Word table | frozen | frozen | frozen | [ours] |
 
-- The vision encoder waits 300 steps so that the heads which pass gradient into it (the FAST head through the LM, and the ViT action head) have left their random starts first. Its first changes then come from actions and the joint loss [dec].
-- While the LM is frozen, the projector and the vision encoder learn from the FAST loss and the image-text loss passed back through the frozen LM, and the encoder also from the ViT action head; KI stops the flow loss before it reaches the LM.
+- The vision encoder and the LM wait 200 steps so that the new parts which pass gradient into them (the FAST head, the state token and the ViT action head) have left their random starts first, then both rise over 300 steps and reach their full rates at step 500 [dec; decisions.md, section 8, "21 December, research round"]. Until then (first plan: vision at 300 over 500 steps, LM at 1,000 over 2,000) the LM sat out a fifth of the 5,000-step go/no-go run.
+- While the LM is frozen, the projector learns from the FAST loss and the image-text loss passed back through the frozen LM; KI stops the flow loss before it reaches the LM.
+
+| 2b setting (21 Dec research round) | Value | Flag | Source |
+|---|---|---|---|
+| Gradient clipping | two clips at 1.0: the backbone (LM, vision encoder, projector, state token, FAST parts, ViT head) and the action expert (with the video parts in stage 3); both norms logged before clipping | `--clip-mode split` (`joint`: one clip) | [ours; decisions.md, section 8] |
+| Evaluation EMA | float32 EMA of every trained weight, decay 0.999 with the warm-up min(d, (1 + s) / (10 + s)), updated every 10 steps on the CPU; saved in checkpoints and `final.pt` | `--eval-ema` (0 = off), `--eval-ema-every`, `--eval-ema-device` | [ours; common practice in open VLA code] |
+| ViT action head | its query reads the instruction: query + Linear(768 → width) of the cached SigLIP 2 text embedding (stage 0, P7); a learned null vector without one, and for 10% of training frames | `--vit-head-text`, `--vit-text-dropout` | [ours] |
+| Training crop | 80 to 100% of the area, shape ratio 0.9 to 1.1, then colour jitter; evaluation sees the whole frame | `--crop-scale`, `--crop-ratio`, `--no-image-aug` | [copied: open-pi-zero and Octo crop values] |
+| Vision-gradient check | every 100 steps, the gradient norm reaching the vision encoder from the FAST, ViT-head and image-text losses, on 8 examples each; does not change training | `--grad-diag-every`, `--grad-diag-samples` | [ours] |
+| Validation extras | ViT head ℓ1 against always predicting the average action (and with the null vector); action accuracy at 0.05, 0.1, 0.2, 0.3, 0.5 (all 7 numbers within t, open-pi-zero style); share of predicted numbers outside −1 … 1 | none | [copied: open-pi-zero's accuracy; ours] |
 - No long projector-only stage: Prismatic found it unnecessary, Molmo skips it, and π1 describes none [src: research notes]. Stage 2a's 400 projector-only steps are the only exception, and they also give the gate its baseline.
 - AdamW (0.9, 0.95), weight decay 0, clipping 1.0 [copied: SimVLA 2.0; starVLA uses the same].
 - **5,000 steps × batch 256** of stage 2b for the go/no-go run, counted from the start of stage 2b, then the same run continues to 20,000 to 50,000 steps or more, with the learning rate constant after the ramp so nothing is wasted [dec].
 - bf16 mixed precision, one to four 48 GB cards on one machine with FSDP, chained jobs that resume across the two-day limit [dec].
-- `--recipe old` brings back the old 2b: image-text on every other step with the old mix, the vision encoder ramping with the LM from step 1,000, no ViT head loss.
+- `--recipe old` brings back the old 2b: image-text on every other step with the old mix, the vision encoder ramping with the LM from step 1,000, no ViT head loss, one gradient clip, no evaluation EMA and the old crop (90 to 100% of the area, ratio 0.95 to 1.05).
 
 **Run time:** one LM pass over the prefix (about 85 tokens), 10 Euler steps of the action expert on the stored keys and values, then execute part of the chunk. FAST tokens are never generated at run time.
 
@@ -736,7 +747,7 @@ Each value's source flag is in its stage section. All times are estimates and no
 |---|---|---|---|---|---|---|---|
 | 0 pilot | Base (stand-in) | five settings (section 4) | | a few hundred | | 48 GB and 11 GB | done |
 | 1 | Tiny | everything | 1e-4, ResNet 1e-5 | 5,000 × 256 | L_flow | 11 GB | 3 to 10 hours |
-| 2a | Base without the action parts | projector from step 0; LM from step 400; vision encoder never; never the word table | projector 1e-4, LM 2e-5 | 2,000 × 256 | CE_text | one 71 GB slice or 48 GB card | about 2.5 to 4.5 hours on a 71 GB GPU slice, at most about 9 hours on a 48 GB card, per language model |
+| 2a | Base without the action parts | projector from step 0; LM from step 400; vision encoder never; never the word table | projector 3e-4 alone, then 1e-4; LM 2e-5; all cool down over the last 15% | 2,000 × 256 | CE_text | one 71 GB slice or 48 GB card | about 2.5 to 4.5 hours on a 71 GB GPU slice, at most about 9 hours on a 48 GB card, per language model |
 | 2b | Base | new parts and ViT head from step 0; vision encoder from step 300; LM from step 1,000; never the word table | new parts 1e-4, LM 1e-5, vision 5e-6 | 5,000 × 256, then to 20,000 to 50,000+ | CE_FAST + L_flow + 0.25 · L1_ViT + 0.1 · CE_text on every step (0.3 if the image checks drop) | one to four 48 GB | about 30 to 45 hours per 5,000 steps on one card (stand-in speed) |
 | 3 | Base: the 2b run with `--video` | as in 2b, plus the video parts with the new parts | as in 2b; video parts 1e-4 | as in 2b, step for step | 2b's loss + 0.1 · (L_video + 0.8 · L_self-flow) | 71 GB slice, or 48 GB at a micro-batch of 16 | about 20% more than 2b [est] |
 | 4 | In the joint run (light run in v1 [open]; v2) | as in 2b; the LM also learns to write the reasoning | as in 2b | as the joint run [open] | the joint run's loss + 0.8 · CE_reason, about 50% reasoning dropout | [open]; the v2 pilot measures it | part of the joint run; v2 costs roughly 4 to 8 times a 2b step [est] |

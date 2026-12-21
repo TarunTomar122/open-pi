@@ -7,6 +7,7 @@
 #   bash stages/02-base-vla/sim_eval.sh CKPT [sim_client.py arguments]
 #   bash stages/02-base-vla/sim_eval.sh random:qwen3 --tasks widowx_carrot_on_plate --episodes 3   # smoke test
 #   bash stages/02-base-vla/sim_eval.sh --setup CKPT                                               # a fresh machine
+#   bash stages/02-base-vla/sim_eval.sh --ema CKPT                       # the EMA weights of train.py --eval-ema
 #
 # CKPT is a stage-2b (or stage-3) final.pt or ckpt/latest.pt, or random:<lm> for random weights.
 # --setup readies a fresh Linux machine with an NVIDIA GPU and internet (a cloud box or a Colab
@@ -19,9 +20,12 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO"
-SETUP=0
-if [ "${1:-}" = "--setup" ]; then SETUP=1; shift; fi
-CKPT="${1:?usage: bash stages/02-base-vla/sim_eval.sh [--setup] CKPT|random:LM [sim_client.py arguments]}"; shift
+SETUP=0; EMA=()
+while [ "${1:-}" = "--setup" ] || [ "${1:-}" = "--ema" ]; do
+  if [ "$1" = "--setup" ]; then SETUP=1; else EMA=(--ema); fi
+  shift
+done
+CKPT="${1:?usage: bash stages/02-base-vla/sim_eval.sh [--setup] [--ema] CKPT|random:LM [sim_client.py arguments]}"; shift
 export OPI_DATA="${OPI_DATA:-$HOME/open-pi-data}"
 PC=stages/00-set-the-table/pipeline-check
 STATS="$OPI_DATA/datasets/bridge_jpeg/meta/stats.json"
@@ -60,7 +64,7 @@ source "$PC/env.sh"
 [ -x "$PY" ] || { echo "no simulator environment at $VENV_DIR (run with --setup)"; exit 2; }
 case "$CKPT" in
   random:*) SERVER_ARGS=(--random "${CKPT#random:}") ;;
-  *) [ -f "$CKPT" ] || { echo "checkpoint not found: $CKPT"; exit 2; }; SERVER_ARGS=(--ckpt "$CKPT") ;;
+  *) [ -f "$CKPT" ] || { echo "checkpoint not found: $CKPT"; exit 2; }; SERVER_ARGS=(--ckpt "$CKPT" "${EMA[@]}") ;;
 esac
 ID="${SLURM_JOB_ID:-$$}"
 PORT="${OPI_SIM_PORT:-$((20000 + ID % 20000))}"

@@ -45,7 +45,7 @@ import reason_format as rf
 from common import REVISIONS, Checks, Paths, atomic_write_json, banner
 from pathlib import Path
 
-from reason_io import FrameStore, reason_dir, write_table
+from reason_io import FrameStore, hint_files, reason_dir, write_table
 
 # The endpoint returns token counts, not money. These defaults are an assumption for planning, in US
 # dollars per million tokens, near public hosted prices for open models of this size; pass the real
@@ -89,10 +89,9 @@ def build(paths: Paths, run: Path):
     out = reason_dir(paths)
     kf = pq.read_table(out / "keyframes.parquet").to_pylist()
     pts = {}
-    for f in ("detect_hints.parquet", "detect_fill.parquet"):
-        if (out / f).exists():
-            for r in pq.read_table(out / f).to_pylist():
-                pts[(r["episode_index"], r["frame"], rf.norm_name(r["name"]))] = r
+    for f in hint_files(out):
+        for r in pq.read_table(f).to_pylist():
+            pts[(r["episode_index"], r["frame"], rf.norm_name(r["name"]))] = r
     replies = {}
     for line in open(run / "replies.jsonl"):
         x = json.loads(line)

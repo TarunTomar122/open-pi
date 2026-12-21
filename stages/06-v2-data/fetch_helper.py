@@ -21,7 +21,7 @@ from pathlib import Path
 from huggingface_hub import HfApi
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sources import SOURCES, manifest_rows, read_token  # noqa: E402
+from sources import SOURCES, manifest_rows, read_token, set_camera  # noqa: E402
 
 
 def includes(name: str) -> list[str]:
@@ -33,7 +33,7 @@ def includes(name: str) -> list[str]:
     if src.kind == "community":
         out = []
         for r in manifest_rows(name):
-            out += [f"{r['set']}/meta/*", f"{r['set']}/data/*", f"{r['set']}/videos/*/{src.camera}/*"]
+            out += [f"{r['set']}/meta/*", f"{r['set']}/data/*", f"{r['set']}/videos/*/{set_camera(src, r['set'])}/*"]
         return out
     raise SystemExit(f"{name}: nothing to fetch (Bridge comes from the v1 restore)")
 

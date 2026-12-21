@@ -139,6 +139,9 @@ def collate(samples):
         out["state"] = torch.from_numpy(np.stack([s["state"] for s in samples]))
         out["actions"] = torch.from_numpy(np.stack([s["actions"] for s in samples]))
         out["action_mask"] = torch.from_numpy(np.stack([s["action_mask"] for s in samples]))
+    if "text_emb" in samples[0]:      # the ViT head's instruction embedding (train.py --vit-head-text)
+        out["text_emb"] = torch.from_numpy(np.stack([s["text_emb"] for s in samples]))
+        out["has_text"] = torch.tensor([bool(s["has_text"]) for s in samples])
     if "latents" in samples[0]:
         out["latents"] = torch.from_numpy(np.stack([s["latents"] for s in samples]))
         out["has_video"] = torch.tensor([s["has_video"] for s in samples])
@@ -177,16 +180,18 @@ def to_device(b, device):
 # ---------- Datasets ----------
 class ImageAug:
     """Crop and colour jitter for robot training frames, as Bridge policies are usually trained for
-    the simulator (Octo and OpenVLA style): a random crop of 90 to 100% of the area with a shape
-    ratio of 0.95 to 1.05, resized back to 256 x 256 (bicubic, antialiased: the resize the image-text
-    pictures had, imagetext.to_256), then brightness, contrast and saturation factors in 0.9 ... 1.1
-    and a hue shift in -0.05 ... 0.05, in that order. uint8 frames in, uint8 frames out; the model's
-    own image function (vla.prepare_image) comes after, as for every other picture.
+    the simulator (Octo and open-pi-zero style): a random crop of 80 to 100% of the area with a shape
+    ratio of 0.9 to 1.1 (open-pi-zero's and Octo's values; 21 Dec 2026, was 90 to 100% and 0.95 to
+    1.05, which train.py --recipe old keeps), resized back to 256 x 256 (bicubic, antialiased: the
+    resize the image-text pictures had, imagetext.to_256), then brightness, contrast and saturation
+    factors in 0.9 ... 1.1 and a hue shift in -0.05 ... 0.05, in that order. uint8 frames in, uint8
+    frames out; the model's own image function (vla.prepare_image) comes after, as for every other
+    picture. Evaluation always sees the whole frame.
 
     The draws come from (seed, draw number), so a resumed run sees the same pictures, and one draw
     serves every frame of a sample (__call__ takes one frame [H, W, 3] or several [F, H, W, 3])."""
 
-    def __init__(self, seed=0, scale=(0.9, 1.0), ratio=(0.95, 1.05), brightness=0.1, contrast=0.1, saturation=0.1,
+    def __init__(self, seed=0, scale=(0.8, 1.0), ratio=(0.9, 1.1), brightness=0.1, contrast=0.1, saturation=0.1,
                  hue=0.05):
         self.seed, self.scale, self.ratio = seed, scale, ratio
         self.brightness, self.contrast, self.saturation, self.hue = brightness, contrast, saturation, hue
@@ -226,6 +231,19 @@ class ImageAug:
         return out[0] if one else out
 
 
+def load_text_table(paths):
+    """The cached SigLIP 2 text embeddings of the Bridge instructions (stage 0, P7), [rows, 768]
+    float32, or None if the cache is not built. BridgeFrames reads the matching instruction -> row
+    file (text_siglip2_base.parquet) and gives each frame its row."""
+    f = paths.store_meta / "text_siglip2_base.npy"
+    if not f.exists() or not (paths.store_meta / "text_siglip2_base.parquet").exists():
+        return None
+    t = np.load(f).astype(np.float32)
+    if t.ndim != 2 or not np.isfinite(t).all():
+        raise ValueError(f"{f}: expected finite [rows, 768] embeddings, got {t.shape}")
+    return t
+
+
 class RobotSamples(Dataset):
     """BridgeFrames samples as robot examples. fast: a fast_tokens.Fast, or None (no FAST tokens).
     codes: the precomputed FAST codes of these frames (fast_codes.FastCodes), used instead of
@@ -236,11 +254,19 @@ class RobotSamples(Dataset):
     Wan 2.1 latents of frames j, j + 5 and j + 10 (clamped to the episode's last frame), [3, 16,
     32, 32], and has_video; an episode outside the cache gets zeros and has_video False, so the
     sampler and the data order stay those of the plain run. The latents are of the frames as
-    recorded: the augmentation changes only the picture the model reads."""
+    recorded: the augmentation changes only the picture the model reads.
+    text (the ViT head's instruction, train.py --vit-head-text): the cached SigLIP 2 text
+    embeddings, one row per instruction (stage 0, P7: meta/text_siglip2_base.npy; BridgeFrames
+    gives each frame's row). Every example then carries text_emb [768] and has_text; a frame whose
+    instruction has no row gets zeros and has_text False (the head's null vector). With
+    text_dropout > 0, a numbered draw (training) also loses its text with that probability, drawn
+    from (text_seed, draw number), so a resumed run drops the same ones."""
 
-    def __init__(self, frames, prompter: Prompter, fast=None, latents=None, codes=None, augment=None):
+    def __init__(self, frames, prompter: Prompter, fast=None, latents=None, codes=None, augment=None, text=None,
+                 text_dropout=0.0, text_seed=0):
         self.frames, self.p, self.fast, self.latents = frames, prompter, fast, latents
         self.codes, self.augment = codes, augment
+        self.text, self.text_dropout, self.text_seed = text, float(text_dropout), int(text_seed)
         if codes is not None and len(codes) != len(frames):
             raise ValueError(f"{len(codes)} precomputed FAST code rows for {len(frames)} frames")
 
@@ -262,6 +288,13 @@ class RobotSamples(Dataset):
             image = self.augment(image, i if draw is None else draw)
         ex.update(image=image, state=s["state"], actions=s["actions"], action_mask=s["action_mask"],
                   index=i, pad_id=self.p.pad_id)
+        if self.text is not None:
+            row = int(s.get("text_row", -1))
+            has = 0 <= row < len(self.text)
+            if has and self.text_dropout > 0 and draw is not None:
+                has = np.random.default_rng((self.text_seed, 5151, draw)).random() >= self.text_dropout
+            ex["text_emb"] = np.asarray(self.text[row], np.float32) if has else np.zeros(self.text.shape[1], np.float32)
+            ex["has_text"] = has
         if self.latents is not None:
             ep, j = s["episode"], s["frame"]
             has = ep in self.latents

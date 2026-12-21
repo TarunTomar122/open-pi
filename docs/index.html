@@ -40,12 +40,7 @@
   ol.steps li { counter-increment: s; position: relative; padding: 10px 0 10px 44px; border-top: 1px dotted var(--line-strong); color: var(--ink-soft); line-height: 1.48; }
   ol.steps li::before { content: counter(s); position: absolute; left: 4px; top: 6px; font-family: var(--display); font-size: 30px; line-height: 1.1; color: var(--c, var(--accent)); }
   ol.steps li b { color: var(--ink); font-weight: 600; }
-  .gpu { margin-top: 26px; padding: 14px 18px; border: 1px solid var(--accent-light); border-radius: 8px; background: var(--card); color: var(--ink-soft); font-size: 17px; line-height: 1.45; }
   #hf ul.hflist { margin: 6px 0 10px 18px; padding: 0; } #hf ul.hflist li { margin: 3px 0; } a.hf { white-space: nowrap; }
-  .gpu b { display: block; font-family: var(--display); font-style: italic; font-weight: 500; font-size: 22px; color: var(--hl); margin-bottom: 4px; }
-  @media (min-width: 1400px) {
-    .gpu { position: absolute; top: 110px; right: max(28px, calc((100vw - 720px) / 2 - 300px)); width: 260px; box-sizing: border-box; margin: 0; font-size: 16px; box-shadow: 0 14px 40px rgba(74,70,64,.08); z-index: 5; }
-  }
 </style>
 </head>
 <body>
@@ -61,12 +56,15 @@
     <p class="lede">Can I build a small version of π1 all by myself?</p>
   </header>
 
+</div>
+
+<div class="wide">
   <section id="progress" data-mode="summary">
-    <p class="fallback">We are on stage 0, setting up the data, the simulator and the cluster. The two-dimensional toy for stage 1 is done. (20 Dec 2026)</p>
+    <p class="fallback">The plan: a short image-text warm-up (stage 2a), then run v1 on Bridge (stage 2b, then 2b with video prediction), then run v2 with every π1 idea and several robots. This needs JavaScript to show the timeline; the details are in <a href="progress.json">progress.json</a>.</p>
   </section>
+</div>
 
-  <aside class="gpu"><b>Can you help with GPUs?</b> I am training on a shared university cluster, and many of its GPUs are often down. If you can lend some GPU time, please email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a> or message me on <a href="https://x.com/tarat_211">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/">LinkedIn</a>. Everything I train stays open: code, weights and data.</aside>
-
+<div class="wrap">
   <section id="about">
     <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. They published a report but no code, weights or data. We are rebuilding each idea in that report in a smaller model, testing it in a simulator, and explaining it in a note anyone can read. Our aim is the highest score we can reach on the standard simulator test for this robot.</p>
     <p class="intro">You can start with <a href="https://github.com/TarunTomar122/open-pi/blob/main/notes/00-the-big-picture.md">note 0, the big picture</a>, read <a href="https://github.com/TarunTomar122/open-pi/blob/main/PLAN.md">the full plan</a>, browse <a href="https://github.com/TarunTomar122/open-pi">the repository</a>, or download our prepared data from <a href="#hf">Hugging Face</a>.</p>
