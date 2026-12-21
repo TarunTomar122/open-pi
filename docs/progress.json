@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track."
   ],
   "updated": "2026-12-20",
-  "current": 0,
+  "current": 2,
   "next": "Finish checking the Bridge boxes, then train stage 2a for both language models at the same time.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
@@ -66,9 +66,9 @@
         {
           "name": "Run an already-trained model through our simulator test and check that it gets its published score, to prove the test works.",
           "weight": 1.25,
-          "status": "doing",
-          "progress": 0.6,
-          "note": "A short trial worked. The full run is going now."
+          "status": "done",
+          "note": "Our simulator test gives open-pi-zero 68.0% against its published 68.4%, and every task lands within 3 points, so we can trust our own scores.",
+          "date": "2026-12-21"
         }
       ],
       "short": "Setup"
