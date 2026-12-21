@@ -3,7 +3,7 @@
 # dependencies = ["huggingface_hub==2.8.0", "pyarrow==26.0.1", "numpy==2.5.5", "pillow==13.0.0"]
 # ///
 """Move stage-2 runs (and, for tests, a small part of the data) between a rented GPU machine and
-Hugging Face. job.sh calls it.
+Hugging Face. run.sh calls it.
 
   uv run --script hf_runs.py restore --data-root DIR [--mix 2a] [--tiny]
       Download only the files that stage 2a and its gate read: the image-text index, the checked
@@ -12,12 +12,13 @@ Hugging Face. job.sh calls it.
       SETS in stages/00-set-the-table/data/hf_backup.py. --tiny downloads the tables and only the
       smallest tar file (a test of the plumbing). A full run restores every set with hf_backup.py instead.
   uv run --script hf_runs.py ensure-repo
-      Create the private run repository if it is missing; stop if it is public.
+      Create the public run repository if it is missing, or make it public.
   uv run --script hf_runs.py pull --run-id ID --out DIR --page DIR
       Download a run saved earlier (the resumable checkpoint, the gate baseline, the run page),
       so that training continues where it stopped.
   uv run --script hf_runs.py push --run-id ID --out DIR --page DIR [--log FILE ...] [--big]
       Upload what changed since the last push. --big also sends final.pt. baseline.pt is never sent.
+      The repository is public, so every file is cleaned on the way up (below).
   uv run --script hf_runs.py get --path RUN_ID/FILE --dest LOCAL
       Download one file (an eval-step copy of the weights, say).
   uv run --script hf_runs.py delete --path RUN_ID[/FILE]
@@ -25,8 +26,21 @@ Hugging Face. job.sh calls it.
 
 Layout in the run repository:  <run id>/out/...  (the run's output folder: ckpt/latest.pt,
 final.pt, gate-baseline.json, gate-*.json, results.json),  <run id>/run-page/...  and
-<run id>/logs/... . After a large file is replaced, the history is squashed so the old copy
-stops counting against the account's private storage.
+<run id>/logs/... . After a large file is replaced, the history is squashed so old copies do not
+pile up. OPI_RUNS_CAP_GB (default 250) caps the repository's size.
+
+The run repository is public, so nothing private may go up. The uploaded copy of each file is
+cleaned; the file on the machine is left as it is:
+  text files (logs, JSON, the run page, ...): every match of the leak patterns (tools/
+      leak_patterns.txt and the private pattern file ~/.config/open-pi/private-patterns.txt) becomes
+      "[removed]", and so do home folders (a user's folder under /home or /Users, /root,
+      this machine's home), this machine's host name and user name, GPU model names, e-mail and IP addresses, and
+      host names other than a few public sites. Without the private pattern file, text files are
+      not uploaded at all.
+  checkpoints (.pt, a zip with a small pickle and the tensors): the same cleaning is applied to the
+      strings in the pickle (the training settings hold folder paths); the tensors are copied as
+      they are. A checkpoint with nothing to clean goes up unchanged.
+  other binary files: images, videos and arrays go up as they are; anything else is left out.
 
 The token comes from $HF_TOKEN or ~/.config/open-pi/hf_token. It is never printed.
 """
@@ -35,11 +49,16 @@ from __future__ import annotations
 import argparse
 import fcntl
 import fnmatch
+import getpass
 import json
 import os
+import re
 import shutil
+import socket
+import struct
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -66,6 +85,162 @@ def token() -> str:
 def api():
     from huggingface_hub import HfApi
     return HfApi(token=token())
+
+
+# ---------- cleaning what goes up (the run repository is public) ----------
+
+PATTERNS = Path(os.environ.get("OPI_PRIVATE_PATTERNS", "~/.config/open-pi/private-patterns.txt")).expanduser()
+REMOVED = "[removed]"
+# Binary files that hold no text worth cleaning; they go up as they are.
+AS_IS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".npy", ".npz", ".safetensors"}
+GPU_NAMES = [
+    r"\bNVIDIA\b[^\n\r\"',;|()\[\]{}<>]*",                    # "NVIDIA <model> ..." up to a delimiter
+    r"\b(?:Tesla|GeForce|Quadro|TITAN|Radeon|Instinct)\b[^\n\r\"',;|()\[\]{}<>]*",
+    r"\b[GR]TX[ -]?(?:PRO[ -]?)?[A-Z]?\d{3,4}\w*",
+    r"\b(?:GH|GB|MI)\d{3}[A-Z]{0,2}\b",
+    r"\b[AHBLVTPK]\d{2,3}[A-Z]{0,2}(?:[- ](?:SXM\d?|PCIe|NVL|HBM\de?|\d+ ?GB))*\b",   # a letter, 2-3 digits, a suffix
+    r"\b(?:[TL]4|A(?:2|10G?))\b",
+    r"\b(?:Blackwell|Hopper|Ampere|Ada Lovelace|Lovelace|Volta|Turing)\b",
+]
+
+
+# Sites whose names may stay in logs (download and error messages).
+PUBLIC_DOMAINS = ["github.com", "githubusercontent.com", "huggingface.co", "hf.co", "pytorch.org", "pypi.org",
+                  "pythonhosted.org", "astral.sh", "nvidia.com", "ubuntu.com", "python.org"]
+
+
+class Cleaner:
+    """Rewrites text so that nothing private is left in it. Built once per push."""
+
+    def __init__(self):
+        self.have_patterns = PATTERNS.is_file() and PATTERNS.stat().st_size > 0
+        rules: list[tuple[re.Pattern, str]] = []
+
+        def add(rx, flags=0, new=REMOVED):
+            rules.append((re.compile(rx, flags), new))
+
+        # This machine's home folder, host name and user name first, whole, before any pattern
+        # below can cut them into pieces.
+        for h in sorted({str(Path.home()).rstrip("/"), os.environ.get("HOME", "").rstrip("/")} - {""}, key=len, reverse=True):
+            if len(h) > 1:
+                add(re.escape(h) + r"(?![\w.-])")
+        add(r"/(?:home|Users)/[^/\s\"'<>:;,]+")
+        add(r"(?<![\w./~-])/root(?=/|[\s\"'<>:;,]|$)")
+        names = set()
+        for n in (socket.gethostname(), socket.getfqdn()):
+            names |= {n, n.split(".")[0]}
+        for n in sorted((n for n in names if len(n) >= 3 and n.lower() not in ("localhost", "localdomain")),
+                        key=len, reverse=True):
+            add(r"(?<![A-Za-z0-9])" + re.escape(n) + r"(?![A-Za-z0-9])", re.I)
+        for u in sorted({getpass.getuser()} | {os.environ.get(k, "") for k in ("USER", "LOGNAME", "SUDO_USER")}):
+            if len(u) >= 2 and u != "root":     # "root" is no secret, and the word is everywhere
+                add(r"(?<![A-Za-z0-9])" + re.escape(u) + r"(?![A-Za-z0-9])", re.I)
+        add(r"\bhf_[A-Za-z0-9]{20,}")                                  # a Hugging Face token, just in case
+        for g in GPU_NAMES:
+            add(g)
+        add(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*")                          # e-mail addresses, user@host
+        add(r"(?<![\w.])(?!127\.0\.0\.1\b|0\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")     # IPv4
+        add(r"(?<![\w:])(?:[0-9a-f]{1,4}:){5,7}[0-9a-f]{1,4}(?![\w:])", re.I)                   # IPv6
+        add(r"(?<![\w:])(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?(?![\w:])", re.I)
+        add(r"\bip-\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}\b")                  # cloud host names made of an IP
+        add(r"(?<![\w.-])(?!(?:[\w-]+\.)*(?:" + "|".join(map(re.escape, PUBLIC_DOMAINS)) + r")(?![\w.-]))"
+            r"(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|ai|co|uk|de|fr|eu|cloud|dev|internal|local|lan|localdomain)"
+            r"(?![\w.-])", re.I)                                           # host names, except public sites
+        if self.have_patterns:
+            os.environ["OPI_LEAK_PATTERNS"] = str(PATTERNS)
+            rules += [(p, REMOVED) for _, _, p in HB.leak_patterns()]   # the patterns are never printed
+        self.rules = rules
+
+    def text(self, t: str) -> str:
+        for rx, new in self.rules:
+            t = rx.sub(new, t)
+        return t
+
+    def name(self, t: str) -> str:
+        """For strings inside a checkpoint: Python names (dictionary keys, modules, classes) stay."""
+        return t if re.fullmatch(r"[A-Za-z_][\w.]*", t) else self.text(t)
+
+
+def clean_pickle(data: bytes, fix) -> bytes:
+    """Apply fix to every string in a pickle, by rewriting its opcodes (the data is never
+    unpickled). Changed strings are written as BINUNICODE; framing, an optional hint, is dropped
+    when anything changes."""
+    import pickletools
+    ops = list(pickletools.genops(data))
+    out, changed = bytearray(), False
+    for i, (op, arg, pos) in enumerate(ops):
+        end = ops[i + 1][2] if i + 1 < len(ops) else len(data)
+        if op.name == "FRAME":
+            continue
+        if op.name in ("BINUNICODE", "SHORT_BINUNICODE", "BINUNICODE8", "UNICODE") and isinstance(arg, str):
+            new = fix(arg)
+            if new != arg:
+                b = new.encode("utf-8", "surrogatepass")
+                out += b"X" + struct.pack("<I", len(b)) + b
+                changed = True
+                continue
+        out += data[pos:end]
+    return bytes(out) if changed else data
+
+
+def clean_checkpoint(src: Path, dst: Path, fix) -> bool:
+    """A torch checkpoint is a zip: a small data.pkl (the settings, step, the layout of the
+    tensors) and one entry per tensor. If the pickle needs cleaning, write dst with the cleaned
+    pickle and every other entry copied byte for byte, each aligned to 64 bytes as torch writes
+    them (so it still loads with mmap=True). Returns False, writing nothing, when it is clean."""
+    with zipfile.ZipFile(src) as z:
+        infos = z.infolist()
+        pk = [i for i in infos if i.filename == "data.pkl" or i.filename.endswith("/data.pkl")]
+        if len(pk) != 1:
+            raise ValueError(f"{src.name}: not a torch checkpoint (no single data.pkl)")
+        old = z.read(pk[0])
+        new = clean_pickle(old, fix)
+        if new == old:
+            return False
+        with open(dst, "wb") as f, zipfile.ZipFile(f, "w", zipfile.ZIP_STORED, allowZip64=True) as w:
+            for info in infos:
+                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                zi.compress_type = zipfile.ZIP_STORED
+                zi.file_size = len(new) if info is pk[0] else info.file_size
+                # local header: 30 bytes, the name, the zip64 field (20) and our padding field (4 + n)
+                pad = -(f.tell() + 30 + len(info.filename.encode()) + 20 + 4) % 64
+                zi.extra = struct.pack("<HH", 0x5A5A, pad) + b"Z" * pad
+                with w.open(zi, "w", force_zip64=True) as out:
+                    if info is pk[0]:
+                        out.write(new)
+                    else:
+                        with z.open(info) as src_entry:
+                            shutil.copyfileobj(src_entry, out, 64 << 20)
+    return True
+
+
+def stage_clean(src: Path, dst: Path, cl: Cleaner) -> str:
+    """Put the copy of src that may go public at dst. Returns what was done: linked, cleaned,
+    unchanged, or skipped: <why>."""
+    def link():
+        try:
+            os.link(src, dst)        # a hard link freezes the file as it is now
+        except OSError:
+            shutil.copy2(src, dst)
+
+    ext = src.suffix.lower()
+    if ext in AS_IS:
+        link()
+        return "linked"
+    if ext in (".pt", ".pth") and zipfile.is_zipfile(src):
+        if clean_checkpoint(src, dst, cl.name):
+            return "cleaned"
+        link()
+        return "unchanged"
+    raw = src.read_bytes()
+    if b"\0" in raw[:8192]:
+        return "skipped: a binary file of an unknown kind"
+    if not cl.have_patterns:
+        return f"skipped: text file, and no private pattern file at {PATTERNS.name}"
+    t = raw.decode("utf-8", errors="replace")
+    c = cl.text(t)
+    dst.write_text(c, encoding="utf-8")
+    return "cleaned" if c != t else "unchanged"
 
 
 # ---------- restore ----------
@@ -159,14 +334,16 @@ def cmd_restore(a):
 # ---------- runs ----------
 
 def ensure_repo(hf):
-    hf.create_repo(RUNS_REPO, repo_type="model", private=True, exist_ok=True)
-    if not hf.model_info(RUNS_REPO).private:
-        sys.exit(f"hf_runs: {RUNS_REPO} is public; runs go only to a private repository")
+    """The run repository is public (we release the weights anyway)."""
+    hf.create_repo(RUNS_REPO, repo_type="model", private=False, exist_ok=True)
+    if hf.model_info(RUNS_REPO).private:
+        hf.update_repo_settings(RUNS_REPO, private=False, repo_type="model")
+        say(f"{RUNS_REPO} was private; it is public now")
 
 
 def cmd_ensure_repo(a):
     ensure_repo(api())
-    say(f"{RUNS_REPO} is private and ready")
+    say(f"{RUNS_REPO} is public and ready")
 
 
 def cmd_pull(a):
@@ -216,35 +393,27 @@ def remote_sizes(hf) -> dict[str, int]:
             and e.__class__.__name__ == "RepoFile"}
 
 
-def fit_quota(hf, stats: dict, remote: dict) -> list[str]:
-    """Make room in the account's private storage (OPI_HF_QUOTA_GB, default 95 of the free 100 GB)
-    for the files about to go up. In order: remove the old copies of large files this push
-    replaces (the copy on this machine is newer); then the oldest eval-step weights
-    (<run>/out/eval-ckpt/*), keeping the newest of each run. Returns the files that still do not
-    fit; they wait for a later push."""
-    limit = float(os.environ.get("OPI_HF_QUOTA_GB", 95)) * 1e9
-    if not any(v[0] > BIG // 8 for v in stats.values()):    # small pushes: no need to look (saves API calls)
-        return []
-    try:
-        others = sum(b for r, b in HB.private_used_bytes()[1] if not r.endswith("/" + RUNS_REPO))
-    except Exception as e:      # the storage figures are a guide; never stop a backup over them
-        say(f"quota: could not read the private storage in use ({type(e).__name__}); pushing anyway")
-        return []
+def fit_cap(hf, stats: dict, remote: dict) -> list[str]:
+    """Keep the repository under OPI_RUNS_CAP_GB (default 250) after this push. In order: remove
+    the old copies of large files this push replaces (the copy on this machine is newer); then the
+    oldest eval-step weights (<run>/out/eval-ckpt/*), keeping the newest of each run. Returns the
+    files that still do not fit; they wait for a later push."""
+    limit = float(os.environ.get("OPI_RUNS_CAP_GB", 250)) * 1e9
     new = sum(v[0] for v in stats.values())
 
     def used():
-        return others + sum(remote.values())
+        return sum(remote.values())
 
     def remove(paths, why):
         for rp in paths:
-            hf.delete_file(rp, repo_id=RUNS_REPO, commit_message=f"quota: remove {rp}")
+            hf.delete_file(rp, repo_id=RUNS_REPO, commit_message=f"size cap: remove {rp}")
             remote.pop(rp, None)
-            say(f"quota: removed {rp} ({why})")
-        hf.super_squash_history(repo_id=RUNS_REPO, commit_message="squash after a quota cleanup")
+            say(f"size cap: removed {rp} ({why})")
+        hf.super_squash_history(repo_id=RUNS_REPO, commit_message="squash after a size-cap cleanup")
 
     if used() + new <= limit:
         return []
-    say(f"quota: {used() / 1e9:.1f} GB in use + {new / 1e9:.1f} GB new > {limit / 1e9:.0f} GB")
+    say(f"size cap: {used() / 1e9:.1f} GB in the repository + {new / 1e9:.1f} GB new > {limit / 1e9:.0f} GB")
     old = [rp for rp, v in stats.items() if v[0] > BIG and rp in remote]
     if old:
         remove(old, "replaced by this push")
@@ -269,7 +438,7 @@ def fit_quota(hf, stats: dict, remote: dict) -> list[str]:
             break
         out.append(rp)
         left -= stats[rp][0]
-    say(f"quota: NOT uploading {out}: the private storage is full; free some or raise OPI_HF_QUOTA_GB")
+    say(f"size cap: NOT uploading {out}; free some room or raise OPI_RUNS_CAP_GB")
     return out
 
 
@@ -288,7 +457,7 @@ def cmd_push(a):
             if not p.is_file() or ".pull" in rel or any(fnmatch.fnmatch(rel, g) for g in SKIP):
                 continue
             # baseline.pt (the projector-only weights) stays on the machine: gate-baseline.json is
-            # what the gate needs, and private storage is limited.
+            # all the gate needs.
             if top == "out" and (rel == "baseline.pt" or (rel == "final.pt" and not a.big)):
                 continue
             files[f"{a.run_id}/{top}/{rel}"] = p
@@ -302,32 +471,46 @@ def cmd_push(a):
         return
     hf = api()
     ensure_repo(hf)
-    # Hard links freeze each file as it is now: the trainer replaces latest.pt by renaming a new file
-    # over it, which leaves the linked copy intact while it uploads.
+    # The staged copy is what goes public: cleaned, or a hard link to the file as it is now (the
+    # trainer replaces latest.pt by renaming a new file over it, which leaves a linked copy intact).
     stage = STATE.parent / "open-pi-runs-stage"
     shutil.rmtree(stage, ignore_errors=True)
+    cl = Cleaner()
+    if not cl.have_patterns:
+        say(f"push: no private pattern file ({PATTERNS.name}; box.sh setup copies it): text files stay here")
+    stats, done = {}, {}
     for repo_path, p in todo.items():
+        st = p.stat()
+        if cl.text(repo_path) != repo_path:
+            say(f"push: skipped a file whose name would need cleaning ({len(repo_path)} characters)")
+            continue
         t = stage / repo_path
         t.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.link(p, t)
-        except OSError:
-            shutil.copy2(p, t)
-    stats = {rp: [p.stat().st_size, p.stat().st_mtime_ns] for rp, p in todo.items()}
+        how = stage_clean(p, t, cl)
+        if how.startswith("skipped"):
+            say(f"push: {repo_path} {how}")
+            continue
+        done[how] = done.get(how, 0) + 1
+        stats[repo_path] = [st.st_size, st.st_mtime_ns]
+    if done:
+        say("push: staged " + ", ".join(f"{n} {k}" for k, n in sorted(done.items())))
+    sizes = {rp: [(stage / rp).stat().st_size, v[1]] for rp, v in stats.items()}
     remote = remote_sizes(hf)
-    for rp in fit_quota(hf, stats, remote):        # files that do not fit even after pruning wait
+    for rp in fit_cap(hf, sizes, remote):        # files that do not fit even after pruning wait
         stats.pop(rp)
+        sizes.pop(rp)
         (stage / rp).unlink()
     if not stats:
+        shutil.rmtree(stage, ignore_errors=True)
         return
     remote = remote_sizes(hf)
-    size = sum(v[0] for v in stats.values())
+    size = sum(v[0] for v in sizes.values())
     t0 = time.time()
     say(f"push: {len(stats)} files, {size / 1e9:.2f} GB: {', '.join(sorted(stats))[:300]}")
     hf.upload_folder(repo_id=RUNS_REPO, folder_path=stage, commit_message=f"{a.run_id}: backup",
                      ignore_patterns=[".cache/*"])
     say(f"push: done in {time.time() - t0:.0f} s")
-    replaced_big = [rp for rp, v in stats.items() if v[0] > BIG and rp in remote]
+    replaced_big = [rp for rp, v in sizes.items() if v[0] > BIG and rp in remote]
     if replaced_big:
         hf.super_squash_history(repo_id=RUNS_REPO, commit_message="squash: keep only the newest checkpoints")
         say(f"push: squashed the history ({len(replaced_big)} large files replaced)")

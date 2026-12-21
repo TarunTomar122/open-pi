@@ -8,7 +8,7 @@ These scripts run the v1 chain of stage 2 on a rented GPU machine that we reach 
 | `wait.sh` | laptop | waits until a milestone ends, then prints its summary (meant for the background) |
 | `setup.sh` | machine (piped over SSH by `box.sh setup`) | system packages (git, tmux, a compiler for `--compile`, the Vulkan and GL libraries for the simulator), uv, a check of the GPU and the disks |
 | `run.sh` | machine, in tmux | one milestone per call (below) |
-| `hf_runs.py` | machine | backs runs up to a private Hugging Face model repository and brings them back |
+| `hf_runs.py` | machine | backs runs up to a public Hugging Face model repository, cleaned of anything private, and brings them back |
 | `pipeline_tools.py` | machine | small helpers for `run.sh`: the gate verdict, the eval line, the nan check, the bf16 copy |
 | `fetch_v2.sh` | machine, in the background at the lowest priority | a hook for fetching v2 data; nothing waits on it |
 
@@ -49,7 +49,7 @@ The batch stays 256. On cards of compute capability 10 or higher, the job takes 
 
 ## Backups and resuming
 
-Each run writes `ckpt/latest.pt` every 30 minutes. `hf_runs.py push` uploads whatever changed to the private model repository `<user>/open-pi-runs`, under `<run id>/`:
+Each run writes `ckpt/latest.pt` every 30 minutes. `hf_runs.py push` uploads whatever changed to the public model repository `<user>/open-pi-runs`, under `<run id>/`. The repository is public from the first day, since we release the weights anyway:
 
 - **When:** every 30 minutes, at the end of a milestone, and when the job is stopped.
 - **What:** the checkpoint, the gate files, `results.json`, the run page (metrics) and the job log.
@@ -60,7 +60,7 @@ At each step where a 2b or video milestone stops, the job also keeps a bf16 copy
 
 Each milestone first pulls what the repository holds for its run, so the same command continues where the last machine stopped. `box.sh stop` saves a checkpoint, uploads it and ends. Starting the same milestone again resumes it.
 
-A free Hugging Face account has 100 GB of private storage, and our data backups already use about 15 GB. Approximate sizes:
+Approximate sizes:
 
 | File | Size |
 |---|---|
@@ -71,15 +71,25 @@ A free Hugging Face account has 100 GB of private storage, and our data backups 
 | video `latest.pt` | ~31 GB |
 | a bf16 eval copy | ~5 GB |
 
-Before a large upload the job checks how much room is left (`OPI_HF_QUOTA_GB`, default 95). If there is not enough, it takes these steps in order:
+The repository is capped at `OPI_RUNS_CAP_GB` (default 250 GB). Before a large upload that would go over the cap, the job takes these steps in order:
 
 1. It deletes the remote files the upload replaces.
 2. It deletes the oldest bf16 eval copies, keeping the newest one of each run.
-3. If there is still no room, it leaves the large file on the machine for now and says so in the log.
+3. If it is still over, it leaves the large file on the machine for now and says so in the log.
 
-After a large file is replaced, the repository's history is squashed so that old checkpoints stop counting against storage. A paid account removes the limit.
+After a large file is replaced, the repository's history is squashed so that old checkpoints do not pile up.
 
-The Hugging Face token goes from the laptop over SSH, on standard input, into `~/.config/open-pi/hf_token` (mode 600). It never appears on a command line, in a log or in the repository.
+### Nothing private goes up
+
+Every file is cleaned on its way up. The copy on the machine stays as it is.
+
+- **Text files** (logs, JSON, the run page): every match of the leak patterns becomes `[removed]`. The patterns come from `tools/leak_patterns.txt` and the private pattern file `~/.config/open-pi/private-patterns.txt`. The same happens to home folders, the machine's host name and user name, GPU model names, e-mail and IP addresses, and host names other than a few public sites.
+- **Checkpoints:** a `.pt` file is a zip holding a small pickle and the tensors. The pickle stores the training settings, which include folder paths. The job cleans the strings in that pickle the same way, without unpickling it, and copies the tensors byte for byte. The result still loads with `torch.load`, with or without `mmap`. A 28 GB checkpoint takes about half a minute to copy, and one with nothing to clean goes up unchanged.
+- **Images, videos and arrays** go up as they are. Other binary files are left out.
+
+`box.sh setup` copies the private pattern file to the machine the same way as the token. Without it, the machine uploads no text files, only checkpoints, and says why in the log.
+
+The Hugging Face token and the private pattern file go from the laptop over SSH, on standard input, into `~/.config/open-pi/` (mode 600). They never appear on a command line, in a log or in the repository.
 
 ## Commands
 
@@ -87,7 +97,7 @@ HOST is any name SSH knows, such as a `Host` block in `~/.ssh/config`, or set `O
 
 ```bash
 B=stages/02-base-vla/box
-$B/box.sh setup HOST --ref main            # packages, uv, the repo, the token (add --data DIR if the big disk is not under ~)
+$B/box.sh setup HOST --ref main            # packages, uv, the repo, the token and patterns (--data DIR if the big disk is not under ~)
 $B/box.sh start HOST --smoke -- 2a         # optional: a few minutes on the CPU to check the plumbing
 $B/box.sh start HOST --reset-settings -- bench
 $B/wait.sh HOST bench

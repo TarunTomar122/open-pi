@@ -1,0 +1,136 @@
+"""Per-source conversion of state and action into the shared v2 layout, on the 5 Hz grid.
+
+Only numpy here. Every robot ends up with 7 numbers of state and 7 of action per model step:
+
+  slot      end-effector robots (Bridge, Fractal, BC-Z, Taco Play, DROID)    SO-100 / SO-101
+  0, 1, 2   x, y, z                                                          shoulder pan, shoulder lift, elbow flex
+  3, 4, 5   roll, pitch, yaw                                                 wrist flex, wrist roll, (unused, masked)
+  6         gripper, 1 = open, 0 = closed                                    gripper (min-max scaled, high = open)
+
+Action slots 0-5 are end-effector changes over one model step for the end-effector robots, and
+absolute joint targets for SO-100 (as in its own data, and as SmolVLA trains it).
+
+The grid: a source with `step` native frames per model step keeps native frames 0, step, 2*step, ...
+Grid row r stands for native frame f = r * step and carries
+  state[r]   the state at f
+  action[r]  what happens from f to f + step:
+             delta sources: the sum of the native deltas f ... f + step - 1 (exact for positions;
+                            for small rotations the sum of Euler deltas is the usual approximation)
+             DROID:         pose[f + step] - pose[f], from the measured pose, angles wrapped
+             joint targets: the last native target in the window, at f + step - 1
+             gripper:       the last native gripper command in the window
+At the end of an episode the window is cut short at the last frame.
+A chunk of the model is then grid rows r ... r + horizon - 1, exactly as v1's chunk is Bridge rows
+j ... j + 7.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from sources import ACT_DIM, STATE_DIM
+
+# Which of the 7 slots each embodiment uses (the rest are padding, masked out of the loss).
+DIM_MASK = {
+    "widowx_bridge": [True] * 7,
+    "google_fractal": [True] * 7,
+    "google_bcz": [True] * 7,
+    "franka_taco": [True] * 7,
+    "franka_droid": [True] * 7,
+    "so100": [True, True, True, True, True, False, True],
+}
+# Slots that hold an angle in the state (centred on their circular mean before scaling).
+STATE_ANGLES = {"widowx_bridge": [3, 4, 5], "google_fractal": [3, 4, 5], "google_bcz": [3, 4, 5],
+                "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": []}
+# How the gripper slot is scaled: "none" when the source already gives 1 = open, 0 = closed in its
+# action; "minmax" maps the 1st-99th percentile range to 0 ... 1.
+GRIPPER_ACTION = {"widowx_bridge": "none", "google_fractal": "none", "google_bcz": "none", "franka_taco": "none",
+                  "franka_droid": "none", "so100": "minmax"}
+GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bcz": "minmax",
+                 "franka_taco": "minmax", "franka_droid": "minmax", "so100": "minmax"}
+
+
+def wrap(a):
+    return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
+
+
+def quat_xyzw_to_rpy(q: np.ndarray) -> np.ndarray:
+    """Quaternions (x, y, z, w) to roll, pitch, yaw (rotations about fixed x, then y, then z)."""
+    q = np.asarray(q, np.float64)
+    q = q / np.linalg.norm(q, axis=-1, keepdims=True)
+    x, y, z, w = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+    roll = np.arctan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    pitch = np.arcsin(np.clip(2 * (w * y - z * x), -1, 1))
+    yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return np.stack([roll, pitch, yaw], -1)
+
+
+def grid(L: int, step: int) -> np.ndarray:
+    return np.arange(0, L, step)
+
+
+def window_sum(a: np.ndarray, step: int) -> np.ndarray:
+    """Sum of rows f ... f + step - 1 (cut at the end) for every grid frame f."""
+    L = len(a)
+    c = np.concatenate([np.zeros((1,) + a.shape[1:], np.float64), np.cumsum(a, 0, dtype=np.float64)])
+    f = grid(L, step)
+    return c[np.minimum(f + step, L)] - c[f]
+
+
+def window_last(a: np.ndarray, step: int) -> np.ndarray:
+    L = len(a)
+    return a[np.minimum(grid(L, step) + step - 1, L - 1)]
+
+
+def _out(state, action):
+    s, a = np.asarray(state, np.float32), np.asarray(action, np.float32)
+    assert s.shape[1] == STATE_DIM and a.shape[1] == ACT_DIM, (s.shape, a.shape)
+    if not (np.isfinite(s).all() and np.isfinite(a).all()):
+        raise ValueError("non-finite state or action")
+    return s, a
+
+
+def ipec_delta(state8: np.ndarray, action7: np.ndarray, step: int, kind: str):
+    """The IPEC copies (Fractal, BC-Z, Taco Play): action = 6 end-effector deltas and the gripper
+    (1 = open, 0 = closed, as OpenVLA's transforms left it). State: 8 numbers.
+      fractal: x, y, z, quaternion (x, y, z, w), gripper closedness (1 = closed): turned into
+               x, y, z, roll, pitch, yaw, openness
+      bc_z:    x, y, z, roll, pitch, yaw, pad, gripper closedness: pad dropped, gripper turned over
+      taco:    x, y, z, roll, pitch, yaw, pad, gripper value: pad dropped, gripper kept as it is
+               (its meaning is not documented; it is min-max scaled per source)"""
+    S, A = np.asarray(state8, np.float64), np.asarray(action7, np.float64)
+    if kind == "fractal":
+        st = np.concatenate([S[:, :3], quat_xyzw_to_rpy(S[:, 3:7]), 1 - S[:, 7:8]], 1)
+    elif kind == "bc_z":
+        st = np.concatenate([S[:, :6], 1 - S[:, 7:8]], 1)
+    elif kind == "taco_play":
+        st = np.concatenate([S[:, :6], S[:, 7:8]], 1)
+    else:
+        raise ValueError(kind)
+    f = grid(len(S), step)
+    act = np.concatenate([window_sum(A[:, :6], step), window_last(A[:, 6:7], step)], 1)
+    return _out(st[f], act)
+
+
+def droid(cart6: np.ndarray, grip_state: np.ndarray, grip_action: np.ndarray, step: int):
+    """DROID: the measured end-effector pose (x, y, z, roll, pitch, yaw) and gripper position
+    (0 = open, 1 = closed). Action = the pose change over the model step, from the measured pose
+    (as Bridge's action is the next state minus this one), and the commanded gripper turned over."""
+    C = np.asarray(cart6, np.float64)
+    L = len(C)
+    f = grid(L, step)
+    nxt = np.minimum(f + step, L - 1)
+    d = C[nxt] - C[f]
+    d[:, 3:6] = wrap(d[:, 3:6])
+    g_state = 1 - np.asarray(grip_state, np.float64).reshape(L, 1)
+    g_act = 1 - window_last(np.asarray(grip_action, np.float64).reshape(L, 1), step)
+    st = np.concatenate([C, g_state], 1)[f]
+    return _out(st, np.concatenate([d, g_act], 1))
+
+
+def so100(state6: np.ndarray, action6: np.ndarray, step: int):
+    """SO-100 / SO-101: 5 arm joints and the gripper, in the units of each set (degrees, or -100 ...
+    100 for sets recorded with the newer calibration; scaled per set). Action = absolute targets."""
+    S, A = np.asarray(state6, np.float64), np.asarray(action6, np.float64)
+    pad = lambda X: np.concatenate([X[:, :5], np.zeros((len(X), 1)), X[:, 5:6]], 1)
+    f = grid(len(S), step)
+    return _out(pad(S)[f], pad(window_last(A, step)))

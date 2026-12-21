@@ -1,0 +1,538 @@
+"""The v2 robot loader: packed sources (pack_v2.py), the v2 sample format, and the robot mix.
+
+Three layers, no PyTorch needed here:
+  V2Frames   one packed source as a flat list of grid rows, like v1's BridgeFrames (__len__ and
+             __getitem__; RobotSamples in stages/02-base-vla/batches.py can read it, since every
+             sample also has image, state, actions, action_mask and instruction)
+  V2Source   the same rows in the sample format of stages/02-base-vla/V2.md, section 2: __len__,
+             get(i, draw) and partner(i)
+  V2Mix      several sources, Bridge included (through the model side's BridgeV2Source), as one
+             weighted pool for v2.PairedNumbered
+and source() / source_finish(), the functions train.py calls with --v2-data v2_frames:source.
+
+One V2Source sample, for grid row r of an episode with n rows (a grid row is one model step:
+0.2 s, or 0.333 s for Fractal; convert.py):
+  image             uint8 [256, 256, 3]     main camera at row r
+  past_images       uint8 [5, 256, 256, 3]  the same camera 5, 4, 3, 2, 1 s earlier in real time,
+                                            oldest first; a copy of the first frame where invalid
+  past_valid        bool [5]                False before the episode start (or before the start of a
+                                            chained predecessor, if `prev` links one)
+  past_seconds      float32 [5]             5, 4, 3, 2, 1
+  instruction       str                     DROID has up to 3 phrasings; the draw number picks one
+  embodiment        str                     widowx, google_robot, franka, so100, so101
+  state             float32 [7]             normalised with this source's own statistics (per set
+                                            for the community data)
+  state_dim_mask    bool [7]                which slots the robot uses (SO-100: not slot 5)
+  actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end or
+                                            the source's horizon (Fractal: 5) the last valid action
+  action_mask       bool [8]
+  action_dim_mask   bool [7]
+  codes             None                    FAST codes come later from a tokenizer refit on the mix
+  prev_action       float32 [7]             row r - 1's action, normalised (row 0: its own)
+  reason            None                    no reasoning labels outside Bridge yet
+  value             dict                    episode, frame (= r), ep_len (= n), success (True:
+                                            demonstrations), key ("<tag>/<source>"), fps, time
+  fps               float                   the grid rate the rows and actions are spaced at: 5.0, or
+                                            3.0 for Fractal (V2.md's value expert works in seconds)
+  time              float                   r / fps, seconds since the episode start
+  latents, has_video                        only when a latent cache is passed: zeros and False here
+                                            (latents exist for Bridge only)
+  source, episode, frame, index             bookkeeping
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from convert import wrap  # noqa: E402
+from sources import CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES  # noqa: E402
+
+VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
+FUTURE_SECONDS = (1, 2)
+LATENT_SHAPE = (3, 16, 32, 32)
+# The recommended robot mix (shares of robot samples; docs/pilots/2026-12-21-v2-data.md, section 5),
+# and the Bridge-heavy finish (decisions.md, section 14). A missing source's share is spread over the rest.
+DEFAULT_MIX = {"bridge": 0.30, "droid": 0.22, "fractal": 0.16, "bc_z": 0.08, "taco_play": 0.04,
+               "so100_v1": 0.06, "so100_v2": 0.06, "so100_v3": 0.08}
+FINISH_MIX = {"bridge": 0.80, "droid": 0.06, "fractal": 0.05, "bc_z": 0.02, "taco_play": 0.01,
+              "so100_v1": 0.02, "so100_v2": 0.02, "so100_v3": 0.02}
+MAX_POOL = 64_000_000
+
+
+def _decode_jpeg(data: bytes) -> np.ndarray:
+    import io
+    from PIL import Image
+    return np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+
+
+class ShardStore:
+    """Reads JPEG bytes out of the shard tar files with one pread each; handles are opened lazily
+    and per process, so the object is safe in DataLoader workers."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self._fds, self._pid = {}, None
+
+    def read(self, shard: int, offset: int, size: int) -> bytes:
+        if self._pid != os.getpid():
+            self._fds, self._pid = {}, os.getpid()
+        fd = self._fds.get(shard)
+        if fd is None:
+            fd = self._fds[shard] = os.open(self.folder / f"shard-{shard:04d}.tar", os.O_RDONLY)
+        data = os.pread(fd, size, offset)
+        if len(data) != size:
+            raise IOError(f"short read in shard {shard} at {offset}: {len(data)} of {size} bytes")
+        return data
+
+    def image(self, shard: int, offset: int, size: int) -> np.ndarray:
+        return _decode_jpeg(self.read(shard, offset, size))
+
+
+class Normaliser:
+    """One statistics entry of stats.json (stats_v2.py). A class, not closures, so it can be sent to
+    DataLoader workers."""
+
+    def __init__(self, stats: dict, key: str):
+        e = stats["keys"][stats.get("fallback", {}).get(key, key)]
+        f = lambda d, q: np.array(e[d][q], np.float32)
+        self.a_lo, self.a_hi = f("action", "p01"), f("action", "p99")
+        self.s_lo, self.s_hi = f("state", "p01"), f("state", "p99")
+        self.center = np.array(e["state_center"], np.float32)
+        self.angles = list(stats["state_angles"])
+        self.grip_a, self.grip_s = stats["gripper_action"], stats["gripper_state"]
+
+    @staticmethod
+    def _scale(x, lo, hi):
+        span = np.where(hi - lo > 1e-8, hi - lo, 1.0)
+        return np.clip(2 * (x - lo) / span - 1, -1, 1)
+
+    @staticmethod
+    def _unit(x, lo, hi):
+        span = hi - lo if hi - lo > 1e-8 else 1.0
+        return np.clip((x - lo) / span, 0, 1)
+
+    def state(self, s):
+        s = np.array(s, np.float32, copy=True)
+        for k in self.angles:
+            s[..., k] = wrap(s[..., k] - self.center[k])
+        s[..., :6] = self._scale(s[..., :6], self.s_lo[:6], self.s_hi[:6])
+        if self.grip_s == "minmax":
+            s[..., 6] = self._unit(s[..., 6], self.s_lo[6], self.s_hi[6])
+        return s
+
+    def action(self, a):
+        a = np.array(a, np.float32, copy=True)
+        a[..., :6] = self._scale(a[..., :6], self.a_lo[:6], self.a_hi[:6])
+        if self.grip_a == "minmax":
+            a[..., 6] = self._unit(a[..., 6], self.a_lo[6], self.a_hi[6])
+        return a
+
+    def action_inverse(self, a):
+        """From the model's range back to the units of convert.py, as a policy output goes to the
+        robot."""
+        a = np.array(a, np.float32, copy=True)
+        a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi[:6] - self.a_lo[:6]) + self.a_lo[:6]
+        g = np.clip(a[..., 6], 0, 1)
+        a[..., 6] = g * (self.a_hi[6] - self.a_lo[6]) + self.a_lo[6] if self.grip_a == "minmax" else g
+        return a
+
+
+def store_root(args=None) -> Path:
+    """$OPI_DATA/datasets/v2, or under --data-root when train.py has one."""
+    root = getattr(args, "data_root", None) if args is not None else None
+    if not root:
+        sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        from common import data_root
+        root = data_root()
+    return Path(root) / "datasets" / "v2"
+
+
+class V2Frames:
+    """Every grid row of one packed source's episodes in a split, as one flat list of samples.
+
+    source:  a name in sources.SOURCES (not "bridge": Bridge stays v1's BridgeFrames)
+    split:   "train" or "val"
+    root:    the store root (default $OPI_DATA/datasets/v2)
+    prev:    optional {episode: previous episode} for chains: past frames that fall before an
+             episode's start come from the end of its predecessor
+    """
+
+    def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
+                 chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=FUTURE_SECONDS,
+                 prev: dict[int, int] | None = None):
+        self.dir = Path(root if root is not None else store_root()) / source
+        self.info = json.load(open(self.dir / "meta" / "info.json"))
+        self.source, self.chunk_len, self.normalise = source, chunk_len, normalise
+        self.embodiment_id = EMBODIMENTS[self.info["embodiment"]]
+        self.horizon = int(self.info["horizon"])
+        self.dim_mask = np.array(self.info["dim_mask"], bool)
+        et = pq.read_table(self.dir / "meta" / "episodes.parquet")
+        et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
+        if len(et) == 0:
+            raise ValueError(f"{self.dir}: no {split} episodes")
+        eps = et["episode"].to_numpy().tolist()
+        col = lambda name: dict(zip(eps, et[name].to_pylist()))
+        self.instructions, stats_key, self.tag = col("instructions"), col("stats_key"), col("tag")
+        fps, step = col("fps"), col("step")
+
+        parts = []
+        for shard in sorted(set(et["shard"].to_pylist())):
+            t = pq.read_table(self.dir / "data" / f"shard-{shard:04d}.parquet",
+                              columns=["episode", "row", "state", "action", "jpeg_offset", "jpeg_size"])
+            t = t.filter(pc.is_in(t["episode"], pa.array(eps)))
+            parts.append(t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))))
+        t = pa.concat_tables(parts).sort_by([("episode", "ascending"), ("row", "ascending")])
+        vec = lambda name: t[name].combine_chunks().flatten().to_numpy().reshape(len(t), -1).astype(np.float32)
+        self.ep = t["episode"].to_numpy().astype(np.int32)
+        self.frame = t["row"].to_numpy().astype(np.int32)
+        self.state, self.action = vec("state"), vec("action")
+        self.shard = t["shard"].to_numpy()
+        self.offset = t["jpeg_offset"].to_numpy()
+        self.size = t["jpeg_size"].to_numpy()
+        starts = np.flatnonzero(np.r_[True, self.ep[1:] != self.ep[:-1]])
+        lengths = np.diff(np.r_[starts, len(self.ep)])
+        self.row_start = np.repeat(starts, lengths).astype(np.int64)
+        self.row_len = np.repeat(lengths, lengths).astype(np.int32)
+        if not (self.frame == np.arange(len(self.ep)) - self.row_start).all():
+            raise ValueError(f"{self.dir}: rows are not 0..n-1 in order")
+        if set(np.unique(self.ep).tolist()) != set(eps):
+            raise ValueError(f"{self.dir}: some {split} episodes have no rows")
+        self.ep_start = dict(zip(self.ep[starts].tolist(), starts.tolist()))
+        self.ep_len = dict(zip(self.ep[starts].tolist(), lengths.tolist()))
+
+        # The grid rate of each episode (rows per second): 5, or 3 for Fractal. Past frames are whole
+        # seconds back in real time, so 5 rows per second back at 5 Hz and 3 at 3 Hz.
+        self.fps = {e: float(fps[e]) / int(step[e]) for e in eps}
+        self.past_seconds = np.array(sorted(past_seconds, reverse=True), np.float32)        # 5, 4, 3, 2, 1
+        self.past_rows = {e: np.round(self.past_seconds * v).astype(np.int64) for e, v in self.fps.items()}
+        self.future_rows = {e: np.round(np.array(future_seconds) * v).astype(np.int64) for e, v in self.fps.items()}
+        self.prev = prev or {}
+        self.store = ShardStore(self.dir / "frames")
+        self.norm_of = {}
+        if normalise:
+            stats = json.load(open(self.dir / "meta" / "stats.json"))
+            norms = {k: Normaliser(stats, k) for k in set(stats_key.values())}
+            self.norm_of = {e: norms[k] for e, k in stats_key.items()}
+
+    def __len__(self):
+        return len(self.ep)
+
+    def image(self, i: int) -> np.ndarray:
+        return self.store.image(int(self.shard[i]), int(self.offset[i]), int(self.size[i]))
+
+    def past(self, i: int):
+        """The rows of the 5 past frames of sample i, oldest first, and whether each is valid."""
+        ep, r = int(self.ep[i]), int(self.frame[i])
+        k = self.past_rows[ep]
+        back = r - k
+        ok = back >= 0
+        rows = self.row_start[i] + np.maximum(back, 0)
+        p = self.prev.get(ep)
+        if p is not None and p in self.ep_start:
+            for j in np.flatnonzero(~ok):
+                b = back[j] + self.ep_len[p]          # the same time, counted from the predecessor's end
+                if b >= 0:
+                    rows[j], ok[j] = self.ep_start[p] + b, True
+        return rows, ok
+
+    def norm_action(self, i: int, a):
+        n = self.norm_of.get(int(self.ep[i]))
+        return n.action(a) if n is not None else np.asarray(a, np.float32)
+
+    def chunk(self, i: int):
+        """The action chunk of sample i (normalised if the frames are) and its step mask."""
+        s, L, r = int(self.row_start[i]), int(self.row_len[i]), int(self.frame[i])
+        idx = np.arange(r, r + self.chunk_len)
+        mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon)
+        actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]
+        return np.asarray(self.norm_action(i, actions), np.float32), mask
+
+    def __getitem__(self, key) -> dict:
+        i, draw = (int(key[0]), int(key[1])) if isinstance(key, tuple) else (int(key), None)
+        L, r, ep = int(self.row_len[i]), int(self.frame[i]), int(self.ep[i])
+        actions, mask = self.chunk(i)
+        state = self.state[i]
+        norm = self.norm_of.get(ep)
+        if norm is not None:
+            state = norm.state(state)
+        rows, ok = self.past(i)
+        texts = self.instructions[ep]
+        return dict(
+            image=self.image(i),
+            past_images=np.stack([self.image(int(j)) for j in rows]),
+            past_valid=ok,
+            past_seconds=self.past_seconds.copy(),
+            state=np.asarray(state, np.float32),
+            state_dim_mask=self.dim_mask.copy(),
+            actions=np.asarray(actions, np.float32),
+            action_mask=mask,
+            action_dim_mask=self.dim_mask.copy(),
+            instruction=texts[0] if draw is None else texts[draw % len(texts)],
+            embodiment=self.tag[ep],
+            embodiment_id=self.embodiment_id,
+            source=self.source,
+            fps=self.fps[ep],
+            time=r / self.fps[ep],
+            episode=ep,
+            frame=r,
+            future_frames=np.minimum(r + self.future_rows[ep], L - 1),
+        )
+
+
+def is_multi(fast) -> bool:
+    """True for the refit tokenizer of stages/02-base-vla/fast_refit.py (MultiFast: encode(chunk,
+    robot)); False for v1's Bridge tokenizer (encode(chunk)) and None."""
+    return fast is not None and hasattr(fast, "manifest")
+
+
+def fast_codes(fast, chunk: np.ndarray, robot: str, dim_mask: np.ndarray):
+    """FAST codes of one chunk from the refit tokenizer, at the robot's own width (its used slots),
+    as fast_refit.py fits them; None if there is no refit tokenizer or it does not know the robot."""
+    if not is_multi(fast) or robot not in fast.manifest.get("robots", {}):
+        return None
+    return fast.encode(np.asarray(chunk)[:, dim_mask], robot)
+
+
+class RobotFast:
+    """The refit tokenizer seen as v1's one-robot interface (encode(chunk)), for Bridge's
+    BridgeV2Source. Module-level, so DataLoader workers can pickle it."""
+
+    def __init__(self, fast, robot: str):
+        self.fast, self.robot = fast, robot
+
+    def encode(self, chunk):
+        return self.fast.encode(np.asarray(chunk), self.robot)
+
+
+class V2Source:
+    """A V2Frames in the sample format of V2.md, section 2. augment: a batches.ImageAug or None (one
+    draw for the current and the past frames; draw=None means no augmentation). latents: pass the
+    run's latent cache when the run has video, so that every sample carries latents (zeros here).
+    fast: the refit tokenizer (fast_refit.MultiFast) once it exists; codes are None without it."""
+
+    def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None):
+        self.f, self.augment, self.latents = frames, augment, latents
+        self.fast = fast if is_multi(fast) else None
+
+    def __len__(self):
+        return len(self.f)
+
+    def partner(self, i: int) -> int:
+        f = self.f
+        return i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
+
+    def get(self, i: int, draw=None) -> dict:
+        f = self.f
+        s = f[(i, draw) if draw is not None else i]
+        if self.augment is not None and draw is not None:
+            stack = self.augment(np.concatenate([s["past_images"], s["image"][None]]), draw)
+            s["past_images"], s["image"] = stack[:-1], stack[-1]
+        r, L = s["frame"], int(f.row_len[i])
+        prev = f.action[i - 1] if r > 0 else f.action[i]
+        codes = fast_codes(self.fast, s["actions"], s["embodiment"], s["action_dim_mask"]) if self.fast else None
+        s.update(codes=codes, prev_action=f.norm_action(i, prev[None])[0].astype(np.float32), reason=None, index=i,
+                 value=dict(episode=f"{f.source}/{s['episode']}", frame=r, ep_len=L, success=True,
+                            key=f"{s['embodiment']}/{f.source}", fps=s["fps"], time=s["time"]))
+        if self.latents is not None:
+            s["latents"] = np.zeros(LATENT_SHAPE, np.float16)
+            s["has_video"] = False
+        return s
+
+
+def _share(weights: dict[str, float], names) -> dict[str, float]:
+    w = {n: float(weights.get(n, 0.0)) for n in names}
+    tot = sum(w.values())
+    if tot <= 0:
+        raise ValueError(f"no weight on any of {list(names)}")
+    return {n: v / tot for n, v in w.items()}
+
+
+class V2Mix:
+    """Several sources as one pool of indices for v2.PairedNumbered, which permutes range(len(mix))
+    and pairs each draw with partner(). Source k gets n_k = share_k * N slots, and slot j of it is
+    row j * L_k // n_k: when n_k >= L_k every row has at least one slot (a source with a larger share
+    than its size repeats rows), so the partner of a slot is the first slot of row + 4. N is the
+    smallest pool that gives every source at least one slot per row, up to MAX_POOL; a source that
+    would still need more is subsampled at a fixed stride (and its partners fall back to -1)."""
+
+    def __init__(self, sources: dict, weights: dict[str, float], max_pool: int = MAX_POOL):
+        self.names = [n for n in sources if weights.get(n, 0) > 0]
+        self.sets = [sources[n] for n in self.names]
+        share = _share(weights, self.names)
+        self.L = np.array([len(s) for s in self.sets], np.int64)
+        p = np.array([share[n] for n in self.names])
+        N = int(min(max_pool, np.ceil((self.L / p).max())))
+        self.n = np.maximum(1, np.round(p * N)).astype(np.int64)
+        self.offsets = np.r_[0, np.cumsum(self.n)]
+        self.share = dict(zip(self.names, (self.n / self.n.sum()).tolist()))
+        self.subsampled = [n for n, a, b in zip(self.names, self.n, self.L) if a < b]
+
+    def __len__(self):
+        return int(self.offsets[-1])
+
+    def locate(self, i: int) -> tuple[int, int]:
+        k = int(np.searchsorted(self.offsets, i, side="right") - 1)
+        j = i - int(self.offsets[k])
+        return k, int(j * int(self.L[k]) // int(self.n[k]))
+
+    def get(self, i: int, draw=None) -> dict:
+        k, row = self.locate(int(i))
+        s = self.sets[k].get(row, draw)
+        if "fps" not in s:                            # Bridge through the model side's BridgeV2Source
+            s["fps"] = 5.0
+            s["time"] = s["value"]["frame"] / 5.0 if s.get("value") else None
+            if s.get("value") is not None:
+                s["value"].update(fps=5.0, time=s["time"])
+        s["source"], s["index"] = self.names[k], int(i)
+        return s
+
+    def partner(self, i: int) -> int:
+        k, row = self.locate(int(i))
+        if self.n[k] < self.L[k]:
+            return -1
+        p = self.sets[k].partner(row)
+        if p < 0:
+            return -1
+        slot = -(-p * int(self.n[k]) // int(self.L[k]))          # the first slot of row p
+        return int(self.offsets[k]) + slot
+
+
+def mix_weights(samples: dict[str, float], alpha: float = 0.43, floor: dict[str, float] | None = None,
+                cap: dict[str, float] | None = None) -> dict[str, float]:
+    """π0's rule: weight each source by n^alpha (n = its samples); then guaranteed shares (floor)
+    and ceilings (cap), as fractions of 1, with the rest shared out in proportion to n^alpha."""
+    floor, cap = dict(floor or {}), dict(cap or {})
+    w = {k: float(n) ** alpha for k, n in samples.items() if n > 0}
+    fixed: dict[str, float] = {}
+    share: dict[str, float] = {}
+    for _ in range(len(w) + 1):
+        free = {k: v for k, v in w.items() if k not in fixed}
+        room = 1.0 - sum(fixed.values())
+        tot = sum(free.values())
+        share = {k: room * v / tot for k, v in free.items()} if tot else {}
+        changed = False
+        for k, s in share.items():
+            if k in floor and s < floor[k]:
+                fixed[k], changed = floor[k], True
+            elif k in cap and s > cap[k]:
+                fixed[k], changed = cap[k], True
+        if not changed:
+            break
+    return {**fixed, **share}
+
+
+def parse_mix(text: str | None) -> dict[str, float] | None:
+    """"bridge=0.3,droid=0.2" -> {"bridge": 0.3, "droid": 0.2}."""
+    if not text:
+        return None
+    out = {}
+    for part in text.split(","):
+        k, _, v = part.partition("=")
+        out[k.strip()] = float(v)
+    return out
+
+
+def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=None, root=None,
+              bridge=True) -> V2Mix:
+    """Every packed source found under the store (those with meta/stats.json), plus Bridge through
+    the model side's BridgeV2Source (its frames, reasoning and latents, as with --v2-data bridge).
+    fast: v1's Bridge tokenizer gives codes on Bridge only; the refit tokenizer (fast_refit.MultiFast,
+    fitted on chunks() below) gives codes on every robot it knows. $OPI_V2_MIX overrides the weights,
+    $OPI_V2_SOURCES limits the sources."""
+    root = Path(root) if root is not None else store_root(args)
+    only = os.environ.get("OPI_V2_SOURCES")
+    only = set(only.split(",")) if only else None
+    sources = {}
+    if bridge and (only is None or "bridge" in only):
+        import v2 as W                                # stages/02-base-vla, on the path inside train.py
+        sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        from loader import BridgeFrames
+        frames = BridgeFrames(split, root=getattr(args, "data_root", None))
+        reasoning = None
+        if getattr(args, "reasoning", 0) and getattr(args, "reasoning_parquet", None):
+            reasoning = W.load_reasoning(args.reasoning_parquet)
+        bfast = RobotFast(fast, "widowx") if is_multi(fast) and "widowx" in fast.manifest.get("robots", {}) else (
+            None if is_multi(fast) else fast)
+        sources["bridge"] = W.BridgeV2Source(frames, bfast, augment=augment if split == "train" else None,
+                                             reasoning=reasoning, latents=latents)
+    for name, src in SOURCES.items():
+        if src.kind == "bridge" or (only is not None and name not in only):
+            continue
+        if (root / name / "meta" / "stats.json").exists():
+            try:
+                fr = V2Frames(name, split, root=root)
+            except ValueError:                        # no episodes in this split (small test stores)
+                continue
+            sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast)
+    w = parse_mix(os.environ.get("OPI_V2_MIX")) or weights or DEFAULT_MIX
+    mix = V2Mix(sources, w)
+    print(f"v2 robot mix ({split}): " + ", ".join(f"{n} {100 * mix.share[n]:.1f}% of draws, {len(sources[n]):,} rows"
+                                                    for n in mix.names) + f"; pool {len(mix):,}", flush=True)
+    return mix
+
+
+def source(split, args=None, fast=None, augment=None, latents=None):
+    """train.py --v2-data v2_frames:source (with stages/06-v2-data on PYTHONPATH): the main mix."""
+    return build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX)
+
+
+def source_finish(split, args=None, fast=None, augment=None, latents=None):
+    """train.py --v2-data v2_frames:source_finish: the Bridge-heavy finish (about 80% Bridge)."""
+    return build_mix(split, args, fast, augment, latents, weights=FINISH_MIX)
+
+
+def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None):
+    """For stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks: {robot tag: float32 [N, 8, D]}
+    normalised action chunks of split, D the robot's own width (its used slots: 7, or 6 for SO-100
+    and SO-101). Within a tag the sources are drawn by their mix share; Bridge (widowx) comes from
+    v1's BridgeFrames when its store exists. Steps past an episode's end repeat the last action, as
+    in training."""
+    rng = np.random.default_rng((seed, 31, 0 if split == "train" else 1))
+    root = Path(root) if root is not None else store_root(None if data_root is None else
+                                                          type("A", (), {"data_root": data_root})())
+    w = weights or DEFAULT_MIX
+    pools: dict[str, list] = {}                       # tag -> [(weight, chunk function, rows, width mask)]
+    for name, src in SOURCES.items():
+        if src.kind == "bridge" or not (root / name / "meta" / "stats.json").exists():
+            continue
+        try:
+            fr = V2Frames(name, split, root=root)
+        except ValueError:
+            continue
+        tags = np.array([fr.tag[int(e)] for e in fr.ep])
+        for tag in np.unique(tags):
+            rows = np.flatnonzero(tags == tag)
+            pools.setdefault(str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.dim_mask))
+    try:
+        sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        from loader import BridgeFrames
+        bf = BridgeFrames(split, root=data_root)
+
+        def bridge_chunk(i, bf=bf):
+            s, L, j = int(bf.row_start[i]), int(bf.row_len[i]), int(bf.frame[i])
+            idx = np.arange(j, j + bf.chunk_len)
+            a = bf.action[s + np.minimum(idx, L - 1)]
+            return (bf.norm.action(a) if bf.norm is not None else a).astype(np.float32), idx < L
+        pools["widowx"] = [(1.0, bridge_chunk, np.arange(len(bf)), np.ones(7, bool))]
+    except Exception as e:                            # no Bridge store here (a laptop test)
+        print(f"chunks: Bridge left out ({type(e).__name__})", flush=True)
+    out = {}
+    for tag, parts in pools.items():
+        p = np.array([x[0] for x in parts], np.float64)
+        which = rng.choice(len(parts), n, p=p / p.sum())
+        got = []
+        for k, cnt in zip(*np.unique(which, return_counts=True)):
+            _, fn, rows, dm = parts[k]
+            for i in rows[rng.integers(0, len(rows), cnt)]:
+                got.append(fn(int(i))[0][:, dm])
+        out[tag] = np.stack(got).astype(np.float32)
+    return out
