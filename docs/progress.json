@@ -11,7 +11,7 @@
   ],
   "updated": "2026-12-21",
   "current": 2,
-  "next": "v1: run the short warm-up (2a) as soon as our training GPU is up, then train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the first batch of the reasoning dataset.",
+  "next": "v1: finish 2a and its gate tonight, then train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the first batch of the reasoning dataset.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -381,7 +381,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first.",
     "days": 14,
-    "now": "Stage 2a is next: it starts the moment we get a GPU. Meanwhile the reasoning labels are being written.",
+    "now": "Stage 2a is running: the short warm-up that connects the image encoder to the language model. Its gate comes next, then 2b. Meanwhile the reasoning labels are being written.",
     "open": "2a",
     "lanes": [
       {
@@ -419,8 +419,9 @@
               ],
               "pass": "at step 400, answers on held-out pictures beat the step-0 baseline, or we stop and fix it"
             },
-            "status": "next",
-            "status_note": "starts when we get a GPU"
+            "status": "now",
+            "status_note": "running since 19:20 on 21 Dec on one 48 GB card, about 6 to 11 hours",
+            "progress": 0.0
           },
           {
             "k": "2b",
