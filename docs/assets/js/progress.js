@@ -1,6 +1,6 @@
 // Draws progress from progress.json. No framework.
-// On index.html (#progress, data-mode="summary"): overall %, the stage track, Now / Next,
-//   and a link to progress.html for the details.
+// On index.html (#progress, data-mode="summary"): overall % and the plan timeline (d.plan),
+//   or, without a plan, the stage track and Now / Next; then a link to progress.html.
 // On progress.html (#progress, data-mode="full"): the same top part, then every stage
 //   with its task list. The stage named in the URL hash (#stage-2) opens and scrolls into view.
 (function () {
@@ -71,6 +71,8 @@
 
     var box = el("div", "dash");
 
+    if (d.plan) box.appendChild(plan(d.plan, overall));
+    else {
     var top = el("div", "overall");
     top.appendChild(el("div", "what", "Overall progress"));
     var big = el("div", "pct-big");
@@ -127,6 +129,7 @@
     facts.appendChild(el("dt", null, "Next"));
     facts.appendChild(el("dd", null, d.next || nextTask(cur)));
     box.appendChild(facts);
+    }
 
     var meta = el("div", "meta");
     meta.appendChild(el("span", null, "updated " + fmtDate(d.updated, true)));
@@ -140,7 +143,7 @@
     meta.appendChild(run);
     box.appendChild(meta);
 
-    box.appendChild(el("p", "how",
+    if (FULL || !d.plan) box.appendChild(el("p", "how",
       "Each stage is as wide as the effort we expect it to take, in days of building plus days of GPU time, and the percentage is weighted the same way" +
       (d.weights_are_rough ? ". These are rough guesses." : ".")));
 
@@ -150,6 +153,97 @@
     if (fb) fb.remove();
     root.appendChild(box);
     if (FULL) openFromHash();
+  }
+
+  // The plan: the overall %, then a day-by-day timeline with one lane per run and one for
+  // work off the GPU. Clicking a block shows its specs and its pass test underneath.
+  function plan(p, overall) {
+    var days = p.days || 14;
+    var w = el("div", "plan");
+
+    var hd = el("div", "plan-hd");
+    var left = el("div");
+    left.appendChild(el("h2", null, "The plan"));
+    left.appendChild(el("p", "plan-sub", "Two training runs, one block at a time. Click any block for its specs and its pass test."));
+    hd.appendChild(left);
+    var pc = el("div", "plan-pct");
+    var big = el("div", "pct-big");
+    big.appendChild(document.createTextNode(String(Math.round(overall * 100))));
+    big.appendChild(el("small", null, "%"));
+    pc.appendChild(big);
+    pc.appendChild(el("div", "plan-cap", "of the whole project done"));
+    hd.appendChild(pc);
+    w.appendChild(hd);
+    var b = bar(overall); b.classList.add("big"); w.appendChild(b);
+    if (p.now) {
+      var now = el("p", "plan-now");
+      now.appendChild(el("span", "chip", "now"));
+      now.appendChild(document.createTextNode(p.now));
+      w.appendChild(now);
+    }
+
+    var scroll = el("div", "plan-scroll");
+    var g = el("div", "plan-grid");
+    g.style.gridTemplateColumns = "repeat(" + days + ", minmax(0, 1fr))";
+    for (var i = 1; i <= days; i++) g.appendChild(el("div", "dn", String(i)));
+    var all = {}, nodes = [];
+    var panel = el("div", "plan-panel");
+    function show(k) {
+      var x = all[k]; if (!x) return;
+      nodes.forEach(function (n) { n.classList.toggle("on", n._k === k); n.setAttribute("aria-pressed", String(n._k === k)); });
+      var dt = x.detail || {};
+      panel.textContent = "";
+      var t = el("div", "pt");
+      t.appendChild(el("h3", null, dt.title || x.title));
+      if (dt.when) t.appendChild(el("span", "chip", dt.when));
+      panel.appendChild(t);
+      if (dt.text) panel.appendChild(el("p", "pd", dt.text));
+      var kv = el("div", "kv");
+      (dt.specs || []).forEach(function (r) {
+        var row = el("div");
+        row.appendChild(el("span", "k", r[0]));
+        row.appendChild(el("span", null, r[1]));
+        kv.appendChild(row);
+      });
+      panel.appendChild(kv);
+      if (dt.pass) {
+        var ps = el("div", "pass");
+        ps.appendChild(el("span", "k", "pass test"));
+        ps.appendChild(document.createTextNode(dt.pass));
+        panel.appendChild(ps);
+      }
+    }
+    (p.lanes || []).forEach(function (ln) {
+      g.appendChild(el("div", "lane", ln.label));
+      (ln.blocks || []).forEach(function (x) {
+        all[x.k] = x;
+        var n = el("button", "blk " + (x.cls || ""));
+        n.type = "button";
+        n._k = x.k;
+        n.style.gridColumn = x.from + " / " + (x.to + 1);
+        n.appendChild(el("b", null, x.title));
+        if (x.sub) n.appendChild(el("span", null, x.sub));
+        n.title = (x.detail && x.detail.title) || x.title;
+        n.addEventListener("click", function () { show(x.k); });
+        nodes.push(n);
+        g.appendChild(n);
+      });
+    });
+    if (p.milestones && p.milestones.length) {
+      var ms = el("div", "ms-row");
+      p.milestones.forEach(function (m) {
+        var s = el("span", "ms", m.text);
+        s.style.left = (100 * (m.day - 0.5) / days).toFixed(2) + "%";
+        ms.appendChild(s);
+      });
+      g.appendChild(ms);
+    }
+    scroll.appendChild(g);
+    w.appendChild(scroll);
+    w.appendChild(panel);
+    show(p.open || (nodes[0] && nodes[0]._k));
+    w.appendChild(el("p", "plan-hint", "We run one block at a time and start the next only once its pass test is met. Days are our estimate."));
+    return w;
   }
 
   // The full page: every stage as a column, side by side across the whole width.
