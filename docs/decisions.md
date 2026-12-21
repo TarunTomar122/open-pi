@@ -315,14 +315,14 @@ A test-time switch measures how much the trained model relies on a piece. It doe
 
 **Our own reasoning dataset.** No open Bridge labels cover π1's fields, and the steering labels we planned to use have no licence (section 2). So we make our own and publish it on Hugging Face for others.
 
-- **Labeller:** Claude Sonnet, through the Batch API, labels Bridge chains (section 13: consecutive episodes of one session). Our object detector supplies every coordinate; the labelling model writes object names, never numbers, and `fill()` adds the points (P13).
+- **Labeller:** Qwen 3.5 397B, an open-weight model, labels Bridge chains (section 13: neighbouring episodes of one session, in recording order). We first chose Claude Sonnet, but Anthropic's terms do not allow training a model on Claude's outputs without written permission, so on 21 Dec 2026 we switched to an open model whose outputs we may train on and publish. Our object detector supplies every coordinate; the labelling model writes object names, never numbers, and `fill()` adds the points (P13).
 - **MEM-style rules:** one label set per chain, written in order; the memory updates only when a subtask succeeds; a failed step stays open in the plan; 10 to 20% of training samples get a stale or corrupted input memory with the correct target, so the model learns to repair its memory [src: MEM].
 - **Automatic checks:** the memory at time t mentions nothing that happens after t; the plan items map one to one onto the chain's segments; every named object is found by the detector at that frame; the memory length stays under its cap. We also audit 100 chains by hand.
 - **Licence** [open]: our labels and code would go out under an open licence, with the Bridge frames referenced, not copied; we check the terms for publishing model-written labels before release.
 
 **What changes elsewhere.** The ECoT steering labels and the one-field `Subtask:` format (data.md, section 5.3) drop out of the plan; the old fine-tune design is in the git history. The value expert never reads any of this text (section 12). The Bridge grounding questions with gripper traces stay in the image-text mix, because the reasoning text writes object points, not future gripper paths [check against P13 before v2].
 
-**What this cannot settle yet.** Whether a 1.7B language model writes useful reasoning at all; how good Sonnet's labels are on Bridge's short, low-resolution clips (the hand audit answers part of this); and whether reasoning helps on short single-step tasks or only on chains, which the long-task test (section 16) is built to show.
+**What this cannot settle yet.** Whether a 1.7B language model writes useful reasoning at all; how good the open model's labels are on Bridge's short, low-resolution clips (the hand audit answers part of this); and whether reasoning helps on short single-step tasks or only on chains, which the long-task test (section 16) is built to show.
 
 ## 12. Stage 5 is a value expert trained with the policy (21 Dec 2026)
 

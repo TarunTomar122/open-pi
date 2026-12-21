@@ -230,7 +230,7 @@
           "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
           "weight": 3,
           "status": "doing",
-          "note": "No existing dataset has this. Claude Sonnet writes the text, and our object detector supplies every coordinate."
+          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate."
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
