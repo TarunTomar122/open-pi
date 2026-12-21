@@ -54,7 +54,8 @@ import pyarrow.parquet as pq
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from convert import GRIPPER_ACTION, GRIPPER_STATE, wrap  # noqa: E402
-from sources import CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped, label_mode  # noqa: E402
+from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
+                     label_mode, manifest_rows, set_camera)
 
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
 FUTURE_SECONDS = (1, 2)
@@ -193,6 +194,17 @@ class V2Frames:
         self.horizon = int(self.info["horizon"])
         self.dim_mask = np.array(self.info["dim_mask"], bool)
         et = pq.read_table(self.dir / "meta" / "episodes.parquet")
+        if SOURCES[source].kind == "community":
+            # A store packed before the camera check (21 December) holds the wrist view of some sets and
+            # sets the manifest now leaves out: pack it again. (Sets the manifest does not list pass.)
+            src = SOURCES[source]
+            keep = {r["set"]: r["keep"] for r in manifest_rows(source, keep_only=False)}
+            cams = et["camera"].to_pylist() if "camera" in et.column_names else [src.camera] * len(et)
+            stale = sorted({st for st, c in zip(et["set"].to_pylist(), cams)
+                            if st in keep and (keep[st] != "yes" or c != set_camera(src, st))})
+            if stale:
+                raise RuntimeError(f"{self.dir}: {len(stale)} sets (first: {stale[0]}) were packed from a camera or a "
+                                   f"set the manifest no longer uses: pack {source} again")
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         self.label_drops: dict[str, int] = {}
         if SOURCES[source].kind == "community" and label_mode(labels) != "off" and len(et):

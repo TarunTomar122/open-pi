@@ -55,7 +55,7 @@ class Source:
     revision: str
     licence: str            # as we read it (docs/pilots, licence pilot and the v2 data note)
     embodiment: str
-    camera: str             # the main view, a LeRobot feature key
+    camera: str             # the main view, a LeRobot feature key (community sets: per set, set_camera)
     fps: float              # native rate (community sets: the usual rate; each set's own is in its info.json)
     step: int               # native frames per model step (community sets: from each set's own rate)
     horizon: int            # model steps per chunk (<= CHUNK)
@@ -85,11 +85,11 @@ SOURCES = {s.name: s for s in [
     Source("droid", "lerobot_v3", "lerobot/droid_1.0.1", "71da9dcba338f53889907ac5762a2ebc6c2e55ff",
            "CC BY 4.0", "franka_droid", "observation.images.exterior_1_left", 15, 3, 8, "delta_eef", 167.5),
     Source("so100_v1", "community", "HuggingFaceVLA/community_dataset_v1", "9aec91fdb060ef116fb200abb17e3c0994147c80",
-           "per set (manifest)", "so100", "observation.images.image", 30, 6, 8, "joint_abs", 59.7),
+           "per set (manifest)", "so100", "observation.images.image", 30, 6, 8, "joint_abs", 58.5),
     Source("so100_v2", "community", "HuggingFaceVLA/community_dataset_v2", "815dd11af21a488d2c8c6a87e550d6e890fbf558",
-           "per set (manifest)", "so100", "observation.images.image", 30, 6, 8, "joint_abs", 61.1),
+           "per set (manifest)", "so100", "observation.images.image", 30, 6, 8, "joint_abs", 60.6),
     Source("so100_v3", "community", "HuggingFaceVLA/community_dataset_v3", "89a1ecc770b1e99112d845e13076db1b481eb13a",
-           "per set (manifest)", "so100", "observation.images.image", 30, 6, 8, "joint_abs", 212.1),
+           "per set (manifest)", "so100", "observation.images.image", 30, 6, 8, "joint_abs", 226.5),
 ]}
 # Fractal's 3 Hz is not a multiple of 5 Hz: it keeps its own rate, one native frame per model step
 # (0.33 s), and a chunk of 5 steps (1.67 s), the nearest to Bridge's 1.6 s.
@@ -111,6 +111,50 @@ def manifest_rows(source: str | None = None, keep_only: bool = True) -> list[dic
     if keep_only:
         rows = [r for r in rows if r["keep"] == "yes"]
     return rows
+
+
+# ---------- the main camera of the community sets ----------
+# The aggregations renamed every set's cameras to image, image2, ...; "image" is a scene view on most sets
+# but the wrist camera on some. We looked at a first frame of every camera of every kept set
+# (docs/pilots/2026-12-21-v2-data.md, section 9) and wrote down, per set, what "image" shows (view:
+# scene, wrist or blank) and the camera we use (main_camera: a scene camera, or empty to leave the set
+# out). Camera names do not tell: "wrist" is a scene camera on some sets and "top" a wrist camera on others.
+CAMERA_CHECK = HERE / "so100_cameras.csv"
+
+
+def camera_check() -> dict[tuple[str, str], dict]:
+    with open(CAMERA_CHECK, newline="") as f:
+        return {(r["source"], r["set"]): r for r in csv.DictReader(f)}
+
+
+def choose_camera(source: str, set_name: str, cameras, check: dict) -> tuple[str | None, str]:
+    """The main camera (short name, e.g. 'image2') of a community set and, when there is none, why.
+    cameras: the set's camera names; check: camera_check(). A set nobody has looked at is left out."""
+    r = check.get((source, set_name))
+    if r is None:
+        return None, "camera not checked" if "image" in cameras else "no main camera"
+    if r["view"] == "blank":
+        return None, "main camera blank"
+    if not r["main_camera"]:
+        return None, "main is wrist"
+    if r["main_camera"] not in cameras:
+        return None, "no main camera"
+    return r["main_camera"], ""
+
+
+_SET_CAMERAS: dict[tuple[str, str], str] = {}
+
+
+def set_camera(src: Source, set_name: str = "") -> str:
+    """The LeRobot feature key of the camera we use: the source's own, or for a community set the
+    main_camera of its manifest row."""
+    if src.kind != "community":
+        return src.camera
+    if not _SET_CAMERAS:
+        _SET_CAMERAS.update({(r["source"], r["set"]): r.get("main_camera") or ""
+                             for r in manifest_rows(keep_only=False)})
+    cam = _SET_CAMERAS.get((src.name, set_name))
+    return f"observation.images.{cam}" if cam else src.camera
 
 
 # ---------- the gripper of the community sets ----------

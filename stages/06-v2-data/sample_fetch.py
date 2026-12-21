@@ -19,7 +19,7 @@ from pathlib import Path
 from huggingface_hub import hf_hub_download
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sources import SOURCES, read_token  # noqa: E402
+from sources import SOURCES, read_token, set_camera  # noqa: E402
 
 # Community SO-100/101 sets for the sample: two from each aggregation version, all apache-2.0 at
 # their original repository, 30 fps, two 480 x 640 cameras.
@@ -64,7 +64,8 @@ def main():
                     get(src.repo, src.revision, f"{folder}/{f}", out, tok)
                 for ep in range(args.episodes):
                     get(src.repo, src.revision, f"{folder}/data/chunk-000/episode_{ep:06d}.parquet", out, tok)
-                    get(src.repo, src.revision, f"{folder}/videos/chunk-000/{src.camera}/episode_{ep:06d}.mp4", out, tok)
+                    cam = set_camera(src, folder)
+                    get(src.repo, src.revision, f"{folder}/videos/chunk-000/{cam}/episode_{ep:06d}.mp4", out, tok)
     print("done", flush=True)
 
 

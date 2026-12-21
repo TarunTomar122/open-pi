@@ -34,6 +34,9 @@ Without OPI_V2_SAMPLE only the synthetic tests run. The packed test store goes t
                  where its jaws are open
   labels         the instruction rules on real community labels; the loader drops those episodes
                  by mode (off, drop, strict) and says how many
+  cameras        the main-camera choice per community set; so100_cameras.csv and the manifest agree
+                 (every kept set looked at, its camera one it has); the loader refuses a store packed
+                 from a set's old camera or holding a set now left out
 """
 from __future__ import annotations
 
@@ -52,7 +55,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import convert as C  # noqa: E402
-from sources import SOURCES, source_step  # noqa: E402
+from sources import SOURCES, set_camera, source_step  # noqa: E402
 
 SAMPLE = Path(os.environ["OPI_V2_SAMPLE"]).expanduser() if os.environ.get("OPI_V2_SAMPLE") else None
 _STORE = {}
@@ -126,9 +129,10 @@ def sample_sets():
         roots = [base] if src.kind != "community" else sorted(p.parent for p in base.glob("*/*/meta"))
         for r in roots:
             if (r / "meta" / "info.json").exists():
-                ds = LeRobotSet(r, cameras=(src.camera,))
-                eps = [e["episode_index"] for e in ds.episodes if ds.available(e["episode_index"], src.camera)]
-                out.append((name, ds, eps))
+                cam = set_camera(src, "/".join(r.parts[-2:]))
+                ds = LeRobotSet(r, cameras=(cam,))
+                eps = [e["episode_index"] for e in ds.episodes if ds.available(e["episode_index"], cam)]
+                out.append((name, ds, eps, cam))
     return out
 
 
@@ -166,13 +170,13 @@ def test_lerobot():
     need_sample()
     from lerobot_io import column, decode_at, decode_range
     seen = set()
-    for name, ds, eps in sample_sets():
+    for name, ds, eps, cam in sample_sets():
         seen.add(ds.version)
         src = SOURCES[name]
         ep = eps[0]
         t = ds.table(ep, ["observation.state"] if name != "droid" else ["observation.state.cartesian_position"])
         assert len(t) == ds.episode(ep)["length"]
-        path, t0 = ds.video(ep, src.camera)
+        path, t0 = ds.video(ep, cam)
         L = ds.episode(ep)["length"]
         pick = [0, L // 2, L - 1]
         a = decode_range(path, t0, L, ds.fps, None, keep=pick)
@@ -184,8 +188,8 @@ def test_lerobot():
             # episode's last frame to the next one's first is far larger than a step inside them.
             jumps, steps = [], []
             for e0, e1 in zip(eps[:6], eps[1:7]):
-                p0, s0 = ds.video(e0, src.camera)
-                p1, s1 = ds.video(e1, src.camera)
+                p0, s0 = ds.video(e0, cam)
+                p1, s1 = ds.video(e1, cam)
                 if p0 != p1:
                     continue
                 L0 = ds.episode(e0)["length"]
@@ -219,8 +223,9 @@ def test_pack():
         # A stored JPEG against the frame decoded directly from the source video.
         e, r = et[0], rows[len(rows) // 2]
         src = SOURCES[name]
-        ds = LeRobotSet(Path(SAMPLE / name / e["set"]) if e["set"] else SAMPLE / name, cameras=(src.camera,))
-        path, t0 = ds.video(e["src_episode"], src.camera)
+        assert e["camera"] == set_camera(src, e["set"])
+        ds = LeRobotSet(Path(SAMPLE / name / e["set"]) if e["set"] else SAMPLE / name, cameras=(e["camera"],))
+        path, t0 = ds.video(e["src_episode"], e["camera"])
         ref = decode_at(path, t0, [r["frame"]], ds.fps, 256)[0].astype(float)
         with open(store / "frames" / "shard-0000.tar", "rb") as f:
             f.seek(r["jpeg_offset"])
@@ -411,9 +416,10 @@ def test_weights():
 
 # ---------- gripper and labels: a small synthetic community store ----------
 def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], source="so100_v3",
-                    robot="so101_follower", gripper_state=None) -> Path:
+                    robot="so101_follower", gripper_state=None, cameras: dict[str, str] | None = None) -> Path:
     """A packed-store layout without frames: each set one training episode whose state and action
-    gripper follow the given values, the arm slots a ramp."""
+    gripper follow the given values, the arm slots a ramp. cameras: set -> camera key in episodes.parquet
+    (none: no camera column, as in a store packed before the camera check)."""
     import pyarrow as pa
     import pyarrow.parquet as pq
     import stats_v2
@@ -435,7 +441,8 @@ def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], s
             rows["jpeg_size"].append(1)
         eps.append(dict(episode=k, set=name, robot=robot, tag="so101", src_episode=0, length=6 * n, fps=30.0, step=6,
                         n_rows=n, shard=0, split="train", stats_key=f"{source}/{name}",
-                        instruction=instructions[name], instructions=[instructions[name]]))
+                        instruction=instructions[name], instructions=[instructions[name]],
+                        **({"camera": cameras[name]} if cameras else {})))
     vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), 7)
     pq.write_table(pa.table(dict(episode=pa.array(rows["episode"], pa.int32()), row=pa.array(rows["row"], pa.int32()),
                                  state=vec(rows["state"]), action=vec(rows["action"]),
@@ -546,6 +553,65 @@ def test_labels():
     fr = V2Frames("so100_v3", "train", root=root)
     assert eps(fr) == sorted([texts["a/good"], texts["c/tmpl"]]) and fr.label_drops == {"identifier": 1, "placeholder": 1}
     assert eps(V2Frames("so100_v3", "train", root=root, labels="strict")) == [texts["a/good"]]
+
+
+# ---------- cameras ----------
+def test_cameras():
+    import csv
+    from sources import CAMERA_CHECK, MANIFEST, camera_check, choose_camera, manifest_rows, set_camera
+    from v2_frames import V2Frames
+    # The choice, on a made-up check.
+    check = {("s", "a/scene"): dict(view="scene", main_camera="image"),
+             ("s", "a/switch"): dict(view="wrist", main_camera="image2"),
+             ("s", "a/wrist"): dict(view="wrist", main_camera=""),
+             ("s", "a/blank"): dict(view="blank", main_camera="")}
+    two = ("image", "image2")
+    assert choose_camera("s", "a/scene", two, check) == ("image", "")
+    assert choose_camera("s", "a/switch", two, check) == ("image2", "")
+    assert choose_camera("s", "a/switch", ("image",), check) == (None, "no main camera")
+    assert choose_camera("s", "a/wrist", two, check) == (None, "main is wrist")
+    assert choose_camera("s", "a/blank", two, check) == (None, "main camera blank")
+    assert choose_camera("s", "a/new", two, check) == (None, "camera not checked")
+    assert choose_camera("s", "a/new", ("image2",), check) == (None, "no main camera")
+    # The committed check and the manifest agree: every kept set was looked at and uses the camera
+    # the check names (one it has); a set without a scene camera is left out for that reason.
+    check = camera_check()
+    with open(CAMERA_CHECK, newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == len(check) and {r["view"] for r in rows} <= {"scene", "wrist", "blank"}
+    assert all(r["main_camera"] == "image" for r in rows if r["view"] == "scene")
+    assert all(r["main_camera"] != "image" for r in rows if r["view"] != "scene")
+    man = {(r["source"], r["set"]): r for r in manifest_rows(keep_only=False)}
+    assert all(r["main_camera"] for r in man.values() if r["keep"] == "yes"), f"{MANIFEST.name} needs main_camera"
+    for k, r in man.items():
+        if r["keep"] == "yes":
+            assert k in check and r["main_camera"] == check[k]["main_camera"] in r["cameras"].split(), k
+            assert r["main_shape"], k
+    for k, c in check.items():
+        if not c["main_camera"]:
+            assert man[k]["keep"] == "no" and man[k]["reason"] in ("main is wrist", "main camera blank"), k
+    src = SOURCES["so100_v3"]
+    switched = next(k[1] for k, r in man.items()
+                    if k[0] == "so100_v3" and r["keep"] == "yes" and r["main_camera"] != "image")
+    dropped = next(k[1] for k, c in check.items() if k[0] == "so100_v3" and not c["main_camera"])
+    assert set_camera(src, switched) == "observation.images." + man["so100_v3", switched]["main_camera"]
+    assert set_camera(src, "psg777/redtape2") == src.camera == "observation.images.image"
+    assert set_camera(SOURCES["droid"], "") == SOURCES["droid"].camera
+    # The loader refuses a store packed from the old camera of a switched set, or holding a set the
+    # manifest now leaves out; the right camera, and sets the manifest does not list, pass.
+    g = np.r_[np.zeros(30), np.ones(30)] * 40
+    text = "Pick up the cube and put it in the box."
+    for sets, cams in (({switched: g}, None), ({dropped: g}, None),
+                       ({switched: g}, {switched: "observation.images.image"})):
+        root = synthetic_store(sets, {k: text for k in sets}, cameras=cams)
+        try:
+            V2Frames("so100_v3", "train", root=root, labels="off")
+            raise AssertionError(f"a stale store passed: {sets.keys()}, {cams}")
+        except RuntimeError as e:
+            assert "pack so100_v3 again" in str(e)
+    ok = {switched: g, "psg777/redtape2": g, "someone/new": g}
+    root = synthetic_store(ok, {k: text for k in ok}, cameras={k: set_camera(src, k) for k in ok})
+    assert len(V2Frames("so100_v3", "train", root=root, labels="off").ep_start) == 3
 
 
 def main():
