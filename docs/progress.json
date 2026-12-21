@@ -8,7 +8,7 @@
     "current is the stage shown as 'Now'. next is the line shown as 'Next'. current_run is the run id the dashboard links to (null means: ask the run-data branch which run is current).",
     "name is the full description shown in the details; short is the label under the stage track."
   ],
-  "updated": "2026-12-20",
+  "updated": "2026-12-21",
   "current": 2,
   "next": "Finish the code and data changes, then start the short warm-up for both language models once the GPUs are back.",
   "current_run": "s1-tiny-1",
@@ -187,29 +187,29 @@
     },
     {
       "n": 3,
-      "name": "Video prediction: predict future frames",
+      "name": "Video prediction: imagine the next two seconds",
       "color": "imagine",
       "build_days": 5,
       "gpu_days": 4,
       "tasks": [
         {
-          "name": "Encode the camera frames 1 and 2 seconds ahead with the Wan 2.1 video encoder, so the model can learn to predict them.",
+          "name": "Encoded about 315,000 camera frames with the Wan 2.1 video encoder, as targets 1 and 2 seconds ahead.",
+          "weight": 2,
+          "status": "doing"
+        },
+        {
+          "name": "Add video prediction to the action expert as π1 does: video sees the actions, and actions never see the video.",
           "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Add a loss that makes the action expert also predict those future frames. The loss applies only in training, so it adds no cost when the robot runs.",
-          "weight": 2,
+          "name": "Rerun stage 2b from the same starting point with video added, rather than bolting it onto the finished model.",
+          "weight": 3,
           "status": "todo"
         },
         {
-          "name": "Fine-tune the stage 2 model with this extra loss.",
-          "weight": 3.5,
-          "status": "todo"
-        },
-        {
-          "name": "Compare the result with the stage 2 model in the simulator and write the stage 3 note.",
-          "weight": 1.5,
+          "name": "Compare it with plain 2b in the simulator, including harder scenes, and write the stage 3 note.",
+          "weight": 1,
           "status": "todo"
         }
       ],
@@ -217,68 +217,69 @@
     },
     {
       "n": 4,
-      "name": "Subtask text: write the next subtask before acting",
+      "name": "Reasoning: plan, check and describe each move before acting",
       "color": "voice",
       "build_days": 4,
       "gpu_days": 3,
       "tasks": [
         {
-          "name": "Prepare subtask labels for Bridge (such as \"pick up the carrot\") from the ECoT project, which annotated this dataset.",
-          "weight": 1.5,
+          "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
+          "weight": 3,
+          "status": "doing",
+          "note": "No existing dataset has this. Claude Sonnet writes the text, and our object detector supplies every coordinate."
+        },
+        {
+          "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
+          "weight": 1,
           "status": "todo"
         },
         {
-          "name": "Train the language model to write its next subtask as text before the action expert produces the actions.",
-          "weight": 1.5,
+          "name": "Publish the dataset on Hugging Face for anyone to use.",
+          "weight": 1,
           "status": "todo"
         },
         {
-          "name": "Fine-tune the stage 3 model with this subtask text.",
-          "weight": 2.5,
+          "name": "Train reasoning into the same run from the stage 2a starting point, with thinking dropped half the time.",
+          "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Compare the result with the stage 3 model in the simulator and write the stage 4 note.",
-          "weight": 1.5,
+          "name": "Test the same model with reasoning on and off, including longer chained tasks.",
+          "weight": 1,
           "status": "todo"
         }
       ],
-      "short": "Subtask text"
+      "short": "Reasoning"
     },
     {
       "n": 5,
-      "name": "Value model: learn from good and bad attempts",
+      "name": "Value expert: learn from good and bad attempts",
       "color": "judge",
       "build_days": 7,
       "gpu_days": 5,
       "tasks": [
         {
-          "name": "Run the model about 2,400 times in the simulator on practice tasks that stay separate from the test tasks, and keep both the successes and the failures.",
-          "weight": 3,
-          "status": "todo"
-        },
-        {
-          "name": "Train a value model that looks at any moment of a run and predicts how many steps are left until success.",
-          "weight": 2.5,
-          "status": "todo"
-        },
-        {
-          "name": "Use the value model to score how much better than usual each recorded action was (its advantage), and give that score to the action expert as an input.",
+          "name": "Run an earlier model in the simulator on practice tasks only, to collect successes and failures.",
           "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Fine-tune the stage 4 model with these scores, and at test time ask it for highly scored actions.",
-          "weight": 3,
+          "name": "Add a value expert that learns how good each moment and each action is, trained alongside the policy as in π1.",
+          "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Compare the result with the stage 4 model in the simulator and write the stage 5 note.",
-          "weight": 1.5,
+          "name": "Teach the action expert to act at a requested quality level, and ask for the best at test time.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Test the same model with this switched on and off, and write the stage 5 note.",
+          "weight": 1,
           "status": "todo"
         }
       ],
-      "short": "Value model"
+      "short": "Value expert"
     },
     {
       "n": 6,
@@ -287,6 +288,11 @@
       "build_days": 3,
       "gpu_days": 2,
       "tasks": [
+        {
+          "name": "Train the final model with video, reasoning and the value expert together, from the same starting point, as π1 does.",
+          "weight": 3,
+          "status": "todo"
+        },
         {
           "name": "Run the full simulator test on every stage's final model and publish the result of every test episode.",
           "weight": 2,
