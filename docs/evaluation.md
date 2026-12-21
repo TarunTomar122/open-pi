@@ -391,18 +391,23 @@ Each stage after stage 2 compares its checkpoint with the previous stage's check
 
 ### Stage 3: predicting future video
 
-- **What runs:** one fine-tune from the stage-2 checkpoint with video prediction added (loss weight fixed at 0.1, targets 5 and 10 steps ahead, language model frozen), 4,000 steps × 128, on a 300,000-frame subset with cached video targets [D §2, §4]. The weight is fixed and not tuned [TR C28].
-- **Compared with:** the stage-2 checkpoint, on the same states.
-- **Suites:** full suites.
+- **What runs:** the stage-2b run again, from the same stage-2a checkpoint with the same seed, data order and steps, with video prediction added to the action expert (π1, section 3.3): targets 5 and 10 steps ahead, loss weight fixed at 0.1, the self-flow loss inside it, the language model and the vision encoder trained exactly as in plain 2b [decisions.md, section 9]. The weight is fixed and not tuned [TR C28].
+- **Compared with:** the plain 2b run, checkpoint for checkpoint at the same steps (5,000 first, then each later step both runs reach), on the same states. This is a matched comparison of one idea, not a before-and-after one: same start, same data, same steps [decisions.md, section 9].
+- **What the simulators offer for this robot.** The original SimplerEnv lists four WidowX tasks, all in its visual-matching setting; its variant suites (other lighting, backgrounds, table textures and distractors) exist only for the Google robot. Harder WidowX scenes therefore come from the ManiSkill 3 port, where sections 4.3 and 4.4 build them from objects the simulator already has.
+- **Suites: the smallest honest set.** Two primary comparisons, Holm-corrected:
+  1. **The main comparison set** (576 states, section 5.1): the four standard tasks on the port (136), their randomised layouts (200), and own tasks 3, 6, 7, 8 and 10 (240), which already bring new objects (apple, orange, coke can) and new targets.
+  2. **Harder scenes** (144 states): own task 14 (the carrot among the spoon and the eggplant, 48 layouts) and change D1 at +4 distractors on the four standard tasks (24 states each, 96). D1 otherwise waits for stage 6; it runs here because "does imagining the future help in clutter" is the question this stage asks of distractors.
+  - The four standard tasks in the original SimplerEnv (96 states × 3 seeds) run once, on the chosen checkpoint of each run, only for the published comparison. The chained tasks and the instruction check are exploratory here.
+- **For context, π1's ablation** (π1, figure 17, short-horizon tasks): without video co-training 44.0 successes per hour and 76% task progress, with it 49.9 and 83%. With Holm correction, our 576 paired states detect a 7-point difference only if the two runs disagree on at most about a quarter of them (section 5.4).
 - **Diagnostics:**
-  - with the video loss weight at 0, the run must match a run without the video modules exactly [D §4];
+  - with the video loss weight at 0, the run must match plain 2b [decisions.md, section 9];
   - "video off" test: action outputs identical with and without video tokens;
-  - video loss by action-noise level, drawn as a curve (if video uses the actions, its loss should fall when actions are less noisy);
-  - future-frame quality against a "copy the current frame" baseline, compared as a clean-latent estimate at fixed noise levels, not from full samples (a sharp sample can lose to the copy baseline while being correct) [TR §2.4];
+  - video loss by action-noise level, logged during training and drawn as a curve (if video uses the actions, its loss should fall when actions are less noisy), and at each validation the video loss with clean against pure-noise actions;
+  - future-frame quality against a "copy the current frame" baseline, compared as a clean-latent estimate at the training noise levels, not from full samples (a sharp sample can lose to the copy baseline while being correct) [TR §2.4];
   - decoded predicted frames against real frames on held-out Bridge data, with the copy baseline alongside;
-  - a probe of future gripper position from the action expert's features, against the same probe on the stage-2 checkpoint.
+  - a probe of future gripper position from the action expert's features, against the same probe on the plain 2b run's expert.
 - **Pass mark:** the predicted future must beat the copy-the-current-frame baseline by at least 10% in latent error on held-out Bridge data. Otherwise the video branch is not learning anything about motion, and the comparison is reported as uninterpretable [EV §5].
-- **Carried forward:** stage 4 starts from the stage-3 checkpoint regardless of its test score. This is fixed in advance so that no choice depends on test results [LT §2a].
+- **What comes next:** stage 4 adds reasoning into the same run. This comparison only says whether video helped; no choice for later stages depends on its test score [LT §2a].
 - **Picture:** a frame strip (current, predicted 1 s ahead, real 1 s ahead, predicted 2 s ahead, real 2 s ahead, copy baseline), and the paired difference with its CI per suite.
 
 ### Stage 4: subtask text

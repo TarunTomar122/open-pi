@@ -48,6 +48,19 @@ captions 12%) whose answer loss is added at weight 0.1 (0.3 with --high-text-wei
 --text-every 2 for the old every-other-step mode). The new parts and the projector train at 1e-4
 from step 0. The vision encoder is fixed for 300 steps, then its rate rises over 500 steps to
 5e-6. The LM is fixed for 1,000 steps, then its rate rises over 2,000 steps to 1e-5.
+Stage 2b with --video (stage 3 of the plan; pi-1, section 3.3; docs/decisions.md, section 9). The
+same run as plain 2b, from the same 2a checkpoint, with the same seed, data order and steps, plus
+video prediction in the action expert: in the same pass it also predicts the Wan 2.1 latents of
+frames t+5 and t+10 (the P8 cache) by flow matching, video tokens see the action tokens and never
+the other way round, and the loss gains --video-weight (0.1) x (L_video + --self-flow-weight (0.8)
+x the self-flow term). Robot samples whose episode is not in the cache train exactly as in plain
+2b and carry no video loss. Only the action expert and the video parts receive the video gradient
+(knowledge insulation), so the vision encoder and the LM train as in plain 2b. --video combines
+with the other 2b flags. --video-debug-from <a 2b checkpoint> instead starts every non-video
+part from a finished 2b run: a short check of the video loss (a few hundred steps), not the
+comparison run.
+  uv run stages/02-base-vla/train.py --stage 2b --video --lm qwen3 --run-id s2b-video-qwen3-1 \\
+      --init outputs/stage2/s2a-qwen3-1/final.pt
 --recipe old brings back the schedule of 20 December 2026 (2a: two passes over all records, the
 vision encoder joining at step 500 at 1e-5; 2b: image-text every other step with the old mix, the
 vision encoder ramping with the LM, no ViT head loss).
@@ -145,7 +158,7 @@ LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
 # are short so that the unfreezing and the ramps also run within 8 steps.
 SMOKE = dict(steps=8, batch=4, micro_batch=2, text_max_len=160, freeze_steps=2, ramp_steps=2, log_every=1, val_every=4,
              val_samples=8, val_batch=4, gate_vqa=8, gate_box=8, examples=2, sample_steps=3, device="cpu")
-SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2)
+SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2, val_video_samples=8, latent_stats_frames=64)
 
 
 # ---------- Hardware ----------
@@ -198,7 +211,7 @@ def groups_of(vla):
     """Optimiser groups. The word table is in none of them."""
     parts = vla.parts()
     new = (parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
-           + parts.get("vit_head", []))
+           + parts.get("vit_head", []) + parts.get("video", []))
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
 
 
@@ -301,6 +314,50 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
     return out, got
 
 
+@torch.no_grad()
+def validate_video(vla, loader_, device, amp):
+    """The video part on held-out frames with cached latents, fixed draws per batch (vla.video_eval)."""
+    vla.eval()
+    acc = {}
+    for bi, b in enumerate(loader_):
+        b = to_device(b, device)
+        with amp:
+            o = vla.video_eval(b, torch.Generator().manual_seed(20_000 + bi))
+        for k, v in o.items():
+            acc[k] = acc.get(k, 0.0) + float(v)
+    vla.train()
+    n, nf = max(acc.get("video_n", 0), 1), max(acc.get("frames_n", 0), 1)
+    return dict(video=acc["video"] / n, video_clean_actions=acc["video_clean_actions"] / n,
+                video_noise_actions=acc["video_noise_actions"] / n, x0_mse=acc["x0_sum"] / nf,
+                copy_current_mse=acc["copy_sum"] / nf, frames=int(nf))
+
+
+def latent_stats(cache, n, seed):
+    """Per-channel mean and standard deviation of the cached latents over n frames drawn from the
+    training episodes of the cache (statistics come from the training split only)."""
+    rng = np.random.default_rng((seed, 31))
+    eps = cache.episodes("train")
+    if not len(eps):
+        raise SystemExit("the latent cache has no training episodes")
+    pick = rng.choice(eps, size=n)
+    s1 = np.zeros(16)
+    s2 = np.zeros(16)
+    for e in pick:
+        z = cache.frames(e, [int(rng.integers(cache.length(e)))])[0].astype(np.float64)
+        s1 += z.mean((1, 2))
+        s2 += (z ** 2).mean((1, 2))
+    mean = s1 / n
+    return mean, np.sqrt(np.maximum(s2 / n - mean ** 2, 1e-12))
+
+
+def video_settings(a):
+    """The VideoParts settings of vla.build, or None for a plain run."""
+    if not a.video:
+        return None
+    return dict(context=not a.no_video_context, action_adarms=a.action_adarms, shift=a.video_shift,
+                mask_ratio=a.video_mask_ratio)
+
+
 # ---------- Main ----------
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -356,12 +413,33 @@ def parse_args(argv=None):
     ap.add_argument("--high-text-weight", action="store_true",
                     help="2b: image-text loss weight 0.3 instead of 0.1, for when the gate scores drop by more than 5 points")
     ap.add_argument("--seed", type=int, default=0)
+    vg = ap.add_argument_group("video prediction (stage 2b with --video; stage 3 of the plan)")
+    vg.add_argument("--video", action="store_true", help="2b: also predict future Wan 2.1 latents in the action expert")
+    vg.add_argument("--video-weight", type=float, default=0.1, help="weight of the video terms against the action loss")
+    vg.add_argument("--self-flow-weight", type=float, default=0.8,
+                    help="gamma of the self-flow term inside the video terms (0 = off, no teacher)")
+    vg.add_argument("--video-shift", type=float, default=3.0, help="shift of the video noise schedule towards noise")
+    vg.add_argument("--video-mask-ratio", type=float, default=0.1, help="share of video tokens at self-flow's second time")
+    vg.add_argument("--ema-decay", type=float, default=0.9999, help="the self-flow teacher's EMA decay (with a warm-up)")
+    vg.add_argument("--no-video-context", action="store_true", help="no clean current-frame latent tokens")
+    vg.add_argument("--action-adarms", action="store_true",
+                    help="also give the action tokens the adaptive RMSNorm (pi-1 literally; changes the action path)")
+    vg.add_argument("--no-expert-checkpointing", action="store_true",
+                    help="with --video: keep the action expert's activations instead of recomputing them")
+    vg.add_argument("--latent-stats-frames", type=int, default=4096, help="frames for the per-channel latent statistics")
+    vg.add_argument("--val-video-samples", type=int, default=1024, help="held-out frames with latents for the video checks")
+    vg.add_argument("--video-debug-from", default=None,
+                    help="a short debug run: start every non-video part from this stage-2b checkpoint (not the comparison run)")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
     ap.add_argument("--publish-every-min", type=float, default=60)
     a = ap.parse_args(argv)
     a.tiny = a.smoke
+    if (a.video or a.video_debug_from) and a.stage != "2b":
+        ap.error("--video belongs to stage 2b")
+    if a.video_debug_from:
+        a.video = True
     if a.smoke:      # small settings, unless given on the command line
         for k, v in {**SMOKE, **(SMOKE_2B if a.stage == "2b" else {})}.items():
             if getattr(a, k) == ap.get_default(k):
@@ -378,7 +456,7 @@ def parse_args(argv=None):
         a.text_weight = 0.3
     a.text_batch = a.text_batch or a.batch
     a.text_micro_batch = a.text_micro_batch or a.micro_batch
-    a.run_id = a.run_id or f"s{a.stage}-{a.lm}-{'smoke' if a.smoke else 'test'}"
+    a.run_id = a.run_id or f"s{a.stage}{'-video' if a.video else ''}-{a.lm}-{'smoke' if a.smoke else 'test'}"
     if a.overfit:
         a.batch = a.micro_batch = a.text_batch = a.text_micro_batch = a.overfit
     for big, small in ((a.batch, a.micro_batch), (a.text_batch, a.text_micro_batch)):
@@ -395,7 +473,19 @@ def build_model(a, device):
         what = ("small random stand-ins of the same classes (a laptop test)" if a.tiny else
                 f"the pretrained {LM_NAMES[a.lm]} and SigLIP 2; a new projector")
         return V.build(a.lm, "2a", weights=stage_weights, tiny=a.tiny, seed=a.seed), what
-    vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed)
+    vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a))
+    if a.video_debug_from:
+        ck = torch.load(a.video_debug_from, map_location="cpu", weights_only=False, mmap=True)
+        if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny or ck["args"]["stage"] != "2b":
+            raise SystemExit("--video-debug-from needs a stage-2b checkpoint of the same language model")
+        own = vla.state_dict()
+        wanted = {k for k in own if not k.startswith("video.")}
+        got = {k: v for k, v in ck["model"].items() if not k.startswith("video.")}
+        if wanted != set(got):
+            raise SystemExit(f"--video-debug-from does not match: missing {sorted(wanted - set(got))[:5]}, "
+                             f"unexpected {sorted(set(got) - wanted)[:5]}")
+        vla.load_state_dict({**own, **got}, strict=True)
+        return vla, f"the stage-2b checkpoint {Path(a.video_debug_from).name} (step {ck['step']}); new video parts (a debug run)"
     if a.init in (None, ""):
         raise SystemExit("stage 2b needs --init <stage-2a final.pt> (or --init none for a test)")
     if a.init == "none":
@@ -454,10 +544,19 @@ def main(argv=None):
     # ---- model
     resume = ckpt_path.exists()
     if resume:
-        vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed)
+        vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a))
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
+    cache = None
+    if a.video:
+        from latents import LatentCache
+        cache = LatentCache(paths=paths)
+        if not resume:     # on a resume the statistics come back with the weights
+            mean, std = latent_stats(cache, a.latent_stats_frames, a.seed)
+            vla.video.lat_mean.copy_(torch.from_numpy(mean).float())
+            vla.video.lat_std.copy_(torch.from_numpy(std).float())
+        vla.expert.checkpoint = not a.no_expert_checkpointing
     counts = V.count_parts(vla)
     if not a.no_checkpointing:
         V.enable_checkpointing(vla)
@@ -467,18 +566,25 @@ def main(argv=None):
     opt = torch.optim.AdamW([dict(params=ps, lr=0.0, name=n) for n, ps in groups.items()], betas=(0.9, 0.95),
                             weight_decay=0.0, **({"fused": True} if device == "cuda" else {}))
     gen = torch.Generator().manual_seed(a.seed + 1)          # flow noise and times (CPU, so resumes match)
+    vgen = torch.Generator().manual_seed(a.seed + 7)         # video noise, times and self-flow tokens: their own stream
+    teacher = V.EmaTeacher(vla).to(device) if a.video and a.self_flow_weight > 0 else None
     step = 0
     if resume:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False, mmap=True)
-        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe"):
-            # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one.
-            was = ck["args"].get(k, "old" if k == "recipe" else getattr(a, k))
+        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video"):
+            # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
+            # a video setting: it was made without video.
+            was = ck["args"].get(k, {"recipe": "old", "video": False}.get(k, getattr(a, k)))
             if was != getattr(a, k):
                 sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
         vla.load_state_dict(ck["model"], strict=True)
         set_trainable(vla, groups, table, sched, ck["step"])
         opt.load_state_dict(ck["opt"])
         gen.set_state(ck["gen"])
+        if a.video:
+            vgen.set_state(ck["vgen"])
+            if teacher is not None:
+                teacher.load_state_dict(ck["ema"])
         torch.set_rng_state(ck["torch_rng"])
         step, starts_from = ck["step"], ck["starts_from"]
         del ck
@@ -512,19 +618,33 @@ def main(argv=None):
     text_loader = loader(text_ds, Numbered(text_inner(tpos), tpos), a.text_micro_batch, workers, device)
     text_it = iter(text_loader)
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
+    video_val_loader = None
     if a.stage == "2b":
         train_frames = BridgeFrames("train", root=a.data_root)
         val_frames = BridgeFrames("val", root=a.data_root)
         norm = train_frames.norm
         mean_raw = np.array(json.load(open(paths.store_meta / "stats.json"))["action"]["mean"], np.float32)
         pool = np.arange(len(train_frames)) if not a.overfit else np.array(fixed_subset(len(train_frames), a.overfit, a.seed))
-        robot_loader = loader(RobotSamples(train_frames, prompter, fast), ResumableOrder(pool, a.seed, step * a.batch),
-                              a.micro_batch, workers, device)
+        if a.overfit and a.video:     # the overfitting check with video: fixed frames of cached episodes
+            have = np.flatnonzero(np.isin(train_frames.ep, cache.episodes("train")))
+            pool = have[np.array(fixed_subset(len(have), a.overfit, a.seed))]
+        robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache),
+                              ResumableOrder(pool, a.seed, step * a.batch), a.micro_batch, workers, device)
         robot_it = iter(robot_loader)
         val_idx = fixed_subset(len(val_frames), a.val_samples, a.seed + 2)
         example_idx = set(val_idx[:: max(1, len(val_idx) // max(1, a.examples))][: a.examples])
         val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast), val_idx),
                                 batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
+        if a.video:      # the video checks: held-out frames of the cached validation episodes
+            vval = BridgeFrames("val", root=a.data_root, latents=True)
+            vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
+            video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache), vidx),
+                                          batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
+            cached = np.isin(train_frames.ep, cache.episodes("train"))
+            print(f"video: {int(cached.sum()):,} of {len(train_frames):,} training frames ({cached.mean():.1%}) have "
+                  f"cached latents; latent mean {vla.video.lat_mean.cpu().numpy().round(3).tolist()}, std "
+                  f"{vla.video.lat_std.cpu().numpy().round(3).tolist()}; {len(vidx)} held-out frames for the video checks",
+                  flush=True)
     heldout = ImageTextRecords("heldout", root=it_root, d7_glob=None)   # fixed for the whole run
     held_idx = fixed_subset(len(heldout), min(a.val_samples, len(heldout)), a.seed + 3)
     held_ds = TextSamples(heldout, prompter, a.text_max_len, shuffle_turns=False)
@@ -560,6 +680,12 @@ def main(argv=None):
             losses.append({"key": "vit", "label": "Actions from the vision encoder alone (l1)"})
         title = f"Stage 2b: {lm_name} learns to act"
         highlight = ["vision", "projector", "lm", "fast", "expert"]
+        if a.video:
+            losses.append({"key": "video", "label": "Future video latents (action expert)"})
+            if a.self_flow_weight > 0:
+                losses.append({"key": "selfflow", "label": "Self-flow, 1 - cosine (action expert)"})
+            title = f"Stage 2b with video: {lm_name} learns to act and to predict the next 2 seconds"
+            highlight = highlight + ["video"]
         vit = (f" A small head on the vision encoder also predicts the action chunk (an l1 loss at weight "
                f"{a.vit_action_loss_weight:g}), as in π1, so the vision encoder learns from actions directly."
                if a.vit_action_loss_weight > 0 else "")
@@ -568,10 +694,15 @@ def main(argv=None):
                  f"FAST action tokens. The vision encoder starts training at step {a.vision_freeze_steps}, the language "
                  f"model at step {a.freeze_steps}; then their learning rates rise. Image-text examples come in on {every} "
                  f"at a loss weight of {a.text_weight:g}.{vit} The learning-rate chart shows the language model's rate.")
+        if a.video:
+            notes += (" Video prediction (π1, section 3.3): in the same pass the action expert also predicts the Wan 2.1 "
+                      "latents of the frames 1 and 2 seconds ahead, by flow matching, at a loss weight of "
+                      f"{a.video_weight:g}. Video tokens see the action tokens, never the other way round, so the robot "
+                      "runs without them. Everything else is the plain stage-2b run, step for step.")
     if a.overfit:
         data_text = f"{a.overfit} fixed examples (an overfitting check)"
     log = RunLogger(page_out, a.run_id, a.steps, publish=not a.no_publish, publish_every_hours=a.publish_every_min / 60, info={
-        "stage": 2, "stage_name": "The base model", "title": title,
+        "stage": 3 if a.video else 2, "stage_name": "Imagining the future" if a.video else "The base model", "title": title,
         "model": f"{lm_name} with SigLIP 2" + (" and an action expert" if a.stage == "2b" else ""),
         "params": f"{counts['total'] / 1e9:.2f}B", "cards": 1, "card": card_label(device), "batch_size": a.batch,
         "data": data_text, "starts_from": starts_from or "", "losses": losses, "architecture": "base",
@@ -584,9 +715,12 @@ def main(argv=None):
         signal.signal(sig, lambda s, f: stop.update(why=f"signal {s}"))
 
     def checkpoint(at):
+        extra = dict(vgen=vgen.get_state()) if a.video else {}
+        if teacher is not None:
+            extra["ema"] = teacher.state_dict()
         save_checkpoint(ckpt_path, dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
                                         torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
-                                        starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat()))
+                                        starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))
 
     def run_validation(at):
         log.status(at, "evaluating", message=f"validating at step {at}")
@@ -615,6 +749,13 @@ def main(argv=None):
                                 "instruction": val_frames.episode_instruction[int(val_frames.ep[idx])], "dims": DIMS,
                                 "true": np.round(g["true"], 5).tolist(), "pred": np.round(g["pred"], 5).tolist()})
                 log.add_checkpoint(at, examples=exs)
+            if video_val_loader is not None:
+                rv = validate_video(vla, video_val_loader, device, amp)
+                row["val"]["video"] = round(rv["video"], 5)
+                detail.update({k: round(v, 5) for k, v in rv.items() if k != "video"})
+                print(f"[val {at}] video {rv['video']:.4f} | with clean actions {rv['video_clean_actions']:.4f}, with "
+                      f"pure-noise actions {rv['video_noise_actions']:.4f} | one-step future MSE {rv['x0_mse']:.4f} against "
+                      f"copying the current frame {rv['copy_current_mse']:.4f} ({rv['frames']} frames)", flush=True)
         n_val = getattr(run_validation, "n", 0)
         run_validation.n = n_val + 1
         if a.gate_every and n_val % a.gate_every == 0 and not a.overfit:
@@ -651,12 +792,20 @@ def main(argv=None):
         "fixed" if a.vision_freeze_steps < 0 or a.lr_vision == 0 else
         f"from step {a.vision_freeze_steps} (ramp {a.vision_ramp_steps}) to {a.lr_vision:.1e}", a.lr_new), flush=True)
     print("parameters: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()), flush=True)
+    if a.video:
+        print(f"video: weight {a.video_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "
+              f"teacher layer {vla.video.teacher_layer}, EMA {a.ema_decay}), schedule shift {a.video_shift:g}, second-time "
+              f"share {a.video_mask_ratio:g}, clean current frame {'on' if not a.no_video_context else 'off'}, adaptive norm "
+              f"on actions {'on' if a.action_adarms else 'off'}, expert recomputed {'yes' if vla.expert.checkpoint else 'no'}",
+              flush=True)
 
     # ---- training
     last_ckpt, t_log = time.time(), time.time()
     agg = dict(n=0, samples=0, gnorm=0.0)
     sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
-                             "dropped", "robot")}
+                             "dropped", "robot", "video", "selfflow", "with_video")}
+    NBINS = 4
+    vbins = np.zeros((2, NBINS))      # the video loss by action noise level: sums, token counts
     status = "done"
     first = {}
     if a.stage == "2a" and step > a.freeze_steps and not baseline_json.exists() and not a.no_baseline and not a.overfit:
@@ -681,14 +830,23 @@ def main(argv=None):
                 rb = take(robot_it, a.batch // a.micro_batch)
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_flow = count(rb, "action_mask", lambda t: t.float())
-                f_sum = fl_sum = v_sum = 0.0
+                f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
                 use_vit = a.vit_action_loss_weight > 0
+                n_vid = count(rb, "has_video", lambda t: t.float()) * V.N_PER_FRAME * len(V.VIDEO_OFFSETS) if a.video else 0
                 for b in rb:
                     b = to_device(b, device)
                     with amp:
-                        o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit)
+                        o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit, video_gen=vgen if a.video else None,
+                                           teacher=teacher)
                         loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
                                 + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1))
+                        if "video_sum" in o:
+                            vterm = o["video_sum"] + (a.self_flow_weight * o["selfflow_sum"] if "selfflow_sum" in o else 0)
+                            loss = loss + a.video_weight * vterm / max(n_vid, 1)
+                            vid_sum += o["video_sum"].item()
+                            sf_sum += o["selfflow_sum"].item() if "selfflow_sum" in o else 0.0
+                            vbins[0] += o["video_bin_sum"].cpu().numpy()
+                            vbins[1] += o["video_bin_n"].cpu().numpy()
                     loss.backward()
                     f_sum += o["fast_sum"].item()
                     fl_sum += o["flow_sum"].item()
@@ -698,6 +856,12 @@ def main(argv=None):
                 losses_now.update(fast=f_sum / max(n_fast, 1), flow=fl_sum / max(n_flow, 1))
                 if use_vit:
                     losses_now["vit"] = v_sum / max(n_flow, 1)
+                if a.video and n_vid:
+                    losses_now["video"] = vid_sum / n_vid
+                    if teacher is not None:
+                        losses_now["selfflow"] = sf_sum / n_vid
+                if a.video:
+                    sums["with_video"] += n_vid / (V.N_PER_FRAME * len(V.VIDEO_OFFSETS))
                 sums["fast_tok"] += n_fast
                 sums["robot"] += a.batch
                 agg["samples"] += a.batch
@@ -720,8 +884,14 @@ def main(argv=None):
                 sums["n_text_steps"] += 1
                 agg["samples"] += a.text_batch
             trainable = [p for ps in groups.values() for p in ps if p.requires_grad]
+            if a.video:      # the video parts' share of the gradient, before the clip (one clip for all losses)
+                vg = [p.grad for p in vla.video.parameters() if p.grad is not None]
+                agg["gnorm_video"] = agg.get("gnorm_video", 0.0) + (float(torch.linalg.vector_norm(
+                    torch.stack([torch.linalg.vector_norm(g) for g in vg]))) if vg else 0.0)
             gnorm = torch.nn.utils.clip_grad_norm_(trainable, a.clip)
             opt.step()
+            if teacher is not None:      # an EMA with a warm-up, so the teacher follows a short run too
+                teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
             step += 1
             for k, v in losses_now.items():
                 sums[k] += v
@@ -735,6 +905,10 @@ def main(argv=None):
                     loss_row.update(flow=round(sums["flow"] / agg["n"], 5), fast=round(sums["fast"] / agg["n"], 5))
                     if a.vit_action_loss_weight > 0:
                         loss_row["vit"] = round(sums["vit"] / agg["n"], 5)
+                    if a.video and vbins[1].sum():
+                        loss_row["video"] = round(float(vbins[0].sum() / vbins[1].sum()), 5)
+                        if teacher is not None:
+                            loss_row["selfflow"] = round(sums["selfflow"] / agg["n"], 5)
                 if sums["n_text_steps"]:
                     loss_row["text"] = round(sums["text"] / sums["n_text_steps"], 5)
                 lrs = {g["name"]: g["lr"] for g in opt.param_groups}
@@ -744,12 +918,19 @@ def main(argv=None):
                                  fast_dropped=round(sums["dropped"] / max(sums["robot"], 1), 4))
                 if sums["text_tok"]:
                     extra["text_acc"] = round(sums["text_ok"] / sums["text_tok"], 4)
+                if a.video:
+                    extra["grad_norm_video_parts"] = round(agg.get("gnorm_video", 0.0) / agg["n"], 4)
+                    extra["video_share"] = round(sums["with_video"] / max(sums["robot"], 1), 4)
+                    # the video loss by the action noise level tau_a, in bins 0-0.25, ..., 0.75-1 (None: no sample)
+                    extra["video_by_action_noise"] = [round(float(s_ / n_), 5) if n_ else None for s_, n_ in zip(*vbins)]
+                    vbins[:] = 0
                 if device == "cuda":
                     extra["peak_gib"] = round(torch.cuda.max_memory_allocated() / 2**30, 1)
                 print(f"step {step:6d} | " + " | ".join(f"{k} {v:.4f}" for k, v in loss_row.items())
                       + f" | grad norm {extra['grad_norm']:.3f} | lr lm {lrs['lm']:.2e} vision {lrs['vision']:.2e} new "
                       f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s"
                       + (f" | FAST acc {extra['fast_acc']:.3f}, dropped {extra['fast_dropped']:.3f}" if "fast_acc" in extra else "")
+                      + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)
                 log.log(step, loss=loss_row, lr=lrs["lm"], **extra)
                 t_log = time.time()

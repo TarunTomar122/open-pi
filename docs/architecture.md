@@ -111,7 +111,7 @@ flowchart LR
 
   subgraph AE["Action expert: about 0.44B, 28 layers, width 1,024"]
     ACT["Noisy action tokens<br/>+ state input + rank and source tag"]
-    VID["128 noisy video tokens:<br/>Wan 2.1 latents of t+5 and t+10<br/>training only, stage 3"]
+    VID["64 clean tokens of the current frame and<br/>128 noisy video tokens of t+5 and t+10<br/>(Wan 2.1 latents), training only, stage 3"]
   end
 
   subgraph VAL["Value model, version 1, about 4.4M, training only"]
@@ -182,7 +182,8 @@ With an MLP four times the width it would be about 0.53B [est].
 | ViT action head | 5.3M | stage 2b, training only | [ours; counted by `vla.count_parts`] |
 | Action expert | 443.6M | stages 2 to 5 | [est] |
 | **Base model at the end of stage 2** | 1,720.6 + 303.4 + 25.2 + 4.2 + 443.6 + 5.3 | **about 2,502M ≈ 2.5B** | [est] |
-| Video modules (section 7.3) | 3.7M | stage 3, training only | [ours; est] |
+| Video parts (section 7.3) | 16.4M, 8.4M of it the self-flow head | stage 3 (2b with `--video`), training only | [ours; counted by `vla.count_parts`] |
+| Self-flow teacher (section 7.4) | an EMA copy of the action expert and the video parts, 460M, never trained | stage 3, training only | [ours; counted] |
 | Rank and source-tag inputs (section 9.4) | 0.27M | stage 5 | [ours; est] |
 | Value model, version 1 (section 9.2) | about 4.4M | stage 5, training only | [ours; est] |
 | **Total at the end of stage 5** | | **about 2.51B** | [est] |
@@ -216,7 +217,7 @@ An image with several questions holds them as consecutive `Question: … Answer:
 | 5 | `Subtask: <text>\n` | LM | about 9 | 16 | [est]; to be counted again |
 | 6 | FAST tokens, then an end token | LM | about 11 to 31 | 33 | [est]; cap [ours] |
 | 7 | Action tokens (one noisy chunk) | action expert | 8 by default | | [dec]; chunk length is tuned in stage 2 |
-| 8 | Video tokens (2 future latents × 64) | action expert | 128 | 128 | [dec] |
+| 8 | Video tokens (the clean current latent, then 2 noisy future latents, 64 each) | action expert | 192 | 192 | [dec]; the current latent [ours, section 7] |
 
 So the prefix that the action expert reads is about 85 tokens in stage 2, and about 94 with a subtask [est].
 
@@ -257,7 +258,7 @@ The LM is causal from the first token to the last, image tokens included, becaus
 Qwen3 is a text model with one position number per token, rotated into the queries and keys (RoPE, base 1,000,000) [src: `config.json`]. Each token, image tokens included, takes the next position number in the sequence [ours]. Qwen3-VL gives image tokens three-axis positions, but our LM never saw those, so plain positions are the simpler start.
 
 - **LM:** positions come from the model's own function.
-- **Action expert** [ours]: let p be the last position among the LM tokens it reads. Action k gets p + 1 + k. The video latents for t+5 and t+10 get p + 1 + 5 and p + 1 + 10, so actions and video share one time axis. The 64 tokens of one latent share that number and are told apart by a learned 8 × 8 spatial embedding.
+- **Action expert** [ours]: let p be the last position among the LM tokens it reads. Action k gets p + 1 + k. The clean latent of the current frame gets p + 1, and the video latents for t+5 and t+10 get p + 1 + 5 and p + 1 + 10, so actions and video share one time axis, as π1's positions are "indexed from a shared time origin". The 64 tokens of one latent share that number and are told apart by a learned 8 × 8 spatial embedding.
 - Positions never depend on whether FAST or video tokens are present. They do depend on whether a subtask is present, which is intended: at run time the subtask is written first.
 
 ---
@@ -282,7 +283,7 @@ The data choices are fixed in [decisions.md](decisions.md), section 2, and descr
 
 ### 2.2 How later stages build on the base model
 
-Each stage after stage 2 is **one fine-tune** that starts from the previous stage's checkpoint [dec]. There are no control runs for now. Any new module is zero-initialised where that is possible, so that at step 0 the fine-tuned model gives the same actions as the checkpoint it started from; this is the strongest wiring test available [ours].
+Stage 3 is not a fine-tune: it is the stage-2b run again with video prediction added, compared with plain 2b step for step (section 7; decisions.md, section 9). Each later stage is **one fine-tune** that starts from the previous stage's checkpoint [dec]. There are no control runs for now. Any new module is zero-initialised where that is possible, so that at step 0 the fine-tuned model gives the same actions as the checkpoint it started from; this is the strongest wiring test available [ours].
 
 **Fine-tune defaults** for stages 3 to 5 [ours]: a fresh AdamW optimiser (β = 0.9, 0.95; weight decay 0; gradient clipping at 1.0), a 200-step warm-up, then a constant learning rate. The action expert trains at 1e-4.
 
@@ -513,38 +514,61 @@ A training lever switched on mid-run is a before-and-after check, not a controll
 
 ## 7. Stage 3: predicting future video
 
+Stage 3 follows π1, section 3.3, as closely as our scale allows: the stage-2b run again, with video prediction added to the action expert. The choices and their sources are in [decisions.md](decisions.md), section 9.
+
 ### 7.1 What is added
 
-128 noisy video tokens appended to the action expert's sequence. They are trained with flow matching to predict the Wan 2.1 VAE latents of frames t+5 and t+10 (1 and 2 seconds ahead) [dec]. Video tokens may look at action tokens. Action tokens never look at video tokens [dec]. The video tokens are dropped at run time, so video prediction can help only by changing the action expert's weights during training.
+- **The run.** `train.py --stage 2b --video` starts from the same stage-2a checkpoint as plain 2b, with the same seed, data order and steps [dec]. Every part that plain 2b has starts with bit-identical weights (the video parts draw from their own seed), the robot samples come in the same order, and the action noise and times come from the same random-number stream. The video noise, times and self-flow tokens come from a second stream. So the two runs differ only in the video part, and we compare them step for step [dec].
+- **The sequence.** In the same pass as the 8 action tokens, the action expert takes 64 clean tokens of the current frame's latent and 128 noisy tokens of the latents of frames t+5 and t+10 (1 and 2 seconds ahead). It predicts the actions' velocity and the future latents' velocity together, both by conditional flow matching [src: π1, section 3.3].
+- **What the video can change.** Knowledge insulation stops the video gradient at the language model's keys and values, as it stops the action gradient [src: π1, section 3.3]. So the video loss trains only the action expert and the video parts. The vision encoder and the language model train exactly as in plain 2b, from the FAST loss, the ViT action head and image-text [dec].
+- **At run time** the video tokens are dropped; the actions come out the same, and the robot is no slower [src: π1, section 3.3].
+- **What comes next.** `--video` is one flag on the 2b run and combines with the others. Stage 4 adds reasoning into the same run; the final π1-style run is 2b plus video plus reasoning [dec].
 
 ### 7.2 The latent cache
 
 - **VAE:** Wan 2.1 (`Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, subfolder `vae`), frozen: 16 latent channels, 8× spatial compression [src: Wan config].
-- Each frame is encoded alone as a one-frame clip. Take the mean of the latent distribution and normalise each channel with the VAE's published constants [copied: LeRobot's FastWAM policy]. One frame gives 16 × 32 × 32 numbers, 32,768 bytes in 16-bit.
-- **Subset:** about 300,000 frames, about 10 GB [dec], chosen by whole episode and spread evenly over tasks [ours].
-- Expected to take about 35 minutes to 1.5 hours of 11 GB-card time [est], because a one-frame clip lets every causal 3D convolution run as a 2D one (data.md, P8).
+- Each frame is encoded alone as a one-frame clip. P8 keeps the mean of the latent distribution, normalised per channel with the VAE's published constants [copied: LeRobot's FastWAM policy]. One frame gives 16 × 32 × 32 numbers, 32,768 bytes in 16-bit.
+- **Rescaling.** On Bridge the cached channels come out with standard deviations of 0.29 to 0.51, not 1 [measured, P8]. The video parts rescale each channel to unit scale, (z − mean) / std, with statistics from 4,096 frames of the cache's training episodes, drawn when the run starts and kept in the checkpoint [ours]. Flow matching mixes data with unit-scale noise, so unscaled latents would carry 4 to 12 times less signal power at every noise level.
+- **Coverage.** The cache holds about 9,000 of the stage-2 training episodes and 300 validation episodes, whole, spread evenly over tasks (data.md, P8). Both runs draw robot samples from every training episode in the same order; a sample from a cached episode carries the video loss, any other trains exactly as in plain 2b [ours]. About a quarter of the robot samples carry video with this cache. Encoding all stage-2 frames (about 40 GB, about 3 to 4 GPU-hours on 11 GB cards) would give every sample video, as in π1, and needs no code change [est].
 
 ### 7.3 How it attaches
 
-- **Targets:** [B, 2, 16, 32, 32] for t+5 and t+10, clamped to the last frame at episode end, cut into 4 × 4 patches to give [B, 128, 256].
-- **Video input:** Linear(256 → 1,024) of the noisy patches, joined with an embedding of the noise level, then MLP(2,048 → 1,024 → 1,024), plus a learned 8 × 8 spatial embedding. **Video output:** a norm, then Linear(1,024 → 256), zero-initialised. The video time network is separate from the action one [ours].
-- Video tokens go after the action tokens, with the positions of section 1.6. They see the LM's keys and values (gradient stopped), the noisy action tokens and each other.
+- **Targets:** [B, 2, 16, 32, 32] for t+5 and t+10, clamped to the last frame at episode end, cut into 4 × 4 patches to give [B, 128, 256]. The current frame's latent [B, 16, 32, 32] gives 64 more tokens the same way [ours].
+- **Video input:** Linear(256 → 1,024) of each patch, plus a learned 8 × 8 spatial embedding [ours]. The noise level enters through the norms, not the input (below).
+- **Time conditioning:** one shared time projection, sinusoidal(τ) → Linear(1,024 → 1,024) → SiLU → Linear(1,024 → 6 × 1,024), gives a scale and a shift for the attention norm, the MLP norm and the final norm; each layer adds its own offsets, zero-initialised; each token takes the scale and shift of its own noise level: 0 for the current frame, the video time for the future frames [src: π1, section 3.3]. The norm becomes RMSNorm(x) · (1 + scale) + shift. The last Linear of the projection is zero-initialised too, so every adaptive norm starts as the plain norm [ours; DiT's adaLN-Zero]. The action tokens keep stage 2b's π0-style time input and plain norms, so that a video weight of 0 reproduces plain 2b; `--action-adarms` gives them the adaptive norms too, as π1 does [ours].
+- **Video output:** after the expert's final norm (adaptive), Linear(1,024 → 256), zero-initialised [ours].
+- **Who sees whom** (section 1.4): video tokens see the language model's keys and values (gradient stopped), the noisy action tokens and every video token; action tokens never see a video token [src: π1, section 3.3].
+- **Positions** (section 1.6): the current frame at p + 1, t+5 at p + 6, t+10 at p + 11 [ours].
+- **Parameters:** 16.4M of video parts, 8.4M of them the self-flow head [counted].
 
-### 7.4 Noise, loss and training
+### 7.4 Noise, losses and training
 
-- Noise level σ_v = 5u / (1 + 4u), with u uniform on (0, 1), which puts 83% of samples above 0.5 [copied: LeRobot FastWAM code]. π1 says only that its schedule is "heavily noise-skewed". σ_v comes from a separate random-number generator.
-- z_σ = σ_v · ε + (1 − σ_v) · x_v, and the target velocity is ε − x_v.
-- L = L_flow + **0.1** · L_video [dec], where L_video is a plain mean squared error [ours].
-- **Fine-tune E:** the LM, projector and vision encoder are frozen. The action expert and the video modules train at 1e-4. **4,000 steps × batch 128** [dec], on a 48 GB card, about 3 to 8 hours [dec; est]. The video step is expected to be about 20% slower than a plain step [est].
+- **Action noise:** unchanged, τ = 0.999 · Beta(1.5, 1) + 0.001 [src: π1, section 3.3, π0's schedule].
+- **Video noise:** heavily skewed towards noise, τ_v = sigmoid(N(0, 1) + ln 3): median 0.75, 86% of draws above 0.5 [src: π1 says "heavily noise-skewed"; the form and the shift follow Self-Flow's video setting, α = 2.95]. Each sample draws τ and τ_v independently, τ_v from its own random-number generator [src: π1, section 3.3].
+- z_τ = τ_v · ε + (1 − τ_v) · x_v, and the target velocity is ε − x_v. L_video is a plain mean squared error over the latent numbers of samples with cached latents [ours].
+- **Self-flow** [src: π1, section 3.3; Chefer et al. 2026, sections 3.3 and A.3]. Each sample draws a second video time s; 10% of its future-frame tokens take s, the rest take τ_v. An EMA copy of the action expert and the video parts (decay 0.9999, with the warm-up min(0.9999, (1 + n) / (10 + n)) at step n [ours]) sees every future-frame token at the cleaner level, min(τ_v, s), with the same actions. The student's residual stream after layer 0.3 L (8 of 28 for Qwen3, 12 of 40 for Granite), through a projection head MLP(1,024 → 2,048 → 2,048 → 1,024), is pulled towards the teacher's after layer 0.7 L (20 and 28) by cosine similarity. L_self-flow is the mean of 1 − cosine over the future-frame tokens.
+- **Loss:** L = L_2b + **0.1** · (L_video + **0.8** · L_self-flow), where L_2b is plain 2b's CE_FAST + L_flow + 0.25 · L1_ViT + 0.1 · CE_text [dec; Self-Flow's γ = 0.8].
+- **Logged:** the video loss, the self-flow term, the video loss split by the action noise level τ (bins 0–0.25, 0.25–0.5, 0.5–0.75, 0.75–1), and the share of robot samples with video. At each validation, on held-out frames of the cached validation episodes: the video loss with the actions noised as in training, with clean actions and with pure-noise actions at the same video noise, and the one-step estimate of the future, x̂ = z_τ − τ_v · v̂, against copying the current frame.
+- **Schedule and settings:** those of stage 2b (section 6.4). The video parts train with the new parts at 1e-4. The action expert recomputes its activations in the backward pass when video is on [ours].
+- **Cost over plain 2b** [est; our arithmetic, not measured]: about 20% more compute per step, nearly all in the expert, whose sequence grows from 8 to 200 tokens (one pass forward, one recomputed, one backward, plus the teacher's pass through 70% of it); and about 3 to 5 GB more memory: the teacher (1.8 GB), the video parts and their optimiser state (0.3 GB), and the expert's activations. The pilot measured 43.5 GB at a micro-batch of 32 on a 48 GB card, so the video run needs a micro-batch of 16 there, or the 71 GB slice at 64. The first job prints the peak memory.
+- **Debug check before the real run:** `--video-debug-from <a 2b checkpoint>` starts every non-video part from a finished 2b run and trains a few hundred steps, to see the video loss fall and the action-noise split open up. It is a check, not the comparison [dec].
 
 ### 7.5 Checks that must pass
 
-1. **Weight zero.** With the video weight at 0, the run reproduces the action loss of the same run without video modules exactly over 500 steps [dec].
-2. Appending random video tokens leaves the action velocities bit-identical.
-3. Every LM parameter is bit-identical to the stage-2 checkpoint's at the end.
-4. Decode 200 cached latents and look at the gripper, spoon and carrot. If they are lost, the targets cannot carry what matters.
-5. **Does the video branch use the actions?** L_video must be lower when the actions are clean.
-6. **Beats copying the current frame.** Turn the predicted velocity into an estimate of the clean latent, x̂ = z_σ − σ · v̂, and compare its error with that of the current frame's latent.
+On the small stand-ins of both language models (`smoke_test_video.py`; README of stage 2 for the numbers):
+
+1. **Weight zero.** With the video weight at 0, the run gives the same losses as plain 2b at every step and the same weights at the end, to float rounding [dec].
+2. **No video at run time.** Dropping the video tokens leaves the action velocity the same to float rounding; new video latents leave it bit-identical [dec].
+3. **Insulation.** The video loss and the self-flow loss reach only the action expert and the video parts: exactly zero gradient in SigLIP, the projector, the language model, the state token, the FAST parts and the ViT head.
+4. **Mask.** New noisy actions change the video output (video sees actions); new video latents leave the actions untouched.
+5. **Zero start.** Every part that plain 2b has starts bit-identical; at step 0 every adaptive norm equals the plain norm.
+6. **Resume and overfit.** A stopped and resumed run matches an unbroken one; on 4 fixed examples the flow and video losses fall.
+
+On the real run:
+
+7. Decode 200 cached latents and look at the gripper, spoon and carrot (P8 writes the sheets). If they are lost, the targets cannot carry what matters.
+8. **Does the video branch use the actions?** The video loss must be lower with clean actions than with pure-noise actions, and the logged split by action noise must rise with τ.
+9. **Beats copying the current frame.** The one-step estimate x̂ must beat the current frame's latent as a guess of the future; evaluation.md, stage 3, sets the margin.
 
 **Later, if wanted:** a version in which the video queries read the LM without the stop-gradient and the LM trains, because the two positive published results on Bridge (VLAFlow, [paper](https://arxiv.org/abs/2607.01586); FutureVLA, [paper](https://arxiv.org/abs/2603.10712)) used routes into the language model that KI blocks [src: research notes]. So little or no effect is the likely outcome here [est].
 
@@ -648,7 +672,7 @@ Each value's source flag is in its stage section. All times are estimates and no
 | 1 | Tiny | everything | 1e-4, ResNet 1e-5 | 5,000 × 256 | L_flow | 11 GB | 3 to 10 hours |
 | 2a | Base without the action parts | projector from step 0; LM from step 400; vision encoder never; never the word table | projector 1e-4, LM 2e-5 | 2,000 × 256 | CE_text | one 71 GB slice or 48 GB card | about 2.5 to 4.5 hours on a 71 GB GPU slice, at most about 9 hours on a 48 GB card, per language model |
 | 2b | Base | new parts and ViT head from step 0; vision encoder from step 300; LM from step 1,000; never the word table | new parts 1e-4, LM 1e-5, vision 5e-6 | 5,000 × 256, then to 20,000 to 50,000+ | CE_FAST + L_flow + 0.25 · L1_ViT + 0.1 · CE_text on every step (0.3 if the image checks drop) | one to four 48 GB | about 30 to 45 hours per 5,000 steps on one card (stand-in speed) |
-| 3 | Fine-tune E | action expert, video modules | 1e-4 | 4,000 × 128 | L_flow + 0.1 · L_video | 48 GB | 3 to 8 hours |
+| 3 | Base: the 2b run with `--video` | as in 2b, plus the video parts with the new parts | as in 2b; video parts 1e-4 | as in 2b, step for step | 2b's loss + 0.1 · (L_video + 0.8 · L_self-flow) | 71 GB slice, or 48 GB at a micro-batch of 16 | about 20% more than 2b [est] |
 | 4 | Fine-tune L | LM layers, FAST parts, action expert | LM 1e-5, action expert 1e-4 | 4,000 × 128 | L_flow + CE_FAST + 0.8 · CE_text | 48 GB | 3 to 8 hours |
 | 5 value heads | small head | head only | 1e-4 | 3,000 × 128 | CE on two-hot | 11 GB | a few hours |
 | 5 policy | Fine-tune E | action expert, rank inputs | 1e-4 | 4,000 × 128 | weighted L_flow | 48 GB | 3 to 8 hours |
@@ -674,12 +698,13 @@ The π1 column follows the π1 technical report.
 | Vision-language data during robot training | Internet data and human video | About 0.9 million image-text examples, growing to about 2.6 million as the Bridge grounding set grows: alone in stage 2a, then on every step at weight 0.1 in stage 2b, 60% of it Bridge grounding | Budget. |
 | Coarse action tokens | Yes (tokenizer not stated) | FAST, vocabulary 1,024, with a separate head | Nearest open choice. |
 | Action chunk | Not stated | Start with 8, execute 4, at 5 Hz; tuned on practice layouts | Bridge and the SimplerEnv protocol. |
-| Video targets | Future latents from a frozen Wan VAE | Wan 2.1 latents of t+5 and t+10, single frames, 128 tokens | Bridge runs at 5 frames per second. |
+| Video targets | Future latents from a frozen Wan VAE, predicted with the actions in one sequence of the generation expert | Wan 2.1 latents of t+5 and t+10, single frames, 128 tokens, plus the clean current frame as 64 tokens the actions never see | Bridge runs at 5 frames per second. |
+| Video training | In the main run, with decoupled noise schedules, adaptive RMSNorm from one shared time projection, and a self-flow loss | The same, in the stage-2b run again from the same stage-2a checkpoint (stage 3); adaptive norms on video tokens only | So the comparison with plain 2b differs only in the video part (decisions.md, section 9). |
 | Video signal into the LM | Blocked (follows KI) | Blocked | Same. |
 | Reasoning text | Thinking, scene description, plan check and subtask, plus motion-level text | Subtask only | Subtask labels exist for Bridge; the rest would need new labels. |
 | Value model | A separate expert trained with the policy | Version 1: a small head on stored features of the frozen LM, with cross-fitted labels | Cheaper, easier to debug, less prone to memorising episodes. |
 | Where the rank enters | In the LM's context | Added to the action tokens, zero-initialised | Under KI an LM-side q would barely be learned. |
-| Training schedule | One joint run with every part from the start, then fine-tuning | One joint run for vision, language and actions; video, text and ranks each added later as a fine-tune | Budget. Adding an idea late asks a different question. |
+| Training schedule | One joint run with every part from the start, then fine-tuning | One joint run for vision, language and actions, run a second time with video as stage 3; text and ranks each added later as a fine-tune | Budget. Adding an idea late asks a different question, so video joins the main run, as in π1. |
 | Evaluation | Real robots, many tasks | SimplerEnv and its ManiSkill 3 copy, one seed | No robot. |
 
 ---
@@ -692,7 +717,7 @@ The π1 column follows the π1 technical report.
 | Pilot and step-0 tests | The transformers Qwen3 and SigLIP 2 code, with its switch for recomputing activations; PyTorch FSDP | The model wrapper; the image function; the pilot; the save-and-resume test; the tests of section 3.5 |
 | 1 | torchvision ResNet-18; SigLIP 2's text tower | The toy; the tiny policy |
 | 2 | `fineart_vla` as the KI reference; the public FAST tokenizer; SimVLA 2.0's learning-rate groups and frozen start; starVLA's flow head as a cross-check | The projector; the 28-layer action expert and its attention over the LM's keys and values; masks; positions; FAST parts; state inputs; the image-text loader and the Bridge object questions; the levers |
-| 3 | LeRobot's Wan VAE wrapper and constants | The latent cache; video modules; the separate noise generator; the tests |
+| 3 | LeRobot's Wan VAE wrapper and constants; Self-Flow's method and settings (paper only, no code) | The latent cache; the video parts, adaptive norms and self-flow teacher in `vla.py`; `--video` in `train.py`; the separate noise generator; the tests |
 | 4 | Label-join scripts written during planning | The collator with dropout and staleness; text loss; the decoding loop; the swap test |
 | 5 | RLinf return and two-hot code; `quac-rl` rank and sampler | The feature cache; the value head; cross-fitting; rank inputs; the rollout collector; the diagnostics |
 

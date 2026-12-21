@@ -9,11 +9,16 @@ It writes the same files as the stage-0 pipeline, in the same formats, so the re
   derived/imagetext/records/d7/shard-00{0,1}.parquet, images/d7.tar    two extra Bridge grounding
                                                                        shards (the first repeats two
                                                                        ids of the index)
+  datasets/bridge_latents/index.parquet, shards/shard-000.npy          a stage-3 latent cache of 16
+                                                                       of the training episodes and 2
+                                                                       of the validation episodes
 
 The pictures are drawn, not real: a grey table with one coloured square. The image-text answers
 are true for the picture (the square's colour, its box on the 0-1000 grid, a caption), so a model
 that reads the image can learn them, and a shuffled image makes them wrong. The robot actions move
-towards the square, so they depend on the image too. Nothing here is downloaded.
+towards the square, so they depend on the image too. The made-up latents (16 x 32 x 32 per frame)
+hold the episode's picture, pooled, and a blob where the arm is, which moves from frame to frame,
+at a scale of about 0.4 like the real Wan latents. Nothing here is downloaded.
 """
 from __future__ import annotations
 
@@ -29,7 +34,8 @@ from PIL import Image, ImageDraw
 COLOURS = {"red": (200, 40, 40), "green": (40, 160, 60), "blue": (40, 70, 200), "yellow": (220, 200, 40)}
 OBJECTS = ["block", "cup", "sponge"]
 INSTRUCTIONS = ["put the {c} {o} on the plate", "move the {c} {o} to the left", "pick up the {c} {o}"]
-VERSION = 2
+VERSION = 3
+LATENT_EPISODES = dict(train=16, val=2)
 
 
 def _picture(rng):
@@ -64,8 +70,13 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
     # ---- Bridge-like episodes: one picture per episode, the arm moves towards the square
     eps, rows, blob = [], [], bytearray()
     n_eps = n_train_eps + n_val_eps
+    cached = set(range(LATENT_EPISODES["train"])) | set(range(n_train_eps, n_train_eps + LATENT_EPISODES["val"]))
+    lat_rows, lat_index = [], []
+    mix = np.random.default_rng(seed + 1).normal(0, 0.3, (16, 4))       # picture colours and arm blob -> 16 channels
+    yy, xx = np.mgrid[0:32, 0:32] + 0.5
     for e in range(n_eps):
         jpeg, colour, obj, _, (cx, cy) = _picture(rng)
+        pooled = np.asarray(Image.open(io.BytesIO(jpeg)).convert("RGB").resize((32, 32)), np.float32) / 127.5 - 1
         instr = INSTRUCTIONS[rng.integers(len(INSTRUCTIONS))].format(c=colour, o=obj)
         eps.append(dict(episode_index=e, split="train" if e < n_train_eps else "val", src="bridge_teleop",
                         has_instruction=True, instruction=instr))
@@ -78,8 +89,22 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
             state = np.r_[pos, np.zeros(3), 0.0, grip].astype(np.float32)   # index 6 is the padding number
             rows.append(dict(episode_index=e, frame_index=j, state=state, action=action, offset=len(blob), size=len(jpeg)))
             blob += jpeg
+            if e in cached:
+                ax, ay = np.clip((pos[:2] + 0.12) / 0.24 * 32, 0, 32)
+                arm = np.exp(-((xx - ax) ** 2 + (yy - ay) ** 2) / 8.0)
+                feats = np.concatenate([pooled.transpose(2, 0, 1), 2 * arm[None]], 0)      # [4, 32, 32]
+                lat_rows.append(np.einsum("ck,khw->chw", mix, feats).astype(np.float16))
+                lat_index.append((e, j, "train" if e < n_train_eps else "val"))
             pos = pos + step
     (store / "frames" / "chunk-000.tar").write_bytes(bytes(blob))
+    lat = root / "datasets" / "bridge_latents"
+    (lat / "shards").mkdir(parents=True, exist_ok=True)
+    np.save(lat / "shards" / "shard-000.npy", np.stack(lat_rows))
+    pq.write_table(pa.table({"episode_index": pa.array([r[0] for r in lat_index], pa.int64()),
+                             "frame_index": pa.array([r[1] for r in lat_index], pa.int64()),
+                             "split": [r[2] for r in lat_index],
+                             "shard": pa.array(np.zeros(len(lat_index), np.int32)),
+                             "row": pa.array(np.arange(len(lat_index), dtype=np.int64))}), lat / "index.parquet")
     pq.write_table(pa.table({k: [r[k] for r in eps] for k in eps[0]}), store / "meta" / "episode_table.parquet")
     st = np.stack([r["state"] for r in rows])
     ac = np.stack([r["action"] for r in rows])

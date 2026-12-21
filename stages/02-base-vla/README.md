@@ -1,6 +1,6 @@
 # Stage 2: the base model
 
-This folder trains the base model of the project: a text-only language model that first connects to a fixed image encoder (stage 2a) and then learns to see and act together on Bridge (stage 2b, the joint run). It follows π1's joint recipe as [docs/decisions.md](../../docs/decisions.md), section 8, sets it out, and [docs/architecture.md](../../docs/architecture.md), sections 1 and 6. Every later stage starts from the checkpoint this folder makes.
+This folder trains the base model of the project and, with `--video`, stage 3: a text-only language model that first connects to a fixed image encoder (stage 2a) and then learns to see and act together on Bridge (stage 2b, the joint run). It follows π1's joint recipe as [docs/decisions.md](../../docs/decisions.md), section 8, sets it out, and [docs/architecture.md](../../docs/architecture.md), sections 1 and 6. Every later stage starts from the checkpoint this folder makes.
 
 **Nothing here has trained at full size yet.** The numbers at the end come from laptop tests on small random models of the same classes and a made-up data root. They show that the code runs and that its parts are wired as the design says, not how well the model does.
 
@@ -103,6 +103,63 @@ The script writes `outputs/stage2/<run id>/ckpt/latest.pt` every 60 minutes, at 
 
 The script writes the run in the format of [tools/RUN_FORMAT.md](../../tools/RUN_FORMAT.md) through `tools/run_logger.py`: the losses (`text` in 2a; `flow`, `fast`, `text` and the ViT head's `vit` in 2b), the learning rates, the gradient norm, the speed, the FAST and answer token accuracies, the held-out losses, the short gate scores and the projector-only baseline, and in 2b three validation frames per checkpoint with the predicted and recorded chunks. The card appears only by its memory size.
 
+## Stage 3: the 2b run with video (`--video`)
+
+Stage 3 follows π1, section 3.3: it is the stage-2b run again, from the same stage-2a checkpoint, with the same seed, data order and steps, and with video prediction added to the action expert. We compare it with the plain 2b run step for step. [docs/decisions.md](../../docs/decisions.md), section 9, gives every choice and its source; [docs/architecture.md](../../docs/architecture.md), section 7, gives the design.
+
+```
+uv run stages/02-base-vla/train.py --stage 2b --video --lm qwen3 --run-id s2b-video-qwen3-1 \
+    --init outputs/stage2/s2a-qwen3-1/final.pt
+```
+
+What it adds, all in `vla.py`:
+
+- **`VideoParts`** (16.4M parameters at full size): the patch input Linear(256 → 1,024) with a learned 8 × 8 spatial embedding; one shared time projection that gives every RMSNorm of the expert a scale and a shift, plus zero-initialised offsets per layer; the output Linear(1,024 → 256); the self-flow projection head; and the per-channel latent statistics (buffers, saved with the weights). They draw their starting weights from their own seed, so every other part starts bit-identical to plain 2b.
+- **The expert's sequence** grows from 8 action tokens to 8 + 64 + 128: the actions, the clean latent of the current frame, then the noisy latents of frames t+5 and t+10. The mask lets video tokens see the actions and never the other way round. The adaptive norms touch only the video rows (`--action-adarms` adds the action rows, as π1 does), so the action rows compute exactly what plain 2b computes.
+- **`EmaTeacher`**: the self-flow teacher, an EMA copy of the expert and the video parts, never trained by the optimiser.
+- **Data:** `RobotSamples(..., latents=LatentCache)` adds the latents of frames j, j+5 and j+10 to every sample whose episode is in the P8 cache, and zeros with `has_video` False to the others. The sampler is plain 2b's, so the data order is too.
+- **Random numbers:** the action noise and times come from plain 2b's generator in the same order; the video noise, video times and self-flow tokens from a second one, saved in the checkpoint.
+
+| Flag | Default | What it sets |
+|---|---|---|
+| `--video` | off | video prediction in the action expert (stage 2b only) |
+| `--video-weight` | 0.1 | weight of L_video + γ · L_self-flow against the action loss |
+| `--self-flow-weight` | 0.8 | γ; 0 turns self-flow and its teacher off |
+| `--video-shift` | 3.0 | the video schedule, τ_v = sigmoid(N(0, 1) + ln shift) |
+| `--video-mask-ratio` | 0.1 | share of video tokens at self-flow's second time |
+| `--ema-decay` | 0.9999 | the teacher's decay, warmed up as min(decay, (1 + n) / (10 + n)) |
+| `--no-video-context` | | leave out the clean current-frame tokens |
+| `--action-adarms` | off | adaptive norms on the action tokens too (changes the action path) |
+| `--no-expert-checkpointing` | | keep the expert's activations instead of recomputing them |
+| `--latent-stats-frames` | 4,096 | training frames for the per-channel latent statistics |
+| `--val-video-samples` | 1,024 | held-out frames of cached validation episodes for the video checks |
+| `--video-debug-from` | | a short debug run on top of a finished 2b checkpoint; not the comparison run |
+
+The run page adds the losses `video` and `selfflow`, `grad_norm_video_parts` (the video parts' gradient norm before the clip, which all losses share), `video_by_action_noise` (the video loss in four bins of the action noise τ: 0–0.25, 0.25–0.5, 0.5–0.75, 0.75–1) and `video_share` (the share of robot samples with latents). Each validation adds the held-out video loss, the same with clean and with pure-noise actions, and the one-step estimate of the future against copying the current frame. A checkpoint made without `--video` does not resume with it, and the other way round.
+
+**Cost over plain 2b** [est, not measured]: about 20% more compute per step and about 3 to 5 GB more memory, mostly the teacher (1.8 GB) and the longer expert sequence; with a micro-batch of 32 the 48 GB card is likely too small, so use 16 there or the 71 GB slice at 64.
+
+### What we measured on a laptop
+
+`smoke_test_video.py`, on the same small models and made-up data root as below, with a made-up latent cache of 16 training and 2 validation episodes (the picture, pooled, and a blob where the arm is). It took 147 s for both language models on the CPU.
+
+| Check | Qwen3 | Granite |
+|---|---|---|
+| Built with video parts: every other weight against a plain 2b model of the same seed | bit-identical | bit-identical |
+| At step 0, every adaptive norm against the plain norm; with zero offsets, every layer's modulation | equal; all layers equal, action rows untouched | the same |
+| New video latents: action velocity | bit-identical | bit-identical |
+| New noisy actions: video output | changes | changes |
+| Action velocity with video tokens against without (also with `--action-adarms`) | largest difference 1.5e-7 (1.2e-7) | 1.1e-7 (8.9e-8) |
+| Backward pass of the video loss alone, and of the self-flow loss alone | gradient only in the action expert and the video parts; exactly 0 in the language model, projector, vision encoder, state token, FAST parts and ViT head | the same |
+| Backward pass of the action flow loss | none in the video parts; the teacher gets no gradient | the same |
+| `--video --video-weight 0` against plain 2b, from the same 2a checkpoint, 8 steps | every logged loss equal to every digit; final weights within 2.1e-7 | equal; within 1.7e-7 |
+| Stop at step 4, resume to 8, against a run that never stopped | every logged loss equal, video and self-flow included | equal |
+| Overfit 4 fixed examples, 150 steps (mean of the first 5 steps against the last 5): flow, video, self-flow, FAST | 1.22 → 0.86, 1.91 → 1.34, 0.99 → 0.050, 6.77 → 0.13 | 1.23 → 0.93, 1.92 → 1.33, 0.88 → 0.055, 6.85 → 0.39 |
+| Gradient norm before the clip, steps 1 to 8, against plain 2b | 1.59 to 2.49 against 1.59 to 2.49 (equal to 3 digits); the video parts' own share 0.04 to 0.06 | the video parts' share 0.04 to 0.06 |
+| `--video-debug-from` a 2b checkpoint | starts from it, with new video parts | the same |
+
+We also ran plain 2b with the new code and with the code before this change, 8 steps from the same seed: every logged loss and every final weight came out bit-identical, so a plain 2b run is untouched.
+
 ## What we measured on a laptop
 
 `smoke_test.py` runs every check below on small random models of the same classes (Qwen3 with 3 layers and Granite with 4 attention layers, width 64; a SigLIP vision encoder with 2 layers, width 32; an action expert of width 32 with one layer per language-model layer; a ViT action head of width 32) and the real tokenizers. `smoke_data.py` writes a made-up data root in the real formats, which the real loaders read unchanged: 28 Bridge-like episodes, 184 image-text records in the five groups (the spatial group split over SAT, VSR and CLEVR) and two extra D7 shards of 20 records each, with drawn pictures of one coloured square and answers that are true for the picture. The real FAST code fits its tokenizer on those episodes. In `--smoke` the warm-ups are short: the language model starts at step 2 and, in 2b, the vision encoder at step 3. Everything ran on the CPU in 32-bit floats, in about 4 minutes for both language models.
@@ -143,4 +200,5 @@ For the overfit check the small models train at higher learning rates than the r
 - Whether Granite's two unused marker tokens have sensible rows in its word table. They never trained, and the word table stays fixed, so the step-0 tests should look at their size.
 - Multi-card training with FSDP. This script trains on one card.
 - Whether 2,000 steps of stage 2a pass the new gate, and whether the ViT action head helps. A stage-2b run with `--vit-action-loss-weight 0` is the comparison, for later.
+- Stage 3's memory and speed at full size, and whether the video loss falls on real latents. The debug run (`--video-debug-from`) checks the video loss before the real run.
 - How long a full gate takes at the projector-only step. Greedy answers without a key-value cache are slow; we expect 10 to 20 minutes on a 71 GB GPU slice.

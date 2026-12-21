@@ -1,5 +1,7 @@
 # Plan
 
+**Changed on 21 December 2026:** stage 3 is the stage-2b run again with video prediction added, as in π1, instead of a fine-tune on top of stage 2 ([docs/decisions.md](docs/decisions.md), section 9).
+
 **Changed on 20 December 2026:** stage 2 is now one base model in which a text-only language model (Qwen3-1.7B-Base) learns to see through a pretrained SigLIP 2 vision encoder and to act through an action expert, about 2.5 billion parameters in all. The old stage 6 is merged into stage 2 and the old stage 7 is now stage 6. Each stage now trains one model, with no control runs for now. Stage 2 aims for the highest score we can reach, and the budgets and the timeline are re-priced in days from the speed measured in the stage-0 pilot, which also showed that testing fits on 11 GB cards. The reasons are in [docs/decisions.md](docs/decisions.md).
 
 This is the plan for the whole project. Only the stage-1 toy and a memory and speed pilot have been run. Every other time, size and score in this file is an estimate until it is measured, and it is labelled as one. Where this file and [docs/decisions.md](docs/decisions.md) disagree, the decisions file is right and this file should be fixed.
@@ -95,13 +97,15 @@ Some papers report more than 90% on these same four tasks. Many use a much easie
 
 ### Stage 3: imagining the future
 
-- **What gets built:** the action expert is also trained to predict what the camera will see 1 and 2 seconds ahead. It does not predict raw pictures. A frozen, open video compressor (the Wan 2.1 compressor) squeezes each frame into a small grid of numbers, and the network predicts that grid, cut into 128 pieces. Video pieces may look at action pieces, but action pieces never look at video pieces, so at run time the video part can be switched off and the robot is no slower. The video loss has a fixed weight of 0.1 against the action loss. The language model stays frozen, because under knowledge insulation the video signal could not reach it anyway.
+- **What gets built:** the stage-2b run again, with video prediction added, as π1 does it (section 3.3 of its report). Its action expert also learns to predict what the camera will see 1 and 2 seconds ahead. It does not predict raw pictures: a frozen, open video compressor (the Wan 2.1 compressor) squeezes each frame into a small grid of numbers, and the expert predicts that grid, cut into 128 pieces, in the same pass in which it predicts the actions, by the same flow-matching method. Video pieces may look at action pieces, but action pieces never look at video pieces, so at run time the video part is switched off and the robot is no slower. The video part trains mostly on very noisy pictures, so it has to work out the motion rather than polish a frame, and a second loss from a recent paper (self-flow) keeps its inner features meaningful. The video loss has a fixed weight of 0.1 against the action loss.
+- **What stays the same:** the starting checkpoint (the same stage-2a checkpoint), the seed, the data and its order, and the number of steps. Knowledge insulation keeps the video signal out of the language model, so the vision encoder and the language model learn exactly as in plain 2b. In short: the action expert changes, not the brain and the eyes. `--video` is one switch on the 2b run; stage 4 adds reasoning into the same run.
 - **What you learn:** what a world model is, what a video compressor does, and how a one-way rule inside the network makes the imagination a teacher only.
-- **Compared with:** the stage-2 checkpoint. One fine-tune of 4,000 steps at a batch of 128 on about 300,000 pre-compressed frames.
+- **Compared with:** the plain 2b run, step for step, on the same starting states. The two runs differ only in the video part. For context, π1's own ablation lost 7 points of task progress without video (83% against 76%) and 49.9 against 44.0 successes per hour.
+- **Data:** the cached compressed frames cover about 9,000 of about 34,700 training episodes, so about a quarter of the robot samples carry the video loss; both runs still see the same samples in the same order. Compressing the rest (about 40 GB, 3 to 4 hours on 11 GB cards) would put video on every sample, as in π1, and we recommend it before the real run.
 - **Picture:** real future frames next to predicted ones, alongside the lazy guess "the future looks like now"; and the video loss plotted against how noisy the actions were, which shows whether the video part actually uses the actions.
-- **Checks:** with the video weight set to zero, the run must match a run without the video modules exactly; switching video off at run time must leave the actions unchanged; and the predicted future must beat "the future looks like now". The research expects little or no difference in score, because the published gains on this data came through a route that π1's design blocks.
-- **Time (estimate):** about 3 to 8 hours on a 48 GB card, from the pilot's speeds, plus compressing the frames on 11 GB cards (about 35 minutes to 1.5 hours).
-- **Later, if wanted:** a version that lets the video signal reach the language model; compressing all frames instead of a subset.
+- **Checks:** with the video weight set to zero, the run must match plain 2b; switching video off at run time must leave the actions unchanged; the video loss must reach only the action expert; and the predicted future must beat "the future looks like now". A short run on top of a finished 2b checkpoint checks the video loss before the real run, and is never used for the comparison. The research expects little or no difference in score, because the published gains on this data came through a route that π1's design blocks.
+- **Time (estimate):** the same as the 2b run plus about 20%, on the 71 GB GPU slice or on a 48 GB card at a smaller micro-batch.
+- **Later, if wanted:** a version that lets the video signal reach the language model.
 
 ### Stage 4: saying what you are about to do
 
@@ -184,8 +188,9 @@ Each choice is flagged by where it came from: **from a source** (a published val
 | Training length | Not given | The base model: 5,000 steps at a batch of 256, then continued to 20,000 to 50,000 or more. Each later fine-tune: 4,000 steps at a batch of 128 | Our choice; VLM4VLA trained for 50,000 steps on Bridge |
 | How far ahead the video prediction looks | A figure suggests about two future steps | Frames 5 and 10 steps ahead (1 and 2 seconds) | Our choice |
 | Which video compressor | A frozen Wan compressor, version not given | Wan 2.1, applied to single frames at 256 pixels | Our choice, following a published comparison |
-| Weight of the video loss | Not given | 0.1, fixed | Copied from a different model (published video-and-action papers on this robot) |
-| The video noise schedule | "Heavily skewed towards noise", no numbers | A fixed shift towards high noise | Copied from a different model (an open video-and-action model in LeRobot) |
+| Weight of the video loss | Not given | 0.1, fixed, with the self-flow loss at 0.8 inside it | Copied from a different model (published video-and-action papers on this robot); 0.8 from the self-flow paper |
+| The video noise schedule | "Heavily noise-skewed", no numbers | A bell curve on the log-odds scale, shifted towards noise by 3, so 86% of draws are more noise than picture | Copied from a different model (the self-flow paper's video setting, 2.95) |
+| How video joins training | In the main run, from the start | The stage-2b run again from the same starting checkpoint, with video added; compared with plain 2b step for step | From a source (π1), at our budget |
 | Where the thinking text comes from | Not given | Labels from the Embodied Chain-of-Thought project, joined to our recordings by a motion fingerprint | From a source |
 | What the thinking text says | A task-level plan every second or two, and a motion-level thought about four times a second | One `Subtask:` field, refreshed at every re-plan | Our choice |
 | How often the text is dropped in training | Not given | Half the time | Copied from a different model (ECoT-Lite) |

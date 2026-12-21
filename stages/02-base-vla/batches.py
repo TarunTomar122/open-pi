@@ -30,6 +30,7 @@ from torch.utils.data import Dataset, Sampler
 
 from vla import (CHUNK, FAST_END, FAST_MAX, KIND_FAST, KIND_IMAGE, KIND_PAD, KIND_STATE, KIND_TEXT, LMS,
                  N_IMAGE)
+from latents import LATENT_SHAPE  # noqa: E402  (vla puts the stage-0 data folder on the path)
 
 TASK_CAP = 32          # tokens of "Task: <instruction>\n" (architecture.md, section 1.3)
 
@@ -138,6 +139,9 @@ def collate(samples):
         out["state"] = torch.from_numpy(np.stack([s["state"] for s in samples]))
         out["actions"] = torch.from_numpy(np.stack([s["actions"] for s in samples]))
         out["action_mask"] = torch.from_numpy(np.stack([s["action_mask"] for s in samples]))
+    if "latents" in samples[0]:
+        out["latents"] = torch.from_numpy(np.stack([s["latents"] for s in samples]))
+        out["has_video"] = torch.tensor([s["has_video"] for s in samples])
     return out
 
 
@@ -172,10 +176,14 @@ def to_device(b, device):
 
 # ---------- Datasets ----------
 class RobotSamples(Dataset):
-    """BridgeFrames samples as robot examples. fast: a fast_tokens.Fast, or None (no FAST tokens)."""
+    """BridgeFrames samples as robot examples. fast: a fast_tokens.Fast, or None (no FAST tokens).
+    latents (stage 3, train.py --video): a latents.LatentCache. Every example then carries the
+    Wan 2.1 latents of frames j, j + 5 and j + 10 (clamped to the episode's last frame), [3, 16,
+    32, 32], and has_video; an episode outside the cache gets zeros and has_video False, so the
+    sampler and the data order stay those of the plain run."""
 
-    def __init__(self, frames, prompter: Prompter, fast=None):
-        self.frames, self.p, self.fast = frames, prompter, fast
+    def __init__(self, frames, prompter: Prompter, fast=None, latents=None):
+        self.frames, self.p, self.fast, self.latents = frames, prompter, fast, latents
 
     def __len__(self):
         return len(self.frames)
@@ -187,6 +195,14 @@ class RobotSamples(Dataset):
         ex = robot_example(self.p, s["instruction"], codes)
         ex.update(image=s["image"], state=s["state"], actions=s["actions"], action_mask=s["action_mask"],
                   index=i, pad_id=self.p.pad_id)
+        if self.latents is not None:
+            ep, j = s["episode"], s["frame"]
+            has = ep in self.latents
+            if has and self.latents.length(ep) != int(self.frames.row_len[i]):
+                raise ValueError(f"episode {ep}: {self.latents.length(ep)} cached latents, {self.frames.row_len[i]} frames")
+            ex["latents"] = (self.latents.frames(ep, np.r_[j, s["future_frames"]]) if has
+                             else np.zeros((1 + len(s["future_frames"]), *LATENT_SHAPE), np.float16))
+            ex["has_video"] = has
         return ex
 
 
