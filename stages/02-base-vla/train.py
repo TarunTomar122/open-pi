@@ -50,8 +50,18 @@ L_flow + 0.25 x the ViT head's l1 loss (--vit-action-loss-weight; 0 turns it off
 image-text batch drawn with the 2b mix (Bridge grounding 60%, small spatial sets 15%, VQA 13%,
 captions 12%) whose answer loss is added at weight 0.1 (0.3 with --high-text-weight;
 --text-every 2 for the old every-other-step mode). The new parts and the projector train at 1e-4
-from step 0. The vision encoder is fixed for 300 steps, then its rate rises over 500 steps to
-5e-6. The LM is fixed for 1,000 steps, then its rate rises over 2,000 steps to 1e-5.
+from step 0. The vision encoder and the LM are fixed for 200 steps, then their rates rise over 300
+steps to 5e-6 and 1e-5 (full rates from step 500). Since the 21 Dec research round 2b also has, by
+default: two gradient clips at --clip (--clip-mode split: the backbone, and the action expert with
+the video parts; joint = one clip); a float32 EMA of the weights for evaluation (--eval-ema 0.999,
+every --eval-ema-every 10 steps, on the CPU), kept in checkpoints and written into final.pt as
+"ema"; the ViT head's query conditioned on the instruction's cached SigLIP 2 text embedding
+(--vit-head-text, a null vector without one and for --vit-text-dropout 10% of training frames);
+a training crop of 80-100% of the area at shape ratio 0.9-1.1 (--crop-scale, --crop-ratio); and a
+check every --grad-diag-every 100 steps of the gradient reaching the vision encoder from the
+FAST, ViT-head and image-text losses (a [grad N] line; it does not change training). Validation
+adds open-pi-zero's action accuracy, the share of clipped predictions and the ViT head's l1
+against the average action.
 Stage 2b with --video (stage 3 of the plan; pi-1, section 3.3; docs/decisions.md, section 9). The
 same run as plain 2b, from the same 2a checkpoint, with the same seed, data order and steps, plus
 video prediction in the action expert: in the same pass it also predicts the Wan 2.1 latents of
@@ -67,7 +77,7 @@ comparison run.
       --init outputs/stage2/s2a-qwen3-1/final.pt
 --recipe old brings back the schedule of 20 December 2026 (2a: two passes over all records, the
 vision encoder joining at step 500 at 1e-5; 2b: image-text every other step with the old mix, the
-vision encoder ramping with the LM, no ViT head loss).
+vision encoder ramping with the LM, no ViT head loss, one clip, no evaluation EMA, the old crop).
 Both: AdamW (0.9, 0.95), weight decay 0, gradient clipping at 1.0, float32 weights with bfloat16
 autocast, activations recomputed in the LM and the vision encoder. Losses are averaged over the
 answer tokens, FAST tokens and valid chunk steps of the whole batch, so splitting a batch into
@@ -80,7 +90,9 @@ What it writes (as stage 1 does):
                          About 36 to 40 GB at full size.
   <out>/final.pt         the weights alone and the settings, at the end (stage 2b starts from it),
                          and final-step<N>.pt, a second name for the same file that a later
-                         continuation (a larger --steps) does not replace
+                         continuation (a larger --steps) does not replace. With --eval-ema also
+                         "ema" (parameter name -> float32 tensor) and "ema_info"; sim_server.py
+                         --ema serves those weights
   <out>/results.json
   <page-out>/runs/<run id>/  the run page (tools/RUN_FORMAT.md) through tools/run_logger.py
 A run that has finished exits at once when started again, unless --steps asks for more steps;
@@ -119,7 +131,7 @@ import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 from batches import (ImageAug, Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
-                     regroup_by_length, robot_example, to_device)
+                     load_text_table, regroup_by_length, robot_example, to_device)
 from common import REVISIONS, Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
@@ -146,24 +158,34 @@ draw_example, fixed_subset, short_val, DIMS = S1T.draw_example, S1T.fixed_subset
 # Per recipe and stage: docs/architecture.md, section 6.4, and docs/decisions.md, section 8.
 # freeze_steps / ramp_steps: the LM; vision_freeze_steps / vision_ramp_steps: the vision encoder
 # (-1 = it never trains). steps 0 = --passes over the training records.
+# The settings added for 2b on 21 Dec (clip_mode, eval_ema, vit_head_text, the crop) leave 2a as it
+# was: 2a has no action expert, so its one clip covers the same parameters either way; no EMA, no
+# ViT head, no robot frames. The old recipe keeps the joint clip and the old crop.
+NEW_2A = dict(clip_mode="split", eval_ema=0.0, vit_head_text=False, crop_scale=(0.8, 1.0), crop_ratio=(0.9, 1.1))
+NEW_OLD = dict(clip_mode="joint", eval_ema=0.0, vit_head_text=False, crop_scale=(0.9, 1.0), crop_ratio=(0.95, 1.05))
 DEFAULTS = {
     "pi1": {
         # 2a (21 Dec research round): the projector warms up over 50 steps to 3e-4 while it trains
         # alone, comes down to 1e-4 over the LM's ramp, and every rate cools down over the last 15%.
         "2a": dict(steps=2000, lr_new=1e-4, lr_lm=2e-5, lr_vision=0.0, freeze_steps=400, ramp_steps=200,
                    vision_freeze_steps=-1, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a",
-                   vit_action_loss_weight=0.0, lr_new_pre=3e-4, new_warmup=50, decay_frac=0.15, decay_to=0.1),
-        "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=5e-6, freeze_steps=1000, ramp_steps=2000,
-                   vision_freeze_steps=300, vision_ramp_steps=500, text_weight=0.1, text_every=1, mix="2b",
-                   vit_action_loss_weight=0.25, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1),
+                   vit_action_loss_weight=0.0, lr_new_pre=3e-4, new_warmup=50, decay_frac=0.15, decay_to=0.1,
+                   **NEW_2A),
+        # 2b (21 Dec, second research round): the LM and the vision encoder are fixed for 200 steps
+        # and reach their full rates at step 500; two gradient clips (backbone, action expert); an
+        # EMA of the weights for evaluation; the ViT head reads the instruction; wider crops.
+        "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=5e-6, freeze_steps=200, ramp_steps=300,
+                   vision_freeze_steps=200, vision_ramp_steps=300, text_weight=0.1, text_every=1, mix="2b",
+                   vit_action_loss_weight=0.25, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1,
+                   clip_mode="split", eval_ema=0.999, vit_head_text=True, crop_scale=(0.8, 1.0), crop_ratio=(0.9, 1.1)),
     },
     "old": {      # the schedule of 20 December 2026
         "2a": dict(steps=0, lr_new=1e-4, lr_lm=2e-5, lr_vision=1e-5, freeze_steps=500, ramp_steps=0,
                    vision_freeze_steps=500, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a-old",
-                   vit_action_loss_weight=0.0, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1),
+                   vit_action_loss_weight=0.0, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1, **NEW_OLD),
         "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=0.05 * 1e-4, freeze_steps=1000, ramp_steps=2000,
                    vision_freeze_steps=1000, vision_ramp_steps=2000, text_weight=0.1, text_every=2, mix="2b-old",
-                   vit_action_loss_weight=0.0, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1),
+                   vit_action_loss_weight=0.0, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1, **NEW_OLD),
     },
 }
 LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
@@ -171,7 +193,8 @@ LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
 # are short so that the unfreezing and the ramps also run within 8 steps.
 SMOKE = dict(steps=8, batch=4, micro_batch=2, text_max_len=160, freeze_steps=2, ramp_steps=2, new_warmup=2, log_every=1, val_every=4,
              val_samples=8, val_batch=4, gate_vqa=8, gate_box=8, examples=2, sample_steps=3, device="cpu")
-SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2, val_video_samples=8, latent_stats_frames=64)
+SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2, val_video_samples=8, latent_stats_frames=64, grad_diag_every=2,
+                grad_diag_samples=2, eval_ema_every=1)
 
 
 # ---------- Hardware ----------
@@ -252,6 +275,141 @@ def groups_of(vla):
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
 
 
+EXPERT_PARTS = ("expert", "video")      # the second clip's parameters (--clip-mode split)
+
+
+def expert_ids(vla):
+    parts = vla.parts()
+    return {id(p) for k in EXPERT_PARTS for p in parts.get(k, [])}
+
+
+def clip_grads(trainable, expert, clip, mode):
+    """Gradient clipping before the optimiser step. joint: one clip over every trainable parameter.
+    split (stage 2b since 21 Dec): two clips, each at `clip`: the backbone (LM, vision encoder,
+    projector, state token, FAST parts, ViT head) and the action expert (with the video parts), so
+    a spike in the flow loss does not shrink the backbone's step and the other way round. Both keep
+    the order of `trainable`; with no expert parameters (stage 2a) split is the joint clip exactly.
+    Returns the total norm before clipping and the two norms (None in joint mode)."""
+    if mode == "joint":
+        return torch.nn.utils.clip_grad_norm_(trainable, clip), None, None
+    back = [p for p in trainable if id(p) not in expert]
+    exp = [p for p in trainable if id(p) in expert]
+    gb = torch.nn.utils.clip_grad_norm_(back, clip)
+    if not exp:
+        return gb, gb, None
+    ge = torch.nn.utils.clip_grad_norm_(exp, clip)
+    return torch.sqrt(gb.float() ** 2 + ge.float() ** 2), gb, ge
+
+
+class EvalEma:
+    """An exponential moving average of the trained weights, in float32, for evaluation (stage 2b,
+    --eval-ema; not the self-flow teacher of --ema-decay). Every parameter but the word table (which
+    never trains). Per optimiser step s the decay is min(d, (1 + s) / (10 + s)), so it follows the
+    weights closely early on. With every > 1 it is updated after every every-th step with the
+    product of those steps' decays (the same average, sampled more coarsely), so a copy held on the
+    CPU costs one transfer per `every` steps. It never feeds back into training."""
+
+    def __init__(self, vla, decay, every=1, device="cpu"):
+        table = vla.lm.word_table
+        self.names = [n for n, q in vla.named_parameters() if q is not table]
+        params = dict(vla.named_parameters())
+        self.decay, self.every, self.device = float(decay), max(1, int(every)), torch.device(device)
+        self.shadow = {n: params[n].detach().to(self.device, torch.float32, copy=True) for n in self.names}
+        self.stage, self.updates, self.seconds = None, 0, 0.0
+
+    def rate(self, s):
+        return min(self.decay, (1 + s) / (10 + s))
+
+    @torch.no_grad()
+    def update(self, vla, s):
+        """After optimiser step s (0-based)."""
+        if (s + 1) % self.every:
+            return
+        t0 = time.time()
+        d = math.prod(self.rate(j) for j in range(max(0, s + 1 - self.every), s + 1))
+        params = dict(vla.named_parameters())
+        src = [params[n].detach() for n in self.names]
+        dst = [self.shadow[n] for n in self.names]
+        if src[0].device != self.device:
+            if self.stage is None:
+                pin = self.device.type == "cpu" and torch.cuda.is_available()
+                self.stage = [torch.empty(t.shape, dtype=torch.float32, pin_memory=pin) for t in dst]
+            for st, x in zip(self.stage, src):
+                st.copy_(x, non_blocking=True)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            src = self.stage
+        torch._foreach_lerp_(dst, [x.float() for x in src], 1.0 - d)
+        self.updates += 1
+        self.seconds += time.time() - t0
+
+    def state_dict(self):
+        return dict(shadow=self.shadow, decay=self.decay, every=self.every, updates=self.updates)
+
+    def load_state_dict(self, d):
+        if set(d["shadow"]) != set(self.shadow):
+            raise SystemExit("the checkpoint's evaluation EMA has other parameters than this model")
+        for n, t in d["shadow"].items():
+            self.shadow[n].copy_(t)
+        self.updates = int(d.get("updates", 0))
+
+    def info(self):
+        return dict(decay=self.decay, every=self.every, updates=self.updates)
+
+
+def _head(b, n):
+    """The first n samples of a batch."""
+    B = len(b["index"])
+    return {k: (v[:n] if torch.is_tensor(v) and v.dim() and v.shape[0] == B else v) for k, v in b.items()}
+
+
+def vision_grad_diag(vla, rb, tb, gen, a, device, amp):
+    """How much gradient reaches the SigLIP vision encoder from each loss: the norm over the vision
+    encoder's parameters of the gradient of the FAST term, the ViT head's term and the image-text
+    term, each with its training weight and averaged over its own tokens, on the first
+    --grad-diag-samples examples of one robot and one image-text micro-batch of this step. A falling
+    FAST or ViT share while image-text stays up is a sign of vision starving for action signal.
+    torch.autograd.grad only: no .grad is touched, the flow generator is put back and the global
+    random state is forked, so the step's update is the same as without it. None while the vision
+    encoder is fixed."""
+    vis = [q for q in vla.vision.parameters() if q.requires_grad]
+    if not vis:
+        return None
+    t0 = time.time()
+
+    def norm(gs):
+        gs = [g for g in gs if g is not None]
+        return float(torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g.float()) for g in gs]))) if gs else 0.0
+
+    out, state = {}, gen.get_state()
+    try:
+        with torch.random.fork_rng(devices=[torch.cuda.current_device()] if device == "cuda" else []):
+            if rb is not None:
+                b = to_device(_head(rb, a.grad_diag_samples), device)
+                n_fast = max(int((b["fast_tgt"] >= 0).sum()), 1)
+                n_flow = max(float(b["action_mask"].float().sum()), 1.0)
+                use_vit = a.vit_action_loss_weight > 0
+                with amp:
+                    o = vla.robot_loss(b, gen, train_vision=True, vit=use_vit, vit_text=a.vit_head_text)
+                if use_vit:
+                    out["vit"] = norm(torch.autograd.grad(a.vit_action_loss_weight * o["vit_sum"] / n_flow, vis,
+                                                          retain_graph=True, allow_unused=True))
+                out["fast"] = norm(torch.autograd.grad(o["fast_sum"] / n_fast, vis, allow_unused=True))
+                del o
+            if tb is not None:
+                b = to_device(_head(tb, a.grad_diag_samples), device)
+                with amp:
+                    o = vla.text_loss(b, train_vision=True)
+                n_text = max(int((b["text_tgt"] >= 0).sum()), 1)
+                out["text"] = norm(torch.autograd.grad(a.text_weight * o["text_sum"] / n_text, vis, allow_unused=True))
+                del o
+    finally:
+        gen.set_state(state)
+    out = {k: round(v, 6) for k, v in out.items()}
+    out["seconds"] = round(time.time() - t0, 3)
+    return out
+
+
 def set_trainable(vla, groups, table, sched, s):
     table[0].requires_grad_(False)
     for name, ps in groups.items():
@@ -291,16 +449,25 @@ def validate_text(vla, bs, device, amp):
     return dict(text=s / max(n, 1), text_acc=c / max(n, 1), text_tokens=n)
 
 
+ACC_THRESHOLDS = (0.05, 0.1, 0.2, 0.3, 0.5)
+
+
 @torch.no_grad()
-def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, examples=()):
+def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, examples=(), vit_text=False):
     """As stage 1's validate(): held-out flow loss with fixed noise and times per batch, the FAST
     loss and accuracy, and the sampled chunk's error against the recorded one and against always
     predicting the average action. Errors are over valid chunk steps; norm_* in the model's units,
-    raw_* in metres and radians."""
+    raw_* in metres and radians. Also (21 Dec): the ViT head's l1 next to always predicting the
+    average action (vit_l1, base_l1; with vit_text also vit_null_l1, the head with the null vector
+    for every frame); open-pi-zero's action accuracy, the share of valid chunk steps whose 7
+    numbers are all within t of the recorded ones (normalised units, clamped prediction), for t in
+    ACC_THRESHOLDS; and clipped, the share of the first 6 predicted numbers outside -1 ... 1, which
+    the conversion to metres and radians clips."""
     vla.eval()
     base_raw = torch.tensor(mean_raw, dtype=torch.float32)
     base_norm = torch.tensor(norm.action(mean_raw), dtype=torch.float32)
-    acc = dict(flow=0.0, n_flow=0.0, fast=0.0, n_fast=0, fast_correct=0, dropped=0, n=0, vit=0.0)
+    acc = dict(flow=0.0, n_flow=0.0, fast=0.0, n_fast=0, fast_correct=0, dropped=0, n=0, vit=0.0, vit_null=0.0, clipped=0.0)
+    within = torch.zeros(len(ACC_THRESHOLDS), dtype=torch.float64)
     sums = {k: torch.zeros(7, dtype=torch.float64) for k in
             ["norm_mae", "norm_mse", "raw_mae", "base_norm_mae", "base_norm_mse", "base_raw_mae"]}
     grip_ok = base_grip_ok = 0.0
@@ -309,11 +476,12 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
         b = to_device(b, device)
         g = torch.Generator().manual_seed(10_000 + bi)
         with amp:
-            o = vla.robot_loss(b, g)
+            o = vla.robot_loss(b, g, vit_text=vit_text, vit_null=vit_text)
             noise = torch.randn(b["actions"].shape, generator=g).to(device)
             pred = vla.sample_actions(b, noise, steps=sample_steps).float().cpu()
         acc["flow"] += o["flow_sum"].item()
         acc["vit"] += o["vit_sum"].item()
+        acc["vit_null"] += o["vit_null_sum"].item() if "vit_null_sum" in o else 0.0
         acc["n_flow"] += o["flow_n"]
         acc["fast"] += o["fast_sum"].item()
         acc["n_fast"] += o["fast_n"]
@@ -331,6 +499,9 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
         sums["base_norm_mae"] += ((base_norm - true).abs() * w).sum((0, 1)).double()
         sums["base_norm_mse"] += (((base_norm - true) ** 2) * w).sum((0, 1)).double()
         sums["base_raw_mae"] += ((base_raw - to_raw(true)).abs() * w).sum((0, 1)).double()
+        err = (pred_c - true).abs().amax(-1)                         # [B, chunk]: the worst of the 7 numbers
+        within += torch.tensor([float(((err < t).float() * m).sum()) for t in ACC_THRESHOLDS], dtype=torch.float64)
+        acc["clipped"] += float(((pred[..., :6].abs() > 1).float() * w).sum())
         closed = true[..., 6] < 0.5
         grip_ok += (((pred[..., 6] < 0.5) == closed).float() * m).sum().item()
         base_grip_ok += (((base_raw[6] < 0.5) == closed).float() * m).sum().item()
@@ -348,6 +519,11 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
                norm_mae=mean(per["norm_mae"]), base_norm_mae=mean(per["base_norm_mae"]),
                gripper_accuracy=grip_ok / n, base_gripper_accuracy=base_grip_ok / n,
                per_dim={k: dict(zip(DIMS, [round(x, 6) for x in v])) for k, v in per.items()})
+    # The ViT head's l1 is the mean over the 7 numbers of the absolute error; the same for the average action.
+    out.update(vit_l1=out["vit"], base_l1=out["base_norm_mae"], vit_over_base=out["vit"] / max(out["base_norm_mae"], 1e-12),
+               clipped=acc["clipped"] / (6 * n), action_accuracy={str(t): float(v) / n for t, v in zip(ACC_THRESHOLDS, within)})
+    if vit_text:
+        out["vit_null_l1"] = acc["vit_null"] / n
     return out, got
 
 
@@ -507,7 +683,27 @@ def parse_args(argv=None):
         ap.add_argument("--" + k.replace("_", "-"), type=float, default=None)
     for k in ["freeze_steps", "ramp_steps", "vision_freeze_steps", "vision_ramp_steps", "text_every", "new_warmup"]:
         ap.add_argument("--" + k.replace("_", "-"), type=int, default=None)
-    ap.add_argument("--clip", type=float, default=1.0)
+    ap.add_argument("--clip", type=float, default=1.0, help="the gradient clip (each of the two in --clip-mode split)")
+    ap.add_argument("--clip-mode", default=None, choices=["joint", "split"],
+                    help="joint: one clip over all trainable weights; split (default in pi1): one for the backbone "
+                         "(LM, vision, projector, state, FAST, ViT head), one for the action expert (and video parts)")
+    ap.add_argument("--grad-diag-every", type=int, default=100,
+                    help="2b: every n steps, the gradient reaching the vision encoder from the FAST, ViT-head and "
+                         "image-text losses, on a small slice (0 = off; does not change training)")
+    ap.add_argument("--grad-diag-samples", type=int, default=8, help="examples per loss in that check")
+    ap.add_argument("--eval-ema", type=float, default=None,
+                    help="decay of a float32 EMA of the weights for evaluation, saved in checkpoints and final.pt "
+                         "(default 0.999 in 2b, 0 = off; not the self-flow teacher's --ema-decay)")
+    ap.add_argument("--eval-ema-every", type=int, default=10, help="update the evaluation EMA every n steps")
+    ap.add_argument("--eval-ema-device", default="cpu", choices=["cpu", "model"],
+                    help="where the evaluation EMA lives: cpu (default; no GPU memory) or next to the model")
+    ap.add_argument("--vit-head-text", action=argparse.BooleanOptionalAction, default=None,
+                    help="2b: condition the ViT action head on the instruction's cached SigLIP 2 text embedding "
+                         "(default on in pi1 2b)")
+    ap.add_argument("--vit-text-dropout", type=float, default=0.1,
+                    help="share of training frames whose ViT head sees the null vector instead of the instruction")
+    ap.add_argument("--crop-scale", type=float, nargs=2, default=None, help="2b training crop: area share range")
+    ap.add_argument("--crop-ratio", type=float, nargs=2, default=None, help="2b training crop: shape ratio range")
     ap.add_argument("--fast-scale", type=float, default=10.0)
     ap.add_argument("--fast-dir", default=None, help="a fitted FAST tokenizer (default $OPI_DATA/derived/fast/...)")
     ap.add_argument("--fast-codes", default=None, help="precomputed FAST codes (fast_codes.py; default "
@@ -584,6 +780,9 @@ def parse_args(argv=None):
     for k, v in DEFAULTS[a.recipe][a.stage].items():
         if getattr(a, k) is None:
             setattr(a, k, v)
+    a.crop_scale, a.crop_ratio = tuple(a.crop_scale), tuple(a.crop_ratio)
+    if a.vit_head_text and a.stage != "2b":
+        ap.error("--vit-head-text belongs to stage 2b")
     if a.high_text_weight:
         a.text_weight = 0.3
     a.text_batch = a.text_batch or a.batch
@@ -613,8 +812,8 @@ def build_model(a, device):
         if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny or ck["args"]["stage"] != "2b":
             raise SystemExit("--video-debug-from needs a stage-2b checkpoint of the same language model")
         own = vla.state_dict()
-        wanted = {k for k in own if not k.startswith("video.")}
         got = {k: v for k, v in ck["model"].items() if not k.startswith("video.")}
+        wanted = {k for k in own if not k.startswith("video.") and (k in got or k not in V.OPTIONAL_KEYS)}
         if wanted != set(got):
             raise SystemExit(f"--video-debug-from does not match: missing {sorted(wanted - set(got))[:5]}, "
                              f"unexpected {sorted(set(got) - wanted)[:5]}")
@@ -702,16 +901,18 @@ def main(argv=None):
     gen = torch.Generator().manual_seed(a.seed + 1)          # flow noise and times (CPU, so resumes match)
     vgen = torch.Generator().manual_seed(a.seed + 7)         # video noise, times and self-flow tokens: their own stream
     teacher = V.EmaTeacher(vla).to(device) if a.video and a.self_flow_weight > 0 else None
-    step = 0
+    step, ema_state = 0, None
     if resume:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False, mmap=True)
-        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video"):
+        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
+                  "vit_head_text"):
             # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
-            # a video setting: it was made without video.
-            was = ck["args"].get(k, {"recipe": "old", "video": False}.get(k, getattr(a, k)))
+            # a video setting: it was made without video; nor an instruction for the ViT head.
+            was = ck["args"].get(k, {"recipe": "old", "video": False, "vit_head_text": False}.get(k, getattr(a, k)))
             if was != getattr(a, k):
                 sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
-        vla.load_state_dict(ck["model"], strict=True)
+        V.load_weights(vla, ck["model"])
+        ema_state = ck.get("eval_ema")
         set_trainable(vla, groups, table, sched, ck["step"])
         opt.load_state_dict(ck["opt"])
         gen.set_state(ck["gen"])
@@ -723,6 +924,15 @@ def main(argv=None):
         step, starts_from = ck["step"], ck["starts_from"]
         del ck
         print(f"resumed from step {step}", flush=True)
+    ema = None
+    if a.eval_ema > 0:
+        ema = EvalEma(vla, a.eval_ema, a.eval_ema_every, "cpu" if a.eval_ema_device == "cpu" else device)
+        if ema_state is not None:
+            ema.load_state_dict(ema_state)
+        elif resume:
+            print("note: the checkpoint has no evaluation EMA; it starts again from the current weights", flush=True)
+        del ema_state
+    expert = expert_ids(vla)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.
@@ -768,11 +978,26 @@ def main(argv=None):
         if a.overfit and a.video:     # the overfitting check with video: fixed frames of cached episodes
             have = np.flatnonzero(np.isin(train_frames.ep, cache.episodes("train")))
             pool = have[np.array(fixed_subset(len(have), a.overfit, a.seed))]
-        aug = ImageAug(seed=a.seed) if a.image_aug else None
+        aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
+        text_table = load_text_table(paths) if a.vit_head_text else None
+        text_kw = dict(text=text_table, text_seed=a.seed)
+        if a.vit_head_text:
+            if text_table is None:
+                print("WARNING: no instruction text embeddings (stage 0, P7: meta/text_siglip2_base.npy); the ViT head "
+                      "gets its null vector for every frame", flush=True)
+            else:
+                eps_u, first = np.unique(train_frames.ep, return_index=True)
+                row = np.array([train_frames.text_row.get(train_frames.episode_instruction[int(e)], -1) for e in eps_u])
+                ok = (row >= 0) & (row < len(text_table))
+                share = float(np.repeat(ok, np.diff(np.r_[first, len(train_frames.ep)])).mean())
+                print(f"ViT head instruction: {len(text_table):,} cached text embeddings; {share:.2%} of the training "
+                      f"frames have one (the rest get the null vector); text dropout {a.vit_text_dropout:g} in training",
+                      flush=True)
         train_codes = FC.load_checked(codes_dir, train_frames, fast, "train", seed=a.seed) if codes_dir else None
         # Numbered: each draw carries its number, which seeds its crop and colour jitter, so a resumed
         # run sees the same pictures.
-        robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache, codes=train_codes, augment=aug),
+        robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache, codes=train_codes, augment=aug,
+                                           text_dropout=a.vit_text_dropout, **text_kw),
                               Numbered(ResumableOrder(pool, a.seed, step * a.batch), step * a.batch), a.micro_batch,
                               workers, device)
         print(f"robot frames: crop and colour jitter {'on' if aug else 'off'} in training, off in validation | FAST codes "
@@ -781,7 +1006,8 @@ def main(argv=None):
         val_idx = fixed_subset(len(val_frames), a.val_samples, a.seed + 2)
         example_idx = set(val_idx[:: max(1, len(val_idx) // max(1, a.examples))][: a.examples])
         val_codes = FC.load_checked(codes_dir, val_frames, fast, "val", seed=a.seed) if codes_dir else None
-        val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast, codes=val_codes), val_idx),
+        val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast, codes=val_codes, **text_kw),
+                                                        val_idx),
                                 batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
         if a.swap_check > 0:
             swap = SwapCheck(val_frames, val_idx, prompter, a.swap_check, a.seed)
@@ -873,6 +1099,8 @@ def main(argv=None):
         extra = dict(vgen=vgen.get_state()) if a.video else {}
         if teacher is not None:
             extra["ema"] = teacher.state_dict()
+        if ema is not None:
+            extra["eval_ema"] = ema.state_dict()
         save_checkpoint(ckpt_path, dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
                                         torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
                                         starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))
@@ -885,15 +1113,25 @@ def main(argv=None):
         row["val"] = {"text": round(tv["text"], 5)}
         detail = dict(text_acc=round(tv["text_acc"], 4))
         if a.stage == "2b":
-            res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx)
+            res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx,
+                                      vit_text=a.vit_head_text)
             row["val"].update(flow=round(res["flow"], 5), fast=round(res["fast"], 5))
             if a.vit_action_loss_weight > 0:
                 row["val"]["vit"] = round(res["vit"], 5)
-            detail.update(short_val(res), fast_acc=round(res["fast_acc"], 4), fast_dropped=round(res["fast_dropped"], 4))
+            detail.update(short_val(res), fast_acc=round(res["fast_acc"], 4), fast_dropped=round(res["fast_dropped"], 4),
+                          vit_l1=round(res["vit_l1"], 5), base_l1=round(res["base_l1"], 5),
+                          vit_over_base=round(res["vit_over_base"], 4), clipped=round(res["clipped"], 5),
+                          action_accuracy={k: round(v, 4) for k, v in res["action_accuracy"].items()})
+            if "vit_null_l1" in res:
+                detail["vit_null_l1"] = round(res["vit_null_l1"], 5)
             print(f"[val {at}] flow {res['flow']:.4f} | FAST {res['fast']:.3f} (acc {res['fast_acc']:.3f}) | chunk MSE "
                   f"{res['norm_mse']:.4f} (average action {res['base_norm_mse']:.4f}) | MAE {res['norm_mae']:.4f} "
                   f"({res['base_norm_mae']:.4f}) | gripper {res['gripper_accuracy']:.3f} | ViT head l1 {res['vit']:.4f}",
                   flush=True)
+            print(f"[val {at}] action accuracy (all 7 within t) " + ", ".join(
+                f"{k} {v:.3f}" for k, v in res["action_accuracy"].items()) + f" | clipped {res['clipped']:.4f} | ViT head "
+                f"l1 / average action {res['vit_l1']:.4f} / {res['base_l1']:.4f} = {res['vit_over_base']:.3f}"
+                + (f", with the null vector {res['vit_null_l1']:.4f}" if "vit_null_l1" in res else ""), flush=True)
             if swap is not None:
                 sw = swap.run(vla, device, amp, a.sample_steps)
                 detail.update(sw)
@@ -958,6 +1196,13 @@ def main(argv=None):
           + (f" (warm-up {a.new_warmup})" if a.new_warmup else "")
           + (f", {a.lr_new_pre:.1e} before the LM joins" if a.lr_new_pre else "")
           + (f"; cool-down over the last {a.decay_frac:.0%} to {a.decay_to:g}x" if a.decay_frac else ""), flush=True)
+    if a.stage == "2b":
+        print(f"2b: clip {a.clip:g} ({'backbone and action expert apart' if a.clip_mode == 'split' else 'one for all'}) | "
+              + (f"evaluation EMA {a.eval_ema:g} every {a.eval_ema_every} step(s) on the "
+                 f"{'CPU' if a.eval_ema_device == 'cpu' else 'model device'}" if ema else "no evaluation EMA")
+              + f" | ViT head {'reads the instruction' if a.vit_head_text else 'sees the image only'} | crop area "
+              f"{a.crop_scale[0]:g}-{a.crop_scale[1]:g}, ratio {a.crop_ratio[0]:g}-{a.crop_ratio[1]:g} | vision gradient "
+              f"check {'every ' + str(a.grad_diag_every) + ' steps' if a.grad_diag_every else 'off'}", flush=True)
     print("parameters: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()), flush=True)
     if a.video:
         print(f"video: weight {a.video_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "
@@ -1004,7 +1249,7 @@ def main(argv=None):
                     b = to_device(b, device)
                     with amp:
                         o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit, video_gen=vgen if a.video else None,
-                                           teacher=teacher)
+                                           teacher=teacher, vit_text=a.vit_head_text)
                         loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
                                 + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1))
                         if "video_sum" in o:
@@ -1055,11 +1300,24 @@ def main(argv=None):
                 vg = [p.grad for p in vla.video.parameters() if p.grad is not None]
                 agg["gnorm_video"] = agg.get("gnorm_video", 0.0) + (float(torch.linalg.vector_norm(
                     torch.stack([torch.linalg.vector_norm(g) for g in vg]))) if vg else 0.0)
-            gnorm = torch.nn.utils.clip_grad_norm_(trainable, a.clip)
+            diag = None
+            if a.stage == "2b" and a.grad_diag_every and step % a.grad_diag_every == 0 and vision_on:
+                diag = vision_grad_diag(vla, rb[0], tb[0] if text_step else None, gen, a, device, amp)
+            gnorm, gn_back, gn_exp = clip_grads(trainable, expert, a.clip, a.clip_mode)
+            if gn_exp is not None:
+                agg["gnorm_backbone"] = agg.get("gnorm_backbone", 0.0) + float(gn_back)
+                agg["gnorm_expert"] = agg.get("gnorm_expert", 0.0) + float(gn_exp)
             opt.step()
             if teacher is not None:      # an EMA with a warm-up, so the teacher follows a short run too
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
+            if ema is not None:
+                ema.update(vla, step)
             step += 1
+            if diag is not None:
+                print(f"[grad {step}] gradient reaching the vision encoder ({a.grad_diag_samples} examples per loss): "
+                      + " | ".join(f"{k} {v:.3e}" for k, v in diag.items() if k != "seconds") + f" | {diag['seconds']:.2f} s",
+                      flush=True)
+                log.log(step, grad_vision=diag)
             for k, v in losses_now.items():
                 sums[k] += v
                 first.setdefault(k, v)
@@ -1085,6 +1343,12 @@ def main(argv=None):
                                  fast_dropped=round(sums["dropped"] / max(sums["robot"], 1), 4))
                 if sums["text_tok"]:
                     extra["text_acc"] = round(sums["text_ok"] / sums["text_tok"], 4)
+                if "gnorm_expert" in agg:
+                    extra.update(grad_norm_backbone=round(agg["gnorm_backbone"] / agg["n"], 4),
+                                 grad_norm_expert=round(agg["gnorm_expert"] / agg["n"], 4))
+                if ema is not None:
+                    extra["ema_seconds"] = round(ema.seconds, 3)
+                    ema.seconds = 0.0
                 if a.video:
                     extra["grad_norm_video_parts"] = round(agg.get("gnorm_video", 0.0) / agg["n"], 4)
                     extra["video_share"] = round(sums["with_video"] / max(sums["robot"], 1), 4)
@@ -1094,7 +1358,9 @@ def main(argv=None):
                 if device == "cuda":
                     extra["peak_gib"] = round(torch.cuda.max_memory_allocated() / 2**30, 1)
                 print(f"step {step:6d} | " + " | ".join(f"{k} {v:.4f}" for k, v in loss_row.items())
-                      + f" | grad norm {extra['grad_norm']:.3f} | lr lm {lrs['lm']:.2e} vision {lrs['vision']:.2e} new "
+                      + f" | grad norm {extra['grad_norm']:.3f}"
+                      + (f" (backbone {extra['grad_norm_backbone']:.3f}, expert {extra['grad_norm_expert']:.3f})"
+                         if "grad_norm_expert" in extra else "") + f" | lr lm {lrs['lm']:.2e} vision {lrs['vision']:.2e} new "
                       f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s"
                       + (f" | FAST acc {extra['fast_acc']:.3f}, dropped {extra['fast_dropped']:.3f}" if "fast_acc" in extra else "")
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
@@ -1123,7 +1389,11 @@ def main(argv=None):
             log.publish(force=True, wait=True)
             return
         final = out / "final.pt"
-        save_checkpoint(final, dict(model=vla.state_dict(), step=step, args=vars(a), params=counts, starts_from=starts_from))
+        # With --eval-ema, final.pt also holds the EMA weights ("ema": parameter name -> float32
+        # tensor, every parameter but the word table); sim_server.py --ema evaluates them.
+        ema_extra = dict(ema=ema.shadow, ema_info=ema.info()) if ema is not None else {}
+        save_checkpoint(final, dict(model=vla.state_dict(), step=step, args=vars(a), params=counts, starts_from=starts_from,
+                                    **ema_extra))
         named = out / f"final-step{step:06d}.pt"
         if not named.exists():    # a hard link: no extra disk; save_checkpoint replaces final.pt, never writes into it
             try:

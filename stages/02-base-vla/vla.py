@@ -14,8 +14,11 @@ Parts and how they connect:
                   Linear(LM width -> 1,025) on the LM's last layer (stage 2b, training only).
   ViT action head stage 2b: attention pooling over the vision encoder's patch features, then an
                   MLP, predicting the normalised 8 x 7 action chunk with an l1 loss (pi-1,
-                  section 3.1: an action loss on the vision encoder itself). It sees the image
-                  only, and its gradient reaches the vision encoder and nothing else.
+                  section 3.1: an action loss on the vision encoder itself). Its query can be
+                  conditioned on the instruction (train.py --vit-head-text): the cached SigLIP 2
+                  text embedding of the instruction (stage 0, P7), through Linear(768 -> width),
+                  is added to the query; a learned null vector stands in when there is none.
+                  Its gradient reaches the vision encoder and nothing else.
   action expert   one layer per LM layer (28 for Qwen3, 40 for Granite), width 1,024, 16 query
                   heads of size 128 and as many key-value heads as the LM. Each layer's attention
                   reads the keys and values of the LM layer at the same depth, side by side with
@@ -78,6 +81,7 @@ FAST_END = FAST_CODES            # the end token is the last of the 1,025 FAST c
 FAST_CLASSES = FAST_CODES + 1
 FAST_MAX = 32                    # chunks with more codes are left out of the FAST loss
 VISION_REPO = "google/siglip2-large-patch16-256"
+TEXT_DIM = 768                   # the cached SigLIP 2 base text embedding of an instruction (stage 0, P7)
 EXPERT_WIDTH, EXPERT_HEADS = 1024, 16
 
 # The two language models. expert_mlp keeps the action expert near 0.44B parameters for both:
@@ -457,11 +461,19 @@ class EmaTeacher(nn.Module):
 
 # ---------- The direct action loss on the vision encoder (pi-1, section 3.1) ----------
 class VitActionHead(nn.Module):
-    """Predicts the normalised action chunk from the vision encoder's patch features alone: one
-    learned query attends over the 256 patch features (attention pooling, as in SigLIP's own
-    pooling head), then LayerNorm and an MLP give CHUNK x ACT_DIM numbers."""
+    """Predicts the normalised action chunk from the vision encoder's patch features: one learned
+    query attends over the 256 patch features (attention pooling, as in SigLIP's own pooling head),
+    then LayerNorm and an MLP give CHUNK x ACT_DIM numbers.
 
-    def __init__(self, width, heads=8, hidden=1024):
+    Instruction conditioning (21 Dec 2026; train.py --vit-head-text). Without the instruction the
+    head can only guess which object a frame's actions go for, so part of its loss is noise. With
+    text, the query becomes query + text_in(the instruction's SigLIP 2 text embedding); a sample
+    without an embedding (none cached, or dropped in training) gets query + null_text. text_in and
+    null_text start at zero, so a fresh or an older head (load_weights) works exactly as before
+    until they train; they are made under their own random state, so every other part starts as
+    without them. forward(feats) with no text is the unconditioned head."""
+
+    def __init__(self, width, heads=8, hidden=1024, text_dim=TEXT_DIM):
         super().__init__()
         self.query = nn.Parameter(torch.randn(1, 1, width) * 0.02)
         self.attn = nn.MultiheadAttention(width, heads, batch_first=True)
@@ -471,10 +483,22 @@ class VitActionHead(nn.Module):
         # a zero last layer would pass no gradient back to the pooling or the vision encoder.
         nn.init.normal_(self.mlp[-1].weight, std=0.01)
         nn.init.zeros_(self.mlp[-1].bias)
+        with torch.random.fork_rng(devices=[]):
+            self.text_in = nn.Linear(text_dim, width)
+        nn.init.zeros_(self.text_in.weight)
+        nn.init.zeros_(self.text_in.bias)
+        self.null_text = nn.Parameter(torch.zeros(width))
 
-    def forward(self, feats):
-        q = self.query.expand(feats.shape[0], -1, -1).to(feats.dtype)
-        pooled, _ = self.attn(q, feats, feats, need_weights=False)
+    def forward(self, feats, text=None, has_text=None):
+        """text: None (no conditioning), or [B, 768] embeddings with has_text [B] (False: use the
+        null vector for that sample)."""
+        q = self.query.expand(feats.shape[0], -1, -1)
+        if text is not None:
+            t = self.text_in(text.to(self.text_in.weight.dtype))
+            if has_text is not None:
+                t = torch.where(has_text.to(t.device).bool()[:, None], t, self.null_text.to(t.dtype).expand_as(t))
+            q = q + t[:, None].to(q.dtype)
+        pooled, _ = self.attn(q.to(feats.dtype), feats, feats, need_weights=False)
         return self.mlp(self.norm(pooled[:, 0])).view(-1, CHUNK, ACT_DIM)
 
 
@@ -581,11 +605,22 @@ class VLA(nn.Module):
         s, correct = word_ce(self.lm, h[sel], b["text_tgt"][sel])
         return dict(text_sum=s, text_n=int(sel.sum()), text_correct=correct)
 
+    def vit_text(self, b, null=False):
+        """The ViT head's text inputs for a batch: (embeddings, has_text). A batch without them
+        (or null=True) gets the null vector for every sample."""
+        B = b["image"].shape[0]
+        dev = self.vit_head.text_in.weight.device
+        if null or "text_emb" not in b:
+            return torch.zeros(B, self.vit_head.text_in.in_features, device=dev), torch.zeros(B, dtype=torch.bool, device=dev)
+        return b["text_emb"].float(), b["has_text"].bool()
+
     def robot_loss(self, b, generator, train_vision=True, insulate=True, vit=True, video_gen=None, teacher=None,
-                   self_flow=True):
+                   self_flow=True, vit_text=False, vit_null=False):
         """FAST and flow terms, and (vit=True) the ViT action head's l1 term: the summed absolute
         error over the valid chunk steps, averaged over the 7 action numbers (vit_sum; its count
-        is flow_n). One vision pass feeds both the projector and the head.
+        is flow_n). One vision pass feeds both the projector and the head. vit_text: condition the
+        head on the batch's instruction embeddings (text_emb, has_text); vit_null (validation): also
+        the head's error with the null vector for every sample (vit_null_sum).
         With video parts and a batch that carries latents (stage 3), the same expert pass also
         predicts the future latents: video_sum / video_n, its split by action noise level
         (video_bin_sum / video_bin_n), and with a teacher and self_flow the self-flow term
@@ -605,9 +640,10 @@ class VLA(nn.Module):
         out.update(self.flow_terms(ctx, b, generator, video_gen if use_video else None,
                                    teacher=teacher if self_flow else None, kv=kv))
         if vit:
-            pred = self.vit_head(feats).float()
-            err = (pred - b["actions"].float()).abs().mean(-1)
-            out["vit_sum"] = (err * b["action_mask"].float()).sum()
+            vit_err = lambda pred: ((pred.float() - b["actions"].float()).abs().mean(-1) * b["action_mask"].float()).sum()
+            out["vit_sum"] = vit_err(self.vit_head(feats, *self.vit_text(b)) if vit_text else self.vit_head(feats))
+            if vit_text and vit_null:
+                out["vit_null_sum"] = vit_err(self.vit_head(feats, *self.vit_text(b, null=True)))
         else:
             out["vit_sum"] = h.sum() * 0
         return out
@@ -928,6 +964,35 @@ def fetch(lm_key):
     from huggingface_hub import snapshot_download
     for repo in (LMS[lm_key]["repo"], VISION_REPO):
         snapshot_download(repo, revision=REVISIONS[repo], allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model"])
+
+
+# Keys a checkpoint from before 21 Dec 2026 lacks: the ViT head's instruction parts.
+OPTIONAL_KEYS = ("vit_head.text_in.weight", "vit_head.text_in.bias", "vit_head.null_text")
+
+
+def load_weights(vla, state_dict) -> list:
+    """load_state_dict, strictly, except for OPTIONAL_KEYS: an older checkpoint has no
+    instruction parts in its ViT head, and those keep their zero start, with which the head works
+    exactly as the unconditioned one. Every other missing or unexpected key is still an error.
+    Returns the keys that were filled in."""
+    own = vla.state_dict()
+    filled = [k for k in OPTIONAL_KEYS if k in own and k not in state_dict]
+    if filled:
+        state_dict = {**state_dict, **{k: own[k] for k in filled}}
+    vla.load_state_dict(state_dict, strict=True)
+    return filled
+
+
+def apply_ema(vla, ema: dict) -> int:
+    """Put the evaluation EMA weights that train.py --eval-ema saves in final.pt ("ema": parameter
+    name -> tensor) into the model, in place of the raw weights. Every name must be one of the
+    model's; the rest (the word table, buffers) stay as loaded. Returns the number of tensors."""
+    own = vla.state_dict()
+    unknown = [k for k in ema if k not in own]
+    if unknown:
+        raise ValueError(f"EMA weights the model does not have: {unknown[:5]}")
+    vla.load_state_dict({**own, **{k: v.to(own[k].dtype) for k, v in ema.items()}}, strict=True)
+    return len(ema)
 
 
 def count_parts(vla) -> dict:

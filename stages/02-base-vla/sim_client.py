@@ -12,7 +12,14 @@ simulator side, so stage 1 and stage 2 are scored the same way:
            (sim_eval.actions_to_simpler, from open-pi-zero's Bridge adapter)
   chunks   8 predicted, the first 4 executed, then a new call (open-pi-zero executes 4 too)
   layouts  episode_id 0 ... 23 of simpler_env.make(task); success = the task condition at the last
-           step (60 steps, 120 for the eggplant)
+           step (60 steps, 120 for the eggplant). These tasks take episode_id modulo 24 (24 fixed
+           layouts each), so ids 24 and up only repeat the same 24 test layouts: there are no
+           practice layouts on them, and the client refuses ids above 23
+  grasp    the simulator's own progress flags, per episode (where its info has them): whether the
+           source object was ever grasped (is_src_obj_grasped), held for 5 steps in a row
+           (consecutive_grasp), and whether the right or a wrong object moved (moved_correct_obj,
+           moved_wrong_obj), each as "ever" and at the last step; their shares per task go in the
+           summary (results.json "grasp")
   noise    keyed on (task, layout, seed, call), the same for every model (sim_eval.noise_for)
 Only the policy call differs: it goes to the server as one small HTTP request on a kept-open
 connection (the frame, the raw state, the instruction text and the noise).
@@ -89,6 +96,28 @@ class RemotePolicy:
         return z["chunk_norm"], z["chunk_raw"], z["state_norm"]
 
 
+GRASP_KEYS = ("is_src_obj_grasped", "consecutive_grasp", "moved_correct_obj", "moved_wrong_obj")
+N_LAYOUTS = 24     # the standard WidowX tasks wrap episode_id modulo 24
+
+
+def grasp_summary(episodes, tasks):
+    """Per task: the share of episodes in which each of the simulator's progress flags was ever
+    true, and true at the last step (only flags the simulator reported)."""
+    out = {}
+    for task in tasks:
+        eps = [e for e in episodes if e["task"] == task and e.get("grasp")]
+        if not eps:
+            continue
+        d = {"episodes": len(eps)}
+        for k in GRASP_KEYS:
+            got = [e["grasp"][k] for e in eps if k in e["grasp"]]
+            if got:
+                d[f"{k}_ever"] = round(float(np.mean([g["ever"] for g in got])), 4)
+                d[f"{k}_final"] = round(float(np.mean([g["final"] for g in got])), 4)
+        out[task] = d
+    return out
+
+
 def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
     """sim_eval.run_episode with the policy behind the server; the instruction goes as text."""
     obs, _ = env.reset(options={"obj_init_options": {"episode_id": state_id}})
@@ -97,6 +126,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
     frames = [S.camera_frame(obs)]
     states, chunks, sim_actions, ever, first, step, call = [], [], [], False, None, 0, 0
     t_policy, done, terminated, info, state0_norm = 0.0, False, False, {}, None
+    seen = {}
     s0, n0 = policy.server_seconds, policy.nonfinite
     while not done:
         raw_state = S.sim_state_raw(obs["agent"]["eef_pos"])
@@ -114,6 +144,9 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
             step += 1
             sim_actions.append(a)
             frames.append(S.camera_frame(obs))
+            for k in GRASP_KEYS:
+                if k in info:
+                    seen[k] = seen.get(k, False) or bool(info[k])
             if info.get("success") and not ever:
                 ever, first = True, step
             if truncated:
@@ -127,7 +160,8 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
                episode_stats=stats, state0_raw=np.round(states[0], 5).tolist(),
                state0_clipped_dims=int(np.sum(np.abs(state0_norm[:6]) >= 1.0)),
                policy_seconds=round(t_policy, 2), server_seconds=round(policy.server_seconds - s0, 2),
-               nonfinite_calls=policy.nonfinite - n0)
+               nonfinite_calls=policy.nonfinite - n0,
+               grasp={k: dict(ever=v, final=bool(info.get(k))) for k, v in seen.items()})
     traj = dict(states_raw=np.stack(states), chunks_raw=np.stack(chunks), sim_actions=np.stack(sim_actions))
     return rec, frames, traj
 
@@ -154,6 +188,10 @@ def main():
     args = ap.parse_args()
     if args.full:
         args.states, args.state_start, args.seeds = 24, 0, [0, 1, 2]
+    if not args.dry_run and args.state_start + args.states > N_LAYOUTS:
+        sys.exit(f"layouts {args.state_start} ... {args.state_start + args.states - 1}: these SimplerEnv tasks take "
+                 f"episode_id modulo {N_LAYOUTS}, so ids {N_LAYOUTS} and up repeat the {N_LAYOUTS} test layouts; there "
+                 "are no practice layouts on them (docs/evaluation.md)")
     import cv2
     cv2.setNumThreads(1)
 
@@ -169,7 +207,9 @@ def main():
         import simpler_env
         make_env = simpler_env.make
     step = int(info["step"])
-    tag = f"step{step:06d}-{'full' if args.full else 'quick'}" + ("-dry-run" if args.dry_run else "")
+    ema = str(info.get("weights", "")).startswith("EMA")
+    tag = (f"step{step:06d}-{'full' if args.full else 'quick'}" + ("-ema" if ema else "")
+           + ("-dry-run" if args.dry_run else ""))
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
     out.mkdir(parents=True, exist_ok=True)
     states = list(range(args.state_start, args.state_start + args.states))
@@ -221,8 +261,11 @@ def main():
                                      f"{info['precision']}); the client sends the 256 x 256 frame, the raw state, "
                                      "the instruction text and the noise")
     summary["protocol"]["state"] = "eef_pos -> xyz, sxyz Euler of R @ DEFAULT_ROT.T, gripper opening; normalised by the server"
-    summary["server"] = {k: info.get(k) for k in ("lm", "precision", "torch", "warm_call_ms", "load_seconds", "video")}
+    summary["server"] = {k: info.get(k) for k in ("lm", "precision", "torch", "warm_call_ms", "load_seconds", "video",
+                                                  "weights")}
     summary["nonfinite_calls"] = int(sum(e["nonfinite_calls"] for e in episodes))
+    summary["weights"] = info.get("weights", "raw")
+    summary["grasp"] = grasp_summary(episodes, args.tasks)
     if summary["nonfinite_calls"]:
         print(f"warning: {summary['nonfinite_calls']} policy calls gave infinite or missing numbers (replaced)", flush=True)
     secs = np.array([e["seconds"] for e in episodes]) if episodes else np.zeros(1)
@@ -235,6 +278,9 @@ def main():
     t = summary["timing"]
     print("== success at the last step: " + ", ".join(f"{S.SHORT[k]} {v['success']:.3f}" for k, v in summary["tasks"].items())
           + f" | mean {summary['mean_success']:.3f} | {summary['wall_seconds'] / 60:.1f} min | {out / 'results.json'}", flush=True)
+    for task, g in summary["grasp"].items():
+        print(f"== {S.SHORT[task]} progress (ever / last step): " + ", ".join(
+            f"{k} {g[k + '_ever']:.3f} / {g[k + '_final']:.3f}" for k in GRASP_KEYS if k + "_ever" in g), flush=True)
     print(f"== timing: {t['seconds_per_episode_mean']} s per episode (max {t['seconds_per_episode_max']}), policy call "
           f"{t['policy_seconds_per_call'] * 1000:.0f} ms (model {t['model_seconds_per_call'] * 1000:.0f} ms), simulator "
           f"{t['simulator_seconds_per_step'] * 1000:.0f} ms per step", flush=True)
