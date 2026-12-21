@@ -17,13 +17,37 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/site.css">
+<style>
+  /* the dataset table and the run steps (this page only) */
+  .dsscroll { overflow-x: auto; margin-top: 22px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--card); box-shadow: 0 18px 50px rgba(74,70,64,.06); }
+  table.ds { width: 100%; min-width: 900px; border-collapse: collapse; font-size: 16px; line-height: 1.38; color: var(--ink-soft); }
+  table.ds th { font-family: var(--display); font-style: italic; font-weight: 500; font-size: 17.5px; color: var(--accent); text-align: left; padding: 12px 12px 8px; border-bottom: 1px solid var(--line-strong); }
+  table.ds td { padding: 9px 12px; vertical-align: top; border-top: 1px dotted var(--line-strong); }
+  table.ds td:first-child { width: 27%; }
+  table.ds td:nth-child(2) { width: 11%; }
+  table.ds td:nth-child(3) { width: 13%; }
+  table.ds td:nth-child(5) { width: 8%; white-space: nowrap; }
+  table.ds td:nth-child(6) { width: 13%; font-size: 15px; }
+  table.ds td b { color: var(--ink); font-weight: 600; }
+  table.ds td .d { display: block; font-size: 15px; color: var(--muted); }
+  table.ds tr.grp td { border-top: 1px solid var(--line-strong); padding: 14px 12px 4px; font-family: var(--display); font-size: 21px; color: var(--c); background: var(--paper-soft); }
+  table.ds tr.grp td small { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 15px; color: var(--muted); margin-left: 8px; }
+  table.ds tr > td:first-child { border-left: 3px solid var(--c, transparent); }
+  .run { display: inline-block; font-style: italic; font-size: 14px; line-height: 1.3; border-radius: 99px; padding: 0 8px 1px; border: 1px solid var(--accent-light); color: var(--accent); margin: 0 2px 3px 0; }
+  .run.v2 { border-color: var(--hl); color: var(--hl); }
+  .run.no { border-style: dashed; color: var(--accent-light); }
+  ol.steps { margin: 18px 0 0; padding: 0; list-style: none; counter-reset: s; }
+  ol.steps li { counter-increment: s; position: relative; padding: 10px 0 10px 44px; border-top: 1px dotted var(--line-strong); color: var(--ink-soft); line-height: 1.48; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 4px; top: 6px; font-family: var(--display); font-size: 30px; line-height: 1.1; color: var(--c, var(--accent)); }
+  ol.steps li b { color: var(--ink); font-weight: 600; }
+</style>
 </head>
 <body>
 
 <div class="wrap">
   <nav>
     <a class="name" href="#">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="progress.html">progress</a><a href="#stages">stages</a><a href="run.html">run</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="progress.html">progress</a><a href="#data">data</a><a href="#stages">stages</a><a href="run.html">run</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
   <header>
@@ -69,9 +93,9 @@
 
   <section id="data">
     <div class="rule"></div>
-    <h2>What it learns from <small>(about 53,000 clips)</small></h2>
-    <div class="sub">The clips are real recordings, not simulated ones.</div>
-    <p class="t">BridgeData V2 is a public set of short clips of a small robot arm doing kitchen-toy tasks. Each clip has the camera video, the arm's movements and, for most clips, an instruction a person wrote.</p>
+    <h2>What it learns from <small>(5 kinds of data)</small></h2>
+    <div class="sub">Robot clips, image-text questions, future video frames, reasoning text and simulator practice runs.</div>
+    <p class="t">Our main source is BridgeData V2, a public set of about 53,000 real clips of a small robot arm, the WidowX, doing kitchen-toy tasks. Each clip has the camera video, the arm's movements and, for most clips, an instruction a person wrote. The people who recorded it never reset the table between clips, so about 37,000 clips link up into about 1,500 sessions of two to four minutes. Those sessions give us long, multi-step tasks for free.</p>
   </section>
 </div>
 
@@ -87,22 +111,91 @@
 
 <div class="wrap">
   <p class="cap">Frames from BridgeData V2 (Walke et al., 2023), through the LeRobot copy <span class="mono">IPEC-COMMUNITY/bridge_orig_lerobot</span>.</p>
-  <p class="t">The model is then tested in a simulator that rebuilds the same robot and the same kind of table, so no real robot is needed. Later stages also add about 2,400 practice runs collected in that simulator, on practice tasks that are kept apart from the test tasks.</p>
+  <p class="t">Our main test, SimplerEnv, rebuilds the same robot and the same kind of table in a simulator, so no real robot is needed. Bridge sits at the centre for that reason. Around it, other datasets each teach one thing Bridge cannot: other robots and rooms, real failures, where things are in an image, what the next seconds will look like, and how to think through a long task. The table lists every dataset we use or plan to use. <b>v1</b> is the run we are building now, on Bridge alone; <b>v2</b> is the full π1-style run that follows (see <a href="#flow">how it runs</a>).</p>
+</div>
+
+<div class="wide">
+  <div class="dsscroll">
+  <table class="ds">
+    <thead><tr><th>Dataset, and what it is</th><th>Robot</th><th>Size</th><th>What it teaches the model</th><th>Run</th><th>Licence</th></tr></thead>
+    <tbody>
+      <tr class="grp" style="--c:var(--hands)"><td colspan="6">Robot actions <small>camera video, the arm's moves and an instruction; this trains the action expert</small></td></tr>
+      <tr style="--c:var(--hands)"><td><b>BridgeData V2</b><span class="d">real clips of kitchen-toy tasks, 5 frames a second</span></td><td>WidowX</td><td>about 53k clips; about 1,500 long sessions</td><td>The core skills. Our main test copies this robot and these tables, and the joined sessions are our long-task data.</td><td><span class="run">v1</span><span class="run v2">v2</span></td><td>CC BY 4.0</td></tr>
+      <tr style="--c:var(--hands)"><td><b>SOAR</b><span class="d">attempts a robot policy made on its own, about a third of them successful</span></td><td>WidowX</td><td>about 30k attempts</td><td>Real failures: how to retry, and what a bad attempt looks like for the value expert.</td><td><span class="run v2">v2</span></td><td>being checked</td></tr>
+      <tr style="--c:var(--hands)"><td><b>Fractal (RT-1)</b><span class="d">Google's robot doing everyday table-top tasks</span></td><td>Google robot</td><td>about 87k clips</td><td>A second robot body. SimplerEnv also has Google-robot tasks, so it gives us a second test.</td><td><span class="run v2">v2</span></td><td>CC BY 4.0 (to confirm)</td></tr>
+      <tr style="--c:var(--hands)"><td><b>DROID</b><span class="d">successful clips from many different rooms</span></td><td>Franka</td><td>about 76k clips in 564 scenes, about 1.7 TB</td><td>Scene variety: many rooms, lights and objects.</td><td><span class="run v2">v2</span></td><td>CC BY 4.0</td></tr>
+      <tr style="--c:var(--hands)"><td><b>LeRobot SO-100/101 community data</b><span class="d">clips people recorded with a low-cost arm and shared</span></td><td>SO-100/101</td><td>about 23k clips</td><td>The path to running the model on our own SO-101 arm.</td><td><span class="run v2">v2</span></td><td>per dataset; we keep the permissive ones</td></tr>
+      <tr style="--c:var(--hands)"><td><b>Taco Play, BC-Z, Language-Table</b><span class="d">optional extra robot sets</span></td><td>other robots</td><td>—</td><td>More robots and instructions, if v1 shows that more variety pays off.</td><td><span class="run no">maybe v2</span></td><td>to check</td></tr>
+
+      <tr class="grp" style="--c:var(--eyes)"><td colspan="6">Image-text questions <small>an image, a question and an answer; this teaches the language model to see</small></td></tr>
+      <tr style="--c:var(--eyes)"><td><b>Bridge grounding</b> (ours)<span class="d">questions on Bridge frames, answered from existing labels; a second object detector checks every box</span></td><td>WidowX</td><td>about 2M questions</td><td>Where each object is (boxes), where the gripper is now and in 1 s, its path, left or right, which is closer, the next move.</td><td><span class="run">2a</span><span class="run">v1</span><span class="run v2">v2</span><span class="d">40% of draws</span></td><td>labels MIT; frames CC BY 4.0</td></tr>
+      <tr style="--c:var(--eyes)"><td><b>Other robot scenes</b><span class="d">RoboPoint, the simulator part of RefSpatial, LIBERO-90</span></td><td>simulated arms and rooms</td><td>about 780k questions</td><td>The same pointing and box skills in rooms, cameras and objects that Bridge never shows.</td><td><span class="run">v1</span><span class="run v2">v2</span><span class="d">20% of draws</span></td><td>Apache-2.0, Apache-2.0, MIT</td></tr>
+      <tr style="--c:var(--eyes)"><td><b>VQAv2, A-OKVQA, Visual7W</b><span class="d">short questions about everyday photos</span></td><td>—</td><td>about 520k questions</td><td>General looking and short answers.</td><td><span class="run">2a</span><span class="run">v1</span><span class="run v2">v2</span><span class="d">30% in 2a, 13% in 2b</span></td><td>CC BY 4.0, Apache-2.0, MIT</td></tr>
+      <tr style="--c:var(--eyes)"><td><b>Localized Narratives</b><span class="d">long spoken descriptions of photos</span></td><td>—</td><td>about 200k captions</td><td>Fluent, detailed descriptions of a whole scene.</td><td><span class="run">2a</span><span class="run">v1</span><span class="run v2">v2</span><span class="d">30% in 2a, 12% in 2b</span></td><td>CC BY 4.0</td></tr>
+      <tr style="--c:var(--eyes)"><td><b>VSR and CLEVR</b><span class="d">small spatial question sets</span></td><td>—</td><td>about 28k images</td><td>Spatial words (left of, behind) and counting.</td><td><span class="run">v1</span><span class="run v2">v2</span><span class="d">15% of draws</span></td><td>Apache-2.0, CC BY 4.0</td></tr>
+      <tr style="--c:var(--eyes)"><td><b>Visual Genome and SAT</b><span class="d">boxes on photos; spatial questions on simulated rooms</span></td><td>—</td><td>about 108k photos; about 127k questions</td><td>Downloaded, but left out of the current mixes.</td><td><span class="run no">not now</span></td><td>CC BY 4.0, MIT</td></tr>
+      <tr style="--c:var(--eyes)"><td><b>Cosmos-Reason1 (its Bridge part), RoboVQA, EgoPlan-IT</b><span class="d">questions about robot and first-person video</span></td><td>various</td><td>—</td><td>Reasoning about what is happening and what to do next.</td><td><span class="run v2">v2</span></td><td>to check</td></tr>
+
+      <tr class="grp" style="--c:var(--imagine)"><td colspan="6">Video targets <small>what the camera will see next</small></td></tr>
+      <tr style="--c:var(--imagine)"><td><b>Future-frame latents</b> (ours)<span class="d">Bridge frames 1 s and 2 s ahead, compressed by the frozen Wan 2.1 video VAE</span></td><td>WidowX</td><td>about 300k frames to start</td><td>To imagine the next two seconds while it learns to act (stage 3).</td><td><span class="run">v1 + video</span><span class="run v2">v2</span></td><td>VAE Apache-2.0; frames CC BY 4.0</td></tr>
+
+      <tr class="grp" style="--c:var(--voice)"><td colspan="6">Reasoning text <small>the thoughts the model writes before it acts</small></td></tr>
+      <tr style="--c:var(--voice)"><td><b>Bridge reasoning</b> (ours, to be published on Hugging Face)<span class="d">π1-format text for chains of Bridge clips, written by Claude Sonnet, with coordinates from our object detector</span></td><td>WidowX</td><td>a 100-clip pilot first</td><td>To keep a memory of the plan, check the last step, pick the next one and describe the motion (stage 4).</td><td><span class="run no">maybe v1</span><span class="run v2">v2</span></td><td>open; set when we publish</td></tr>
+
+      <tr class="grp" style="--c:var(--judge)"><td colspan="6">Simulator data <small>practice tasks only, kept apart from the test scenes</small></td></tr>
+      <tr style="--c:var(--judge)"><td><b>Practice runs</b> (ours)<span class="d">v1 models trying practice tasks in the simulator, with each try marked as a success or a failure</span></td><td>WidowX (simulated)</td><td>about 2,400 runs</td><td>How good each moment and each action is, for the value expert (stage 5).</td><td><span class="run v2">v2</span></td><td>sim assets: sources disagree; we treat them as non-commercial for now</td></tr>
+      <tr style="--c:var(--judge)"><td><b>Scripted long demos</b> (ours)<span class="d">long multi-step demonstrations from a script in our ManiSkill fork</span></td><td>WidowX (simulated)</td><td>—</td><td>More long tasks with known good moves.</td><td><span class="run v2">v2</span></td><td>as above</td></tr>
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<div class="wrap">
+  <p class="cap">Sizes are about. The full list, with exact sources, sizes and licences, is in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a>.</p>
+  <div class="whybox">
+    <h4>Why the mix looks like this</h4>
+    <p>Robot-scene questions get the largest share of the image-text mix, because published work finds that boxes, points and gripper paths on robot images raise control scores, at the scale of millions of questions (on SimplerEnv WidowX, ST4VLA went from 54.9% to 73.1%). Questions about everyday photos help control little, so they stay a smaller share that keeps the language model reading and writing well.</p>
+    <p>For robot data, a broad mix of robots followed by a Bridge-heavy finish beats Bridge alone: on a real WidowX, Octo trained on Bridge only reached 43%, and on the mix 83%, and RoboVLMs found that pretraining on a mix and then on Bridge beats training on both at once.</p>
+    <p>We only take datasets with permissive licences, so our code stays Apache-2.0 and our weights stay fully open. That rules out non-commercial and no-derivatives sets such as AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T. One question stays open: the sources disagree about the simulator's assets, so until the maintainers clarify, we treat them as non-commercial.</p>
+  </div>
+
+  <section id="flow">
+    <div class="rule"></div>
+    <h2>How it runs <small>(two runs)</small></h2>
+    <div class="sub">v1 tests the whole recipe on Bridge now; v2 then trains everything together, as π1 does.</div>
+  </section>
+</div>
+
+<div class="wide">
+  <a href="assets/pipeline.png"><img class="pic" src="assets/pipeline.png" alt="Flow chart of the open-π1 pipelines. Five lanes of data run left to right: robot clips become frames and long Bridge sessions; image-text sets become about 2 million Bridge questions and 780 thousand questions on other robot scenes, with every box checked; the Wan 2.1 video VAE turns future frames into latents; Claude Sonnet and our object detector write reasoning labels; and the simulator gives practice runs. The lanes pass through three runs: stage 2a, an image-text warm-up; v1, Bridge only, with stage 2b and then 2b plus video; and v2, which starts again from the same 2a checkpoint and trains on all five lanes together. v1 models play the practice tasks to make the practice runs, and v1 hands its lessons to v2. Both runs go to the tests: SimplerEnv WidowX, the Google-robot tasks, our long-task suite of about 40 tasks, and switch-off tests." loading="lazy"></a>
+</div>
+
+<div class="wrap">
+  <ol class="steps">
+    <li style="--c:var(--accent)"><b>Prepare the data.</b> We decode every Bridge clip into small frames, join back-to-back clips into long sessions, turn labels into image-text questions and check every box with a second detector, compress future frames into video latents, and have Claude Sonnet write the reasoning text.</li>
+    <li style="--c:var(--brain)"><b>Warm up (stage 2a).</b> A short run on image-text questions alone, with the vision encoder frozen, teaches the text-only language model to read image tokens. Both v1 and v2 start from this one checkpoint.</li>
+    <li style="--c:var(--hands)"><b>v1, stage 2b.</b> Bridge actions and image-text questions train together on every step, and the vision encoder now learns from the actions too. A go/no-go check comes after 5,000 robot-training steps.</li>
+    <li style="--c:var(--imagine)"><b>v1, stage 3.</b> A second run starts from the same 2a checkpoint and adds video prediction, so we can compare it with plain 2b. A light reasoning run may follow.</li>
+    <li style="--c:var(--judge)"><b>Practice and lessons.</b> v1 models try the practice tasks in the simulator, and every try, good or bad, becomes training data for the value expert. v1 also tells us which settings, mixes and lengths work.</li>
+    <li style="--c:var(--hl)"><b>v2, the full run.</b> Starting again from the same 2a checkpoint, one run trains everything together: the broad robot mix, past frames as memory (the current frame plus 5 earlier ones, one a second), video prediction, reasoning and the value expert. Nothing is bolted on afterwards. It ends on a Bridge-heavy mix.</li>
+    <li style="--c:var(--ink-soft)"><b>Test.</b> Every model runs the SimplerEnv WidowX tasks, later the Google-robot tasks, and our own suite of about 40 long tasks. To measure each piece of v2, we switch it off at test time (reasoning off, quality level 0, no past frames) or compare against the v1 runs.</li>
+  </ol>
+  <p class="t">The <a href="https://github.com/TarunTomar122/open-pi/blob/main/PLAN.md">plan</a> has the full detail of each step, and <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a> has the data side.</p>
 
   <section id="stages">
     <div class="rule"></div>
     <h2>The stages <small>(7)</small></h2>
     <div class="sub">Each stage adds one part of the π1 recipe and ends with a note, working code, a figure and a SimplerEnv number.</div>
-    <p class="t">Each stage trains one model, starting from the previous stage's checkpoint, and compares it with that checkpoint on the same fixed test. We are not running control runs for now, so part of any gain could come from the extra training alone. Each note will say so.</p>
+    <p class="t">In v1, stages 2 and 3 each train their own Bridge-only model from the same stage 2a checkpoint, so we can compare them on the same fixed test. In v2, stages 2 to 5 train together in one run, as in π1, and we measure each piece by switching it off at test time. We are not running control runs for now, so part of any gain could come from extra training alone. Each note will say so.</p>
 
     <div style="margin-top:14px">
-      <div class="stage"><div class="row"><span class="n">Stage 0</span><span class="ttl">Setup: data, simulator and cluster</span><span class="lead"></span><span class="when next">now</span></div><p>Download and preprocess BridgeData V2 (53,192 episodes, one 256×256 camera at 5 Hz). Run SimplerEnv on ManiSkill 3 with headless GPU rendering. Reproduce a published SimplerEnv WidowX score to validate the evaluation pipeline, and measure memory use and throughput for the stage 2 model.</p></div>
+      <div class="stage"><div class="row"><span class="n">Stage 0</span><span class="ttl">Setup: data, simulator and cluster</span><span class="lead"></span><span class="when next">now</span></div><p>Download and preprocess BridgeData V2 (53,192 episodes, one 256×256 camera at 5 Hz), join back-to-back episodes into long sessions, and build the image-text questions. Run SimplerEnv on ManiSkill 3 with headless GPU rendering. Reproduce a published SimplerEnv WidowX score to validate the evaluation pipeline, and measure memory use and throughput for the stage 2 model.</p></div>
       <div class="stage" style="--c:var(--hands)"><div class="row"><span class="n">Stage 1</span><span class="ttl">Flow matching: a 2-D toy, then a 36M policy</span><span class="lead"></span><span class="when">started</span></div><p>Compare flow matching with plain MSE regression on a 2-D task with two valid routes (done: regression averages the routes and hits the obstacle every time). Then train a 36M policy (small CNN, transformer, flow-matching head, 8-step action chunks) on Bridge. It passes if its held-out error beats always predicting the mean action.</p></div>
-      <div class="stage" style="--c:var(--brain)"><div class="row"><span class="n">Stage 2</span><span class="ttl">Base VLA: text-only Qwen3 + SigLIP 2 + action expert</span><span class="lead"></span><span class="when">later</span></div><p>Qwen3-1.7B-Base, which has never seen images, gets a SigLIP 2 ViT-L/16 vision encoder and an MLP projector (64 tokens per frame). A 0.45B flow-matching action expert reads the language model's hidden states at every layer. Knowledge insulation: a stop-gradient blocks the action expert's gradients, and the language model learns actions through a FAST-token loss. As in π1, the vision encoder learns from robot actions: the action losses train it, and a small head on its features predicts the actions directly. A short warm-up of about 2,000 image-text steps, with the vision encoder frozen, teaches the language model to read image tokens. Then actions and image-text train together on every step, with most image-text questions about robot scenes: boxes, points and gripper paths on Bridge frames, plus scenes from other robots and simulators. A go/no-go check at 5k robot-training steps (about 15% on practice layouts) is followed by training to 20k–50k+ steps for the highest score we can get.</p></div>
-      <div class="stage" style="--c:var(--imagine)"><div class="row"><span class="n">Stage 3</span><span class="ttl">Video prediction: imagine the next two seconds</span><span class="lead"></span><span class="when">later</span></div><p>Stage 2b is run again from the same starting point, now with the action expert also predicting the Wan 2.1 VAE latents of the camera frames 1 s and 2 s ahead, as π1 does. Video tokens can attend to action tokens but not the reverse, so the robot never needs to generate video and runs just as fast. The video signal stays behind the stop-gradient wall, so it shapes only the action expert.</p></div>
-      <div class="stage" style="--c:var(--voice)"><div class="row"><span class="n">Stage 4</span><span class="ttl">Reasoning: plan, check and describe each move before acting</span><span class="lead"></span><span class="when">later</span></div><p>We write our own reasoning dataset for Bridge in π1's format, labelled by Claude Sonnet with coordinates from our object detector, and publish it. The model keeps a memory of its plan, writes task-level thoughts (what it sees, whether the last step worked, what to do next) and a motion-level thought, then acts; the action expert reads the thoughts. Reasoning trains in the same run from the stage 2a starting point and is dropped half the time, so one model works with and without thinking. Bridge episodes recorded back to back become longer multi-step tasks.</p></div>
-      <div class="stage" style="--c:var(--judge)"><div class="row"><span class="n">Stage 5</span><span class="ttl">Value expert: learn from good and bad attempts</span><span class="lead"></span><span class="when">later</span></div><p>Practice runs in the simulator, on practice tasks only, add successes and failures to Bridge. A value expert reads the language model through the same stop-gradient wall and learns how good each moment and each action is, trained alongside the policy as in π1. Each action's advantage becomes a quality level between 0 and 1 that the action expert is told; at test time we ask for the best.</p></div>
-      <div class="stage"><div class="row"><span class="n">Stage 6</span><span class="ttl">Final evaluation and write-up</span><span class="lead"></span><span class="when">later</span></div><p>Stages 3 to 5 add no bolt-ons: as in π1, the final model trains video, reasoning and the value expert together from the stage 2a starting point. Each piece is measured by switching it off at test time, or against the separate plain-2b and 2b-plus-video runs. Then we run the full SimplerEnv test on every model, publish every test episode, and write up what each piece changed.</p></div>
+      <div class="stage" style="--c:var(--brain)"><div class="row"><span class="n">Stage 2</span><span class="ttl">Base VLA: text-only Qwen3 + SigLIP 2 + action expert</span><span class="lead"></span><span class="when">later</span></div><p>Qwen3-1.7B-Base, which has never seen images, gets a SigLIP 2 ViT-L/16 vision encoder and an MLP projector (64 tokens per frame). A 0.45B flow-matching action expert reads the language model's hidden states at every layer. Knowledge insulation: a stop-gradient blocks the action expert's gradients, and the language model learns actions through a FAST-token loss. As in π1, the vision encoder learns from robot actions: the action losses train it, and a small head on its features predicts the actions directly. A short warm-up of about 2,000 image-text steps, with the vision encoder frozen, teaches the language model to read image tokens. Then actions and image-text train together on every step, with most image-text questions about robot scenes: boxes, points and gripper paths on Bridge frames, plus scenes from other robots and simulators. In v1 the robot data is Bridge alone; v2 trains on the broad multi-robot mix and finishes Bridge-heavy. A go/no-go check at 5k robot-training steps (about 15% on practice layouts) is followed by training to 20k–50k+ steps for the highest score we can get.</p></div>
+      <div class="stage" style="--c:var(--imagine)"><div class="row"><span class="n">Stage 3</span><span class="ttl">Video prediction: imagine the next two seconds</span><span class="lead"></span><span class="when">later</span></div><p>In v1, stage 2b is run again from the same starting point, now with the action expert also predicting the Wan 2.1 VAE latents of the camera frames 1 s and 2 s ahead, as π1 does. Video tokens can attend to action tokens but not the reverse, so the robot never needs to generate video and runs just as fast. The video signal stays behind the stop-gradient wall, so it shapes only the action expert. In v2, video prediction is part of the joint run.</p></div>
+      <div class="stage" style="--c:var(--voice)"><div class="row"><span class="n">Stage 4</span><span class="ttl">Reasoning: plan, check and describe each move before acting</span><span class="lead"></span><span class="when">later</span></div><p>We write our own reasoning dataset for Bridge in π1's format, labelled by Claude Sonnet with coordinates from our object detector, and publish it. The model keeps a memory of its plan, writes task-level thoughts (what it sees, whether the last step worked, what to do next) and a motion-level thought, then acts; the action expert reads the thoughts. Reasoning trains in v2's joint run from the stage 2a starting point and is dropped half the time, so one model works with and without thinking; v1 may try a light reasoning run first. Bridge episodes recorded back to back become longer multi-step tasks.</p></div>
+      <div class="stage" style="--c:var(--judge)"><div class="row"><span class="n">Stage 5</span><span class="ttl">Value expert: learn from good and bad attempts</span><span class="lead"></span><span class="when">later</span></div><p>v1 models play practice tasks in the simulator, kept apart from the test tasks, and their successes and failures join the real robot data, together with the real failures in SOAR. A value expert reads the language model through the same stop-gradient wall and learns how good each moment and each action is, trained alongside the policy in v2's joint run, as in π1. Each action's advantage becomes a quality level between 0 and 1 that the action expert is told; at test time we ask for the best.</p></div>
+      <div class="stage"><div class="row"><span class="n">Stage 6</span><span class="ttl">Final evaluation and write-up</span><span class="lead"></span><span class="when">later</span></div><p>Stages 3 to 5 add no bolt-ons: as in π1, v2 trains video, reasoning, past frames and the value expert together from the stage 2a starting point. Each piece is measured by switching it off at test time (reasoning off, quality level 0, past frames off), or against the v1 runs. Then we run SimplerEnv WidowX, the Google-robot tasks and our suite of about 40 long tasks on every model, publish every test episode, and write up what each piece changed.</p></div>
     </div>
   </section>
 
@@ -111,13 +204,14 @@
     <h2>Results</h2>
     <div class="empty">There are no results yet. The first numbers will appear here after stage 1.</div>
     <p class="t"><b>What this can show.</b> Each idea is built in a smaller model and shown working or failing. For each stage, we can show how far its model moves from the previous checkpoint on the same fixed test, with the result of every single test episode published.</p>
-    <p class="t"><b>What it cannot show.</b> It cannot show that an idea "helps" in general. π1 trained all its ideas together from the start, on far more data, at about three times the size. We add each idea to a model that has already learned, with no control run that trains just as long with nothing added, and each result comes from one training run.</p>
+    <p class="t"><b>What it cannot show.</b> It cannot show that an idea "helps" in general. π1 trained on far more data, at about three times the size. Our v1 runs have no control run that trains just as long with nothing added, a switch-off test in v2 only shows what one trained model relies on, and each result comes from one training run.</p>
   </section>
 
   <section id="log">
     <div class="rule"></div>
     <h2>Log</h2>
     <div class="log">
+      <div id="log-2026-12-21-runs"><span>21 Dec 2026</span><span>The plan now has two runs. v1 trains on Bridge alone to test the whole recipe and give real numbers; its models also make the simulator practice runs. v2 then starts again from the same stage 2a checkpoint and trains everything together on a broad mix of robots, as π1 does. We added a <a href="#data">table of every dataset</a> and a <a href="#flow">flow chart of the runs</a>.</span></div>
       <div id="log-2026-12-20-design"><span>20 Dec 2026</span><span>We changed the design for stage 2. The language model is now Qwen3-1.7B-Base, which has only read text and learns to see through the SigLIP 2 vision encoder. With a new action expert of about 0.45 billion parameters, that makes about 2.5 billion in all. The old stage "eyes that know action" is folded into stage 2, which leaves seven stages. There are no control runs for now: each stage is compared with the previous checkpoint.</span></div>
       <div id="log-2026-12-20-sim"><span>20 Dec 2026</span><span>The simulator draws the Bridge scene on a GPU with no screen (<a href="assets/sim-bridge-first-frame.png">first frame</a>), and the two-dimensional flow matching toy for stage 1 works (<a href="assets/stage1-toy.png">picture</a>).</span></div>
       <div><span>20 Dec 2026</span><span>Changed the brain to a bigger model, Qwen3-VL-2B, which makes about 2.6 billion parameters in all. Nothing published shows a model of the first size, 460 million, doing well on this test. The cost is roughly five times more GPU time.</span></div>
@@ -131,6 +225,7 @@
     <h2>Built on other people's open work</h2>
     <ul class="credits">
       <li><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a>, the real robot recordings</li>
+      <li>The other datasets in <a href="#data">the table above</a>, each credited with its source in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a></li>
       <li><a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a>, the simulator for the standard test tasks</li>
       <li><a href="https://github.com/haosulab/ManiSkill">ManiSkill</a>, the faster simulator for everything else</li>
       <li><a href="https://huggingface.co/INSAIT-Institute/LADDER-SimplerEnv-Long">LADDER SimplerEnv-Long</a>, the chained test tasks</li>
