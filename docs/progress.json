@@ -10,7 +10,7 @@
   ],
   "updated": "2026-12-20",
   "current": 2,
-  "next": "Finish checking the Bridge boxes, then train stage 2a for both language models at the same time.",
+  "next": "Finish the code and data changes, then start the short warm-up for both language models once the GPUs are back.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -139,6 +139,12 @@
           "status": "done"
         },
         {
+          "status": "done",
+          "date": "2026-12-21",
+          "name": "Switched to π1's recipe: the vision encoder now learns from robot actions, not from image-text alone.",
+          "note": "π1 learns vision and actions together, and published results show that image-text training alone does not help control."
+        },
+        {
           "name": "Write the stage 2 training code, working with either Qwen3-1.7B-Base or Granite-4.0-1B-Base.",
           "weight": 5,
           "status": "done",
@@ -146,16 +152,19 @@
           "date": "2026-12-20"
         },
         {
-          "name": "Build about 0.9M image-text examples that teach the text-only language model to see, including 250k on Bridge frames.",
+          "name": "Build the image-text data, now led by robot scenes: about 2M questions on Bridge frames plus up to 1M from other robots and rooms.",
           "weight": 2.5,
           "status": "doing",
-          "note": "All sets are built. A second detector now checks the Bridge boxes and keeps the 81% that sit on the right object.",
+          "note": "The first 0.9M set is built. A second detector checks the Bridge boxes.",
           "progress": 0.9
         },
         {
-          "name": "Train on image-text data alone first, and start robot training only once the model can answer questions about images and point at objects.",
-          "weight": 1.5,
-          "status": "todo"
+          "status": "todo",
+          "name": "Run a short warm-up that teaches the language model to read images, with the vision encoder frozen."
+        },
+        {
+          "status": "todo",
+          "name": "Train actions and image-text together, with an extra action loss that trains the vision encoder directly."
         },
         {
           "name": "Train two versions for 5,000 steps, one on Qwen3 and one on Granite, and keep the better one.",
