@@ -77,6 +77,7 @@ This document is the data plan for the project. It lists every dataset and file 
 | R18 | RoboPoint: the question file and part 00 of the `object_ref` and `region_ref` image archives | Hugging Face dataset `wentao-yuan/robopoint-data`, files `robopoint_1432k.json`, `images/object_ref.tar.gz.part_00`, `images/region_ref.tar.gz.part_00`, commit `7b06a48` | Apache-2.0 [card]; the images are synthetic renders | 1.72 + 37.39 + 37.39 = 76.49 GB [card]. Part 00 holds about a third of each archive: about 96,000 of 287,956 `object_ref` images and 89,000 of 268,174 `region_ref` images [est from the image counts in the question file] | Stage-2 image-text mix, group F: points on objects and in free space, in relation to a marked object, in procedurally built kitchens seen from many cameras | 2 | needed |
 | R19 | RefSpatial, the simulator part | Hugging Face dataset `JingkunAn/RefSpatial`, files `Simulator/metadata.json` and `Simulator/image/image.tar.gz`, commit `519a6fd` | Apache-2.0 [card]; the images are synthetic Blender renders | 2.29 + 3.94 = 6.23 GB [card]: 53,174 images with 2.1 million point questions [measured] | Stage-2 image-text mix, group F: points on objects named by order, size or position, and in free space, on cluttered tabletops | 2 | needed |
 | R20 | LIBERO-90 demonstrations with segmentation masks (ECoT-Lite release) | Hugging Face dataset `Embodied-CoT/embodied_features_and_demos_libero`, folder `libero_lm_90/1.0.0` (256 TFRecord files), commit `52e8a9c` | MIT [card]; LIBERO's code is MIT (its repository) | 17.73 GB [card]: 3,917 episodes, 224 × 224 camera frames [card] | Stage-2 image-text mix, group F: exact object boxes, gripper points and traces of a simulated Franka arm in about 20 kitchen, living-room and study scenes | 2 | needed |
+| R21 | Qwen 3.5 397B, the reasoning labeller (not downloaded: we call it through an OpenAI-compatible endpoint) | Hugging Face model `Qwen/Qwen3.5-397B-A17B`, served as `Qwen/Qwen3.5-397B-A17B-FP8` | Apache-2.0 [card, checked 21 December 2026] | none on our disk | Writes the stage-4 reasoning text (step P13, D10) | 4 | needed |
 
 ### 1b. Files the project builds
 
@@ -91,6 +92,7 @@ This document is the data plan for the project. It lists every dataset and file 
 | D7 | Bridge grounding: questions on our own `train` frames, answered from the ECoT labels. First set: 250,000 (50,000 object lists, 100,000 object boxes, 50,000 gripper points, 50,000 five-point gripper traces) plus 2,500 held-out questions from `val` frames for the stage-2a gate. Large set (21 December): about 2.3 million in nine kinds before the box check, about 2 million after it, plus 6,000 held-out (P12, "Bridge grounding, large") | step P12 | MIT (labels) and CC BY 4.0 (Bridge frames, read from D1) | under 0.5 GB [est: text only; the records point into D1; 33 bytes per record on the test slice] | Stage-2 image-text mix, group A | 2 | needed |
 | D8 | Image-text store: every R13–R17 image resized to 256 × 256 and stored as JPEG in tar files, one Parquet table of records per build task, and one joined index | step P12 | inherits each source's licence | about 12 GB [est: 26–28 KB per photo, 8–16 KB per synthetic image, measured on samples, × about 470,000 images] | Stage-2 image-text mix | 2 | needed |
 | D9 | Varied robot-scene grounding, group F: R18–R20 resized to 256 × 256 in the same tar-plus-Parquet layout as D8, under `derived/imagetext/` | step P12 (`p12_robot_build.py`) | Apache-2.0 (R18, R19), MIT (R20) | about 5.3 GB [est: 23 KB per RoboPoint image, 22 KB RefSpatial, 15 KB LIBERO, measured on samples, × about 240,000 images] | Stage-2 image-text mix, group F | 2 | needed |
+| D10 | Reasoning dataset: one row per keyframe of every chain (memory in, effort, think, subtask, memory out, motion, filled points), plus the detector points and the labeller's raw replies | step P13 | ours (Apache-2.0); built from Bridge frames (CC BY 4.0), ECoT labels (MIT) and text written by R21 (Apache-2.0) | under 1 GB [est: about 2 KB per keyframe × about 0.5 million keyframes] | Stage-4 reasoning in the joint run; planned for release on Hugging Face | 4 | needed |
 
 One cache is sized in the model document, not here (old plan; the value expert of 21 December needs no cache): the **version-1 value-head features** for stage 5, pooled to 18 vectors of width 2,048 per frame, about 21 to 33 GB depending on how many frames are kept, deleted after labelling ([architecture.md](architecture.md), section 9.2).
 
@@ -432,6 +434,24 @@ Box questions get the largest share because boxes teach the vision encoder where
   7. Look at the second-detector sheet (48 kept and 48 dropped Bridge boxes): kept boxes should sit on the named object, dropped ones should be wrong or badly off. At least half of the training box questions must pass.
   8. Large Bridge set: training records only from `train` episodes and held-out ones only from `val`; unique ids; every coordinate on the grid with the right number of points; each kind within 5% of its target; enough candidates on the grid for every target; every (frame, name) pair checked. Look at its sheet (45 records with the answers drawn) and at the box-check sheet (48 kept, 48 dropped).
 
+### P13. Reasoning dataset (stage 4)
+
+The full spec is in [reasoning.md](reasoning.md); the pilot is in [pilots/2026-12-21-reasoning-pilot.md](pilots/2026-12-21-reasoning-pilot.md).
+
+- **Input:** the frame store and episode table (D1, D2), the ECoT labels (R2), the steering labels (R3), the P14 sessions table (D20), OWLv2 (as in P12), and the labeller R21.
+- **Chains:** `p13_chains.py` joins episodes that follow one another in a recording session with a "continuous" link (the arm did not move across the gap) and different instructions, at most 4 per chain. An image test catches a scene reset by hand. Every other episode is a chain of one. The first version joined consecutive ECoT episode ids instead; those are shuffled within each session, so we dropped that rule (reasoning.md, section 2).
+- **Keyframes and hints:** `p13_keyframes.py` puts a task step every 8 frames (1.6 s) and a motion step every 4 (0.8 s). It collects ECoT's plan, subtask and move primitives, the steering subtask, and the gripper's point, state and future path. `p13_detect.py --pass hints` checks every ECoT box with OWLv2 and looks for names without a box.
+- **Labelling:** `p13_label.py run` sends one request per chain to R21. A request holds the frames, the hints and a fixed prompt with π1's description of each field. The reply is JSON with no coordinates, which our code fills from the detector and the gripper track. The client runs at most 4 requests at once, backs off on errors, stops when failures pile up, and can resume. A reply that fails the format check goes back once with its problems. Two modes: thinking off, and thinking on with a 2,048-token budget.
+- **Output:** `p13_check.py --run <mode>` writes `derived/reason/label-<mode>/reasoning.parquet` (D10), `quality.json` and two sheets of 10 keyframes with their text. `p13_compare.py` writes one page with both modes side by side.
+- **Checks:**
+  1. Every chain has a reply that passes `reason_format.validate`, or is counted as dropped; at least 90% must pass.
+  2. Every point is on the 0–1000 grid, and we report the share of object mentions that got a point from the detector, from the gripper track, or none.
+  3. No plan step disappears or reopens across a chain, including across episodes.
+  4. The subtask's verb agrees with the steering and ECoT subtasks, and the motion text's directions with ECoT's move primitives (reported, not gated).
+  5. Field lengths in words and in Qwen3 tokens stay inside the limits of reasoning.md, section 1.3.
+  6. Tokens, request time and cost per episode come from the endpoint's usage fields and are projected to the full run.
+  7. Look at the sheets and the side-by-side page, and read at least 20 keyframes before any full run.
+
 ### Summary
 
 | Step | Where | Time [est] | New disk [est] |
@@ -451,6 +471,7 @@ Box questions get the largest share because boxes teach the vision encoder where
 | P12 image-text mix | CPU jobs; one 71 GB GPU-slice job for the second detector | download 1–2 h, build under 1 h, detector 15–25 min | about 76 GB at the peak, about 12 GB after clean-up |
 | P12 Bridge grounding, large | one CPU job; a GPU array on 11 GB cards for the box check | build 15–25 min; check 17–33 GPU-h, 4–8 h wall on 4 cards | under 0.5 GB |
 | P12 group F (varied robot scenes) | download on the login machine; one CPU job of 8 cores | download 1–3 h, build under 1 h | about 106 GB at the peak, about 5 GB after clean-up |
+| P13 reasoning dataset | one 11 GB-card job for the detector; labelling as a CPU job or on the login machine (network-bound) | detector 1–2 h; labelling in the pilot report | under 1 GB |
 
 ---
 
@@ -819,6 +840,7 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | RoboPoint (R18) | Apache-2.0 (card); synthetic images | Free to use with notice. We never redistribute the data or the images. |
 | RefSpatial (R19) | Apache-2.0 (card); synthetic images | Free to use with notice. |
 | LIBERO-90, ECoT-Lite release (R20) | MIT (card); LIBERO's code MIT | Free to use with notice; cite ECoT-Lite and LIBERO. |
+| Qwen 3.5 397B, the reasoning labeller (R21) | Apache-2.0 (card) | Its outputs carry no extra terms, so we may train on them and publish them. We chose it over Claude because Anthropic's terms forbid training on its outputs without prior authorization (reasoning.md, section 3). |
 | ShareRobot (not used) | **No licence stated** on the card or in its repository | Not used. |
 | DROID (R33, planned for v2) | CC BY 4.0 (the DROID paper, arXiv 2403.12945, and its data card; an earlier version of this table said Apache-2.0) | Allowed with attribution, in v2. |
 | v2 robot and image-text sets (R31–R43) | see section 12a; several still to check | Only permissive licences enter v2. AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T stay out. |
@@ -962,6 +984,46 @@ That gives about 37,000 chainable trajectories in about 1,564 sessions [est from
 - **Strict separation from the test** (evaluation.md, rule R9): no test meshes, no test overlay photos, other layouts, and each scene's distance to the test grid logged. The practice and test rules of section 7.2 apply to every demo task. A 22M policy reached 94.8% with demos near the test grid (arXiv 2606.04233), so a jump on the standard tasks after these demos join training is a leak flag.
 - **Format:** the per-episode Parquet layout of section 7.4, with `src = sim_demo`.
 - **Licence:** open (decisions.md, section 14): the renders use the ManiSkill Bridge assets, which we treat as non-commercial (section 9.3).
+
+## 15. Backup on Hugging Face
+
+The prepared data used to live in one place, the data root on the cluster's shared disk. We now keep a copy on the Hugging Face Hub, one dataset repository per set. Paths inside a repository are the paths under `$DATA_ROOT` (one exception, the session index, noted below), so a restore is one download per repository into the data root. The code is `stages/00-set-the-table/data/hf_backup.py`; `cluster/opi-hf-sync.sbatch` runs it as a CPU job.
+
+| Repository | Holds | Visibility | Why |
+|---|---|---|---|
+| `tarat122/open-pi-bridge-frames` | D1 and D2 without the subtask labels: `datasets/bridge_jpeg/` (frames, states and actions, meta, reports) | public | Bridge is CC BY 4.0 |
+| `tarat122/open-pi-bridge-labels` | `datasets/bridge_jpeg/labels/` (the subtask column) | private | the steering labels state no licence |
+| `tarat122/open-pi-bridge-latents` | D4: `datasets/bridge_latents/` | public | Bridge (CC BY 4.0) through the Wan 2.1 VAE (Apache-2.0) |
+| `tarat122/open-pi-bridge-grounding` | D7: the Bridge records under `derived/imagetext/records/` | public | Bridge frames and ECoT boxes (MIT); the records hold text and pointers into D1, no images |
+| `tarat122/open-pi-robot-scenes` | D9, group F: its tar files, records and question tables | public | the source cards say Apache-2.0 and MIT; the user chose to follow them (21 Dec) |
+| `tarat122/open-pi-imagetext-web` | D8, groups B–E, plus `index.parquet`, `manifest.json` and the build reports | private | COCO, Flickr, Visual Genome and other web photos |
+| `tarat122/open-pi-fast` | `derived/fast/` (the FAST fits) | public | a tokenizer fit on Bridge actions |
+| `tarat122/open-pi-join` | `derived/join/` | public | ids, scores and relative paths only |
+| `tarat122/open-pi-checks` | `derived/checks/`, `versions.json`, `logs/` | private | the sheets show web photos; logs are internal |
+| `tarat122/open-pi-raw-bridge-data`, `tarat122/open-pi-raw-bridge-videos` | R1 as downloaded (`raw/ipec/`, split in two to stay under 100,000 files per repository) | public | CC BY 4.0 |
+| `tarat122/open-pi-raw-labels` | R2 and R3 as downloaded | private | the steering labels state no licence |
+| `tarat122/open-pi-bridge-sessions` | P14: the Bridge session index, at the repository root (restore into `derived/sessions/`) | public | Bridge, CC BY 4.0 |
+| `tarat122/open-pi-reasoning`, `tarat122/open-pi-sim`, `tarat122/open-pi-bridge-objects` | P13, D5 and the object data, once they exist | private | steering-label input; non-commercial renders; not yet checked |
+
+A private backup is storage for us, not redistribution, so it does not change the rules of section 9. The public sets carry Bridge's CC BY 4.0 attribution in their cards. Before a public upload the helper scans every text file and every string column of every Parquet file with `tools/leak_patterns.txt` and our private pattern file, and stops the set on any match. Step reports that name the hardware (P8's `device` fields) are uploaded with those values replaced by `removed`.
+
+**Not backed up.** The model weights (R4–R6 and the OWLv2 detector) are on the Hub already, at the revisions pinned in `versions.json`. The group-F downloads (R18–R20, about 100 GB) are larger than the room left in the private quota, and their pinned commits stay on the Hub; their built form, D9, is backed up.
+
+**Keeping it in sync.** Run `sbatch cluster/opi-hf-sync.sbatch` after any data job, or chain it with `--dependency=afterany:<job>`. A sync sends only files that are new, have changed size, or have a newer modification time than at their last upload; a file deleted locally stays on the Hub. A rerun resumes an interrupted upload. `hf_backup.py plan` shows what a sync would send, `verify` compares file counts and bytes with the Hub, `coverage` lists files under the data root that no set holds, and `quota` shows the private storage in use (a free account has 100 GB; the helper skips and reports a private set that would not fit, rather than stopping halfway).
+
+**Restore.** With a token that can read the private repositories:
+
+```bash
+export OPI_DATA=/path/to/data/root
+uv run stages/00-set-the-table/data/hf_backup.py restore          # every repository
+uv run stages/00-set-the-table/data/hf_backup.py restore --sets bridge-frames,bridge-latents
+# or one repository by hand:
+hf download tarat122/open-pi-bridge-frames --repo-type dataset --local-dir "$OPI_DATA" --exclude README.md .gitattributes
+```
+
+The session index keeps its files at its repository's root, so by hand it goes into `"$OPI_DATA/derived/sessions"`; the helper does this itself.
+
+Without the private repositories, the public ones restore the frame store (without its subtask column), the latents, the Bridge grounding records, the FAST fits, the join and the raw Bridge copy. The rest can be rebuilt from the pinned downloads with steps P1–P12.
 
 ---
 

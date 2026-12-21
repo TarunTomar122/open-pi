@@ -1,0 +1,177 @@
+# Reasoning data for stage 4 (P13)
+
+> **Draft, 21 December 2026.** This page fixes the text format of π1-style reasoning on BridgeData V2, the way we build it, and what the pilot showed. The numbers in "Pilot" come from 30 chains (69 episodes). We have not run the full labelling.
+
+Stage 4 trains the model to reason the way π1 does ([π1](https://www.pi.website/), section 3.5, "Multi-level embodied reasoning"): it keeps a memory, reasons about the task every second or two, reasons about the motion more often, and conditions its actions on the latest motion text. No public Bridge dataset has this kind of text, so we write our own, label it with an open-weights model, and plan to publish it on Hugging Face.
+
+## 1. The format
+
+### 1.1 What the model reads and writes
+
+π1 keeps three kinds of text, and so do we:
+
+- **Memory** (input and output). A plan section with open and done steps, and a short state per task-relevant object ("fridge: both doors closed" in π1's words). The model reads the last memory and writes an updated one, dropping what no longer matters. The plan has one step per episode of the chain, so plan items map one to one onto segments; finer moves (reach, grasp, lift, release) live in the subtask.
+- **Task-level reasoning**, at every task step. It describes the scene in terms of the task, checks whether the last subtask worked with visual evidence, corrects memory and plan, checks the next subtask's preconditions and commits to a short command. An effort token picks a long (`high`) or a short (`low`) version.
+- **Motion-level reasoning**, at every motion step. It states the manipulated object's state and contact with the gripper, the goal for the next one or two seconds, and the gripper's motion. The action expert reads the latest motion text.
+
+At a task step of a two-episode chain ("put the spoon on the tray", then "move the cup into the basket") the model writes, in this order:
+
+```
+<memory>                      ← input: the memory written at the previous task step
+...
+</memory>
+<effort>high</effort>
+<think>The spoon (412, 388) is between the closed fingers and lifted clear of the basket (301, 402), so picking it up worked. The tray (655, 520) is still empty and within reach. Carry the spoon over the tray next.</think>
+<subtask>carry the spoon to the tray</subtask>
+<memory>                      ← output: the updated memory
+Picked up the spoon from the basket.
+<plan>
+[ ] put the spoon on the tray
+[ ] move the cup into the basket
+</plan>
+spoon: held above the basket
+tray: empty
+cup: beside the basket
+</memory>
+<motion>The spoon (412, 388) is held in the closed gripper (420, 301). Goal: bring it over the tray (655, 520). Move up and right.</motion>
+```
+
+At a motion step that is not also a task step, the model reads the latest memory and subtask and writes only `<motion>…</motion>`. The first memory of a chain is empty (`<memory>\n</memory>`).
+
+### 1.2 Cadence
+
+Bridge runs at 5 Hz.
+
+| Text | Every | Why |
+|---|---|---|
+| Task step (effort, think, subtask, memory) | 8 frames, 1.6 s, plus the last frame if it is at least 3 frames after the previous task step | inside π1's 1–2 s |
+| Motion step | 4 frames, 0.8 s, and at every task step | our action chunk is re-planned every 0.8 s; π1's 250 ms would be one motion text per frame, which Bridge's short episodes cannot fill with new content |
+
+An episode of 40 frames gets 6 task steps and 11 motion steps. On the pilot, an episode had 10.3 keyframes on average, 5.8 of them task steps.
+
+### 1.3 Limits
+
+Words, with about 1.3 Qwen3 tokens per word; a point adds about 7 tokens. The checker rejects a field only beyond 1.25 times its limit, and the quality report counts every overshoot.
+
+| Field | Limit |
+|---|---|
+| think, high effort | 70 words |
+| think, low effort | 20 words |
+| subtask | 12 words; exactly `done` once every plan step of the chain is done |
+| motion | 45 words |
+| memory event line | 20 words |
+| plan | one step per episode (at most 4), each at most 15 words |
+| object memory | 6 objects, names of at most 4 words, states of at most 10 |
+| chain task | 60 words |
+
+### 1.4 Coordinates
+
+Points appear only in `think` and `motion`, as `name (x, y)` on the 0–1000 grid (x to the right, y down), after the first mention of each object in each field, and the same for the gripper. The subtask, the plan, the object memory and the chain task never carry points, so the memory stays short and stable.
+
+The labelling model never writes a number. It names objects in braces, `{spoon}`, and our code fills in the point:
+
+1. an ECoT box that our OWLv2 check confirms (score at least 0.1, IoU at least 0.5), its centre;
+2. otherwise OWLv2 alone, if its best box scores at least 0.3;
+3. for `{gripper}`, ECoT's gripper track at that frame;
+4. otherwise no point: the bare name.
+
+### 1.5 Rules the checker enforces
+
+- Every task-step and motion-step id appears once, in order; the first step of a chain has high effort.
+- No digits outside the braces; every brace name is in the chain's object list; no braces in subtask, plan or memory.
+- The plan has one step per episode. The model writes it once per chain; each memory carries only a done flag per step, and our code writes the plan text out, so steps cannot drift or vanish. A done step never reopens.
+- The subtask shares an object or a verb with a step that is still open, or with one finished at this or the previous task step (its last move), or is a release or back-away move. Two slips have one right answer, and our code fixes them and logs the fix: `done` while a step is open becomes the next open step, and anything else once every step is done becomes `done`.
+
+## 2. Chains
+
+Bridge episodes are short single tasks, but BridgeData V2 was recorded as continuous play. The raw release keeps each recording session in its own timestamped folder, about 20 trajectories in a row. Step P14 rebuilds the sessions from the public zip with byte-range requests and classifies the link from each trajectory to the next ([pilot report](pilots/2026-12-21-sessions-and-licences.md)):
+
+- **continuous**: same session, and the arm did not move across the gap (under 1 cm and 0.05 rad);
+- **arm_jump**: same session, but the arm moved: someone may have reset the scene;
+- **end**: the last trajectory of a session.
+
+A chain is a run of episodes joined by continuous links, in recording order, cut at 4 episodes, with an instruction that changes at every step. The image test of P13 (the scene, with the arm masked, must not change between A's last and B's first frame) now only guards against a hand reset while the arm stood still. In our store's training episodes, the strict chains of 2 or more episodes number 6,341 and cover 26,599 episodes (P14 report).
+
+**The first chain rule was wrong.** We first joined episodes with consecutive ids in one ECoT file. The conversion to the numpy release shuffled the trajectories inside each folder, so consecutive ids are rarely neighbours in time. Of 1,582 ECoT training files, 1,483 hold the same multiset of episode lengths as their raw sessions, but only 28 hold them in the same order. On the first pilot, that rule found 83 candidate links and the image test kept 8. On the second pilot, the session order gave 39 links, and all 39 passed the image test (change share at most 0.033, median 0.001). The chain sheet shows the scene carrying over in every one.
+
+## 3. Labeller
+
+**Qwen 3.5 397B** (`Qwen/Qwen3.5-397B-A17B`, FP8 weights; Apache-2.0 on its Hugging Face card, checked 21 December 2026), served behind an OpenAI-compatible chat-completions endpoint.
+
+We do not label with Claude. Anthropic's Usage Policy forbids using outputs "to train an AI model (e.g., 'model scraping' or 'model distillation') without prior authorization from Anthropic" ([AUP](https://www.anthropic.com/legal/aup)), and its Commercial Terms bar using the service "to train competing AI models" (section D.4, [Commercial Terms](https://www.anthropic.com/legal/commercial-terms)). A test request was refused for this reason. An open-weights labeller under Apache-2.0 has no such limit on its outputs.
+
+One request per chain holds:
+
+- a fixed system prompt: π1's description of each text, our rules, a worked example and the reply's JSON schema;
+- the chain's instructions and known object names;
+- per keyframe, its id, its hints and its 256 × 256 frame.
+
+The hints are:
+
+- ECoT's plan and subtask;
+- the steering subtask;
+- the move primitives over the next 0.6 s, computed from the arm's joint readings in the robot's own frame;
+- the gripper's position, its open or closed state and its path over the next 2 s;
+- the detector-checked object points.
+
+The reply is one JSON object: the chain task, the object names, per-episode flags (does the instruction match the video, was the task done at the end), one task step per task keyframe and one motion text per motion keyframe.
+
+Two thinking modes:
+
+| Mode | Request |
+|---|---|
+| `off` | `chat_template_kwargs.enable_thinking = false` |
+| `medium` | thinking on, capped at 2,048 thinking tokens with `thinking_token_budget` (the server rejects `reasoning_effort` for this model) |
+
+**Endpoint behaviour we found:**
+- schema-guided decoding (`response_format: json_schema`) loops on whitespace when thinking is off, so we ask for the JSON in the prompt and validate it;
+- output runs at about 11 to 12 tokens per second per request, and a reply takes 3 to 6 minutes;
+- the usage fields give token counts but no price.
+
+The client:
+- runs at most 4 requests at once;
+- backs off on rate limits and server errors;
+- sends a reply that fails validation back once with its list of problems;
+- stops when 8 chains in a row fail, when a third of the chains fail, or at a token cap.
+
+The key and the endpoint are read from local files at run time and never written anywhere.
+
+## 4. Pipeline
+
+All scripts are in `stages/00-set-the-table/data/` and write to `derived/reason/` under the data root.
+
+| Script | Does | Output |
+|---|---|---|
+| `p13_pilot_fetch.py` | laptop only: fetches a pilot's episodes (`--sessions` picks chains in session order) | episode table, frame store chunks, `pilot.json` |
+| `p13_chains.py` | chains from the P14 sessions table (fallback: consecutive ids) | `links.parquet`, `chains.parquet`, `chains.json`, `chains_sheet.png` |
+| `p13_keyframes.py` | keyframes and hints | `keyframes.parquet` |
+| `p13_detect.py --pass hints` | OWLv2 on every keyframe: checks ECoT boxes, finds names without a box | `detect_hints.parquet` |
+| `p13_label.py run --mode off\|medium` | labels every chain, resumable | `label-<mode>/attempts.jsonl`, `replies.jsonl` |
+| `p13_detect.py --pass fill` | OWLv2 on the names the labeller added | `detect_fill.parquet` |
+| `p13_check.py --run <mode>` | fills the points, writes the dataset, runs the checks, measures cost | `label-<mode>/reasoning.parquet`, `quality.json`, two sheets |
+| `p13_compare.py --a off --b medium` | the two runs side by side on the same keyframes | `compare-off-medium.html` |
+
+`reasoning.parquet` has one row per keyframe:
+
+- **Where the row sits:** `chain_id`, `chain_len`, `position`, `episode_index`, `frame`, `step_id`, `is_task`.
+- **Episode inputs:** `instruction` and the steering and ECoT subtasks.
+- **Chain-level output:** `chain_task`, `objects`, `instruction_matches_video`, `task_done_at_end`.
+- **Model and attempt:** `model`, `mode`, `round`, plus `raw_reply` (the full reply, on the chain's first row only).
+- **The text fields:** `memory_in`, `effort`, `think`, `subtask`, `memory_out`, `motion`. `think` and `motion` are also kept unfilled (`think_raw`, `motion_raw`), and `points` lists every filled point with its source.
+
+## 5. Pilot
+
+See [the pilot report](pilots/2026-12-21-reasoning-pilot.md) for the numbers, the side-by-side page and what we saw.
+
+## 6. Licences
+
+| Part | Licence |
+|---|---|
+| Bridge frames and instructions | CC BY 4.0 |
+| ECoT labels (hints) | MIT |
+| Steering labels (hints) | none stated on the card (data.md, section 9.3); we publish only our own text, never their labels |
+| OWLv2 (detector) | Apache-2.0 |
+| Qwen 3.5 397B (labeller) | Apache-2.0 |
+| Our code and our text | Apache-2.0 |
+
+The text is model-written: it can be wrong about what the frame shows, and the checks catch form, not truth.
