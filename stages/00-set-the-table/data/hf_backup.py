@@ -150,17 +150,17 @@ SETS: list[Set] = [
         f"Step P12 ({script('p12_bridge.py')}, {script('p12_bridge_big.py')} and {script('p12_verify.py')}).",
         f"Frames: {BRIDGE_CREDIT} Boxes, gripper positions and move primitives: {ECOT_CREDIT} "
         "The box check uses OWLv2 (`google/owlv2-base-patch16-ensemble`, Apache-2.0)."),
-    Set("robot-scenes", True, "synthetic renders whose 3D assets carry their own, unchecked licences",
+    Set("robot-scenes", False, "sources allow reuse (Apache-2.0, MIT); made public on 21 Dec 2026",
         [Part("derived/imagetext/images", include=[f"{p}-*" for p in ROBOT]),
          Part("derived/imagetext/records", include=[f"{p}-*" for p in ROBOT]),
          Part("derived/imagetext/prep", include=["refspatial_qa.parquet", "robopoint_qa.parquet"])], "other",
-        "open-π1: varied robot-scene grounding, group F (private)",
+        "open-π1: varied robot-scene grounding, group F",
         "Group F of the stage-2 image-text mix: RoboPoint, the RefSpatial simulator part and LIBERO-90 "
         "frames resized to 256 × 256 JPEG in tar files, with one Parquet table of questions per build task.",
         f"Step P12, group F ({script('p12_robot_download.py')}, {script('p12_robot_build.py')}).",
         "RoboPoint (`wentao-yuan/robopoint-data`, Apache-2.0), RefSpatial (`JingkunAn/RefSpatial`, Apache-2.0), "
-        "LIBERO-90 through ECoT-Lite (`Embodied-CoT/embodied_features_and_demos_libero`, MIT). The cards allow "
-        "reuse, but the renders contain 3D assets whose own licences we have not checked, so this stays private."),
+        "LIBERO-90 through ECoT-Lite (`Embodied-CoT/embodied_features_and_demos_libero`, MIT). We follow these "
+        "cards; the simulated scenes also contain 3D assets that carry their own licences."),
     Set("imagetext-web", True, "images from COCO, Flickr, Visual Genome and other web photo sets",
         [Part("derived/imagetext/images", include=[f"{p}-*" for p in WEB]),
          Part("derived/imagetext/records", include=[f"{p}-*" for p in WEB]),
@@ -218,15 +218,6 @@ SETS: list[Set] = [
         "`Embodied-CoT/embodied_features_bridge` and `Embodied-CoT/steering_features_bridge` as downloaded.",
         f"Step P1 ({script('p1_download.py')}).",
         "ECoT labels: MIT. Steering labels: no licence stated, so private.", raw=True),
-    Set("raw-imagetext", True, "web photo sets (COCO, Flickr, Visual Genome) as downloaded",
-        [Part("raw/image_text", exclude=["robot_extra/*"])], "other",
-        "open-π1: raw image-text downloads (private mirror)",
-        "The Cauldron subsets (VQAv2, Localized Narratives, A-OKVQA, Visual7W, VSR, CLEVR), SAT and the "
-        "Visual Genome 1.2 zips, as downloaded, with the download manifest (sources, commits, sizes, "
-        "checksums, licences).",
-        f"Step P12 ({script('p12_download.py')}).",
-        "Each source keeps its own licence (`manifest.json`); the photos follow COCO's, Flickr's and "
-        "Visual Genome's terms.", raw=True),
     # Not built yet: picked up by the sync once they exist.
     Set("bridge-sessions", False, "Bridge session index (CC BY 4.0)",
         [Part("derived/sessions")], "cc-by-4.0",
@@ -256,8 +247,9 @@ SETS: list[Set] = [
 BY_NAME = {s.name: s for s in SETS}
 # Files no set holds, on purpose: model weights (on the Hub at pinned revisions), the group-F raw
 # downloads (about 100 GB, more than the private limit allows; on the Hub at pinned revisions), the empty
-# simulator asset folder, and download caches.
-NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/robot_extra/*", "raw/sim_assets/*"]
+# simulator asset folder, the raw web image-text downloads (dropped on 21 Dec 2026 to free private
+# storage; on the Hub at the pinned revisions in raw/image_text/manifest.json), and download caches.
+NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*"]
 
 
 # ---------------------------------------------------------------- helpers
