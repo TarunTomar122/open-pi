@@ -455,10 +455,12 @@ The LM (Qwen3-1.7B-Base), the vision encoder (SigLIP 2 L/16-256), the projector,
 
 | Part | Steps 0 to 399 | From step 400 | Source |
 |---|---|---|---|
-| Projector | 1e-4 | 1e-4, constant | [copied: starVLA config; SimVLA 2.0] |
+| Projector | warm-up over 50 steps to 3e-4 | down to 1e-4 over 200 steps, then constant | 1e-4 [copied: starVLA config; SimVLA 2.0]; warm-up and 3e-4 [ours, between 1e-4 and LLaVA's 1e-3; decisions.md, section 8] |
 | LM layers and final norm | frozen | rises over 200 steps to 2e-5, then constant | rate [copied: LLaVA-1.5's language-model rate]; ramp [ours] |
 | Vision encoder | frozen | frozen | [dec: VLM4VLA Table 4; Prismatic, PaliGemma, BitVLA] |
 | Word table | frozen | frozen | [ours] |
+
+Over the last 15% of 2a (steps 1,700 to 1,999) every rate cools down along a half cosine to a tenth of its value [ours; decisions.md, section 8]. The 2a mix is Bridge grounding 40%, VQA 12%, captions 48%.
 
 - Loss: CE_text on answer and caption tokens, weight 1. 2,000 steps × batch 256 = 512,000 examples, close to LLaVA-1.5's 558,000-example alignment stage [dec]. The vision encoder runs without a graph, so 2a is cheaper per step than before.
 - At step 400 the projector alone has trained. `train.py` scores the gate on that model (the same held-out questions as the final gate, with and without shuffled images), writes the scores to `gate-baseline.json` and the weights to `baseline.pt`, and only then lets the LM train [ours].
@@ -736,7 +738,7 @@ Each value's source flag is in its stage section. All times are estimates and no
 |---|---|---|---|---|---|---|---|
 | 0 pilot | Base (stand-in) | five settings (section 4) | | a few hundred | | 48 GB and 11 GB | done |
 | 1 | Tiny | everything | 1e-4, ResNet 1e-5 | 5,000 × 256 | L_flow | 11 GB | 3 to 10 hours |
-| 2a | Base without the action parts | projector from step 0; LM from step 400; vision encoder never; never the word table | projector 1e-4, LM 2e-5 | 2,000 × 256 | CE_text | one 71 GB slice or 48 GB card | about 2.5 to 4.5 hours on a 71 GB GPU slice, at most about 9 hours on a 48 GB card, per language model |
+| 2a | Base without the action parts | projector from step 0; LM from step 400; vision encoder never; never the word table | projector 3e-4 alone, then 1e-4; LM 2e-5; all cool down over the last 15% | 2,000 × 256 | CE_text | one 71 GB slice or 48 GB card | about 2.5 to 4.5 hours on a 71 GB GPU slice, at most about 9 hours on a 48 GB card, per language model |
 | 2b | Base | new parts and ViT head from step 0; vision encoder from step 300; LM from step 1,000; never the word table | new parts 1e-4, LM 1e-5, vision 5e-6 | 5,000 × 256, then to 20,000 to 50,000+ | CE_FAST + L_flow + 0.25 · L1_ViT + 0.1 · CE_text on every step (0.3 if the image checks drop) | one to four 48 GB | about 30 to 45 hours per 5,000 steps on one card (stand-in speed) |
 | 3 | Base: the 2b run with `--video` | as in 2b, plus the video parts with the new parts | as in 2b; video parts 1e-4 | as in 2b, step for step | 2b's loss + 0.1 · (L_video + 0.8 · L_self-flow) | 71 GB slice, or 48 GB at a micro-batch of 16 | about 20% more than 2b [est] |
 | 4 | In the joint run (light run in v1 [open]; v2) | as in 2b; the LM also learns to write the reasoning | as in 2b | as the joint run [open] | the joint run's loss + 0.8 · CE_reason, about 50% reasoning dropout | [open]; the v2 pilot measures it | part of the joint run; v2 costs roughly 4 to 8 times a 2b step [est] |

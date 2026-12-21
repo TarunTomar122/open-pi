@@ -37,11 +37,13 @@ model, which we no longer train.
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --smoke      # a laptop test, a minute or so
 
 Stage 2a ("connect"), 2,000 steps. Image-text examples only, drawn with the 2a mix of
-imagetext_loader.MIXES (Bridge grounding 40%, VQA 30%, captions 30%), next-token loss on the
+imagetext_loader.MIXES (Bridge grounding 40%, VQA 12%, captions 48%), next-token loss on the
 answers at weight 1. The vision encoder stays fixed for all of 2a. Steps 0 to 399: only the
-projector trains (1e-4). At step 400 the script scores the gate on the projector-only model and
-writes gate-baseline.json (and the weights, baseline.pt); then the LM layers join, their rate
-rising over 200 steps to 2e-5. The word table never trains.
+projector trains (a 50-step warm-up to 3e-4). At step 400 the script scores the gate on the
+projector-only model and writes gate-baseline.json (and the weights, baseline.pt); then the LM
+layers join, their rate rising over 200 steps to 2e-5 while the projector's comes down to 1e-4.
+Over the last 15% every rate cools down to a tenth (--decay-frac, --decay-to). The word table
+never trains.
 Stage 2b, the joint run. Starts from a stage-2a checkpoint and adds the state token, the FAST
 parts, the action expert and the ViT action head. Every step: a robot batch, loss CE_FAST +
 L_flow + 0.25 x the ViT head's l1 loss (--vit-action-loss-weight; 0 turns it off), and an
@@ -146,26 +148,28 @@ draw_example, fixed_subset, short_val, DIMS = S1T.draw_example, S1T.fixed_subset
 # (-1 = it never trains). steps 0 = --passes over the training records.
 DEFAULTS = {
     "pi1": {
+        # 2a (21 Dec research round): the projector warms up over 50 steps to 3e-4 while it trains
+        # alone, comes down to 1e-4 over the LM's ramp, and every rate cools down over the last 15%.
         "2a": dict(steps=2000, lr_new=1e-4, lr_lm=2e-5, lr_vision=0.0, freeze_steps=400, ramp_steps=200,
                    vision_freeze_steps=-1, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a",
-                   vit_action_loss_weight=0.0),
+                   vit_action_loss_weight=0.0, lr_new_pre=3e-4, new_warmup=50, decay_frac=0.15, decay_to=0.1),
         "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=5e-6, freeze_steps=1000, ramp_steps=2000,
                    vision_freeze_steps=300, vision_ramp_steps=500, text_weight=0.1, text_every=1, mix="2b",
-                   vit_action_loss_weight=0.25),
+                   vit_action_loss_weight=0.25, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1),
     },
     "old": {      # the schedule of 20 December 2026
         "2a": dict(steps=0, lr_new=1e-4, lr_lm=2e-5, lr_vision=1e-5, freeze_steps=500, ramp_steps=0,
                    vision_freeze_steps=500, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a-old",
-                   vit_action_loss_weight=0.0),
+                   vit_action_loss_weight=0.0, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1),
         "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=0.05 * 1e-4, freeze_steps=1000, ramp_steps=2000,
                    vision_freeze_steps=1000, vision_ramp_steps=2000, text_weight=0.1, text_every=2, mix="2b-old",
-                   vit_action_loss_weight=0.0),
+                   vit_action_loss_weight=0.0, lr_new_pre=0.0, new_warmup=0, decay_frac=0.0, decay_to=0.1),
     },
 }
 LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
 # --smoke: settings small enough for a laptop CPU in a minute or two. The freeze and ramp steps
 # are short so that the unfreezing and the ramps also run within 8 steps.
-SMOKE = dict(steps=8, batch=4, micro_batch=2, text_max_len=160, freeze_steps=2, ramp_steps=2, log_every=1, val_every=4,
+SMOKE = dict(steps=8, batch=4, micro_batch=2, text_max_len=160, freeze_steps=2, ramp_steps=2, new_warmup=2, log_every=1, val_every=4,
              val_samples=8, val_batch=4, gate_vqa=8, gate_box=8, examples=2, sample_steps=3, device="cpu")
 SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2, val_video_samples=8, latent_stats_frames=64)
 
@@ -189,19 +193,36 @@ def autocast(device, precision):
 
 # ---------- Schedule ----------
 class Schedule:
-    """Learning rate of each group at optimiser step s (0-based). "new": constant. "lm": 0 (frozen)
-    before freeze_steps, then a linear ramp over ramp_steps, then constant. "vision": the same with
-    vision_freeze_steps and vision_ramp_steps; a vision_freeze_steps of -1 (or a rate of 0) keeps
-    it fixed for the whole run."""
+    """Learning rate of each group at optimiser step s (0-based).
+    "new": a linear warm-up over new_warmup steps; with lr_new_pre > 0 it runs at lr_new_pre while
+    it trains alone (before freeze_steps) and comes down linearly to lr_new over the LM's ramp_steps;
+    otherwise lr_new throughout. "lm": 0 (frozen) before freeze_steps, then a linear ramp over
+    ramp_steps, then constant. "vision": the same with vision_freeze_steps and vision_ramp_steps; a
+    vision_freeze_steps of -1 (or a rate of 0) keeps it fixed for the whole run.
+    Cool-down: with decay_frac > 0, every rate then falls along a half cosine over the last
+    decay_frac of the run's steps, to decay_to times its value at the last step."""
 
     def __init__(self, a):
         self.a = a
         self.base = dict(new=a.lr_new, lm=a.lr_lm, vision=a.lr_vision)
         self.when = dict(lm=(a.freeze_steps, a.ramp_steps), vision=(a.vision_freeze_steps, a.vision_ramp_steps))
+        self.pre = getattr(a, "lr_new_pre", 0.0) or 0.0
+        self.warm = getattr(a, "new_warmup", 0) or 0
+        self.frac, self.decay_to = getattr(a, "decay_frac", 0.0) or 0.0, getattr(a, "decay_to", 0.1)
+
+    def cooldown(self, s):
+        total = self.a.steps or 0       # read here: with --passes the step count is set after the schedule
+        if self.frac <= 0 or total <= 0:
+            return 1.0
+        start = int(round(total * (1 - self.frac)))
+        if s < start:
+            return 1.0
+        t = min(1.0, (s - start) / max(1, total - 1 - start))
+        return self.decay_to + (1 - self.decay_to) * 0.5 * (1 + math.cos(math.pi * t))
 
     def factor(self, group, s):
         if group == "new":
-            return 1.0
+            return min(1.0, (s + 1) / self.warm) if self.warm > 0 else 1.0
         start, ramp = self.when[group]
         if start < 0 or s < start:
             return 0.0
@@ -210,7 +231,14 @@ class Schedule:
         return 1.0
 
     def lr(self, group, s):
-        return self.base[group] * self.factor(group, s)
+        base = self.base[group]
+        if group == "new" and self.pre > 0:
+            start, ramp = self.when["lm"]
+            if s < start:
+                base = self.pre
+            elif ramp > 0 and s < start + ramp:
+                base = self.pre + (self.base["new"] - self.pre) * (s - start + 1) / ramp
+        return base * self.factor(group, s) * self.cooldown(s)
 
     def frozen(self, group, s):
         return self.lr(group, s) == 0.0
@@ -475,9 +503,9 @@ def parse_args(argv=None):
     ap.add_argument("--text-batch", type=int, default=0, help="image-text examples per text step (default --batch)")
     ap.add_argument("--text-micro-batch", type=int, default=0, help="default --micro-batch")
     ap.add_argument("--text-max-len", type=int, default=384, help="tokens per image-text sequence, image included")
-    for k in ["lr_new", "lr_lm", "lr_vision", "text_weight", "vit_action_loss_weight"]:
+    for k in ["lr_new", "lr_lm", "lr_vision", "text_weight", "vit_action_loss_weight", "lr_new_pre", "decay_frac", "decay_to"]:
         ap.add_argument("--" + k.replace("_", "-"), type=float, default=None)
-    for k in ["freeze_steps", "ramp_steps", "vision_freeze_steps", "vision_ramp_steps", "text_every"]:
+    for k in ["freeze_steps", "ramp_steps", "vision_freeze_steps", "vision_ramp_steps", "text_every", "new_warmup"]:
         ap.add_argument("--" + k.replace("_", "-"), type=int, default=None)
     ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--fast-scale", type=float, default=10.0)
@@ -926,7 +954,10 @@ def main(argv=None):
     print("schedule: LM from step %d (ramp %d) to %.1e; vision %s; new parts %.1e" % (
         a.freeze_steps, a.ramp_steps, a.lr_lm,
         "fixed" if a.vision_freeze_steps < 0 or a.lr_vision == 0 else
-        f"from step {a.vision_freeze_steps} (ramp {a.vision_ramp_steps}) to {a.lr_vision:.1e}", a.lr_new), flush=True)
+        f"from step {a.vision_freeze_steps} (ramp {a.vision_ramp_steps}) to {a.lr_vision:.1e}", a.lr_new)
+          + (f" (warm-up {a.new_warmup})" if a.new_warmup else "")
+          + (f", {a.lr_new_pre:.1e} before the LM joins" if a.lr_new_pre else "")
+          + (f"; cool-down over the last {a.decay_frac:.0%} to {a.decay_to:g}x" if a.decay_frac else ""), flush=True)
     print("parameters: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()), flush=True)
     if a.video:
         print(f"video: weight {a.video_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "

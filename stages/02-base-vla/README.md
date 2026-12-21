@@ -51,13 +51,14 @@ FAST codes come from `fast_tokens.py`: the public FAST tokenizer's code at a pin
 
 | Setting | Stage 2a ("connect") | Stage 2b (the joint run) |
 |---|---|---|
-| Data | Image-text records only, drawn with the 2a mix: Bridge grounding 40%, VQA 30%, captions 30% | Every step: a robot batch from the Bridge training split and an image-text batch drawn with the 2b mix: Bridge grounding 40%, other robot and simulated scenes 20%, the small spatial sets VSR and CLEVR 15%, VQA 13%, captions 12% |
+| Data | Image-text records only, drawn with the 2a mix: Bridge grounding 40%, VQA 12%, captions 48% | Every step: a robot batch from the Bridge training split and an image-text batch drawn with the 2b mix: Bridge grounding 40%, other robot and simulated scenes 20%, the small spatial sets VSR and CLEVR 15%, VQA 13%, captions 12% |
 | Loss | Answer tokens, weight 1 | CE_FAST + L_flow + 0.25 × the ViT head's ℓ1 + 0.1 × the answer loss (0.3 with `--high-text-weight`) |
 | Steps × batch | 2,000 × 256 | 5,000 × 256 for the go/no-go check, counted from the start of 2b; continue with a larger `--steps` |
-| Projector | 1e-4 from step 0 | 1e-4 from step 0 |
+| Projector | warm-up over 50 steps to 3e-4, then down to 1e-4 over steps 400 to 599 | 1e-4 from step 0 |
 | New parts (action expert, state token, FAST parts, ViT action head) | none | 1e-4 from step 0 |
 | Language model layers | fixed for 400 steps, then a ramp over 200 steps to 2e-5 | fixed for 1,000 steps, then a linear ramp over 2,000 steps to 1e-5 |
 | Vision encoder | fixed throughout | fixed for 300 steps, then a ramp over 500 steps to 5e-6 |
+| Cool-down | every rate down to 0.1x along a half cosine over the last 15% (`--decay-frac 0.15`) | none (`--decay-frac 0`), so the run can be extended |
 | Word table | never trains | never trains |
 | Shared | AdamW (0.9, 0.95), weight decay 0, gradient clipping at 1.0, float32 weights with bf16 autocast, activations recomputed in the language model and the vision encoder | |
 

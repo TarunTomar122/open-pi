@@ -24,7 +24,7 @@ Two thinking modes, each in its own folder derived/reason/label-<mode>/:
            reason_io.chain_order: chains of 2+ episodes first, then single episodes. A chain waits
            until the detector has finished its hints (sharded detector runs report the chains they
            finished); the run sleeps while it waits. At most
-           --workers requests at once (default 4, at most 16). --max-episodes takes only the first
+           --workers requests at once (default 4, at most 64). --max-episodes takes only the first
            whole chains holding that many episodes (a first batch); --max-minutes stops sending new
            chains after that time (a concurrency test). A request that fails with a rate limit, a server
            error or a timeout waits and tries again (exponential backoff, at most 5 tries). A reply
@@ -70,7 +70,7 @@ MODEL = "Qwen/Qwen3.5-397B-A17B-FP8"
 MAX_TOKENS = 12000          # the visible reply; a 13-keyframe chain needs about 3,000
 THINK_BUDGET = 2048
 WORKERS = 4                 # default requests at once
-MAX_WORKERS = 16            # the most we allow (concurrency test, 2026-12-21)
+MAX_WORKERS = 64            # the most we allow (16 was clean on 2026-12-21; 32+ under test)
 TRIES = 5
 TIMEOUT = 900
 CFG = Path("~/.config/open-pi").expanduser()
