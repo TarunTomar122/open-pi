@@ -309,6 +309,8 @@ class EvalEma:
     product of those steps' decays (the same average, sampled more coarsely), so a copy held on the
     CPU costs one transfer per `every` steps. It never feeds back into training."""
 
+    STAGE_VALUES = 64 * 2**20      # the transfer buffer: 256 MB of float32
+
     def __init__(self, vla, decay, every=1, device="cpu"):
         table = vla.lm.word_table
         self.names = [n for n, q in vla.named_parameters() if q is not table]
@@ -331,15 +333,25 @@ class EvalEma:
         src = [params[n].detach() for n in self.names]
         dst = [self.shadow[n] for n in self.names]
         if src[0].device != self.device:
+            # Through one small reusable buffer, a few tensors at a time: a buffer the size of the
+            # model would add about 9 GB of pinned memory, and the job would swap (21 Dec test).
+            size = max(self.STAGE_VALUES, max(t.numel() for t in dst))
+            cuda = src[0].is_cuda      # elsewhere (a Mac) nothing below waits for a background copy
             if self.stage is None:
-                pin = self.device.type == "cpu" and torch.cuda.is_available()
-                self.stage = [torch.empty(t.shape, dtype=torch.float32, pin_memory=pin) for t in dst]
-            for st, x in zip(self.stage, src):
-                st.copy_(x, non_blocking=True)
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            src = self.stage
-        torch._foreach_lerp_(dst, [x.float() for x in src], 1.0 - d)
+                self.stage = torch.empty(size, dtype=torch.float32, pin_memory=cuda)
+            i = 0
+            while i < len(dst):
+                views, at, first = [], 0, i
+                while i < len(dst) and at + dst[i].numel() <= size:
+                    n = dst[i].numel()
+                    views.append(self.stage[at:at + n].view(dst[i].shape))
+                    views[-1].copy_(src[i], non_blocking=cuda)
+                    at, i = at + n, i + 1
+                if cuda:
+                    torch.cuda.synchronize()
+                torch._foreach_lerp_(dst[first:i], views, 1.0 - d)
+        else:
+            torch._foreach_lerp_(dst, [x.float() for x in src], 1.0 - d)
         self.updates += 1
         self.seconds += time.time() - t0
 
