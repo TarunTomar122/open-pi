@@ -650,7 +650,9 @@ def test_train_serve_parity():
 
 def test_grasp_summary():
     import types
-    sys.modules.setdefault("sim_eval", types.ModuleType("sim_eval"))      # the simulator side is not needed here
+    stub = types.ModuleType("sim_eval")                    # the simulator side is not needed here
+    stub.SHORT, stub.INSTRUCTIONS = {}, {}                 # the tables sim_client adds the practice tasks to
+    sys.modules.setdefault("sim_eval", stub)
     import importlib.util
     spec = importlib.util.spec_from_file_location("sim_client_t", HERE / "sim_client.py")
     C = importlib.util.module_from_spec(spec)
