@@ -226,6 +226,13 @@
       if (dt.when) t.appendChild(el("span", "chip", dt.when));
       panel.appendChild(t);
       if (dt.text) panel.appendChild(el("p", "pd", dt.text));
+      [["starts from", dt.from], ["we want", dt.want]].forEach(function (r) {
+        if (!r[1]) return;
+        var q = el("p", "pd fw");
+        q.appendChild(el("span", "k", r[0]));
+        q.appendChild(el("span", null, r[1]));
+        panel.appendChild(q);
+      });
       var kv = el("div", "kv");
       (dt.specs || []).forEach(function (r) {
         var row = el("div");

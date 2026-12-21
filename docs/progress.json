@@ -397,7 +397,8 @@
             "detail": {
               "title": "Stage 2a · teach the LLM to see",
               "when": "day 1 · 2,000 steps",
-              "text": "Qwen3 has only read text. We join it to the SigLIP 2 vision encoder and train on pictures with questions and answers, so later stages start from a model that can describe a scene.",
+              "from": "Qwen3-1.7B-Base, which has only seen text, and SigLIP 2, a ready-made image encoder. Nothing trained by us yet.",
+              "want": "To join the two and train on about 1M image–question–answer records, so the language model learns to answer questions about robot scenes. Both runs start from this checkpoint.",
               "specs": [
                 [
                   "model",
@@ -429,7 +430,8 @@
             "detail": {
               "title": "Stage 2b · the joint VLA run",
               "when": "days 2–4 · 5k → ~30k steps",
-              "text": "The model now outputs robot actions. A small action expert learns continuous motion by flow matching, while the LLM also predicts discrete FAST action tokens. Knowledge insulation stops the action loss from wrecking what 2a taught.",
+              "from": "The 2a checkpoint, if it passes the gate. It can answer questions about Bridge scenes but has never output an action.",
+              "want": "To teach it to turn a camera image and an instruction into arm moves on Bridge. At 5k steps we get its first simulator score and check that its actions change when we swap the instruction. If both look right, we train on to about 30k. Knowledge insulation is meant to protect what 2a learned; the image-text validation loss tells us if it does.",
               "specs": [
                 [
                   "actions",
@@ -469,7 +471,8 @@
             "detail": {
               "title": "Stage 3 · add video prediction",
               "when": "days 5–6 · same steps as 2b",
-              "text": "The same model also predicts the future camera view, in the latent space of the Wan 2.1 video VAE. It stays behind the stop-gradient wall, so it only shapes the action expert. Training it for exactly as many steps as 2b gives a fair test of whether imagining the future helps.",
+              "from": "The same 2a checkpoint, with 2b's score as the bar to beat.",
+              "want": "To train the same recipe for the same number of steps, with one extra target: what the camera will see 1 s and 2 s later. Comparing it with 2b tells us whether this target helps.",
               "specs": [
                 [
                   "target",
@@ -501,7 +504,8 @@
             "detail": {
               "title": "Rollouts · practice in the simulator",
               "when": "day 7",
-              "text": "The finished v1 models try SimplerEnv tasks many times. Each try is saved with whether it worked, and run v2's value expert learns from these.",
+              "from": "The best v1 model, 2b or 3.",
+              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, as training data for v2's value expert. The practice tasks are still to write: the simulator has only the four WidowX test tasks so far.",
               "specs": [
                 [
                   "policy",
@@ -538,7 +542,8 @@
             "detail": {
               "title": "Run v2 · all of π1 in one model",
               "when": "days 8–13",
-              "text": "A second run, also from the 2a checkpoint, with every π1 idea switched on together. Starting from the same point lets us measure what each idea adds over v1.",
+              "from": "The 2a checkpoint again, plus everything v1 told us: which settings worked and whether video helped. It also uses the rollouts, the reasoning labels and the multi-robot data.",
+              "want": "One run with every π1 idea switched on, compared with v1 on the same WidowX tasks.",
               "specs": [
                 [
                   "robots",
@@ -578,7 +583,8 @@
             "detail": {
               "title": "Final evals and release",
               "when": "day 14",
-              "text": "Full SimplerEnv evals on every checkpoint, then weights, logs and data go to Hugging Face.",
+              "from": "Every checkpoint from both runs.",
+              "want": "The full simulator test on each one, with the weights, code, data and curves uploaded.",
               "specs": [
                 [
                   "evals",
@@ -615,7 +621,8 @@
             "detail": {
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
-              "text": "An open 397B language model writes a short plan for each robot episode: what it remembers, what to do next, and how to move. These become v2's reasoning training data and a public dataset.",
+              "from": "Bridge episodes and the object boxes from our detector.",
+              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. The first batch of about 5,000 episodes is running now.",
               "specs": [
                 [
                   "chains",
@@ -647,11 +654,12 @@
             "detail": {
               "title": "Multi-robot data for v2",
               "when": "days 3–7, off the GPU",
-              "text": "Download the other robots' datasets, convert them to one format and pack them as JPEG shards, which decode about 10× faster than video.",
+              "from": "Our list of sources and the 929 checked SO-100 sets.",
+              "want": "To download, convert and pack all of it, tested and ready before v2 starts.",
               "specs": [
                 [
                   "sources",
-                  "Fractal, BC-Z, Taco Play, DROID, 938 SO-100 sets"
+                  "Fractal, BC-Z, Taco Play, DROID, 929 SO-100 sets"
                 ],
                 [
                   "disk",

@@ -385,3 +385,6 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 #progress .plan-panel .pass { margin-top: 12px; padding: 9px 14px; background: var(--paper-soft); border-radius: 6px; color: var(--ink); line-height: 1.4; }
 #progress .plan-panel .pass .k { margin-right: 10px; }
 #progress .plan-hint { font-style: italic; font-size: 15px; color: var(--accent-light); margin-top: 10px; }
+#progress .plan-panel .pd.fw { display: grid; grid-template-columns: 112px 1fr; gap: 10px; margin: 6px 0; }
+#progress .plan-panel .pd.fw + .kv { margin-top: 12px; }
+@media (max-width: 560px) { #progress .plan-panel .pd.fw { grid-template-columns: 1fr; gap: 0; } }
