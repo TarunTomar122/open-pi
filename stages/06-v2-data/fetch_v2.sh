@@ -8,11 +8,11 @@
 #   taco_play fractal bc_z droid so100_v1 so100_v2        and so100_v3 only when named or with --all
 # Options:
 #   --all               also so100_v3 (212 GB)
-#   --reserve-gb N      always leave N GB free on the data disk (default 250: v1 checkpoints and packing)
+#   --reserve-gb N      always leave N GB free on the data disk (default 400: v1 data, checkpoints and saves)
 #   --pack              after a source is complete, pack it (pack_v2.py) and build its statistics
 #   --delete-videos     after packing passes, delete the source's raw videos (keeps data/ and meta/)
 #   --workers N         packing processes (default 3 of the box's 12 CPUs; v1 keeps the rest)
-#   --max-workers N     parallel downloads per source (default 4)
+#   --max-workers N     parallel downloads per source (default 3)
 #   --dry-run           print what would run
 # Every step is resumable: a source with raw/v2/<source>/.fetched is skipped, `hf download`
 # continues partial downloads, and packing skips finished shards. Run it in tmux, e.g.
@@ -27,7 +27,7 @@ RAW="$OPI_DATA/raw/v2"
 STORE="$OPI_DATA/datasets/v2"
 HF_PIN="huggingface_hub==2.8.0"
 
-RESERVE_GB=250; PACK=0; DELETE=0; WORKERS=3; DL_WORKERS=4; DRY=0; ALL=0; SOURCES=()
+RESERVE_GB=400; PACK=0; DELETE=0; WORKERS=3; DL_WORKERS=3; DRY=0; ALL=0; SOURCES=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --all) ALL=1 ;;
@@ -106,13 +106,22 @@ for s in "${SOURCES[@]}"; do
         if [ -f "$STORE/$s/meta/stats.json" ]; then
             log "$s: already packed"
         else
-            log "$s: packing with $WORKERS processes"
+            # The packed store can be bigger than the download (Fractal and BC-Z about 3x), so check
+            # the room for it first; the reserve keeps v1's checkpoint saves safe.
+            case "$s" in taco_play) f=1.8 ;; fractal|bc_z) f=3.3 ;; droid) f=0.9 ;; *) f=0.3 ;; esac
+            pneed=$(python3 -c "import math; print(math.ceil($gb * $f))"); free=$(free_gb)
+            if [ $((free - pneed)) -lt "$RESERVE_GB" ]; then
+                log "$s: packing needs about $pneed GB, $free GB free, reserve $RESERVE_GB GB: stopping here"
+                exit 6
+            fi
+            log "$s: packing with $WORKERS processes (about $pneed GB)"
             run low uv run -q "$HERE/pack_v2.py" --source "$s" --workers "$WORKERS"
             run low uv run -q "$HERE/stats_v2.py" --source "$s"
         fi
         if [ "$DELETE" = 1 ] && [ -f "$STORE/$s/meta/stats.json" ]; then
-            bad=$(python3 -c "import json; print(json.load(open('$STORE/$s/meta/info.json'))['bad_episodes'])")
-            if [ "$bad" -le 5 ]; then
+            read -r bad eps < <(python3 -c "import json; i = json.load(open('$STORE/$s/meta/info.json')); print(i['bad_episodes'], i['episodes'])")
+            # Up to 5 bad episodes, or 0.5% of a big source, still lets the raw videos go.
+            if [ "$bad" -le 5 ] || [ $((bad * 200)) -le "$eps" ]; then
                 log "$s: deleting raw videos ($bad bad episodes; data/ and meta/ stay)"
                 if [ "$s" = "${s#so100}" ]; then run rm -rf "$dest/videos"; else run find "$dest" -mindepth 3 -maxdepth 3 -type d -name videos -exec rm -rf {} +; fi
                 run touch "$dest/.videos_deleted"
