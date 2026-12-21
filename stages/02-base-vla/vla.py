@@ -12,6 +12,10 @@ Parts and how they connect:
   state token     Linear(7 -> LM width), one token after the prompt (stage 2b).
   FAST parts      an input embedding of 1,025 rows (1,024 codes and an end token) and a head
                   Linear(LM width -> 1,025) on the LM's last layer (stage 2b, training only).
+  ViT action head stage 2b: attention pooling over the vision encoder's patch features, then an
+                  MLP, predicting the normalised 8 x 7 action chunk with an l1 loss (pi-1,
+                  section 3.1: an action loss on the vision encoder itself). It sees the image
+                  only, and its gradient reaches the vision encoder and nothing else.
   action expert   one layer per LM layer (28 for Qwen3, 40 for Granite), width 1,024, 16 query
                   heads of size 128 and as many key-value heads as the LM. Each layer's attention
                   reads the keys and values of the LM layer at the same depth, side by side with
@@ -21,7 +25,8 @@ Parts and how they connect:
 
 Knowledge insulation. The LM's keys and values are taken from inside its attention by forward
 hooks and detached before the action expert reads them, so the flow loss never reaches the LM,
-the projector or the vision encoder. The LM learns about actions only from the FAST loss.
+the projector or the vision encoder. The LM learns about actions only from the FAST loss. The ViT
+action head sits beside the LM, on the vision encoder's output, so it leaves this untouched.
 
 What the action expert reads, exactly. For each LM layer it takes the keys after the LM's own
 key norm (Qwen3 has one; Granite has none) and before the position rotation, and the values.
@@ -235,6 +240,29 @@ class ActionExpert(nn.Module):
         return self.action_out(self.norm(x))
 
 
+# ---------- The direct action loss on the vision encoder (pi-1, section 3.1) ----------
+class VitActionHead(nn.Module):
+    """Predicts the normalised action chunk from the vision encoder's patch features alone: one
+    learned query attends over the 256 patch features (attention pooling, as in SigLIP's own
+    pooling head), then LayerNorm and an MLP give CHUNK x ACT_DIM numbers."""
+
+    def __init__(self, width, heads=8, hidden=1024):
+        super().__init__()
+        self.query = nn.Parameter(torch.randn(1, 1, width) * 0.02)
+        self.attn = nn.MultiheadAttention(width, heads, batch_first=True)
+        self.norm = nn.LayerNorm(width)
+        self.mlp = nn.Sequential(nn.Linear(width, hidden), nn.GELU(), nn.Linear(hidden, CHUNK * ACT_DIM))
+        # Start near the zero action, the middle of the normalised range. Small, not zero, weights:
+        # a zero last layer would pass no gradient back to the pooling or the vision encoder.
+        nn.init.normal_(self.mlp[-1].weight, std=0.01)
+        nn.init.zeros_(self.mlp[-1].bias)
+
+    def forward(self, feats):
+        q = self.query.expand(feats.shape[0], -1, -1).to(feats.dtype)
+        pooled, _ = self.attn(q, feats, feats, need_weights=False)
+        return self.mlp(self.norm(pooled[:, 0])).view(-1, CHUNK, ACT_DIM)
+
+
 # ---------- The whole model ----------
 class VLA(nn.Module):
     """stage "2a": vision encoder, projector, LM. stage "2b": also the state token, the FAST parts
@@ -251,6 +279,8 @@ class VLA(nn.Module):
             self.fast_embed = nn.Embedding(FAST_CLASSES, H)
             self.fast_head = nn.Linear(H, FAST_CLASSES)
             self.expert = ActionExpert(lm.n_layers, expert_width, expert_heads, lm.kv_heads, lm.head_dim, expert_mlp)
+            vw = vision.config.hidden_size
+            self.vit_head = VitActionHead(vw, heads=8 if vw % 8 == 0 else 1)
 
     # -- parameter groups
     def parts(self) -> dict:
@@ -263,7 +293,8 @@ class VLA(nn.Module):
         if self.action_parts:
             d.update(state=list(self.state_lm.parameters()),
                      fast=list(self.fast_embed.parameters()) + list(self.fast_head.parameters()),
-                     expert=list(self.expert.parameters()))
+                     expert=list(self.expert.parameters()),
+                     vit_head=list(self.vit_head.parameters()))
         n_all = sum(1 for _ in self.parameters())
         assert sum(len(v) for v in d.values()) == n_all, "a parameter is in no group, or in two"
         return d
@@ -293,11 +324,15 @@ class VLA(nn.Module):
         return rms
 
     # -- the LM's input
-    def image_tokens(self, images, train_vision=True):
+    def vision_features(self, images, train_vision=True):
+        """SigLIP's patch features [B, 256, width]. train_vision=False runs it without a graph, so
+        nothing reaches it and its activations are not kept."""
         ctx = contextlib.nullcontext() if train_vision else torch.no_grad()
         with ctx:
-            feats = self.vision(pixel_values=prepare_image(images)).last_hidden_state
-        return self.projector(feats)
+            return self.vision(pixel_values=prepare_image(images)).last_hidden_state
+
+    def image_tokens(self, images, train_vision=True):
+        return self.projector(self.vision_features(images, train_vision))
 
     def lm_inputs(self, b, train_vision=True, img=None):
         """Word vectors, with the 64 image tokens at positions 1 ... 64, the state token and the
@@ -322,8 +357,12 @@ class VLA(nn.Module):
         s, correct = word_ce(self.lm, h[sel], b["text_tgt"][sel])
         return dict(text_sum=s, text_n=int(sel.sum()), text_correct=correct)
 
-    def robot_loss(self, b, generator, train_vision=True, insulate=True):
-        emb = self.lm_inputs(b, train_vision)
+    def robot_loss(self, b, generator, train_vision=True, insulate=True, vit=True):
+        """FAST and flow terms, and (vit=True) the ViT action head's l1 term: the summed absolute
+        error over the valid chunk steps, averaged over the 7 action numbers (vit_sum; its count
+        is flow_n). One vision pass feeds both the projector and the head."""
+        feats = self.vision_features(b["image"], train_vision)
+        emb = self.lm_inputs(b, img=self.projector(feats))
         h, kv = self.lm(emb, b["attn"], b["pos"], capture=True)
         sel = b["fast_tgt"] >= 0
         out = dict(fast_n=int(sel.sum()))
@@ -333,6 +372,12 @@ class VLA(nn.Module):
         out["fast_correct"] = int((logits.argmax(-1) == tgt).sum())
         ctx = self.expert.context(kv, b["pos"], b["read_mask"], self.lm.rope, insulate=insulate)
         out.update(self.flow_terms(ctx, b, generator))
+        if vit:
+            pred = self.vit_head(feats).float()
+            err = (pred - b["actions"].float()).abs().mean(-1)
+            out["vit_sum"] = (err * b["action_mask"].float()).sum()
+        else:
+            out["vit_sum"] = h.sum() * 0
         return out
 
     def flow_terms(self, ctx, b, generator):

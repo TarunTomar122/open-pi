@@ -1,5 +1,7 @@
 # Architecture
 
+**Changed on 21 December 2026.** Stage 2 follows π1's joint recipe ([decisions.md](decisions.md), section 8). Stage 2a is now 2,000 steps that only connect the LM to the image, with the vision encoder fixed; its gate compares with a projector-only baseline. Stage 2b is the joint run: image-text on every step at weight 0.1, the vision encoder training from step 300, and a new ViT action head that puts an ℓ1 action loss directly on the vision encoder (sections 1.2, 6.1, 6.3, 6.4, 6.6 and 11).
+
 **Changed again on 20 December 2026.** Stage 2 now starts with stage 2a, about 7,000 image-text-only steps that teach the language model to read images, followed by a gate, before robot training (stage 2b) begins. The image-text data grows to about 0.9 million examples, about half of them grounding (sections 2.1, 6.3 and 6.4).
 
 **Changed on 20 December 2026.** The stage-2 model is now a text-only language model (`Qwen/Qwen3-1.7B-Base`), a pretrained vision encoder (`google/siglip2-large-patch16-256`) joined to it by a new projector, and the same action expert as before: about 2.5B parameters in all. The vision encoder is fine-tuned with the action losses, so the old stage 6 (action training for an image encoder) is merged into stage 2, and the old stage 7 is now stage 6. Stage 2 trains one model; the comparison without knowledge insulation and every other paired control run are dropped for now. The small first design (SmolVLM2-500M) is dropped as a fallback. The previous designs are in the git history. The reasons are in [decisions.md](decisions.md), section 3.
@@ -153,6 +155,7 @@ flowchart LR
 | **Projector** [ours] | norm over 1,024 (2,048); Linear(4,096 → 4,096); Linear(4,096 → 2,048), the shape of Qwen3-VL's merger | **25,174,016** [est] |
 | State input into the LM [ours] | Linear(7 → 2,048) | 16,384 |
 | FAST input embedding and FAST head [ours] | 1,025 × 2,048, and Linear(2,048 → 1,025) | 4,199,425 |
+| ViT action head [ours] (stage 2b) | a learned query (1,024), attention over the patch features (4 × 1,024 × 1,024 with biases), LayerNorm (2,048), MLP(1,024 → 1,024 → 56) | 5,308,472 |
 
 **The action expert, our estimate.** The paper gives 28 layers, width 1,024 and 16 heads [src: arXiv 2610.19825, from our notes]. Two more sizes are our choices: the attention uses the LM's shapes (16 query heads and 8 key and value heads of size 128), so the action expert can read the LM's keys and values directly; and the MLP is 3,072 wide, three times the width, which is the LM's own ratio [ours]. The paper's MLP size is not in our notes [check].
 
@@ -171,13 +174,14 @@ With an MLP four times the width it would be about 0.53B [est].
 
 | Part | Parameters | Trains in | Source |
 |---|---|---|---|
-| Language model layers and final norm | 1,409.4M | stage 2 (after step 1,000) and stage 4 | [src: files] |
+| Language model layers and final norm | 1,409.4M | stage 2a (after step 400), stage 2b (after step 1,000) and stage 4 | [src: files] |
 | Word table (also the output head) | 311.2M | never [ours] | [src: files] |
-| Vision encoder | 303.4M | stage 2 (after step 1,000), at a low learning rate | [est from files] |
+| Vision encoder | 303.4M | stage 2b (after step 300), at a low learning rate; fixed in stage 2a | [est from files] |
 | Projector | 25.2M | stage 2 | [ours; est] |
 | State input and FAST parts | 4.2M | stages 2 and 4 | [ours] |
+| ViT action head | 5.3M | stage 2b, training only | [ours; counted by `vla.count_parts`] |
 | Action expert | 443.6M | stages 2 to 5 | [est] |
-| **Base model at the end of stage 2** | 1,720.6 + 303.4 + 25.2 + 4.2 + 443.6 | **about 2,497M ≈ 2.5B** | [est] |
+| **Base model at the end of stage 2** | 1,720.6 + 303.4 + 25.2 + 4.2 + 443.6 + 5.3 | **about 2,502M ≈ 2.5B** | [est] |
 | Video modules (section 7.3) | 3.7M | stage 3, training only | [ours; est] |
 | Rank and source-tag inputs (section 9.4) | 0.27M | stage 5 | [ours; est] |
 | Value model, version 1 (section 9.2) | about 4.4M | stage 5, training only | [ours; est] |
@@ -265,7 +269,7 @@ Qwen3 is a text model with one position number per token, rotated into the queri
 The data choices are fixed in [decisions.md](decisions.md), section 2, and described in [data.md](data.md). In short:
 
 - **Robot data:** BridgeData V2 in the copy `IPEC-COMMUNITY/bridge_orig_lerobot`, camera `image_0` only, 256 × 256, 5 frames per second [dec]. Only episodes with a written instruction, about 1.31 million frames before the splits [dec]. 4% of episodes are kept for validation and three whole scenes are held out [dec].
-- **Image-text data (stage 2):** about 0.9 million examples in five groups: 250,000 Bridge grounding questions built from the ECoT labels (object lists, boxes, gripper points, gripper traces), 200,000 Visual Genome boxes and points, about 127,000 spatial examples (100,000 SAT questions, VSR, and about 26,000 CLEVR images), VQAv2, A-OKVQA and Visual7W on about 114,000 images, and 200,000 Localized Narratives captions [dec]. Every web image is resized to 256 × 256 with a plain resize, the same size as the robot frames [ours; data.md, P12].
+- **Image-text data (stage 2):** about 0.9 million examples in five groups: 250,000 Bridge grounding questions built from the ECoT labels (object lists, boxes, gripper points, gripper traces), 200,000 Visual Genome boxes and points, about 127,000 spatial examples (100,000 SAT questions, VSR, and about 26,000 CLEVR images), VQAv2, A-OKVQA and Visual7W on about 114,000 images, and 200,000 Localized Narratives captions [dec]. Since 21 December, stage 2 leaves out Visual Genome and SAT, and the Bridge grounding set grows towards about 2 million questions (section 6.3). Every web image is resized to 256 × 256 with a plain resize, the same size as the robot frames [ours; data.md, P12].
 - **Statistics** for normalisation and the FAST tokenizer are fitted on the training split only [ours].
 - **Images:** the 256 × 256 frame goes to the vision encoder unchanged [dec]. Its pixel scaling follows the checkpoint's own processor [check: read `preprocessor_config.json` and match it exactly].
 - **One function** prepares images in the training loader and in the simulator client [dec]. starVLA uses two different resize calls [src: starVLA code]. We avoid that.
@@ -306,7 +310,7 @@ Each stage after stage 2 is **one fine-tune** that starts from the previous stag
 
 On one card the base form leaves about 12 GB of 48 for activations. The pilot (section 4) confirmed that a same-size stand-in trains on one card only with activations recomputed, at a micro-batch of 32. FSDP over several cards would remove most of that pressure [est].
 
-**Time.** At the pilot's 15.7 examples a second on one 48 GB card [measured on a stand-in with random data], stage 2a's 7,000 × 256 = 1.79 million image-text examples take at most about 32 hours per language model (they skip the action expert, so they should be faster), and a stage-2b run of 5,000 × 256 = 1.28 million examples takes about 23 hours, 20,000 steps about 3.8 days and 50,000 steps about 9.4 days [est: arithmetic]. Each later fine-tune of 4,000 × 128 = 512,000 examples takes about 3 to 8 hours, from the pilot's speeds with parts frozen [est]. The pilot ran without real data loading, without the image-text steps and with the old vision encoder, so real training will be somewhat slower. Four cards are not measured [dec].
+**Time.** At the pilot's 15.7 examples a second on one 48 GB card [measured on a stand-in with random data], stage 2a's 2,000 × 256 = 512,000 image-text examples take at most about 9 hours per language model (they skip the action expert and the vision encoder's backward pass, so they should be faster), and a stage-2b run of 5,000 × 256 = 1.28 million robot examples takes about 23 hours, 20,000 steps about 3.8 days and 50,000 steps about 9.4 days, plus 30% to 100% for the image-text batch that now comes on every step [est: arithmetic; decisions.md, section 1]. Each later fine-tune of 4,000 × 128 = 512,000 examples takes about 3 to 8 hours, from the pilot's speeds with parts frozen [est]. The pilot ran without real data loading, without the image-text steps and with the old vision encoder, so real training will be somewhat slower. Four cards are not measured [dec].
 
 ---
 
@@ -413,7 +417,7 @@ Stage 1 does not use the stage-2 model. It runs on an 11 GB card.
 
 ### 6.1 What is built
 
-The LM (Qwen3-1.7B-Base), the vision encoder (SigLIP 2 L/16-256), the projector, the action expert (section 1.5), the state inputs and the FAST parts [dec]. Stage 2 runs in two parts [dec]. **Stage 2a** trains the vision encoder, projector and LM on image-text data alone, so the LM learns to read images before it sees robot data. **Stage 2b** starts from the stage-2a checkpoint, adds the action expert, the state inputs and the FAST parts, and trains everything together on robot data with image-text co-training. KI is on from the start of stage 2b [dec].
+The LM (Qwen3-1.7B-Base), the vision encoder (SigLIP 2 L/16-256), the projector, the action expert (section 1.5), the state inputs, the FAST parts and the ViT action head [dec]. Stage 2 runs in two parts, following π1's joint recipe ([decisions.md](decisions.md), section 8) [dec]. **Stage 2a** ("connect") trains the projector and then the LM on image-text data alone, with the vision encoder fixed, so the LM learns to read the image tokens before it sees robot data. **Stage 2b**, the joint run, starts from the stage-2a checkpoint, adds the action expert, the state inputs, the FAST parts and the ViT action head, and trains everything together on robot data and image-text data from its first step; the vision encoder joins after a short warm-up and learns first from actions. KI is on from the start of stage 2b [dec].
 
 ### 6.2 How the parts attach
 
@@ -424,51 +428,54 @@ The LM (Qwen3-1.7B-Base), the vision encoder (SigLIP 2 L/16-256), the projector,
 - **State input into the action expert** [ours]. Under KI the LM's state token is trained only through token losses, so Linear(7 → 1,024)(state) is also added to each action token.
 - **FAST parts** [ours]: an input embedding with 1,025 rows (1,024 codes plus an end token) and a separate head Linear(2,048 → 1,025) on the LM's last layer. This leaves the 151,936-word table untouched.
 - **FAST tokenizer:** fitted on normalised chunks from the training split, vocabulary 1,024 [copied: miniVLA on Bridge, [paper](https://arxiv.org/abs/2608.10484)], starting from the public `physical-intelligence/fast` tokenizer. Chunks longer than 32 codes are dropped from the FAST loss and their share is logged [ours].
+- **ViT action head** [ours, after π1 section 3.1]: one learned query attends over SigLIP's 256 patch features, then LayerNorm and an MLP(1,024 → 1,024 → 56) predict the normalised 8 × 7 action chunk from the image alone, with an ℓ1 loss over the valid chunk steps. π1 trains its vision encoder with an ℓ1 action-prediction loss among its own objectives. The head reads the encoder's output, not the projector's, so the loss shapes the encoder itself and not the LM's input. Its gradient reaches only the head and the vision encoder; the KI path between the action expert and the LM is untouched. Weight 0.25, `--vit-action-loss-weight` (0 turns it off) [dec; weight ours].
 - **Reference for KI:** LeRobot's `fineart_vla` stops the gradient on the VLM's keys and values for the action queries and adds FAST and text losses on the VLM. Our mask and gradient tests are checked against it [dec].
 
 ### 6.3 Co-training with image-text data
 
-- **Stage 2a:** image-text examples only, at full weight, about two passes over the mix (section 6.4) [dec].
-- **Stage 2b:** every other optimiser step adds a batch of image-text examples to the robot batch. On those steps the next-token loss on answer and caption tokens is added with weight 0.1 [copied: NEO-VLA, Section 4.3; untested for us; NEO-VLA tested it only on a model that could already see].
+- **Stage 2a:** image-text examples only, at full weight, 2,000 steps (section 6.4) [dec].
+- **Stage 2b:** every optimiser step adds a batch of image-text examples to the robot batch, and the next-token loss on answer and caption tokens is added with weight 0.1 [weight copied: NEO-VLA, Section 4.3]. That is about 1:10 between grounding and action loss, the best of ST4VLA's ratios (1:1 47.2, 1:10 71.7, 1:20 68.3); the old every-other-step mode was about 1:20 and stays available as `--text-every 2` [dec; decisions.md, section 8].
 - The mix ([data.md](data.md), step P12): A, Bridge grounding, 250,000 (object lists, boxes, gripper points and five-point gripper traces on our own `train` frames); B, Visual Genome boxes and points, 200,000; C, spatial (SAT, VSR, CLEVR); D, VQA (VQAv2, A-OKVQA, Visual7W); E, Localized Narratives captions, 200,000 [dec].
-- In stage 2b the groups are drawn with shares A 40%, B 20%, C 10%, D 15%, E 15% [dec; our choice]. A batch of 256 on every other step over 20,000 steps is about 2.6 million draws, about 3 passes over the mix [our arithmetic].
+- The mixes are one table, `MIXES` in `imagetext_loader.py` [dec; shares ours]. Stage 2a: A 40%, D 30%, E 30%. Stage 2b: A 60%, the small spatial sets VSR and CLEVR 15%, D 13%, E 12%. Visual Genome (B) and SAT are left out of both: VLM4VLA found generic image-text tuning did nothing for control, and the gate needs neither. Within a bucket every record is drawn equally often, however many D7 shards it comes from, so the Bridge grounding set can grow to about 2 million questions without changing its share. A batch of 256 on every step over 20,000 steps is about 5.1 million draws [our arithmetic].
 - The stage-2a checks (held-out VQAv2 accuracy and Bridge box IoU) are rerun at every saved checkpoint of stage 2b. If either drops by more than 5 points, the image-text weight is raised from 0.1 to 0.3 [dec].
 - Box and gripper answers are in the mix. That is safe for stage 4, which trains and tests only `Subtask:` text; a later stage that wrote boxes or gripper positions as thinking text would need the trace questions held back [dec].
 - Why: the LM has never seen an image. The image-text loss teaches it to read the projector's tokens and keeps its ability to write text, which stage 4 needs. NEO-VLA reports that after action-only training its model "cannot produce valid text", while its co-trained model kept its understanding scores within 1.5 points [src: NEO-VLA, from the research notes]. Those were two different runs of a different design, so this is a reason, not a prediction.
 
 ### 6.4 Losses and schedule
 
-**Stage 2a** [dec; our choice]:
+**Stage 2a, "connect"** [dec; our choice; [decisions.md](decisions.md), section 8]:
 
-| Part | Steps 0 to 500 | After step 500 | Source |
+| Part | Steps 0 to 399 | From step 400 | Source |
 |---|---|---|---|
 | Projector | 1e-4 | 1e-4, constant | [copied: starVLA config; SimVLA 2.0] |
-| LM layers and final norm | frozen | 2e-5 | [copied: LLaVA-1.5's language-model rate; our choice for a text-only start] |
-| Vision encoder | frozen | 0.1 × 1e-4 = 1e-5 | [ours] |
+| LM layers and final norm | frozen | rises over 200 steps to 2e-5, then constant | rate [copied: LLaVA-1.5's language-model rate]; ramp [ours] |
+| Vision encoder | frozen | frozen | [dec: VLM4VLA Table 4; Prismatic, PaliGemma, BitVLA] |
 | Word table | frozen | frozen | [ours] |
 
-- Loss: CE_text on answer and caption tokens, weight 1. About 7,000 steps × batch 256 = 1.79 million examples, about two passes over the mix: Prismatic found one pass "severe underfitting" and gains up to two (Section 4.4, Fig. 10) [src: research notes].
-- The 500-step projector-only start is a cheap guard. It is not the long alignment stage that Prismatic found unnecessary [ours].
+- Loss: CE_text on answer and caption tokens, weight 1. 2,000 steps × batch 256 = 512,000 examples, close to LLaVA-1.5's 558,000-example alignment stage [dec]. The vision encoder runs without a graph, so 2a is cheaper per step than before.
+- At step 400 the projector alone has trained. `train.py` scores the gate on that model (the same held-out questions as the final gate, with and without shuffled images), writes the scores to `gate-baseline.json` and the weights to `baseline.pt`, and only then lets the LM train [ours].
 - It runs for both language models (Qwen3 and Granite). The gate scores are an early comparison of the two [dec].
-- **The gate before stage 2b** (section 6.6, check 6): held-out VQAv2 accuracy at least 60%, Bridge box IoU ≥ 0.5 on at least half of the held-out box questions, and a lower score with shuffled images [dec; thresholds ours].
+- **The gate before stage 2b** (section 6.6, check 6): shuffled images clearly lower, and VQAv2 and the Bridge box score each clearly above the projector-only baseline [dec; thresholds ours].
+- `--recipe old` brings back the schedule of 20 December 2026: about 7,000 steps over every record, the vision encoder joining at step 500 at 1e-5.
 
-**Stage 2b:**
+**Stage 2b, the joint run:**
 
-- **Robot steps:** L = CE_FAST + α · L_flow, with **α = 1** [src: KI paper].
-- **Image-text steps:** the robot loss plus 0.1 · CE_text [copied: NEO-VLA].
+- **Every step:** L = CE_FAST + α · L_flow + 0.25 · L1_ViT + 0.1 · CE_text, with **α = 1** [α src: KI paper; 0.1 copied: NEO-VLA; 0.25 ours]. Robot and image-text batches are both 256.
 
-| Part | Steps 0 to 1,000 | After step 1,000 | Source |
-|---|---|---|---|
-| Action expert, projector, state inputs, FAST parts | 1e-4 | 1e-4, constant | [copied: starVLA config; SimVLA 2.0] |
-| LM layers and final norm | frozen | ramps from 0 to 1e-5 over 2,000 steps, then constant | rate [copied: starVLA; check, section 3.6]; ramp [dec] |
-| Vision encoder | frozen | ramps from 0 to 0.05 × 1e-4 = 5e-6 over 2,000 steps, then constant (1e-5 if 0.1 is chosen) | [copied: SimVLA 2.0, Table 12 and code] |
-| Word table | frozen | frozen | [ours] |
+| Part | Steps 0 to 299 | Steps 300 to 999 | From step 1,000 | Source |
+|---|---|---|---|---|
+| Action expert, projector, state inputs, FAST parts, ViT action head | 1e-4 | 1e-4 | 1e-4, constant | [copied: starVLA config; SimVLA 2.0] |
+| Vision encoder | frozen | rises over 500 steps to 5e-6, then constant | 5e-6 | rate [copied: SimVLA 2.0, Table 12 and code]; start [dec; ours] |
+| LM layers and final norm | frozen | frozen | rises from 0 to 1e-5 over 2,000 steps, then constant | rate [copied: starVLA; check, section 3.6]; ramp [dec] |
+| Word table | frozen | frozen | frozen | [ours] |
 
-- During the frozen start the projector learns only from the FAST loss and the image-text loss, passed back through the frozen LM, because KI stops the flow loss before it reaches the LM.
-- No long projector-only stage: Prismatic found it unnecessary, Molmo skips it, and π1 describes none [src: research notes]. Stage 2a's 500 projector-only steps are the only exception.
+- The vision encoder waits 300 steps so that the heads which pass gradient into it (the FAST head through the LM, and the ViT action head) have left their random starts first. Its first changes then come from actions and the joint loss [dec].
+- While the LM is frozen, the projector and the vision encoder learn from the FAST loss and the image-text loss passed back through the frozen LM, and the encoder also from the ViT action head; KI stops the flow loss before it reaches the LM.
+- No long projector-only stage: Prismatic found it unnecessary, Molmo skips it, and π1 describes none [src: research notes]. Stage 2a's 400 projector-only steps are the only exception, and they also give the gate its baseline.
 - AdamW (0.9, 0.95), weight decay 0, clipping 1.0 [copied: SimVLA 2.0; starVLA uses the same].
 - **5,000 steps × batch 256** of stage 2b for the go/no-go run, counted from the start of stage 2b, then the same run continues to 20,000 to 50,000 steps or more, with the learning rate constant after the ramp so nothing is wasted [dec].
 - bf16 mixed precision, one to four 48 GB cards on one machine with FSDP, chained jobs that resume across the two-day limit [dec].
+- `--recipe old` brings back the old 2b: image-text on every other step with the old mix, the vision encoder ramping with the LM from step 1,000, no ViT head loss.
 
 **Run time:** one LM pass over the prefix (about 85 tokens), 10 Euler steps of the action expert on the stored keys and values, then execute part of the chunk. FAST tokens are never generated at run time.
 
@@ -490,14 +497,15 @@ A training lever switched on mid-run is a before-and-after check, not a controll
 ### 6.6 Checks that must pass
 
 1. **The step-0 tests** of section 3.5.
-2. **KI gradient test.** A backward pass on L_flow alone leaves every LM, projector and vision-encoder gradient empty or exactly 0. One on CE_FAST alone leaves every action-expert gradient exactly 0.
+2. **KI gradient test.** A backward pass on L_flow alone leaves every LM, projector, vision-encoder and ViT-head gradient empty or exactly 0. One on CE_FAST alone leaves every action-expert and ViT-head gradient exactly 0. One on L1_ViT alone reaches only the ViT head and the vision encoder.
 3. **Mask tests.** Changing the FAST token ids leaves the action expert's output bit-identical. Changing the noisy actions leaves the LM's logits bit-identical.
-4. **FAST round trip.** decode(encode(chunk)) has a maximum normalised error below 0.02 on 10,000 validation chunks [ours].
+4. **FAST round trip.** decode(encode(chunk)) has a maximum normalised error below 0.02 on 10,000 validation chunks [ours]. Waived on 21 December for scale 10 (largest error 0.116 on 5,000 chunks), because finer scales put most chunks over the 32-code cap ([decisions.md](decisions.md), section 8).
 5. **Agreement with `fineart_vla`** on the mask for action queries.
-6. **The LM reads images: the stage-2a gate, before stage 2b starts** [dec; thresholds ours]. On held-out questions ([data.md](data.md), P12): VQAv2 exact-match accuracy at least 60% (a language model without the image is thought to score about 44% [check]); on the held-out Bridge box questions, IoU ≥ 0.5 between the predicted and the labelled box on at least half; and both scores drop when each image is swapped for another question's image. If it fails, stage 2a trains longer. The same scores are tracked through stage 2b (section 6.3).
-7. **The LM keeps its text.** Next-token loss on a small held-out set of plain text is logged before and during training [ours].
-8. **Offline.** Validation flow loss and chunk error beat stage 1 on the same held-out episodes.
-9. **Go/no-go [dec].** After the first 5,000 steps of stage 2b the model scores about 15% or more on the practice layouts. If not, the cause is found and it trains for longer, decided from validation loss and practice layouts, never from test scores.
+6. **The LM reads images: the stage-2a gate, before stage 2b starts** [dec; thresholds ours; [decisions.md](decisions.md), section 8]. On held-out questions ([data.md](data.md), P12) the gate measures VQAv2 exact match and the share of Bridge box questions with IoU ≥ 0.5, with real and with shuffled images. It passes if (a) for both, the real-image score beats the shuffled one by at least max(2 points, 3 standard errors of the difference), and (b) both rise over the projector-only baseline of step 400 by at least max(5 points, 3 standard errors). The absolute numbers and the old bars (VQAv2 ≥ 60%, half of the boxes) are still reported. If it fails, stage 2a trains longer. The same scores are tracked through stage 2b (section 6.3).
+7. **Who trains.** In stage 2a the vision encoder's weights stay bit-identical; in stage 2b they stay bit-identical through the warm-up and change after it [ours; smoke_test.py].
+8. **The LM keeps its text.** Next-token loss on a small held-out set of plain text is logged before and during training [ours].
+9. **Offline.** Validation flow loss and chunk error beat stage 1 on the same held-out episodes.
+10. **Go/no-go [dec].** After the first 5,000 steps of stage 2b the model scores about 15% or more on the practice layouts. If not, the cause is found and it trains for longer, decided from validation loss and practice layouts, never from test scores.
 
 **Later, if wanted:** starting the vision encoder from CAIP's action-trained SigLIP 2 L/16 weights (`yuvansharma/caip-vitl256`, MIT), which were trained on human hand video, not Bridge [src: research notes]; the KI-off comparison and more seeds as ablations.
 
@@ -638,8 +646,8 @@ Each value's source flag is in its stage section. All times are estimates and no
 |---|---|---|---|---|---|---|---|
 | 0 pilot | Base (stand-in) | five settings (section 4) | | a few hundred | | 48 GB and 11 GB | done |
 | 1 | Tiny | everything | 1e-4, ResNet 1e-5 | 5,000 × 256 | L_flow | 11 GB | 3 to 10 hours |
-| 2a | Base without the action parts | projector from step 0; LM and vision encoder after step 500; never the word table | projector 1e-4, LM 2e-5, vision 1e-5 | about 7,000 × 256 | CE_text | one to four 48 GB | at most about 32 hours on one card (stand-in speed), per language model |
-| 2b | Base | new parts from step 0; LM and vision encoder after step 1,000; never the word table | new parts 1e-4, LM 1e-5, vision 5e-6 to 1e-5 | 5,000 × 256, then to 20,000 to 50,000+ | CE_FAST + L_flow (+ 0.1 · CE_text on every other step, 0.3 if the image checks drop) | one to four 48 GB | about 23 hours per 5,000 steps on one card (stand-in speed) |
+| 2a | Base without the action parts | projector from step 0; LM from step 400; vision encoder never; never the word table | projector 1e-4, LM 2e-5 | 2,000 × 256 | CE_text | one 71 GB slice or 48 GB card | about 2.5 to 4.5 hours on a 71 GB GPU slice, at most about 9 hours on a 48 GB card, per language model |
+| 2b | Base | new parts and ViT head from step 0; vision encoder from step 300; LM from step 1,000; never the word table | new parts 1e-4, LM 1e-5, vision 5e-6 | 5,000 × 256, then to 20,000 to 50,000+ | CE_FAST + L_flow + 0.25 · L1_ViT + 0.1 · CE_text on every step (0.3 if the image checks drop) | one to four 48 GB | about 30 to 45 hours per 5,000 steps on one card (stand-in speed) |
 | 3 | Fine-tune E | action expert, video modules | 1e-4 | 4,000 × 128 | L_flow + 0.1 · L_video | 48 GB | 3 to 8 hours |
 | 4 | Fine-tune L | LM layers, FAST parts, action expert | LM 1e-5, action expert 1e-4 | 4,000 × 128 | L_flow + CE_FAST + 0.8 · CE_text | 48 GB | 3 to 8 hours |
 | 5 value heads | small head | head only | 1e-4 | 3,000 × 128 | CE on two-hot | 11 GB | a few hours |
@@ -657,13 +665,13 @@ The π1 column follows the π1 technical report.
 | Design element | π1 | This project | Why we differ |
 |---|---|---|---|
 | Language model | Qwen3 8B, text only at the start | Qwen3-1.7B-Base, text only at the start | Compute. Same family, about a fifth of the size. |
-| Vision encoder | ViT-g/16 trained from scratch with captioning, action, grounding and depth losses | SigLIP 2 L/16-256, pretrained, fine-tuned with the action losses and image-text co-training | A from-scratch encoder would need far more data than we have. |
-| Joining vision to the LM | Trained jointly; no alignment step described | A new 2 × 2 merging projector; stage 2a, about 7,000 image-text-only steps (the first 500 for the projector alone), then a 1,000-step frozen start for the action parts | Every text-only LM turned into a working vision-language model in the papers we read had a separate image-text stage first; our data is far smaller than π1's. |
+| Vision encoder | ViT-g/16 trained from scratch with captioning, action, grounding and depth losses | SigLIP 2 L/16-256, pretrained, fine-tuned in stage 2b with the action losses, a direct ℓ1 action head (π1's action loss) and image-text co-training | A from-scratch encoder would need far more data than we have. |
+| Joining vision to the LM | Trained jointly; no alignment step described | A new 2 × 2 merging projector; stage 2a, 2,000 image-text-only steps with the vision encoder fixed (the first 400 for the projector alone); then the joint run, in which vision and action train together | A short connecting step first, because our LM is small and our image-text data far smaller than π1's; the vision encoder learns in the joint run, as in π1 |
 | Cameras and history | Several cameras, the current view plus earlier ones | One fixed camera, current frame only | Bridge's fixed view. |
 | Robot state | In the input sequence | One LM token, plus a projection added to the action tokens | Under KI the LM token alone is trained only through token losses. |
 | Action network | From scratch, separate weights, reads the LM's keys and values | The same pattern at about 0.44B: 28 layers, width 1,024 | Sizes copied from arXiv 2610.19825. |
 | Knowledge insulation | Yes | Yes, from the start | Same. |
-| Vision-language data during robot training | Internet data and human video | About 0.9 million image-text examples, half of them grounding: alone in stage 2a, then on every other step at weight 0.1 in stage 2b | Budget. |
+| Vision-language data during robot training | Internet data and human video | About 0.9 million image-text examples, growing to about 2.6 million as the Bridge grounding set grows: alone in stage 2a, then on every step at weight 0.1 in stage 2b, 60% of it Bridge grounding | Budget. |
 | Coarse action tokens | Yes (tokenizer not stated) | FAST, vocabulary 1,024, with a separate head | Nearest open choice. |
 | Action chunk | Not stated | Start with 8, execute 4, at 5 Hz; tuned on practice layouts | Bridge and the SimplerEnv protocol. |
 | Video targets | Future latents from a frozen Wan VAE | Wan 2.1 latents of t+5 and t+10, single frames, 128 tokens | Bridge runs at 5 frames per second. |
@@ -698,7 +706,7 @@ The action expert and the projector are the largest new pieces.
 |---|---|---|---|
 | 1 | **A pretrained part is fed something it was not trained on,** or its weights silently failed to load: wrong pixel scaling for the vision encoder, a wrong tokenizer setting for the LM. The run trains, but the pretrained ability is gone. | Stage 2 and everything built on it | The step-0 tests of section 3.5. |
 | 2 | **The LM never learns to read the image tokens,** so actions come only from the state and the prompt. | Stage 2 | Check 6 of section 6.6 (image against blank image); the FAST accuracy curve. |
-| 3 | **Unfreezing damages the vision encoder.** | Stage 2 | The loss around step 1,000; the vision learning rate kept at 0.05 times the base rate. |
+| 3 | **Unfreezing damages the vision encoder.** | Stage 2 | The losses around step 300 of stage 2b, the ViT head's loss against the average-action baseline; the vision learning rate kept at 0.05 times the base rate. |
 | 4 | **Throughput far below the pilot's.** Real data loading, the image-text steps and four-card scaling are not yet measured. | Calendar time | A short timed run with real data before the first long run; checkpoints that resume the data order. |
 | 5 | **A mask or position leak.** Actions see FAST or video tokens, or the value model sees subtask text. The model trains well and fails at test time. | Stages 2 to 5 | Tests on every bold cell of section 1.4; the weight-zero test in stage 3; the step-0 identity in stage 5. |
 | 6 | **A mismatch between training and testing:** gripper polarity, rotation frame, image preparation, aspect ratio, normalisation, or the number of executed steps. | Days of testing and false "no-go" decisions | The pipeline check; the client replay; the aspect-ratio check. |

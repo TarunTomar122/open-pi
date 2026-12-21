@@ -9,10 +9,15 @@ One sample:
   turns    list of (question, answer) pairs about the image; the text loss falls on the answers
   source, group, task, id, split   as in imagetext.py
 
-The stage-2b mix samples the five groups with fixed shares (decisions.md, section 4).
-group_weights() gives one weight per record so that a weighted sampler (for example
-torch.utils.data.WeightedRandomSampler) draws each group with its share and every record within
-a group equally often.
+The mixes of stages 2a and 2b are the config table MIXES below (decisions.md, section 8). A mix
+gives each bucket (a set of records picked by group and, if needed, by source) a share of the
+draws. mix_weights() gives one weight per record so that a weighted sampler draws each bucket with
+its share and every record within a bucket equally often, however many files the records come
+from. Buckets a mix leaves out get weight 0.
+
+Bridge grounding (D7) can come in any number of Parquet shards in the record format: every file
+matching d7_glob (default records/d7/*.parquet under derived/imagetext) is added to the index's
+rows. A record id that is already there is skipped, so a shard may repeat the first 250,000.
 """
 from __future__ import annotations
 
@@ -27,7 +32,73 @@ from PIL import Image
 
 from common import Paths
 
-STAGE_2B_MIX = dict(A=0.40, B=0.20, C=0.10, D=0.15, E=0.15)   # decisions.md, section 4
+# ---------- The image-text mixes (decisions.md, section 8) ----------
+# A bucket picks records by group (imagetext.py: A Bridge grounding, B Visual Genome, C spatial,
+# D VQA, E captions) and, if given, by source. Within one mix no record may sit in two buckets.
+BUCKETS = {
+    "bridge_grounding": dict(groups=("A",)),                          # D7: objects, boxes, gripper points, traces
+    "visual_genome": dict(groups=("B",)),                             # R15: boxes and points on photos
+    "spatial_small": dict(groups=("C",), sources=("vsr", "clevr")),   # R17: VSR and CLEVR
+    "spatial_sat": dict(groups=("C",), sources=("sat",)),             # R16: SAT, generic spatial QA on synthetic rooms
+    "spatial": dict(groups=("C",)),                                   # all of C (the old mixes)
+    "vqa": dict(groups=("D",)),                                       # R13 VQAv2, R17 A-OKVQA and Visual7W
+    "captions": dict(groups=("E",)),                                  # R14 Localized Narratives
+    "robot_grounding": dict(groups=("F",)),                           # varied robot and simulated scenes; no share yet
+}
+# Shares of the draws. "2a" and "2b" are the defaults; the "-old" rows are the schedule of
+# 20 December 2026 (2a-old: every training record equally often, all groups).
+MIXES = {
+    "2a": dict(bridge_grounding=0.40, vqa=0.30, captions=0.30),
+    "2b": dict(bridge_grounding=0.60, spatial_small=0.15, vqa=0.13, captions=0.12),
+    "2a-old": "records",
+    "2b-old": dict(bridge_grounding=0.40, visual_genome=0.20, spatial=0.10, vqa=0.15, captions=0.15),
+}
+STAGE_2B_MIX = dict(A=0.40, B=0.20, C=0.10, D=0.15, E=0.15)   # the old 2b shares by group, for group_weights()
+D7_GLOB = "records/d7/*.parquet"
+COLUMNS = ["id", "source", "group", "task", "split", "turns", "image_tar", "image_offset", "image_size"]
+
+
+def bucket_mask(rec, bucket: str) -> np.ndarray:
+    b = BUCKETS[bucket]
+    m = np.isin(rec.group, b["groups"])
+    if "sources" in b:
+        m &= np.isin(rec.source, b["sources"])
+    return m
+
+
+def mix_weights(rec, mix) -> np.ndarray:
+    """One sampling weight per record of rec (an ImageTextRecords). mix: a name in MIXES or a dict
+    {bucket: share}. A bucket's share is spread evenly over its records; buckets with no records
+    are left out and the other shares scaled up; the weights sum to 1. The string "records" gives
+    every record the same weight."""
+    mix = MIXES[mix] if isinstance(mix, str) else mix
+    if mix == "records":
+        return np.full(len(rec), 1.0 / len(rec))
+    w = np.zeros(len(rec), np.float64)
+    seen = np.zeros(len(rec), bool)
+    masks = {}
+    for name in mix:
+        m = masks[name] = bucket_mask(rec, name)
+        if (m & seen).any():
+            raise ValueError(f"bucket {name} overlaps another bucket of the mix")
+        seen |= m
+    total = sum(mix[n] for n, m in masks.items() if m.any())
+    if total <= 0:
+        raise ValueError(f"no training records in any bucket of the mix {mix}")
+    for n, m in masks.items():
+        if m.any():
+            w[m] = mix[n] / total / m.sum()
+    return w
+
+
+def mix_counts(rec, mix) -> dict:
+    """Records per bucket and the share each bucket really gets (after empty buckets drop out)."""
+    mix = MIXES[mix] if isinstance(mix, str) else mix
+    if mix == "records":
+        return {"all records": dict(records=len(rec), share=1.0)}
+    w = mix_weights(rec, mix)
+    return {n: dict(records=int(bucket_mask(rec, n).sum()), share=round(float(w[bucket_mask(rec, n)].sum()), 4))
+            for n in mix}
 
 
 class TarReader:
@@ -59,7 +130,7 @@ class ImageTextRecords:
     verified_bridge=False reads the index as it is."""
 
     def __init__(self, split: str = "train", root=None, sources=None, groups=None, tasks=None, index=None,
-                 verified_bridge: bool = True):
+                 verified_bridge: bool = True, d7_glob: str | None = D7_GLOB):
         self.paths = paths = Paths(root)
         t = pq.read_table(index or paths.imagetext / "index.parquet")
         verified = paths.imagetext / "records" / "bridge_verified.parquet"
@@ -67,6 +138,22 @@ class ImageTextRecords:
         if self.bridge_verified:
             v = pq.read_table(verified).select(t.schema.names).cast(t.schema)
             t = pa.concat_tables([t.filter(pc.not_equal(t["source"], "bridge")), v])
+        # Extra Bridge grounding shards (D7): any number of files, added row by row; ids already
+        # present are skipped, so the first copy of a record wins.
+        self.d7_files = sorted(paths.imagetext.glob(d7_glob)) if d7_glob and index is None else []
+        if self.d7_files:
+            t = t.select(COLUMNS)          # a shard needs only the columns the loader reads
+            seen = set(t["id"].to_pylist())
+            parts = [t]
+            for f in self.d7_files:
+                x = pq.read_table(f).select(t.schema.names).cast(t.schema)
+                if set(x["group"].unique().to_pylist()) - {"A"}:
+                    raise ValueError(f"{f.name}: a D7 shard may hold only group A (Bridge grounding) records")
+                keep = np.array([i not in seen for i in x["id"].to_pylist()], bool)
+                x = x.filter(pa.array(keep))
+                seen.update(x["id"].to_pylist())
+                parts.append(x)
+            t = pa.concat_tables(parts)
         mask = pc.equal(t["split"], split)
         for col, keep in (("source", sources), ("group", groups), ("task", tasks)):
             if keep is not None:

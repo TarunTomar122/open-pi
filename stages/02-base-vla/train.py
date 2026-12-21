@@ -22,8 +22,9 @@
 # torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
 # torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
 # ///
-"""Train the stage-2 base model: stage 2a (image-text only) or stage 2b (robot data with
-image-text co-training). docs/architecture.md, sections 6.3 and 6.4.
+"""Train the stage-2 base model: stage 2a (connect: image-text only, vision encoder fixed) or
+stage 2b (the joint run: robot data and image-text together). docs/architecture.md, sections 6.3
+and 6.4; docs/decisions.md, section 8 (stage 2 follows pi-1's joint recipe).
 
 Run from the repo root (--lm qwen3 or --lm granite; the same settings and data for both):
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --fetch       # download the pinned weights, then stop
@@ -33,19 +34,28 @@ Run from the repo root (--lm qwen3 or --lm granite; the same settings and data f
       --init outputs/stage2/s2a-qwen3-1/final.pt
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --smoke      # a laptop test, a minute or so
 
-Stage 2a. Image-text examples only, next-token loss on the answers at weight 1, two passes over
-the training records by default (--passes). Steps 0 to 499: only the projector trains (1e-4);
-then the LM layers (2e-5) and the vision encoder (1e-5) join. The word table never trains.
-Stage 2b. Starts from a stage-2a checkpoint and adds the state token, the FAST parts and the
-action expert. Each step: a robot batch, loss CE_FAST + L_flow; every other step also an
-image-text batch drawn with the group shares A 40%, B 20%, C 10%, D 15%, E 15%, whose answer loss
-is added at weight 0.1 (0.3 with --high-text-weight). Steps 0 to 999: the new parts and the projector train (1e-4), the LM and
-the vision encoder are frozen; then their rates rise linearly from 0 over 2,000 steps to 1e-5
-(LM) and 0.05 x 1e-4 = 5e-6 (vision), then stay constant.
+Stage 2a ("connect"), 2,000 steps. Image-text examples only, drawn with the 2a mix of
+imagetext_loader.MIXES (Bridge grounding 40%, VQA 30%, captions 30%), next-token loss on the
+answers at weight 1. The vision encoder stays fixed for all of 2a. Steps 0 to 399: only the
+projector trains (1e-4). At step 400 the script scores the gate on the projector-only model and
+writes gate-baseline.json (and the weights, baseline.pt); then the LM layers join, their rate
+rising over 200 steps to 2e-5. The word table never trains.
+Stage 2b, the joint run. Starts from a stage-2a checkpoint and adds the state token, the FAST
+parts, the action expert and the ViT action head. Every step: a robot batch, loss CE_FAST +
+L_flow + 0.25 x the ViT head's l1 loss (--vit-action-loss-weight; 0 turns it off), and an
+image-text batch drawn with the 2b mix (Bridge grounding 60%, small spatial sets 15%, VQA 13%,
+captions 12%) whose answer loss is added at weight 0.1 (0.3 with --high-text-weight;
+--text-every 2 for the old every-other-step mode). The new parts and the projector train at 1e-4
+from step 0. The vision encoder is fixed for 300 steps, then its rate rises over 500 steps to
+5e-6. The LM is fixed for 1,000 steps, then its rate rises over 2,000 steps to 1e-5.
+--recipe old brings back the schedule of 20 December 2026 (2a: two passes over all records, the
+vision encoder joining at step 500 at 1e-5; 2b: image-text every other step with the old mix, the
+vision encoder ramping with the LM, no ViT head loss).
 Both: AdamW (0.9, 0.95), weight decay 0, gradient clipping at 1.0, float32 weights with bfloat16
 autocast, activations recomputed in the LM and the vision encoder. Losses are averaged over the
 answer tokens, FAST tokens and valid chunk steps of the whole batch, so splitting a batch into
-micro-batches does not change them.
+micro-batches does not change them; each step's image-text examples are sorted by length before
+they are cut into micro-batches (--no-length-groups turns this off).
 
 What it writes (as stage 1 does):
   <out>/ckpt/latest.pt   weights, optimiser, step, random state. Every --ckpt-every-min minutes,
@@ -84,9 +94,10 @@ sys.path.insert(0, str(HERE))
 import vla as V  # noqa: E402  (puts the stage-0 and stage-1 folders on the path)
 import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
-from batches import Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate, to_device  # noqa: E402
+from batches import (Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate, regroup_by_length,  # noqa: E402
+                     to_device)
 from common import REVISIONS, Paths, n_cpus  # noqa: E402
-from imagetext_loader import STAGE_2B_MIX, ImageTextRecords  # noqa: E402
+from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
 
 sys.path.insert(0, str(V.REPO / "tools"))
@@ -108,16 +119,33 @@ S1T = _stage1_train()
 ResumableOrder, save_checkpoint, trim_metrics = S1T.ResumableOrder, S1T.save_checkpoint, S1T.trim_metrics
 draw_example, fixed_subset, short_val, DIMS = S1T.draw_example, S1T.fixed_subset, S1T._short, S1T.DIMS
 
-DEFAULTS = {   # per stage: docs/architecture.md, section 6.4
-    "2a": dict(lr_new=1e-4, lr_lm=2e-5, lr_vision=1e-5, freeze_steps=500, ramp_steps=0, text_weight=1.0, text_every=1),
-    "2b": dict(lr_new=1e-4, lr_lm=1e-5, lr_vision=0.05 * 1e-4, freeze_steps=1000, ramp_steps=2000, text_weight=0.1,
-               text_every=2),
+# Per recipe and stage: docs/architecture.md, section 6.4, and docs/decisions.md, section 8.
+# freeze_steps / ramp_steps: the LM; vision_freeze_steps / vision_ramp_steps: the vision encoder
+# (-1 = it never trains). steps 0 = --passes over the training records.
+DEFAULTS = {
+    "pi1": {
+        "2a": dict(steps=2000, lr_new=1e-4, lr_lm=2e-5, lr_vision=0.0, freeze_steps=400, ramp_steps=200,
+                   vision_freeze_steps=-1, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a",
+                   vit_action_loss_weight=0.0),
+        "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=5e-6, freeze_steps=1000, ramp_steps=2000,
+                   vision_freeze_steps=300, vision_ramp_steps=500, text_weight=0.1, text_every=1, mix="2b",
+                   vit_action_loss_weight=0.25),
+    },
+    "old": {      # the schedule of 20 December 2026
+        "2a": dict(steps=0, lr_new=1e-4, lr_lm=2e-5, lr_vision=1e-5, freeze_steps=500, ramp_steps=0,
+                   vision_freeze_steps=500, vision_ramp_steps=0, text_weight=1.0, text_every=1, mix="2a-old",
+                   vit_action_loss_weight=0.0),
+        "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=0.05 * 1e-4, freeze_steps=1000, ramp_steps=2000,
+                   vision_freeze_steps=1000, vision_ramp_steps=2000, text_weight=0.1, text_every=2, mix="2b-old",
+                   vit_action_loss_weight=0.0),
+    },
 }
 LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
-# --smoke: settings small enough for a laptop CPU in a minute or two. freeze_steps and ramp_steps
-# are short so that the unfreezing and the ramp also run.
+# --smoke: settings small enough for a laptop CPU in a minute or two. The freeze and ramp steps
+# are short so that the unfreezing and the ramps also run within 8 steps.
 SMOKE = dict(steps=8, batch=4, micro_batch=2, text_max_len=160, freeze_steps=2, ramp_steps=2, log_every=1, val_every=4,
              val_samples=8, val_batch=4, gate_vqa=8, gate_box=8, examples=2, sample_steps=3, device="cpu")
+SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2)
 
 
 # ---------- Hardware ----------
@@ -139,33 +167,38 @@ def autocast(device, precision):
 
 # ---------- Schedule ----------
 class Schedule:
-    """Learning rate of each group at optimiser step s (0-based). "new": constant. "lm" and
-    "vision": 0 (frozen) before freeze_steps, then a linear ramp over ramp_steps, then constant."""
+    """Learning rate of each group at optimiser step s (0-based). "new": constant. "lm": 0 (frozen)
+    before freeze_steps, then a linear ramp over ramp_steps, then constant. "vision": the same with
+    vision_freeze_steps and vision_ramp_steps; a vision_freeze_steps of -1 (or a rate of 0) keeps
+    it fixed for the whole run."""
 
     def __init__(self, a):
         self.a = a
         self.base = dict(new=a.lr_new, lm=a.lr_lm, vision=a.lr_vision)
+        self.when = dict(lm=(a.freeze_steps, a.ramp_steps), vision=(a.vision_freeze_steps, a.vision_ramp_steps))
 
     def factor(self, group, s):
         if group == "new":
             return 1.0
-        if s < self.a.freeze_steps:
+        start, ramp = self.when[group]
+        if start < 0 or s < start:
             return 0.0
-        if self.a.ramp_steps > 0:
-            return min(1.0, (s - self.a.freeze_steps + 1) / self.a.ramp_steps)
+        if ramp > 0:
+            return min(1.0, (s - start + 1) / ramp)
         return 1.0
 
     def lr(self, group, s):
         return self.base[group] * self.factor(group, s)
 
     def frozen(self, group, s):
-        return self.factor(group, s) == 0.0
+        return self.lr(group, s) == 0.0
 
 
 def groups_of(vla):
     """Optimiser groups. The word table is in none of them."""
     parts = vla.parts()
-    new = parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
+    new = (parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
+           + parts.get("vit_head", []))
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
 
 
@@ -217,7 +250,7 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
     vla.eval()
     base_raw = torch.tensor(mean_raw, dtype=torch.float32)
     base_norm = torch.tensor(norm.action(mean_raw), dtype=torch.float32)
-    acc = dict(flow=0.0, n_flow=0.0, fast=0.0, n_fast=0, fast_correct=0, dropped=0, n=0)
+    acc = dict(flow=0.0, n_flow=0.0, fast=0.0, n_fast=0, fast_correct=0, dropped=0, n=0, vit=0.0)
     sums = {k: torch.zeros(7, dtype=torch.float64) for k in
             ["norm_mae", "norm_mse", "raw_mae", "base_norm_mae", "base_norm_mse", "base_raw_mae"]}
     grip_ok = base_grip_ok = 0.0
@@ -230,6 +263,7 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
             noise = torch.randn(b["actions"].shape, generator=g).to(device)
             pred = vla.sample_actions(b, noise, steps=sample_steps).float().cpu()
         acc["flow"] += o["flow_sum"].item()
+        acc["vit"] += o["vit_sum"].item()
         acc["n_flow"] += o["flow_n"]
         acc["fast"] += o["fast_sum"].item()
         acc["n_fast"] += o["fast_n"]
@@ -258,7 +292,7 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
     n = max(acc["n_flow"], 1)
     per = {k: (v / n).tolist() for k, v in sums.items()}
     mean = lambda v: float(np.mean(v))
-    out = dict(flow=acc["flow"] / n, fast=acc["fast"] / max(acc["n_fast"], 1),
+    out = dict(flow=acc["flow"] / n, vit=acc["vit"] / n, fast=acc["fast"] / max(acc["n_fast"], 1),
                fast_acc=acc["fast_correct"] / max(acc["n_fast"], 1), fast_dropped=acc["dropped"] / max(acc["n"], 1),
                norm_mse=mean(per["norm_mse"]), base_norm_mse=mean(per["base_norm_mse"]),
                norm_mae=mean(per["norm_mae"]), base_norm_mae=mean(per["base_norm_mae"]),
@@ -278,21 +312,27 @@ def parse_args(argv=None):
     ap.add_argument("--page-out", default=None, help="run page folder (default outputs/run-page)")
     ap.add_argument("--data-root", default=None, help="default $OPI_DATA (Bridge frame store and derived/imagetext)")
     ap.add_argument("--imagetext-root", default=None, help="if the image-text data is under another root")
-    ap.add_argument("--steps", type=int, default=0, help="2a default: --passes over the records; 2b default: 5,000")
-    ap.add_argument("--passes", type=float, default=2.0, help="2a: passes over the image-text training records")
+    ap.add_argument("--recipe", default="pi1", choices=list(DEFAULTS),
+                    help="pi1: the joint recipe (decisions.md, section 8); old: the schedule of 20 Dec 2026")
+    ap.add_argument("--steps", type=int, default=None, help="default 2,000 in 2a and 5,000 in 2b (--recipe old 2a: --passes)")
+    ap.add_argument("--passes", type=float, default=2.0, help="with --steps 0: passes over the image-text training records")
+    ap.add_argument("--mix", default=None, choices=list(MIXES), help="the image-text mix (imagetext_loader.MIXES)")
+    ap.add_argument("--d7-glob", default=D7_GLOB, help="extra Bridge grounding shards under derived/imagetext ('' = none)")
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--micro-batch", type=int, default=64, help="robot examples per forward pass")
     ap.add_argument("--text-batch", type=int, default=0, help="image-text examples per text step (default --batch)")
     ap.add_argument("--text-micro-batch", type=int, default=0, help="default --micro-batch")
     ap.add_argument("--text-max-len", type=int, default=384, help="tokens per image-text sequence, image included")
-    for k in ["lr_new", "lr_lm", "lr_vision", "text_weight"]:
+    for k in ["lr_new", "lr_lm", "lr_vision", "text_weight", "vit_action_loss_weight"]:
         ap.add_argument("--" + k.replace("_", "-"), type=float, default=None)
-    for k in ["freeze_steps", "ramp_steps", "text_every"]:
+    for k in ["freeze_steps", "ramp_steps", "vision_freeze_steps", "vision_ramp_steps", "text_every"]:
         ap.add_argument("--" + k.replace("_", "-"), type=int, default=None)
     ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--fast-scale", type=float, default=10.0)
     ap.add_argument("--fast-dir", default=None, help="a fitted FAST tokenizer (default $OPI_DATA/derived/fast/...)")
     ap.add_argument("--no-checkpointing", action="store_true", help="do not recompute activations")
+    ap.add_argument("--no-length-groups", action="store_true",
+                    help="keep the image-text micro-batches as drawn, not regrouped by length (same gradient, more padding)")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
@@ -303,6 +343,8 @@ def parse_args(argv=None):
     ap.add_argument("--gate-every", type=int, default=1, help="run the short gate check at every n-th validation (0 = never)")
     ap.add_argument("--gate-vqa", type=int, default=1000, help="questions in the short gate check during training")
     ap.add_argument("--gate-box", type=int, default=1000)
+    ap.add_argument("--no-baseline", action="store_true",
+                    help="2a: skip the projector-only gate scores (gate-baseline.json) at the step the LM starts")
     ap.add_argument("--examples", type=int, default=3)
     ap.add_argument("--sample-steps", type=int, default=10)
     ap.add_argument("--ckpt-every-min", type=float, default=60)
@@ -321,7 +363,7 @@ def parse_args(argv=None):
     a = ap.parse_args(argv)
     a.tiny = a.smoke
     if a.smoke:      # small settings, unless given on the command line
-        for k, v in SMOKE.items():
+        for k, v in {**SMOKE, **(SMOKE_2B if a.stage == "2b" else {})}.items():
             if getattr(a, k) == ap.get_default(k):
                 setattr(a, k, v)
         a.no_publish = True
@@ -329,7 +371,7 @@ def parse_args(argv=None):
         a.page_out = a.page_out or str(V.REPO / "outputs" / "smoke" / "run-page")
         if a.stage == "2b" and a.init is None:
             a.init = "none"
-    for k, v in DEFAULTS[a.stage].items():
+    for k, v in DEFAULTS[a.recipe][a.stage].items():
         if getattr(a, k) is None:
             setattr(a, k, v)
     if a.high_text_weight:
@@ -428,9 +470,11 @@ def main(argv=None):
     step = 0
     if resume:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False, mmap=True)
-        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every"):
-            if ck["args"][k] != getattr(a, k):
-                sys.exit(f"the checkpoint was made with {k}={ck['args'][k]}, not {getattr(a, k)}; use a new --run-id")
+        for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe"):
+            # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one.
+            was = ck["args"].get(k, "old" if k == "recipe" else getattr(a, k))
+            if was != getattr(a, k):
+                sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
         vla.load_state_dict(ck["model"], strict=True)
         set_trainable(vla, groups, table, sched, ck["step"])
         opt.load_state_dict(ck["opt"])
@@ -447,9 +491,10 @@ def main(argv=None):
         fast = FT.Fast(folder)
         fit_info = json.loads((folder / "fit.json").read_text())
         print(f"FAST: {folder.name}, round trip on validation chunks: {json.dumps(fit_info['check'])}", flush=True)
-    text_recs = ImageTextRecords("train", root=it_root)
-    print(f"image-text records: {len(text_recs)} (Bridge boxes checked by a second detector: {text_recs.bridge_verified})",
-          flush=True)
+    text_recs = ImageTextRecords("train", root=it_root, d7_glob=a.d7_glob or None)
+    print(f"image-text records: {len(text_recs)} (Bridge boxes checked by a second detector: {text_recs.bridge_verified}; "
+          f"extra D7 shards: {len(text_recs.d7_files)})", flush=True)
+    print(f"image-text mix {a.mix}: {json.dumps(mix_counts(text_recs, a.mix))}", flush=True)
     text_ds = TextSamples(text_recs, prompter, a.text_max_len, seed=a.seed, shuffle_turns=not a.overfit)
     if a.stage == "2a" and not a.steps:
         a.steps = max(1, math.ceil(a.passes * len(text_recs) / a.batch))
@@ -457,10 +502,10 @@ def main(argv=None):
     if a.overfit:
         text_pool = np.array(fixed_subset(len(text_recs), a.overfit, a.seed))
         text_inner = lambda start: ResumableOrder(text_pool, a.seed, start)
-    elif a.stage == "2a":
+    elif MIXES[a.mix] == "records":
         text_inner = lambda start: ResumableOrder(np.arange(len(text_recs)), a.seed, start)
     else:
-        w = text_recs.group_weights(STAGE_2B_MIX)
+        w = mix_weights(text_recs, a.mix)
         text_inner = lambda start: ResumableWeighted(w, a.seed, start)
     text_steps_done = step // a.text_every
     tpos = text_steps_done * a.text_batch
@@ -480,7 +525,7 @@ def main(argv=None):
         example_idx = set(val_idx[:: max(1, len(val_idx) // max(1, a.examples))][: a.examples])
         val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast), val_idx),
                                 batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
-    heldout = ImageTextRecords("heldout", root=it_root)
+    heldout = ImageTextRecords("heldout", root=it_root, d7_glob=None)   # fixed for the whole run
     held_idx = fixed_subset(len(heldout), min(a.val_samples, len(heldout)), a.seed + 3)
     held_ds = TextSamples(heldout, prompter, a.text_max_len, shuffle_turns=False)
     held_batches = lambda: (collate([held_ds[i] for i in held_idx[s:s + a.val_batch]]) for s in range(0, len(held_idx), a.val_batch))
@@ -490,30 +535,39 @@ def main(argv=None):
     if step > 0:
         trim_metrics(run_dir, step)
     lm_name = LM_NAMES[a.lm]
+    every = {1: "every step", 2: "every other step"}.get(a.text_every, f"every {a.text_every}th step")
     if a.stage == "2a":
-        data_text = f"{len(text_recs):,} image-text training records, about {a.passes:g} passes"
+        data_text = (f"{len(text_recs):,} image-text training records, {a.steps * a.batch:,} draws"
+                     + (f" with the {a.mix} mix" if MIXES[a.mix] != "records" else ""))
         losses = [{"key": "text", "label": "Answers to image questions (language model)"}]
-        title = f"Stage 2a: {lm_name} learns to read images"
-        highlight = ["vision", "projector", "lm"]
+        title = f"Stage 2a: {lm_name} connects to the image"
+        highlight = ["projector", "lm"] if a.vision_freeze_steps < 0 else ["vision", "projector", "lm"]
+        vis = ("The SigLIP 2 vision encoder stays fixed throughout." if a.vision_freeze_steps < 0 else
+               f"The vision encoder joins at step {a.vision_freeze_steps}.")
         notes = (f"The text-only language model {lm_name} learns to read the image tokens that a new projector makes "
-                 "from SigLIP 2 features. This part uses image-text examples only, with the loss on the answers. For the "
-                 f"first {a.freeze_steps} steps only the projector trains. The learning-rate chart shows the language "
-                 "model's rate. Before robot training starts, the model must pass three checks on held-out questions.")
+                 "from SigLIP 2 features. This short part uses image-text examples only, with the loss on the answers. "
+                 f"For the first {a.freeze_steps} steps only the projector trains; then the language model joins. {vis} "
+                 "We score the gate on the projector-only model first, so the final gate can show how much the language "
+                 "model's training added. The learning-rate chart shows the language model's rate.")
     else:
         n_eps = len(np.unique(train_frames.ep))
         data_text = (f"the Bridge training split ({n_eps:,} episodes, {len(train_frames):,} frames), with image-text "
-                     f"examples on every {'other' if a.text_every == 2 else str(a.text_every) + 'th'} step")
+                     f"examples on {every}")
         losses = [{"key": "flow", "label": "Flow matching (action expert)"},
                   {"key": "fast", "label": "FAST action tokens (language model)"},
                   {"key": "text", "label": "Image-text answers (language model)"}]
+        if a.vit_action_loss_weight > 0:
+            losses.append({"key": "vit", "label": "Actions from the vision encoder alone (l1)"})
         title = f"Stage 2b: {lm_name} learns to act"
         highlight = ["vision", "projector", "lm", "fast", "expert"]
-        notes = ("Robot training with knowledge insulation: the action expert reads every language-model layer through a "
-                 "stop-gradient, and the language model learns about actions only from FAST action tokens. For the first "
-                 f"{a.freeze_steps} steps we keep the language model and the vision encoder fixed; then their learning rates "
-                 f"rise over {a.ramp_steps} steps. Image-text examples come in on every other step at a loss weight of "
-                 f"{a.text_weight:g}, so the model keeps what it learned in stage 2a. The learning-rate chart shows the "
-                 "language model's rate.")
+        vit = (f" A small head on the vision encoder also predicts the action chunk (an l1 loss at weight "
+               f"{a.vit_action_loss_weight:g}), as in π1, so the vision encoder learns from actions directly."
+               if a.vit_action_loss_weight > 0 else "")
+        notes = ("The joint run: robot actions and image-text train together from the first step. Knowledge insulation "
+                 "keeps the action expert's gradient out of the language model, which learns about actions only from "
+                 f"FAST action tokens. The vision encoder starts training at step {a.vision_freeze_steps}, the language "
+                 f"model at step {a.freeze_steps}; then their learning rates rise. Image-text examples come in on {every} "
+                 f"at a loss weight of {a.text_weight:g}.{vit} The learning-rate chart shows the language model's rate.")
     if a.overfit:
         data_text = f"{a.overfit} fixed examples (an overfitting check)"
     log = RunLogger(page_out, a.run_id, a.steps, publish=not a.no_publish, publish_every_hours=a.publish_every_min / 60, info={
@@ -544,10 +598,13 @@ def main(argv=None):
         if a.stage == "2b":
             res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx)
             row["val"].update(flow=round(res["flow"], 5), fast=round(res["fast"], 5))
+            if a.vit_action_loss_weight > 0:
+                row["val"]["vit"] = round(res["vit"], 5)
             detail.update(short_val(res), fast_acc=round(res["fast_acc"], 4), fast_dropped=round(res["fast_dropped"], 4))
             print(f"[val {at}] flow {res['flow']:.4f} | FAST {res['fast']:.3f} (acc {res['fast_acc']:.3f}) | chunk MSE "
                   f"{res['norm_mse']:.4f} (average action {res['base_norm_mse']:.4f}) | MAE {res['norm_mae']:.4f} "
-                  f"({res['base_norm_mae']:.4f}) | gripper {res['gripper_accuracy']:.3f}", flush=True)
+                  f"({res['base_norm_mae']:.4f}) | gripper {res['gripper_accuracy']:.3f} | ViT head l1 {res['vit']:.4f}",
+                  flush=True)
             if got:
                 folder = log.sample_dir(at)
                 exs = []
@@ -570,23 +627,50 @@ def main(argv=None):
         log.log(at, val_detail=detail, **row)
         return row
 
+    baseline_json = out / "gate-baseline.json"
+
+    def gate_baseline(at):
+        """2a: the gate's scores on the projector-only model (LM and vision encoder as loaded), on
+        the same held-out questions the final gate uses, and its weights (baseline.pt), so that the
+        comparison can be made again later with gate.py --as-baseline."""
+        log.status(at, "evaluating", message=f"scoring the projector-only baseline at step {at}")
+        save_checkpoint(out / "baseline.pt", dict(model=vla.state_dict(), step=at, args=vars(a), params=counts,
+                                                  starts_from=starts_from))
+        gr = G.run_gate(vla, prompter, it_root, device, amp, 0, 0, shuffled=True, batch=a.val_batch // 2 or 1)
+        gr.update(ckpt_step=at, lm=a.lm, stage=a.stage, what="projector-only baseline")
+        baseline_json.write_text(json.dumps(gr, indent=1) + "\n")
+        log.log(at, gate_baseline=G.gate_metrics(gr))
+        print(f"[baseline {at}] {G.summary(gr)} | wrote {baseline_json}", flush=True)
+
     print(f"== stage {a.stage} | {a.lm} | run {a.run_id} | {device}, {precision}, batch {a.batch} "
           f"({a.batch // a.micro_batch} x {a.micro_batch}), text batch {a.text_batch} ({a.text_batch // a.text_micro_batch} x "
-          f"{a.text_micro_batch}) every {a.text_every} step(s) | {a.steps} steps | {workers} workers", flush=True)
+          f"{a.text_micro_batch}) every {a.text_every} step(s), weight {a.text_weight:g}, mix {a.mix} | ViT head weight "
+          f"{a.vit_action_loss_weight:g} | recipe {a.recipe} | {a.steps} steps | {workers} workers", flush=True)
+    print("schedule: LM from step %d (ramp %d) to %.1e; vision %s; new parts %.1e" % (
+        a.freeze_steps, a.ramp_steps, a.lr_lm,
+        "fixed" if a.vision_freeze_steps < 0 or a.lr_vision == 0 else
+        f"from step {a.vision_freeze_steps} (ramp {a.vision_ramp_steps}) to {a.lr_vision:.1e}", a.lr_new), flush=True)
     print("parameters: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()), flush=True)
 
     # ---- training
     last_ckpt, t_log = time.time(), time.time()
     agg = dict(n=0, samples=0, gnorm=0.0)
-    sums = {k: 0.0 for k in ("flow", "fast", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
+    sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
                              "dropped", "robot")}
     status = "done"
     first = {}
+    if a.stage == "2a" and step > a.freeze_steps and not baseline_json.exists() and not a.no_baseline and not a.overfit:
+        print(f"warning: no {baseline_json.name}; make it with gate.py --as-baseline on a projector-only checkpoint, "
+              "or the final gate cannot compare", flush=True)
     try:
         if step == 0 and not a.overfit and a.val_every:
             run_validation(0)
             log.publish()
         while step < a.steps:
+            if (a.stage == "2a" and step == a.freeze_steps and not a.no_baseline and not a.overfit
+                    and not baseline_json.exists()):
+                gate_baseline(step)
+                t_log = time.time()
             vision_on = set_trainable(vla, groups, table, sched, step)
             for g in opt.param_groups:
                 g["lr"] = sched.lr(g["name"], step)
@@ -597,23 +681,30 @@ def main(argv=None):
                 rb = take(robot_it, a.batch // a.micro_batch)
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_flow = count(rb, "action_mask", lambda t: t.float())
-                f_sum = fl_sum = 0.0
+                f_sum = fl_sum = v_sum = 0.0
+                use_vit = a.vit_action_loss_weight > 0
                 for b in rb:
                     b = to_device(b, device)
                     with amp:
-                        o = vla.robot_loss(b, gen, train_vision=vision_on)
-                        loss = o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
+                        o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit)
+                        loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
+                                + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1))
                     loss.backward()
                     f_sum += o["fast_sum"].item()
                     fl_sum += o["flow_sum"].item()
+                    v_sum += o["vit_sum"].item()
                     sums["fast_ok"] += o["fast_correct"]
                     sums["dropped"] += int(b["fast_dropped"].sum())
                 losses_now.update(fast=f_sum / max(n_fast, 1), flow=fl_sum / max(n_flow, 1))
+                if use_vit:
+                    losses_now["vit"] = v_sum / max(n_flow, 1)
                 sums["fast_tok"] += n_fast
                 sums["robot"] += a.batch
                 agg["samples"] += a.batch
             if text_step:
                 tb = take(text_it, a.text_batch // a.text_micro_batch)
+                if not a.no_length_groups:
+                    tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
                 n_text = count(tb, "text_tgt", lambda t: t >= 0)
                 t_sum = 0.0
                 for b in tb:
@@ -642,6 +733,8 @@ def main(argv=None):
                 loss_row = {}
                 if a.stage == "2b":
                     loss_row.update(flow=round(sums["flow"] / agg["n"], 5), fast=round(sums["fast"] / agg["n"], 5))
+                    if a.vit_action_loss_weight > 0:
+                        loss_row["vit"] = round(sums["vit"] / agg["n"], 5)
                 if sums["n_text_steps"]:
                     loss_row["text"] = round(sums["text"] / sums["n_text_steps"], 5)
                 lrs = {g["name"]: g["lr"] for g in opt.param_groups}

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import Dataset, Sampler
 
 from vla import (CHUNK, FAST_END, FAST_MAX, KIND_FAST, KIND_IMAGE, KIND_PAD, KIND_STATE, KIND_TEXT, LMS,
@@ -137,6 +138,31 @@ def collate(samples):
         out["state"] = torch.from_numpy(np.stack([s["state"] for s in samples]))
         out["actions"] = torch.from_numpy(np.stack([s["actions"] for s in samples]))
         out["action_mask"] = torch.from_numpy(np.stack([s["action_mask"] for s in samples]))
+    return out
+
+
+def regroup_by_length(bs, micro: int, pad_id: int):
+    """The examples of the image-text micro-batches bs, sorted by length and cut again into
+    micro-batches of `micro`, each padded only to its own longest example. A random draw pads most
+    micro-batches to near the longest example of the whole batch; sorted, the shorter ones shrink.
+    The text loss of a step is a sum over answer tokens divided by the batch's token count, so the
+    step's gradient stays the same up to rounding; only the padding, and so the compute, shrinks."""
+    L = max(b["ids"].shape[1] for b in bs)
+    fills = dict(ids=pad_id, kind=KIND_PAD, attn=0, text_tgt=-100)
+    cat = {k: torch.cat([F.pad(b[k], (0, L - b[k].shape[1]), value=v) for b in bs]) for k, v in fills.items()}
+    for k in ("image", "index", "turns_kept", "turns_total"):
+        cat[k] = torch.cat([b[k] for b in bs])
+    if set(cat) | {"pos"} != set(bs[0]):
+        raise ValueError(f"regroup_by_length takes image-text batches only, not {sorted(bs[0])}")
+    lengths = cat["attn"].sum(1)
+    order = torch.sort(lengths, stable=True).indices
+    out = []
+    for s in range(0, len(order), micro):
+        sel = order[s:s + micro]
+        n = int(lengths[sel].max())
+        b = {k: (v[sel, :n] if k in fills else v[sel]) for k, v in cat.items()}
+        b["pos"] = torch.arange(n).expand(len(sel), n).contiguous()
+        out.append(b)
     return out
 
 

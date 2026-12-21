@@ -6,6 +6,9 @@ It writes the same files as the stage-0 pipeline, in the same formats, so the re
   datasets/bridge_jpeg/meta/episode_table.parquet, meta/stats.json
   datasets/bridge_jpeg/data/chunk-000.parquet, frames/chunk-000.tar   Bridge-like episodes
   derived/imagetext/index.parquet, images/smoke.tar                    image-text records
+  derived/imagetext/records/d7/shard-00{0,1}.parquet, images/d7.tar    two extra Bridge grounding
+                                                                       shards (the first repeats two
+                                                                       ids of the index)
 
 The pictures are drawn, not real: a grey table with one coloured square. The image-text answers
 are true for the picture (the square's colour, its box on the 0-1000 grid, a caption), so a model
@@ -26,7 +29,7 @@ from PIL import Image, ImageDraw
 COLOURS = {"red": (200, 40, 40), "green": (40, 160, 60), "blue": (40, 70, 200), "yellow": (220, 200, 40)}
 OBJECTS = ["block", "cup", "sponge"]
 INSTRUCTIONS = ["put the {c} {o} on the plate", "move the {c} {o} to the left", "pick up the {c} {o}"]
-VERSION = 1
+VERSION = 2
 
 
 def _picture(rng):
@@ -118,6 +121,8 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
     for i in range(n_records + n_heldout):
         heldout = i >= n_records
         group, source, task = kinds[i % 5] if not heldout else (kinds[3] if i % 2 else kinds[0])
+        if group == "C":       # the spatial group holds three sources, as the real one does
+            source = ("sat", "vsr", "clevr")[(i // 5) % 3]
         jpeg, colour, obj, box, centre = _picture(rng)
         recs.append(dict(id=f"smoke-{i}", source=source, group=group, task=task, split="heldout" if heldout else "train",
                          licence="none (made up)", turns=turns_for(task, colour, obj, box, centre),
@@ -128,6 +133,22 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
     cols = {k: [r[k] for r in recs] for k in recs[0]}
     pq.write_table(pa.table({**{k: v for k, v in cols.items() if k != "turns"},
                              "turns": pa.array(cols["turns"], turn_type)}), it / "index.parquet")
+    # ---- Two extra D7 shards (Bridge grounding, group A) in the same record format
+    d7, blob7 = it / "records" / "d7", bytearray()
+    d7.mkdir(parents=True, exist_ok=True)
+    for k in range(2):
+        rows = []
+        for j in range(20):
+            jpeg, colour, obj, box, centre = _picture(rng)
+            rid = f"smoke-{5 * j}" if k == 0 and j < 2 else f"d7-{k}-{j}"     # smoke-0 and smoke-5 are index ids
+            rows.append(dict(id=rid, source="bridge", group="A", task="box", split="train", licence="none (made up)",
+                             turns=turns_for("box", colour, obj, box, centre), image_tar="derived/imagetext/images/d7.tar",
+                             image_offset=len(blob7), image_size=len(jpeg)))
+            blob7 += jpeg
+        c = {key: [r[key] for r in rows] for key in rows[0]}
+        pq.write_table(pa.table({**{key: v for key, v in c.items() if key != "turns"},
+                                 "turns": pa.array(c["turns"], turn_type)}), d7 / f"shard-{k:03d}.parquet")
+    (it / "images" / "d7.tar").write_bytes(bytes(blob7))
     stamp.write_text(json.dumps(want))
     return root
 
