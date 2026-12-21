@@ -154,7 +154,7 @@ class Detector:
         src = local_or_hub(paths, DETECTOR)
         kw = {} if os.path.isdir(src) else dict(revision=REVISIONS[DETECTOR])
         self.proc = Owlv2Processor.from_pretrained(src, **kw)
-        self.dtype = torch.bfloat16 if device == "cuda" else torch.float32
+        self.dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device == "cuda" else torch.float32   # 11 GB cards have no bf16
         self.model = Owlv2ForObjectDetection.from_pretrained(src, dtype=self.dtype, **kw).to(device).eval()
         ip = self.proc.image_processor
         self.size = ip.size["height"]
