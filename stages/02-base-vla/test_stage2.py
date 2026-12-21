@@ -40,6 +40,9 @@ Tests:
                latent samples only
   compile      torch.compile on the LM and expert layers gives the eager losses and gradients, with
                the same parameter names
+  swap check   train.py --smoke 2b with --swap-check 0 and with the default gives the same losses,
+               validation numbers and final weights bit for bit; the swap numbers are there, finite
+               and above zero; the swap pairing never pairs equal instructions or episodes
   compile resume (--slow) train.py --smoke --compile stopped at step 4 and resumed gives the same
                losses as a compiled run that never stopped
 """
@@ -47,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sys
 import tempfile
@@ -320,8 +324,57 @@ def test_compile_resume():
     return dict(step8=a[8])
 
 
+def test_swap_check():
+    import os
+    import subprocess
+    import train as T
+    rng = np.random.default_rng(0)
+    for keys in (list("aabbbccd"), [1, 1, 2, 2], list("abcdefgh"), list("aabcc")):
+        p = T.mismatched(keys, rng)
+        assert sorted(p.tolist()) == list(range(len(keys))) and all(keys[j] != k for k, j in zip(keys, p)), (keys, p)
+    assert T.mismatched(list("aaab"), rng) is None and T.mismatched(list("aaabb"), rng) is None and T.mismatched(list("a"), rng) is None
+
+    out = V.REPO / "outputs" / "smoke"
+    env = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
+    ids = (f"s2b-{LM}-swap-off", f"s2b-{LM}-swap-on")
+    for r in ids:
+        shutil.rmtree(out / r, ignore_errors=True)
+        shutil.rmtree(out / "run-page" / "runs" / r, ignore_errors=True)
+    base = [sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--lm", LM, "--init", "none"]
+    logs = []
+    for cmd in (base + ["--run-id", ids[0], "--swap-check", "0"], base + ["--run-id", ids[1]]):
+        r = subprocess.run(cmd, cwd=V.REPO, env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-3000:]
+        logs.append(r.stdout)
+    rows = lambda rid: [json.loads(x) for x in open(out / "run-page" / "runs" / rid / "metrics.jsonl")]
+    off, on = rows(ids[0]), rows(ids[1])
+    loss = lambda rs: {x["step"]: x["loss"] for x in rs if "loss" in x}
+    assert loss(off) == loss(on) and len(loss(off)) == 8, (loss(off), loss(on))
+    new = {"swap_norm_mae", "swap_per_dim", "swap_samples", "swap_seconds"} | {
+        f"{k}_swap_{m}" for k in ("instr", "image") for m in ("mae", "step0_mae", "val_mae")}
+    clocks = {"gate_seconds"}
+    vals = lambda rs: [(x["step"], x["val"], {k: v for k, v in x["val_detail"].items() if k not in new | clocks})
+                       for x in rs if "val" in x]
+    assert vals(off) == vals(on) and len(vals(off)) == 3, (vals(off), vals(on))
+    a = torch.load(out / ids[0] / "final.pt", map_location="cpu", weights_only=False)["model"]
+    b = torch.load(out / ids[1] / "final.pt", map_location="cpu", weights_only=False)["model"]
+    assert set(a) == set(b) and all(torch.equal(a[k], b[k]) for k in a)
+    details = [x["val_detail"] for x in on if "val" in x]
+    assert all(not (new & set(x["val_detail"])) for x in off if "val" in x)
+    for d in details:
+        assert new <= set(d), sorted(new - set(d))
+        for k in new - {"swap_per_dim", "swap_samples", "swap_seconds"}:
+            assert math.isfinite(d[k]) and d[k] > 0, (k, d[k])
+    swap_lines = [l for l in logs[1].splitlines() if "swap check (" in l]
+    assert len(swap_lines) == 3 and "swap check" not in logs[0]
+    # box/run.sh keeps the last line that starts with "[val ": still the held-out answers line
+    assert [l for l in logs[1].splitlines() if l.startswith("[val ")][-1].split("] ", 1)[1].startswith("held-out answers")
+    last = details[-1]
+    return {k: last[k] for k in sorted(new - {"swap_per_dim"})}
+
+
 TESTS = [test_cache_matches_uncached, test_load_checkpoint_video, test_fast_codes_match_live,
-         test_augmentation_deterministic, test_video_guard, test_compile_matches_eager]
+         test_augmentation_deterministic, test_video_guard, test_compile_matches_eager, test_swap_check]
 
 
 def main():

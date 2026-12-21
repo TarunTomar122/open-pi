@@ -84,6 +84,12 @@ What it writes (as stage 1 does):
 A run that has finished exits at once when started again, unless --steps asks for more steps;
 then it continues from its last checkpoint with the learning rate where it was.
 
+Stage 2b also runs a swap check at each validation (--swap-check, 128 frames; 0 turns it off): the
+same validation frames sampled with the same noise as recorded, with another frame's instruction
+and with another episode's picture. If the chunk barely moves when the instruction or the picture
+changes, the model ignores it (val_detail: instr_swap_mae, image_swap_mae and their first-action
+and against-the-truth forms). It does not touch training or its random streams.
+
 --smoke builds small random models of the same classes and a made-up data root (smoke_data.py)
 and trains a few steps on the CPU, for tests on a laptop. smoke_test.py runs the checks.
 """
@@ -111,7 +117,7 @@ import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 from batches import (ImageAug, Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
-                     regroup_by_length, to_device)
+                     regroup_by_length, robot_example, to_device)
 from common import REVISIONS, Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
@@ -317,6 +323,97 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
     return out, got
 
 
+def mismatched(keys, rng):
+    """A fixed permutation p of range(len(keys)) with keys[p[i]] != keys[i] for every i, or None
+    when there is none (one key on more than half the items). Items are grouped by key, the groups
+    put in a random order, and each item paired with the one m places on in that circle, where m
+    is the largest group's size: no group spans m + 1 places, so a pair never shares a key."""
+    n = len(keys)
+    groups = {}
+    for i in rng.permutation(n):
+        groups.setdefault(keys[i], []).append(int(i))
+    m = max((len(g) for g in groups.values()), default=0)
+    if n == 0 or 2 * m > n:
+        return None
+    gs = list(groups.values())
+    order = [i for g in rng.permutation(len(gs)) for i in gs[g]]
+    p = np.empty(n, np.int64)
+    for pos, i in enumerate(order):
+        p[i] = order[(pos + m) % n]
+    return p
+
+
+class SwapCheck:
+    """Does the action chunk depend on the instruction and on the picture? A fixed slice of the
+    validation frames is sampled three times with the same starting noise per sample: as recorded
+    (picture i, state i, instruction i), with another frame's instruction (one whose cleaned text
+    differs), and with a picture from another episode. A model that ignores the instruction gives
+    nearly the same chunk with the other instruction; with knowledge insulation the action expert
+    only sees the instruction through the language model's keys and values, so this can fail
+    quietly while the losses look fine. Built once; each run is three batched sampling passes on
+    the validation settings. Its noise comes from its own generator, and the global random state
+    is put back afterwards, so training is unchanged. Errors are in the model's (normalised) units,
+    over valid chunk steps, with predictions clamped as in validate_robot."""
+
+    def __init__(self, frames, idx, prompter, n, seed):
+        from common import normalise_instruction
+        self.idx = [int(i) for i in list(idx)[:n]]
+        ss = [frames[i] for i in self.idx]
+        self.n = len(ss)
+        rng = np.random.default_rng((seed, 5150))
+        self.perm = dict(instr=mismatched([normalise_instruction(s["instruction"]) for s in ss], rng),
+                         image=mismatched([int(s["episode"]) for s in ss], rng))
+
+        def ex(s, instruction, image):
+            e = robot_example(prompter, instruction, None)    # the expert reads the prefix only
+            e.update(image=image, state=s["state"], actions=s["actions"], action_mask=s["action_mask"],
+                     index=0, pad_id=prompter.pad_id)
+            return e
+
+        self.batches = dict(normal=collate([ex(s, s["instruction"], s["image"]) for s in ss]))
+        if self.perm["instr"] is not None:
+            self.batches["instr"] = collate([ex(s, ss[j]["instruction"], s["image"]) for s, j in zip(ss, self.perm["instr"])])
+        if self.perm["image"] is not None:
+            self.batches["image"] = collate([ex(s, s["instruction"], ss[k]["image"]) for s, k in zip(ss, self.perm["image"])])
+        self.true = self.batches["normal"]["actions"].float()
+        self.mask = self.batches["normal"]["action_mask"].float()
+        self.noise = torch.randn(self.true.shape, generator=torch.Generator().manual_seed(seed + 9_000))
+        self.skipped = [k for k, p in self.perm.items() if p is None]
+
+    @torch.no_grad()
+    def run(self, vla, device, amp, sample_steps):
+        t0 = time.time()
+        vla.eval()
+        pred = {}
+        with torch.random.fork_rng(devices=[torch.cuda.current_device()] if device == "cuda" else []):
+            for k, b in self.batches.items():
+                b = to_device(b, device)
+                with amp:
+                    p = vla.sample_actions(b, self.noise.to(device), steps=sample_steps).float().cpu()
+                pred[k] = torch.cat([p[..., :6].clamp(-1, 1), p[..., 6:].clamp(0, 1)], -1)
+        vla.train()
+        w = self.mask[..., None]
+
+        def mae(a, b, first=False):      # per action number, over valid chunk steps
+            if first:
+                a, b, ww = a[:, :1], b[:, :1], w[:, :1]
+            else:
+                ww = w
+            return ((a - b).abs() * ww).sum((0, 1)) / ww.sum((0, 1)).clamp(min=1)
+
+        per = dict(swap_norm_mae=mae(pred["normal"], self.true))
+        for k in ("instr", "image"):
+            if k in pred:
+                per[f"{k}_swap_mae"] = mae(pred["normal"], pred[k])
+                per[f"{k}_swap_step0_mae"] = mae(pred["normal"], pred[k], first=True)
+                per[f"{k}_swap_val_mae"] = mae(pred[k], self.true)
+        out = {k: round(float(v.mean()), 6) for k, v in per.items()}
+        out["swap_per_dim"] = {k: dict(zip(DIMS, [round(float(x), 6) for x in v])) for k, v in per.items()}
+        out["swap_samples"] = self.n
+        out["swap_seconds"] = round(time.time() - t0, 2)
+        return out
+
+
 @torch.no_grad()
 def validate_video(vla, loader_, device, amp):
     """The video part on held-out frames with cached latents, fixed draws per batch (vla.video_eval)."""
@@ -406,6 +503,9 @@ def parse_args(argv=None):
     ap.add_argument("--gate-box", type=int, default=1000)
     ap.add_argument("--no-baseline", action="store_true",
                     help="2a: skip the projector-only gate scores (gate-baseline.json) at the step the LM starts")
+    ap.add_argument("--swap-check", type=int, default=128,
+                    help="2b: validation frames sampled again with another frame's instruction and another episode's "
+                         "picture, to see whether the actions depend on them (0 = off)")
     ap.add_argument("--examples", type=int, default=3)
     ap.add_argument("--sample-steps", type=int, default=10)
     ap.add_argument("--ckpt-every-min", type=float, default=60)
@@ -629,6 +729,7 @@ def main(argv=None):
     text_loader = loader(text_ds, Numbered(text_inner(tpos), tpos), a.text_micro_batch, workers, device)
     text_it = iter(text_loader)
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
+    swap = None
     video_val_loader = None
     if a.stage == "2b":
         train_frames = BridgeFrames("train", root=a.data_root)
@@ -654,6 +755,11 @@ def main(argv=None):
         val_codes = FC.load_checked(codes_dir, val_frames, fast, "val", seed=a.seed) if codes_dir else None
         val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast, codes=val_codes), val_idx),
                                 batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
+        if a.swap_check > 0:
+            swap = SwapCheck(val_frames, val_idx, prompter, a.swap_check, a.seed)
+            print(f"swap check: {swap.n} validation frames"
+                  + (f"; no {' or '.join(swap.skipped)} swap (one value on more than half the frames)" if swap.skipped else ""),
+                  flush=True)
         if a.video:      # the video checks: held-out frames of the cached validation episodes
             vval = BridgeFrames("val", root=a.data_root, latents=True)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
@@ -760,6 +866,15 @@ def main(argv=None):
                   f"{res['norm_mse']:.4f} (average action {res['base_norm_mse']:.4f}) | MAE {res['norm_mae']:.4f} "
                   f"({res['base_norm_mae']:.4f}) | gripper {res['gripper_accuracy']:.3f} | ViT head l1 {res['vit']:.4f}",
                   flush=True)
+            if swap is not None:
+                sw = swap.run(vla, device, amp, a.sample_steps)
+                detail.update(sw)
+                fmt = lambda k: f"{sw[k]:.4f}" if k in sw else "n/a"
+                print(f"[val {at}] swap check ({sw['swap_samples']} frames): another instruction moves the chunk by "
+                      f"{fmt('instr_swap_mae')} (first action {fmt('instr_swap_step0_mae')}), another picture by "
+                      f"{fmt('image_swap_mae')} ({fmt('image_swap_step0_mae')}) | MAE against the truth {fmt('swap_norm_mae')}, "
+                      f"with another instruction {fmt('instr_swap_val_mae')}, with another picture {fmt('image_swap_val_mae')} "
+                      f"| {sw['swap_seconds']:.1f} s", flush=True)
             if got:
                 folder = log.sample_dir(at)
                 exs = []
