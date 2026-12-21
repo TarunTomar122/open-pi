@@ -3,7 +3,8 @@
 # machine runs one milestone of run.sh at a time in tmux, so a dropped connection does not stop
 # it. HOST is an SSH host name (an entry of ~/.ssh/config), or set OPI_BOX.
 #
-#   box.sh setup   HOST [--ref REF]       packages, uv, the repo at REF, the Hugging Face token
+#   box.sh setup   HOST [--ref REF]       packages, uv, the repo at REF, the Hugging Face token and
+#                                         the private leak patterns
 #   box.sh start   HOST [--ref REF] [settings] -- MILESTONE [ARGS]
 #                                         check out REF and start run.sh MILESTONE in tmux, e.g.
 #                                         -- 2a  |  -- 2b --to 5000  |  -- eval 2b:5000 --full
@@ -22,12 +23,14 @@
 #
 # The ref must be a commit that is on GitHub: the machine clones the public repository. The token
 # goes over SSH on standard input into a file of mode 600; it is never printed or put on a
-# command line.
+# command line. The same goes for the private leak patterns (~/.config/open-pi/private-patterns.txt),
+# which clean everything the machine uploads to the public run repository.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOCAL_REPO="$(cd "$HERE/../../.." && pwd)"
 GH_URL="https://github.com/TarunTomar122/open-pi.git"
 TOKEN_FILE="${OPI_HF_TOKEN_FILE:-$HOME/.config/open-pi/hf_token}"
+PATTERNS_FILE="${OPI_PRIVATE_PATTERNS:-$HOME/.config/open-pi/private-patterns.txt}"
 # shellcheck disable=SC2088  # the tilde is for the remote shell
 JOB_DIR='~/opi-job'
 SESSION=opi
@@ -81,12 +84,26 @@ resolve_ref() {
     echo "$sha"
 }
 
-send_token() {
+# Copy a secret file ($1, local) to ~/.config/open-pi/$2 on the machine, over SSH on standard input:
+# never on a command line, never printed.
+send_secret() {
+    local src="$1" name="$2"
+    if [ "$DRY" = 1 ]; then echo "+ ssh $HOST 'umask 077; mkdir -p ~/.config/open-pi && cat > ~/.config/open-pi/$name' < $src"; return; fi
+    remote "umask 077; mkdir -p ~/.config/open-pi && cat > ~/.config/open-pi/$name.new && chmod 600 ~/.config/open-pi/$name.new && mv ~/.config/open-pi/$name.new ~/.config/open-pi/$name" < "$src" \
+        || die "could not copy $name"
+    remote "test -s ~/.config/open-pi/$name && stat -c '$name on the machine: mode %a, %s bytes' ~/.config/open-pi/$name"
+}
+
+send_secrets() {
     [ -r "$TOKEN_FILE" ] && [ -s "$TOKEN_FILE" ] || die "no Hugging Face token at $TOKEN_FILE"
-    if [ "$DRY" = 1 ]; then echo "+ ssh $HOST 'umask 077; mkdir -p ~/.config/open-pi && cat > ~/.config/open-pi/hf_token' < $TOKEN_FILE"; return; fi
-    remote 'umask 077; mkdir -p ~/.config/open-pi && cat > ~/.config/open-pi/hf_token && chmod 600 ~/.config/open-pi/hf_token' < "$TOKEN_FILE" \
-        || die "could not copy the token"
-    remote 'test -s ~/.config/open-pi/hf_token && stat -c "token file on the machine: mode %a, %s bytes" ~/.config/open-pi/hf_token'
+    send_secret "$TOKEN_FILE" hf_token
+    # The run repository is public: the uploads are cleaned with these patterns. Without them the
+    # machine uploads no text files (logs, metrics), only checkpoints.
+    if [ -r "$PATTERNS_FILE" ] && [ -s "$PATTERNS_FILE" ]; then
+        send_secret "$PATTERNS_FILE" private-patterns.txt
+    else
+        echo "box.sh: WARNING no private pattern file at $PATTERNS_FILE; the machine will upload no logs or metrics" >&2
+    fi
 }
 
 checkout_line() {   # a shell line that clones the repo if needed and checks out $1
@@ -100,7 +117,7 @@ cmd_setup() {
         remote 'bash -s' < "$HERE/setup.sh" || die "setup failed"
     fi
     remote "$(checkout_line "$sha")" || die "clone or checkout failed"
-    send_token
+    send_secrets
     echo "== setup done; next: box.sh start $HOST --ref $sha -- 2a"
 }
 

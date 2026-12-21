@@ -18,8 +18,8 @@
 # Every call first makes sure the machine is ready (key prepare, once): the data restored from
 # Hugging Face (hf_backup.py restore and verify), the pinned weights, a GPU check; the simulator
 # environment and, if missing, the FAST codes are then built in the background. Training runs
-# resume from their checkpoint, here or on the Hub: each run is uploaded to the private run
-# repository every BACKUP_MIN minutes, at the end and when stopped. The state folder goes there too
+# resume from their checkpoint, here or on the Hub: each run is uploaded to the public run
+# repository (cleaned of anything private, see hf_runs.py) every BACKUP_MIN minutes, at the end and when stopped. The state folder goes there too
 # (under pipeline/), so a new machine knows what is done.
 #
 # Safety stops inside a milestone (marker .failed, the reason in the JSON): a loss turns nan or inf
@@ -31,7 +31,7 @@
 #   RUN_2A=s2a-qwen3-1  RUN_2B=s2b-qwen3-1  RUN_3=s2b-video-qwen3-1   MIN_SR=0.05  MIN_SR_FROM=10000
 #   MICRO_BATCH= (empty: 64 at 75 GB or more, 32 at 45 GB, 16 at 30 GB)   COMPILE=0   BENCH_STEPS=30
 #   CKPT_MIN=30  BACKUP_MIN=30   SETS=...  OPI_DATA=~/open-pi-data  OPI_RUNS_REPO=<user>/open-pi-runs
-#   OPI_HF_QUOTA_GB=95  TORCH_INDEX= (empty: the index train.py names)
+#   OPI_RUNS_CAP_GB=250  TORCH_INDEX= (empty: the index train.py names)
 # The Hugging Face token sits in ~/.config/open-pi/hf_token (mode 600). It is never printed.
 set -uo pipefail
 JOB="${OPI_JOB_DIR:-$HOME/opi-job}"
@@ -63,7 +63,7 @@ load_env() {
     export OPI_DATA="${OPI_DATA:-$HOME/open-pi-data}"
     export OPI_PUSH_STATE="$JOB/push-state.json"
     [ -n "${OPI_RUNS_REPO:-}" ] && export OPI_RUNS_REPO
-    [ -n "${OPI_HF_QUOTA_GB:-}" ] && export OPI_HF_QUOTA_GB
+    [ -n "${OPI_RUNS_CAP_GB:-}" ] && export OPI_RUNS_CAP_GB
     if [ "$MODE" = smoke ]; then
         OUTS="$REPO/outputs/smoke"; PAGE="$REPO/outputs/smoke/run-page"; DATA_ROOT="$REPO/outputs/smoke/data"
         S2A_STEPS=8; STATE_ID="test-state-${RUN_2A}"
@@ -505,6 +505,8 @@ cmd_milestone() {
     note "== milestone $KEY | mode $MODE | ref $(git rev-parse --short HEAD) | data $DATA_ROOT"
     [ -s "$TOKEN_FILE" ] || end_with failed '{"reason": "no Hugging Face token (box.sh setup copies it)"}'
     HF_TOKEN="$(cat "$TOKEN_FILE")"; export HF_TOKEN
+    [ -s "$HOME/.config/open-pi/private-patterns.txt" ] \
+        || note "WARNING: no private pattern file (box.sh setup copies it); no logs or metrics will be uploaded"
     export HF_HUB_DISABLE_PROGRESS_BARS=1 HF_XET_HIGH_PERFORMANCE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
         TOKENIZERS_PARALLELISM=false
     command -v uv >/dev/null || end_with failed '{"reason": "no uv (run box.sh setup)"}'
