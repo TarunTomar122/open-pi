@@ -381,7 +381,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first.",
     "days": 14,
-    "now": "Stage 2a is running: the short warm-up that connects the image encoder to the language model. Its gate comes next, then 2b. Meanwhile the reasoning labels are being written.",
+    "now": "Stage 2a is running: the short warm-up that connects the image encoder to the language model. Halfway through, on a small check set, it answers 55% of picture questions correctly and boxes 43% of objects well, up from 3% at step 500. Its gate comes next, then 2b. Meanwhile the reasoning labels are being written.",
     "open": "2a",
     "lanes": [
       {
@@ -421,7 +421,7 @@
             },
             "status": "now",
             "status_note": "running since 19:20 on 21 Dec on one 48 GB card, about 6 to 11 hours",
-            "progress": 0.44
+            "progress": 0.5
           },
           {
             "k": "2b",
