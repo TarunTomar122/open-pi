@@ -53,7 +53,7 @@ The settings are those of the authors' published Bridge script (`slurm/eval_simp
 |---|---|
 | `pins.env` | Commits, checkpoint revision, size and hash, tokenizer revision, Python version |
 | `env.sh` | Shared paths and settings, sourced by the scripts. Every path can be overridden. |
-| `setup.sh` | Clones both repositories at the pinned commits, builds a separate Python environment from `requirements.txt`, downloads the tokenizer files and the checkpoint, checks the checkpoint's hash, and checks imports and the tokenizer. Needs no GPU. |
+| `setup.sh` | Clones both repositories at the pinned commits, builds a separate Python environment from `requirements.txt`, downloads the tokenizer files and the checkpoint, checks the checkpoint's hash, and checks imports and the tokenizer. Needs no GPU. Not part of the check: `--steps overlay` (stage 1's client packages) and `--steps ycb` (the YCB object pack of the stage-2 practice tasks, 26 MB, pinned by sha256 in `env.sh`). |
 | `preflight.py` | Run on the GPU machine before each task. Checks the GPU, the Vulkan driver files, that `torch.compile` works, and that the simulator draws one frame of the task with the gripper pose in the observation. Fails with a message that says what is missing. |
 | `run_eval.sh` | Runs open-pi-zero's own `scripts/run.py` for one task with the published settings, then writes `meta.json` (settings, commits, any deviation) and the installed package list. |
 | `collect.py` | Reads the four tasks' results, cross-checks the log's success rate against the per-episode video names, and writes one JSON with per-task rates, per-state counts, gaps to the published numbers, and the verdict. |
