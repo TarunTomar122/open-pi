@@ -213,7 +213,7 @@
           "weight": 2,
           "status": "done",
           "date": "2026-12-21",
-          "note": "No broken frames, and the encoder rebuilds frames at about 34 dB on average. The upload to Hugging Face is under way."
+          "note": "No broken frames, and the encoder rebuilds frames at about 34 dB on average. All of it is on Hugging Face."
         },
         {
           "name": "Add video prediction to the action expert as π1 does: video sees the actions, and actions never see the video.",
