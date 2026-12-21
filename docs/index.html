@@ -88,7 +88,7 @@
 </div>
 
 <div class="wide">
-  <a href="assets/architecture.png"><img class="pic" src="assets/architecture.png" alt="Diagram of the full open-π1 model: the camera image goes through the SigLIP 2 vision encoder and a projector into the Qwen3-1.7B-Base language model with the instruction and arm state. The language model writes a short subtask and, in training, FAST action tokens; a training-only action head on the vision encoder also predicts the moves. Behind a stop-gradient wall, the action expert reads every layer of the language model and outputs the next eight moves; in training it also predicts future frames as video latents and learns from a value model's ranks."></a>
+  <a href="assets/architecture.png"><img class="pic" src="assets/architecture.png" alt="Diagram of the full open-π1 model: the camera image goes through the SigLIP 2 vision encoder and a projector into the Qwen3-1.7B-Base language model with the instruction and arm state. The language model reasons before it acts (a plan, the next subtask and the next motion) and, in training, writes FAST action tokens; a training-only action head on the vision encoder also predicts the moves. Behind a stop-gradient wall, the action expert reads every layer of the language model and outputs the next eight moves; in training it also predicts future frames as video latents. A training-only value expert reads the language model through the same wall and learns how good each moment and each action is, so the action expert can act at a requested quality level."></a>
 </div>
 
 <div class="wrap">

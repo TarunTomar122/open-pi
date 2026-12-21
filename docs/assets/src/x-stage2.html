@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>open-π1 stage 2, for X</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=block" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="x.css">
+<style>
+  .panel { position: absolute; top: 194px; height: 470px; padding: 16px 22px 0; }
+  .ph { display: flex; align-items: baseline; gap: 16px; }
+  .ph .role { font-size: 30px; }
+  .ph .name { font-size: 34px; margin: 0; }
+  .lane { position: relative; margin-top: 14px; }
+  .ll { font-size: 27px; line-height: 1.2; color: var(--ink-soft); }
+  .ll b { color: var(--ink); font-weight: 600; }
+  .bar { position: relative; height: 22px; margin-top: 6px; border-radius: 6px; overflow: hidden; background: repeating-linear-gradient(135deg, #e4dfd6 0 7px, #f2efe9 7px 14px); }
+  .bar i { position: absolute; top: 0; bottom: 0; }
+  .axis { position: relative; height: 34px; margin-top: 8px; font-size: 26px; color: var(--muted); font-style: italic; }
+  .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .axis span.l { transform: none; }
+  .axis span.r { transform: translateX(-100%); }
+  .mark { position: absolute; top: 122px; bottom: 120px; border-left: 2px dashed var(--hl); }
+  .gate { position: absolute; left: 22px; right: 22px; bottom: 16px; border-radius: 10px; background: var(--paper-soft); border: 1.5px solid var(--hl); padding: 8px 16px 10px; font-size: 27px; line-height: 1.25; color: var(--ink-soft); }
+  .gate b { color: var(--hl); font-weight: 600; }
+  .loss { position: absolute; left: 22px; right: 22px; bottom: 16px; border-radius: 10px; background: var(--paper-soft); padding: 8px 16px 10px; font-size: 27px; line-height: 1.28; color: var(--ink-soft); }
+  .loss b { color: var(--ink); font-weight: 600; }
+  .key { position: absolute; right: 64px; top: 690px; font-size: 26px; font-style: italic; color: var(--muted); display: flex; gap: 22px; align-items: center; }
+  .key span { display: inline-flex; gap: 8px; align-items: center; }
+  .key i { display: inline-block; width: 34px; height: 18px; border-radius: 4px; }
+  .mixl { position: absolute; left: 64px; top: 688px; font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 30px; color: var(--accent); }
+  .mixl b { font-family: "Crimson Pro", serif; font-style: normal; font-weight: 600; color: var(--ink); font-size: 27px; }
+  .mix { position: absolute; left: 64px; right: 64px; top: 734px; height: 92px; display: flex; border-radius: 10px; overflow: hidden; border: 1.5px solid var(--line-strong); }
+  .mix div { padding: 8px 12px; font-size: 26px; line-height: 1.2; border-right: 2px solid var(--paper); }
+  .mix div:last-child { border-right: 0; }
+  .mix div b { display: block; font-weight: 600; font-size: 30px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <h1>Stage 2: learn to see, then see and act</h1>
+  <div class="sub">First the text-only model learns to read images. Then actions and image-text train together on every step, as in π1.</div>
+  <div class="key"><span><i style="background:repeating-linear-gradient(135deg,#e4dfd6 0 7px,#f2efe9 7px 14px)"></i>frozen</span><span><i style="background:linear-gradient(90deg,#e4dfd6,var(--ink-soft))"></i>ramp up</span><span><i style="background:linear-gradient(90deg,var(--eyes) 0 33%,var(--brain) 33% 66%,var(--hands) 66%)"></i>trains</span></div>
+
+  <!-- 2a -->
+  <div class="card panel" style="--c:var(--brain); left:64px; width:524px;">
+    <div class="ph"><div class="role">2a</div><div class="name">2,000 steps, image-text only</div></div>
+    <div class="lane"><div class="ll"><b>SigLIP 2</b> · frozen</div><div class="bar"></div></div>
+    <div class="lane"><div class="ll"><b>Projector</b> · trains from step 0</div><div class="bar"><i style="left:0; right:0; background:var(--eyes)"></i></div></div>
+    <div class="lane"><div class="ll"><b>Language model</b> · from step 400</div><div class="bar"><i style="left:20%; width:10%; background:linear-gradient(90deg,#e4dfd6,var(--brain))"></i><i style="left:30%; right:0; background:var(--brain)"></i></div></div>
+    <div class="axis"><span class="l" style="left:0">0</span><span style="left:20%">400</span><span class="r" style="left:100%">2,000</span></div>
+    <div class="gate"><b>Gate at the end:</b> shuffled images must score lower, and scores must rise over step 400.</div>
+  </div>
+
+  <!-- 2b -->
+  <div class="card panel" style="--c:var(--hands); left:620px; width:916px;">
+    <div class="ph"><div class="role" style="color:var(--hands)">2b</div><div class="name">actions + image-text on every step</div></div>
+    <div class="lane"><div class="ll"><b>SigLIP 2</b> · frozen 300 steps, then a ramp over 500 to LR 5e-6</div><div class="bar"><i style="left:6%; width:10%; background:linear-gradient(90deg,#e4dfd6,var(--eyes))"></i><i style="left:16%; right:0; background:var(--eyes)"></i></div></div>
+    <div class="lane"><div class="ll"><b>Language model</b> · frozen 1,000 steps, then a ramp over 2,000</div><div class="bar"><i style="left:20%; width:40%; background:linear-gradient(90deg,#e4dfd6,var(--brain))"></i><i style="left:60%; right:0; background:var(--brain)"></i></div></div>
+    <div class="lane"><div class="ll"><b>Action expert</b> · trains from step 0</div><div class="bar"><i style="left:0; right:0; background:var(--hands)"></i></div></div>
+    <div class="axis"><span class="l" style="left:0">0</span><span style="left:6%">300</span><span style="left:20%">1,000</span><span style="left:60%">3,000</span><span class="r" style="left:100%">5,000: first check</span></div>
+    <div class="loss"><b>Loss</b> = actions (flow + FAST) + <b>0.1</b> × image-text + <b>0.25</b> × a ViT action head, ℓ1 on SigLIP features</div>
+  </div>
+
+  <div class="mixl">The 2b image-text mix · <b>mostly robot scenes</b></div>
+  <div class="mix">
+    <div style="width:40%; background:var(--eyes); color:var(--paper)"><b>40%</b>Bridge grounding: boxes, points, gripper paths</div>
+    <div style="width:20%; background:#7fa8a3; color:var(--ink)"><b>20%</b>other robot scenes</div>
+    <div style="width:15%; background:#d9cfbf; color:var(--ink)"><b>15%</b>VSR + CLEVR</div>
+    <div style="width:13%; background:#e7e1d6; color:var(--ink)"><b>13%</b>VQA</div>
+    <div style="width:12%; background:#f1ede6; color:var(--ink)"><b>12%</b>captions</div>
+  </div>
+</div>
+</body>
+</html>

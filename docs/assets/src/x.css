@@ -1,0 +1,18 @@
+/* The images for the X thread: 1600 x 900, big type so they read on a phone.
+   Loaded after style.css; body text is never below 26px. */
+.canvas { width: 1600px; height: 900px; padding: 50px 64px 0; }
+h1 { font-size: 62px; line-height: 1.05; }
+.sub { font-size: 29px; font-style: italic; color: var(--muted); margin-top: 8px; line-height: 1.25; }
+.role { font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 28px; line-height: 1.1; color: var(--c, var(--accent)); }
+.name { font-family: "Cormorant Garamond", serif; font-size: 38px; font-weight: 600; line-height: 1.08; margin-top: 2px; }
+.det { font-size: 27px; color: var(--ink-soft); line-height: 1.28; margin-top: 6px; }
+.det b { color: var(--ink); font-weight: 600; }
+.card { background: var(--card); border: 1.5px solid var(--c, var(--line-strong)); border-radius: 14px; box-shadow: 0 10px 30px rgba(74,70,64,.06); }
+.card.dash { border-style: dashed; }
+.foot { position: absolute; left: 64px; right: 64px; bottom: 30px; display: flex; justify-content: space-between; align-items: baseline; font-size: 26px; color: var(--muted); }
+.foot .mono { font-size: 24px; color: var(--ink); }
+.foot .mono i { font-style: normal; color: var(--accent-light); }
+.pill { display: inline-block; font-size: 24px; font-style: italic; border-radius: 99px; padding: 0 14px 2px; border: 1.5px solid var(--line-strong); color: var(--accent); white-space: nowrap; }
+.pill.now { color: var(--paper); background: var(--hl); border-color: var(--hl); }
+.pill.done { color: var(--paper); background: var(--accent-light); border-color: var(--accent-light); }
+svg { position: absolute; left: 0; top: 0; pointer-events: none; }

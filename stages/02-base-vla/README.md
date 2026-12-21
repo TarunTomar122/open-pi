@@ -51,7 +51,7 @@ FAST codes come from `fast_tokens.py`: the public FAST tokenizer's code at a pin
 
 | Setting | Stage 2a ("connect") | Stage 2b (the joint run) |
 |---|---|---|
-| Data | Image-text records only, drawn with the 2a mix: Bridge grounding 40%, VQA 30%, captions 30% | Every step: a robot batch from the Bridge training split and an image-text batch drawn with the 2b mix: Bridge grounding 60%, the small spatial sets VSR and CLEVR 15%, VQA 13%, captions 12% |
+| Data | Image-text records only, drawn with the 2a mix: Bridge grounding 40%, VQA 30%, captions 30% | Every step: a robot batch from the Bridge training split and an image-text batch drawn with the 2b mix: Bridge grounding 40%, other robot and simulated scenes 20%, the small spatial sets VSR and CLEVR 15%, VQA 13%, captions 12% |
 | Loss | Answer tokens, weight 1 | CE_FAST + L_flow + 0.25 × the ViT head's ℓ1 + 0.1 × the answer loss (0.3 with `--high-text-weight`) |
 | Steps × batch | 2,000 × 256 | 5,000 × 256 for the go/no-go check, counted from the start of 2b; continue with a larger `--steps` |
 | Projector | 1e-4 from step 0 | 1e-4 from step 0 |
@@ -61,7 +61,7 @@ FAST codes come from `fast_tokens.py`: the public FAST tokenizer's code at a pin
 | Word table | never trains | never trains |
 | Shared | AdamW (0.9, 0.95), weight decay 0, gradient clipping at 1.0, float32 weights with bf16 autocast, activations recomputed in the language model and the vision encoder | |
 
-The mixes are one table, `MIXES` in [`imagetext_loader.py`](../00-set-the-table/data/imagetext_loader.py). Each mix gives a share to a bucket of records (a group, and if needed some of its sources); within a bucket every record is drawn equally often. Visual Genome and SAT are in no current mix. Extra Bridge grounding shards (`derived/imagetext/records/d7/*.parquet`, any number, in the record format) join the Bridge grounding bucket; a record id that is already there is skipped. More shards spread the same 60% over more records. `--mix` picks another row of the table and `--d7-glob ''` ignores the shards.
+The mixes are one table, `MIXES` in [`imagetext_loader.py`](../00-set-the-table/data/imagetext_loader.py). Each mix gives a share to a bucket of records (a group, and if needed some of its sources); within a bucket every record is drawn equally often. Visual Genome and SAT are in no current mix. Extra Bridge grounding shards (`derived/imagetext/records/d7/*.parquet`, any number, in the record format) join the Bridge grounding bucket; a record id that is already there is skipped. More shards spread the same 40% over more records. `--mix` picks another row of the table and `--d7-glob ''` ignores the shards.
 
 `--recipe old` brings back the schedule of 20 December 2026: in 2a, two passes over every record with the vision encoder joining at step 500 at 1e-5; in 2b, image-text on every other step with the old mix (A 40%, B 20%, C 10%, D 15%, E 15%), the vision encoder ramping with the language model from step 1,000, and no ViT head loss. Each setting also has its own flag (`--text-every 2`, `--vision-freeze-steps`, `--vision-ramp-steps`, `--lr-vision`, `--mix`, `--vit-action-loss-weight`).
 
@@ -188,7 +188,7 @@ Two checks do not depend on the language model:
 
 | Check | Result |
 |---|---|
-| Mix sampler, 200,000 draws per mix | every bucket within 0.2 points of its share in 2a, 2b and 2b-old; Visual Genome and SAT get weight 0 in 2a and 2b; the two D7 shards add 38 records (40 rows, two repeated ids skipped); Bridge grounding keeps 60% with and without the shards |
+| Mix sampler, 200,000 draws per mix | every bucket within 0.2 points of its share in 2a, 2b and 2b-old; Visual Genome and SAT get weight 0 in 2a and 2b; the two D7 shards add 38 records (40 rows, two repeated ids skipped); Bridge grounding keeps its share with and without the shards |
 | Gate rule on made-up scores | a clear rise and a clear shuffled drop pass; a small VQAv2 rise, a small box rise, shuffled images not lower, no baseline, and a baseline on other questions all fail; the old absolute rule fails a model under 60% |
 
 For the overfit check the small models train at higher learning rates than the real ones (1e-3), and their word table starts at a larger scale than usual, because at the usual scale an output head that never trains leaves a small random model almost no room to lower its text loss.

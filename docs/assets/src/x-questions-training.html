@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>open-π1 questions on seeing, for X</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=block" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="x.css">
+<link rel="stylesheet" href="x-questions.css">
+<style>
+  /* the gradient paths into SigLIP */
+  .paths { display: grid; grid-template-columns: auto 40px auto 40px 1fr; align-items: center; row-gap: 10px; margin-top: 14px; }
+  .paths .s, .paths .v, .paths .t { font-size: 26px; border-radius: 99px; padding: 1px 14px 3px; border: 1.5px solid var(--cc, var(--line-strong)); background: var(--paper); white-space: nowrap; justify-self: start; }
+  .paths .s { justify-self: end; }
+  .paths .v { justify-self: center; }
+  .paths .a { text-align: center; color: var(--ink-soft); font-size: 26px; }
+  .paths .v.wall { border: 2.5px dotted var(--hl); color: var(--hl); font-style: italic; }
+  .paths .t.ok { border-color: var(--eyes); color: var(--eyes); font-weight: 600; }
+  .paths .t.no { border-color: transparent; color: var(--hl); font-weight: 600; background: transparent; }
+  .paths .t b { font-size: 30px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <h1>What we'd love your take on <span class="part">(1/2)</span></h1>
+  <div class="sub">Two questions about how a text-only model learns to see.</div>
+
+  <!-- Q1 -->
+  <div class="card q" style="--c:var(--brain); left:64px; width:700px; height:610px;">
+    <div class="mark">?</div><div class="num">one</div>
+    <div class="ask">Can a text-only LM learn to look?</div>
+    <div class="p">We start from <b>Qwen3-1.7B-Base</b>, which has never seen an image, not from a VLM.</div>
+    <div class="p"><span class="k">now</span><b>~2,000</b> image-text steps (2a) before any actions, then image-text at loss weight <b>0.1</b> in the joint run.</div>
+    <div class="p"><span class="k">the worry</span>it ignores the image and guesses from the instruction and arm state.</div>
+    <div class="big"><span class="k">our check</span>shuffle the images; scores must drop. The 2a gate tests this.</div>
+  </div>
+
+  <!-- Q2 -->
+  <div class="card q" style="--c:var(--eyes); left:792px; width:744px; height:610px;">
+    <div class="mark">?</div><div class="num">two</div>
+    <div class="ask">Does SigLIP get enough action signal?</div>
+    <div class="p">The stop-gradient keeps the action expert's loss out of the vision encoder. What reaches SigLIP:</div>
+    <div class="paths">
+      <span class="s" style="--cc:var(--hands)">flow loss</span><span class="a">→</span><span class="v wall">wall</span><span class="a"></span><span class="t no"><b>✕</b> blocked</span>
+      <span class="s" style="--cc:var(--brain)">FAST tokens</span><span class="a">→</span><span class="v" style="--cc:var(--brain)">LM</span><span class="a">→</span><span class="t ok"><b>✓</b> SigLIP</span>
+      <span class="s" style="--cc:var(--brain)">image-text ×0.1</span><span class="a">→</span><span class="v" style="--cc:var(--brain)">LM</span><span class="a">→</span><span class="t ok"><b>✓</b> SigLIP</span>
+      <span class="s" style="--cc:var(--eyes)">ViT head, ℓ1 ×0.25</span><span class="a">→</span><span class="v" style="border-color:transparent; background:transparent; color:var(--muted); font-style:italic">direct</span><span class="a">→</span><span class="t ok"><b>✓</b> SigLIP</span>
+    </div>
+    <div class="big">Should a bit of the action expert's gradient get through?</div>
+  </div>
+
+  <div class="foot"><div>Replies and issues welcome.</div><div class="mono"><i>github.com/</i>TarunTomar122/open-pi</div></div>
+</div>
+</body>
+</html>

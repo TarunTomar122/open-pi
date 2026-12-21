@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>open-π1 question on reasoning, for X</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=block" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="x.css">
+<link rel="stylesheet" href="x-questions.css">
+<style>
+  .q .ask { font-size: 62px; }
+  .txt .p { font-size: 32px; line-height: 1.3; margin-top: 16px; }
+  .txt { position: absolute; left: 28px; top: 20px; width: 880px; }
+  .q .big { left: 28px; right: auto; width: 880px; font-size: 32px; }
+  /* four clips in a row from one real chain, cut from the pilot's contact sheet
+     (docs/pilots/2026-12-21-sessions/chain_02.jpg: each clip's last frame is 160 x 120 at x 160) */
+  .chain { position: absolute; right: 28px; top: 22px; width: 472px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; }
+  .chain .f { width: 228px; height: 171px; border-radius: 8px; background-image: url(../../pilots/2026-12-21-sessions/chain_02.jpg); background-size: 898px auto; background-repeat: no-repeat; }
+  .chain .c { font-size: 26px; line-height: 1.18; color: var(--ink-soft); margin-top: 6px; }
+  .chain .c b { color: var(--voice); font-weight: 600; margin-right: 4px; }
+  .else { position: absolute; left: 64px; top: 764px; font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 40px; font-weight: 500; color: var(--hl); }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <h1>What we'd love your take on <span class="part">(2/2)</span></h1>
+  <div class="sub">One question about the reasoning data.</div>
+
+  <div class="card q" style="--c:var(--voice); left:64px; width:1472px; height:548px;">
+    <div class="txt">
+      <div class="num">three</div>
+      <div class="ask">Reasoning on play?</div>
+      <div class="p">Bridge has no resets, so <b>~35k clips</b> join back into <b>~3,100 chains</b>: a median of 8 steps, about 2.5 minutes.</div>
+      <div class="p">We want to train π1-style <b>memory → plan → next step</b> on them. But most chains are play, not goal-directed tasks.</div>
+    </div>
+    <div class="big">Is that still useful, or does it teach made-up plans?</div>
+
+    <div class="chain">
+      <div><div class="f" style="background-position:-228px -28px"></div><div class="c"><b>1</b>pot to the front right corner</div></div>
+      <div><div class="f" style="background-position:-228px -205px"></div><div class="c"><b>2</b>butter dish to the table's edge</div></div>
+      <div><div class="f" style="background-position:-228px -382px"></div><div class="c"><b>3</b>red pepper to the front left corner</div></div>
+      <div><div class="f" style="background-position:-228px -558px"></div><div class="c"><b>4</b>green cloth next to the pepper</div></div>
+    </div>
+  </div>
+
+  <div class="else">Anything else that looks wrong? We'd love to hear it.</div>
+  <div class="foot"><div>Four clips in a row from one real Bridge chain (CC BY 4.0).</div><div class="mono"><i>github.com/</i>TarunTomar122/open-pi</div></div>
+</div>
+</body>
+</html>

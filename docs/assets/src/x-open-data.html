@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>open-π1 open data, for X</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=block" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="x.css">
+<style>
+  .sub .mono { font-style: normal; font-size: 26px; color: var(--ink); }
+  .grid { position: absolute; left: 64px; right: 64px; top: 192px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+  .t { height: 222px; padding: 14px 20px 12px; border-top: 6px solid var(--c); }
+  .t .id { font-family: "JetBrains Mono", monospace; font-size: 26px; color: var(--ink); white-space: nowrap; }
+  .t .sz { font-family: "Cormorant Garamond", serif; font-size: 50px; font-weight: 500; line-height: 1; margin-top: 8px; color: var(--c); }
+  .t .sz small { font-size: 30px; }
+  .t .d { font-size: 26px; line-height: 1.24; color: var(--ink-soft); margin-top: 8px; }
+  .frames { position: absolute; left: 64px; top: 684px; display: flex; gap: 12px; }
+  .frames img { width: 150px; height: 150px; border-radius: 10px; display: block; }
+  .frames + .cap { position: absolute; left: 64px; top: 842px; font-size: 26px; font-style: italic; color: var(--muted); }
+  .links { position: absolute; left: 740px; right: 64px; top: 686px; }
+  .links .mono { font-size: 30px; line-height: 1.5; color: var(--ink); }
+  .links .mono i { font-style: normal; color: var(--accent-light); }
+  .ask { font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 41px; font-weight: 500; color: var(--hl); margin-top: 18px; line-height: 1.1; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <h1>Everything is open</h1>
+  <div class="sub">Every dataset we prepare is public on Hugging Face: <span class="mono">tarat122/open-pi-…</span></div>
+
+  <div class="grid">
+    <div class="card t" style="--c:var(--hands)"><div class="id">bridge-frames</div><div class="sz">43 <small>GB</small></div><div class="d">1.9M Bridge frames at 256 × 256, with states and actions</div></div>
+    <div class="card t" style="--c:var(--hands)"><div class="id">bridge-sessions</div><div class="sz">0.3 <small>GB</small></div><div class="d">clips joined back into their recording sessions</div></div>
+    <div class="card t" style="--c:var(--eyes)"><div class="id">bridge-grounding</div><div class="sz">0.1 <small>GB</small></div><div class="d">questions on Bridge frames: boxes, points, gripper paths</div></div>
+    <div class="card t" style="--c:var(--eyes)"><div class="id">robot-scenes</div><div class="sz">3.3 <small>GB</small></div><div class="d">grounding on varied robot and simulated scenes</div></div>
+    <div class="card t" style="--c:var(--imagine)"><div class="id">bridge-latents</div><div class="sz">10 <small>GB</small></div><div class="d">Wan 2.1 video latents of Bridge frames</div></div>
+    <div class="card t" style="--c:var(--brain)"><div class="id">fast</div><div class="sz">&lt; 0.01 <small>GB</small></div><div class="d">FAST action tokenizers fitted on Bridge</div></div>
+    <div class="card t" style="--c:var(--accent-light)"><div class="id">raw-bridge-data</div><div class="sz">0.4 <small>GB</small></div><div class="d">the raw Bridge tables, as downloaded</div></div>
+    <div class="card t" style="--c:var(--accent-light)"><div class="id">raw-bridge-videos</div><div class="sz">11 <small>GB</small></div><div class="d">the raw Bridge videos, as downloaded</div></div>
+  </div>
+
+  <div class="frames"><img src="../bridge/bottle.jpg" alt=""><img src="../bridge/cloth.jpg" alt=""><img src="../bridge/drawer.jpg" alt=""><img src="../bridge/fridge.jpg" alt=""></div>
+  <div class="cap">BridgeData V2 frames, CC BY 4.0</div>
+
+  <div class="links">
+    <div class="mono"><i>https://</i>taruntomar122.github.io/open-pi</div>
+    <div class="mono"><i>https://</i>huggingface.co/tarat122</div>
+    <div class="ask">Got spare GPU time? We'd love to hear from you.</div>
+  </div>
+</div>
+</body>
+</html>

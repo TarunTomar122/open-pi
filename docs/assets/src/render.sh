@@ -15,11 +15,26 @@ shot() { # name width height
   echo "wrote ../$1.png"
 }
 
+xshot() { # source page (without .html), output name in ../x/ (without .png); always 1600 x 900
+  mkdir -p ../x
+  "$CHROME" --headless=new --disable-gpu --hide-scrollbars --no-first-run \
+    --user-data-dir="$PROFILE" --force-device-scale-factor=2 \
+    --window-size=1600,900 --virtual-time-budget=9000 --screenshot="../x/$2.png" "file://$PWD/$1.html" >/dev/null 2>&1
+  echo "wrote ../x/$2.png"
+}
+
 want="${1:-all}"
-[ "$want" = all ] || [ "$want" = hero ] && shot hero 1600 900
+[ "$want" = all ] || [ "$want" = hero ] && shot hero 1600 900 && cp ../hero.png ../x/01-hero.png
 [ "$want" = all ] || [ "$want" = architecture ] && shot architecture 1600 1000
-[ "$want" = all ] || [ "$want" = stages ] && shot stages 1600 726
+[ "$want" = all ] || [ "$want" = stages ] && shot stages 1600 900 && cp ../stages.png ../x/04-stages.png
 [ "$want" = all ] || [ "$want" = pipeline ] && shot pipeline 1600 1360
+# the images for the X thread, one per post, all 1600 x 900
+[ "$want" = all ] || [ "$want" = x ] || [ "$want" = x-model ] && xshot x-model 02-model
+[ "$want" = all ] || [ "$want" = x ] || [ "$want" = x-stage2 ] && xshot x-stage2 03-stage2
+[ "$want" = all ] || [ "$want" = x ] || [ "$want" = x-pipeline ] && xshot x-pipeline 05-pipeline
+[ "$want" = all ] || [ "$want" = x ] || [ "$want" = x-questions-training ] && xshot x-questions-training 06-questions-training
+[ "$want" = all ] || [ "$want" = x ] || [ "$want" = x-questions-data ] && xshot x-questions-data 07-questions-data
+[ "$want" = all ] || [ "$want" = x ] || [ "$want" = x-open-data ] && xshot x-open-data 08-open-data
 if [ "$want" = all ] || [ "$want" = bridge-samples ]; then
   shot bridge-samples 1600 920
   # photos compress far better as JPEG
