@@ -97,8 +97,8 @@
   <!-- subtask and FAST, written by the brain -->
   <div class="box voice" style="left:656px; top:830px; width:156px; height:118px; padding:12px 13px;">
     <span class="stage" style="background:var(--voice)">stage 4</span>
-    <div class="role" style="font-size:20px">writes first</div><div class="name" style="font-size:21px">Subtask</div>
-    <div class="det" style="font-size:16px; margin-top:2px; font-style:italic">“grasp the carrot”</div>
+    <div class="role" style="font-size:20px">thinks first</div><div class="name" style="font-size:21px">Reasoning</div>
+    <div class="det" style="font-size:15.5px; margin-top:2px">plan, subtask, next motion</div>
   </div>
   <div class="box train" style="left:822px; top:830px; width:156px; height:118px; padding:12px 13px;">
     <div class="role" style="font-size:20px">training only</div><div class="name" style="font-size:21px">FAST tokens</div>
@@ -130,8 +130,8 @@
   <!-- judge -->
   <div class="box judge" style="left:1086px; top:706px; width:474px; height:150px;">
     <span class="stage" style="background:var(--judge)">stage 5</span>
-    <div class="role">training only</div><div class="name">Value model</div>
-    <div class="det">a small head on the language model's stored features. It scores how well each step is going, and the action expert learns to tell its better moves from its worse ones.</div>
+    <div class="role">training only</div><div class="name">Value expert</div>
+    <div class="det">reads the language model through the wall and learns how good each moment and each action is, alongside the policy. The action expert learns to act at a requested quality level.</div>
   </div>
 
   <svg width="1600" height="1000" viewBox="0 0 1600 1000" fill="none">
@@ -163,7 +163,7 @@
       <path d="M978 660 C1020 660, 1040 360, 1082 324" marker-end="url(#a)"/>
     </g>
   </svg>
-  <div class="lbl" style="left:1112px; top:668px; width:200px; font-size:15px;">rank</div>
+  <div class="lbl" style="left:1112px; top:668px; width:200px; font-size:15px;">quality level</div>
 
   <div class="foot">
     <div class="key"><span><i></i> used when the robot runs</span><span><i class="d"></i> used only in training</span></div>
