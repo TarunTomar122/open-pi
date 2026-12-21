@@ -4,6 +4,19 @@
 
 # open-π1
 
+**[Project page](https://taruntomar122.github.io/open-pi/)** · **[Live training runs and checkpoints](https://huggingface.co/tarat122/open-pi-runs)** · **[All our data on Hugging Face](https://huggingface.co/tarat122)** · **[Plan](docs/PLAN.md)** · **[Design decisions](docs/decisions.md)**
+
+| On Hugging Face | What it holds |
+|---|---|
+| [open-pi-runs](https://huggingface.co/tarat122/open-pi-runs) | every training run as it trains: checkpoints, logs, gate and simulator results |
+| [open-pi-bridge-frames](https://huggingface.co/datasets/tarat122/open-pi-bridge-frames) | BridgeData V2 packed for training: 256 × 256 frames, actions and instructions |
+| [open-pi-bridge-grounding](https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding) | questions and answers on Bridge frames: boxes, points, traces and objects |
+| [open-pi-robot-scenes](https://huggingface.co/datasets/tarat122/open-pi-robot-scenes) | spatial questions on other robots' scenes |
+| [open-pi-bridge-latents](https://huggingface.co/datasets/tarat122/open-pi-bridge-latents) | Wan 2.1 video latents of every Bridge training frame, the video-prediction targets |
+| [open-pi-fast](https://huggingface.co/datasets/tarat122/open-pi-fast) · [open-pi-fast-codes](https://huggingface.co/datasets/tarat122/open-pi-fast-codes) | the FAST action tokenizer fit on Bridge, and the codes of every action chunk |
+| [open-pi-bridge-sessions](https://huggingface.co/datasets/tarat122/open-pi-bridge-sessions) | Bridge clips joined back into the longer sessions they were recorded in |
+| [open-pi-join](https://huggingface.co/datasets/tarat122/open-pi-join) · [raw data](https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-data) · [raw videos](https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-videos) | how Bridge episodes match their ECoT labels, and the raw downloads |
+
 Can I build a small version of π1 all by myself? π1 is the robot model that Physical Intelligence released in December 2026, and we want to find out how much of its recipe one person can rebuild with public data and a shared cluster. This project runs as a one-person open robotics lab and builds in public. The aim is high: the base model should score as well as we can make it, and each later stage builds one idea from the recipe on top of it, tests it, and explains it in a plain-words note.
 
 In this repository, “we” means Tarat and Claude, Anthropic's AI model, who build this project together.
@@ -12,7 +25,7 @@ In this repository, “we” means Tarat and Claude, Anthropic's AI model, who b
 
 This is an unofficial project. It is not affiliated with Physical Intelligence, and it is not their own [openpi](https://github.com/Physical-Intelligence/openpi) repository, which holds the models they have released. They have not released weights, code or data for π1, so everything here is built from their public [technical report](https://www.pi.website/download/pi1.pdf) and [blog post](https://www.pi.website/blog/pi1). Where the report does not say how something was done, we make a choice and write it down, saying whether it came from a source, was copied from a different model, or is our own.
 
-**Where we are:** stage 0 (setting up the data and the simulators) is under way. Its memory and speed pilot has run: a stand-in of the same size as our model trains on one 48 GB card and can be tested on an 11 GB card. The stage-1 toy is done. Nothing else has been trained yet, so most other numbers in this repository are estimates. The [project page](https://taruntomar122.github.io/open-pi/) shows progress and the current training run.
+**Where we are:** the data for run v1 is ready and backed up on Hugging Face, the stage-1 toy is done, and the stage-2 training code is tested. Run v1 (stage 2a, then 2b, then 2b with video) starts on a dedicated 80 GB GPU that a sponsor is lending us for two weeks, and every run is published live on [Hugging Face](https://huggingface.co/tarat122/open-pi-runs). Meanwhile we write our own reasoning dataset and prepare the multi-robot data for run v2. The [project page](https://taruntomar122.github.io/open-pi/) shows progress and the current training run.
 
 ## The model in one picture
 
@@ -30,7 +43,7 @@ A longer walk through the π1 design is in [notes/00-the-big-picture.md](notes/0
 
 ## What it learns from
 
-The model learns from real recordings, not simulated ones. [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) is a public set of about 53,000 short clips of a small robot arm doing kitchen-toy tasks. Each clip has the camera video, the arm's movements and, for most clips, an instruction a person wrote. In stage 2 the language model also learns to read images from about 0.9 million image-and-text examples: first on their own, then mixed into robot training. About half of them ask where something is in the picture, many on our own robot frames.
+The model learns from real recordings, not simulated ones. [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) is a public set of about 53,000 short clips of a small robot arm doing kitchen-toy tasks. Each clip has the camera video, the arm's movements and, for most clips, an instruction a person wrote. In stage 2 the language model also learns to read images from about 1 million image-and-text examples: first on their own, then mixed into robot training. About half of them ask where something is in the picture, many on our own robot frames.
 
 ![Four clips from the training data playing side by side](docs/assets/bridge-clips.gif)
 
