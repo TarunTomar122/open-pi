@@ -11,7 +11,7 @@
   ],
   "updated": "2026-12-21",
   "current": 2,
-  "next": "v1: finish 2a and its gate tonight, then train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the first batch of the reasoning dataset.",
+  "next": "v1: finish 2a and its gate tonight, then train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the reasoning dataset: the second batch runs overnight.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -247,7 +247,7 @@
           "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
           "weight": 3,
           "status": "doing",
-          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. The first batch of about 5,000 episodes is being written now, at about 100 multi-step sequences an hour.",
+          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. The first batch (about 5,000 episodes, 1,486 sequences) is nearly done at about 300 sequences an hour. Overnight, a 12-hour second batch takes on the rest of the multi-step sequences, about 26,600 episodes in all.",
           "progress": 0.3
         },
         {
@@ -630,7 +630,7 @@
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
               "from": "Bridge episodes and the object boxes from our detector.",
-              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. The first batch of about 5,000 episodes is running now.",
+              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. The first batch of about 5,000 episodes is nearly done; a 12-hour second batch runs overnight on the rest of the multi-step chains.",
               "specs": [
                 [
                   "chains",
@@ -638,7 +638,7 @@
                 ],
                 [
                   "speed",
-                  "about 300 chains an hour (48 requests at once)"
+                  "about 300 chains an hour at 48 requests at once; the second batch runs 64"
                 ],
                 [
                   "fallback",
