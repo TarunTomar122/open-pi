@@ -773,15 +773,18 @@ def test_stage5_diagnostics():
                 honest={k: round(v, 3) for k, v in h.items() if "auroc" in k or "gap" in k or "monotonic" in k})
 
 
+BEFORE_GUARDS = "8aca7be"      # branch v2 just before stage 5's guards (21 Dec 2026)
+
+
 def test_v2_old_behaviour():
     """train.py --smoke --recipe v2 with stage 5's guards turned off (the STAGE5_OLD flags) gives the
     same losses, validation numbers and final weights, bit for bit, as $OPI_V2_REF's code (default
-    origin/v2, the branch before the guards)."""
+    BEFORE_GUARDS; a fixed commit, since the branch itself moves on)."""
     tmp = Path(tempfile.mkdtemp(prefix="opi-v2ref-"))
     try:
         ref = tmp / "repo"
         (ref / "stages").mkdir(parents=True)
-        arch = subprocess.run(["git", "archive", os.environ.get("OPI_V2_REF", "origin/v2"), "stages/02-base-vla"],
+        arch = subprocess.run(["git", "archive", os.environ.get("OPI_V2_REF", BEFORE_GUARDS), "stages/02-base-vla"],
                               cwd=V.REPO, capture_output=True, check=True)
         subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
