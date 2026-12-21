@@ -1,5 +1,7 @@
 # Architecture
 
+**Changed again on 21 December 2026: no bolt-ons.** Stages 4 and 5 are rewritten (sections 8 and 9). Stage 4 is π1's full reasoning stack (memory, task-level thinking with coordinates, a subtask, motion-level thinking) and stage 5 is a value expert that learns V and Q with a distributional TD loss; both train inside the joint run from the stage-2a checkpoint, as video does, and are measured by switching them off at test time ([decisions.md](decisions.md), sections 10 to 12). v2 adds visual memory (5 past frames) and broad robot data (decisions.md, sections 13 and 14). The summary tables in sections 1, 11, 12, 13 and 14 follow. Anything not yet decided is marked [open].
+
 **Changed on 21 December 2026.** Stage 2 follows π1's joint recipe ([decisions.md](decisions.md), section 8). Stage 2a is now 2,000 steps that only connect the LM to the image, with the vision encoder fixed; its gate compares with a projector-only baseline. Stage 2b is the joint run: image-text on every step at weight 0.1, the vision encoder training from step 300, and a new ViT action head that puts an ℓ1 action loss directly on the vision encoder (sections 1.2, 6.1, 6.3, 6.4, 6.6 and 11).
 
 **Changed again on 20 December 2026.** Stage 2 now starts with stage 2a, about 7,000 image-text-only steps that teach the language model to read images, followed by a gate, before robot training (stage 2b) begins. The image-text data grows to about 0.9 million examples, about half of them grounding (sections 2.1, 6.3 and 6.4).
@@ -43,7 +45,7 @@ The code for arXiv 2610.19825, the paper whose action-expert layout we copy, has
 | Vision encoder | The network that turns an image into patch tokens, here SigLIP 2. Older notes call it the "eyes". |
 | Projector | The small new network that turns the vision encoder's patch tokens into tokens the LM can read. |
 | Action expert | A separate transformer that turns the LM's internal state into robot actions. Older notes call it the "hands". |
-| Value model | The network that estimates how good a situation or action is. Older notes call it the "judge". |
+| Value model, value expert | The network that estimates how good a situation (V) or an action (Q) is. Since 21 December it is a value expert trained with the policy (section 9). Older notes call it the "judge". |
 | Base model | The stage-2 model. Every later stage starts from it, directly or through the stage before. |
 | Checkpoint | A saved copy of a model's weights at one training step. |
 | Control run, ablation | A second run that starts from the same checkpoint and leaves one idea out. None are planned for now [dec]. |
@@ -68,7 +70,7 @@ The code for arXiv 2610.19825, the paper whose action-expert layout we copy, has
 | Recomputing activations | A memory-saving trick, also called gradient checkpointing: keep only some intermediate results and recompute the rest when needed. |
 | fp32, bf16 | Number formats of 32 and 16 bits. |
 | q01 / q99 normalisation | Scaling a number so its 1st percentile maps to −1 and its 99th to +1, then clipping. |
-| Advantage, rank | How much better an action turned out than the value model expected, and the same thing written as a percentile between 0 and 1. |
+| Advantage, quantile q | How much better an action is than the value expert expected (Q − V), and the same thing written as a quantile between 0 and 1. Older notes call the quantile the rank. |
 | Practice layouts | Simulator tasks and layouts kept apart from the test. All tuning and checkpoint choices use only these [dec]. |
 
 ### 0.3 Flow-matching convention
@@ -93,7 +95,7 @@ Parts marked "training only" are not used when the robot runs.
 ```mermaid
 flowchart LR
   subgraph IN["Inputs at time t"]
-    IMG["Camera image_0,<br/>256 x 256, not resized"]
+    IMG["Camera image_0,<br/>256 x 256, not resized;<br/>v2: plus 5 past frames at 1 Hz"]
     PR["Prompt: Task + instruction"]
     ST["Robot state, 7 numbers"]
   end
@@ -103,19 +105,19 @@ flowchart LR
 
   subgraph LMB["Language model: Qwen3-1.7B-Base, 28 layers, about 1.72B"]
     LM["LM layers 1-28, width 2,048"]
-    HEAD["LM output head (shared with the word table)<br/>writes answers and subtask text"]
+    HEAD["LM output head (shared with the word table)<br/>writes answers and reasoning text"]
     FASTH["FAST head, 1,025 classes<br/>training only"]
   end
 
   CACHE[("Per-layer keys and values of the LM.<br/>Read-only for the action expert,<br/>gradient stopped (KI)")]
 
   subgraph AE["Action expert: about 0.44B, 28 layers, width 1,024"]
-    ACT["Noisy action tokens<br/>+ state input + rank and source tag"]
+    ACT["Noisy action tokens<br/>+ state input"]
     VID["64 clean tokens of the current frame and<br/>128 noisy video tokens of t+5 and t+10<br/>(Wan 2.1 latents), training only, stage 3"]
   end
 
-  subgraph VAL["Value model, version 1, about 4.4M, training only"]
-    V["Small head on stored LM features<br/>image, prompt, state only"]
+  subgraph VAL["Value expert, about 0.15B [open], training only, stage 5"]
+    V["V and Q tokens, distributional TD<br/>reads images, prompt, state, input memory;<br/>Q also reads the data's action chunk"]
   end
 
   IMG --> VE --> PJ --> LM
@@ -127,8 +129,8 @@ flowchart LR
   CACHE --> ACT
   CACHE --> VID
   ACT -. "video reads actions; actions never read video" .-> VID
-  LM -. "stored features of the frozen LM" .-> V
-  V -- "rank, training only" --> ACT
+  CACHE --> V
+  V -- "quantile q, training only,<br/>enters as a quality token" --> LM
   ACT --> OUT["Velocity for the action chunk;<br/>10 Euler steps"]
 ```
 
@@ -174,29 +176,32 @@ With an MLP four times the width it would be about 0.53B [est].
 
 | Part | Parameters | Trains in | Source |
 |---|---|---|---|
-| Language model layers and final norm | 1,409.4M | stage 2a (after step 400), stage 2b (after step 1,000) and stage 4 | [src: files] |
+| Language model layers and final norm | 1,409.4M | stage 2a (after step 400) and the joint run (after step 1,000) | [src: files] |
 | Word table (also the output head) | 311.2M | never [ours] | [src: files] |
 | Vision encoder | 303.4M | stage 2b (after step 300), at a low learning rate; fixed in stage 2a | [est from files] |
 | Projector | 25.2M | stage 2 | [ours; est] |
-| State input and FAST parts | 4.2M | stages 2 and 4 | [ours] |
+| State input and FAST parts | 4.2M | the joint run | [ours] |
 | ViT action head | 5.3M | stage 2b, training only | [ours; counted by `vla.count_parts`] |
-| Action expert | 443.6M | stages 2 to 5 | [est] |
+| Action expert | 443.6M | the joint run | [est] |
 | **Base model at the end of stage 2** | 1,720.6 + 303.4 + 25.2 + 4.2 + 443.6 + 5.3 | **about 2,502M ≈ 2.5B** | [est] |
 | Video parts (section 7.3) | 16.4M, 8.4M of it the self-flow head | stage 3 (2b with `--video`), training only | [ours; counted by `vla.count_parts`] |
 | Self-flow teacher (section 7.4) | an EMA copy of the action expert and the video parts, 460M, never trained | stage 3, training only | [ours; counted] |
-| Rank and source-tag inputs (section 9.4) | 0.27M | stage 5 | [ours; est] |
-| Value model, version 1 (section 9.2) | about 4.4M | stage 5, training only | [ours; est] |
-| **Total at the end of stage 5** | | **about 2.51B** | [est] |
+| History time embedding (v2, decisions.md, section 13) | none: a fixed sinusoid, zero for the current frame | v2 | [src: MEM] |
+| Quality input (section 9.4) | 0.53M: MLP(3 → 256 → 2,048) | stage 5, in the joint run | [ours; est] |
+| Value expert (section 9.2) | about 154M at half width, about 444M at full width [open] | stage 5, in the joint run, training only | [ours; est] |
+| **Total in v2 training** | 2,502 + 16.4 + 0.5 + 154 to 444 | **about 2.67B to 2.96B**; the robot runs about 2.50B | [est] |
 
 ### 1.3 The token sequence
 
 The LM is a base model with no chat format, so the layout is our own [ours]. The image markers `<|vision_start|>` and `<|vision_end|>` already exist in the Qwen3 tokenizer [src: `tokenizer_config.json`], although the text-only model was never trained with images.
 
-Robot example:
+Robot example (the stage-4 and stage-5 lines are set out in sections 8.2 and 9.4):
 
 ```
-<|vision_start|> [64 image tokens] <|vision_end|> Task: <instruction>\n [STATE]
-Subtask: <text>\n                      (stage 4 onward, in half of the training examples)
+<|vision_start|> [64 image tokens per frame: 1 frame in v1, up to 6 in v2] <|vision_end|> Task: <instruction>\n [STATE]
+<memory> … </memory>                   (stage 4: the previous step's memory, input only)
+[QUALITY]                              (stage 5: the advantage quantile q)
+<effort> <think> <subtask> <memory> <motion>   (stage 4, on about half of the samples)
 [FAST tokens] [END]                    (training only, whenever the LM trains)
 ```
 
@@ -211,34 +216,36 @@ An image with several questions holds them as consecutive `Question: … Answer:
 | # | Segment | Lives in | Typical | Cap | Source |
 |---|---|---|---|---|---|
 | 1 | Image markers | LM | 2 | 2 | [src: tokenizer] |
-| 2 | Image tokens (256 × 256 frame) | LM | 64 | 64 | 16 × 16 patches merged 2 × 2 [ours] |
+| 2 | Image tokens (256 × 256 frame) | LM | 64 per frame; 384 with v2's 5 past frames | 384 | 16 × 16 patches merged 2 × 2 [ours]; history: decisions.md, section 13 |
 | 3 | Prompt `Task: <instruction>\n` | LM | about 18 | 32 | [est]; to be counted with the Qwen3 tokenizer in stage 0 |
 | 4 | State token | LM | 1 | 1 | [dec] |
-| 5 | `Subtask: <text>\n` | LM | about 9 | 16 | [est]; to be counted again |
+| 5 | Reasoning (stage 4): input memory, then effort, think, subtask, updated memory, motion | LM | about 300 to 450 at a full task-level step | about 720 | [est] from P13's limits; section 8.2 |
 | 6 | FAST tokens, then an end token | LM | about 11 to 31 | 33 | [est]; cap [ours] |
 | 7 | Action tokens (one noisy chunk) | action expert | 8 by default | | [dec]; chunk length is tuned in stage 2 |
 | 8 | Video tokens (the clean current latent, then 2 noisy future latents, 64 each) | action expert | 192 | 192 | [dec]; the current latent [ours, section 7] |
 
-So the prefix that the action expert reads is about 85 tokens in stage 2, and about 94 with a subtask [est].
+So the prefix that the action expert reads is about 85 tokens in stage 2, about 400 to 550 with full reasoning, and about 700 to 850 with v2's 6 frames as well [est].
 
 ### 1.4 Attention: who sees whom
 
 Rows are the tokens that look. Columns are the tokens looked at. ✓ means the row sees the whole block. "c" means causal. ✓sg means the row sees the block's keys and values with the **gradient stopped** (KI). ✗ means never visible.
 
-| looks ↓ / looked at → | PREFIX (image, prompt, state) | SUBTASK | FAST | ACT | VIDEO |
-|---|---|---|---|---|---|
-| PREFIX | c | ✗ | ✗ | ✗ | ✗ |
-| SUBTASK | ✓ | c | ✗ | ✗ | ✗ |
-| FAST | ✓ | ✓ | c | ✗ | ✗ |
-| ACT (action expert) | ✓sg | ✓sg | **✗** | ✓ | **✗** |
-| VIDEO (action expert) | ✓sg | ✓sg | ✗ | **✓** | ✓ |
-| Value model (version 1) | stored features | **✗** | **✗** | not applicable | not applicable |
+| looks ↓ / looked at → | PREFIX (images, prompt, state, input memory) | QUALITY | REASONING | FAST | ACT | VIDEO |
+|---|---|---|---|---|---|---|
+| PREFIX | c | ✗ | ✗ | ✗ | ✗ | ✗ |
+| QUALITY | ✓ | | ✗ | ✗ | ✗ | ✗ |
+| REASONING | ✓ | ✓ | c | ✗ | ✗ | ✗ |
+| FAST | ✓ | ✓ | ✓ | c | ✗ | ✗ |
+| ACT (action expert) | ✓sg | ✓sg | ✓sg | **✗** | ✓ | **✗** |
+| VIDEO (action expert) | ✓sg | ✓sg | ✓sg | ✗ | **✓** | ✓ |
+| Value expert, V token | ✓sg | **✗** | **✗** | **✗** | **✗** (no action at all) | ✗ |
+| Value expert, Q token | ✓sg | **✗** | **✗** | **✗** | the data's clean chunk only (section 9.3) | ✗ |
 
 The bold cells are the rules that matter most, and each has a unit test:
 
 1. Action tokens never see FAST or video tokens. Both are absent when the robot runs.
 2. Video tokens see the action tokens. This is the only route by which predicting video can shape the actions.
-3. The value model sees neither the subtask text, the FAST tokens nor any action, because each of them would leak the answer.
+3. The value expert's V token sees neither the reasoning text, the FAST tokens nor any action, because each of them would leak the answer; its Q token sees the data's action chunk and nothing else beyond V's view; neither sees the quality token, which is computed from them.
 4. No LM token ever sees an action-expert token.
 
 The LM is causal from the first token to the last, image tokens included, because that is how it was trained [ours].
@@ -259,7 +266,7 @@ Qwen3 is a text model with one position number per token, rotated into the queri
 
 - **LM:** positions come from the model's own function.
 - **Action expert** [ours]: let p be the last position among the LM tokens it reads. Action k gets p + 1 + k. The clean latent of the current frame gets p + 1, and the video latents for t+5 and t+10 get p + 1 + 5 and p + 1 + 10, so actions and video share one time axis, as π1's positions are "indexed from a shared time origin". The 64 tokens of one latent share that number and are told apart by a learned 8 × 8 spatial embedding.
-- Positions never depend on whether FAST or video tokens are present. They do depend on whether a subtask is present, which is intended: at run time the subtask is written first.
+- Positions never depend on whether FAST or video tokens are present. They do depend on whether reasoning text is present, which is intended: at run time the text is written first. In v2 the past frames come before the current one, in time order, each taking the next position numbers [ours].
 
 ---
 
@@ -283,11 +290,11 @@ The data choices are fixed in [decisions.md](decisions.md), section 2, and descr
 
 ### 2.2 How later stages build on the base model
 
-Stage 3 is not a fine-tune: it is the stage-2b run again with video prediction added, compared with plain 2b step for step (section 7; decisions.md, section 9). Each later stage is **one fine-tune** that starts from the previous stage's checkpoint [dec]. There are no control runs for now. Any new module is zero-initialised where that is possible, so that at step 0 the fine-tuned model gives the same actions as the checkpoint it started from; this is the strongest wiring test available [ours].
+Stage 3 is not a fine-tune: it is the stage-2b run again with video prediction added, compared with plain 2b step for step (section 7; decisions.md, section 9). Since 21 December stages 4 and 5 are not fine-tunes either: reasoning and the value expert join the same joint run from the stage-2a checkpoint, and each is measured by switching it off at test time (sections 8 and 9; decisions.md, sections 10 to 12) [dec]. The fine-tune forms and defaults below are kept for debugging runs on a finished checkpoint. There are no control runs for now. Any new module is zero-initialised where that is possible, so that at step 0 the fine-tuned model gives the same actions as the checkpoint it started from; this is the strongest wiring test available [ours].
 
 **Fine-tune defaults** for stages 3 to 5 [ours]: a fresh AdamW optimiser (β = 0.9, 0.95; weight decay 0; gradient clipping at 1.0), a 200-step warm-up, then a constant learning rate. The action expert trains at 1e-4.
 
-**The honest limit:** comparing a fine-tuned checkpoint with the one it started from cannot show what caused a difference, because the fine-tune also adds training steps [dec]. And π1 trained everything together from the start, which is a different question.
+**The honest limit:** a test-time switch shows how much the trained model relies on a piece, not what training with it did to the rest of the model; only a separately trained run shows that [dec].
 
 ### 2.3 Model forms, memory and time
 
@@ -574,91 +581,150 @@ On the real run:
 
 ---
 
-## 8. Stage 4: writing the next subtask
+## 8. Stage 4: reasoning in the joint run
+
+Stage 4 follows π1, section 3.5, in full, and trains inside the joint run from the stage-2a checkpoint, not as a fine-tune [dec: decisions.md, sections 10 and 11]. In v1 it is at most a light run on the first labelled Bridge chains; in v2 it trains with everything else from step 0.
 
 ### 8.1 What is added
 
-One short text field, `Subtask: <text>\n`, after the prompt and before the FAST tokens. The LM is trained to write it, and at run time it writes it before the actions [dec]. Example: `Subtask: grasp the spoon in the basket`.
+- **Text fields written by the LM,** in the P13 format ([data.md](data.md), step P13): `<memory>` (one line on what just happened, the plan with open and done steps, one state line per task-relevant object), `<effort>` (`low` or `high`), `<think>` (task-level reasoning with object points on the 0–1000 grid), `<subtask>` (a short command) and `<motion>` (motion-level reasoning for the next 1 to 2 seconds) [src: π1, section 3.5; format ours].
+- **Cadence** [ours, from P13]: a task-level step (effort, think, subtask and the updated memory) every 8 frames, 1.6 seconds, inside π1's 1 to 2 seconds; a motion-level step every 4 frames, 0.8 seconds, which is our re-plan interval (π1 runs it about every 250 ms).
+- **No new weights.** The text goes through the LM's own output head. Qwen3's tokenizer already holds `<think>` and `</think>` as single tokens; the other tags are written as plain text [check: count them with the tokenizer].
 
-### 8.2 Labels and how the field attaches
+### 8.2 The token sequence
 
-- Labels come from `Embodied-CoT/steering_features_bridge`, joined to the episodes as described in [data.md](data.md), section 4. Dataset frame j uses label step j + 1 [dec]. They have no stated licence, are used for research only, and are not committed [dec].
-- The subtask tokens are causal and see the prefix. FAST tokens see the subtask. The action expert reads the subtask's keys and values (gradient stopped), so the text conditions the actions.
-- **Dropout:** the field is present with probability 0.5 [dec for "randomly dropped"; 0.5 is ours, after ECoT-Lite, [paper](https://arxiv.org/abs/2505.08243)]. When present, with probability 0.2 the label is replaced by the previous re-plan's label, so that slightly stale text is familiar [ours].
+A training sample at a task-level frame:
 
-### 8.3 Loss and training
+```
+<|vision_start|> [64 image tokens per frame] <|vision_end|> Task: <instruction>\n [STATE]
+<memory> … </memory>          input: the memory written at the previous task-level step; no loss
+[QUALITY]                     stage 5 only (section 9.4)
+<effort>high</effort>
+<think> … the spoon (512, 300) is in the basket … </think>
+<subtask>grasp the spoon</subtask>
+<memory> … </memory>          the updated memory
+<motion> … </motion>
+[FAST tokens] [END]           training only
+```
 
-- L = L_flow + CE_FAST + **0.8** · CE_text [copied: EgoLAP's text weight, [paper](https://arxiv.org/abs/2610.08726)].
-- **Fine-tune L:** vision encoder, projector and word table frozen. LM layers and FAST parts train at 1e-5, the action expert at 1e-4.
-- **4,000 steps × batch 128** [dec], from the stage-3 checkpoint with video off, on a 48 GB card, about 3 to 8 hours [dec; est]. This form needs about 31 GB before activations [est].
+At a motion-only frame, the latest task-level fields sit in the context as input, with no loss, and the model writes only `<motion>` and the FAST tokens [ours; open until P13 fixes it]. A chain's first frame has an empty input memory.
 
-**Run time.** At each re-plan the LM writes the subtask by greedy decoding, at most 16 tokens. Then the action expert takes 10 Euler steps on keys and values that include the subtask. The same model is also tested with the subtask dropped.
+| Segment | Typical tokens | Cap | Source |
+|---|---|---|---|
+| Input memory | about 60 to 120 | about 240 (20 words of event, 8 plan steps of 10 words, 6 objects of 14 words, at about 1.3 tokens a word) | [est from P13's limits] |
+| Effort | about 5 | 5 | [est] |
+| Think | about 110 to 130 at high effort (70 words plus a few points of about 7 tokens each), about 30 at low | about 140 | [est from P13's limits] |
+| Subtask | about 10 | 16 | [est] |
+| Updated memory | as the input memory | about 240 | [est] |
+| Motion | about 60 to 70 | about 80 | [est from P13's limits] |
 
-### 8.4 Checks that must pass
+So a full task-level sample adds about 300 to 450 LM tokens to plain 2b's prefix of about 85 [est]; v2's 6 frames add 320 more image tokens (section 1.3).
 
-1. The label join passes the strict rules in [data.md](data.md), section 4.
-2. **Text quality gate:** greedy subtask exact match on validation frames of at least 60% [ours].
-3. **No true labels in offline action metrics.** They are computed with decoded subtasks or with the field dropped.
-4. Changing the subtask tokens leaves the LM's outputs at prefix positions bit-identical.
-5. **Swap test.** Replacing the decoded subtask with another episode's must change the action chunk by more than its spread across noise draws. If not, the action expert ignores the text.
+### 8.3 Who sees whom
 
-**Later, if wanted:** a second field describing the motion, computed by rule from the next 5 actions.
+- The LM is causal over the whole sequence, as in stage 2 [ours].
+- The action expert and the video tokens read the keys and values of every LM token before the FAST tokens, reasoning included, with the gradient stopped [src: π1, section 3.5; KI]. They never see FAST tokens (section 1.4).
+- The value expert never sees the reasoning (section 9.3).
+- Positions shift with the length of the text. That is intended: at run time the text is written before the actions (section 1.6).
+
+### 8.4 Losses
+
+- L = CE_FAST + L_flow + **0.8** · CE_reason, plus every other loss of the joint run (video, the ViT head, image-text and, in stage 5, the value loss) [0.8 copied: EgoLAP's text weight, [paper](https://arxiv.org/abs/2610.08726); open].
+- CE_reason is the next-token loss on the fields the model writes: effort, think, subtask, the updated memory and motion. The input memory and, at motion-only frames, the task-level context get no loss. Like the other losses, it is a sum over the batch divided by its count of reasoning tokens [ours, as in stage 2].
+- **Teacher forcing:** the sequence always holds the label text, never the model's own [dec].
+
+### 8.5 Dropout and corrupted memory
+
+- **Reasoning dropout of about 50%** [dec]. We split the dropped half between no text at all and the subtask alone, so both π1's "no reasoning" mode (instruction to subtask to action) and a bare policy are in the training distribution [ours; split open: 50 / 25 / 25].
+- **The effort token:** at `low` effort the label's `<think>` is the short one [src: π1; P13]. Whether the model chooses its own effort at test time is open.
+- **Stale or corrupted input memory:** 10 to 20% of samples get the memory from an earlier step, or one with a wrong plan flag or object state, with the correct updated memory as the target [dec; src: MEM].
+
+### 8.6 Run time
+
+At each task-level step the LM writes the effort, think, subtask and memory by greedy decoding, up to each field's cap; at each re-plan it writes the motion field; then the action expert takes 10 Euler steps on keys and values that include the text. The previous fields stay in the key-value cache. The same model runs with reasoning off (no text, or subtask only) as π1's "no reasoning" ablation [dec]. The simulator waits for the model, so the time per control step is logged, not scored [ours]. Decoding a few hundred tokens with the 1.7B LM at full precision on an 11 GB card has not been timed [check].
+
+### 8.7 Checks that must pass
+
+1. **The P13 data checks** pass on the labelled chains: the memory at t mentions nothing after t; plan items map one to one onto segments; every named object is found by the detector; the memory stays under its cap; 100 chains audited by hand [dec].
+2. **Zero test.** With reasoning dropout at 100%, the run gives the same losses as the run without stage 4 (2b plus video) at every step [ours, as the stage-3 weight-zero test].
+3. **Mask.** Changing reasoning tokens leaves the LM's outputs at earlier positions bit-identical, and leaves every value-expert output bit-identical (section 9.7).
+4. **No label text in offline action measures.** They use decoded text, or the text dropped [dec].
+5. **Text quality on held-out chains** [ours; bars open]: the decoded subtask agrees with the label on at least 60% of task-level steps after normalising case and punctuation; the points in `<think>` lie within a set distance of the detector's boxes; the plan's done flags match the label.
+6. **Swap test.** Replacing the decoded subtask or motion text with another chain's changes the action chunk by more than its spread across noise draws. If not, the action expert ignores the text.
 
 ---
 
-## 9. Stage 5: the value model and rank-conditioned actions
+## 9. Stage 5: the value expert, trained with the policy
 
-### 9.1 Data and the check before spending
+Stage 5 follows π1, section 3.4: a value expert with its own weights learns V and Q with a distributional TD loss at the same time as the policy, and the policy is conditioned on an advantage quantile q [dec: decisions.md, section 12]. It replaces version 1 of this section (a small head on stored features of the frozen LM, cross-fitted labels and a rank-conditioned fine-tune), which is in the git history. It trains in v2's joint run; v1's job for stage 5 is to collect the practice runs.
 
-- **Rollouts:** about 2,400 episodes on the 8 practice tasks only, from layouts numbered 1100 and up, never with test objects [dec]. They come from the stage-2, stage-3 and stage-4 checkpoints [ours].
-- **Bridge:** the language-labelled training episodes, treated as successes [ours].
-- **The check [dec]:** if the spread of episode lengths within a task (standard deviation over mean) has a median below 0.1, speed differences among Bridge demonstrations are noise [ours for 0.1]. A first count put the median at 0.131, just above this, so most of the signal is expected from rollouts.
+### 9.1 What is added
 
-### 9.2 The value model, version 1
+- The value expert (section 9.2), a quality input to the policy (section 9.4), and simulator practice runs from v1 checkpoints in the robot data (section 9.5).
+- The value expert is used only in training. At run time the robot runs the policy at a fixed q; the value expert is not called [src: π1].
 
-The stage-4 LM is frozen in stage 5, so its features for a frame never change. Version 1 stores them once and fits a small head on them [dec; design ours].
+### 9.2 The value expert
 
-- **Features:** the LM's last-layer output at prefix positions: the 64 image tokens average-pooled to 16, the mean over the prompt tokens, and the state token. That is 18 vectors of 2,048 numbers, about 74 KB per frame in 16-bit [est].
-- **Which frames:** every 4th Bridge training frame and every rollout frame, about 450,000 frames and about 33 GB; with every 8th Bridge frame, about 21 GB [est]. The cache is deleted after labelling.
-- **Head:** Linear(2,048 → 384), a learned source-tag token and a learned value token, 2 transformer layers of width 384, then Linear(384 → 201). About 4.4M parameters [ours; est].
-- **Never seen by the value model:** subtask text and FAST tokens [dec], and actions [ours].
+- **Layout:** the action expert's layout: 28 layers, one paired with each LM layer, whose queries read that layer's keys and values with the gradient stopped, beside its own [src: π1, "separate weights … attend to the VLM backbone's KV cache"; layout ours].
+- **Size** [open]. At the action expert's shape (width 1,024, MLP 3,072) it is about 0.44B (section 1.2). At half the width (512, MLP 1,536, the same 16 query and 8 key-value heads of 128 so it can read the LM's keys and values): attention 512 × 6,144 = 3,145,728, MLP 3 × 512 × 1,536 = 2,359,296, norms 1,280, so 5,506,304 per layer and 154,176,512 for 28 layers; with the inputs and the two output heads, about 0.15B [est]. We start with the half-width one, because a value expert that is too large memorises episodes more easily [ours].
+- **Its tokens:** a learned V token; the 8 actions of the data's chunk, each through Linear(7 → width) plus its position, as clean action tokens; and a learned Q token [ours].
+- **Outputs:** the V token's final state goes through Linear(width → 201) and the Q token's through another, each giving a distribution over 201 return bins [copied: π*0.6 for the bins].
 
-### 9.3 Rewards, ranks and training the value model
+### 9.3 Who the value expert sees
 
-- **Reward:** −1 per step, 0 at a successful last step, −60 at a failed last step, no discount [dec for the form, following π*0.6, [paper](https://arxiv.org/abs/2511.14759); 60 is ours].
-- **Target:** the sum of future rewards divided by 120 and clipped to [−1, 0], written as a "two-hot" distribution over 201 bins [copied: π*0.6 for the bins; RLinf for two-hot]. The loss is cross-entropy.
-- **Advantage:** A_t = (sum of the next 5 rewards) / 120 + V(o_{t+5}) − V(o_t) [ours for the horizon of 5].
-- **Rank:** the percentile of A_t among frames of the same source and, for rollouts, the same task [ours].
-- **Cross-fitting:** two heads, each trained on one half of the episodes and used to label the other half [ours].
-- Each head trains for **3,000 steps × batch 128** [dec] on an 11 GB card [dec]. AdamW, learning rate 1e-4, weight decay 1e-4, 500-step warm-up [copied: RLinf].
+| looks ↓ / looked at → | Images, prompt, state, input memory | QUALITY | Reasoning text | FAST | Data's action chunk (clean) |
+|---|---|---|---|---|---|
+| V token | ✓sg | **✗** | **✗** | **✗** | **✗** |
+| Clean action tokens | ✓sg | ✗ | ✗ | ✗ | ✓ |
+| Q token | ✓sg | **✗** | **✗** | **✗** | ✓ |
 
-### 9.4 The policy
+- V never sees the reasoning text, the FAST tokens or the action chunk, because each of them gives the action away [dec].
+- Q sees the action chunk but no reasoning [dec: "no reasoning written after it"; the stricter "no reasoning at all" is ours].
+- Neither sees the quality token, since q is computed from them. The quality token sits after the input memory, so no LM position that the value expert reads carries q [ours].
+- Both read the input memory, which holds only the past [ours; open]. Section 8.7's first check is what makes this safe.
 
-- **q and its weight** [copied: `quac-rl`]: with probability 0.25, q = 0 and weight w = 1. Otherwise u is drawn uniformly from [0, 1], q = u · r and w = 2r, where r is the frame's rank.
-- **Injection into the action expert** [ours]: the features [q, q², sin(πq)] go through MLP(3 → 256 → 1,024) whose last layer is zero-initialised. The source tag goes through Embedding(5, 1,024), zero-initialised, and is replaced by a "null" tag with probability 0.15. Both are added to each action token. Neither enters the LM.
-- **Why in the action expert and not in the prompt, as in π1:** under KI a q in the LM would be learned only through the FAST loss, so it would barely be learned.
-- **Loss:** the mean of w · L_flow over the batch [copied: `quac-rl`].
-- **Fine-tune E:** the LM is frozen. The action expert and the new inputs train at 1e-4. **4,000 steps × batch 128** [dec], 70% Bridge and 30% rollout frames [ours], from the stage-4 checkpoint, on a 48 GB card, about 3 to 8 hours [dec; est].
-- **Run time:** the value model is not used. The policy runs with a fixed q of 0.6 or 0.9, chosen once on the practice layouts [ours].
+### 9.4 Advantages, quantiles and the quality input
 
-### 9.5 Checks that must pass
+- **Advantage:** A = E[Q(s, a)] − E[V(s)], the means of the two bin distributions, computed on the fly in every training step from the slow copy of the value expert (section 9.5) [ours; π1 gives no formula].
+- **Quantile r:** the rank of A among a running buffer of recent advantages from the same source (and, for simulator runs, the same task), scaled to [0, 1] [ours; open]. The alternative is the position of E[Q(s, a)] inside V's return distribution [open].
+- **What the policy sees** [copied: `quac-rl`; it matches π1's "q = 0 is behaviour cloning"]: with probability 0.25, q = 0; otherwise q = u · r, with u uniform on [0, 1]. So q is a lower bound on the action's quantile, q = 0 covers every action, and q → 1 only the best. Whether the flow loss is also weighted by 2r, as in `quac-rl`, is open.
+- **The quality token:** [q, q², sin(πq)] through MLP(3 → 256 → 2,048) gives one LM token after the input memory, read by the reasoning, the FAST tokens, the action expert and the video tokens, never by the value expert, as π1 puts its advantage in the model's context [src: π1, figure 3; MLP ours]. In a joint run from the start the LM learns it through the FAST and reasoning losses, and the action expert reads its keys and values. Adding q to the action tokens as well, as version 1 did, is an option [open].
+- **Warm-up:** q is held at 0 until the value loss settles [ours; the step is open].
+- **At run time:** q near 1 [src: π1]; we choose among 0.6, 0.9 and 1.0 on practice layouts only, and q = 0 is the "no advantage" test [ours].
 
-1. The check before spending (section 9.1).
-2. **Step-0 identity.** Before the first update, the policy's outputs equal the stage-4 checkpoint's bit for bit.
-3. **Value diagnostics** on held-out episodes [ours]: the value tracks time-to-go on successes (rank correlation above 0.8); it separates successes from failures half-way through an episode (area under the ROC curve above 0.75); the gap between training and held-out episodes is below 0.1 ([paper](https://arxiv.org/abs/2611.12676)); and the step number alone explains less than 95% of the value, otherwise the value model is only a clock.
-4. If the ranks' standard deviation within a source is below 0.1, stop and report [ours].
-5. The collector asserts a practice task, layout ≥ 1100 and no test object for every episode.
-6. **q curve.** On the practice layouts, success rises with q across {0, 0.3, 0.6, 0.9}.
+### 9.5 Rewards and the TD loss
 
-**Later, if wanted:** a control run with shuffled ranks (an ablation); version 2 of the value model, a separate network built like the action expert and trained as π1 trains its own [dec: stretch].
+- **Reward:** −1 per step, 0 at a successful end, −60 at a failed end, no discount [copied: π*0.6 for the form; 60 ours]. Returns are divided by a fixed scale and clipped to [−1, 0], the range of the 201 bins [copied: π*0.6]; the scale was 120 for 60-step tasks, and longer chains need a larger one [open].
+- **Distributional TD** [ours; π1 names the loss only]: the target for both V(s_t) and Q(s_t, a_t) is the slow copy's V distribution at s_{t+4}, shifted by the 4 rewards in between and projected back onto the bins; at the end of an episode, a point mass at the final reward. 4 steps is one re-plan. With data from the reference policy, this learns V and Q for that policy. The loss is the cross-entropy between each prediction and its target.
+- **The slow copy:** an EMA of the value expert (decay 0.999 [ours; open]) gives the TD targets and the advantages.
+- **Next states in the batch:** the loader draws robot samples in pairs (t, t + 4) from the same episode, so the next state's keys and values come from a sample the batch trains on anyway, with no extra backbone pass [ours; open].
+- **Weight:** 1 [ours]. Knowledge insulation keeps the value loss inside the value expert, so its weight trades nothing against the policy losses.
+
+### 9.6 Data
+
+- **Demonstrations:** the robot training episodes count as successes (Bridge in v1; the broad mix in v2) [ours].
+- **Practice runs:** about 2,400 or more episodes from v1 checkpoints, on the practice tasks only, from layouts numbered 1100 and up, never with test objects [dec; the count and any practice chains open]. Their per-step records are those of [data.md](data.md), section 7.
+- **The check before spending** stays: the spread of episode lengths within a task must carry a signal (decisions.md, section 4; median 0.131 on Bridge at a first count) [dec].
+
+### 9.7 Checks that must pass
+
+1. **Leak tests.** Changing the reasoning text, the FAST tokens, the action chunk or q leaves V's output bit-identical; changing the reasoning text or q leaves Q's output bit-identical.
+2. **Insulation.** The value loss gives exactly zero gradient in the LM, the vision encoder, the projector, the action expert and the video parts.
+3. **Independence.** With q held at 0, changing the value expert's weights changes no policy output.
+4. **Value diagnostics** on held-out episodes, logged during the run [ours]: V tracks time-to-go on successes (rank correlation above 0.8); it separates successes from failures half-way through an episode (area under the ROC curve above 0.75); the gap between training and held-out episodes stays below 0.1 ([paper](https://arxiv.org/abs/2611.12676)); and the step number alone explains less than 95% of V, otherwise V is only a clock.
+5. **Spread.** If the quantiles of one source collapse (standard deviation of A below a set floor), stop and report [ours].
+6. **Collector.** The collector asserts a practice task, a layout of at least 1100 and no test object for every episode.
+7. **q curve.** On the practice layouts, success rises with q across {0, 0.3, 0.6, 0.9, 1.0}.
+
+**If the value expert memorises episodes** (check 4's gap above 0.1): compute q from a slower copy, or give the value expert two output heads, each trained on one half of the episodes and used to score the other half [open].
 
 ---
 
 ## 10. Stage 6: the honest scorecard
 
-No new training. Every checkpoint of the chain (stage 2, then 3, 4 and 5) is tested on the full suites, and the result is reported as a staircase [dec]. The controlled changes and the camera test of [evaluation.md](evaluation.md) run here, on the final checkpoint, and optionally the never-trained-on Google Robot, where the expected score is near zero [dec].
+No new training. The v1 runs (plain 2b, 2b plus video, and any reasoning run) and the v2 run are tested on the full suites and the long-task test; the v2 model is also tested with each piece switched off (reasoning off, q = 0, history off) [dec: decisions.md, sections 10 and 16]. The controlled changes and the camera test of [evaluation.md](evaluation.md) run here, on the final checkpoint. The Google Robot is never trained on in v1, so it stays the curiosity test for v1 models; v2 trains on Fractal, so for v2 its SimplerEnv tasks are a second benchmark [dec].
 
-It shows how the score moved along the chain, at one seed. It cannot say which idea caused a change. The control chain that could (the stage-2 checkpoint fine-tuned for the same steps with nothing added) is an ablation for later [dec].
+Each number is one seed. Switch-off results show what the trained model relies on, and the v1 runs show what separate training changed; neither says what a piece would do in another recipe.
 
 ---
 
@@ -673,9 +739,8 @@ Each value's source flag is in its stage section. All times are estimates and no
 | 2a | Base without the action parts | projector from step 0; LM from step 400; vision encoder never; never the word table | projector 1e-4, LM 2e-5 | 2,000 × 256 | CE_text | one 71 GB slice or 48 GB card | about 2.5 to 4.5 hours on a 71 GB GPU slice, at most about 9 hours on a 48 GB card, per language model |
 | 2b | Base | new parts and ViT head from step 0; vision encoder from step 300; LM from step 1,000; never the word table | new parts 1e-4, LM 1e-5, vision 5e-6 | 5,000 × 256, then to 20,000 to 50,000+ | CE_FAST + L_flow + 0.25 · L1_ViT + 0.1 · CE_text on every step (0.3 if the image checks drop) | one to four 48 GB | about 30 to 45 hours per 5,000 steps on one card (stand-in speed) |
 | 3 | Base: the 2b run with `--video` | as in 2b, plus the video parts with the new parts | as in 2b; video parts 1e-4 | as in 2b, step for step | 2b's loss + 0.1 · (L_video + 0.8 · L_self-flow) | 71 GB slice, or 48 GB at a micro-batch of 16 | about 20% more than 2b [est] |
-| 4 | Fine-tune L | LM layers, FAST parts, action expert | LM 1e-5, action expert 1e-4 | 4,000 × 128 | L_flow + CE_FAST + 0.8 · CE_text | 48 GB | 3 to 8 hours |
-| 5 value heads | small head | head only | 1e-4 | 3,000 × 128 | CE on two-hot | 11 GB | a few hours |
-| 5 policy | Fine-tune E | action expert, rank inputs | 1e-4 | 4,000 × 128 | weighted L_flow | 48 GB | 3 to 8 hours |
+| 4 | In the joint run (light run in v1 [open]; v2) | as in 2b; the LM also learns to write the reasoning | as in 2b | as the joint run [open] | the joint run's loss + 0.8 · CE_reason, about 50% reasoning dropout | [open]; the v2 pilot measures it | part of the joint run; v2 costs roughly 4 to 8 times a 2b step [est] |
+| 5 | In the joint run (v2) | as above, plus the value expert and the quality input | value expert 1e-4 [ours] | as the joint run [open] | the joint run's loss + distributional TD (V and Q) | [open] | part of the joint run |
 | 6 | none | nothing | | | | 11 GB, testing | |
 
 Shared by every run: AdamW (0.9, 0.95), weight decay 0 (1e-4 for the value heads), gradient clipping at 1.0, one seed, 10 Euler steps, τ from 0.999 · Beta(1.5, 1) + 0.001. Every run writes the logs listed in [decisions.md](decisions.md), section 4.
@@ -691,7 +756,7 @@ The π1 column follows the π1 technical report.
 | Language model | Qwen3 8B, text only at the start | Qwen3-1.7B-Base, text only at the start | Compute. Same family, about a fifth of the size. |
 | Vision encoder | ViT-g/16 trained from scratch with captioning, action, grounding and depth losses | SigLIP 2 L/16-256, pretrained, fine-tuned in stage 2b with the action losses, a direct ℓ1 action head (π1's action loss) and image-text co-training | A from-scratch encoder would need far more data than we have. |
 | Joining vision to the LM | Trained jointly; no alignment step described | A new 2 × 2 merging projector; stage 2a, 2,000 image-text-only steps with the vision encoder fixed (the first 400 for the projector alone); then the joint run, in which vision and action train together | A short connecting step first, because our LM is small and our image-text data far smaller than π1's; the vision encoder learns in the joint run, as in π1 |
-| Cameras and history | Several cameras, the current view plus earlier ones | One fixed camera, current frame only | Bridge's fixed view. |
+| Cameras and history | Several cameras; the current view plus the five preceding ones at 1 Hz, with sliding-window attention | v1: one fixed camera, current frame only. v2: the current frame plus 5 past frames at 1 Hz, 64 tokens each, a zero-start time embedding (MEM), history dropout; camera slots for other robots [open] | v1 tests the recipe cleanly; v2 copies π1 (decisions.md, section 13). |
 | Robot state | In the input sequence | One LM token, plus a projection added to the action tokens | Under KI the LM token alone is trained only through token losses. |
 | Action network | From scratch, separate weights, reads the LM's keys and values | The same pattern at about 0.44B: 28 layers, width 1,024 | Sizes copied from arXiv 2610.19825. |
 | Knowledge insulation | Yes | Yes, from the start | Same. |
@@ -701,10 +766,11 @@ The π1 column follows the π1 technical report.
 | Video targets | Future latents from a frozen Wan VAE, predicted with the actions in one sequence of the generation expert | Wan 2.1 latents of t+5 and t+10, single frames, 128 tokens, plus the clean current frame as 64 tokens the actions never see | Bridge runs at 5 frames per second. |
 | Video training | In the main run, with decoupled noise schedules, adaptive RMSNorm from one shared time projection, and a self-flow loss | The same, in the stage-2b run again from the same stage-2a checkpoint (stage 3); adaptive norms on video tokens only | So the comparison with plain 2b differs only in the video part (decisions.md, section 9). |
 | Video signal into the LM | Blocked (follows KI) | Blocked | Same. |
-| Reasoning text | Thinking, scene description, plan check and subtask, plus motion-level text | Subtask only | Subtask labels exist for Bridge; the rest would need new labels. |
-| Value model | A separate expert trained with the policy | Version 1: a small head on stored features of the frozen LM, with cross-fitted labels | Cheaper, easier to debug, less prone to memorising episodes. |
-| Where the rank enters | In the LM's context | Added to the action tokens, zero-initialised | Under KI an LM-side q would barely be learned. |
-| Training schedule | One joint run with every part from the start, then fine-tuning | One joint run for vision, language and actions, run a second time with video as stage 3; text and ranks each added later as a fine-tune | Budget. Adding an idea late asks a different question, so video joins the main run, as in π1. |
+| Reasoning text | Text memory with a plan and object states, task-level thinking with coordinates, a subtask, motion-level thinking, an effort token | The same fields (P13 format), task level every 1.6 s and motion level every 0.8 s, from our own Sonnet-labelled Bridge chains, about 50% dropout | Same design; labels are ours, published on Hugging Face (decisions.md, section 11). |
+| Value model | A separate value expert trained with the policy; V and Q with a distributional TD loss | The same, at about 0.15B [open], reading the LM's keys and values under KI, trained in the joint run | Same design (decisions.md, section 12). |
+| Where the advantage enters | A continuous quantile q in the model's context; q → 1 at test, q = 0 is behaviour cloning | One quality token in the LM's context, after the input memory, learned from the start through the FAST and reasoning losses | Same; placed so the value expert never reads it. |
+| Training schedule | One joint run with every part from the start, then fine-tuning | v1: plain 2b and 2b plus video from the stage-2a checkpoint, maybe a light reasoning run. v2: one joint run from the same checkpoint with every piece (decisions.md, section 10) | No bolt-ons, as in π1; v1 first, to learn the recipe at low cost. |
+| Robot data | Many robots, plus human video | v1: Bridge only. v2: Bridge, SOAR, Fractal, DROID, SO-100/101 community data and simulator long demos, permissive licences only (decisions.md, sections 14 and 15) | Licences and budget. |
 | Evaluation | Real robots, many tasks | SimplerEnv and its ManiSkill 3 copy, one seed | No robot. |
 
 ---
@@ -718,8 +784,8 @@ The π1 column follows the π1 technical report.
 | 1 | torchvision ResNet-18; SigLIP 2's text tower | The toy; the tiny policy |
 | 2 | `fineart_vla` as the KI reference; the public FAST tokenizer; SimVLA 2.0's learning-rate groups and frozen start; starVLA's flow head as a cross-check | The projector; the 28-layer action expert and its attention over the LM's keys and values; masks; positions; FAST parts; state inputs; the image-text loader and the Bridge object questions; the levers |
 | 3 | LeRobot's Wan VAE wrapper and constants; Self-Flow's method and settings (paper only, no code) | The latent cache; the video parts, adaptive norms and self-flow teacher in `vla.py`; `--video` in `train.py`; the separate noise generator; the tests |
-| 4 | Label-join scripts written during planning | The collator with dropout and staleness; text loss; the decoding loop; the swap test |
-| 5 | RLinf return and two-hot code; `quac-rl` rank and sampler | The feature cache; the value head; cross-fitting; rank inputs; the rollout collector; the diagnostics |
+| 4 | The Batch API client; our detector | The P13 labelling pipeline and its checks; the collator with dropout and corrupted memory; the reasoning loss; the decoding loop at two rates; the swap test |
+| 5 | RLinf return and two-hot code; `quac-rl`'s q sampler | The value expert and its masks; the distributional TD loss with the slow copy; on-the-fly quantiles; the quality token; the paired loader; the rollout collector; the diagnostics |
 
 The action expert and the projector are the largest new pieces.
 
@@ -733,10 +799,13 @@ The action expert and the projector are the largest new pieces.
 | 2 | **The LM never learns to read the image tokens,** so actions come only from the state and the prompt. | Stage 2 | Check 6 of section 6.6 (image against blank image); the FAST accuracy curve. |
 | 3 | **Unfreezing damages the vision encoder.** | Stage 2 | The losses around step 300 of stage 2b, the ViT head's loss against the average-action baseline; the vision learning rate kept at 0.05 times the base rate. |
 | 4 | **Throughput far below the pilot's.** Real data loading, the image-text steps and four-card scaling are not yet measured. | Calendar time | A short timed run with real data before the first long run; checkpoints that resume the data order. |
-| 5 | **A mask or position leak.** Actions see FAST or video tokens, or the value model sees subtask text. The model trains well and fails at test time. | Stages 2 to 5 | Tests on every bold cell of section 1.4; the weight-zero test in stage 3; the step-0 identity in stage 5. |
+| 5 | **A mask or position leak.** Actions see FAST or video tokens, or the value expert sees reasoning text, FAST tokens, the quality token or (for V) the action. The model trains well and fails at test time, or the advantages are meaningless. | Stages 2 to 5 | Tests on every bold cell of section 1.4; the weight-zero test in stage 3; the zero test in stage 4; the leak tests in stage 5. |
 | 6 | **A mismatch between training and testing:** gripper polarity, rotation frame, image preparation, aspect ratio, normalisation, or the number of executed steps. | Days of testing and false "no-go" decisions | The pipeline check; the client replay; the aspect-ratio check. |
 | 7 | **The base model stays weak.** Causes: KI starving an LM that learns only from FAST tokens at a low learning rate, or too few steps. A published FAST-only baseline on Bridge scored 31.2% (the miniVLA paper), a hint that FAST alone teaches slowly. | Stages 3 to 6 | The FAST accuracy curve; the go/no-go check; the levers; longer training. |
-| 8 | **The value model's labels are noise.** Bridge demonstrations are nearly all successes, so the value model becomes a clock or memorises episodes. | Stage 5 | The episode-length check; the value diagnostics. |
+| 8 | **The value expert's quantiles are noise.** Demonstrations are nearly all successes, so it becomes a clock, or, trained with the policy on every episode, it memorises episodes. | Stage 5 | The episode-length check; the value diagnostics on held-out episodes from the start of the run; the remedies in section 9.7. |
+| 10 | **Copycat history.** With past frames, the policy repeats the last action instead of reading the scene. | v2 | Closed-loop with and without history, shuffled history, a probe for the previous action, the stuck rate (decisions.md, section 13). |
+| 11 | **Reasoning labels are wrong or leak the future.** | Stage 4 | The P13 checks and the hand audit before any training on them. |
+| 12 | **v2 is far slower than guessed.** Six frames, reasoning text and a third expert multiply the cost. | Calendar time | The v2 pilot measures it before the long run (decisions.md, section 17). |
 | 9 | **Practice data leaks test conditions.** | Stages 5 and 6 | One task list read by both collector and evaluator; the collector's assertions. |
 
 ---
@@ -748,5 +817,9 @@ The action expert and the projector are the largest new pieces.
 - How many image-text examples a text-only LM of this size needs before it reads images well enough to act.
 - Whether knowledge insulation helps or hurts at this size. That needs an ablation, which comes later.
 - Whether a video loss that cannot reach the LM changes a 0.44B action expert enough to show on 576 states. A small or zero effect is expected.
-- π1's exact advantage formula, reward and discount are not public.
+- π1's exact advantage formula, reward and discount are not public, nor how it takes quantiles from V and Q.
+- Whether a 1.7B LM writes useful reasoning, and how long it takes to decode on an 11 GB card.
+- Whether a value expert trained with the policy memorises episodes at our data size.
+- Whether 5 past frames help or make a copycat, and whether past frames need the vision encoder's gradient.
+- The real cost of a v2 step.
 - Whether Bridge frames were squashed or cropped from 640 × 480.

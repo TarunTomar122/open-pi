@@ -1,5 +1,7 @@
 # Evaluation
 
+> **Changed again on 21 December 2026: no bolt-ons, v1 and v2.** Stages 4 and 5 train inside the joint run, and each is measured by switching it off at test time in the same model: reasoning off, and quality level q = 0 ([decisions.md](decisions.md), sections 10 to 12; section 6 below). v2 adds visual memory (history off is its test-time switch), broad robot data including Google robot data, and simulator long demos, so rule R7 now applies to v1 only and a new rule R9 fences off the demos (section 4.8). A long-task test is added (section 4.10), and for v2 the Google-robot tasks become a second benchmark (section 4.6).
+
 > **Changed on 21 December 2026.** Stage 2 follows π1's joint recipe ([decisions.md](decisions.md), section 8): a short stage 2a with the vision encoder fixed, and a gate that compares the final stage-2a model with its projector-only baseline instead of a fixed VQAv2 bar (section 6, stage 2).
 
 > **Changed again on 20 December 2026.** Stage 2 now starts with stage 2a, image-text training only, and a gate on held-out VQAv2 and Bridge box questions must pass before robot training starts (section 6, stage 2).
@@ -122,7 +124,7 @@ These settings are written once into a committed protocol file that the training
 | Evaluation seeds | Standard tasks on the original: seeds 0, 1 and 2 (provisional until job 7 measures run-to-run noise). ManiSkill 3 port: seed 0. Chained tasks: seeds 0 and 1. | [EV §2.1] |
 | Batch layout, port | 24 parallel environments in one environment object per process, reused with reset, because repeatedly creating environments leaks memory (ManiSkill issue #1474, SimplerEnv issue #87). Eggplant runs in batches of 8 that share one rotation (section 9.2). | [SC] |
 | Checkpoint tested | Chosen from validation loss and success on the practice dev split, and written into the stage's pre-registration file before any test-task evaluation of it. Never chosen from test scores. No weight averaging (EMA) in version 1. | [D §5], [TR §4.1] |
-| Stage-specific inference | Stage 3: video tokens are dropped at test time. Stage 4: greedy text decoding, subtask text refreshed every 4 steps (at every re-plan). Stage 5: the requested quality level and the guidance strength are fixed on the practice dev split, never on test tasks. | [D §4], [TR C8], [VA] |
+| Stage-specific inference | Stage 3: video tokens are dropped at test time. Stage 4: greedy text decoding, task-level fields every 8 steps and the motion field every 4 steps (at every re-plan); reasoning off is the ablation. Stage 5: the requested quality level q is fixed on the practice dev split, never on test tasks, and q = 0 is the ablation. v2: history off is the ablation. | [D §10–§13] |
 | Hardware and software | Every model of ours that is compared runs on the same GPU type, an 11 GB card. The public reference model in the pipeline check needs 13.6 GB in fp32 and runs on a 48 GB card. Driver, CUDA, PyTorch, `mani_skill`, `sapien` and every repository commit are logged. | [EV §2.1], [TR §4.1] |
 
 ---
@@ -238,7 +240,7 @@ The background photo is aligned to one camera pose, so the camera cannot move wh
 
 ### 4.6 Optional: a robot never trained on (Google Robot)
 
-No Google Robot data is used in training [D §2], so this tests a robot the model has never seen. It runs in the original SimplerEnv only, because these tasks were never ported [SC]. It is optional and run on the final model only [D §4].
+No Google Robot data is used in v1 training [D §2], so for v1 models this tests a robot the model has never seen. v2 trains on Fractal [D §14], so for v2 these tasks are a second benchmark of a trained robot, and both labels are kept apart in every table. It runs in the original SimplerEnv only, because these tasks were never ported [SC]. It is optional and run on the final model only [D §4].
 
 | Task | Starting states | Steps |
 |---|---|---|
@@ -278,8 +280,9 @@ These rules are enforced by **one committed task list** (`task_registry.yaml`), 
 | R4. Changes reserved for testing | Camera moves, the no-photo mode, the background swap, reworded instructions and target-object variants are never used in practice. Lighting and position range may vary in practice only at levels that do not overlap the test levels: lighting ×0.75 and ×1.5; position half-size up to 7.5 cm with turns up to ±30°. | [EV O4], [TR C13] |
 | R5. Standard tasks are untouchable | The four standard tasks, in either simulator and at any layout, together with LADDER `all1_plate` and `all1_towel`: no rollouts, no scripted demonstrations, no tuning, no checkpoint choice, no decision about training length. Ever. | [EV O5], [TR C26] |
 | R6. Shared sub-skills are allowed | Putting a carrot on a towel happens in practice task 1 and inside test chains. So chained-task results support "practised skills combined in new ways", not "new skills". | [EV O6] |
-| R7. No Google Robot data | No Google Robot (Fractal) data enters training. | [D §2] |
-| R8. Simulator-trained models are flagged | Any model that trained on simulator data (stage 5 onward) carries `sim_data=true`, and its results are reported separately from models trained on real data only. | [EV O8] |
+| R7. No Google Robot data in v1 | No Google Robot (Fractal) data enters v1 training. v2 trains on it, and its Google-robot results are reported as a trained robot. | [D §2, §14] |
+| R8. Simulator-trained models are flagged | Any model that trained on simulator data (practice runs, long demos) carries `sim_data=true`, and its results are reported separately from models trained on real data only. | [EV O8] |
+| R9. Simulator long demos stay away from the test | The long demos (v2) use no test meshes and no test overlay photos, other layouts, and log each scene's distance to the test grid. A jump on the standard tasks after they join training is treated as a leak flag: a 22M policy reached 94.8% with demos near the test grid (arXiv 2606.04233). | [D §15] |
 
 ### 4.9 Instruction check
 
@@ -297,6 +300,29 @@ These rules are enforced by **one committed task list** (`task_registry.yaml`), 
 - **Measure:** for each layout, whether the model did what instruction A asked under A and what B asked under B. Also logged: how often it did the other instruction's task. A model that ignores the words can at best do one of the two in each layout.
 - **Rules:** all scenes are TEST tasks under section 4.8. None overlaps a practice task identity.
 - **Used:** on the chosen stage-2 checkpoint and on every later stage's checkpoint. It matters most for stage 4.
+
+### 4.10 The long-task test (v2)
+
+**Why it exists.** The four standard tasks give the robot 60 steps for one move. They cannot show what visual memory, reasoning or chained training add, which are exactly the pieces v2 brings ([decisions.md](decisions.md), sections 13 and 16). π1 measured these pieces on long tasks too (π1, section 4). The 14 short LADDER chains of section 4.2 stay, but they are short and few.
+
+**What runs** [decisions.md, section 16; the exact split is open]. About 40 tasks in the ManiSkill 3 port, all TEST under section 4.8:
+
+| Group | Tasks | What it probes |
+|---|---|---|
+| L1 calibration | single-step tasks, linked to the standard tasks | that the long suite scores agree with the standard ones at length 1 |
+| Chains | 12 | two or more goals in a row, in a set order or as a set |
+| Memory | 6 | something seen earlier and then hidden or moved, which the robot must remember |
+| Recovery | 6 | a scripted disturbance (an object knocked back, a grasp undone) that the robot must notice and fix |
+| Language | 6 | the same layout under instructions that need different chains |
+| Distractors | versions of the above with extra objects | robustness of the chains |
+
+- **Size:** each task on 24 layouts with 3 evaluation seeds, so about 40 × 24 × 3 = 2,880 episodes per model [est, arithmetic]. The cost is not priced yet (section 9).
+- **Measures:** success, progress (the share of goals done), average chain length (goals completed in order before the first failure) and recovery rate (the share of disturbances fixed). Single rates get Wilson intervals; comparisons between two models use the paired test of section 5 and, where episodes run one by one, STEP (arXiv 2503.10966), a sequential test that can stop early once the difference is clear.
+- **Baselines:** published open models run through the SimplerEnv-OpenVLA fork with their own settings, so our numbers sit next to someone else's on the same suite [which models is open].
+- **Seeds:** the test seeds are frozen and committed before v2 trains, and a third of them stays private (unpublished until the final report), so neither we nor the training data can drift towards them.
+- **LADDER.** If LADDER's SimplerEnv-Long code (arXiv 2610.18053) covers these task types, we adopt its tasks rather than build our own [check: R9 pins a commit; whether it holds all 54 tasks and their layouts].
+- **Practice versions** of each long-task type, on other objects and layouts, are needed for tuning and for practice runs (section 4.7) [open].
+- **The Google robot** (section 4.6) is a second benchmark for v2.
 
 ---
 
@@ -354,13 +380,13 @@ Each stage trains one model, once, with one random seed, and compares it with th
 
 ### 5.6 Ablations, later
 
-Once the chain works, the ablations add a control run for each idea: a fine-tune from the same checkpoint, with the same data, order, noise and steps, that leaves the idea out [D §1]. A control run may also be added earlier, whenever a spare 48 GB card is free to run it at the same time. With control runs the claim becomes "these two runs differ only in this idea, and differ by this much". With three seeds and the same sign every time it becomes "this idea helped here". The disagreement rate is then measured between seeds of the control run. None of this is priced yet.
+Since 21 December, pieces are measured in two ways [D §10]. A test-time switch runs the same model with one piece off (reasoning off, q = 0, history off) on the same states, noise keys and seeds; this is a paired comparison of one model with itself, and shows how much the trained model relies on the piece. A separately trained run leaves the piece out from the start (plain 2b against 2b plus video); this shows what training with it changed. Later, the ablations add a separately trained run for each remaining piece, with the same data, order, noise and steps [D §1]. A control run may also be added earlier, whenever a spare 48 GB card is free to run it at the same time. With control runs the claim becomes "these two runs differ only in this idea, and differ by this much". With three seeds and the same sign every time it becomes "this idea helped here". The disagreement rate is then measured between seeds of the control run. None of this is priced yet.
 
 ---
 
 ## 6. Stage by stage
 
-Each stage after stage 2 compares its checkpoint with the previous stage's checkpoint [D §4]. "Full suites" below means: the main comparison set (576), the 14 short chains (672), the other five own tasks (240) and, from stage 2 on, the instruction check (144). Every evaluation also logs the failure labels of section 8.
+Stage 3 compares two separately trained runs; stages 4 and 5 compare one model with itself, a piece switched on and off [D §10]. "Full suites" below means: the main comparison set (576), the 14 short chains (672), the other five own tasks (240) and, from stage 2 on, the instruction check (144). Every evaluation also logs the failure labels of section 8.
 
 ### Stage 1: flow matching and a tiny policy
 
@@ -410,36 +436,38 @@ Each stage after stage 2 compares its checkpoint with the previous stage's check
 - **What comes next:** stage 4 adds reasoning into the same run. This comparison only says whether video helped; no choice for later stages depends on its test score [LT §2a].
 - **Picture:** a frame strip (current, predicted 1 s ahead, real 1 s ahead, predicted 2 s ahead, real 2 s ahead, copy baseline), and the paired difference with its CI per suite.
 
-### Stage 4: subtask text
+### Stage 4: reasoning
 
-- **What runs:** one fine-tune from the stage-3 checkpoint that writes one short `Subtask:` field before the actions, refreshed at every re-plan and randomly dropped in training with probability 0.5, 4,000 steps × 128 [D §4], [LT §2f].
-- **Comparisons:** the stage-4 model with text against the stage-3 checkpoint; the stage-4 model with text against the same model with text dropped at test time. The second compares one model with itself, so the only difference is the text.
-- **Suites:** full suites, with attention on the instruction check, own tasks 12, 14, 15 and 23, and the ordered and "except" chains.
+- **What runs:** reasoning in the joint run from the stage-2a checkpoint (π1, section 3.5): memory, task-level thinking with coordinates, a subtask, motion-level thinking, then actions, with about 50% of samples dropping the text [D §11]. In v1 at most a light run; in v2 with everything else.
+- **Comparisons:** the same model with reasoning on against reasoning off at test time (primary), as π1's "no reasoning" ablation; and reasoning on against subtask only, π1's exact ablation mode. Both compare one model with itself, so the only difference is the text.
+- **For context, π1's ablation** (π1, figure 17): without reasoning, 41.7 successes per hour against 49.9 and 78% against 83% task progress on short tasks; 6.5 against 9.8 and 71% against 79% on longer ones.
+- **Suites:** full suites, with attention on the long-task test (section 4.10), the instruction check, own tasks 12, 14, 15 and 23, and the ordered and "except" chains.
 - **Diagnostics:**
-  - **All offline action measures use decoded text or no text, never the ground-truth text.** The training text summarises the target actions, so with ground-truth text the action network could copy instead of plan [TR change 7].
-  - **Subtask-swap test:** in the task-12 and task-14 scenes (48 states), once the object is grasped, replace the subtask text with one naming the other target. The follow rate is the share of episodes that end with the object on the injected target, minus the same share without injection [EV §5].
-  - Subtask agreement with simulator-state phases (reach, grasp, carry, release), as a diagnostic only, because the mapping from free text to phases is not defined [TR C25].
-  - Time per control step.
-- **Pass marks:** decoded subtasks on Bridge validation data match the labels exactly in at least 60% of windows (the text-quality gate) [TR C25]; text on is no more than 3 points below text dropped; follow rate at least 20 points. If the follow rate is near zero, the action network ignores the text and no gain can be credited to it [EV §5].
-- **Picture:** a rollout strip with the decoded subtask under each frame, and the swap-test bar.
+  - **All offline action measures use decoded text or no text, never the label text.** The text summarises the target actions, so with label text the action network could copy instead of plan [TR change 7].
+  - **Swap test:** in the task-12 and task-14 scenes (48 states), once the object is grasped, replace the subtask and motion text with text naming the other target. The follow rate is the share of episodes that end with the object on the injected target, minus the same share without injection [EV §5].
+  - Text quality on held-out chains: subtask agreement with the labels, the distance from the points in the thinking to the detector's boxes, and whether the plan's done flags match.
+  - Memory against simulator state: does the plan mark a step done exactly when the simulator says it is?
+  - Time per control step with reasoning on and off.
+- **Pass marks:** the labelled data passes its checks before training [D §11]; the subtask agreement bar and the follow rate (at least 20 points) are fixed in the pre-registration file. If the follow rate is near zero, the action network ignores the text and no gain can be credited to it [EV §5].
+- **Picture:** a rollout strip with the thinking, subtask and memory under each frame, and the swap-test bar.
 
-### Stage 5: value model and advantage conditioning
+### Stage 5: value expert and advantage conditioning
 
-- **What runs first:** a check that episode lengths vary enough within a task to carry a signal [D §4]. Then about 2,400 rollouts on the practice tasks only (section 4.7) [D §2], a value model (version 1: a small head on stored features) [D §3], and the policy fine-tune.
-- **What runs:** one policy fine-tune from the stage-4 checkpoint, conditioned on action rank, 4,000 steps × 128 [D §4]. A control run with shuffled ranks is an ablation for later [D §4].
-- **Comparisons:** requested quality 0.9 against 0 on the same model (primary); the stage-5 model at its chosen quality against the stage-4 checkpoint.
-- **Suites:** the main set at requested quality 0, 0.3, 0.6 and 0.9; full suites at the value fixed beforehand on the practice dev split. The value model is also scored as a success predictor on logged test episodes, which involves no training [EV §5].
-- **Diagnostics:** the value checks from the value specification [VA]: V1, how well value tracks time-to-go on held-out successes (target above 0.8); V2, how well value separates success from failure halfway through an episode (area under the ROC curve, target above 0.75); V3, the same on training episodes against held-out ones, to catch memorisation (gap under 0.1); V7, whether value is just a clock (a fit from the step number alone). Value traces for 10 successes and 10 failures. A source-tag swap (simulator rollout against Bridge teleoperation). The two value-check tasks of section 4.7. The gap between dev-split and test success, as a sign of familiarity with the simulator.
-- **Pass mark:** V1, V2 and V3 meet their targets; the primary comparison passes its test and success does not fall from 0.6 to 0.9. Without the shuffled control, a rise with requested quality cannot be fully separated from the extra training; the note says so. If the primary comparison is flat, the value checks are the result [VA], [EV §5]. Every stage-5 result carries `sim_data=true`.
-- **Picture:** success against requested quality with a CI band, and a panel of value traces.
+- **What runs first:** the check that episode lengths vary enough within a task to carry a signal [D §4], and the practice runs: about 2,400 or more episodes from v1 checkpoints, on the practice tasks only (section 4.7) [D §12]. Then the value expert trains with the policy in v2's joint run, learning V and Q with a distributional TD loss, and the policy is conditioned on the quantile q [D §12].
+- **Comparisons:** the same model at its chosen q against q = 0 (primary), as π1's "no advantage" ablation; and success against requested q across {0, 0.3, 0.6, 0.9, 1.0} on the main set.
+- **For context, π1's ablation** (π1, figure 17, short tasks): at q = 0, 44.8 successes per hour against 49.9, and 79% against 83% task progress.
+- **Suites:** the main set at each q; full suites and the long-task test at the q fixed beforehand on the practice dev split. V is also scored as a success predictor on logged test episodes, which involves no training [EV §5].
+- **Diagnostics:** the value checks from the value specification [VA], on held-out episodes, logged during training: V1, how well V tracks time-to-go on held-out successes (target above 0.8); V2, how well V separates success from failure halfway through an episode (area under the ROC curve, target above 0.75); V3, the same on training episodes against held-out ones, to catch memorisation (gap under 0.1), which matters more now that the value expert trains on every episode; V7, whether V is just a clock (a fit from the step number alone). Value traces for 10 successes and 10 failures. The two value-check tasks of section 4.7. The gap between dev-split and test success, as a sign of familiarity with the simulator.
+- **Pass mark:** V1, V2 and V3 meet their targets; the primary comparison passes its test and success does not fall from 0.6 to 1.0. If the primary comparison is flat, the value checks are the result [VA], [EV §5]. Every model trained on practice runs carries `sim_data=true`.
+- **Picture:** success against requested q with a CI band, and a panel of value traces.
 
 ### Stage 6: the honest scorecard
 
-- **What runs:** no new training. Every checkpoint of the chain (stage 2, then 3, 4 and 5) on the full suites, the standard tasks in the original SimplerEnv for the final model (milestone), the controlled changes (section 4.4) and the camera test (section 4.5) once on the final model, and optionally the 40 longer chains and the Google Robot test [D §4].
-- **Diagnostics:** a staircase of main-set success along the chain; the shift in failure types from the base model to the final model; chained-task progress against chain length; the instruction check along the chain.
-- **What it cannot show:** which idea caused which step of the staircase. The control chain that could (the stage-2 checkpoint fine-tuned for the same steps with nothing added) is an ablation for later [D §4].
+- **What runs:** no new training. The v1 runs (plain 2b, 2b plus video, any reasoning run) and the v2 run on the full suites and the long-task test; the v2 model also with reasoning off, at q = 0 and with history off; the standard tasks in the original SimplerEnv for the final models (milestone); the controlled changes (section 4.4) and the camera test (section 4.5) once on the final model; optionally the 40 longer chains; and the Google Robot test, as a curiosity for v1 models and as a second benchmark for v2 [D §10, §16].
+- **Diagnostics:** v1 against v2 on every suite; the v2 model with each piece switched off; the shift in failure types from plain 2b to v2; chained-task progress against chain length; the instruction check across runs.
+- **What it cannot show:** what v2 would be without a piece trained in; switch-off results show only what the trained model relies on. v2 against v1 differs in many things at once. Separately trained runs without each piece are ablations for later [D §10].
 - **Pass mark:** none; this is the report.
-- **Picture:** the staircase plot (base model, +video, +text, +advantage, with CIs and `sim_data` models marked).
+- **Picture:** v1 and v2 side by side, and the v2 model with each piece switched off, with CIs and `sim_data` models marked.
 
 ---
 

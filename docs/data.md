@@ -1,5 +1,7 @@
 # Data
 
+> **Changed again on 21 December 2026: v1 and v2.** v1 keeps Bridge as its only robot data. v2 adds broad robot data under permissive licences (section 12, rows R31 to R43 marked "planned, v2"), long chains built from Bridge's recording sessions (section 13) and simulator long demos (section 14) ([decisions.md](decisions.md), sections 10 and 13 to 15). The stage-4 `Subtask:` field and the stage-5 version-1 value labels of section 5 are replaced by our own reasoning dataset (step P13) and a value expert trained with the policy (architecture.md, section 9). DROID's licence is CC BY 4.0, not Apache-2.0 (section 9.1).
+
 > **Changed on 21 December 2026.** A new group F adds grounding on varied robot and simulated scenes, so that almost all robot-scene grounding no longer comes from Bridge's roughly 24 rooms: R18 (RoboPoint's synthetic indoor scenes), R19 (RefSpatial's simulated tabletops) and R20 (LIBERO-90 with its segmentation masks), which `p12_robot_download.py` and `p12_robot_build.py` turn into D9 (step P12, "Varied robot scenes"). We checked ShareRobot and left it out, because neither its card nor its repository states a licence. The downloads add about 100 GB at the peak, which we delete after the build; the built images add about 5 GB.
 
 > **Changed on 21 December 2026 (Bridge grounding).** D7 grows from 250,000 to about 2.3 million questions before the box check, about 2 million after it, because ST4VLA saw robot-scene grounding help only at that size. Five new kinds join boxes, gripper points, traces and object lists: the gripper in 1 second, the gripper's path through the present, left or right of, closer to the gripper, and the next move. We use every second frame of the `train` episodes. Step P12 gains `p12_bridge_big.py`, and `p12_verify.py` checks the new boxes on 11 GB cards (P12, "Bridge grounding, large"). Disk grows by under 0.5 GB.
@@ -90,7 +92,7 @@ This document is the data plan for the project. It lists every dataset and file 
 | D8 | Image-text store: every R13–R17 image resized to 256 × 256 and stored as JPEG in tar files, one Parquet table of records per build task, and one joined index | step P12 | inherits each source's licence | about 12 GB [est: 26–28 KB per photo, 8–16 KB per synthetic image, measured on samples, × about 470,000 images] | Stage-2 image-text mix | 2 | needed |
 | D9 | Varied robot-scene grounding, group F: R18–R20 resized to 256 × 256 in the same tar-plus-Parquet layout as D8, under `derived/imagetext/` | step P12 (`p12_robot_build.py`) | Apache-2.0 (R18, R19), MIT (R20) | about 5.3 GB [est: 23 KB per RoboPoint image, 22 KB RefSpatial, 15 KB LIBERO, measured on samples, × about 240,000 images] | Stage-2 image-text mix, group F | 2 | needed |
 
-One cache is sized in the model document, not here: the **version-1 value-head features** for stage 5, pooled to 18 vectors of width 2,048 per frame, about 21 to 33 GB depending on how many frames are kept, deleted after labelling ([architecture.md](architecture.md), section 9.2).
+One cache is sized in the model document, not here (old plan; the value expert of 21 December needs no cache): the **version-1 value-head features** for stage 5, pooled to 18 vectors of width 2,048 per frame, about 21 to 33 GB depending on how many frames are kept, deleted after labelling ([architecture.md](architecture.md), section 9.2).
 
 ### 1c. Optional downloads and builds
 
@@ -105,10 +107,10 @@ One cache is sized in the model document, not here: the **version-1 value-head f
 
 ### 1d. Not used
 
-- **The Google Robot (Fractal / RT-1) dataset**, so that robot stays never-trained-on for the stage-6 curiosity test.
-- **Other image-text sets considered for the stage-2 mix:** `liuhaotian/LLaVA-Pretrain` (short, noisy web captions; Localized Narratives is better, ShareGPT4V Table 5), the LLaVA instruction sets (text written by GPT, under OpenAI's terms), the PixMo sets including PixMo-Points (images are URLs, and the only copy of the images is a third-party mirror of mixed licence), RefCOCO (the annotation licence is not stated; Visual Genome covers the same skill), the rest of RoboPoint (its other two archive parts per kind, 150 GB more, and its LVIS and VQA parts, which are web photos; R18 takes part 00), `Lin-Chen/ShareGPT4V` (CC BY-NC), Objects365 (academic use only) and RoboVQA (about 87 GB of video from other robots). PixMo-Points is the first to add if the Bridge and Visual Genome points look weak.
+- **The Google Robot (Fractal / RT-1) dataset, in v1**, so that robot stays never-trained-on for the stage-6 curiosity test. v2 adds it (R32, section 12).
+- **Other image-text sets considered for the stage-2 mix:** `liuhaotian/LLaVA-Pretrain` (short, noisy web captions; Localized Narratives is better, ShareGPT4V Table 5), the LLaVA instruction sets (text written by GPT, under OpenAI's terms), the PixMo sets including PixMo-Points (images are URLs, and the only copy of the images is a third-party mirror of mixed licence), RefCOCO (the annotation licence is not stated; Visual Genome covers the same skill), the rest of RoboPoint (its other two archive parts per kind, 150 GB more, and its LVIS and VQA parts, which are web photos; R18 takes part 00), `Lin-Chen/ShareGPT4V` (CC BY-NC), Objects365 (academic use only) and RoboVQA (about 87 GB of video from other robots; v2 adds it, R40). PixMo-Points is the first to add if the Bridge and Visual Genome points look weak.
 - **Robot-scene sets checked for group F and left out:** `BAAI/ShareRobot` (about 1 million planning questions plus 6,522 affordance and 6,870 trajectory images from 23 Open X-Embodiment sets; neither its card nor its GitHub repository states a licence, so it may not be used; 351 GB, mostly multi-frame planning); `allenai/MolmoAct-Pretraining-Mixture` (CC BY 4.0, but its trace and depth questions sit on Bridge, RT-1 and BC-Z frames, and the Google robot must stay out); `allenai/MolmoAct-Dataset` and the `allenai/MolmoAct2-*` sets (open licences, but robot episodes with instructions only, no boxes or points); the rest of RefSpatial (2D web photos and 3D indoor scans, not robot scenes, 340 GB).
-- **DROID** and **human video**. Possible later additions. If DROID is ever added, its `collector_id` and `building` fields are personal or location data and are dropped on arrival.
+- **DROID, in v1,** and **human video**. v2 adds DROID (R33, section 12); its `collector_id` and `building` fields are personal or location data and are dropped on arrival. Human video stays out.
 - **`matCercola18/lerobotv2_bridge_ecot`**. Despite its name, its text columns are not ECoT text; they are wrong, and it covers only 9,996 episodes [measured].
 - **The full 132 GB TensorFlow Datasets copy of Bridge.** The join makes it unnecessary. It stays as the fallback if the join fails (section 4.7).
 - **A large language model to rewrite the steering paragraphs** and an **open vision-language model as a success judge**. Both belonged to the version-2 text field and the scripted-success classifier, which are dropped.
@@ -122,6 +124,7 @@ One cache is sized in the model document, not here: the **version-1 value-head f
 | **Peak** | everything above | **about 255–265 GB** [est] if everything is on disk at once; about 160 GB if the group-F download runs only after the R13–R17 downloads are deleted |
 | After clean-up | delete the AV1 videos once the JPEG store passes its checks (−11.34 GB), the open-pi-zero checkpoint after the pipeline check (−11.77 GB), and the image-text downloads R13–R20 once P12's checks pass (−164.6 GB; D8 and D9 hold everything training needs) | about 65–75 GB [est] |
 | Optional | O1–O6 | about 100 GB if all were taken [est]; realistically none |
+| v2, planned | R31–R43, D20–D22 (section 12) | not counted above; DROID alone is about 1.7 TB, so v2 needs far more storage or a DROID subset |
 
 Not counted above: Python environments, about 15–25 GB [est], and model checkpoints. A stage-2 checkpoint that can resume training holds the weights and the optimiser state, about 36 to 40 GB [est: about 2.5B parameters at about 16 bytes, less for the frozen word table]. A weights-only copy in 16-bit is about 5 GB [est]. Keep the last two resumable checkpoints and weights-only copies of the checkpoints that are tested, which adds roughly 100 GB or more [est].
 
@@ -544,6 +547,8 @@ ECoT's own training code paired its frames with labels one step too early. Copyi
 
 ## 5. Text and label formats for stages 4 and 5
 
+> **Replaced on 21 December 2026.** Stage 4 now uses π1's full reasoning fields from our own labelled dataset (step P13; [decisions.md](decisions.md), section 11), and stage 5 a value expert trained with the policy (architecture.md, section 9). Sections 5.3 to 5.5 describe the old plan. Their rules that still hold: offline action measures never use label text, and the value model never sees reasoning text or FAST tokens. The reward and the 201 bins of section 5.5 carry over to the value expert.
+
 ### 5.1 The example used throughout
 
 - **IPEC episode 0**, instruction "put small spoon from basket to tray", `L = 26` frames (ECoT `n_steps = 28`), ECoT key `bridge_data_v1/berkeley/toykitchen1/put_small_spoon_from_basket_to_tray/train/out.npy` episode 1, steering `traj_idx` 0 [measured].
@@ -657,12 +662,11 @@ Training-split estimates: the 38,660 instruction episodes, minus about 2,513 in 
 | Stage | What it trains on | Episodes | Frames | Samples seen (steps × batch) |
 |---|---|---|---|---|
 | 1 tiny policy | Instruction episodes, training split | about 34,700 | about 1.18M | 5,000 × 256 = 1.28M per run, about 1.1 passes |
-| 2a image-text only | The image-text mix alone, no robot data | — | — | 7,000 × 256 = 1.79M image-text examples, about 2 passes over the 0.9M mix |
-| 2b base model | The same set, plus the image-text mix on every other step | about 34,700 | about 1.18M | 1.28M for the first 5,000 steps; 5.12M to 12.8M if continued to 20,000 to 50,000 steps, about 4 to 11 passes [est]. Image-text: a batch of 256 on every other step, so 2.56M draws over 20,000 steps, about 3 passes over the mix [our arithmetic] |
+| 2a image-text only | The image-text mix alone, no robot data | — | — | 2,000 × 256 = 512,000 image-text examples since 21 December (decisions.md, section 8); 7,000 × 256 before |
+| 2b base model | The same set, plus the image-text mix (on every step since 21 December, decisions.md, section 8; the image-text figures in this row are the old every-other-step ones) | about 34,700 | about 1.18M | 1.28M for the first 5,000 steps; 5.12M to 12.8M if continued to 20,000 to 50,000 steps, about 4 to 11 passes [est]. Image-text: a batch of 256 on every other step, so 2.56M draws over 20,000 steps, about 3 passes over the mix [our arithmetic] |
 | 3 the 2b run with video | The stage-2b set in the same order; the video loss on the latent subset, about 9,000 of the stage-2 episodes | about 34,700 (about 9,000 with video) | about 1.18M (about 300,000 with video, plus a validation slice) | as in 2b, step for step |
-| 4 subtask fine-tune | The stage-2 set; the field is present when a label exists | about 34,700 (about 34,500 with a steering label) | about 1.18M | 512,000, under half a pass |
-| 5 value model | Stage-2 set (all successes) plus the rollouts; scripted episodes only if needed | about 34,700 + 2,400 | about 1.18M + up to 144,000 | 3,000 × 128 = 384,000 per model |
-| 5 policy fine-tune | The same mix, with ranks | as above | as above | 512,000 |
+| 4 reasoning, in the joint run (old plan: a subtask fine-tune) | The stage-2 set; reasoning text on the labelled chains (step P13), dropped on about half the samples | about 34,700 in v1 | about 1.18M | as the joint run |
+| 5 value expert, in the v2 joint run (old plan: a value head, then a policy fine-tune) | The v2 robot set (all successes) plus the practice runs; scripted episodes only if needed | v2's set + about 2,400 or more | as v2 + up to 144,000 | as the joint run |
 | Validation (all stages) | `val` with an instruction | about 1,446 | about 49,000 | |
 
 **A check on whether stage 5 has a signal.** The advantage idea needs episodes of the same task to vary in length. Over the 399 instructions with at least 5 episodes (17,547 episodes), the median spread of episode length (standard deviation divided by mean) is 0.131 [measured], just above the 0.1 level below which differences are mostly noise. It is rechecked on the frozen splits before any stage-5 compute is spent.
@@ -717,13 +721,13 @@ One committed file, `task_registry.yaml`, lists every simulator task with its cl
 
 The plan collects about 2,400 episodes, against about 8,300 in earlier drafts. The split below scales the earlier design down and is a proposal, not a decision:
 
-- **Policies:** three checkpoints from the chain: the stage-2, stage-3 and stage-4 checkpoints.
+- **Policies:** three v1 checkpoints (decisions.md, section 12): plain 2b, 2b plus video, and the reasoning run if it exists, otherwise an earlier 2b checkpoint.
 - **Noise:** Gaussian noise of 0, 0.15 or 0.3 times the Bridge action standard deviation, added to each executed action.
 - **Pilot:** 10 episodes per (checkpoint, noise level, task): 3 × 3 × 8 × 10 = **720 episodes**.
 - **Main collection:** for each task, choose the cells with 20–70% success (mixed outcomes teach the value model most) and collect 210 more episodes per task: **1,680 episodes**. If no cell reaches that range, use the closest ones and record it. Pilot episodes are kept, marked `phase=pilot`.
 - **Total: 2,400 episodes.**
 - **Step limit:** 60 steps for every task, including the sink task, matching the value model's 60-step horizon. (Sink test tasks run 120 steps at test time, beyond the horizon the value labels saw. This is noted, not fixed.)
-- **Value hold-out set (proposal):** 50 episodes on each of the 2 hold-out tasks from the final stage-4 policy, for checking only.
+- **Value hold-out set (proposal):** 50 episodes on each of the 2 hold-out tasks from the final v1 policy, for checking only.
 
 ### 7.4 What is stored at each step
 
@@ -816,7 +820,8 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | RefSpatial (R19) | Apache-2.0 (card); synthetic images | Free to use with notice. |
 | LIBERO-90, ECoT-Lite release (R20) | MIT (card); LIBERO's code MIT | Free to use with notice; cite ECoT-Lite and LIBERO. |
 | ShareRobot (not used) | **No licence stated** on the card or in its repository | Not used. |
-| DROID (not used) | Apache-2.0 | Not used. |
+| DROID (R33, planned for v2) | CC BY 4.0 (the DROID paper, arXiv 2403.12945, and its data card; an earlier version of this table said Apache-2.0) | Allowed with attribution, in v2. |
+| v2 robot and image-text sets (R31–R43) | see section 12a; several still to check | Only permissive licences enter v2. AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T stay out. |
 | EgoDex (not used) | CC BY-NC-ND | Not used; "ND" forbids derived works. |
 
 The code in this repository is Apache-2.0 (decisions.md section 7). That licence covers our code only, not any data or weights it touches.
@@ -875,6 +880,89 @@ Each is one command or one short job. The first three can block the plan (decisi
 11. **Day 5.** P9 and Q8 over `train`, `val` and `test_env`.
 12. **Day 5.** Write `task_registry.yaml` with the `test`, `practice` and `value_holdout` classes and the layout ranges. Write the collector's refusal checks and their unit test.
 
+## 12. Broad robot data (planned, v2)
+
+v1 trains on Bridge alone. v2 trains on several robots, with permissive licences only ([decisions.md](decisions.md), section 14). None of these items is downloaded yet, and sizes we have not read from a card are left blank. The R numbers start at 31 to leave room for the rows other steps add.
+
+### 12a. Downloads planned for v2
+
+| # | Item | Robot | Licence | Size | What it is for | Track |
+|---|---|---|---|---|---|---|
+| R31 | SOAR (autonomous WidowX data in Bridge scenes) | WidowX | **check** | not read | More WidowX data, including failures | planned, v2 |
+| R32 | Fractal (RT-1), from Open X-Embodiment | Google robot | **check** (each Open X-Embodiment subset is checked on its own) | not read | Breadth; the Google-robot SimplerEnv tasks become a trained-robot benchmark | planned, v2 |
+| R33 | DROID | Franka | CC BY 4.0 [paper, arXiv 2403.12945] | about 1.7 TB, about 76,000 episodes | Breadth; co-training gains in and out of distribution (decisions.md, section 14) | planned, v2; maybe a subset, if storage is short |
+| R34 | LeRobot community datasets | SO-100 and SO-101 | per dataset; only those with a stated permissive licence | not read | Breadth; a low-cost arm others can reproduce | planned, v2 |
+| R35 | BridgeData V2 raw release: the session index, and the TFDS validation shards (O2) | WidowX | CC BY 4.0 | the index is small (read by range requests from the archive's file list); O2 is 15.4 GB [measured] | Chaining consecutive trajectories into long sessions (section 13) | planned, v2 |
+| R36 | Taco Play | Franka | **check** | not read | Optional breadth | optional, v2 |
+| R37 | BC-Z | Google robot (an earlier arm) | **check** | not read | Optional breadth | optional, v2 |
+| R38 | Language-Table | xArm, pushing | **check** | not read | Optional language-rich data | optional, v2 |
+| R39 | Cosmos-Reason1, the Bridge part | (image-text) | CC BY 4.0 | not read | Image-text: reasoning questions on Bridge frames | planned, v2 |
+| R40 | RoboVQA | (image-text, video) | Apache-2.0 | about 87 GB of video (section 1d) | Image-text: planning and success questions on robot video | planned, v2 |
+| R41 | EgoPlan-IT | (image-text) | **check** | not read | Image-text: next-step planning from egocentric video | planned, v2 |
+| R42 | RefSpatial, a further subset beyond R19 | (image-text) | Apache-2.0 [card] | not read | Image-text: spatial pointing | planned, v2 |
+| R43 | RL4VLA's ManiSkill fork with its WidowX motion planner (arXiv 2505.19789) | WidowX, simulated | code licence **check** | small | The simulator long demos (section 14) | planned, v2 |
+
+The stage-2b image-text mix (P12) stays in v2 unchanged; R39 to R42 add to it.
+
+**Left out, because of their licences:** AgiBot World, Galaxea, EgoDex and EPIC-KITCHENS (non-commercial or no-derivatives terms), the non-commercial parts of RH20T, and ShareRobot (no licence stated). A separate research-only model trained on non-commercial data is only a later option; the main weights stay fully open.
+
+### 12b. Files v2 builds
+
+| # | Item | Built by | Licence it inherits | Size | What it is for | Track |
+|---|---|---|---|---|---|---|
+| D20 | Chain index: Bridge sessions, the order of their trajectories, each link's class and the training windows | section 13 | CC BY 4.0 (Bridge); the index itself is ours | small [est] | Visual memory and the reasoning labels across trajectories | planned, v2 |
+| D21 | Per-dataset statistics and FAST tokenizers, one per embodiment | as step P6 | ours | small | Normalisation and FAST tokens for each robot | planned, v2 |
+| D22 | Simulator long demos, about 20,000 to 50,000 episodes | section 14 | renders of simulator assets (licence open, decisions.md, section 14) | not estimated | v2 robot data | planned, v2 |
+
+### 12c. The mix and the code it needs
+
+- **Weights:** each task-robot pair by n^0.43, where n is its number of samples, as π0 does; a guaranteed share for Bridge and a cap for every source [open]. The run finishes Bridge-heavy, about 80% Bridge and SOAR.
+- **Code:** action vectors padded to one width, with a mask; an embodiment tag; fixed camera slots (how many is open: DROID has three cameras); quantile normalisation per dataset (q01 and q99, as P6); chunks that span the same time on every robot, whatever its rate; and a FAST tokenizer that can be swapped per embodiment.
+- **Personal data:** DROID's `collector_id` and `building` fields are dropped on arrival (section 1d), and no frame from DROID or community datasets appears in a figure without a look first (section 9.2).
+
+## 13. Bridge sessions and long chains (v2)
+
+**What we found.** The Bridge team collected it as continuous play without resets (arXiv 2308.12952). The raw release keeps each recording session in its own folder:
+
+```
+raw/<source>/<env>/<task>/<NN>/<YYYY-MM-DD_HH-MM-SS>/raw/traj_group0/traj<i>/
+```
+
+The release holds 50,420 teleoperated trajectories in 2,379 sessions [measured from the file index]. These counts come from the raw release and differ from the IPEC copy's (section 6.1), which holds only the original training split and drops scripted and unlabelled episodes differently.
+
+**Continuity.** For a sample of consecutive pairs (trajectory i and i + 1 of one session) we compared the last frame of the first with the first frame of the second: the time gap and the jump in the arm's position, rotation and gripper. The share of pairs that join up, by source folder [measured on a sample]:
+
+| Source | Pairs that join up |
+|---|---|
+| bridge_data_v2 | 69% |
+| rss | 88% |
+| icra | 82% |
+| bridge_data_v1 | 0% |
+
+That gives about 37,000 chainable trajectories in about 1,564 sessions [est from the sample]. We measure the whole release before building the chains.
+
+**How we build the chains** (decisions.md, section 13):
+
+1. Merge the TFDS train and validation splits first, because the release splits sessions at random between the two (R35 brings the validation shards).
+2. Order each session's trajectories by their folder index and time stamps.
+3. Class each link: **continuous** (keep); **an arm jump within the same scene** (keep, with the action loss masked across the gap and a gap marker in the history); **a different scene** (cut).
+4. Map each raw trajectory to its IPEC episode through the label join's fingerprint (section 4), so that frames, labels and splits stay one system [open: how many map one to one].
+5. Split by whole session: a session goes entirely to `train`, `val` or `test_env`, so no chain crosses the split. This changes the episode-level split of step P5 for v2 [open: whether v1's splits are kept as a subset].
+6. Cut training windows of 2 to 10 subtasks; 30 to 50% of samples stay single episodes [sweep].
+
+**The control:** a run on chains made of random joins tests whether real continuity matters.
+
+**What uses the chains:** the visual memory (5 past frames at 1 Hz may reach into the previous trajectory) and the reasoning labels, which are written once per chain, in order (step P13).
+
+## 14. Simulator long demos (v2)
+
+- **Where:** RL4VLA's ManiSkill fork (R43) with its WidowX motion planner, in the ManiSkill 3 port.
+- **What:** chained skills into long tasks, and recovery demos in the style of FailSafe (arXiv 2510.01642): the planner makes a mistake on purpose, then fixes it. Labels (subtasks, plan steps, object states, success of each step) come from the simulator's state, so they need no labelling model.
+- **How much:** about 20,000 to 50,000 episodes (D22). We sweep the simulator share of robot samples at 10%, 25% and 50%.
+- **Strict separation from the test** (evaluation.md, rule R9): no test meshes, no test overlay photos, other layouts, and each scene's distance to the test grid logged. The practice and test rules of section 7.2 apply to every demo task. A 22M policy reached 94.8% with demos near the test grid (arXiv 2606.04233), so a jump on the standard tasks after these demos join training is a leak flag.
+- **Format:** the per-episode Parquet layout of section 7.4, with `src = sim_demo`.
+- **Licence:** open (decisions.md, section 14): the renders use the ManiSkill Bridge assets, which we treat as non-commercial (section 9.3).
+
 ---
 
 ## What this plan cannot settle yet
@@ -883,7 +971,9 @@ Each is one command or one short job. The first three can block the plan (decisi
 - The JPEG and latent sizes and speeds on the real hardware (P4 chunk 0, Q7, Q8).
 - The storage quota, compute-machine internet access and Vulkan rendering (Q1–Q3).
 - Whether Bridge frames were squashed or cropped to 256 × 256 (P2).
-- The size of the version-1 value-head feature cache (section 1b).
+- The size of the version-1 value-head feature cache (section 1b), now only if the old design returns.
+- The licences still marked **check** in section 12a, and whether DROID's 1.7 TB fits the storage we have.
+- How many Bridge sessions chain once the whole release is measured, and how many raw trajectories map one to one onto IPEC episodes (section 13).
 - Whether stage 2a is needed at all. Testing it takes one ablation: stage 2b from step 0 with the same data.
 - How noisy the ECoT boxes are once the full Bridge grounding sheet has been checked by eye, and whether the Bridge and Visual Genome points are enough without PixMo-Points.
 - The real failure rate of the scripted episodes, if they are ever needed.
