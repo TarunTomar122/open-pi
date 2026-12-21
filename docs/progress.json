@@ -155,9 +155,10 @@
         {
           "name": "Build the image-text data, now led by robot scenes: about 2M questions on Bridge frames plus up to 1M from other robots and rooms.",
           "weight": 2.5,
-          "status": "doing",
-          "note": "The first 0.9M set is built. A second detector checks the Bridge boxes.",
-          "progress": 0.9
+          "status": "done",
+          "note": "About 1.01M training records with 2.5M questions and answers, every Bridge box checked by a second detector, and all of it backed up on Hugging Face. Three of the other-robot sources came out smaller than planned after filtering (RoboPoint 87k, RefSpatial 86k, LIBERO 23k), which still leaves about 196k records from other robots.",
+          "progress": 1.0,
+          "date": "2026-12-21"
         },
         {
           "name": "Sped up the training code: the gate check now answers about 4 to 9 times faster with the same answers, action codes are precomputed, and robot frames get light crop and colour changes in training.",
