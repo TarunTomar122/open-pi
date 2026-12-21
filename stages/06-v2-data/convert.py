@@ -2,7 +2,7 @@
 
 Only numpy here. Every robot ends up with 7 numbers of state and 7 of action per model step:
 
-  slot      end-effector robots (Bridge, Fractal, BC-Z, Taco Play, DROID)    SO-100 / SO-101
+  slot      end-effector robots (Bridge, SOAR, Fractal, BC-Z, Taco Play, DROID)   SO-100 / SO-101
   0, 1, 2   x, y, z                                                          shoulder pan, shoulder lift, elbow flex
   3, 4, 5   roll, pitch, yaw                                                 wrist flex, wrist roll, (unused, masked)
   6         gripper, 1 = open, 0 = closed                                    gripper (min-max scaled per set, 1 = open)
@@ -131,6 +131,20 @@ def droid(cart6: np.ndarray, grip_state: np.ndarray, grip_action: np.ndarray, st
     g_act = 1 - window_last(np.asarray(grip_action, np.float64).reshape(L, 1), step)
     st = np.concatenate([C, g_state], 1)[f]
     return _out(st, np.concatenate([d, g_act], 1))
+
+
+def bridge_relabel(state7: np.ndarray, action7: np.ndarray):
+    """SOAR (Bridge's WidowX at Bridge's 5 Hz): the state as given (x, y, z, roll, pitch, yaw, gripper,
+    1 = open) and the arm action relabelled as Bridge's is in v1's copy: the next state minus this one
+    (Octo's relabel_bridge_actions; data.md, P6), angles wrapped, 0 at the last step; the gripper action
+    is the commanded absolute value (1 = open). SOAR's raw actions are the commanded deltas, which
+    differ from the reached ones (correlation 0.65 to 0.93 per slot on the pilot)."""
+    S, A = np.asarray(state7, np.float64), np.asarray(action7, np.float64)
+    L = len(S)
+    nxt = np.minimum(np.arange(L) + 1, L - 1)
+    d = S[nxt, :6] - S[:, :6]
+    d[:, 3:6] = wrap(d[:, 3:6])
+    return _out(S, np.concatenate([d, A[:, 6:7]], 1))
 
 
 def so100(state6: np.ndarray, action6: np.ndarray, step: int):

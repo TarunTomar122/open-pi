@@ -44,7 +44,11 @@ def main():
         ap.error("give --out or set OPI_V2_SAMPLE")
     tok = read_token()
     for name, src in SOURCES.items():
-        if src.kind == "bridge":
+        if src.kind == "bridge" or src.raw_from:      # droid_fail reads droid's sample
+            continue
+        if src.kind == "soar_rlds":
+            import soar
+            soar.fetch_sample(Path(args.out).expanduser() / src.name, n_files=1)
             continue
         out = Path(args.out).expanduser() / src.name
         print(f"{name}: {src.repo}", flush=True)

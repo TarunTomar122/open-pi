@@ -27,6 +27,10 @@ Without OPI_V2_SAMPLE only the synthetic tests run. The packed test store goes t
                  normalised; codes from a MultiFast-like tokenizer at that width, None for robots
                  it does not know
   weights        mix_weights: n^0.43, floors and caps
+  failure mix    the value-only failure sources' shares, t_ref, roles (synthetic)
+  failures packed droid_fail from the sample: value only, ranked with DROID, DROID's statistics
+  soar           a synthetic SOAR shard: index, filters, compaction, packing and the relabelled actions
+  droid task map GUI categories never become instructions; matching on collector, length, extrinsics
   gripper        Taco Play's state gripper is the command in force; the community sets of
                  GRIPPER_LOW_OPEN_OWNERS are turned over after scaling (and back in the inverse); a
                  gripper that never moves takes its robot type's pooled range; a store packed with an
@@ -145,11 +149,13 @@ def packed_store() -> Path:
     import stats_v2
     tmp = Path(tempfile.mkdtemp(prefix="opi-v2-test-"))
     for name in [n for n in SOURCES if SOURCES[n].kind != "bridge"]:
-        if not (SAMPLE / name).exists():
-            continue
         src = SOURCES[name]
+        if not (SAMPLE / (src.raw_from or name)).exists():
+            continue
         out = tmp / name
-        plan = pack_v2.make_plan(src, SAMPLE, out, 40 if name == "droid" else 3)
+        # droid_fail: the sample's failures have no instruction, so they are packed with empty text here
+        plan = pack_v2.make_plan(src, SAMPLE, out, {"droid": 40, "droid_fail": 6, "soar_fail": 6}.get(name, 3),
+                                 keep_unlabelled=name == "droid_fail")
         for k, units in enumerate(plan["shards"]):
             pack_v2.pack_shard(src, out, k, units, workers=1)
         pack_v2.finalize(src, out, plan)
@@ -160,7 +166,11 @@ def packed_store() -> Path:
         if all(r["split"] == "train" for r in t) and len(t) > 1:
             t[-1]["split"] = "val"
             pq.write_table(pa.Table.from_pylist(t), out / "meta" / "episodes.parquet")
-        stats_v2.build(out)
+        b = stats_v2.borrowed(out, tmp, Path(os.environ.get("OPI_DATA_ROOT", tmp / "no-bridge")))
+        if b is not None:
+            json.dump(b, open(out / "meta" / "stats.json", "w"))
+        else:
+            stats_v2.build(out)
     _STORE["root"] = tmp
     return tmp
 
@@ -224,7 +234,10 @@ def test_pack():
         e, r = et[0], rows[len(rows) // 2]
         src = SOURCES[name]
         assert e["camera"] == set_camera(src, e["set"])
-        ds = LeRobotSet(Path(SAMPLE / name / e["set"]) if e["set"] else SAMPLE / name, cameras=(e["camera"],))
+        if src.kind == "soar_rlds":
+            continue                                  # no video: SOAR stores JPEGs (test_soar)
+        raw = SAMPLE / (src.raw_from or name)
+        ds = LeRobotSet(Path(raw / e["set"]) if e["set"] else raw, cameras=(e["camera"],))
         path, t0 = ds.video(e["src_episode"], e["camera"])
         ref = decode_at(path, t0, [r["frame"]], ds.fps, 256)[0].astype(float)
         with open(store / "frames" / "shard-0000.tar", "rb") as f:
@@ -268,10 +281,10 @@ V2_KEYS = {"image": ((256, 256, 3), np.uint8), "past_images": ((5, 256, 256, 3),
            "action_dim_mask": ((7,), np.bool_), "prev_action": ((7,), np.float32)}
 
 
-def check_sample(s):
+def check_sample(s, empty_text_ok=False):
     for k, (shape, dt) in V2_KEYS.items():
         assert k in s and s[k].shape == shape and s[k].dtype == dt, (k, getattr(s.get(k), "shape", None))
-    assert isinstance(s["instruction"], str) and s["instruction"]
+    assert isinstance(s["instruction"], str) and (s["instruction"] or empty_text_ok)
     assert s["embodiment"] in ("widowx", "google_robot", "franka", "so100", "so101")
     assert s["codes"] is None and s["reason"] is None
     v = s["value"]
@@ -296,7 +309,7 @@ def test_loader():
         et = {e["episode"]: e for e in pq.read_table(root / name / "meta" / "episodes.parquet").to_pylist()}
         for i in np.linspace(0, len(src) - 1, 7).astype(int):
             s = src.get(int(i))
-            check_sample(s)
+            check_sample(s, empty_text_ok=name == "droid_fail")
             e = et[s["episode"]]
             # Past frames 1 s apart in real time: native frame numbers fps apart.
             rows, ok = fr.past(int(i))
@@ -372,7 +385,8 @@ def test_mix():
         os.environ.pop("OPI_V2_MIX", None)
         m = build_mix("train", root=packed_store(), bridge=False)
         for i in np.random.default_rng(0).integers(0, len(m), 20):
-            check_sample(m.get(int(i), int(i)))
+            g = m.get(int(i), int(i))
+            check_sample(g, empty_text_ok=g["source"] == "droid_fail")
 
 
 class FakeMulti:
@@ -412,6 +426,175 @@ def test_weights():
     assert abs(w["a"] / w["b"] - 100 ** 0.43) < 1e-6 and abs(sum(w.values()) - 1) < 1e-9
     w = mix_weights({"a": 1e6, "b": 1e4, "c": 1e5}, floor={"b": 0.3}, cap={"a": 0.4})
     assert abs(w["b"] - 0.3) < 1e-9 and abs(w["a"] - 0.4) < 1e-9 and abs(sum(w.values()) - 1) < 1e-9
+
+
+# ---------- real failures (stage 5) ----------
+def test_failure_mix():
+    """with_failures: the failure sources take their shares of all draws and the rest shrinks in
+    proportion; $OPI_V2_FAILURES=off or a mix that names them leaves it alone. reference_times: the
+    task's median success length with 5 or more, else the source's; value-only sources never shape
+    the FAST tokenizer; a source without other_instruction gives None through V2Mix."""
+    import v2_frames as F
+    from v2_frames import V2Mix, reference_times, with_failures
+    os.environ.pop("OPI_V2_FAILURES", None)
+    w = with_failures(F.DEFAULT_MIX)
+    assert abs(sum(w.values()) - 1) < 1e-9 and w["soar_fail"] == 0.06 and w["droid_fail"] == 0.06
+    assert abs(w["bridge"] / w["droid"] - F.DEFAULT_MIX["bridge"] / F.DEFAULT_MIX["droid"]) < 1e-9
+    assert with_failures({"a": 1.0, "soar_fail": 0.5}) == {"a": 1.0, "soar_fail": 0.5}
+    os.environ["OPI_V2_FAILURES"] = "off"
+    try:
+        assert with_failures(F.DEFAULT_MIX) == F.DEFAULT_MIX
+    finally:
+        os.environ.pop("OPI_V2_FAILURES")
+    sec = {e: 10.0 + e for e in range(6)}
+    sec[6] = 100.0
+    t = reference_times(sec, {e: "a" if e < 5 else "b" for e in sec}, {e: True for e in sec})
+    assert t[0] == 12.0 and t[5] == float(np.median(list(sec.values())))
+    assert reference_times({1: 5.0, 2: 7.0}, {}, {1: False, 2: False}) == {1: 6.0, 2: 6.0}
+    assert {SOURCES[n].role for n in ("droid_fail", "soar_fail")} == {"value"}
+    assert SOURCES["droid_fail"].key_family == "droid" and not SOURCES["soar_fail"].redistribute
+    mix = V2Mix({"bridge": FakeBridge(5, 12)}, {"bridge": 1.0})
+    assert mix.other_instruction(0, 1) is None
+
+
+def test_failures_packed():
+    """droid_fail from the sample: every episode a failure, value only, ranked with DROID (key
+    franka/droid), DROID's statistics, t_ref from DROID's successes; the samples keep the contract."""
+    need_sample()
+    from v2_frames import V2Frames, V2Source
+    root = packed_store()
+    if not (root / "droid_fail").exists() or not (root / "droid").exists():
+        raise SkipTest("no DROID sample")
+    info = json.load(open(root / "droid_fail" / "meta" / "info.json"))
+    assert info["role"] == "value" and info["family"] == "droid" and info["failures"] == info["episodes"] > 0
+    st = json.load(open(root / "droid_fail" / "meta" / "stats.json"))
+    ref = json.load(open(root / "droid" / "meta" / "stats.json"))
+    assert st["stats_from"] == "droid" and st["keys"]["droid_fail"] == ref["keys"]["droid"]
+    fr = V2Frames("droid_fail", "train", root=root)
+    ok = V2Frames("droid", "train", root=root)
+    s = V2Source(fr).get(0, 3)
+    check_sample(s, empty_text_ok=True)          # the sample's failures carry no instruction
+    v = s["value"]
+    assert v["success"] is False and v["bc"] is False and v["key"] == "franka/droid" and v["domain"] == "real"
+    import pyarrow.parquet as pq
+    d = pq.read_table(root / "droid" / "meta" / "episodes.parquet").to_pylist()
+    med = float(np.median([(r["n_rows"] - 1) / (r["fps"] / r["step"]) for r in d]))
+    assert abs(v["t_ref"] - med) < 1e-6, (v["t_ref"], med)
+    s2 = V2Source(ok).get(0, 3)
+    assert s2["value"]["success"] is True and s2["value"]["bc"] is True and s2["value"]["key"] == "franka/droid"
+    alt = ok.other_instruction(0, 5)
+    assert alt is None or alt != ok.task[int(ok.ep[0])]
+
+
+def _soar_episode(n: int, text: str, success: int = 0, grip_scale: float = 1.0, seed: int = 0) -> bytes:
+    """One synthetic SOAR record: n steps, state a smooth walk (yaw across +-pi), random commanded
+    actions, 256 x 256 JPEGs, a goal image per step (dropped by compaction)."""
+    from PIL import Image
+    import tfrecord_io as T
+    rng = np.random.default_rng(seed)
+    st = np.zeros((n, 7))
+    st[:, :3] = 0.3 + np.cumsum(rng.normal(0, 0.01, (n, 3)), 0)
+    st[:, 5] = np.linspace(3.0, 3.4, n)
+    st[:, 5] = (st[:, 5] + np.pi) % (2 * np.pi) - np.pi
+    st[:, 6] = (np.arange(n) % 7 < 4) * grip_scale
+    act = np.concatenate([rng.normal(0, 0.02, (n, 6)), (np.arange(n) % 5 < 3)[:, None]], 1)
+    jp = []
+    for k in range(n):
+        b = io.BytesIO()
+        Image.fromarray(np.full((256, 256, 3), (10 * k) % 255, np.uint8)).save(b, format="JPEG")
+        jp.append(b.getvalue())
+    return T.write_example({
+        "episode_metadata/has_language": [1], "episode_metadata/success": [success],
+        "episode_metadata/file_path": [b"soar/run_0"],
+        "steps/language_instruction": [text.encode()] * n,
+        "steps/action": [float(x) for x in act.ravel()], "steps/observation/state": [float(x) for x in st.ravel()],
+        "steps/observation/image_0": jp, "steps/goal_image": jp, "steps/is_first": [1] + [0] * (n - 1)})
+
+
+def test_soar():
+    """SOAR's path without the network: a synthetic RLDS shard is indexed (successes, empty text and a
+    gripper in other units left out), compacted (goal images gone, the same index and the same packed
+    episode), and packed: one row per step, JPEGs back at 256 x 256, the arm action the next state
+    minus this one with angles wrapped (bridge_relabel), the gripper command kept."""
+    import pack_v2
+    import soar
+    import tfrecord_io as T
+    sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+    src = SOURCES["soar_fail"]
+    with tempfile.TemporaryDirectory() as d:
+        raw = Path(d) / "soar_fail"
+        (raw / "rlds").mkdir(parents=True)
+        shard = raw / "rlds" / soar.FAILURE_FILE.format(3)
+        recs = [_soar_episode(12, "Put the spoon in the pot", seed=1), _soar_episode(9, "open the drawer", success=1),
+                _soar_episode(10, "  ", seed=2), _soar_episode(11, "stack the cups", grip_scale=100.0),
+                _soar_episode(8, "move the cloth left", seed=3)]
+        T.write_records(shard, recs)
+        rows = soar.index(raw)
+        assert [r["pos"] for r in rows] == [0, 1, 2, 3, 4] and soar.episode_id(rows[4]) == 3004
+        units = pack_v2._finish_units(src, soar.list_units(src, Path(d), None))
+        assert [u["src_episode"] for u in units] == [3000, 3004], units
+        assert units[0]["instructions"] == ["put the spoon in the pot"] and units[0]["success"] is False
+        assert len(soar.list_units(src, Path(d), 1)) == 1
+        for i, u in enumerate(units):
+            u["episode"] = i
+        out = [soar.pack_episode(src, u) for u in units]
+        before, after = soar.compact(shard)
+        assert after < 0.75 * before and soar.compact(shard) == (before, after)
+        assert soar.shard_files(raw) == [shard]                  # the .compact marker is not a shard
+        assert "steps/goal_image" not in T.parse_example(next(T.records(shard)))
+        units2 = pack_v2._finish_units(src, soar.list_units(src, Path(d), None))
+        for i, u in enumerate(units2):
+            u["episode"] = i
+        for a, u in zip(out, units2):
+            b = soar.pack_episode(src, u)
+            assert "error" not in a and a["jpegs"] == b["jpegs"] and np.array_equal(a["action"], b["action"])
+        s, act = soar.raw_arrays(soar.read_episode(units2[0]["root"], units2[0]["offset"], units2[0]["size"]))
+        p = out[0]
+        assert len(p["jpegs"]) == len(p["state"]) == 12 and np.array_equal(p["state"], s)
+        d6 = p["action"][:-1, :6] - (s[1:, :6] - s[:-1, :6])
+        d6[:, 3:6] = (d6[:, 3:6] + np.pi) % (2 * np.pi) - np.pi
+        assert np.abs(d6).max() < 1e-5 and np.abs(p["action"][:, 5]).max() < 0.1     # yaw wrapped
+        assert np.all(p["action"][-1, :6] == 0) and np.array_equal(p["action"][:, 6], act[:, 6])
+        from PIL import Image
+        assert Image.open(io.BytesIO(p["jpegs"][0])).size == (256, 256)
+
+
+def test_droid_task_map():
+    """droid_task_map: GUI categories and rule-breaking text are never instructions; a raw record
+    matches a LeRobot failure only on collector, length + 1 and all three extrinsics; pack_v2 reads
+    only the free-text rows."""
+    import csv
+    import pack_v2
+    import droid_task_map as M
+    assert M.kind_of("") == "none" and M.kind_of("put pen in cup") == "free"
+    assert M.kind_of("Move object into or out of container (ex: drawer, clothes hamper, plate)") == "category"
+    ext = [[0.1, 0.2, 0.3, 0.0, 0.1, 0.2], [0.4, 0.5, 0.6, 0.3, 0.2, 0.1], [0.0, 0.0, 0.1, 0.0, 0.0, 0.0]]
+    lr = [dict(episode_index=7, collector_id="u1", length=50, **{b: ext[i] for i, (_, b) in enumerate(M.CAMS)}),
+          dict(episode_index=8, collector_id="u1", length=60, **{b: ext[i] for i, (_, b) in enumerate(M.CAMS)}),
+          dict(episode_index=9, collector_id="u2", length=40, **{b: ext[i] for i, (_, b) in enumerate(M.CAMS)})]
+    near = [list(np.asarray(e) + 2e-6) for e in ext]
+    far = [list(np.asarray(e) + 1e-3) for e in ext]
+    meta = [dict(user_id="u1", trajectory_length=51, success=False, current_task="put pen in cup",
+                 **{a: near[i] for i, (a, _) in enumerate(M.CAMS)}),
+            dict(user_id="u1", trajectory_length=61, success=False, current_task="Clean (e.g. wipe) the table",
+                 **{a: ext[i] for i, (a, _) in enumerate(M.CAMS)}),
+            dict(user_id="u2", trajectory_length=41, success=False, current_task="fold towel",
+                 **{a: far[i] for i, (a, _) in enumerate(M.CAMS)}),
+            dict(user_id="u1", trajectory_length=51, success=True, current_task="x",
+                 **{a: ext[i] for i, (a, _) in enumerate(M.CAMS)})]
+    real = M.lerobot_failures
+    M.lerobot_failures = lambda root: lr
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            for k, m in enumerate(meta):
+                json.dump(m, open(Path(d) / f"metadata_{k}.json", "w"))
+            st = M.build(Path(d), Path(d), Path(d) / "t.csv")
+            assert dict(st) == {"free": 1, "category": 1, "no match": 1}, st
+            rows = list(csv.DictReader(open(Path(d) / "t.csv")))
+            assert [(r["episode_index"], r["kind"]) for r in rows] == [("7", "free"), ("8", "category")]
+            assert pack_v2.load_task_map(Path(d) / "t.csv") == {7: "put pen in cup"}
+    finally:
+        M.lerobot_failures = real
 
 
 # ---------- gripper and labels: a small synthetic community store ----------

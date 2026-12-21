@@ -911,9 +911,9 @@ v1 trains on Bridge alone. v2 trains on several robots, with permissive licences
 
 | # | Item | Robot | Licence | Size | What it is for | Track |
 |---|---|---|---|---|---|---|
-| R31 | SOAR (autonomous WidowX data in Bridge scenes) | WidowX | **check** | not read | More WidowX data, including failures | planned, v2 |
+| R31 | SOAR (autonomous WidowX data in Bridge scenes), the RLDS failure split | WidowX | not stated (code MIT): attribute, never redistribute | 99.0 GB, 20,562 episodes; about 43 GB packed [est] | Real WidowX failures for the value expert only (stage 5, [pilots/2026-12-21-real-failures.md](pilots/2026-12-21-real-failures.md)) | planned, v2 |
 | R32 | Fractal (RT-1), from Open X-Embodiment | Google robot | **check** (each Open X-Embodiment subset is checked on its own) | not read | Breadth; the Google-robot SimplerEnv tasks become a trained-robot benchmark | planned, v2 |
-| R33 | DROID | Franka | CC BY 4.0 [paper, arXiv 2403.12945] | about 1.7 TB, about 76,000 episodes | Breadth; co-training gains in and out of distribution (decisions.md, section 14) | planned, v2; maybe a subset, if storage is short |
+| R33 | DROID | Franka | CC BY 4.0 [paper, arXiv 2403.12945] | about 1.7 TB, about 76,000 episodes | Breadth; co-training gains in and out of distribution (decisions.md, section 14). Its 16,794 failed episodes feed the value expert only, with tasks recovered from the raw metadata (stage 5, [pilots/2026-12-21-real-failures.md](pilots/2026-12-21-real-failures.md)) | planned, v2; maybe a subset, if storage is short |
 | R34 | LeRobot community datasets | SO-100 and SO-101 | per dataset; only those with a stated permissive licence | not read | Breadth; a low-cost arm others can reproduce | planned, v2 |
 | R35 | BridgeData V2 raw release: the session index, and the TFDS validation shards (O2) | WidowX | CC BY 4.0 | the index is small (read by range requests from the archive's file list); O2 is 15.4 GB [measured] | Chaining consecutive trajectories into long sessions (section 13) | planned, v2 |
 | R36 | Taco Play | Franka | **check** | not read | Optional breadth | optional, v2 |

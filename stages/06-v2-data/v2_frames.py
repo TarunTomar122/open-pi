@@ -30,8 +30,12 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   codes             None                    FAST codes come later from a tokenizer refit on the mix
   prev_action       float32 [7]             row r - 1's action, normalised (row 0: its own)
   reason            None                    no reasoning labels outside Bridge yet
-  value             dict                    episode, frame (= r), ep_len (= n), success (True:
-                                            demonstrations), key ("<tag>/<source>"), fps, time
+  value             dict                    episode, frame (= r), ep_len (= n), success (True for
+                                            demonstrations, False for droid_fail and soar_fail), bc
+                                            (False for value-only sources), key ("<tag>/<family>":
+                                            droid_fail ranks with droid), domain ("real"), task (the
+                                            instruction), t_ref (typical successful length in seconds
+                                            of the same source and task), fps, time
   fps               float                   the grid rate the rows and actions are spaced at: 5.0, or
                                             3.0 for Fractal (V2.md's value expert works in seconds)
   time              float                   r / fps, seconds since the episode start
@@ -66,7 +70,31 @@ DEFAULT_MIX = {"bridge": 0.30, "droid": 0.22, "fractal": 0.16, "bc_z": 0.08, "ta
                "so100_v1": 0.06, "so100_v2": 0.06, "so100_v3": 0.08}
 FINISH_MIX = {"bridge": 0.80, "droid": 0.06, "fractal": 0.05, "bc_z": 0.02, "taco_play": 0.01,
               "so100_v1": 0.02, "so100_v2": 0.02, "so100_v3": 0.02}
+# Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md): their share of all robot draws,
+# taken from the other sources in proportion. They train V, Q and the low-q policy only; the value
+# loss weights them up to about 40% of the real value weight (v2.OutcomeBalance). Off with
+# $OPI_V2_FAILURES=off, or a share of 0 in $OPI_V2_MIX.
+FAILURE_MIX = {"droid_fail": 0.06, "soar_fail": 0.06}
+FAILURE_MIX_FINISH = {"droid_fail": 0.02, "soar_fail": 0.02}
+T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
+
+
+def _task(text) -> str:
+    return " ".join(str(text or "").split()).lower().rstrip(".").strip()
+
+
+def reference_times(seconds: dict, task: dict, success: dict, min_eps: int = T_REF_MIN_EPISODES) -> dict:
+    """{episode: t_ref}: the median length (seconds) of the successful episodes of the same task when
+    there are at least min_eps of them, else of every successful episode, else of every episode
+    (the same rule as stages/02-base-vla/v2.reference_times, kept here so this file needs no torch)."""
+    ok = [e for e in seconds if success.get(e, True)]
+    base = float(np.median([seconds[e] for e in (ok or list(seconds))])) if seconds else 1.0
+    by: dict = {}
+    for e in ok:
+        by.setdefault(task.get(e, ""), []).append(seconds[e])
+    med = {t: float(np.median(v)) for t, v in by.items() if len(v) >= min_eps}
+    return {e: max(med.get(task.get(e, ""), base), 0.2) for e in seconds}
 
 
 def _decode_jpeg(data: bytes) -> np.ndarray:
@@ -205,6 +233,9 @@ class V2Frames:
             if stale:
                 raise RuntimeError(f"{self.dir}: {len(stale)} sets (first: {stale[0]}) were packed from a camera or a "
                                    f"set the manifest no longer uses: pack {source} again")
+        self.role = self.info.get("role", SOURCES[source].role)
+        self.family = self.info.get("family", SOURCES[source].key_family)
+        all_eps = et
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         self.label_drops: dict[str, int] = {}
         if SOURCES[source].kind == "community" and label_mode(labels) != "off" and len(et):
@@ -222,6 +253,8 @@ class V2Frames:
         col = lambda name: dict(zip(eps, et[name].to_pylist()))
         self.instructions, stats_key, self.tag = col("instructions"), col("stats_key"), col("tag")
         fps, step = col("fps"), col("step")
+        # Stores packed before 21 December have no success column: every episode was a success then.
+        self.success = col("success") if "success" in et.column_names else {e: True for e in eps}
 
         parts = []
         for shard in sorted(set(et["shard"].to_pylist())):
@@ -256,11 +289,52 @@ class V2Frames:
         self.future_rows = {e: np.round(np.array(future_seconds) * v).astype(np.int64) for e, v in self.fps.items()}
         self.prev = prev or {}
         self.store = ShardStore(self.dir / "frames")
+        self.task = {e: _task(t[0] if t else "") for e, t in self.instructions.items()}
+        self.t_ref = self._reference_times(all_eps)
+        self._texts = None
         self.norm_of = {}
         if normalise:
             stats = json.load(open(self.dir / "meta" / "stats.json"))
+            if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
+                print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
+                      "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
             norms = {k: Normaliser(stats, k) for k in set(stats_key.values())}
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
+
+    def _reference_times(self, all_eps) -> dict:
+        """{episode: t_ref}, the typical length in seconds of a successful episode of the same task in
+        this source's family (from every split, so train and val agree); a value-only store takes its
+        family's successful episodes when that store is here (droid_fail from droid)."""
+        def lengths(t):
+            sec = {}
+            for r in t.select([c for c in ("episode", "n_rows", "fps", "step", "instruction", "success")
+                               if c in t.column_names]).to_pylist():
+                sec[r["episode"]] = ((r["n_rows"] - 1) / (float(r["fps"]) / int(r["step"])), _task(r["instruction"]),
+                                     bool(r.get("success", True)))
+            return sec
+        own = lengths(all_eps)
+        ref = {}
+        fam = self.dir.parent / self.family / "meta" / "episodes.parquet"
+        if self.family != self.source and fam.exists():
+            ref = {("ref", e): v for e, v in lengths(pq.read_table(fam)).items()}
+        both = {**{("own", e): v for e, v in own.items()}, **ref}
+        t = reference_times({k: v[0] for k, v in both.items()}, {k: v[1] for k, v in both.items()},
+                            {k: v[2] for k, v in both.items()}, T_REF_MIN_EPISODES)
+        return {e: t[("own", e)] for e in own}
+
+    def other_instruction(self, i: int, draw: int = 0):
+        """Another instruction of this source, for a wrong-instruction negative (v2.V2Samples), or None."""
+        if self._texts is None:
+            self._texts = sorted({t for t in self.task.values() if t})
+        if len(self._texts) < 2:
+            return None
+        here = self.task.get(int(self.ep[i]), "")
+        g = np.random.default_rng((int(draw), 4242))
+        for _ in range(8):
+            t = self._texts[int(g.integers(len(self._texts)))]
+            if t != here:
+                return t
+        return None
 
     def __len__(self):
         return len(self.ep)
@@ -365,6 +439,9 @@ class V2Source:
     def __len__(self):
         return len(self.f)
 
+    def other_instruction(self, i: int, draw: int = 0):
+        return self.f.other_instruction(i, draw)
+
     def partner(self, i: int) -> int:
         f = self.f
         return i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
@@ -378,9 +455,11 @@ class V2Source:
         r, L = s["frame"], int(f.row_len[i])
         prev = f.action[i - 1] if r > 0 else f.action[i]
         codes = fast_codes(self.fast, s["actions"], s["embodiment"], s["action_dim_mask"]) if self.fast else None
+        ep = int(s["episode"])
         s.update(codes=codes, prev_action=f.norm_action(i, prev[None])[0].astype(np.float32), reason=None, index=i,
-                 value=dict(episode=f"{f.source}/{s['episode']}", frame=r, ep_len=L, success=True,
-                            key=f"{s['embodiment']}/{f.source}", fps=s["fps"], time=s["time"]))
+                 value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
+                            bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain="real",
+                            task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
         if self.latents is not None:
             s["latents"] = np.zeros(LATENT_SHAPE, np.float16)
             s["has_video"] = False
@@ -434,6 +513,11 @@ class V2Mix:
         s["source"], s["index"] = self.names[k], int(i)
         return s
 
+    def other_instruction(self, i: int, draw: int = 0):
+        k, row = self.locate(int(i))
+        fn = getattr(self.sets[k], "other_instruction", None)
+        return fn(row, draw) if fn is not None else None
+
     def partner(self, i: int) -> int:
         k, row = self.locate(int(i))
         if self.n[k] < self.L[k]:
@@ -467,6 +551,19 @@ def mix_weights(samples: dict[str, float], alpha: float = 0.43, floor: dict[str,
         if not changed:
             break
     return {**fixed, **share}
+
+
+def with_failures(weights: dict[str, float], failures: dict[str, float] | None = None) -> dict[str, float]:
+    """The mix with the real-failure sources added at their shares of all draws (FAILURE_MIX), the
+    others scaled down to make room; unchanged with $OPI_V2_FAILURES=off or when it names them already.
+    A failure store that is not packed drops out of V2Mix, and the rest is renormalised."""
+    failures = FAILURE_MIX if failures is None else failures
+    if os.environ.get("OPI_V2_FAILURES", "on").strip().lower() in ("off", "0", "no") or \
+            any(k in weights for k in failures):
+        return dict(weights)
+    tot = sum(weights.values())
+    room = 1.0 - sum(failures.values())
+    return {**{k: v / tot * room for k, v in weights.items()}, **failures}
 
 
 def parse_mix(text: str | None) -> dict[str, float] | None:
@@ -512,7 +609,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             except ValueError:                        # no episodes in this split (small test stores)
                 continue
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast)
-    w = parse_mix(os.environ.get("OPI_V2_MIX")) or weights or DEFAULT_MIX
+    w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
     mix = V2Mix(sources, w)
     print(f"v2 robot mix ({split}): " + ", ".join(f"{n} {100 * mix.share[n]:.1f}% of draws, {len(sources[n]):,} rows"
                                                     for n in mix.names) + f"; pool {len(mix):,}", flush=True)
@@ -526,7 +623,7 @@ def source(split, args=None, fast=None, augment=None, latents=None):
 
 def source_finish(split, args=None, fast=None, augment=None, latents=None):
     """train.py --v2-data v2_frames:source_finish: the Bridge-heavy finish (about 80% Bridge)."""
-    return build_mix(split, args, fast, augment, latents, weights=FINISH_MIX)
+    return build_mix(split, args, fast, augment, latents, weights=with_failures(FINISH_MIX, FAILURE_MIX_FINISH))
 
 
 def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None):
@@ -541,8 +638,8 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
     w = weights or DEFAULT_MIX
     pools: dict[str, list] = {}                       # tag -> [(weight, chunk function, rows, width mask)]
     for name, src in SOURCES.items():
-        if src.kind == "bridge" or not (root / name / "meta" / "stats.json").exists():
-            continue
+        if src.kind == "bridge" or src.role != "bc" or not (root / name / "meta" / "stats.json").exists():
+            continue                                  # failures do not shape the tokenizer
         try:
             fr = V2Frames(name, split, root=root)
         except ValueError:

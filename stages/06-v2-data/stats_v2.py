@@ -151,13 +151,73 @@ def build(store: Path) -> dict:
     return stats
 
 
+def borrowed(store: Path, root: Path, data_root_dir: Path | None = None) -> dict | None:
+    """The statistics of a value-only source taken from its sibling (sources.Source.stats_from), so its
+    numbers are scaled exactly as the successes it is compared with: droid_fail uses droid's entry;
+    soar_fail uses v1's Bridge statistics (the same WidowX, action space and units), with no angle
+    centring and the gripper unscaled, as v1's loader does. None if the sibling has no statistics yet
+    (then the source's own are computed, and the loader warns)."""
+    info = json.load(open(store / "meta" / "info.json"))
+    src = SOURCES[info["source"]]
+    if not src.stats_from:
+        return None
+    if src.stats_from == "bridge_v1":
+        sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        from common import Paths
+        base = Path(data_root_dir or root.parent.parent)
+        p = Paths(base).store_meta / "stats.json"
+        if not p.exists():
+            return None
+        b = json.load(open(p))
+        part = lambda d: {q: [float(x) for x in b[d][q][:6]] + [0.0 if q == "p01" else 1.0] for q in ("p01", "p99")}
+        e = dict(rows=0, state=part("state"), action=part("action"), state_center=[0.0] * 7)
+        out = dict(source=info["source"], from_split="train", stats_from="bridge_v1", stats_path=str(p.relative_to(base)) if p.is_relative_to(base) else p.name,
+                   keys={info["source"]: e}, fallback={}, dim_mask=info["dim_mask"], state_angles=[],
+                   gripper_action="none", gripper_state="none", gripper_static={}, gripper_low_open=[],
+                   normalise="v1 Bridge: slots 0-5 p01..p99 to -1..1, clipped; gripper unchanged")
+    else:
+        p = root / src.stats_from / "meta" / "stats.json"
+        if not p.exists():
+            return None
+        st = json.load(open(p))
+        out = dict(st, source=info["source"], stats_from=src.stats_from, keys={info["source"]: st["keys"][src.stats_from]},
+                   fallback={})
+    # how much of this store's own numbers fall inside the borrowed range (a check, as for every store)
+    S, A = train_rows(store)
+    out["inside_share"] = {info["source"]: round(inside_share(S, A, out["keys"][info["source"]], out["state_angles"]), 4)}
+    return out
+
+
+def train_rows(store: Path):
+    """The state and action rows of a store's train episodes."""
+    eps = pq.read_table(store / "meta" / "episodes.parquet", columns=["episode", "shard", "split"]).to_pylist()
+    train = {e["episode"] for e in eps if e["split"] == "train"}
+    S, A = [], []
+    for shard in sorted({e["shard"] for e in eps}):
+        t = pq.read_table(store / "data" / f"shard-{shard:04d}.parquet", columns=["episode", "state", "action"])
+        m = np.isin(t["episode"].to_numpy(), list(train))
+        S.append(t["state"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[m])
+        A.append(t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[m])
+    return np.concatenate(S), np.concatenate(A)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind != "bridge"])
     ap.add_argument("--out", help="the store root, default $OPI_DATA/datasets/v2")
+    ap.add_argument("--data-root", help="for soar_fail: the data root whose v1 Bridge statistics it borrows")
     args = ap.parse_args()
     root = Path(args.out).expanduser() if args.out else data_root() / "datasets" / "v2"
-    build(root / args.source)
+    store = root / args.source
+    b = borrowed(store, root, Path(args.data_root).expanduser() if args.data_root else None)
+    if b is not None:
+        atomic_write_json(store / "meta" / "stats.json", b)
+        print(f"{args.source}: statistics borrowed from {b['stats_from']}", flush=True)
+        return
+    if SOURCES[args.source].stats_from:
+        print(f"{args.source}: WARNING {SOURCES[args.source].stats_from} has no statistics yet; using its own "
+              "(run stats_v2.py again once it has)", flush=True)
+    build(store)
 
 
 if __name__ == "__main__":

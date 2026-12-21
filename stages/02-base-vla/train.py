@@ -815,6 +815,25 @@ def parse_args(argv=None):
     wg.add_argument("--value-scale", type=float, default=50.0,
                     help="seconds: returns (-1 per second left) are divided by this and clipped to [-1, 0]")
     wg.add_argument("--fail-penalty", type=float, default=25.0, help="seconds added to the time to go at a failed end")
+    # Stage 5's guards against shortcuts (V2.md, section 5b). Unset: v2's behaviour before 21 Dec
+    # (v2.STAGE5_OLD); --recipe v2 sets v2.STAGE5_V2.
+    wg.add_argument("--value-fail-share", type=float, default=None,
+                    help="share of the value weight on real failures among real samples (0 = no reweighting)")
+    wg.add_argument("--value-sim-fail-share", type=float, default=None,
+                    help="the same for simulated practice runs (0.5: as many failures as successes)")
+    wg.add_argument("--wrong-instruction", type=float, default=None,
+                    help="share of value samples given another instruction of their source, trained towards failure")
+    wg.add_argument("--return-norm", default=None, choices=["fixed", "per_key"],
+                    help="fixed: returns in seconds / --value-scale; per_key: time to go in units of the typical "
+                         "successful episode of the same source and task")
+    wg.add_argument("--return-alpha", type=float, default=None, help="per_key: the return of a typical success at its start")
+    wg.add_argument("--return-fail", type=float, default=None, help="per_key: the extra return at a failed end")
+    wg.add_argument("--adv-key", default=None, choices=["source", "source_task"],
+                    help="rank advantages within their source, or within (source, task) once a task has 32 of them")
+    wg.add_argument("--fail-policy", default=None, choices=["bc", "none", "low_q"],
+                    help="failures and value-only sources: bc (train the policy as any sample), none (value only), "
+                         "low_q (the policy only at q in (0, --fail-q-max])")
+    wg.add_argument("--fail-q-max", type=float, default=None)
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
     wg.add_argument("--quality-start", type=int, default=None,
                     help="q stays 0 before this step (value warm-up; default 3000 with --recipe v2, else 1000)")
@@ -843,6 +862,11 @@ def parse_args(argv=None):
     for k, v in DEFAULTS[a.recipe][a.stage].items():
         if getattr(a, k) is None:
             setattr(a, k, v)
+    if a.recipe == "v2" and a.stage == "2b":      # stage 5's guards (v2.STAGE5_V2; V2.md, section 5b)
+        import v2 as W
+        for k, v in W.STAGE5_V2.items():
+            if getattr(a, k) is None:
+                setattr(a, k, v)
     if a.quality_start is None:      # recipe v2 sets 3000 (V2.md, section 5); 1000 outside it
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:

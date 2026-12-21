@@ -69,7 +69,32 @@ def settings_from_args(a) -> dict | None:
                 value_width=int(a.get("value_width") or 512), value_mlp=int(a.get("value_mlp") or 1536),
                 value_step=float(a.get("value_step") or VALUE_STEP_S), value_scale=float(a.get("value_scale") or VALUE_SCALE_S),
                 fail_penalty=float(a.get("fail_penalty") or FAIL_PENALTY_S),
-                act_dim=act, state_dim=act)
+                act_dim=act, state_dim=act, **stage5_settings(a))
+
+
+# Stage 5's guards against shortcuts (V2.md, section 5b). A missing key means v2's earlier
+# behaviour, so older checkpoints and runs without the flags train exactly as before.
+STAGE5_OLD = dict(value_fail_share=0.0, value_sim_fail_share=0.0, wrong_instruction=0.0, return_norm="fixed",
+                  return_alpha=0.4, return_fail=0.4, adv_key="source", fail_policy="bc", fail_q_max=0.2)
+STAGE5_V2 = dict(value_fail_share=0.4, value_sim_fail_share=0.5, wrong_instruction=0.15, return_norm="per_key",
+                 return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="low_q", fail_q_max=0.2)
+
+
+def stage5_settings(a: dict) -> dict:
+    out = {}
+    for k, d in STAGE5_OLD.items():
+        v = a.get(k)
+        out[k] = d if v is None else type(d)(v)
+    if out["return_norm"] not in ("fixed", "per_key"):
+        raise ValueError(f"return_norm {out['return_norm']!r}: fixed or per_key")
+    if out["adv_key"] not in ("source", "source_task"):
+        raise ValueError(f"adv_key {out['adv_key']!r}: source or source_task")
+    if out["fail_policy"] not in ("bc", "none", "low_q"):
+        raise ValueError(f"fail_policy {out['fail_policy']!r}: bc, none or low_q")
+    for k in ("value_fail_share", "value_sim_fail_share"):
+        if not 0.0 <= out[k] < 1.0:
+            raise ValueError(f"{k} must be in [0, 1)")
+    return out
 
 
 # ---------- The parts ----------
@@ -217,29 +242,127 @@ def scaled_return(frame, ep_len, success, fps, scale=VALUE_SCALE_S, fail=FAIL_PE
     return float(np.clip(g / scale, -1.0, 0.0))
 
 
+def keyed_return(frame, ep_len, success, fps, t_ref, alpha=0.4, fail=0.4):
+    """Return to go normalised per (source, task): the time to go in units of t_ref, the typical
+    length in seconds of a successful episode of that source and task (value['t_ref']), times
+    alpha, minus `fail` at a failed end, clipped to [-1, 0]. A typical success starts at -alpha on
+    every source, so V cannot tell real from simulated data by how long its tasks take."""
+    g = -alpha * (ep_len - 1 - frame) / float(fps) / float(t_ref) - (0.0 if success else fail)
+    return float(np.clip(g, -1.0, 0.0))
+
+
+def reference_times(seconds: dict, task: dict, success: dict, min_eps=5) -> dict:
+    """{episode: t_ref}: the median length (seconds) of the successful episodes of the same task when
+    there are at least min_eps of them, else of every successful episode given, else of every episode.
+    seconds, task, success: {episode: value} for one source."""
+    ok = [e for e in seconds if success.get(e, True)]
+    base = float(np.median([seconds[e] for e in (ok or list(seconds))])) if seconds else 1.0
+    by = {}
+    for e in ok:
+        by.setdefault(task.get(e, ""), []).append(seconds[e])
+    med = {t: float(np.median(v)) for t, v in by.items() if len(v) >= min_eps}
+    return {e: max(med.get(task.get(e, ""), base), 0.2) for e in seconds}
+
+
 class AdvantageBuffer:
-    """The latest advantages per source key; a new advantage's quantile is its rank among them."""
+    """The latest advantages per source key; a new advantage's quantile is its rank among them.
+    With tasks given, each (source key, task) also keeps its own shorter buffer, and an advantage is
+    ranked within its task once that buffer holds min_task values (within its source before that),
+    so a task that is simply easier does not take every high quantile. Task buffers are kept for the
+    max_tasks most recently seen tasks."""
 
-    def __init__(self, size=4096):
+    def __init__(self, size=4096, task_size=256, min_task=32, max_tasks=20_000):
         self.size, self.data = size, {}
+        self.task_size, self.min_task, self.max_tasks = task_size, min_task, max_tasks
+        self.tasks: dict[str, list] = {}
 
-    def rank_and_push(self, keys, adv):
+    @staticmethod
+    def _rank(buf, a):
+        return 0.5 if buf is None or not len(buf) else float((np.asarray(buf) < a).mean())
+
+    def rank_and_push(self, keys, adv, tasks=None):
         r = np.zeros(len(keys), np.float32)
         for i, (k, a) in enumerate(zip(keys, adv)):
-            buf = self.data.get(k)
-            r[i] = 0.5 if buf is None or not len(buf) else float((np.asarray(buf) < a).mean())
-        for k, a in zip(keys, adv):
+            tb = self.tasks.get(f"{k}|{tasks[i]}") if tasks is not None else None
+            r[i] = self._rank(tb, a) if tb is not None and len(tb) >= self.min_task else self._rank(self.data.get(k), a)
+        for i, (k, a) in enumerate(zip(keys, adv)):
             buf = self.data.setdefault(k, [])
             buf.append(float(a))
             if len(buf) > self.size:
                 del buf[: len(buf) - self.size]
+            if tasks is not None:
+                tk = f"{k}|{tasks[i]}"
+                tb = self.tasks.pop(tk, [])          # re-inserted last: the most recently seen
+                tb.append(float(a))
+                self.tasks[tk] = tb[-self.task_size:]
+                while len(self.tasks) > self.max_tasks:
+                    self.tasks.pop(next(iter(self.tasks)))
         return r
 
     def state_dict(self):
-        return {k: list(v) for k, v in self.data.items()}
+        d = {k: list(v) for k, v in self.data.items()}
+        if self.tasks:
+            d["\x00tasks"] = {k: list(v) for k, v in self.tasks.items()}
+        return d
 
     def load_state_dict(self, d):
+        d = dict(d)
+        self.tasks = {k: list(v) for k, v in d.pop("\x00tasks", {}).items()}
         self.data = {k: list(v) for k, v in d.items()}
+
+
+class OutcomeBalance:
+    """Weights for the value loss that give real failures `real` and simulated failures `sim` of the
+    value weight within their own domain (V2.md, section 5b), so V learns success against failure
+    inside each domain and not "simulator picture = bad". The failure rate of each domain is a running
+    count (decay per step) over the genuine value samples (not the wrong-instruction negatives); the
+    rarer outcome keeps weight 1 and the commoner one is scaled down. A share of 0 leaves that domain
+    unweighted. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
+    its size."""
+
+    def __init__(self, real=0.0, sim=0.0, decay=0.99):
+        self.target = dict(real=float(real), sim=float(sim))
+        self.decay = decay
+        self.counts = {d: [0.0, 0.0] for d in self.target}      # [failures, all]
+
+    def active(self):
+        return any(t > 0 for t in self.target.values())
+
+    def update(self, domains, success, genuine):
+        for d in self.target:
+            m = [dm == d and g for dm, g in zip(domains, genuine)]
+            n = float(sum(m))
+            f = float(sum(1 for x, s in zip(m, success) if x and not s))
+            c = self.counts[d]
+            c[0], c[1] = self.decay * c[0] + f, self.decay * c[1] + n
+
+    def weights(self, domains, success, has):
+        """Per sample: the weight of its outcome in its domain (1 where no target or no value data)."""
+        w = np.ones(len(domains), np.float32)
+        for i, (d, s, h) in enumerate(zip(domains, success, has)):
+            t = self.target.get(d, 0.0)
+            if not h or t <= 0:
+                continue
+            f, n = self.counts[d]
+            p = f / n if n > 0 else 0.0
+            if p <= 0.0 or p >= 1.0:
+                continue
+            if p < t:
+                w[i] = 1.0 if not s else p * (1 - t) / (t * (1 - p))
+            else:
+                w[i] = 1.0 if s else t * (1 - p) / ((1 - t) * p)
+        hm = np.asarray(has, bool)
+        if hm.any():
+            w[hm] = w[hm] / w[hm].mean()
+        w[~hm] = 0.0
+        return w
+
+    def state_dict(self):
+        return dict(counts={k: list(v) for k, v in self.counts.items()})
+
+    def load_state_dict(self, d):
+        for k, v in (d or {}).get("counts", {}).items():
+            self.counts[k] = list(v)
 
 
 class ValueEma(nn.Module):
@@ -299,6 +422,54 @@ def reason_pieces(r, mode, rng=None, corrupt=0.0):
                  (RF.render_motion(r.get("motion") or "") + "\n", role == "motion", CAPS["motion"])]
 
 
+def task_text(text) -> str:
+    """An instruction as a task key: lower case, single spaces, no full stop."""
+    return " ".join(str(text or "").split()).lower().rstrip(".").strip()
+
+
+def value_domain(v: dict) -> str:
+    """"real" or "sim" for a value dict: its own `domain`, else "sim" for practice runs (keys with
+    "practice" or "sim") and "real" for everything else."""
+    d = v.get("domain")
+    if d:
+        return str(d)
+    k = str(v.get("key", ""))
+    return "sim" if ("practice" in k.split("/") or k.startswith("sim")) else "real"
+
+
+def policy_role(v, s) -> tuple[bool, bool]:
+    """(policy targets kept, failure trained at a low q) for a sample's value dict under the settings.
+    Successes of a behaviour-cloning source keep their targets. A wrong-instruction negative never
+    does. A failure (or a value-only source: value['bc'] False): with fail_policy "bc" as before (v2
+    until 21 Dec: every sample trains the policy), "none" value only, "low_q" the policy at a low
+    quality level only (q in (0, fail_q_max], never 0 or 1), which needs the quality token; without
+    it the failure is value only."""
+    if v is None:
+        return True, False
+    if v.get("wrong_instruction"):
+        return False, False
+    ok = bool(v.get("success", True)) and bool(v.get("bc", True))
+    if ok:
+        return True, False
+    mode = s.get("fail_policy", "bc")
+    if mode == "bc":
+        return True, False
+    if mode == "low_q" and s.get("quality"):
+        return True, True
+    return False, False
+
+
+def wrong_instruction(raw: dict, other: str) -> dict:
+    """A wrong-instruction negative (V2.md, section 5b): the same frames with another instruction of
+    the same source, trained towards the failure return with no policy loss and no reasoning text,
+    so V and Q have to read the instruction. Its episode id names the wrong instruction, so it forms a
+    TD pair only with a negative of the same episode under the same wrong instruction."""
+    v = dict(raw["value"])
+    v.update(orig_success=bool(v.get("success", True)), success=False, wrong_instruction=True,
+             episode=f"{v['episode']}/wrong/{task_text(other)}", task=task_text(raw["instruction"]))
+    return dict(raw, instruction=other, reason=None, codes=None, value=v)
+
+
 def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past=None) -> dict:
     """One training or evaluation sequence from a raw sample (V2.md, "Interface"):
         [start] [past frames, 16 tokens each, oldest first] [current frame, 64] [end]
@@ -330,7 +501,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
     kind += [V.KIND_TEXT] * len(head) + [V.KIND_STATE]
     tgt = [-100] * len(ids)
 
-    r = raw.get("reason") if s.get("reasoning") else None
+    policy, fail_q = policy_role(raw.get("value"), s)
+    r = raw.get("reason") if s.get("reasoning") and policy else None
     if r is None:
         mode = "none"
     elif mode is None:
@@ -362,7 +534,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         add(text, loss, cap)
     prefix_len = len(ids)
 
-    codes = raw.get("codes")
+    codes = raw.get("codes") if policy else None
     fast_code = [-1] * len(ids)
     fast_tgt = [-100] * len(ids)
     dropped = codes is None or len(codes) > V.FAST_MAX
@@ -382,7 +554,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
               np.zeros((0, *np.asarray(raw["image"]).shape), np.uint8),
               past_seconds=np.asarray(raw.get("past_seconds", PAST_SECONDS), np.float32)[past_idx],
               state=_pad(raw["state"], D), state_dim_mask=_pad(raw.get("state_dim_mask", np.ones(len(raw["state"]), bool)), D),
-              actions=_pad(raw["actions"], D), action_mask=np.asarray(raw["action_mask"], bool),
+              actions=_pad(raw["actions"], D),
+              action_mask=np.asarray(raw["action_mask"], bool) & policy,     # no flow or ViT loss off-policy
               action_dim_mask=_pad(raw.get("action_dim_mask", np.ones(np.asarray(raw["actions"]).shape[-1], bool)), D),
               prev_action=_pad(raw.get("prev_action", np.zeros(np.asarray(raw["actions"]).shape[-1], np.float32)), D),
               embodiment=raw.get("embodiment", "widowx"), index=raw.get("index", 0), pad_id=p.pad_id)
@@ -393,14 +566,25 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         fps = float(raw["fps"])
         sc = s.get("value_scale", VALUE_SCALE_S)
         n = td_frames(fps, s.get("value_step", VALUE_STEP_S))
-        ex.update(v_has=True, v_return=scaled_return(v["frame"], v["ep_len"], v["success"], fps, sc,
-                                                     s.get("fail_penalty", FAIL_PENALTY_S)),
-                  v_reward=-(n / fps) / sc, v_step=n, v_fps=fps, v_ep=int(zlib.crc32(str(v["episode"]).encode())),
-                  v_frame=int(v["frame"]), v_len=int(v["ep_len"]), v_success=bool(v["success"]),
-                  v_key=str(v.get("key", ex["embodiment"])))
+        t_ref = v.get("t_ref")
+        if s.get("return_norm", "fixed") == "per_key" and t_ref:
+            al = s.get("return_alpha", 0.4)
+            ret = keyed_return(v["frame"], v["ep_len"], v["success"], fps, t_ref, al, s.get("return_fail", 0.4))
+            reward = -al * (n / fps) / float(t_ref)
+        else:
+            ret = scaled_return(v["frame"], v["ep_len"], v["success"], fps, sc, s.get("fail_penalty", FAIL_PENALTY_S))
+            reward = -(n / fps) / sc
+        key = str(v.get("key", ex["embodiment"]))
+        neg = bool(v.get("wrong_instruction"))
+        ex.update(v_has=True, v_return=ret, v_reward=reward, v_step=n, v_fps=fps,
+                  v_ep=int(zlib.crc32(str(v["episode"]).encode())),
+                  v_frame=int(v["frame"]), v_len=int(v["ep_len"]), v_success=bool(v["success"]), v_key=key,
+                  v_domain=value_domain(v), v_task=str(v.get("task") or task_text(raw["instruction"])),
+                  v_neg=neg, v_fail_q=fail_q, v_orig_success=bool(v.get("orig_success", v["success"])))
     else:
         ex.update(v_has=False, v_return=0.0, v_reward=0.0, v_step=0, v_fps=1.0, v_ep=-1, v_frame=-1, v_len=0,
-                  v_success=False, v_key="")
+                  v_success=False, v_key="", v_domain="", v_task="", v_neg=False, v_fail_q=False,
+                  v_orig_success=False)
     if "latents" in raw:
         ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
     if "text_emb" in raw:      # the ViT head's instruction embedding (train.py --vit-head-text), optional
@@ -449,6 +633,12 @@ def collate(samples):
     out["v_fps"] = torch.tensor([s["v_fps"] for s in samples], dtype=torch.float32)
     out["v_success"] = torch.tensor([s["v_success"] for s in samples])
     out["v_key"] = [s["v_key"] for s in samples]
+    out["v_domain"] = [s.get("v_domain", "") for s in samples]
+    out["v_task"] = [s.get("v_task", "") for s in samples]
+    out["v_neg"] = torch.tensor([bool(s.get("v_neg", False)) for s in samples])
+    out["v_fail_q"] = torch.tensor([bool(s.get("v_fail_q", False)) for s in samples])
+    out["v_orig_success"] = torch.tensor([bool(s.get("v_orig_success", s["v_success"])) for s in samples])
+    out["v_epid"] = torch.tensor([s["v_ep"] for s in samples], dtype=torch.long)
     out["embodiment"] = [s["embodiment"] for s in samples]
     out["reason_mode"] = [s["reason_mode"] for s in samples]
     return out
@@ -489,6 +679,14 @@ class V2Samples(Dataset):
     def __getitem__(self, key):
         i, draw = (int(key[0]), int(key[1])) if isinstance(key, tuple) else (int(key), None)
         raw = self.src.get(i, draw if self.train else None)
+        p_wrong = float(self.s.get("wrong_instruction", 0.0))
+        if self.train and p_wrong > 0 and raw.get("value") is not None and hasattr(self.src, "other_instruction"):
+            # its own random stream, so every other draw stays as it was without negatives
+            g = np.random.default_rng((self.seed, 61, i if draw is None else draw))
+            if g.random() < p_wrong:
+                other = self.src.other_instruction(i, int(g.integers(1 << 31)))
+                if other:
+                    raw = wrong_instruction(raw, other)
         rng = np.random.default_rng((self.seed, 9, i if draw is None else draw)) if self.train else None
         return v2_example(self.p, raw, self.s, rng)
 
@@ -538,14 +736,49 @@ class BridgeV2Source:
     `outcomes` overrides that per episode, for tests and practice runs)."""
 
     def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
-                 source="demo", fps=5, value_step=VALUE_STEP_S, text=None, text_dropout=0.0, text_seed=0):
+                 source="demo", fps=5, value_step=VALUE_STEP_S, text=None, text_dropout=0.0, text_seed=0,
+                 real_failures=None):
+        # outcomes: {episode: success} marks episodes as simulated practice runs (domain "sim", key
+        # widowx/practice); real_failures: episodes that count as real failures (tests and smoke runs;
+        # real failures otherwise come from SOAR and DROID through the v2 loader).
         self.f, self.fast, self.codes, self.augment, self.latents = frames, fast, codes, augment, latents
+        self.real_failures = set(int(e) for e in (real_failures or ()))
         # text: the cached SigLIP 2 instruction embeddings for the ViT head (batches.load_text_table),
         # given as text_emb / has_text with the same per-draw dropout as batches.RobotSamples.
         self.text, self.text_dropout, self.text_seed = text, float(text_dropout), int(text_seed)
         self.fps, self.td = fps, td_frames(fps, value_step)
         self.outcomes, self.source = outcomes or {}, source
         self.reason = index_reasoning(reasoning) if reasoning is not None else {}
+        # the typical length of a successful episode per task, for returns normalised per (source, task)
+        starts = np.flatnonzero(np.r_[True, frames.ep[1:] != frames.ep[:-1]])
+        eps = frames.ep[starts].astype(int).tolist()
+        lens = frames.row_len[starts].astype(int).tolist()
+        instr = getattr(frames, "episode_instruction", {}) or {}
+        self.ep_task = {e: task_text(instr.get(e, "")) for e in eps}
+        ok = {e: self._success(e) for e in eps}
+        sec = {e: (L - 1) / float(fps) for e, L in zip(eps, lens)}
+        self.t_ref = {}
+        for practice in (False, True):            # practice runs and demonstrations are separate sources
+            part = [e for e in eps if (e in self.outcomes) == practice]
+            self.t_ref.update(reference_times({e: sec[e] for e in part}, self.ep_task, ok))
+        self._texts = None
+
+    def _success(self, ep):
+        return bool(self.outcomes.get(ep, True)) and ep not in self.real_failures
+
+    def other_instruction(self, i, draw=0):
+        """Another instruction of this source (for wrong-instruction negatives), or None."""
+        if self._texts is None:
+            self._texts = sorted({t for t in self.ep_task.values() if t})
+        here = self.ep_task.get(int(self.f.ep[i]), "")
+        if len(self._texts) < 2:
+            return None
+        g = np.random.default_rng((int(draw), 4242))
+        for _ in range(8):
+            t = self._texts[int(g.integers(len(self._texts)))]
+            if t != here:
+                return t
+        return None
 
     def __len__(self):
         return len(self.f)
@@ -588,8 +821,10 @@ class BridgeV2Source:
                    action_dim_mask=np.ones(s["actions"].shape[-1], bool), codes=codes,
                    prev_action=prev.astype(np.float32), index=i, fps=float(self.fps),
                    reason=reason_at(self.reason.get(ep), j),
-                   value=dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=bool(self.outcomes.get(ep, True)),
-                              key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}"))
+                   value=dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=self._success(ep),
+                              key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}",
+                              domain="sim" if ep in self.outcomes else "real", task=self.ep_task.get(ep, ""),
+                              t_ref=self.t_ref.get(ep)))
         if self.latents is not None:
             has = ep in self.latents
             out["latents"] = (self.latents.frames(ep, np.r_[j, s["future_frames"]]) if has else
@@ -746,13 +981,16 @@ def value_pass(vla, b, emb, ema=None):
     return vl, ql, ev, eq
 
 
-def value_loss(b, vl, ql, ev):
+def value_loss(b, vl, ql, ev, weight=None):
     """Distributional TD (architecture.md, section 9.5): the target of both V(s_t) and Q(s_t, a_t)
     is the slow copy's V one TD step (0.8 s) later, shifted by the reward of that time (-0.8 s /
     scale), when that sample is the next one in the batch; otherwise (and at an episode end within
     one TD step) the scaled return to go
-    as a two-hot point mass. Cross-entropy, summed over the samples with value data."""
+    as a two-hot point mass. Cross-entropy, summed over the samples with value data, each times its
+    weight (OutcomeBalance) when weights are given."""
     has = b["v_has"].to(vl.device).float()
+    if weight is not None:
+        has = has * torch.as_tensor(weight, dtype=torch.float32, device=vl.device)
     tgt = two_hot(b["v_return"].to(vl.device))
     nxt = b["v_next"].to(vl.device)
     if ev is not None and bool((nxt >= 0).any()):
@@ -805,6 +1043,7 @@ class Trainer:
         self.vla, self.s = vla, s
         self.ema = ValueEma(vla.v2.value) if vla.v2.value is not None else None
         self.buffer = AdvantageBuffer()
+        self.balance = OutcomeBalance(s.get("value_fail_share", 0.0), s.get("value_sim_fail_share", 0.0))
         self.qgen = torch.Generator().manual_seed(seed + 11)
         self.quality_start, self.ema_decay, self.p_zero = quality_start, ema_decay, p_zero
 
@@ -822,20 +1061,35 @@ class Trainer:
         Bn = b["ids"].shape[0]
         if vla.v2.value is not None:
             vl, ql, ev, eq = value_pass(vla, b, emb, self.ema)
-            out.update(value_loss(b, vl, ql, ev))
-            adv = (expectation(eq) - expectation(ev)).cpu().numpy()
             has = b["v_has"].cpu().numpy().astype(bool)
+            neg = b["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
+            w = None
+            if self.balance.active():
+                dom = b.get("v_domain", [""] * Bn)
+                self.balance.update(dom, b["v_success"].tolist(), (has & ~neg).tolist())
+                w = self.balance.weights(dom, b["v_orig_success"].tolist() if "v_orig_success" in b else
+                                         b["v_success"].tolist(), has.tolist())
+            out.update(value_loss(b, vl, ql, ev, w))
+            adv = (expectation(eq) - expectation(ev)).cpu().numpy()
+            push = has & ~neg                  # negatives' advantages say nothing about their actions
             r = np.zeros(Bn, np.float32)
-            if has.any():
-                keys = [k for k, h_ in zip(b["v_key"], has) if h_]
-                r[has] = self.buffer.rank_and_push(keys, adv[has])
+            if push.any():
+                keys = [k for k, h_ in zip(b["v_key"], push) if h_]
+                tasks = ([t for t, h_ in zip(b["v_task"], push) if h_]
+                         if self.s.get("adv_key", "source") == "source_task" else None)
+                r[push] = self.buffer.rank_and_push(keys, adv[push], tasks)
             out.update(adv_sum=float(adv[has].sum()), adv_sq=float((adv[has] ** 2).sum()), v_mean_sum=float(
                 expectation(ev)[torch.as_tensor(has, device=ev.device)].sum()))
             if q is None:
                 if vla.v2.quality is not None and step >= self.quality_start:
-                    q = draw_quality(r, b["v_has"], self.qgen, self.p_zero)
+                    q = draw_quality(r, b["v_has"] & ~torch.as_tensor(neg), self.qgen, self.p_zero)
                 else:
                     q = torch.zeros(Bn)
+                fq = b["v_fail_q"].cpu().bool() if "v_fail_q" in b else torch.zeros(Bn, dtype=torch.bool)
+                if vla.v2.quality is not None and bool(fq.any()):
+                    # failures train the policy only at a low quality level: q in (0, fail_q_max]
+                    u = 1.0 - torch.rand(Bn, generator=self.qgen)
+                    q = torch.where(fq, float(self.s.get("fail_q_max", 0.2)) * u, q)
         if vla.v2.quality is not None:
             q = torch.zeros(Bn) if q is None else q
             emb = with_quality(vla, emb, b["kind"], q)
@@ -860,13 +1114,14 @@ class Trainer:
 
     def state_dict(self):
         return dict(ema=None if self.ema is None else self.ema.state_dict(), buffer=self.buffer.state_dict(),
-                    qgen=self.qgen.get_state())
+                    qgen=self.qgen.get_state(), balance=self.balance.state_dict())
 
     def load_state_dict(self, d):
         if self.ema is not None:
             self.ema.load_state_dict(d["ema"])
         self.buffer.load_state_dict(d["buffer"])
         self.qgen.set_state(d["qgen"])
+        self.balance.load_state_dict(d.get("balance"))
 
 
 # ---------- Run time ----------
@@ -1062,6 +1317,91 @@ def value_diagnostics(v, frame, ep_len, success, fps=None):
     return out
 
 
+def _ranks(x):
+    """Average ranks (ties share their mean rank), 0-based."""
+    x = np.asarray(x, np.float64)
+    order = np.argsort(x, kind="mergesort")
+    r = np.empty(len(x), np.float64)
+    r[order] = np.arange(len(x), dtype=np.float64)
+    _, inv, cnt = np.unique(x, return_inverse=True, return_counts=True)
+    sums = np.zeros(len(cnt))
+    np.add.at(sums, inv, r)
+    return (sums / cnt)[inv]
+
+
+def auroc(pos, neg):
+    """Area under the ROC curve of scores pos (positives) against neg (Mann-Whitney, ties count half)."""
+    pos, neg = np.asarray(pos, np.float64), np.asarray(neg, np.float64)
+    if not len(pos) or not len(neg):
+        return float("nan")
+    r = _ranks(np.r_[pos, neg])
+    return float((r[: len(pos)].sum() - len(pos) * (len(pos) - 1) / 2) / (len(pos) * len(neg)))
+
+
+def spearman(a, b):
+    a, b = _ranks(a), _ranks(b)
+    if a.std() < 1e-12 or b.std() < 1e-12:
+        return float("nan")
+    return float(np.corrcoef(a, b)[0, 1])
+
+
+def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode, t0=1.0):
+    """Checks that V learned success and not a shortcut (V2.md, section 5b), on held-out value samples
+    without negatives:
+      <d>_auroc, <d>_auroc_mid   V separating successes from failures within domain d (real, sim), on
+                                 every frame and half-way through (40 to 60%); target above 0.8 in both
+      auroc_<key>                the same within one source key that has both outcomes (DROID's
+                                 successes against DROID's failures: same robot, same cameras)
+      <d>_v_t0, gap_t0           mean V in the first t0 seconds per domain, and real minus sim; on
+                                 successes only too (gap_t0_success). Should stay near 0: the start of an
+                                 episode says nothing about its outcome
+      <d>_monotonic              Spearman of V with the time on successful episodes (pooled), and
+      <d>_monotonic_episode      the mean of the per-episode Spearman over episodes with 3+ samples
+      <d>_n, <d>_fail_share      sample counts"""
+    v, frame, ep_len, fps = (np.asarray(x, np.float64) for x in (v, frame, ep_len, fps))
+    success = np.asarray(success, bool)
+    domain, key, episode = np.asarray(domain, object), np.asarray(key, object), np.asarray(episode)
+    out = {}
+    t = frame / np.maximum(fps, 1e-9)
+    frac = frame / np.maximum(ep_len - 1, 1)
+    mid = (frac >= 0.4) & (frac <= 0.6)
+    for d in ("real", "sim"):
+        m = domain == d
+        if not m.any():
+            continue
+        out[f"{d}_n"] = int(m.sum())
+        out[f"{d}_fail_share"] = round(float((~success[m]).mean()), 4)
+        if (m & success).any() and (m & ~success).any():
+            out[f"{d}_auroc"] = auroc(v[m & success], v[m & ~success])
+            if (m & mid & success).any() and (m & mid & ~success).any():
+                out[f"{d}_auroc_mid"] = auroc(v[m & mid & success], v[m & mid & ~success])
+        early = m & (t < t0)
+        if early.any():
+            out[f"{d}_v_t0"] = float(v[early].mean())
+        if (early & success).any():
+            out[f"{d}_v_t0_success"] = float(v[early & success].mean())
+        ok = m & success
+        if ok.sum() > 2:
+            out[f"{d}_monotonic"] = spearman(v[ok], t[ok])
+            per = []
+            for e in np.unique(episode[ok]):
+                me = ok & (episode == e)
+                if me.sum() >= 3:
+                    c = spearman(v[me], t[me])
+                    if c == c:
+                        per.append(c)
+            if per:
+                out[f"{d}_monotonic_episode"] = float(np.mean(per))
+    for a, b_ in (("v_t0", "gap_t0"), ("v_t0_success", "gap_t0_success")):
+        if f"real_{a}" in out and f"sim_{a}" in out:
+            out[b_] = out[f"real_{a}"] - out[f"sim_{a}"]
+    for k in np.unique(key):
+        m = key == k
+        if (m & success).any() and (m & ~success).any() and len(np.unique(domain[m])) == 1:
+            out[f"auroc_{str(k).replace('/', '_')}"] = auroc(v[m & success], v[m & ~success])
+    return out
+
+
 # ---------- Sizes and cost ----------
 def count(vla) -> dict:
     return V.count_parts(vla)
@@ -1117,11 +1457,16 @@ def make_source(a, split, frames_cls, fast, codes, augment, latents, text=None):
                 reasoning = load_reasoning(a.reasoning_parquet)
             elif a.smoke:
                 reasoning = synthetic_reasoning(frames)
-        outcomes = None
-        if a.smoke:      # a made-up failure in every fourth episode, so the value loss sees both outcomes
-            outcomes = {int(e): False for e in np.unique(frames.ep)[::4]}
+        outcomes = real_fail = None
+        if a.smoke:      # made-up outcomes so the value loss sees both, in both domains
+            eps = np.unique(frames.ep)
+            if stage5_settings(vars(a)) == STAGE5_OLD:
+                outcomes = {int(e): False for e in eps[::4]}       # as before 21 Dec: every fourth a failure
+            else:      # every fourth episode a practice run (half of them failed), every eighth a real failure
+                outcomes = {int(e): bool(k % 2) for k, e in enumerate(eps[::4])}
+                real_fail = [int(e) for e in eps[2::8]]
         return BridgeV2Source(frames, fast, codes=codes, augment=augment, reasoning=reasoning, latents=latents,
-                              outcomes=outcomes, fps=1 if a.smoke else 5,
+                              outcomes=outcomes, real_failures=real_fail, fps=1 if a.smoke else 5,
                               value_step=getattr(a, "value_step", None) or VALUE_STEP_S, text=text,
                               text_dropout=getattr(a, "vit_text_dropout", 0.0) if split == "train" else 0.0,
                               text_seed=a.seed)
@@ -1138,7 +1483,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     vla.eval()
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
                mse=0.0, base=0.0, n=0.0)
-    vs, fr, ln, ok, hz = [], [], [], [], []
+    vs, fr, ln, ok, hz, dm, ky, ep = [], [], [], [], [], [], [], []
     for bi, b in enumerate(loader):
         b = B.to_device(b, device)
         g = torch.Generator().manual_seed(10_000 + bi)
@@ -1157,6 +1502,10 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                 ln += b["v_len"][has].cpu().tolist()
                 ok += b["v_success"][has].cpu().tolist()
                 hz += b["v_fps"][has].cpu().tolist()
+                hl = has.cpu().tolist()
+                dm += [x for x, h_ in zip(b.get("v_domain", [""] * Bn), hl) if h_]
+                ky += [x for x, h_ in zip(b["v_key"], hl) if h_]
+                ep += b["v_epid"][has].cpu().tolist() if "v_epid" in b else [0] * int(sum(hl))
             q = torch.zeros(Bn) if vla.v2.quality is not None else None
             emb = lm_inputs(vla, b, img, q)
             o = policy_terms(vla, b, emb, feats, g, vit=False)
@@ -1183,6 +1532,10 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     if acc["value_n"]:
         out["value"] = acc["value"] / acc["value_n"]
         out.update({f"value_{k}": round(v, 4) for k, v in value_diagnostics(vs, fr, ln, ok, hz).items()})
+        if s.get("value_diagnostics_domains", True) and dm:
+            ac = anti_cheat_diagnostics(vs, fr, ln, ok, hz, dm, ky, ep)
+            out.update({f"value_{k}": (round(v, 4) if isinstance(v, float) else v) for k, v in ac.items()
+                        if not (isinstance(v, float) and v != v)})
     if copycat and s.get("history") and len(raws) >= 4:
         cc = copycat_report(vla, prompter, s, raws, steps=sample_steps)
         out["copycat"] = {k: (round(v, 5) if isinstance(v, float) else v) for k, v in

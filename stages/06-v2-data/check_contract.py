@@ -82,11 +82,13 @@ def main():
     store = Path(os.environ["OPI_V2_STORE"]).expanduser()
     aug = ImageAug(seed=0)
     sources = {"bridge": W.BridgeV2Source(BridgeFrames("train", root=data), None, augment=aug)}
-    for name in ("fractal", "bc_z", "taco_play", "droid", "so100_v1", "so100_v2", "so100_v3"):
+    for name in ("fractal", "bc_z", "taco_play", "droid", "so100_v1", "so100_v2", "so100_v3", "droid_fail", "soar_fail"):
         if (store / name / "meta" / "stats.json").exists():
             sources[name] = V2Source(V2Frames(name, "train", root=store), augment=aug)
     mix = V2Mix(sources, {n: 1.0 for n in sources})
-    s = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
+    # stage 5's guards when the model code has them (v2.STAGE5_V2; V2.md, section 5b)
+    s = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
+                                  **getattr(W, "STAGE5_V2", {})))
     ds = W.V2Samples(mix, p, s, seed=0)
     sampler = iter(W.PairedNumbered(np.arange(len(mix)), 0, mix.partner, 0))
     keys = [next(sampler) for _ in range(64)]
@@ -103,6 +105,20 @@ def main():
         ex = ds[(i, 5)]
         text = p.tok.decode([t for t, k in zip(ex["ids"], ex["kind"]) if k == V.KIND_TEXT])
         assert "Robot:" in text and "Task:" in text, text
+    if hasattr(W, "STAGE5_V2"):
+        for name in ("droid_fail", "soar_fail"):
+            if name not in sources:
+                continue
+            i = int(mix.offsets[mix.names.index(name)])
+            ex = W.V2Samples(mix, p, dict(s, wrong_instruction=0.0), seed=0)[(i, 5)]
+            assert ex["v_has"] and not ex["v_success"] and ex["v_fail_q"] and ex["v_domain"] == "real", name
+            assert ex["n_codes"] == -1 and not any(t >= 0 for t in ex["reason_tgt"]), name
+            print(f"{name}: a real failure, value data kept, policy only at low q (key {ex['v_key']}, "
+                  f"return {ex['v_return']:.3f}, t_ref {mix.get(i)['value']['t_ref']:.1f} s)", flush=True)
+        negs = [b for b in [ds[(int(k[0]), 1000 + n)] for n, k in enumerate(keys)] if b["v_neg"]]
+        print(f"wrong-instruction negatives: {len(negs)} of {len(keys)} draws (setting {s['wrong_instruction']})",
+              flush=True)
+        assert all(not np.asarray(b["action_mask"]).any() and not b["v_success"] for b in negs)
     if os.environ.get("OPI_V2_FAST"):              # a folder written by fast_refit.py
         from fast_refit import MultiFast
         mf = MultiFast(os.environ["OPI_V2_FAST"])

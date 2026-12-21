@@ -6,6 +6,9 @@
 #
 # Sources, in the default order (small first, so early failures show early):
 #   taco_play fractal bc_z droid so100_v1 so100_v2        and so100_v3 only when named or with --all
+# Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md), only when named:
+#   droid_fail   packed from droid's download (with --pack, right after droid and before its videos go)
+#   soar_fail    SOAR's RLDS failure split (soar.py), never redistributed
 # Options:
 #   --all               also so100_v3 (212 GB)
 #   --reserve-gb N      always leave N GB free on the data disk (default 400: v1 data, checkpoints and saves)
@@ -66,7 +69,49 @@ used_gb() { if [ -d "$1" ]; then du -sk "$1" | awk '{print int($1 / 1048576)}'; 
 mkdir -p "$RAW" "$STORE"
 log "data root $OPI_DATA: $(free_gb) GB free, keeping $RESERVE_GB GB in reserve; sources: ${SOURCES[*]}"
 
+pack_one() {   # pack_one SOURCE GB_RAW FACTOR: pack and build statistics if there is room
+    local s="$1" gb="$2" f="$3" pneed free
+    if [ -f "$STORE/$s/meta/stats.json" ]; then log "$s: already packed"; return 0; fi
+    pneed=$(python3 -c "import math; print(math.ceil($gb * $f))"); free=$(free_gb)
+    if [ $((free - pneed)) -lt "$RESERVE_GB" ]; then
+        log "$s: packing needs about $pneed GB, $free GB free, reserve $RESERVE_GB GB: stopping here"
+        exit 6
+    fi
+    log "$s: packing with $WORKERS processes (about $pneed GB)"
+    local extra=()
+    # droid_fail: $DROID_TASK_MAP names instructions for the failures that have none (the note, section 3)
+    [ "$s" = droid_fail ] && [ -n "${DROID_TASK_MAP:-}" ] && extra=(--task-map "$DROID_TASK_MAP")
+    run low uv run -q "$HERE/pack_v2.py" --source "$s" --workers "$WORKERS" ${extra[@]+"${extra[@]}"}
+    run low uv run -q "$HERE/stats_v2.py" --source "$s"
+}
+
 for s in "${SOURCES[@]}"; do
+    if [ "$s" = droid_fail ]; then      # no download of its own: droid's raw folder
+        if [ "$PACK" = 1 ] && [ ! -f "$STORE/droid_fail/meta/stats.json" ]; then
+            if [ -f "$RAW/droid/.videos_deleted" ]; then
+                log "droid_fail: droid's raw videos were deleted after packing; download droid again first"; exit 7
+            fi
+            [ -f "$RAW/droid/.fetched" ] || { log "droid_fail: droid is not downloaded yet"; exit 7; }
+            pack_one droid_fail 167.5 0.15
+        fi
+        continue
+    fi
+    if [ "$s" = soar_fail ]; then       # SOAR's RLDS failure split from the RAIL server, resumable
+        dest="$RAW/soar_fail"
+        if [ ! -f "$dest/.fetched" ]; then
+            need=$(helper info soar_fail | cut -f3); need=$(( ${need%.*} / 2 + 1 )); free=$(free_gb)   # compacted as it lands
+            if [ $((free - need - 1)) -lt "$RESERVE_GB" ]; then
+                log "soar_fail: needs about $need GB, $free GB free, reserve $RESERVE_GB GB: stopping here"; exit 3
+            fi
+            log "soar_fail: downloading SOAR's failure split (about $need GB)"
+            run low uv run -q --no-project --with numpy==2.5.5 python "$HERE/soar.py" fetch --out "$dest" || { log "soar_fail: download stopped; run again to resume"; exit 4; }
+        fi
+        [ "$PACK" = 1 ] && pack_one soar_fail "$(helper info soar_fail | cut -f3)" 0.5
+        if [ "$DELETE" = 1 ] && [ -f "$STORE/soar_fail/meta/stats.json" ]; then
+            log "soar_fail: deleting the raw RLDS files (the packed store stays)"; run rm -rf "$dest/rlds"; run touch "$dest/.videos_deleted"
+        fi
+        continue
+    fi
     dest="$RAW/$s"
     IFS=$'\t' read -r repo rev gb < <(helper info "$s")
     if [ -f "$dest/.fetched" ]; then
@@ -103,20 +148,13 @@ for s in "${SOURCES[@]}"; do
     fi
 
     if [ "$PACK" = 1 ]; then
-        if [ -f "$STORE/$s/meta/stats.json" ]; then
-            log "$s: already packed"
-        else
-            # The packed store can be bigger than the download (Fractal and BC-Z about 3x), so check
-            # the room for it first; the reserve keeps v1's checkpoint saves safe.
-            case "$s" in taco_play) f=1.8 ;; fractal|bc_z) f=3.3 ;; droid) f=0.9 ;; *) f=0.3 ;; esac
-            pneed=$(python3 -c "import math; print(math.ceil($gb * $f))"); free=$(free_gb)
-            if [ $((free - pneed)) -lt "$RESERVE_GB" ]; then
-                log "$s: packing needs about $pneed GB, $free GB free, reserve $RESERVE_GB GB: stopping here"
-                exit 6
-            fi
-            log "$s: packing with $WORKERS processes (about $pneed GB)"
-            run low uv run -q "$HERE/pack_v2.py" --source "$s" --workers "$WORKERS"
-            run low uv run -q "$HERE/stats_v2.py" --source "$s"
+        # The packed store can be bigger than the download (Fractal and BC-Z about 3x), so check
+        # the room for it first; the reserve keeps v1's checkpoint saves safe.
+        case "$s" in taco_play) f=1.8 ;; fractal|bc_z) f=3.3 ;; droid) f=0.9 ;; *) f=0.3 ;; esac
+        pack_one "$s" "$gb" "$f"
+        # DROID's failures come from the same videos: pack them before the videos can go.
+        if [ "$s" = droid ] && printf '%s\n' "${SOURCES[@]}" | grep -qx droid_fail; then
+            pack_one droid_fail "$gb" 0.15
         fi
         if [ "$DELETE" = 1 ] && [ -f "$STORE/$s/meta/stats.json" ]; then
             read -r bad eps < <(python3 -c "import json; i = json.load(open('$STORE/$s/meta/info.json')); print(i['bad_episodes'], i['episodes'])")

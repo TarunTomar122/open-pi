@@ -605,6 +605,205 @@ def test_quality_conditioned_acting():
     return dict(change=round(float((a0 - a9).abs().max()), 6))
 
 
+# ---------- stage 5: guards against shortcuts ----------
+S5 = dict(S_ALL, **W.STAGE5_V2)
+
+
+def test_stage5_roles():
+    """Settings: unset keys mean v2's old behaviour, --recipe v2's values are STAGE5_V2. Who trains the
+    policy: successes always; failures under bc as before, value only under none, at a low q under
+    low_q (value only without the quality token); negatives never. A value-only sample has no flow,
+    ViT or FAST target and no reasoning text, and keeps its value data."""
+    assert all(S_ALL[k] == v for k, v in W.STAGE5_OLD.items())
+    s_cli = W.settings_from_args(dict(history=5, value=True, quality=True, act_dim=32, **W.STAGE5_V2))
+    assert all(s_cli[k] == v for k, v in W.STAGE5_V2.items())
+    ok, fail, neg = dict(success=True), dict(success=False), dict(success=False, wrong_instruction=True)
+    vo = dict(success=True, bc=False)
+    role = lambda v, **kw: W.policy_role(v, dict(S_ALL, **kw))
+    assert role(ok) == (True, False) and role(None) == (True, False)
+    assert role(fail, fail_policy="bc") == (True, False) and role(fail, fail_policy="none") == (False, False)
+    assert role(fail, fail_policy="low_q") == (True, True) and role(fail, fail_policy="low_q", quality=False) == (False, False)
+    assert role(vo, fail_policy="low_q") == (True, True) and role(vo, fail_policy="bc") == (True, False)
+    assert all(role(neg, fail_policy=m) == (False, False) for m in ("bc", "none", "low_q"))
+    p = prompter()
+    src = source(outcomes={int(e): False for e in np.unique(source().f.ep)})
+    raw = src.get(8)
+    for mode, keeps in (("bc", True), ("none", False), ("low_q", True)):
+        ex = W.v2_example(p, raw, dict(S5, fail_policy=mode), None, mode="full")
+        assert bool(np.asarray(ex["action_mask"]).any()) == keeps, mode
+        assert (ex["n_codes"] > 0) == keeps and (any(t >= 0 for t in ex["reason_tgt"]) == keeps), mode
+        assert ex["v_has"] and not ex["v_success"] and ex["v_fail_q"] == (mode == "low_q"), mode
+    return dict(old=W.STAGE5_OLD, v2=W.STAGE5_V2)
+
+
+def test_stage5_returns_and_ranks():
+    """Returns per (source, task): a typical success starts at -alpha whatever its length; a failure
+    ends at -fail; reference_times falls back from the task to the source. The advantage buffer ranks
+    within (source, task) once the task has min_task values (within the source before), keeps
+    old-format state, and trims to max_tasks tasks."""
+    assert abs(W.keyed_return(0, 61, True, 5, 12.0) + 0.4) < 1e-9          # 12 s episode, typical length 12 s
+    assert abs(W.keyed_return(0, 601, True, 15, 40.0) + 0.4) < 1e-9        # 40 s at 15 Hz
+    assert abs(W.keyed_return(60, 61, False, 5, 12.0) + 0.4) < 1e-9 and W.keyed_return(0, 61, False, 5, 6.0) == -1.0
+    sec = {0: 10.0, 1: 12.0, 2: 14.0, 3: 11.0, 4: 13.0, 5: 40.0, 6: 50.0, 7: 30.0}
+    task = {e: ("a" if e < 5 else "b") for e in sec}
+    t = W.reference_times(sec, task, {e: e != 7 for e in sec}, min_eps=5)
+    assert t[0] == 12.0 and t[5] == float(np.median([10, 12, 14, 11, 13, 40, 50])), t
+    p = prompter()
+    raw = source().get(46)
+    v = dict(episode="x", frame=0, ep_len=61, success=True, key="k", t_ref=12.0)
+    a = W.v2_example(p, dict(raw, fps=5, value=v), dict(S_ALL, return_norm="per_key"), None)
+    b = W.v2_example(p, dict(raw, fps=5, value=v), S_ALL, None)
+    assert abs(a["v_return"] + 0.4) < 1e-6 and abs(b["v_return"] + 12 / 50) < 1e-6
+    assert abs(a["v_reward"] + 0.4 * 0.8 / 12) < 1e-6
+    buf = W.AdvantageBuffer(min_task=3)
+    buf.rank_and_push(["s"] * 6, [0, 1, 2, 3, 4, 5], ["easy"] * 3 + ["hard"] * 3)
+    r = buf.rank_and_push(["s", "s"], [2.5, 2.5], ["easy", "new"])
+    assert abs(r[0] - 1.0) < 1e-6 and abs(r[1] - 0.5) < 1e-6, r           # within "easy"; "new" falls back to the source
+    old = W.AdvantageBuffer()
+    old.load_state_dict({"s": [1.0, 2.0]})
+    assert old.data == {"s": [1.0, 2.0]} and not old.tasks
+    b2 = W.AdvantageBuffer(min_task=3)
+    b2.load_state_dict(buf.state_dict())
+    assert b2.data == buf.data and b2.tasks == buf.tasks
+    small = W.AdvantageBuffer(max_tasks=2)
+    small.rank_and_push(["s"] * 3, [0, 1, 2], ["a", "b", "c"])
+    assert list(small.tasks) == ["s|b", "s|c"]
+    return dict(t_ref=t)
+
+
+def test_stage5_balance():
+    """OutcomeBalance: with 10% real failures and 25% simulated failures in the draws, the weighted
+    failure share comes to 0.4 (real) and 0.5 (sim) within each domain, weights have mean 1 over the
+    value samples, and its counts survive a checkpoint."""
+    rng = np.random.default_rng(0)
+    bal = W.OutcomeBalance(0.4, 0.5)
+    tot = {d: [0.0, 0.0] for d in ("real", "sim")}
+    for _ in range(300):
+        dom = list(rng.choice(["real", "sim"], 32, p=[0.7, 0.3]))
+        succ = [rng.random() >= (0.1 if d == "real" else 0.25) for d in dom]
+        has = [True] * 30 + [False] * 2
+        bal.update(dom, succ, has)
+        w = bal.weights(dom, succ, has)
+        assert abs(w[:30].mean() - 1) < 1e-5 and (w[30:] == 0).all()
+        for d, s_, w_ in zip(dom[:30], succ[:30], w[:30]):
+            tot[d][0] += w_ * (not s_)
+            tot[d][1] += w_
+    share = {d: f / n for d, (f, n) in tot.items()}
+    assert abs(share["real"] - 0.4) < 0.04 and abs(share["sim"] - 0.5) < 0.05, share
+    b2 = W.OutcomeBalance(0.4, 0.5)
+    b2.load_state_dict(bal.state_dict())
+    assert b2.counts == bal.counts and not W.OutcomeBalance().active()
+    return {k: round(v, 3) for k, v in share.items()}
+
+
+def test_stage5_wrong_instruction():
+    """Wrong-instruction negatives: with the share at 1 every value sample takes another instruction
+    of its own source, aims at the failure return, has no policy target, forms no TD pair and pushes
+    nothing into the advantage buffer; at 0 the sequences are those of before. In a balanced batch
+    through Trainer.robot_loss, failures under low_q get q in (0, 0.2]."""
+    p = prompter()
+    eps = np.unique(source().f.ep)
+    src = source(outcomes={int(e): bool(k % 2) for k, e in enumerate(eps[::4])}, fps=5)
+    keys = [(8, 101), (8 + src.td, 102), (48, 103), (90, 104)]
+    plain = [W.V2Samples(src, p, dict(S5, wrong_instruction=0.0), seed=0)[k] for k in keys]
+    before = [W.V2Samples(src, p, S_ALL, seed=0)[k] for k in keys]
+    assert [x["ids"] for x in plain] == [x["ids"] for x in before]
+    negs = [W.V2Samples(src, p, dict(S5, wrong_instruction=1.0), seed=0)[k] for k in keys]
+    for x, n in zip(plain, negs):
+        assert n["v_neg"] and not n["v_success"] and n["ids"] != x["ids"]
+        assert not np.asarray(n["action_mask"]).any() and n["n_codes"] == -1 and all(t < 0 for t in n["reason_tgt"])
+        assert n["v_return"] <= x["v_return"] and (not x["v_success"] or n["v_return"] < x["v_return"] or
+                                                   x["v_return"] == -1.0)
+    bn = W.collate(negs)
+    texts = [p.tok.decode(n["ids"]).split("Task: ")[1].split("\n")[0] for n in negs]
+    assert bn["v_next"][0] < 0 or texts[0] == texts[1]
+    assert (W.collate([plain[0], negs[1]])["v_next"] < 0).all() and (W.collate([negs[0], plain[1]])["v_next"] < 0).all()
+    texts = set(texts)
+    assert texts <= set(src._texts), texts
+    # through robot_loss: negatives push nothing, low-q failures get a small q
+    m = build(S5)
+    tr = W.Trainer(m, S5, quality_start=0)
+    mixed = W.collate(plain[:2] + negs[2:])
+    with torch.no_grad():
+        o = tr.robot_loss(mixed, torch.Generator().manual_seed(1), step=5)
+    pushed = sum(len(v) for v in tr.buffer.data.values())
+    assert pushed == 2, pushed
+    fails = [W.V2Samples(src, p, S5, seed=0)[(int(i), 7)] for i in np.flatnonzero(np.isin(src.f.ep, [e for e, ok in src.outcomes.items() if not ok]))[:4]]
+    bf = W.collate(fails)
+    assert bool(bf["v_fail_q"].all())
+    seen = []
+    orig = W.with_quality
+    W.with_quality = lambda vla, emb, kind, q: seen.append(q.clone()) or orig(vla, emb, kind, q)
+    try:
+        with torch.no_grad():
+            tr.robot_loss(bf, torch.Generator().manual_seed(1), step=0)
+    finally:
+        W.with_quality = orig
+    q = seen[-1]
+    assert bool(((q > 0) & (q <= 0.2)).all()), q
+    return dict(negatives=len(negs), q_fail=[round(float(x), 3) for x in q], value_n=o["value_n"])
+
+
+def test_stage5_diagnostics():
+    """The anti-shortcut checks on made-up values: a V that reads only the domain (real high, sim low)
+    shows within-domain AUROC 0.5 and a large real-minus-sim gap at t = 0; a V that tracks success and
+    time shows AUROC 1, a gap near 0 and monotone values on successes."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for d in ("real", "sim"):
+        for e in range(40):
+            ok = e % 2 == 0
+            for fr in range(0, 50, 5):
+                rows.append((d, f"{d}{e}", fr, 51, ok))
+    dom = [r[0] for r in rows]
+    ep = [hash(r[1]) % 10_000 for r in rows]
+    fr = np.array([r[2] for r in rows])
+    ln = np.array([r[3] for r in rows])
+    ok = np.array([r[4] for r in rows])
+    key = [f"widowx/{d}" for d in dom]
+    cheat = np.where(np.array(dom) == "real", -0.2, -0.8) + rng.normal(0, 0.01, len(rows))
+    honest = -0.4 * (1 - fr / 50) - 0.4 * (~ok) * (fr / 50 + 0.2) + rng.normal(0, 0.005, len(rows))
+    c = W.anti_cheat_diagnostics(cheat, fr, ln, ok, np.full(len(rows), 5.0), dom, key, ep)
+    h = W.anti_cheat_diagnostics(honest, fr, ln, ok, np.full(len(rows), 5.0), dom, key, ep)
+    assert abs(c["real_auroc"] - 0.5) < 0.15 and abs(c["gap_t0"]) > 0.5, c
+    assert h["real_auroc"] > 0.95 and h["sim_auroc"] > 0.95 and abs(h["gap_t0_success"]) < 0.02, h
+    assert h["real_monotonic"] > 0.9 and h["sim_monotonic_episode"] > 0.9, h
+    assert abs(W.auroc([1, 2, 3], [0, 0.5]) - 1.0) < 1e-9 and abs(W.auroc([1, 1], [1, 1]) - 0.5) < 1e-9
+    return dict(cheat={k: round(v, 3) for k, v in c.items() if "auroc" in k or "gap" in k},
+                honest={k: round(v, 3) for k, v in h.items() if "auroc" in k or "gap" in k or "monotonic" in k})
+
+
+def test_v2_old_behaviour():
+    """train.py --smoke --recipe v2 with stage 5's guards turned off (the STAGE5_OLD flags) gives the
+    same losses, validation numbers and final weights, bit for bit, as $OPI_V2_REF's code (default
+    origin/v2, the branch before the guards)."""
+    tmp = Path(tempfile.mkdtemp(prefix="opi-v2ref-"))
+    try:
+        ref = tmp / "repo"
+        (ref / "stages").mkdir(parents=True)
+        arch = subprocess.run(["git", "archive", os.environ.get("OPI_V2_REF", "origin/v2"), "stages/02-base-vla"],
+                              cwd=V.REPO, capture_output=True, check=True)
+        subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
+        for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
+            os.symlink(V.REPO / d, ref / d)
+        off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
+               "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc"]
+        out = {}
+        for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
+            rid = f"v2old-{which}"
+            o, page = tmp / "out" / rid, tmp / "page"
+            run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
+                 "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
+                root=root)
+            out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
+        (mr, wr), (mn, wn) = out["ref"], out["now"]
+        assert mr == mn, (mr, mn)
+        assert set(wr) == set(wn) and all(torch.equal(wr[k], wn[k]) for k in wr)
+        return dict(steps=len(mr), last=mr[max(mr)])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ---------- multi-robot ----------
 def test_multirobot():
     src = source()
@@ -681,7 +880,8 @@ def test_counts():
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit,
-         test_value_learns_synthetic, test_quality_conditioned_acting,
+         test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
+         test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]
 
 

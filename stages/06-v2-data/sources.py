@@ -38,7 +38,7 @@ EMBODIMENTS = {
 # The robot tag the model writes into its prompt ("Robot: <tag>", stages/02-base-vla/V2.md). Statistics
 # stay per source (per set for the community data), which is finer than per tag.
 TAGS = {"bridge": "widowx", "fractal": "google_robot", "bc_z": "google_robot", "taco_play": "franka",
-        "droid": "franka"}
+        "droid": "franka", "droid_fail": "franka", "soar_fail": "widowx"}
 
 
 def tag_of(source: str, robot: str = "") -> str:
@@ -61,6 +61,22 @@ class Source:
     horizon: int            # model steps per chunk (<= CHUNK)
     action: str             # delta_eef | joint_abs
     gb_download: float      # what fetch_v2.sh downloads (main camera, tables, meta), from the Hub listing
+    # Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md). role "bc": demonstrations,
+    # trained as successes; "value": failures that train only V, Q and the low-q policy, never as
+    # demonstrations. family: the source key the value expert and the advantage ranks use (droid_fail
+    # ranks with droid). raw_from: another source's raw download (droid_fail reads droid's).
+    # stats_from: whose normalisation it uses, so V cannot tell a failure by its scaling ("bridge_v1":
+    # v1's Bridge statistics). redistribute False: never upload the raw or packed data anywhere.
+    role: str = "bc"
+    family: str = ""
+    raw_from: str = ""
+    stats_from: str = ""
+    redistribute: bool = True
+    attribution: str = ""
+
+    @property
+    def key_family(self) -> str:
+        return self.family or self.name
 
 
 def step_for(fps: float) -> int:
@@ -70,6 +86,15 @@ def step_for(fps: float) -> int:
     if abs(s - round(s)) > 1e-6 or round(s) < 1:
         raise ValueError(f"{fps} fps is not a whole multiple of {MODEL_HZ} Hz")
     return int(round(s))
+
+
+# ---------- SOAR (docs/pilots/2026-12-21-real-failures.md) ----------
+SOAR_URL = "https://rail.eecs.berkeley.edu/datasets/soar_release/1.0.0"
+SOAR_LICENCE = "not stated (code MIT; model card license: null)"
+SOAR_ATTRIBUTION = ("SOAR: Zhou, Atreya, Lee, Walke, Mees, Levine, 'Autonomous Improvement of Instruction Following "
+                    "Skills via Foundation Models', CoRL 2024, arXiv 2407.20635; data from rail-berkeley/soar. Used "
+                    "with the authors' terms unstated: attribute, and do not redistribute the raw or packed data.")
+SOAR_FAILURE_GB = 99.02    # the 1,024 failure shards on the RAIL server (HTTP sizes, 21 Dec 2026)
 
 
 SOURCES = {s.name: s for s in [
@@ -84,6 +109,14 @@ SOURCES = {s.name: s for s in [
            "CC BY 4.0", "franka_taco", "observation.images.rgb_static", 15, 3, 8, "delta_eef", 0.84),
     Source("droid", "lerobot_v3", "lerobot/droid_1.0.1", "71da9dcba338f53889907ac5762a2ebc6c2e55ff",
            "CC BY 4.0", "franka_droid", "observation.images.exterior_1_left", 15, 3, 8, "delta_eef", 167.5),
+    # DROID's real failures (is_episode_successful False), packed from the same download as droid.
+    Source("droid_fail", "lerobot_v3", "lerobot/droid_1.0.1", "71da9dcba338f53889907ac5762a2ebc6c2e55ff",
+           "CC BY 4.0", "franka_droid", "observation.images.exterior_1_left", 15, 3, 8, "delta_eef", 0.0,
+           role="value", family="droid", raw_from="droid", stats_from="droid"),
+    # SOAR's failures (rail-berkeley, the same WidowX setup as Bridge), from its RLDS release.
+    Source("soar_fail", "soar_rlds", SOAR_URL, "soar_release/1.0.0", SOAR_LICENCE, "widowx_bridge", "image_0",
+           5, 1, 8, "delta_eef", SOAR_FAILURE_GB, role="value", family="soar", stats_from="bridge_v1",
+           redistribute=False, attribution=SOAR_ATTRIBUTION),
     Source("so100_v1", "community", "HuggingFaceVLA/community_dataset_v1", "9aec91fdb060ef116fb200abb17e3c0994147c80",
            "per set (manifest)", "so100", "observation.images.image", 30, 6, 8, "joint_abs", 58.5),
     Source("so100_v2", "community", "HuggingFaceVLA/community_dataset_v2", "815dd11af21a488d2c8c6a87e550d6e890fbf558",

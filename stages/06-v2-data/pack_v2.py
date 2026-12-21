@@ -20,9 +20,10 @@ Output: $OPI_DATA/datasets/v2/<source>/
   meta/info.json             the source's layout, embodiment, rate, masks (finalize)
 Statistics come after, from stats_v2.py.
 
-Episodes kept: every episode with an instruction; for DROID only those marked successful (the
-failures may serve the value expert later; they are left in the raw download, not packed). DROID's
-collector and building fields are never read. Split: 2% of episodes go to `val` by a hash of their
+Episodes kept: every episode with an instruction; for DROID only those marked successful, and for
+droid_fail (from the same download) only those marked failed, tagged success False for the value
+expert (docs/pilots/2026-12-21-real-failures.md). soar_fail reads SOAR's RLDS failure split
+(soar.py). DROID's collector and building fields are never read. Split: 2% of episodes go to `val` by a hash of their
 key, the rest to `train`.
 
 The job is resumable shard by shard and meant to run at low priority beside the v1 run:
@@ -69,7 +70,7 @@ def split_of(key: str) -> str:
 
 def set_roots(src, raw: Path) -> list[tuple[str, Path, str]]:
     """(set name, folder, robot type) for the source: one folder, or each kept community set on disk."""
-    base = raw / src.name
+    base = raw / (src.raw_from or src.name)
     if src.kind != "community":
         return [("", base, src.embodiment)]
     out = []
@@ -89,15 +90,37 @@ def tasks_v2(root: Path) -> dict[int, str]:
     return out
 
 
-def list_units(src, raw: Path, max_episodes: int | None) -> list[dict]:
-    """Every episode worth packing, in a fixed order, with its instruction(s)."""
+def load_task_map(path: str | None) -> dict[int, str]:
+    """A CSV (episode_index, task) or JSON {episode_index: task} giving an instruction to DROID episodes
+    that have none: in lerobot/droid_1.0.1 almost every failure has no language (the real-failures note),
+    so droid_fail packs only what such a map (or the episode itself) names."""
+    if not path:
+        return {}
+    p = Path(path).expanduser()
+    if p.suffix == ".json":
+        return {int(k): str(v) for k, v in json.load(open(p)).items()}
+    import csv
+    with open(p, newline="") as f:           # droid_task_map.py's CSV: only free-text tasks become instructions
+        return {int(r["episode_index"]): r["task"] for r in csv.DictReader(f) if r.get("kind", "free") == "free"}
+
+
+def list_units(src, raw: Path, max_episodes: int | None, task_map: dict | None = None,
+               keep_unlabelled: bool = False) -> list[dict]:
+    """Every episode worth packing, in a fixed order, with its instruction(s). task_map: instructions
+    for DROID episodes without one; keep_unlabelled: pack a value-only DROID episode with no instruction
+    at all (empty text; tests only, since V would learn "no instruction = failure")."""
+    task_map = task_map or {}
+    if src.kind == "soar_rlds":
+        import soar
+        units = soar.list_units(src, raw, max_episodes)
+        return _finish_units(src, units)
     units = []
     for set_name, root, robot in set_roots(src, raw):
         cam = set_camera(src, set_name)               # community sets: the manifest's main_camera
         ds = LeRobotSet(root, cameras=(cam,))
         step = source_step(src, ds.fps)
         eps = [e for e in ds.episodes if ds.available(e["episode_index"], cam)]
-        if max_episodes:
+        if max_episodes and src.kind != "lerobot_v3":    # DROID: the first N of the kept outcome, below
             eps = eps[:max_episodes]
         if src.kind == "lerobot_v3":                 # DROID: success flag and the three instructions
             want = {e["episode_index"] for e in eps}
@@ -107,16 +130,23 @@ def list_units(src, raw: Path, max_episodes: int | None) -> list[dict]:
                 t = t.filter(pc.and_(pc.equal(t["frame_index"], 0), pc.is_in(t["episode_index"], pa.array(sorted(want)))))
                 for r in t.to_pylist():
                     first[int(r["episode_index"])] = r
+            want = src.role == "bc"                  # droid: the successes; droid_fail: the failures
             for e in eps:
                 r = first.get(e["episode_index"])
-                if r is None or not r["is_episode_successful"]:
+                if r is None or bool(r["is_episode_successful"]) != want:
                     continue
                 texts = list(dict.fromkeys(normalise_instruction(r[c] or "") for c in DROID_TEXT))
                 texts = [x for x in texts if x]
+                if not texts and e["episode_index"] in task_map:
+                    texts = [normalise_instruction(task_map[e["episode_index"]])]
+                if not texts and keep_unlabelled and src.role == "value":
+                    texts = [""]
                 if texts:
                     units.append(dict(set=set_name, root=str(root), robot=robot, camera=cam,
                                       src_episode=e["episode_index"], length=e["length"], fps=ds.fps, step=step,
-                                      instructions=texts))
+                                      instructions=texts, success=want))
+                    if max_episodes and len(units) >= max_episodes:
+                        break
         else:
             task_text = tasks_v2(root)
             for e in eps:
@@ -129,15 +159,21 @@ def list_units(src, raw: Path, max_episodes: int | None) -> list[dict]:
                     units.append(dict(set=set_name, root=str(root), robot=robot, camera=cam,
                                       src_episode=e["episode_index"], length=e["length"], fps=ds.fps, step=step,
                                       instructions=[text]))
+    return _finish_units(src, units)
+
+
+def _finish_units(src, units: list[dict]) -> list[dict]:
     for u in units:
         key = f"{src.name}/{u['set']}/{u['src_episode']}"
         u["split"] = split_of(key)
         u["stats_key"] = f"{src.name}/{u['set']}" if src.kind == "community" else src.name
         u["n_rows"] = -(-u["length"] // u["step"])
+        u.setdefault("success", True)
     return units
 
 
-def make_plan(src, raw: Path, out: Path, max_episodes: int | None) -> dict:
+def make_plan(src, raw: Path, out: Path, max_episodes: int | None, task_map: dict | None = None,
+              keep_unlabelled: bool = False) -> dict:
     path = out / "meta" / "plan.json"
     if path.exists():
         plan = json.load(open(path))
@@ -149,7 +185,7 @@ def make_plan(src, raw: Path, out: Path, max_episodes: int | None) -> dict:
         if plan["max_episodes"] == max_episodes:
             return plan
         raise SystemExit(f"{path} was made with --max-episodes {plan['max_episodes']}; delete the store to change it")
-    units = list_units(src, raw, max_episodes)
+    units = list_units(src, raw, max_episodes, task_map, keep_unlabelled)
     shards, cur, n = [], [], 0
     for i, u in enumerate(units):
         u["episode"] = i
@@ -161,7 +197,7 @@ def make_plan(src, raw: Path, out: Path, max_episodes: int | None) -> dict:
     if cur:
         shards.append(cur)
     plan = dict(format=FORMAT, source=src.name, repo=src.repo, revision=src.revision, max_episodes=max_episodes,
-                episodes=len(units), shards=shards)
+                task_map=len(task_map or {}), keep_unlabelled=keep_unlabelled, episodes=len(units), shards=shards)
     atomic_write_json(path, plan)
     return plan
 
@@ -170,10 +206,13 @@ def pack_episode(job):
     """In a worker process: read one episode's table, convert it, decode its grid frames to JPEG."""
     name, u = job
     src = SOURCES[name]
+    if src.kind == "soar_rlds":
+        import soar
+        return soar.pack_episode(src, u)
     ds = LeRobotSet(u["root"], cameras=(u.get("camera", src.camera),))
     ep, step, L = u["src_episode"], u["step"], u["length"]
     try:
-        if name == "droid":
+        if src.kind == "lerobot_v3":                 # DROID and its failures
             t = ds.table(ep, ["observation.state.cartesian_position", "observation.state.gripper_position",
                               "action.gripper_position"])
             state, action = convert.droid(column(t, "observation.state.cartesian_position"),
@@ -198,13 +237,19 @@ def pack_episode(job):
             short = 1
     except Exception as e:
         return dict(episode=u["episode"], error=f"{type(e).__name__}: {str(e)[:200]}")
+    jpegs, std = encode_frames(imgs)
+    return dict(episode=u["episode"], frames=frames, state=state, action=action, jpegs=jpegs, std=std, short=short)
+
+
+def encode_frames(imgs) -> tuple[list[bytes], list[float]]:
+    """JPEG bytes (quality 90, 4:4:4, as every store) and the pixel spread of each 256 x 256 frame."""
     jpegs, std = [], []
     for im in imgs:
         b = io.BytesIO()
         Image.fromarray(im).save(b, format="JPEG", quality=JPEG_QUALITY, subsampling=JPEG_SUBSAMPLING)
         jpegs.append(b.getvalue())
         std.append(float(im.std()))
-    return dict(episode=u["episode"], frames=frames, state=state, action=action, jpegs=jpegs, std=std, short=short)
+    return jpegs, std
 
 
 def shard_paths(out: Path, k: int):
@@ -298,7 +343,7 @@ def finalize(src, out: Path, plan: dict):
                              src_episode=u["src_episode"], length=u["length"],
                              fps=u["fps"], step=u["step"], n_rows=n, shard=k, split=u["split"],
                              stats_key=u["stats_key"], instruction=u["instructions"][0],
-                             instructions=u["instructions"]))
+                             instructions=u["instructions"], success=bool(u.get("success", True))))
     write_parquet(pa.Table.from_pylist(rows), out / "meta" / "episodes.parquet")
     bad = sum(len(r["bad_episodes"]) for r in reports)
     frames = sum(r["frames"] for r in reports)
@@ -309,6 +354,8 @@ def finalize(src, out: Path, plan: dict):
                 image_size=IMAGE_SIZE, jpeg_quality=JPEG_QUALITY, jpeg_subsampling=JPEG_SUBSAMPLING,
                 dim_mask=convert.DIM_MASK[src.embodiment], state_angles=convert.STATE_ANGLES[src.embodiment],
                 gripper_action=convert.GRIPPER_ACTION[src.embodiment], gripper_state=convert.GRIPPER_STATE[src.embodiment],
+                role=src.role, family=src.key_family, stats_from=src.stats_from, redistribute=src.redistribute,
+                attribution=src.attribution, failures=sum(1 for r in rows if not r["success"]),
                 episodes=len(rows), frames=frames, bad_episodes=bad, shards=len(plan["shards"]),
                 jpeg_gb=round(sum(r["jpeg_bytes"] for r in reports) / 1e9, 2),
                 frames_std_below_2=sum(r["frames_std_below_2"] for r in reports),
@@ -338,6 +385,9 @@ def main():
     ap.add_argument("--max-episodes", type=int, help="for tests: the first N episodes of each set")
     ap.add_argument("--no-finalize", action="store_true")
     ap.add_argument("--nice", type=int, default=19, help="raise this process's niceness to this value")
+    ap.add_argument("--task-map", help="droid_fail: CSV (episode_index,task) or JSON of instructions for episodes without one")
+    ap.add_argument("--keep-unlabelled", action="store_true",
+                    help="droid_fail: also pack failures with no instruction (empty text; tests only)")
     args = ap.parse_args()
     try:
         os.nice(max(0, args.nice - os.nice(0)))
@@ -346,7 +396,7 @@ def main():
     src = SOURCES[args.source]
     raw = Path(args.raw).expanduser() if args.raw else data_root() / "raw" / "v2"
     out = (Path(args.out).expanduser() if args.out else data_root() / "datasets" / "v2") / src.name
-    plan = make_plan(src, raw, out, args.max_episodes)
+    plan = make_plan(src, raw, out, args.max_episodes, load_task_map(args.task_map), args.keep_unlabelled)
     print(f"{src.name}: {plan['episodes']} episodes in {len(plan['shards'])} shards", flush=True)
     for k in parse_ranges(args.shards, len(plan["shards"])):
         pack_shard(src, out, k, plan["shards"][k], args.workers)
