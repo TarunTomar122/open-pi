@@ -73,10 +73,11 @@ Run it from the repo root with [uv](https://docs.astral.sh/uv/). The data root i
 uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --fetch
 uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --run-id s2a-qwen3-1
 uv run stages/02-base-vla/gate.py --ckpt outputs/stage2/s2a-qwen3-1/final.pt --run-id s2a-qwen3-1
+uv run stages/02-base-vla/fast_codes.py build
 uv run stages/02-base-vla/train.py --stage 2b --lm qwen3 --run-id s2b-qwen3-1 --init outputs/stage2/s2a-qwen3-1/final.pt
 ```
 
-`--fetch` downloads the pinned weights and tokenizer and stops, for a machine with internet before jobs on machines without it. Replace `qwen3` with `granite` for the second language model.
+`--fetch` downloads the pinned weights and tokenizer and stops, for a machine with internet before jobs on machines without it. We train Qwen3 only; `--lm granite` still builds the Granite model. `fast_codes.py build` writes the FAST codes of every Bridge chunk once, under `derived/fast_codes/`, so 2b does not encode them while loading (without the files it encodes as before). In 2b the robot training frames get a random crop (90 to 100% of the area) and a small colour jitter (`--no-image-aug` turns it off); validation, the gate and evaluation see the frames as recorded. `--compile` compiles each language-model and action-expert layer with `torch.compile`; checkpoints are the same with and without it.
 
 ### The gate
 

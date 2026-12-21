@@ -24,8 +24,8 @@ data root (smoke_data.py). Nothing large is downloaded: only the two tokenizers,
 configs and the FAST processor code, which are small.
 
 Run from the repo root:
-  uv run stages/02-base-vla/smoke_test.py            # every check, both language models
-  uv run stages/02-base-vla/smoke_test.py --lm qwen3 # one language model
+  uv run stages/02-base-vla/smoke_test.py                # every check, Qwen3
+  uv run stages/02-base-vla/smoke_test.py --lm granite    # the Granite code path (not trained any more)
 
 Checks (architecture.md, sections 3.5 and 6.6, where they can run without the real weights):
   build      both language models build at full size (shapes only) and as small models, for 2a and 2b
@@ -353,9 +353,9 @@ def check_continue(lm, init):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--lm", choices=list(V.LMS), action="append", help="default: both")
+    ap.add_argument("--lm", choices=list(V.LMS), action="append", help="default: qwen3 (we train Qwen3 only)")
     args = ap.parse_args()
-    lms = args.lm or list(V.LMS)
+    lms = args.lm or ["qwen3"]
     smoke_data.make_root(DATA)
     t0 = time.time()
     report = {"build": check_build()}

@@ -120,22 +120,27 @@ class LanguageModel(nn.Module):
         self.heads, self.kv_heads = c.num_attention_heads, c.num_key_value_heads
         self.head_dim = getattr(c, "head_dim", None) or c.hidden_size // c.num_attention_heads
         self.logits_scaling = float(getattr(c, "logits_scaling", 1.0))   # Granite divides its logits by 8
-        self._kv = None
+        self._capture = False
+        self._read = []          # per layer, the two modules whose outputs are the keys and the values
         for i, layer in enumerate(hf.model.layers):
             attn = layer.self_attn
             if attn is None:
                 raise ValueError(f"layer {i} has no attention (a Mamba layer); only attention layers can be read")
             key = attn.k_norm if hasattr(attn, "k_norm") else attn.k_proj
-            key.register_forward_hook(self._hook(i, 0))
-            attn.v_proj.register_forward_hook(self._hook(i, 1))
+            for m in (key, attn.v_proj):
+                m.register_forward_hook(self._hook)
+            self._read.append((key, attn.v_proj))
 
-    def _hook(self, i, which):
-        def hook(module, inputs, out):
-            # Only during the forward pass that asked for it: gradient checkpointing runs each
-            # layer again during the backward pass, and those calls must not overwrite anything.
-            if self._kv is not None:
-                self._kv[i][which] = out.reshape(out.shape[0], out.shape[1], self.kv_heads, self.head_dim)
-        return hook
+    @torch.compiler.disable
+    def _hook(self, module, inputs, out):
+        # Only during the forward pass that asked for it: gradient checkpointing runs each layer
+        # again during the backward pass, and those calls must not overwrite anything. The output
+        # is kept on the module itself, so the hook holds no layer number and no list. With
+        # train.py --compile the hook runs outside the compiled graphs, so the forward pass (which
+        # captures) and its recomputation in the backward pass (which does not) run the same graphs,
+        # as recomputation requires.
+        if self._capture:
+            module._opi_out = out.reshape(out.shape[0], out.shape[1], self.kv_heads, self.head_dim)
 
     @property
     def word_table(self):
@@ -147,15 +152,40 @@ class LanguageModel(nn.Module):
     def forward(self, embeds, attention_mask, position_ids, capture=False):
         """Returns the last layer's output after the final norm, and (if capture) a list of
         (keys, values) per layer. Granite multiplies embeds by its embedding multiplier inside."""
-        self._kv = [[None, None] for _ in range(self.n_layers)] if capture else None
+        for pair in self._read:
+            for m in pair:
+                m._opi_out = None
+        self._capture = capture
         try:
             out = self.hf.model(inputs_embeds=embeds, attention_mask=attention_mask, position_ids=position_ids,
                                 use_cache=False)
         finally:
-            kv, self._kv = self._kv, None
+            self._capture = False
+        kv = None
         if capture:
+            kv = [[k._opi_out, v._opi_out] for k, v in self._read]
+            for pair in self._read:
+                for m in pair:
+                    m._opi_out = None
             assert all(k is not None and v is not None for k, v in kv), "a layer's keys or values were not captured"
         return out.last_hidden_state, kv
+
+    def new_cache(self, batch, device):
+        """An empty key-value cache for step(). Granite's hybrid model needs its own cache class
+        (all its layers here are attention layers, so it holds keys and values only)."""
+        if type(self.hf.model).__name__.startswith("GraniteMoeHybrid"):
+            from transformers.models.granitemoehybrid.modeling_granitemoehybrid import HybridMambaAttentionDynamicCache
+            return HybridMambaAttentionDynamicCache(self.hf.config, batch, dtype=torch.float32, device=device)
+        from transformers import DynamicCache
+        return DynamicCache(config=self.hf.config)
+
+    def step(self, embeds, attention_mask, position_ids, cache):
+        """A forward pass that reads and extends a key-value cache (the gate's greedy decoding).
+        attention_mask covers the cached tokens and the new ones; position_ids only the new ones.
+        Returns the last layer's output after the final norm; the cache is extended in place."""
+        out = self.hf.model(inputs_embeds=embeds, attention_mask=attention_mask, position_ids=position_ids,
+                            past_key_values=cache, use_cache=True)
+        return out.last_hidden_state
 
     def logits(self, h):
         """Word logits through the LM's own (tied, frozen) output head, with Granite's scaling."""
@@ -591,24 +621,44 @@ class VLA(nn.Module):
             tau = S1.sample_tau(B, generator).to(actions.device)
         t = tau[:, None, None]
         x_tau = t * noise + (1 - t) * actions
-        if video_gen is None:
-            if self.video is not None and self.video.action_adarms:
-                v, _ = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b))
-            else:
-                v = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope)
+        # Only the samples with latents (has_video) run the video tokens and the teacher; the others
+        # take the plain action pass. A micro-batch with no such sample is plain 2b exactly, bit for bit.
+        has = b["has_video"].to(actions.device).bool() if video_gen is not None else None
+        if video_gen is None or not bool(has.any()):
+            v = self.action_velocity(ctx, x_tau, tau, b)
             err = ((v.float() - (noise - actions)) ** 2).mean(-1)
             return dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+        if bool(has.all()):
+            v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
+        else:
+            iv, ip = has.nonzero().squeeze(1), (~has).nonzero().squeeze(1)
+            v_p = self.action_velocity(_ctx_rows(ctx, ip), x_tau[ip], tau[ip], _rows(b, ip))
+            v_v, vl = self.video_pass(_ctx_rows(ctx, iv), x_tau[iv], tau[iv], _rows(b, iv), video_gen, teacher,
+                                      None if kv is None else [(k[iv], w[iv]) for k, w in kv])
+            v = torch.cat([v_p, v_v.to(v_p.dtype)])[torch.argsort(torch.cat([ip, iv]))]
+        err = ((v.float() - (noise - actions)) ** 2).mean(-1)
+        out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+        out.update(vl)
+        return out
+
+    def action_velocity(self, ctx, x_tau, tau, b):
+        """The action expert's velocity with no video tokens (plain 2b, or the action rows' adaptive
+        norms alone with --action-adarms)."""
+        if self.video is not None and self.video.action_adarms:
+            return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b))[0]
+        return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope)
+
+    def video_pass(self, ctx, x_tau, tau, b, video_gen, teacher=None, kv=None):
+        """One expert pass over the action and video tokens of samples that all have latents.
+        Returns the action velocity and the video terms (and the self-flow term with a teacher)."""
         vd = self.video_draws(b, video_gen, dual=teacher is not None)
         vid = self.video_inputs(b, vd, tau, keep=(self.video.student_layer,) if teacher is not None else ())
         v, extra = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid)
-        err = ((v.float() - (noise - actions)) ** 2).mean(-1)
-        out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
         vl = self.video_loss(extra, vd, tau)
         vl.pop("video_pred")
-        out.update(vl)
         if teacher is not None:
-            out["selfflow_sum"] = self.self_flow(teacher, kv, b, vd, tau, x_tau, extra)
-        return out
+            vl["selfflow_sum"] = self.self_flow(teacher, kv, b, vd, tau, x_tau, extra)
+        return v, vl
 
     # -- stage 3: the video part of the expert's pass
     def action_mods(self, tau, b):
@@ -749,13 +799,20 @@ class _Velocity:
 
     def velocity(self, ctx, x, tau):
         """No video tokens at run time (pi-1, section 3.3)."""
-        if self.vla.video is not None and self.vla.video.action_adarms:
-            return self.vla.expert(ctx, x, tau, self.b["state"], self.b["act_pos"], self.vla.lm.rope,
-                                   video=self.vla.action_mods(tau, self.b))[0]
-        return self.vla.expert(ctx, x, tau, self.b["state"], self.b["act_pos"], self.vla.lm.rope)
+        return self.vla.action_velocity(ctx, x, tau, self.b)
 
 
 KIND_TEXT, KIND_IMAGE, KIND_STATE, KIND_FAST, KIND_PAD = 0, 1, 2, 3, 4
+_ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask")
+
+
+def _rows(b, idx):
+    """The given samples of a robot batch (the keys the expert and the video parts read)."""
+    return {k: b[k][idx] for k in _ROW_KEYS if k in b}
+
+
+def _ctx_rows(ctx, idx):
+    return dict(kv=[(k[idx], v[idx]) for k, v in ctx["kv"]], read_mask=ctx["read_mask"][idx])
 
 
 def _ce_piece(lm, h, tgt):
@@ -878,6 +935,35 @@ def count_parts(vla) -> dict:
     d = {k: n(v) for k, v in vla.parts().items()}
     d["total"] = sum(d.values())
     return d
+
+
+def video_settings(a):
+    """The VideoParts settings of build() from a run's settings (train.py's arguments, or the
+    "args" dict a checkpoint holds), or None for a run without video."""
+    a = a if isinstance(a, dict) else vars(a)
+    if not a.get("video"):
+        return None
+    return dict(context=not a.get("no_video_context", False), action_adarms=bool(a.get("action_adarms", False)),
+                shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1))
+
+
+def compile_layers(vla, dynamic=True):
+    """torch.compile every LM layer and every action-expert layer, each on its own and in place
+    (Module.compile), so parameter names, state_dict and checkpoints stay exactly as without it.
+    dynamic=True: one graph for every sequence length (image-text batches vary in length)."""
+    # Each layer is compiled again, once, per state it meets: with and without gradients, before and
+    # after its group starts training, with and without an attention mask. That can pass the default
+    # limit of 8 graphs per function, after which it would run uncompiled.
+    cfg = torch._dynamo.config
+    for name in ("recompile_limit", "cache_size_limit"):
+        if hasattr(cfg, name):
+            setattr(cfg, name, max(getattr(cfg, name), 64))
+    mods = list(vla.lm.hf.model.layers)
+    if vla.action_parts:
+        mods += list(vla.expert.layers)
+    for m in mods:
+        m.compile(dynamic=dynamic)
+    return len(mods)
 
 
 def enable_checkpointing(vla):

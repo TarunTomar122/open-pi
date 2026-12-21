@@ -25,8 +25,8 @@ made-up data root of smoke_data.py, which holds a made-up latent cache of 16 tra
 validation episodes.
 
 Run from the repo root:
-  uv run stages/02-base-vla/smoke_test_video.py            # both language models
-  uv run stages/02-base-vla/smoke_test_video.py --lm qwen3
+  uv run stages/02-base-vla/smoke_test_video.py                # Qwen3
+  uv run stages/02-base-vla/smoke_test_video.py --lm granite    # the Granite code path
 
 Checks:
   same start   a model built with video parts has every other weight bit-identical to a plain
@@ -279,9 +279,9 @@ def check_debug(lm, ck):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--lm", choices=list(V.LMS), action="append", help="default: both")
+    ap.add_argument("--lm", choices=list(V.LMS), action="append", help="default: qwen3 (we train Qwen3 only)")
     args = ap.parse_args()
-    lms = args.lm or list(V.LMS)
+    lms = args.lm or ["qwen3"]
     import smoke_data
     smoke_data.make_root(DATA)
     t0 = time.time()

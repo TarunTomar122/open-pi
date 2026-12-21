@@ -102,50 +102,118 @@ def iou(a, b) -> float:
 
 # ---------- Writing answers ----------
 @torch.no_grad()
-def generate(vla, p: Prompter, images, questions: list[str], device, amp, max_new=24, batch=32) -> list[str]:
-    """Greedy answers, one per (image, question). Each step runs the LM over the whole sequence so
-    far (no key-value cache), which is the training code path exactly. Sequences are right-padded;
-    the LM is causal, so padding after a sequence's last token never changes its next word."""
+def generate(vla, p: Prompter, images, questions: list[str], device, amp, max_new=24, batch=32, cache=True,
+             return_ids=False) -> list[str]:
+    """Greedy answers, one per (image, question).
+
+    cache=True (the default): one LM pass over the prompts, then one pass per new word over that
+    word alone, reading the keys and values of every earlier token from a cache. Prompts are
+    right-padded to the longest of the batch, so in the cache a short prompt is followed by padding
+    slots; the attention mask hides those slots from the new words, and each new word takes the
+    position its sequence has reached (prompt length + words so far), as without the cache.
+    cache=False runs the LM over the whole sequence so far for every new word (the training code
+    path, no cache); it is kept as the reference the cached path is tested against.
+    return_ids=True also returns the generated token ids."""
     was_training = vla.training
     vla.eval()
-    out = []
-    for s in range(0, len(questions), batch):
-        qs, ims = questions[s:s + batch], images[s:s + batch]
-        heads = [p.image_head()[0] + p.question(q) for q in qs]
-        n = np.array([len(h) for h in heads])
-        W = int(n.max()) + max_new
-        ids = torch.full((len(qs), W), p.pad_id, dtype=torch.long)
-        for i, h in enumerate(heads):
-            ids[i, :len(h)] = torch.tensor(h)
-        b = to_device(dict(ids=ids, kind=torch.zeros_like(ids), image=torch.from_numpy(np.stack(ims))), device)
-        with amp:
-            img = vla.image_tokens(b["image"])
-        cur = torch.tensor(n, device=device)
-        done = torch.zeros(len(qs), dtype=torch.bool, device=device)
-        gen = [[] for _ in qs]
-        for _ in range(max_new):
-            w = int(cur.max())
-            sub = dict(ids=b["ids"][:, :w], kind=b["kind"][:, :w])
-            pos = torch.arange(w, device=device).expand(len(qs), w)
-            with amp:
-                emb = vla.lm_inputs(sub, img=img)
-                h, _ = vla.lm(emb, torch.ones_like(sub["ids"]), pos)
-                logits = vla.lm.logits(h[torch.arange(len(qs), device=device), cur - 1]).float()
-            nxt = logits.argmax(-1)
-            for i in range(len(qs)):
-                if done[i]:
-                    continue
-                t = int(nxt[i])
-                gen[i].append(t)
-                b["ids"][i, cur[i]] = t
-                if t == p.eos_id or "\n" in p.tok.decode(gen[i]):
-                    done[i] = True
-            cur = torch.where(done, cur, cur + 1)
-            if bool(done.all()):
-                break
-        out += [p.tok.decode(g).split("\n")[0].strip() for g in gen]
+    out, out_ids = [], []
+    step_fn = _generate_cached if cache else _generate_full
+    try:
+        # A compiled model (train.py --compile) decodes without compiling: the one-word passes
+        # would only add graphs.
+        stance = torch.compiler.set_stance("force_eager")
+    except (AttributeError, TypeError):
+        import contextlib
+        stance = contextlib.nullcontext()
+    with stance:
+        for s in range(0, len(questions), batch):
+            qs, ims = questions[s:s + batch], images[s:s + batch]
+            heads = [p.image_head()[0] + p.question(q) for q in qs]
+            gen = step_fn(vla, p, heads, ims, device, amp, max_new)
+            out_ids += gen
+            out += [p.tok.decode(g).split("\n")[0].strip() for g in gen]
     vla.train(was_training)
-    return out
+    return (out, out_ids) if return_ids else out
+
+
+def _finished(p, t, g):
+    return t == p.eos_id or "\n" in p.tok.decode(g)
+
+
+def _generate_full(vla, p, heads, ims, device, amp, max_new):
+    B = len(heads)
+    n = np.array([len(h) for h in heads])
+    W = int(n.max()) + max_new
+    ids = torch.full((B, W), p.pad_id, dtype=torch.long)
+    for i, h in enumerate(heads):
+        ids[i, :len(h)] = torch.tensor(h)
+    b = to_device(dict(ids=ids, kind=torch.zeros_like(ids), image=torch.from_numpy(np.stack(ims))), device)
+    with amp:
+        img = vla.image_tokens(b["image"])
+    cur = torch.tensor(n, device=device)
+    done = torch.zeros(B, dtype=torch.bool, device=device)
+    gen = [[] for _ in range(B)]
+    for _ in range(max_new):
+        w = int(cur.max())
+        sub = dict(ids=b["ids"][:, :w], kind=b["kind"][:, :w])
+        pos = torch.arange(w, device=device).expand(B, w)
+        with amp:
+            emb = vla.lm_inputs(sub, img=img)
+            h, _ = vla.lm(emb, torch.ones_like(sub["ids"]), pos)
+            logits = vla.lm.logits(h[torch.arange(B, device=device), cur - 1]).float()
+        nxt = logits.argmax(-1)
+        for i in range(B):
+            if done[i]:
+                continue
+            t = int(nxt[i])
+            gen[i].append(t)
+            b["ids"][i, cur[i]] = t
+            if _finished(p, t, gen[i]):
+                done[i] = True
+        cur = torch.where(done, cur, cur + 1)
+        if bool(done.all()):
+            break
+    return gen
+
+
+def _generate_cached(vla, p, heads, ims, device, amp, max_new):
+    B = len(heads)
+    n = torch.tensor([len(h) for h in heads], device=device)
+    W0 = int(n.max())
+    ids = torch.full((B, W0), p.pad_id, dtype=torch.long)
+    for i, h in enumerate(heads):
+        ids[i, :len(h)] = torch.tensor(h)
+    b = to_device(dict(ids=ids, kind=torch.zeros_like(ids), image=torch.from_numpy(np.stack(ims))), device)
+    rows = torch.arange(B, device=device)
+    cache = vla.lm.new_cache(B, device)
+    # The prompt pass: the same inputs, mask and positions as the first step without the cache.
+    attn = torch.ones(B, W0, dtype=torch.long, device=device)
+    with amp:
+        emb = vla.lm_inputs(b, img=vla.image_tokens(b["image"]))
+        h = vla.lm.step(emb, attn, torch.arange(W0, device=device).expand(B, W0), cache)
+        logits = vla.lm.logits(h[rows, n - 1]).float()
+    # From now on the padding slots after a short prompt are hidden.
+    attn = (torch.arange(W0, device=device)[None] < n[:, None]).long()
+    done = torch.zeros(B, dtype=torch.bool, device=device)
+    gen = [[] for _ in range(B)]
+    for k in range(max_new):
+        nxt = logits.argmax(-1)
+        for i in range(B):
+            if done[i]:
+                continue
+            t = int(nxt[i])
+            gen[i].append(t)
+            if _finished(p, t, gen[i]):
+                done[i] = True
+        if bool(done.all()) or k == max_new - 1:
+            break
+        # Rows that are done keep feeding their last word; their outputs are never read.
+        attn = torch.cat([attn, torch.ones(B, 1, dtype=torch.long, device=device)], 1)
+        with amp:
+            emb = vla.lm.embed(nxt[:, None])
+            h = vla.lm.step(emb, attn, (n + k)[:, None], cache)
+            logits = vla.lm.logits(h[:, -1]).float()
+    return gen
 
 
 # ---------- The held-out questions ----------
@@ -310,7 +378,8 @@ def load_checkpoint_model(path, device, tiny=None):
     """Build the model a checkpoint was trained with and load its weights."""
     ck = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     a = ck["args"]
-    vla = V.build(a["lm"], a["stage"], weights="random", tiny=a["tiny"] if tiny is None else tiny)
+    vla = V.build(a["lm"], a["stage"], weights="random", tiny=a["tiny"] if tiny is None else tiny,
+                  video=V.video_settings(a))     # a stage-3 (--video) checkpoint also holds the video parts
     vla.load_state_dict(ck["model"], strict=True)
     return vla.to(device), ck
 

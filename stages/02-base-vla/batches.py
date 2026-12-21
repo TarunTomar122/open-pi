@@ -175,25 +175,92 @@ def to_device(b, device):
 
 
 # ---------- Datasets ----------
+class ImageAug:
+    """Crop and colour jitter for robot training frames, as Bridge policies are usually trained for
+    the simulator (Octo and OpenVLA style): a random crop of 90 to 100% of the area with a shape
+    ratio of 0.95 to 1.05, resized back to 256 x 256 (bicubic, antialiased: the resize the image-text
+    pictures had, imagetext.to_256), then brightness, contrast and saturation factors in 0.9 ... 1.1
+    and a hue shift in -0.05 ... 0.05, in that order. uint8 frames in, uint8 frames out; the model's
+    own image function (vla.prepare_image) comes after, as for every other picture.
+
+    The draws come from (seed, draw number), so a resumed run sees the same pictures, and one draw
+    serves every frame of a sample (__call__ takes one frame [H, W, 3] or several [F, H, W, 3])."""
+
+    def __init__(self, seed=0, scale=(0.9, 1.0), ratio=(0.95, 1.05), brightness=0.1, contrast=0.1, saturation=0.1,
+                 hue=0.05):
+        self.seed, self.scale, self.ratio = seed, scale, ratio
+        self.brightness, self.contrast, self.saturation, self.hue = brightness, contrast, saturation, hue
+
+    def params(self, draw, H, W):
+        rng = np.random.default_rng((self.seed, 4242, int(draw)))
+        for _ in range(10):                       # torchvision's RandomResizedCrop rule
+            area = H * W * rng.uniform(*self.scale)
+            r = np.exp(rng.uniform(np.log(self.ratio[0]), np.log(self.ratio[1])))
+            w, h = int(round(np.sqrt(area * r))), int(round(np.sqrt(area / r)))
+            if 0 < w <= W and 0 < h <= H:
+                break
+        else:
+            w, h = W, H
+        top, left = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+        u = lambda d: float(rng.uniform(1 - d, 1 + d))
+        return dict(box=(left, top, left + w, top + h), brightness=u(self.brightness), contrast=u(self.contrast),
+                    saturation=u(self.saturation), hue=float(rng.uniform(-self.hue, self.hue)))
+
+    def apply(self, frame, q):
+        import torchvision.transforms.functional as TF
+        from PIL import Image
+        H, W = frame.shape[:2]
+        im = Image.fromarray(frame).crop(q["box"]).resize((W, H), Image.Resampling.BICUBIC)
+        im = TF.adjust_brightness(im, q["brightness"])
+        im = TF.adjust_contrast(im, q["contrast"])
+        im = TF.adjust_saturation(im, q["saturation"])
+        im = TF.adjust_hue(im, q["hue"])
+        return np.asarray(im, np.uint8)
+
+    def __call__(self, frames, draw):
+        frames = np.asarray(frames)
+        one = frames.ndim == 3
+        stack = frames[None] if one else frames
+        q = self.params(draw, *stack.shape[1:3])
+        out = np.stack([self.apply(f, q) for f in stack])
+        return out[0] if one else out
+
+
 class RobotSamples(Dataset):
     """BridgeFrames samples as robot examples. fast: a fast_tokens.Fast, or None (no FAST tokens).
+    codes: the precomputed FAST codes of these frames (fast_codes.FastCodes), used instead of
+    encoding each chunk while loading; the same codes, see fast_codes.py.
+    augment: an ImageAug for the training frames, or None (validation, evaluation). A key may be
+    (index, draw number), as Numbered gives; the draw number seeds the augmentation.
     latents (stage 3, train.py --video): a latents.LatentCache. Every example then carries the
     Wan 2.1 latents of frames j, j + 5 and j + 10 (clamped to the episode's last frame), [3, 16,
     32, 32], and has_video; an episode outside the cache gets zeros and has_video False, so the
-    sampler and the data order stay those of the plain run."""
+    sampler and the data order stay those of the plain run. The latents are of the frames as
+    recorded: the augmentation changes only the picture the model reads."""
 
-    def __init__(self, frames, prompter: Prompter, fast=None, latents=None):
+    def __init__(self, frames, prompter: Prompter, fast=None, latents=None, codes=None, augment=None):
         self.frames, self.p, self.fast, self.latents = frames, prompter, fast, latents
+        self.codes, self.augment = codes, augment
+        if codes is not None and len(codes) != len(frames):
+            raise ValueError(f"{len(codes)} precomputed FAST code rows for {len(frames)} frames")
 
     def __len__(self):
         return len(self.frames)
 
-    def __getitem__(self, i):
-        i = int(i[0] if isinstance(i, tuple) else i)
+    def __getitem__(self, key):
+        i, draw = (int(key[0]), int(key[1])) if isinstance(key, tuple) else (int(key), None)
         s = self.frames[i]
-        codes = self.fast.encode(s["actions"]) if self.fast is not None else None
+        if self.fast is None:
+            codes = None
+        elif self.codes is not None:
+            codes = self.codes[i]
+        else:
+            codes = self.fast.encode(s["actions"])
         ex = robot_example(self.p, s["instruction"], codes)
-        ex.update(image=s["image"], state=s["state"], actions=s["actions"], action_mask=s["action_mask"],
+        image = s["image"]
+        if self.augment is not None:
+            image = self.augment(image, i if draw is None else draw)
+        ex.update(image=image, state=s["state"], actions=s["actions"], action_mask=s["action_mask"],
                   index=i, pad_id=self.p.pad_id)
         if self.latents is not None:
             ep, j = s["episode"], s["frame"]

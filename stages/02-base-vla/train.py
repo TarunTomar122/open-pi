@@ -26,12 +26,14 @@
 stage 2b (the joint run: robot data and image-text together). docs/architecture.md, sections 6.3
 and 6.4; docs/decisions.md, section 8 (stage 2 follows pi-1's joint recipe).
 
-Run from the repo root (--lm qwen3 or --lm granite; the same settings and data for both):
+Run from the repo root. We train Qwen3 (--lm qwen3, the default); --lm granite still builds the Granite
+model, which we no longer train.
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --fetch       # download the pinned weights, then stop
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --run-id s2a-qwen3-1
   uv run stages/02-base-vla/gate.py --ckpt outputs/stage2/s2a-qwen3-1/final.pt --run-id s2a-qwen3-1
   uv run stages/02-base-vla/train.py --stage 2b --lm qwen3 --run-id s2b-qwen3-1 \\
       --init outputs/stage2/s2a-qwen3-1/final.pt
+  uv run stages/02-base-vla/fast_codes.py build                         # once, before 2b: the FAST codes of every chunk
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --smoke      # a laptop test, a minute or so
 
 Stage 2a ("connect"), 2,000 steps. Image-text examples only, drawn with the 2a mix of
@@ -107,8 +109,9 @@ sys.path.insert(0, str(HERE))
 import vla as V  # noqa: E402  (puts the stage-0 and stage-1 folders on the path)
 import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
-from batches import (Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate, regroup_by_length,  # noqa: E402
-                     to_device)
+import fast_codes as FC  # noqa: E402
+from batches import (ImageAug, Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
+                     regroup_by_length, to_device)
 from common import REVISIONS, Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
@@ -350,19 +353,14 @@ def latent_stats(cache, n, seed):
     return mean, np.sqrt(np.maximum(s2 / n - mean ** 2, 1e-12))
 
 
-def video_settings(a):
-    """The VideoParts settings of vla.build, or None for a plain run."""
-    if not a.video:
-        return None
-    return dict(context=not a.no_video_context, action_adarms=a.action_adarms, shift=a.video_shift,
-                mask_ratio=a.video_mask_ratio)
+video_settings = V.video_settings      # the VideoParts settings of vla.build, or None for a plain run
 
 
 # ---------- Main ----------
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--stage", required=True, choices=["2a", "2b"])
-    ap.add_argument("--lm", default="qwen3", choices=list(V.LMS), help="the language model: qwen3 (Qwen3-1.7B-Base) or granite (Granite-4.0-1B-Base)")
+    ap.add_argument("--lm", default="qwen3", choices=list(V.LMS), help="the language model: qwen3 (Qwen3-1.7B-Base, the one we train) or granite (Granite-4.0-1B-Base, no longer trained)")
     ap.add_argument("--run-id", default=None, help="lowercase letters, digits and dashes; public")
     ap.add_argument("--init", default=None, help="2b: the stage-2a final.pt to start from ('none' = random, tests only)")
     ap.add_argument("--out", default=None, help="checkpoints and results (default outputs/stage2/<run id>)")
@@ -387,6 +385,12 @@ def parse_args(argv=None):
     ap.add_argument("--clip", type=float, default=1.0)
     ap.add_argument("--fast-scale", type=float, default=10.0)
     ap.add_argument("--fast-dir", default=None, help="a fitted FAST tokenizer (default $OPI_DATA/derived/fast/...)")
+    ap.add_argument("--fast-codes", default=None, help="precomputed FAST codes (fast_codes.py; default "
+                    "$OPI_DATA/derived/fast_codes/<tokenizer folder>); 'none' encodes every chunk while loading")
+    ap.add_argument("--no-image-aug", action="store_true",
+                    help="2b: no crop and colour jitter on the robot training frames (validation never has them)")
+    ap.add_argument("--compile", action="store_true",
+                    help="torch.compile each LM and action-expert layer (dynamic shapes); checkpoints are unchanged")
     ap.add_argument("--no-checkpointing", action="store_true", help="do not recompute activations")
     ap.add_argument("--no-length-groups", action="store_true",
                     help="keep the image-text micro-batches as drawn, not regrouped by length (same gradient, more padding)")
@@ -455,6 +459,8 @@ def parse_args(argv=None):
     if a.high_text_weight:
         a.text_weight = 0.3
     a.text_batch = a.text_batch or a.batch
+    # Crop and colour jitter on the robot training frames: 2b only, and not in the overfitting check.
+    a.image_aug = a.stage == "2b" and not a.no_image_aug and not a.overfit
     a.text_micro_batch = a.text_micro_batch or a.micro_batch
     a.run_id = a.run_id or f"s{a.stage}{'-video' if a.video else ''}-{a.lm}-{'smoke' if a.smoke else 'test'}"
     if a.overfit:
@@ -589,6 +595,10 @@ def main(argv=None):
         step, starts_from = ck["step"], ck["starts_from"]
         del ck
         print(f"resumed from step {step}", flush=True)
+    if a.compile:
+        # In place, after the weights, the optimiser and the teacher are set up: parameter names and
+        # checkpoints are the same with and without it, so a run may resume either way.
+        print(f"torch.compile: {V.compile_layers(vla)} layers (dynamic shapes)", flush=True)
 
     # ---- data
     fast = None
@@ -597,6 +607,7 @@ def main(argv=None):
         fast = FT.Fast(folder)
         fit_info = json.loads((folder / "fit.json").read_text())
         print(f"FAST: {folder.name}, round trip on validation chunks: {json.dumps(fit_info['check'])}", flush=True)
+        codes_dir = None if a.fast_codes == "none" else Path(a.fast_codes or FC.default_dir(paths, folder))
     text_recs = ImageTextRecords("train", root=it_root, d7_glob=a.d7_glob or None)
     print(f"image-text records: {len(text_recs)} (Bridge boxes checked by a second detector: {text_recs.bridge_verified}; "
           f"extra D7 shards: {len(text_recs.d7_files)})", flush=True)
@@ -628,17 +639,27 @@ def main(argv=None):
         if a.overfit and a.video:     # the overfitting check with video: fixed frames of cached episodes
             have = np.flatnonzero(np.isin(train_frames.ep, cache.episodes("train")))
             pool = have[np.array(fixed_subset(len(have), a.overfit, a.seed))]
-        robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache),
-                              ResumableOrder(pool, a.seed, step * a.batch), a.micro_batch, workers, device)
+        aug = ImageAug(seed=a.seed) if a.image_aug else None
+        train_codes = FC.load_checked(codes_dir, train_frames, fast, "train", seed=a.seed) if codes_dir else None
+        # Numbered: each draw carries its number, which seeds its crop and colour jitter, so a resumed
+        # run sees the same pictures.
+        robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache, codes=train_codes, augment=aug),
+                              Numbered(ResumableOrder(pool, a.seed, step * a.batch), step * a.batch), a.micro_batch,
+                              workers, device)
+        print(f"robot frames: crop and colour jitter {'on' if aug else 'off'} in training, off in validation | FAST codes "
+              f"{'precomputed' if train_codes is not None else 'encoded while loading'}", flush=True)
         robot_it = iter(robot_loader)
         val_idx = fixed_subset(len(val_frames), a.val_samples, a.seed + 2)
         example_idx = set(val_idx[:: max(1, len(val_idx) // max(1, a.examples))][: a.examples])
-        val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast), val_idx),
+        val_codes = FC.load_checked(codes_dir, val_frames, fast, "val", seed=a.seed) if codes_dir else None
+        val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast, codes=val_codes), val_idx),
                                 batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
         if a.video:      # the video checks: held-out frames of the cached validation episodes
             vval = BridgeFrames("val", root=a.data_root, latents=True)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
-            video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache), vidx),
+            vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
+            video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache,
+                                                                               codes=vval_codes), vidx),
                                           batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
             cached = np.isin(train_frames.ep, cache.episodes("train"))
             print(f"video: {int(cached.sum()):,} of {len(train_frames):,} training frames ({cached.mean():.1%}) have "
