@@ -11,7 +11,7 @@
   ],
   "updated": "2026-12-21",
   "current": 2,
-  "next": "v1: once the big GPUs are back, run the short warm-up (2a), then a short pilot of 2b. Meanwhile we prepare v2's data: long Bridge sessions, licence checks and the reasoning dataset pilot.",
+  "next": "v1: run the short warm-up (2a) on a Google Colab GPU now, then a short pilot of 2b, then score it in the simulator. Meanwhile we write the first batch of the reasoning dataset.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -160,8 +160,22 @@
           "progress": 0.9
         },
         {
+          "name": "Sped up the training code: the gate check now answers about 4 to 9 times faster with the same answers, action codes are precomputed, and robot frames get light crop and colour changes in training.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-21"
+        },
+        {
+          "name": "Connected the stage 2 model to our simulator test, so stage 1 and stage 2 are scored the same way.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-21",
+          "note": "Tested end to end with random weights: about 18 seconds per simulator try."
+        },
+        {
           "status": "todo",
-          "name": "Run a short warm-up that teaches the language model to read images, with the vision encoder frozen."
+          "name": "Run a short warm-up that teaches the language model to read images, with the vision encoder frozen.",
+          "note": "Next, on a rented Google Colab GPU, with checkpoints saved to Hugging Face as it runs."
         },
         {
           "status": "todo",
@@ -169,10 +183,10 @@
           "note": "This is run v1: Bridge is the only robot data. Run v2 later repeats it on the broad multi-robot mix, from the same warm-up checkpoint."
         },
         {
-          "name": "Train two versions for 5,000 steps, one on Qwen3 and one on Granite, and keep the better one.",
+          "name": "Train 2b on Qwen3 for 5,000 steps.",
           "weight": 3,
           "status": "todo",
-          "note": "A survey of small language models found no clear reason to leave Qwen3, so Granite serves as a check on that choice."
+          "note": "We dropped the second language model (Granite) to spend our limited GPU time on one run. A survey of small language models found no clear reason to leave Qwen3."
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -195,9 +209,11 @@
       "gpu_days": 4,
       "tasks": [
         {
-          "name": "Encoded about 315,000 camera frames with the Wan 2.1 video encoder, as targets 1 and 2 seconds ahead.",
+          "name": "Encoded the camera frames of every Bridge training episode (about 1.19M frames) with the Wan 2.1 video encoder, as targets 1 and 2 seconds ahead.",
           "weight": 2,
-          "status": "doing"
+          "status": "done",
+          "date": "2026-12-21",
+          "note": "No broken frames, and the encoder rebuilds frames at about 34 dB on average. The upload to Hugging Face is under way."
         },
         {
           "name": "Add video prediction to the action expert as π1 does: video sees the actions, and actions never see the video.",
