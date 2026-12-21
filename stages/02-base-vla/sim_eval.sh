@@ -8,12 +8,14 @@
 #   bash stages/02-base-vla/sim_eval.sh random:qwen3 --tasks widowx_carrot_on_plate --episodes 3   # smoke test
 #   bash stages/02-base-vla/sim_eval.sh --setup CKPT                                               # a fresh machine
 #   bash stages/02-base-vla/sim_eval.sh --ema CKPT                       # the EMA weights of train.py --eval-ema
+#   bash stages/02-base-vla/sim_eval.sh CKPT --suite practice --probe     # the stage-2b grasp probe (72 episodes)
+#   bash stages/02-base-vla/sim_eval.sh CKPT --suite practice --layouts 24 --seed 0   # practice dev layouts 1000-1023
 #
 # CKPT is a stage-2b (or stage-3) final.pt or ckpt/latest.pt, or random:<lm> for random weights.
 # --setup readies a fresh Linux machine with an NVIDIA GPU and internet (a cloud box or a Colab
 # runtime): it installs uv if missing, the Vulkan loader if missing (apt, as root), the simulator
 # environment (pipeline-check setup.sh: the two pinned clones and the locked venv, then stage 1's
-# overlay) and the training statistics stats.json from our public Bridge frame set on Hugging
+# overlay, then the YCB object pack of the practice tasks) and the training statistics stats.json from our public Bridge frame set on Hugging
 # Face. About 10 to 15 minutes, mostly the venv's 6 GB of packages. Safe to run again.
 # Environment: OPI_DATA (data root; default ~/open-pi-data), OPI_PC_HOME (simulator environment;
 # default ~/open-pi-envs/openpizero), OPI_SIM_PORT (default 20000 + job id mod 20000).
@@ -45,7 +47,7 @@ if [ "$SETUP" = 1 ]; then
       say "warning: no libvulkan.so.1 and no root apt; the simulator's renderer needs it"
     fi
   fi
-  bash "$PC/setup.sh" --steps clone,venv,overlay
+  bash "$PC/setup.sh" --steps clone,venv,overlay,ycb
   if [ ! -f "$STATS" ]; then
     say "fetching stats.json from the public Bridge frame set"
     mkdir -p "$OPI_DATA"
@@ -62,6 +64,10 @@ fi
 # shellcheck source=../00-set-the-table/pipeline-check/env.sh
 source "$PC/env.sh"
 [ -x "$PY" ] || { echo "no simulator environment at $VENV_DIR (run with --setup)"; exit 2; }
+# The practice suite needs the YCB object pack (26 MB, fetched once).
+if [[ " $* " == *" --suite practice "* ]] && [ ! -f "$OPI_YCB_DIR/.sha256-ok" ]; then
+  bash "$PC/setup.sh" --steps ycb
+fi
 case "$CKPT" in
   random:*) SERVER_ARGS=(--random "${CKPT#random:}") ;;
   *) [ -f "$CKPT" ] || { echo "checkpoint not found: $CKPT"; exit 2; }; SERVER_ARGS=(--ckpt "$CKPT" "${EMA[@]}") ;;

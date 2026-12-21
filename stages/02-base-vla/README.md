@@ -96,7 +96,35 @@ Every validation (`--val-every`, 500 by default; `--val-every 250` for a closer 
 
 Every 100 steps (`--grad-diag-every`; 0 turns it off) a `[grad N]` line gives the gradient norm reaching the vision encoder from the FAST loss, the ViT-head loss and the image-text loss, each with its training weight, on 8 examples each (`--grad-diag-samples`). It reads the gradients with `torch.autograd.grad`, puts the flow generator back and forks the random state, so training is the same with and without it. The step lines also show the backbone's and the action expert's gradient norms before their clips.
 
-The simulator eval (`sim_client.py`) records SimplerEnv's own progress flags per episode (source object grasped, grasp held for 5 steps, right or wrong object moved, ever and at the last step) and sums them per task in `results.json`. It cannot run on practice layouts of the four standard tasks, because SimplerEnv takes their layout number modulo 24 (layout 1000 is layout 16), so it refuses layouts above 23; a grasp check on practice layouts waits for the practice tasks (docs/evaluation.md, section 4.7). `sim_server.py --ema` (and `box/run.sh eval 2b:N --ema`) serves the EMA weights instead of the raw ones; which of the two goes forward is decided on practice layouts only, before any test score. A test (`test_stage2.py`, parity) runs 32 validation frames through the server's inference path and through validation at the same noise and finds the same chunks.
+The simulator eval (`sim_client.py`) records SimplerEnv's own progress flags per episode (source object grasped, grasp held for 5 steps, right or wrong object moved, ever and at the last step) and sums them per task in `results.json`. It cannot run on practice layouts of the four standard tasks, because SimplerEnv takes their layout number modulo 24 (layout 1000 is layout 16), so it refuses layouts above 23 there. Practice layouts live on our own practice tasks instead (next section). `sim_server.py --ema` (and `box/run.sh eval 2b:N --ema`) serves the EMA weights instead of the raw ones; which of the two goes forward is decided on practice layouts only, before any test score. A test (`test_stage2.py`, parity) runs 32 validation frames through the server's inference path and through validation at the same noise and finds the same chunks.
+
+### Practice tasks and the grasp probe
+
+The four test tasks have only their 24 test layouts, so tuning, the early grasp check and the stage-5 practice runs happen on practice tasks of our own (docs/evaluation.md, section 4.7). There are 8 practice tasks and 2 value-check tasks, in the same simulator, scene, background photo, robot pose, camera, control mode and step limit as the carrot, spoon and block tasks, with YCB objects that no test task uses: a strawberry, a marker, a pink Duplo brick and a golf ball, put in a red bowl, a purple or a blue cup, or on a sponge, plus "pick up the strawberry". Each layout has at most one distractor (a Sprite, Fanta or Red Bull can or SimplerEnv's grey sponge).
+
+| File | What it does |
+|---|---|
+| `practice_tasks.py` | The registry (TEST, PRACTICE, VALUE-CHECK), the layout generator (seeded on task name and layout id only), the id rules and the probe preset. Plain Python and numpy. |
+| `practice_envs.py` | Builds a registry task in the simulator: SimplerEnv's flat-table WidowX environment with our objects, layout and success check (on, in, lift) and the test tasks' grasp flags. |
+| `practice_check.py` | A contact sheet of first frames, and a scripted expert that reads the true poses, to show each task can be solved and each success check fires. |
+| `test_practice.py` | Laptop tests, no simulator: the registry rules, no overlap with the test tasks, repeatable layouts, the id ranges and `sim_client.py`'s refusals. |
+| `practice_sheet.jpg` | First frames of all 10 tasks on dev layout 1000. |
+
+Layout ids 1000 to 1099 are the dev split (tuning and the probe), 1100 and up are for practice runs; the practice suite refuses ids below 1000 and the test tasks, and the test suite refuses the practice tasks. The YCB pack (26 MB, pinned by sha256) comes with `pipeline-check/setup.sh --steps ycb`, which `sim_eval.sh --setup` and the box's background build now include.
+
+```bash
+# the grasp probe: pick up the strawberry, strawberry in the bowl, marker in the bowl x dev layouts 1000-1023, 1 seed (72 episodes)
+bash stages/02-base-vla/sim_eval.sh CKPT --suite practice --probe
+bash stages/02-base-vla/box/run.sh eval 2b:1000 --probe            # on the box, key eval-2b-1000-probe
+# the practice dev set: the 8 practice tasks x layouts 1000-1023, seed 0 (192 episodes); --ema for the EMA weights
+bash stages/02-base-vla/sim_eval.sh CKPT --suite practice --layouts 24 --seed 0
+bash stages/02-base-vla/box/run.sh eval 2b:5000 --practice --layouts 24 --seed 0
+# laptop tests, and the scene check in the simulator environment
+uv run stages/02-base-vla/test_practice.py
+$PY stages/02-base-vla/practice_check.py --sheet stages/02-base-vla/practice_sheet.jpg --expert 6
+```
+
+Practice results go to `outputs/stage2/<run>/sim/step<N>-probe` (or `-practice`), into the box's `evals.jsonl` with kind `probe` or `practice`, and never onto the run page, which shows test scores only. The rollout collector for stage 5 is not written yet (`box/run.sh rollouts` still ends with a note).
 
 ### The gate
 

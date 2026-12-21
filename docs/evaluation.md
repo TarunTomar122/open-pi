@@ -77,7 +77,7 @@ Both simulators model the same WidowX arm, the same objects, and the same trick 
 
 | Simulator | Version | Used for | Why |
 |---|---|---|---|
-| **Original SimplerEnv** | SimplerEnv `main` at commit `eddb569`, on the `ManiSkill2_real2sim` physics fork at commit `ef7a4d4` | The four standard tasks, for comparison with published tables. The pipeline check (section 3). The optional Google Robot test. | Every published table for this robot uses it. Only its numbers can sit next to published numbers. [D §5], [EV §1] |
+| **Original SimplerEnv** | SimplerEnv `main` at commit `eddb569`, on the `ManiSkill2_real2sim` physics fork at commit `ef7a4d4` | The four standard tasks, for comparison with published tables. The pipeline check (section 3). The optional Google Robot test. For now also the practice tasks (section 4.7). | Every published table for this robot uses it. Only its numbers can sit next to published numbers. [D §5], [EV §1] |
 | **ManiSkill 3 port** | `mani_skill==3.0.1` with `sapien==3.0.3` (commit `62ff3a5`); the LADDER code at commit `eeddf1b`, used as a library | Everything else: the main comparison set, the chained tasks, our own tasks, controlled changes, the camera test, and practice rollouts | It runs many episodes in parallel on one GPU and is roughly 10 times faster. New tasks are short additions to existing code. [D §5], [SC] |
 
 **Why the port cannot replace the original for published comparisons.** The port changes the eggplant task's starting grid (64 tilted configurations instead of 24). Its arm controller's inverse kinematics (the calculation from a desired gripper pose to joint angles) was changed in August 2025, after the port was validated against the real robot. Its CPU and GPU versions also differ [SC], [EV §1].
@@ -107,7 +107,7 @@ These settings are written once into a committed protocol file that the training
 
 | Setting | Fixed value | Source |
 |---|---|---|
-| Step limit | Standard tasks and our own single-step tasks: 60 (eggplant and sink-scene tasks: 120). Chained tasks: 100 per goal. Google Robot: 80. Practice rollouts: 60 for every task, including the sink practice task. | [D §5], [FC, S3], [EV §2.1], [TR C36] |
+| Step limit | Standard tasks and our own single-step tasks: 60 (eggplant and sink-scene tasks: 120). Chained tasks: 100 per goal. Google Robot: 80. Practice tasks: 60 for every task. | [D §5], [FC, S3], [EV §2.1], [TR C36] |
 | Success rule | Standard tasks, own tasks and controlled changes: task condition true at the last step. Chained tasks: LADDER's own rule (stop at the first step where all goals hold; a distractor moved more than 5 cm fails the episode; ordered tasks check the order). Always log "ever succeeded", "succeeded at the last step" and the first-success step. | [D §5], [SC], [EV §2.1] |
 | Actions predicted and executed | Chosen once in stage 2 on the practice dev split (section 2.1), then fixed. Default before that: predict 8, execute 4, no blending of overlapping chunks. | [D §3, §4] |
 | Flow steps | 10. The starting noise for each model call comes from a random generator keyed on (task, starting state, evaluation seed, call number), identical for every model. This is called "common random numbers": it removes one source of noise from paired differences. | [D §3]; keying [EV §2.1] |
@@ -251,26 +251,37 @@ The drawer tasks are left out, because they need ray tracing and support for it 
 
 ### 4.7 Practice tasks
 
-Rollouts for training (stage 5) are collected only on these 8 tasks [D §5], [DP §5], [TR C12]:
+**Why they exist.** The four standard WidowX tasks have only 24 layouts each (SimplerEnv takes the layout number modulo 24), and all 24 are test layouts. So we have no layout on those tasks where tuning or practice runs would be clean. On 21 December 2026 we decided to build our own practice tasks with other objects instead, and to leave the four test tasks untouched until they exist. The practice tasks serve three uses: (a) a quick grasp probe during stage 2b, at steps 1,000 and 2,000; (b) the dev split on which we choose raw or EMA weights, chunk length and re-planning settings; (c) the stage-5 practice runs, whose successes and failures the value expert learns from.
 
-| # | Instruction | Scene |
-|---|---|---|
-| 1 | put the carrot on the towel | flat table |
-| 2 | put the spoon on the plate | flat table |
-| 4 | put the eggplant on the towel | flat table |
-| 5 | put the green block on the plate | flat table |
-| 9 | put the sponge on the plate | flat table |
-| 13 | put the spoon on the plate (carrot also present) | flat table |
-| 20 | put the carrot into the yellow basket | sink |
-| 25 | pick up the carrot | flat table |
+**What they share with the test tasks.** The practice tasks run in the original SimplerEnv (ManiSkill2_real2sim on SAPIEN 2), in the flat-table scene of the carrot, spoon and block tasks, with the same background photo, robot pose, camera, control mode (change in gripper pose, 5 actions a second), action space and 60-step limit. They go through the same client (`sim_client.py --suite practice`), with the same image resize, state and action conversions and noise keys, so a policy runs on them unchanged. Section 1 planned practice runs in the ManiSkill 3 port, but the port is not set up yet and the stage-2 simulator bridge drives the original, so that is where the practice tasks live for now. Their numbers are labelled "original SimplerEnv, open-π1 practice tasks" and never sit next to test numbers.
 
-Three tasks proposed earlier are excluded because they are near-copies of standard tasks: carrot on plate with a towel present, the standard stack with turned cubes, and carrot near the plate [TR C12].
+**What differs.** Only the objects, the layouts and the success checks:
 
-Two further tasks, "put the sponge on the towel" and "put the spoon into the yellow basket", are **value-check tasks**: no rollouts are collected on them and they appear in no test suite. They are used only to check the stage-5 value model on tasks it never saw [DP §5], [TR §3.8].
+| # | Task (`practice_tasks.py`) | Instruction | Objects | Success at the last step | Class |
+|---|---|---|---|---|---|
+| P1 | `practice_strawberry_in_bowl` | put the strawberry in the bowl | YCB strawberry, red YCB bowl | in | PRACTICE, probe |
+| P2 | `practice_marker_in_bowl` | put the marker in the bowl | YCB marker, bowl | in | PRACTICE, probe |
+| P3 | `practice_strawberry_in_purple_cup` | put the strawberry in the purple cup | strawberry, purple YCB stacking cup | in | PRACTICE |
+| P4 | `practice_strawberry_on_sponge` | put the strawberry on the sponge | strawberry, YCB sponge | on | PRACTICE |
+| P5 | `practice_golf_ball_in_blue_cup` | put the golf ball in the blue cup | YCB golf ball, blue YCB stacking cup | in | PRACTICE |
+| P6 | `practice_pick_up_strawberry` | pick up the strawberry | strawberry | lift | PRACTICE, probe |
+| P7 | `practice_lego_on_sponge` | put the pink lego on the sponge | pink YCB Duplo brick, sponge | on | PRACTICE |
+| P8 | `practice_golf_ball_in_bowl_choice` | put the golf ball in the bowl | golf ball, bowl, and the strawberry as a second object | in | PRACTICE |
+| V1 | `practice_marker_on_sponge` | put the marker on the sponge | marker, sponge | on | VALUE-CHECK |
+| V2 | `practice_lego_in_bowl` | put the pink lego in the bowl | Duplo brick, bowl | in | VALUE-CHECK |
+
+- **Success rules.** "on" is SimplerEnv's own put-on rule (the carrot task's): the object rests on the target and touches nothing but the target and the robot. "in": the object's centre lies inside the container's opening and below its rim (plus 1 cm), and it touches the container and nothing but the container and the robot. "lift": the object is grasped and its centre is at least 4 cm above where it settled. As in the test tasks, the score is the result at the last step; whether it ever succeeded and the first step of success are logged too.
+- **Progress flags.** Every episode logs the test tasks' flags: source grasped, grasp held for 5 steps in a row, the right object moved, a wrong object moved (ever and at the last step).
+- **Layouts.** `practice_tasks.layout(task, id)` draws each layout from a random generator seeded on the task name and the layout id only, so a layout never changes and two tasks never share one. Objects are placed anywhere in the standard tasks' 15 cm square with at least 1 cm between their footprints, turned up to 30° from their usual direction (R4), and each layout has no distractor or one, drawn from SimplerEnv's Sprite, Fanta and Red Bull cans and its grey sponge (R3; never one the instruction names). Practice ids start at 1000: 1000 to 1099 are the dev split, 1100 and up are for practice runs (R2). A practice task refuses any id below 1000.
+- **The value-check tasks** pair objects and targets that the practice tasks use, in pairings they never use. No practice runs are collected on them and no setting is tuned on them; they only check the stage-5 value model on tasks it never saw.
+- **The grasp probe** (`--suite practice --probe`): P6, P1 and P2 on dev layouts 1000 to 1023, one seed, 72 episodes. We expect about 10 to 15 minutes on one GPU (the simulator alone took about 10 seconds an episode on a CPU, and the 2.8B model adds 15 calls of 0.1 to 0.25 seconds); the first measured time replaces this estimate. It reports success and the grasp flags per task. It is a learning check during 2b, not a score.
+- **Scripted check.** `practice_check.py --expert N` runs a scripted gripper that reads the true object poses through each task on dev layouts. A task is kept if the expert solves at least 90% of them (section 4); the first results are in [the pilot note](pilots/2026-12-21-practice-tasks.md).
+- **Assets and licences.** YCB object scans (CC BY 4.0, ycbbenchmarks.com; Calli et al. 2015), in the ManiSkill2 conversion from the `haosulab/ManiSkill2` dataset on Hugging Face (Apache-2.0), at a pinned revision and sha256 (`setup.sh --steps ycb`). The cans, the grey sponge, the scene, the robot and the background photo come with ManiSkill2_real2sim (Apache-2.0) as the test tasks do. None of the objects above is used by any test suite.
+- **What we replaced.** The earlier practice list (carrot on towel, spoon on plate, eggplant on towel, green block on plate, sponge on plate, spoon on plate with a carrot, carrot in the basket, pick up the carrot, and the value-check tasks sponge on towel and spoon in the basket) reused the test objects. The new list shares no object, target or instruction word with the four test tasks.
 
 ### 4.8 Rules that keep practice and test apart
 
-These rules are enforced by **one committed task list** (`task_registry.yaml`), read by both the rollout collector and the evaluator [D §5], [TR §4.5]. Every task in it has a class: TEST, PRACTICE or VALUE-CHECK. The collector refuses any task that is not PRACTICE, any layout id below 1100, and any test object. The training data loader refuses any rollout whose task is not in the practice list. A check script fails the job if any collection or demonstration configuration names a TEST task.
+These rules are enforced by **one committed task list** (the registry in `stages/02-base-vla/practice_tasks.py`; earlier plans called it `task_registry.yaml`), read by both the rollout collector and the evaluator [D §5], [TR §4.5]. Every task in it has a class: TEST, PRACTICE or VALUE-CHECK. `sim_client.py` refuses practice tasks on the test suite, test tasks and ids below 1000 on the practice suite, and any run that crosses from the dev split into the rollout split; `test_practice.py` checks the registry against these rules on a laptop. The collector refuses any task that is not PRACTICE, any layout id below 1100, and any test object. The training data loader refuses any rollout whose task is not in the practice list. A check script fails the job if any collection or demonstration configuration names a TEST task.
 
 | Rule | Statement | Source |
 |---|---|---|
@@ -279,10 +290,11 @@ These rules are enforced by **one committed task list** (`task_registry.yaml`), 
 | R3. Objects reserved for testing | Apple, orange, coke can, pepsi, 7up, blue bottle and the YCB banana never appear in any practice episode, as object or as distractor. Practice distractors come only from {sprite, fanta, redbull, sponge}. | [EV O3], [TR C13] |
 | R4. Changes reserved for testing | Camera moves, the no-photo mode, the background swap, reworded instructions and target-object variants are never used in practice. Lighting and position range may vary in practice only at levels that do not overlap the test levels: lighting ×0.75 and ×1.5; position half-size up to 7.5 cm with turns up to ±30°. | [EV O4], [TR C13] |
 | R5. Standard tasks are untouchable | The four standard tasks, in either simulator and at any layout, together with LADDER `all1_plate` and `all1_towel`: no rollouts, no scripted demonstrations, no tuning, no checkpoint choice, no decision about training length. Ever. | [EV O5], [TR C26] |
-| R6. Shared sub-skills are allowed | Putting a carrot on a towel happens in practice task 1 and inside test chains. So chained-task results support "practised skills combined in new ways", not "new skills". | [EV O6] |
+| R6. Shared sub-skills are allowed | Putting an object on a flat target happens in practice tasks (P4, P7) and in test tasks and chains. So chained-task results support "practised skills combined in new ways", not "new skills". | [EV O6] |
 | R7. No Google Robot data in v1 | No Google Robot (Fractal) data enters v1 training. v2 trains on it, and its Google-robot results are reported as a trained robot. | [D §2, §14] |
 | R8. Simulator-trained models are flagged | Any model that trained on simulator data (practice runs, long demos) carries `sim_data=true`, and its results are reported separately from models trained on real data only. | [EV O8] |
 | R9. Simulator long demos stay away from the test | The long demos (v2) use no test meshes and no test overlay photos, other layouts, and log each scene's distance to the test grid. A jump on the standard tasks after they join training is treated as a leak flag: a 22M policy reached 94.8% with demos near the test grid (arXiv 2606.04233). | [D §15] |
+| R10. Practice objects stay out of the test | The YCB objects of the practice tasks (strawberry, marker, Duplo brick, golf ball, bowl, purple and blue cups, sponge) appear in no test suite, so a practice gain is never a gain on a test object. | 21 December 2026 |
 
 ### 4.9 Instruction check
 
@@ -410,7 +422,7 @@ Stage 3 compares two separately trained runs; stages 4 and 5 compare one model w
 - **Levers, on the practice dev split only:** steps executed per chunk (1, 2, 4 or all), blending of overlapping chunks, chunk length, image augmentation, action normalisation, and the step limit as a diagnostic of time-outs [D §4]. Run-time settings are compared on one checkpoint with the same layouts and noise keys. The chosen run-time settings become protocol version 2. Reported test scores always use the standard step limit.
 - **Along the way:** practice-dev-split success at saved checkpoints, to draw a learning curve and decide how long to train. **The checkpoint that goes forward is chosen from validation loss and the dev split, never from test scores** [D §5], [TR C26].
 - **Raw or EMA weights** (21 December 2026, [D §8]): stage 2b saves an EMA of its weights next to the raw ones. Which of the two goes forward is decided on the practice dev split only, on one checkpoint with the same layouts and noise keys, before any test score is taken. `run.sh eval 2b:N --ema` runs the EMA weights.
-- **No practice layouts on the standard tasks.** SimplerEnv's four standard WidowX tasks take the layout number modulo 24: layout 1000 is layout 16, and layouts 1000 to 1023 are the 24 test layouts in another order. So the practice dev split exists only on the practice tasks of section 4.7, and `sim_client.py` refuses layout numbers above 23 on the standard tasks. Until the practice tasks are built, the early checks of 2b (for example at steps 1,000 and 2,000) use validation numbers, not simulator scores.
+- **No practice layouts on the standard tasks.** SimplerEnv's four standard WidowX tasks take the layout number modulo 24: layout 1000 is layout 16, and layouts 1000 to 1023 are the 24 test layouts in another order. So the practice dev split exists only on the practice tasks of section 4.7, and `sim_client.py` refuses layout numbers above 23 on the standard tasks. Since 21 December 2026 the practice tasks exist; the early checks of 2b (steps 1,000 and 2,000) run the grasp probe of section 4.7 (`box/run.sh eval 2b:N --probe`) next to the validation numbers.
 - **Suites, on the chosen checkpoint:** full suites; the standard tasks in the original SimplerEnv (milestone); the instruction check.
 - **Diagnostics:** the "ever succeeded" against "last step" gap; SimplerEnv's own progress flags per episode (source object grasped, grasp held for 5 steps, right or wrong object moved; ever and at the last step, summed per task in `results.json`); in validation, open-pi-zero's action accuracy at 0.05, 0.1, 0.2, 0.3 and 0.5, the share of predicted numbers outside −1 … 1, the ViT head's ℓ1 against always predicting the average action, and the gradient reaching the vision encoder from each loss; failure-type mix per task; the stage-2a gate scores at every checkpoint (does the language model still read images?); next-token loss on held-out plain text before and after training (does it keep its text?).
 - **Compared with:** the stage-1 model on the main set, which mainly shows that the base model is well above zero.

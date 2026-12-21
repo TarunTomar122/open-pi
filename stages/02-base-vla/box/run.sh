@@ -12,6 +12,10 @@
 #   run.sh eval CKPT [--full] [--ema]  the SimplerEnv eval of a checkpoint: 2b:N, video:N or a path;
 #                              quick (4 tasks x 24 layouts) or --full (x 3 seeds); --ema: the
 #                              EMA weights saved with them                      key eval-<run>-<N>-quick|full[-ema]
+#   run.sh eval CKPT --probe   the stage-2b grasp probe on practice tasks (3 tasks x dev layouts
+#                              1000-1023, about 15 min)                          key eval-<run>-<N>-probe[-ema]
+#   run.sh eval CKPT --practice [--layouts N] [--seed S]  the practice suite on dev layouts
+#                              (8 practice tasks, ids from 1000)                key eval-<run>-<N>-practice[-ema]
 #   run.sh rollouts            practice rollouts for stage 5 (not written yet)   key rollouts
 #   run.sh bench               30 steps of 2a without and with --compile          key bench
 #   run.sh status | summary | stop
@@ -213,7 +217,7 @@ background_builds() {   # the simulator environment and the FAST codes, if missi
     [ "$MODE" = smoke ] && return 0
     if [ "$(cat "$JOB/sim_setup.rc" 2>/dev/null)" != 0 ] && ! running "$JOB/sim_setup.pid"; then
         note "building the simulator environment in the background (sim_setup.log)"
-        detached "$JOB/sim_setup.log" bash -c "bash $PC/setup.sh --steps clone,venv,overlay; echo \$? > $JOB/sim_setup.rc" > "$JOB/sim_setup.pid"
+        detached "$JOB/sim_setup.log" bash -c "bash $PC/setup.sh --steps clone,venv,overlay,ycb; echo \$? > $JOB/sim_setup.rc" > "$JOB/sim_setup.pid"
     fi
     if [ ! -f "$OPI_DATA/derived/fast_codes/.complete" ] && [ ! -d "$OPI_DATA/derived/fast_codes" ] && ! running "$JOB/fast_codes.pid"; then
         note "building the FAST codes in the background (fast_codes.log)"
@@ -373,7 +377,13 @@ cmd_2a() {
 cmd_eval() {   # $1 a checkpoint: 2b:N, video:N or a path; $2 optional --full; more arguments go to sim_client.py
     local spec="$1"; shift
     local kind=quick extra=() ema=()
-    while [ $# -gt 0 ]; do case "$1" in --full) kind=full; extra+=(--full) ;; --ema) ema=(--ema) ;; *) extra+=("$1") ;; esac; shift; done
+    while [ $# -gt 0 ]; do case "$1" in
+        --full) kind=full; extra+=(--full) ;;
+        --ema) ema=(--ema) ;;
+        --probe) kind=probe; extra+=(--suite practice --probe) ;;
+        --practice) kind=practice; extra+=(--suite practice) ;;
+        *) extra+=("$1") ;;
+    esac; shift; done
     [ "${#ema[@]}" -gt 0 ] && kind="$kind-ema"
     local run step ck
     case "$spec" in
@@ -428,10 +438,14 @@ smoke_eval() {   # the laptop test: the policy server and the client with stage 
     local port=$((21000 + $$ % 1000)) log="$JOB/smoke-server.log"
     uv run -q stages/02-base-vla/sim_server.py --ckpt "$ck" ${SMOKE_SERVER_ARGS:-} --port "$port" --stats "$DATA_ROOT/datasets/bridge_jpeg/meta/stats.json" > "$log" 2>&1 &
     local spid=$! rc=0
+    # the stand-in runs one task for two episodes: a test task, or a practice task for the practice suite
+    local pick=(--tasks widowx_carrot_on_plate --episodes 2)
+    if [[ " $* " == *" --probe "* ]]; then pick=()
+    elif [[ " $* " == *" --suite practice "* ]]; then pick=(--tasks practice_strawberry_in_bowl --episodes 2); fi
     uv run -q --no-project --python 3.12 --with "torch==2.14.1" --with "torchvision==0.29.1" --with "numpy==2.5.5" \
         --with "pillow==13.0.0" --with opencv-python-headless --with transforms3d --with imageio --with "pyarrow==26.0.1" \
         python stages/02-base-vla/sim_client.py --server "http://127.0.0.1:$port" --wait 600 --dry-run \
-        --tasks widowx_carrot_on_plate --episodes 2 --videos none --no-page "$@" || rc=$?
+        ${pick[@]+"${pick[@]}"} --videos none --no-page "$@" || rc=$?
     pkill -P "$spid" 2>/dev/null; kill "$spid" 2>/dev/null
     [ "$rc" = 0 ] || sed 's/^/[server] /' "$log" | tail -20
     return "$rc"
@@ -498,7 +512,7 @@ cmd_milestone() {
         2a) KEY=2a ;;
         2b|video) [[ "$to" =~ ^[0-9]+$ ]] || { echo "run.sh $what needs --to STEPS" >&2; exit 2; }; KEY="$what-$to" ;;
         eval) [ "${#args[@]}" -ge 1 ] || { echo "run.sh eval needs a checkpoint (2b:N, video:N or a path)" >&2; exit 2; }
-              local k=quick e=""; for a in "${args[@]}"; do [ "$a" = --full ] && k=full; [ "$a" = --ema ] && e=-ema; done
+              local k=quick e=""; for a in "${args[@]}"; do case "$a" in --full) k=full ;; --probe) k=probe ;; --practice) k=practice ;; --ema) e=-ema ;; esac; done
               KEY="eval-$(echo "${args[0]}" | tr ':/' '--' | sed 's/^-*//' | cut -c1-80)-$k$e" ;;
         bench|rollouts) KEY="$what" ;;
         *) echo "run.sh: unknown milestone $what" >&2; exit 2 ;;
@@ -540,10 +554,11 @@ cmd_milestone() {
         eval) cmd_eval "${args[@]}" ;;
         bench) [ "$MODE" = smoke ] && end_with failed '{"reason": "no bench in smoke mode"}'; cmd_bench ;;
         rollouts)
-            # TODO(stage 5): practice rollouts of the final v1 models on practice tasks. sim_client.py
-            # knows only the four WidowX evaluation tasks and no practice task set exists yet, so
-            # this milestone says so and ends rather than guess.
-            end_with failed '{"reason": "not written yet: sim_client.py has only the four WidowX eval tasks and there is no practice task set (TODO in run.sh)", "todo": true}' ;;
+            # TODO(stage 5): practice rollouts of the final v1 models. The practice tasks exist
+            # (practice_tasks.py; sim_client.py --suite practice --layout-start 1100 runs them on
+            # rollout layouts), but the collector that saves what the value expert trains on
+            # (frames, actions, success labels) is not written, so this milestone ends rather than guess.
+            end_with failed '{"reason": "not written yet: the rollout collector for stage 5 (the practice tasks exist: sim_client.py --suite practice --layout-start 1100)", "todo": true}' ;;
     esac
 }
 

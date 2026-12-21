@@ -21,6 +21,13 @@ simulator side, so stage 1 and stage 2 are scored the same way:
            moved_wrong_obj), each as "ever" and at the last step; their shares per task go in the
            summary (results.json "grasp")
   noise    keyed on (task, layout, seed, call), the same for every model (sim_eval.noise_for)
+  suites   --suite test (default): the four WidowX test tasks above. --suite practice: our own
+           practice tasks (practice_tasks.py, built by practice_envs.py in the same scene, robot,
+           camera and control mode, with other objects), on practice layouts only: ids 1000 to
+           1099 are the dev split (tuning, probes), 1100 and up are for rollouts. The practice
+           suite refuses any id below 1000 and any test task; the test suite refuses practice
+           tasks and, as before, ids above 23. --probe is the stage-2b grasp probe: 3 practice
+           tasks x dev layouts 1000 to 1023 x seed 0 (72 episodes, about 15 minutes on one GPU).
 Only the policy call differs: it goes to the server as one small HTTP request on a kept-open
 connection (the frame, the raw state, the instruction text and the noise).
 
@@ -28,11 +35,14 @@ Run from the repo root, with the server already started (the job script starts b
   $PY stages/02-base-vla/sim_client.py --server http://127.0.0.1:8765                  # 4 tasks x 24 layouts
   $PY stages/02-base-vla/sim_client.py --server ... --tasks widowx_carrot_on_plate --episodes 3
   $PY stages/02-base-vla/sim_client.py --server ... --full                             # 24 layouts x 3 seeds
+  $PY stages/02-base-vla/sim_client.py --server ... --suite practice --probe           # the grasp probe
+  $PY stages/02-base-vla/sim_client.py --server ... --suite practice --layouts 24 --seed 0   # dev 1000-1023
   python stages/02-base-vla/sim_client.py --server ... --dry-run   # stage 1's drawn stand-in, no simulator
 
 It writes results.json (with per-episode times), an .npz per episode, clips of the first episode
 of each task, under outputs/stage2/<run id>/sim/<tag>/, and, if that run has a run page folder,
-the clips and one eval line there (as sim_eval.py does); --publish then pushes the page.
+the clips and one eval line there (as sim_eval.py does); --publish then pushes the page. Practice
+results stay off the run page (the page shows test scores only).
 """
 from __future__ import annotations
 
@@ -54,6 +64,15 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "stages" / "01-noise-into-motion" / "policy"))
 import sim_eval as S  # noqa: E402  (stage 1's simulator client: conversions, clips, run page)
 from common import normalise_instruction  # noqa: E402  (sim_eval put the stage-0 data folder on the path)
+
+sys.path.insert(0, str(HERE))
+import practice_tasks as P  # noqa: E402  (the practice task list; no simulator needed)
+
+# The practice tasks in sim_eval's tables, so its clips, stand-in and summary read them as they read
+# the test tasks.
+for _t in P.RUNNABLE:
+    S.SHORT.setdefault(_t, P.short(_t))
+    S.INSTRUCTIONS.setdefault(_t, P.instruction(_t))
 
 
 class RemotePolicy:
@@ -166,6 +185,46 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
     return rec, frames, traj
 
 
+def check_suite(args):
+    """Fill the suite's defaults and refuse any mix of test and practice tasks or layouts."""
+    if args.probe:
+        if args.suite != "practice" or args.tasks is not None:
+            sys.exit("--probe runs the practice suite's probe tasks: use --suite practice --probe and no --tasks")
+        args.tasks, args.state_start = list(P.PROBE["tasks"]), P.PROBE["layout_start"]
+        args.states, args.seeds = P.PROBE["layouts"], list(P.PROBE["seeds"])
+    if args.suite == "test":
+        args.tasks = args.tasks or list(S.TASKS)
+        bad = [t for t in args.tasks if t not in S.TASKS]
+        if bad:
+            sys.exit(f"{bad} are practice tasks: run them with --suite practice")
+        if args.state_start is None:
+            args.state_start = 0
+        if args.full:
+            args.states, args.state_start, args.seeds = 24, 0, [0, 1, 2]
+        if not args.dry_run and args.state_start + args.states > N_LAYOUTS:
+            sys.exit(f"layouts {args.state_start} ... {args.state_start + args.states - 1}: these SimplerEnv tasks take "
+                     f"episode_id modulo {N_LAYOUTS}, so ids {N_LAYOUTS} and up repeat the {N_LAYOUTS} test layouts; "
+                     "practice layouts are on the practice tasks (--suite practice; docs/evaluation.md 4.7)")
+        return
+    if args.full:
+        sys.exit("--full is the test suite's protocol; on the practice suite set --layouts and --seed")
+    args.tasks = args.tasks or list(P.PRACTICE_TASKS)
+    bad = [t for t in args.tasks if t not in P.RUNNABLE]
+    if bad:
+        sys.exit(f"{bad} are test tasks: the practice suite never runs them")
+    if args.state_start is None:
+        args.state_start = P.DEV_START
+    ids = range(args.state_start, args.state_start + args.states)
+    try:
+        for t in args.tasks:
+            P.check_layout_ids(t, ids)
+    except ValueError as e:
+        sys.exit(str(e))
+    if args.state_start <= P.DEV_END < args.state_start + args.states - 1:
+        sys.exit(f"layouts {args.state_start} ... {ids[-1]} cross from the dev split (to {P.DEV_END}) into the "
+                 f"rollout split ({P.ROLLOUT_START} and up); run them separately")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--server", default="http://127.0.0.1:8765")
@@ -175,23 +234,24 @@ def main():
     ap.add_argument("--page-out", default=None, help="run page folder (default outputs/run-page)")
     ap.add_argument("--no-page", action="store_true", help="do not touch the run page folder")
     ap.add_argument("--publish", action="store_true", help="run tools/publish_run.sh --force on the run folder at the end")
-    ap.add_argument("--tasks", nargs="+", default=S.TASKS, choices=S.TASKS)
-    ap.add_argument("--episodes", "--states", dest="states", type=int, default=24)
-    ap.add_argument("--state-start", type=int, default=0)
-    ap.add_argument("--seeds", type=int, nargs="+", default=[0])
-    ap.add_argument("--full", action="store_true", help="24 layouts x seeds 0, 1, 2")
+    ap.add_argument("--suite", default="test", choices=["test", "practice"],
+                    help="test: the four WidowX test tasks; practice: our practice tasks on layouts 1000 and up")
+    ap.add_argument("--tasks", nargs="+", default=None, choices=S.TASKS + P.RUNNABLE,
+                    help="default: the four test tasks, or the practice tasks (not the value-check ones)")
+    ap.add_argument("--episodes", "--states", "--layouts", dest="states", type=int, default=24)
+    ap.add_argument("--state-start", "--layout-start", dest="state_start", type=int, default=None,
+                    help="first layout id (default 0 on the test suite, 1000 on the practice suite)")
+    ap.add_argument("--seeds", "--seed", dest="seeds", type=int, nargs="+", default=[0])
+    ap.add_argument("--full", action="store_true", help="test suite: 24 layouts x seeds 0, 1, 2")
+    ap.add_argument("--probe", action="store_true",
+                    help="the stage-2b grasp probe: 3 practice tasks x dev layouts 1000-1023 x seed 0")
     ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8")
     ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
                     help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
     ap.add_argument("--max-gif-kb", type=int, default=S.SHARE_GIF_BYTES // 1000)
     ap.add_argument("--dry-run", action="store_true", help="stage 1's drawn stand-in instead of the simulator")
     args = ap.parse_args()
-    if args.full:
-        args.states, args.state_start, args.seeds = 24, 0, [0, 1, 2]
-    if not args.dry_run and args.state_start + args.states > N_LAYOUTS:
-        sys.exit(f"layouts {args.state_start} ... {args.state_start + args.states - 1}: these SimplerEnv tasks take "
-                 f"episode_id modulo {N_LAYOUTS}, so ids {N_LAYOUTS} and up repeat the {N_LAYOUTS} test layouts; there "
-                 "are no practice layouts on them (docs/evaluation.md)")
+    check_suite(args)
     import cv2
     cv2.setNumThreads(1)
 
@@ -203,17 +263,23 @@ def main():
         sys.exit(f"bad run id {args.run_id!r}: pass --run-id (lowercase letters, digits and dashes)")
     if args.dry_run:
         make_env = S.FakeEnv
+    elif args.suite == "practice":
+        import practice_envs
+        make_env = practice_envs.make
     else:
         import simpler_env
         make_env = simpler_env.make
     step = int(info["step"])
     ema = str(info.get("weights", "")).startswith("EMA")
-    tag = (f"step{step:06d}-{'full' if args.full else 'quick'}" + ("-ema" if ema else "")
-           + ("-dry-run" if args.dry_run else ""))
+    kind = "full" if args.full else "quick"
+    if args.suite == "practice":
+        kind = "probe" if args.probe else f"practice-{P.split_of(args.state_start)}"
+    tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + ("-dry-run" if args.dry_run else "")
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
     out.mkdir(parents=True, exist_ok=True)
     states = list(range(args.state_start, args.state_start + args.states))
-    sim_name = "drawn stand-in, not a simulator (dry run)" if args.dry_run else "original SimplerEnv"
+    sim_name = ("drawn stand-in, not a simulator (dry run)" if args.dry_run else "original SimplerEnv"
+                + (", open-π1 practice tasks" if args.suite == "practice" else ""))
     ck = f"{step / 1000:g}k" if step >= 1000 else str(step)
     meta = f"open-π1 · stage 2 · ckpt {ck} · layout {{sid}}" + (" · stand-in" if args.dry_run else "")
     print(f"== stage-2 sim eval | run {args.run_id} | {info['ckpt']} step {step} | server {info['device']} "
@@ -232,6 +298,9 @@ def main():
             for sid in states:
                 t0 = time.time()
                 rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps)
+                rec["suite"] = args.suite
+                if args.suite == "practice":
+                    rec["task_class"], rec["split"] = P.REGISTRY[task]["cls"], P.split_of(sid)
                 if rec["instruction"] != S.INSTRUCTIONS[task]:
                     print(f"warning: {task} instruction is '{rec['instruction']}', expected '{S.INSTRUCTIONS[task]}'", flush=True)
                 rec["sim_seconds"] = round(time.time() - t0 - rec["policy_seconds"], 2)
@@ -266,6 +335,15 @@ def main():
     summary["nonfinite_calls"] = int(sum(e["nonfinite_calls"] for e in episodes))
     summary["weights"] = info.get("weights", "raw")
     summary["grasp"] = grasp_summary(episodes, args.tasks)
+    summary["suite"] = args.suite
+    if args.suite == "practice":
+        summary["protocol"]["layouts"] = (f"practice layout ids {states[0]} to {states[-1]} "
+                                          f"({P.split_of(states[0])} split), from practice_tasks.layout(task, id)")
+        summary["protocol"]["step_limit"] = f"{P.STEP_LIMIT} (every practice task)"
+        if not args.dry_run:
+            summary["protocol"]["sim"] += "; open-π1 practice tasks (practice_envs.py), flat-table scene of the test tasks"
+        summary["task_classes"] = {t: P.REGISTRY[t]["cls"] for t in args.tasks}
+        summary["probe"] = bool(args.probe)
     if summary["nonfinite_calls"]:
         print(f"warning: {summary['nonfinite_calls']} policy calls gave infinite or missing numbers (replaced)", flush=True)
     secs = np.array([e["seconds"] for e in episodes]) if episodes else np.zeros(1)
@@ -285,7 +363,9 @@ def main():
           f"{t['policy_seconds_per_call'] * 1000:.0f} ms (model {t['model_seconds_per_call'] * 1000:.0f} ms), simulator "
           f"{t['simulator_seconds_per_step'] * 1000:.0f} ms per step", flush=True)
 
-    if args.no_page:
+    if args.no_page or args.suite == "practice":
+        if args.suite == "practice":
+            print("practice results stay off the run page", flush=True)
         return
     run_dir = Path(args.page_out or REPO / "outputs" / "run-page") / "runs" / args.run_id
     if not (run_dir / "run.json").exists():

@@ -21,6 +21,13 @@ PY="$VENV_DIR/bin/python"
 # Extra packages for stage 1's simulator client (setup.sh --steps overlay), kept out of the
 # locked venv and put on PYTHONPATH only by the jobs that need them.
 OVERLAY_DIR="$OPI_PC_HOME/overlay-s1"
+# The YCB object pack of the stage-2 practice tasks (setup.sh --steps ycb); practice_envs.py reads
+# it. ManiSkill2's conversion of the YCB scans (models CC BY 4.0) from the haosulab/ManiSkill2
+# dataset on Hugging Face at a pinned revision. Not part of the pipeline check's pins.
+export OPI_YCB_DIR="${OPI_YCB_DIR:-$OPI_PC_HOME/assets/mani_skill2_ycb}"
+YCB_DIR="$OPI_YCB_DIR"
+YCB_URL=https://huggingface.co/datasets/haosulab/ManiSkill2/resolve/a1988e0918a9a1f2a9cb46ad7984efc3d422ac63/data/mani_skill2_ycb.zip
+YCB_SHA256=1551724fd1ac7bad9807ebcf46dd4a788caed5c9499c1225b9bfa080ffbefcb3
 CKPT_PATH="$OPI_PC_CACHE/$CKPT_FILE"
 # open-pi-zero's eval config reads the tokenizer from ${TRANSFORMERS_CACHE}/paligemma-3b-pt-224.
 TOK_DIR="$OPI_PC_CACHE/paligemma-3b-pt-224"

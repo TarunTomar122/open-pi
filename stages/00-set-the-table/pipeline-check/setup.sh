@@ -6,6 +6,8 @@
 # Usage: bash setup.sh [--steps clone,venv,tokenizer,checkpoint,check]   (default: all five)
 #        bash setup.sh --steps overlay   (stage 1's simulator client: torchvision, pyarrow and a
 #                                       serif font in a folder of their own; not in the default)
+#        bash setup.sh --steps ycb       (the YCB object pack the stage-2 practice tasks use, 26 MB,
+#                                       pinned by sha256; not in the default)
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
@@ -13,7 +15,7 @@ STEPS="clone,venv,tokenizer,checkpoint,check"
 while [ $# -gt 0 ]; do
   case "$1" in
     --steps) STEPS="$2"; shift 2 ;;
-    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -181,6 +183,27 @@ if want overlay; then
 a74dc11dcf2fbb1452064e42395a40a907ca630b49cff86012223785e52b2559 CrimsonPro-Italic[wght].ttf
 FONTS
   PYTHONPATH="$OVERLAY_DIR" "$PY" -c "import torch, torchvision, pyarrow; print('[setup] overlay: torch', torch.__version__, '| torchvision', torchvision.__version__, '| pyarrow', pyarrow.__version__)"
+fi
+
+if want ycb; then
+  # The YCB object scans as converted for ManiSkill2 (models CC BY 4.0, ycbbenchmarks.com), for the
+  # stage-2 practice tasks (stages/02-base-vla/practice_tasks.py, which pins the same URL and hash).
+  if [ -f "$YCB_DIR/info_pick_v0.json" ] && [ -f "$YCB_DIR/.sha256-ok" ]; then
+    say "YCB pack already in $YCB_DIR"
+  else
+    command -v unzip > /dev/null || die "unzip not found"
+    mkdir -p "$(dirname "$YCB_DIR")"
+    zip="$(dirname "$YCB_DIR")/mani_skill2_ycb.zip"
+    say "downloading the YCB pack (26 MB)"
+    curl -sfL -o "$zip" "$YCB_URL" || die "could not download the YCB pack"
+    got="$(sha256sum "$zip" | cut -d' ' -f1)"
+    [ "$got" = "$YCB_SHA256" ] || die "the YCB pack's sha256 is $got, pins.env says $YCB_SHA256"
+    rm -rf "$YCB_DIR"
+    unzip -q "$zip" -d "$(dirname "$YCB_DIR")"
+    rm -f "$zip"
+    echo "$YCB_SHA256" > "$YCB_DIR/.sha256-ok"
+    say "YCB pack in $YCB_DIR"
+  fi
 fi
 
 say "done"
