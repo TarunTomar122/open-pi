@@ -1,8 +1,8 @@
 # Stage 0: the Bridge data pipeline
 
-This folder turns the public BridgeData V2 copy on Hugging Face into the files every later stage trains on: a JPEG frame store, the label join, the splits, the normalisation statistics, per-frame subtask labels and the stage-1 text embeddings. It follows [docs/data.md](../../../docs/data.md), steps P0 to P7, P9 and P12 (the stage-2 image-text data). P8 (the Wan 2.1 latents) comes later; `p8_latents.py` holds the plan for P8 as a TODO list.
+This folder turns the public BridgeData V2 copy on Hugging Face into the files every later stage trains on: a JPEG frame store, the label join, the splits, the normalisation statistics, per-frame subtask labels and the stage-1 text embeddings. It follows [docs/data.md](../../../docs/data.md), steps P0 to P9 and P12 (the stage-2 image-text data).
 
-Each step is one script with its own dependencies written at the top (PEP 723), so `uv run` builds the right environment. Only `p7_text.py` and `p9_loader_test.py` need PyTorch. Every script writes its checks to `derived/checks/<step>.json` and exits with an error if an automatic check fails, so a chain of jobs stops at the first problem. Every step skips work that is already finished and writes each file under a temporary name before renaming it, so any step can rerun after a failure.
+Each step is one script with its own dependencies written at the top (PEP 723), so `uv run` builds the right environment. Only `p7_text.py`, `p8_latents.py`, `p9_loader_test.py` and `p12_verify.py` need PyTorch. Every script writes its checks to `derived/checks/<step>.json` and exits with an error if an automatic check fails, so a chain of jobs stops at the first problem. Every step skips work that is already finished and writes each file under a temporary name before renaming it, so any step can rerun after a failure.
 
 ## Where the data goes
 
@@ -12,7 +12,7 @@ All data lives under one root folder, named by the environment variable `OPI_DAT
 raw/ipec/                       the IPEC copy: meta/, data/ (one Parquet file per episode), videos/ (image_0 only)
 raw/labels/ecot/                embodied_features_bridge.json
 raw/labels/steering/            the four steering label files
-raw/weights/<org>--<name>/      Qwen3-1.7B-Base, SigLIP 2 base and large, FAST; torchvision/resnet18-*.pth
+raw/weights/<org>--<name>/      Qwen3-1.7B-Base, SigLIP 2 base and large, FAST, the Wan 2.1 VAE; torchvision/resnet18-*.pth
 datasets/bridge_jpeg/
   frames/chunk-XXX.tar          the JPEG bytes, one tar member per frame (XXX = 000 ... 053)
   data/chunk-XXX.parquet        one row per frame: the IPEC columns, the frame's offset and size in the tar,
@@ -22,6 +22,7 @@ datasets/bridge_jpeg/
   meta/episode_table.parquet  splits.json  env_map.csv  stats.json
   meta/text_siglip2_base.npy  text_siglip2_base.parquet
 raw/image_text/                 P12 downloads: cauldron/<config>/*.parquet, sat/SAT_static.parquet, vg/*.zip, manifest.json
+datasets/bridge_latents/        P8: shards/shard-XXX.npy (float16 latents) and .parquet/.json, index.parquet, plan, report.json
 derived/imagetext/              P12 output: images/<task>.tar, records/<task>.parquet, reports/<task>.json,
                                 prep/vg_*.parquet, index.parquet (all records), manifest.json (licences, counts)
 derived/join/                   ipec_to_ecot.parquet, unmatched.csv, join_log.json (and sample/ for the 4% run)
@@ -70,6 +71,8 @@ The download goes through `huggingface_hub`. The IPEC copy is about 106,000 smal
 **P6, `p6_stats.py`.** Computes the mean, standard deviation, 1st and 99th percentiles, minimum and maximum of every action and state number on the training split of the stage 1–4 set, and writes `meta/stats.json`. Checks: on 100 episodes each action equals the next state minus the current one, within 1e-5 (so the standard Bridge fix is present exactly once); the percentiles of a random 10% of episodes agree within 3% of the range; over 95% of normalised values fall in −1 … 1.
 
 **P7, `p7_labels.py` and `p7_text.py`.** Writes the per-frame `subtask` and `subtask_src` columns, read at raw step `j + 1`: the cleaned steering subtask, or for instruction episodes without steering labels the cleaned ECoT subtask (unless it is only movement words), or nothing. Then `p7_text.py` caches one SigLIP 2 text embedding per distinct instruction for stage 1, and counts the subtask's length in Qwen3 tokens. Checks: the episode-0 unit test of docs/data.md 4.6 (frame 5 gives "grasp the spoon in the basket" and the ECoT primitive "close gripper"; frame 0 gives "reach for the spoon in the basket"); about 1,298,818 frames carry a steering subtask; one finite embedding per instruction.
+
+**P8, `p8_latents.py` and `latents.py`.** Encodes the stage-3 subset (about 9,000 whole training episodes and 300 validation episodes, spread evenly over scenes and instructions; about 316,000 frames) with the frozen Wan 2.1 VAE, one frame at a time, in float16, and stores normalised 16 × 32 × 32 latents in shards of 128 episodes. It runs as an array of GPU jobs and skips finished shards. On one-frame clips it runs each causal 3D convolution as the equal 2D one, which cuts the work per frame from 436 to 153 GFLOP with the same result. Fetch the weights and write the plan on the login machine with `bash cluster/opi-data-p8-latents.sbatch --fetch`; the job script's header lists the benchmark, encode and merge commands. Checks: float16 against float32 (`--bench`); row count, no non-finite or all-zero rows, channel means near 0; 200 decoded latents next to their originals on four sheets, for a person. `latents.LatentCache` reads the cache, and `loader.BridgeFrames(split, latents=True)` adds `future_latents` (frames j + 5 and j + 10) to each sample. `test_latents.py` tests both on a fake data root.
 
 **P9, `p9_loader_test.py`.** Draws 10,000 random samples from each of `train`, `val` and `test_env` through a PyTorch DataLoader with 8 workers. Checks: zero failures, correct shapes, every number finite and normalised, the action chunk padded with the last action past an episode's end; it reports samples per second. The loader itself is `loader.py` (no PyTorch inside), and training code will use the same class.
 
@@ -121,6 +124,20 @@ P12, on 300 rows of each web source and the 96-episode Bridge subset:
 | Box questions that pass the second detector (score ≥ 0.1, IoU ≥ 0.5) | 325 of 400 (81%); at score ≥ 0.05, 91%; at ≥ 0.2, 64%. The overlap cut matters little: 0.3 → 83%, 0.7 → 77% |
 | OWLv2 input prepared on the GPU against the reference processor | mean pixel difference 0.0003; top scores within 0.005 |
 
+P8, on 26 episodes (1,014 frames) of chunk 0, laptop GPU:
+
+| What | Result |
+|---|---|
+| Work per frame, encode (stock 3D code / as 2D convolutions) | 436 / 153 GFLOP |
+| Encode speed, 32-bit, batch 8 (stock / as 2D) | 4.3 / 18.8 frames per second; largest difference 5 × 10⁻⁶ |
+| Encode speed, 16-bit, as 2D | 15–22 frames per second |
+| 16-bit against 32-bit | no infinite or missing value; decode PSNR 33.495 against 33.496 dB |
+| Decode PSNR of 200 cached latents | mean 34.6 dB, minimum 28.1 dB (a dish rack full of cutlery) |
+| Channel means and standard deviations after Wan's normalisation | means −0.56 … 0.54; standard deviations 0.29 … 0.51 |
+| Loader with `latents=True`, one process | about 1,800 samples per second |
+
+The decoded frames keep the gripper's fingers, the spoons in the dish rack, the carrot and the other vegetables, and every block; fine texture such as wood grain and small reflections comes back softer.
+
 The loader speed with several worker processes is not meaningful on the laptop, where passing images between processes is slow; P9 measures it on the cluster.
 
 ## Disk
@@ -128,3 +145,5 @@ The loader speed with several worker processes is not meaningful on the laptop, 
 About 21 GB of downloads (11.7 GB of Bridge, 1.6 GB of labels, 8.6 GB of weights), plus about 43 GB for the frame store and its tables. The peak is about 64 GB; deleting the videos after P4 passes brings it to about 53 GB.
 
 P12 adds about 64 GB of downloads (46 GB of The Cauldron, 2.6 GB of SAT, 15.4 GB of Visual Genome) and about 12 GB of built image tars (estimated from the sample sizes above). Once P12 check passes, `raw/image_text/` can be deleted, which brings P12 down to about 12 GB.
+
+P8 adds about 0.5 GB of VAE weights and about 10.4 GB of latents.

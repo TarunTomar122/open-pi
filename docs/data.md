@@ -261,17 +261,27 @@ Section 4 explains the join in full. This is the processing step.
 
 ### P8. Wan 2.1 latent cache, about 300,000 frames
 
-- **Where:** 11 GB-card jobs. **Time:** 0.3–21 GPU-hours [est; the wide range is because the speed and the safety of 16-bit precision are not yet measured]. **Disk:** about 10 GB.
-- **Which frames:** about 9,000 training episodes from the stage-2 training set, chosen at random by whole episode and stratified by task, plus the frames of a fixed sample of validation episodes for the stage-3 validation loss (proposal: 300 episodes, about 10,000 frames [est]). The stage-3 fine-tune uses exactly this subset.
+- **Where:** 11 GB-card jobs, an array of 8 tasks with at most 4 at once. **Time:** about 35 minutes to 1.5 GPU-hours for the whole subset, so 10 to 25 minutes of wall time on 4 cards [est, from a laptop run and a count of the work per frame; the `--bench` job measures it]. **Disk:** about 10.4 GB [est].
+- **Which frames:** about 9,000 training episodes from the stage-2 training set and 300 validation episodes, each taken whole. Within each split we sort the episodes by scene group, then instruction, then a fixed hash, and take every (N / n)-th one from a fixed random start, so each task and scene gets its share even when an instruction has only a few episodes. Whole episodes cover every frame a sample can ask for (j + 5 and j + 10, clamped to the last frame) and the current frame j that check 6 of stage 3 needs. The stage-3 fine-tune uses exactly this subset; `loader.BridgeFrames(..., latents=True)` limits itself to it.
+- **What other choices would cost** (full 16 × 32 × 32 latents; a 2× pooled 16 × 16 × 16 version costs a quarter) [est]:
+
+  | Frames | Count | Disk |
+  |---|---|---|
+  | The subset, whole episodes (chosen) | about 316,000 | about 10.4 GB |
+  | The subset, only frames that are some sample's t+5 or t+10 (frames 0–4 dropped) | about 270,000 | about 8.8 GB |
+  | All stage-2 train and val frames | about 1.23M | about 40 GB |
+  | All Bridge frames | 1,893,026 | 62.0 GB |
+
+  Dropping frames 0–4 saves only 15% and loses the current-frame baseline for early frames, so we keep whole episodes.
 - **Input:** the JPEG store, so the policy and the video targets see the same pixels.
-- **Encode:** each frame as its own one-frame video; pixels mapped from 0 … 1 to −1 … 1; take the centre (mode) of the VAE's output distribution; normalise each of the 16 channels with the Wan 2.1 channel constants from the VAE's configuration.
-- **Output:** memory-mappable arrays of shape [frames, 16, 32, 32] in 16-bit floats, plus an index table (episode, frame, row).
-- **Decide before encoding** whether to store the full 16 × 32 × 32 latent or a 2× pooled 16 × 16 × 16 version (a quarter of the size). Re-encoding later costs the same again.
+- **Encode:** each frame as its own one-frame clip; pixels mapped from 0 … 255 to −1 … 1; take the mean of the latent distribution; normalise each of the 16 channels with the VAE's `latents_mean` and `latents_std`, as (z − mean) / std. A causal 3D convolution pads a one-frame clip with zero frames, so on one frame it equals a 2D convolution with the last time slice of its kernel. We run it that way: the same result (largest difference 5 × 10⁻⁶ against the stock code in 32-bit) at a third of the work, 153 instead of 436 GFLOP per frame.
+- **Precision:** float16, because the 11 GB cards have no bfloat16. On 256 laptop frames float16 gave no infinite or missing number and cost 0.001 dB of decode PSNR next to float32 [measured]. Any batch that does go non-finite is encoded again in float32 and counted in the report.
+- **Output:** in `datasets/bridge_latents/`: `shards/shard-XXX.npy` ([frames, 16, 32, 32] float16, memory-mappable; 128 episodes per shard) with a Parquet table and a JSON report each, `index.parquet` (episode, frame, split, shard, row), `plan.parquet`, `plan.json` and `report.json`. A shard counts as done once its JSON report exists, so a rerun skips it. `latents.LatentCache` reads the cache.
 - **Checks:**
-  1. A benchmark on 1,000 frames first: time per frame, peak memory, and a 16-bit against 32-bit PSNR difference under 0.1 dB with no infinite or missing values [est threshold].
-  2. Decode 200 random latents back to images; report PSNR and look at the gripper, spoon and carrot.
-  3. The row count matches the subset, and no row is all zeros.
-  4. Each channel's mean and standard deviation over the cache are near 0 and 1.
+  1. `--bench 1000` first: frames per second, peak memory, and the float16 against float32 decode PSNR, which must differ by under 0.1 dB with no infinite or missing values [est threshold].
+  2. Decode 200 random cached latents back to images, report PSNR, and save four sheets with each original next to its decode (`derived/checks/p8_decode_sheet_N.png`) to look at the gripper, spoon and carrot.
+  3. The row count matches the plan, and no row is all zeros or non-finite.
+  4. Each channel's mean is near 0. The standard deviation goes into the report for a person to judge: on our laptop slice it came out at 0.3 to 0.5, not 1, because Wan's constants come from its own video latents [measured on 26 episodes]. If the full cache agrees, stage 3 can rescale with the measured numbers in `report.json`.
 
 ### P9. Loader smoke test
 
@@ -368,7 +378,7 @@ Example from the test run (episode 0, frame 0): `Where is the green sponge? Answ
 | P5 splits | laptop | 1–2 h | none |
 | P6 statistics | laptop or CPU job | minutes | none |
 | P7 labels and text embeddings | CPU job, 11 GB-card job | under 1 h | under 2 GB |
-| P8 latent cache | 11 GB-card jobs | 0.3–21 GPU-h | about 10 GB |
+| P8 latent cache | 11 GB-card jobs | 0.6–1.5 GPU-h | about 10.4 GB |
 | P9 loader test | 11 GB-card job | 15 min | none |
 | P10 rollouts | 11 GB-card jobs | 1–3 GPU-h | about 2.6 GB |
 | P11 scripted labels (if needed) | CPU job, laptop | minutes plus about 2 h of labelling | negligible |

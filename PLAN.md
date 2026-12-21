@@ -100,7 +100,7 @@ Some papers report more than 90% on these same four tasks. Many use a much easie
 - **Compared with:** the stage-2 checkpoint. One fine-tune of 4,000 steps at a batch of 128 on about 300,000 pre-compressed frames.
 - **Picture:** real future frames next to predicted ones, alongside the lazy guess "the future looks like now"; and the video loss plotted against how noisy the actions were, which shows whether the video part actually uses the actions.
 - **Checks:** with the video weight set to zero, the run must match a run without the video modules exactly; switching video off at run time must leave the actions unchanged; and the predicted future must beat "the future looks like now". The research expects little or no difference in score, because the published gains on this data came through a route that π1's design blocks.
-- **Time (estimate):** about 3 to 8 hours on a 48 GB card, from the pilot's speeds, plus compressing the frames on 11 GB cards (0.3 to 21 hours).
+- **Time (estimate):** about 3 to 8 hours on a 48 GB card, from the pilot's speeds, plus compressing the frames on 11 GB cards (about 35 minutes to 1.5 hours).
 - **Later, if wanted:** a version that lets the video signal reach the language model; compressing all frames instead of a subset.
 
 ### Stage 4: saying what you are about to do

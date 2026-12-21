@@ -514,7 +514,7 @@ A training lever switched on mid-run is a before-and-after check, not a controll
 - **VAE:** Wan 2.1 (`Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, subfolder `vae`), frozen: 16 latent channels, 8× spatial compression [src: Wan config].
 - Each frame is encoded alone as a one-frame clip. Take the mean of the latent distribution and normalise each channel with the VAE's published constants [copied: LeRobot's FastWAM policy]. One frame gives 16 × 32 × 32 numbers, 32,768 bytes in 16-bit.
 - **Subset:** about 300,000 frames, about 10 GB [dec], chosen by whole episode and spread evenly over tasks [ours].
-- Expected to take between under 1 and about 21 hours on 11 GB cards [est].
+- Expected to take about 35 minutes to 1.5 hours of 11 GB-card time [est], because a one-frame clip lets every causal 3D convolution run as a 2D one (data.md, P8).
 
 ### 7.3 How it attaches
 

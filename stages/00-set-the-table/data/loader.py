@@ -12,9 +12,10 @@ What one sample is (docs/data.md, P9 and section 5): for frame j of an episode o
   instruction  the normalised task sentence, and text_row, its row in the stage-1 text
                embedding cache (-1 if the cache is not built)
   subtask      the label of P7 at this frame ("" if none) and its source: steer, ecot or none
-  future_frames  frames j + 5 and j + 10, clamped to the last frame. Stage 3 reads the Wan
-               latents of these frames. The latent cache (P8) is not built yet, so only the
-               frame indices are returned.
+  future_frames  frames j + 5 and j + 10, clamped to the last frame.
+  future_latents with latents=True only: the Wan 2.1 latents of future_frames from the P8 cache
+               (latents.LatentCache), float16, 2 x 16 x 32 x 32. latents=True also limits the
+               samples to the episodes in the cache, the stage-3 subset.
 With normalise=True the first 6 numbers of the state and of each action are mapped from their
 1st-99th percentile range to -1 ... 1 and clipped (docs/data.md, P6); the gripper numbers are
 left as they are.
@@ -32,6 +33,7 @@ import pyarrow.parquet as pq
 from PIL import Image
 
 from common import CHUNK_SIZE, STATE_KEEP, Paths
+from latents import LatentCache
 
 CHUNK_LEN = 8
 FUTURE = (5, 10)
@@ -105,16 +107,21 @@ class BridgeFrames:
 
     split:    "train", "val" or "test_env" (from meta/episode_table.parquet, built by P5)
     episodes: "instruction" (the stage 1-4 set: teleoperated, with an instruction), or "all"
+    latents:  True for stage 3: only the episodes of the P8 latent cache, and each sample carries
+              future_latents
     """
 
     def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
-                 normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE):
+                 normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False):
         self.paths = paths = Paths(root)
         self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
         et = pq.read_table(paths.store_meta / "episode_table.parquet")
         mask = pc.equal(et["split"], split)
         if episodes == "instruction":
             mask = pc.and_(mask, pc.and_(pc.equal(et["src"], "bridge_teleop"), et["has_instruction"]))
+        self.latents = LatentCache(paths=paths) if latents else None
+        if self.latents is not None:
+            mask = pc.and_(mask, pc.is_in(et["episode_index"], pa.array(self.latents.episodes(split))))
         et = et.filter(mask).sort_by("episode_index")
         eps = et["episode_index"].to_numpy()
         self.episode_instruction = dict(zip(eps.tolist(), et["instruction"].to_pylist()))
@@ -186,6 +193,8 @@ class BridgeFrames:
             actions, state7 = self.norm.action(actions), self.norm.state7(state7)
         ep = int(self.ep[i])
         instruction = self.episode_instruction[ep]
+        future = np.minimum(np.array([j + k for k in self.future]), L - 1)
+        extra = {} if self.latents is None else dict(future_latents=self.latents.frames(ep, future))
         return dict(
             image=self.store.image(int(self.chunk[i]), int(self.offset[i]), int(self.size[i])),
             state=state7.astype(np.float32),
@@ -195,8 +204,8 @@ class BridgeFrames:
             text_row=self.text_row.get(instruction, -1),
             subtask=self.subtask_text[self.subtask_code[i]],
             subtask_src=SUBTASK_SOURCES[self.subtask_src[i]],
-            future_frames=np.minimum(np.array([j + k for k in self.future]), L - 1),
-            # TODO(P8): read the Wan 2.1 latent rows of future_frames here once the cache exists.
+            future_frames=future,
             episode=ep,
             frame=j,
+            **extra,
         )

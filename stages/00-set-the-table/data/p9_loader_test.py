@@ -21,7 +21,8 @@ Draws 10,000 random samples from each of train, val and test_env through a PyTor
 with 8 worker processes, the way training will, and reports failures and samples per second.
 It also checks the shapes, that every number is finite and inside -1 ... 1 after
 normalisation, and that the action chunk is padded with the last action past an episode's end.
-The Wan latents for stage 3 (P8) are not built yet, so only their frame indices are checked.
+If the Wan latent cache of P8 exists, it also reads the stage-3 targets (frames j + 5 and
+j + 10) of 2,000 samples from each of train and val, and checks their shape and values.
 
 Run from the repo root:  uv run stages/00-set-the-table/data/p9_loader_test.py
 """
@@ -106,6 +107,22 @@ def main():
         checks.check(f"{split}: zero failures in {seen} samples", bad == 0 and seen == n,
                      dict(results[split], first_errors=errors[:2]))
         checks.check(f"{split}: the chunk past an episode's end repeats the last action and is masked", bool(pad_ok))
+    from latents import latents_dir
+    if (latents_dir(paths) / "index.parquet").exists():
+        for split in ("train", "val"):
+            ds = BridgeFrames(split, latents=True)
+            rng = np.random.default_rng(0)
+            bad, t0 = 0, time.time()
+            idx = rng.choice(len(ds), size=min(2000, len(ds)), replace=False)
+            for i in idx:
+                z = ds[int(i)]["future_latents"]
+                bad += not (z.shape == (2, 16, 32, 32) and z.dtype == np.float16 and np.isfinite(z).all()
+                            and np.abs(z).max() > 0)
+            checks.check(f"{split}: stage-3 latents of {len(idx)} samples", bad == 0,
+                         dict(failures=bad, samples_per_s=round(len(idx) / (time.time() - t0), 1),
+                              episodes=len(set(ds.ep.tolist()))))
+    else:
+        checks.info("stage-3 latents", "no P8 cache yet; not checked")
     checks.finish(dict(results=results))
 
 
