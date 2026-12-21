@@ -6,7 +6,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=block" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <style>
-  .canvas { width: 1600px; height: 850px; }
+  .canvas { width: 1600px; height: 1000px; }
   h1 { position: absolute; left: 48px; top: 28px; font-size: 48px; }
   .sub { position: absolute; left: 48px; top: 90px; font-size: 22px; font-style: italic; color: var(--muted); }
   .box { position: absolute; border-radius: 10px; background: var(--card); border: 1px solid var(--line-strong); padding: 12px 18px; box-shadow: 0 8px 26px rgba(74,70,64,.05); }
@@ -18,20 +18,29 @@
   .eyes { border: 1.5px solid var(--eyes); } .eyes .role { color: var(--eyes); }
   .brain { border: 1.5px solid var(--brain); } .brain .role { color: var(--brain); }
   .hands { border: 1.5px solid var(--hands); } .hands .role { color: var(--hands); }
+  .imagine { border: 1.5px dashed var(--imagine); } .imagine .role { color: var(--imagine); }
+  .voice { border: 1.5px solid var(--voice); } .voice .role { color: var(--voice); }
+  .judge { border: 1.5px dashed var(--judge); } .judge .role { color: var(--judge); }
   .train { border-style: dashed; }
-  .ghost { border: 1.25px dashed var(--line-strong); background: rgba(255,254,251,.6); box-shadow: none; }
   .tag { display: inline-block; font-size: 15px; font-style: italic; color: var(--hl); border: 1px solid var(--accent-light); border-radius: 99px; padding: 0 10px 1px; margin-top: 7px; white-space: nowrap; }
   .tag.new { color: var(--paper); background: var(--accent); border-color: var(--accent); }
+  .stage { position: absolute; top: -12px; right: 12px; font-size: 14.5px; font-style: italic; color: var(--paper); border-radius: 99px; padding: 1px 10px 2px; white-space: nowrap; }
   .cam { display: flex; gap: 14px; align-items: center; }
   .cam img { width: 92px; height: 92px; border-radius: 7px; display: block; }
   .layers { position: absolute; left: 18px; right: 18px; bottom: 16px; display: grid; gap: 6px; }
   .layers i { display: block; height: 9px; border-radius: 5px; background: linear-gradient(90deg, rgba(115,89,166,.62), rgba(115,89,166,.16)); }
   .layers span { font-size: 16px; font-style: italic; color: var(--muted); }
+  .strip { margin-top: 10px; border-radius: 8px; padding: 7px 12px 8px; background: var(--paper-soft); }
+  .strip .sn { font-family: "Cormorant Garamond", serif; font-size: 21px; font-weight: 600; line-height: 1.1; }
+  .strip .sd { font-size: 16.5px; color: var(--ink-soft); line-height: 1.25; margin-top: 2px; }
+  .strip.act { border: 1.25px solid var(--hands); }
+  .strip.vid { border: 1.25px dashed var(--imagine); position: relative; }
+  .strip.vid .sn { color: var(--imagine); }
   svg { position: absolute; left: 0; top: 0; }
   .lbl { position: absolute; font-size: 17px; font-style: italic; color: var(--muted); line-height: 1.25; }
-  .wall { position: absolute; left: 1032px; top: 150px; height: 470px; width: 0; border-left: 2.5px dotted var(--hl); }
+  .wall { position: absolute; left: 1032px; top: 150px; height: 800px; width: 0; border-left: 2.5px dotted var(--hl); }
   .walltop { position: absolute; left: 942px; width: 180px; top: 120px; text-align: center; font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 22px; color: var(--hl); }
-  .foot { position: absolute; left: 48px; right: 48px; bottom: 24px; display: flex; justify-content: space-between; align-items: center; font-size: 18.5px; color: var(--muted); }
+  .foot { position: absolute; left: 48px; right: 48px; bottom: 22px; display: flex; justify-content: space-between; align-items: center; font-size: 18.5px; color: var(--muted); }
   .foot b { color: var(--ink); font-weight: 600; }
   .key { display: flex; gap: 24px; align-items: center; font-style: italic; }
   .key span { display: inline-flex; align-items: center; gap: 9px; }
@@ -41,100 +50,120 @@
 </head>
 <body>
 <div class="canvas">
-  <h1>The open-<span class="pi">π1</span> base model</h1>
-  <div class="sub">Stage 2. A text-only language model learns to see through SigLIP 2, and an action expert learns to move.</div>
+  <h1>The open-<span class="pi">π1</span> model</h1>
+  <div class="sub">All five stages together. Solid parts run on the robot; dashed parts only teach during training.</div>
 
   <!-- inputs -->
-  <div class="box" style="left:48px; top:162px; width:244px; height:140px; padding-top:20px">
+  <div class="box" style="left:48px; top:164px; width:244px; height:140px; padding-top:20px">
     <div class="cam">
       <img src="../bridge/carrot.jpg" alt="">
       <div><div class="role">in</div><div class="name" style="font-size:23px">Camera</div><div class="det" style="margin-top:2px">256 × 256</div></div>
     </div>
   </div>
-  <div class="box" style="left:48px; top:400px; width:244px; height:92px;">
+  <div class="box" style="left:48px; top:470px; width:244px; height:92px;">
     <div class="role">in</div><div class="quote">“put carrot on plate”</div>
   </div>
-  <div class="box" style="left:48px; top:548px; width:244px; height:116px;">
+  <div class="box" style="left:48px; top:712px; width:244px; height:116px;">
     <div class="role">in</div><div class="name" style="font-size:23px">Arm state</div><div class="det" style="margin-top:0">7 numbers, also given to the action expert</div>
   </div>
 
   <!-- eyes -->
-  <div class="box eyes" style="left:346px; top:156px; width:252px; height:176px;">
+  <div class="box eyes" style="left:346px; top:164px; width:252px; height:176px;">
     <div class="role">vision encoder</div><div class="name">SigLIP 2 encoder</div>
     <div class="det">ready-made · <b>about 303M</b><br>256 patches per frame</div>
-    <div class="tag">trains, at a lower rate</div>
+    <div class="tag">learns from actions, at a low rate</div>
   </div>
-  <div class="box eyes" style="left:346px; top:368px; width:252px; height:168px;">
+  <div class="box eyes train" style="left:346px; top:372px; width:198px; height:128px; padding:12px 14px;">
+    <span class="stage" style="background:var(--eyes)">stage 2</span>
+    <div class="role" style="font-size:20px">training only</div><div class="name" style="font-size:21px">Action head</div>
+    <div class="det" style="font-size:16px; margin-top:3px">guesses the moves from the encoder alone</div>
+  </div>
+  <div class="box eyes" style="left:346px; top:528px; width:252px; height:124px;">
     <div class="role">image tokens</div><div class="name">Projector</div>
-    <div class="det">2 × 2 merge: 64 tokens<br><b>about 25M</b></div>
-    <div class="tag new">new · trains</div>
+    <div class="det">2 × 2 merge: 64 tokens · <b>about 25M</b></div>
   </div>
 
   <!-- brain -->
-  <div class="box brain" style="left:656px; top:156px; width:322px; height:466px;">
+  <div class="box brain" style="left:656px; top:164px; width:322px; height:640px;">
     <div class="role">backbone</div><div class="name">Language model</div>
     <div class="det">Qwen3-1.7B-Base, text only<br>28 layers, width 2,048<br><b>about 1.72B</b> with its word table</div>
-    <div class="tag">trains · also on ~0.9M image-text examples</div>
+    <div class="tag">also trains on image-text questions,</div><br><div class="tag" style="margin-top:4px">most of them about robot scenes</div>
     <div class="layers">
       <span>28 layers</span>
-      <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
     </div>
   </div>
 
-  <!-- FAST head -->
-  <div class="box train" style="left:656px; top:650px; width:322px; height:126px;">
-    <div class="role">discrete action tokens</div>
-    <div class="name" style="font-size:23px">FAST action-token head</div>
-    <div class="det" style="margin-top:1px">small · trains · how the language model learns actions</div>
+  <!-- subtask and FAST, written by the brain -->
+  <div class="box voice" style="left:656px; top:830px; width:156px; height:118px; padding:12px 13px;">
+    <span class="stage" style="background:var(--voice)">stage 4</span>
+    <div class="role" style="font-size:20px">writes first</div><div class="name" style="font-size:21px">Subtask</div>
+    <div class="det" style="font-size:16px; margin-top:2px; font-style:italic">“grasp the carrot”</div>
+  </div>
+  <div class="box train" style="left:822px; top:830px; width:156px; height:118px; padding:12px 13px;">
+    <div class="role" style="font-size:20px">training only</div><div class="name" style="font-size:21px">FAST tokens</div>
+    <div class="det" style="font-size:16px; margin-top:2px">teach the language model actions</div>
   </div>
 
   <!-- the wall -->
   <div class="wall"></div>
   <div class="walltop">stop-gradient wall</div>
 
-  <!-- hands -->
-  <div class="box hands" style="left:1086px; top:156px; width:262px; height:200px;">
+  <!-- hands, with the video part -->
+  <div class="box hands" style="left:1086px; top:164px; width:262px; height:350px;">
     <div class="role">continuous actions</div><div class="name">Action expert</div>
-    <div class="det">flow matching · <b>about 0.45B</b><br>reads the language model's state at every layer</div>
-    <div class="tag new">new · trains</div>
+    <div class="det">flow matching · <b>about 0.45B</b><br>reads every layer of the language model</div>
+    <div class="strip act"><div class="sn">action tokens</div><div class="sd">the next 8 moves, being denoised</div></div>
+    <div class="strip vid"><span class="stage" style="background:var(--imagine); top:-11px; right:8px">stage 3</span><div class="sn">video tokens</div><div class="sd">training only · see the actions; actions never see them</div></div>
   </div>
 
-  <!-- output -->
-  <div class="box hands" style="left:1388px; top:180px; width:172px; height:118px;">
+  <!-- outputs -->
+  <div class="box hands" style="left:1388px; top:188px; width:172px; height:118px;">
     <div class="role">out</div><div class="name" style="font-size:22px">Next 8 moves</div><div class="det" style="margin-top:2px">do 4, look again</div>
   </div>
-
-  <div class="lbl" style="left:1086px; top:392px; width:470px; font-size:18px;">The action expert can read the language model, but its training signal stops at the wall. The language model learns about actions only through the FAST tokens. This is called knowledge insulation.</div>
-
-  <div class="box ghost" style="left:1086px; top:540px; width:474px; height:150px;">
-    <div class="role" style="color:var(--accent-light)">added in later stages</div>
-    <div class="det" style="color:var(--muted)">3 · predicting future camera frames<br>4 · writing the next subtask in words<br>5 · a value model that scores each step</div>
+  <div class="box imagine" style="left:1388px; top:392px; width:172px; height:122px;">
+    <div class="role">out, in training</div><div class="name" style="font-size:22px">Future frames</div><div class="det" style="margin-top:2px; font-size:16.5px">1 s and 2 s ahead, as Wan 2.1 latents</div>
   </div>
 
-  <svg width="1600" height="850" viewBox="0 0 1600 850" fill="none">
+  <div class="lbl" style="left:1128px; top:540px; width:432px; font-size:18px;">The action expert reads the language model, but its training signal stops at the wall, so actions and video only change the expert. The vision encoder and language model learn about actions through the FAST tokens and the action head. This is called knowledge insulation.</div>
+
+  <!-- judge -->
+  <div class="box judge" style="left:1086px; top:706px; width:474px; height:150px;">
+    <span class="stage" style="background:var(--judge)">stage 5</span>
+    <div class="role">training only</div><div class="name">Value model</div>
+    <div class="det">a small head on the language model's stored features. It scores how well each step is going, and the action expert learns to tell its better moves from its worse ones.</div>
+  </div>
+
+  <svg width="1600" height="1000" viewBox="0 0 1600 1000" fill="none">
     <defs>
       <marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0.8 L10 5 L0 9.2 z" fill="#4a4640"/></marker>
     </defs>
     <g stroke="#4a4640" stroke-width="1.75" marker-end="url(#a)">
-      <path d="M292 232 H342"/>
-      <path d="M472 332 V364"/>
-      <path d="M598 446 H652"/>
-      <path d="M292 446 H314 Q322 446 322 454 V558 Q322 566 330 566 H652"/>
-      <path d="M292 606 H652"/>
-      <path d="M1348 248 H1384"/>
+      <path d="M292 234 H342"/>
+      <path d="M560 340 V524"/>
+      <path d="M598 590 H652"/>
+      <path d="M292 516 H318 Q326 516 326 524 V682 Q326 690 334 690 H652"/>
+      <path d="M292 770 H652"/>
+      <path d="M1348 247 H1384"/>
+      <path d="M734 804 V826"/>
+    </g>
+    <g stroke="#4a4640" stroke-width="1.75" stroke-dasharray="6 6" marker-end="url(#a)">
+      <path d="M434 340 V368"/>
+      <path d="M900 804 V826"/>
+      <path d="M1348 452 H1384"/>
+      <path d="M1104 706 V518"/>
+      <path d="M978 760 C1020 760, 1040 776, 1082 776"/>
     </g>
     <!-- every layer of the brain feeds the expert, through the wall -->
     <g stroke="#7359a6" stroke-width="1.4" stroke-opacity=".75">
-      <path d="M978 380 C1020 380, 1040 270, 1082 262"/>
-      <path d="M978 430 C1020 430, 1040 290, 1082 276"/>
-      <path d="M978 480 C1020 480, 1040 310, 1082 290"/>
-      <path d="M978 530 C1020 530, 1040 330, 1082 304"/>
-      <path d="M978 580 C1020 580, 1040 350, 1082 318" marker-end="url(#a)"/>
-    </g>
-    <g stroke="#4a4640" stroke-width="1.75" stroke-dasharray="6 6" marker-end="url(#a)">
-      <path d="M817 622 V646"/>
+      <path d="M978 420 C1020 420, 1040 280, 1082 268"/>
+      <path d="M978 480 C1020 480, 1040 300, 1082 282"/>
+      <path d="M978 540 C1020 540, 1040 320, 1082 296"/>
+      <path d="M978 600 C1020 600, 1040 340, 1082 310"/>
+      <path d="M978 660 C1020 660, 1040 360, 1082 324" marker-end="url(#a)"/>
     </g>
   </svg>
+  <div class="lbl" style="left:1112px; top:668px; width:200px; font-size:15px;">rank</div>
 
   <div class="foot">
     <div class="key"><span><i></i> used when the robot runs</span><span><i class="d"></i> used only in training</span></div>
