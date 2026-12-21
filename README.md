@@ -4,18 +4,12 @@
 
 # open-π1
 
-**[Project page](https://taruntomar122.github.io/open-pi/)** · **[Live training runs and checkpoints](https://huggingface.co/tarat122/open-pi-runs)** · **[All our data on Hugging Face](https://huggingface.co/tarat122)** · **[Plan](docs/PLAN.md)** · **[Design decisions](docs/decisions.md)**
-
-| On Hugging Face | What it holds |
-|---|---|
-| [open-pi-runs](https://huggingface.co/tarat122/open-pi-runs) | every training run as it trains: checkpoints, logs, gate and simulator results |
-| [open-pi-bridge-frames](https://huggingface.co/datasets/tarat122/open-pi-bridge-frames) | BridgeData V2 packed for training: 256 × 256 frames, actions and instructions |
-| [open-pi-bridge-grounding](https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding) | questions and answers on Bridge frames: boxes, points, traces and objects |
-| [open-pi-robot-scenes](https://huggingface.co/datasets/tarat122/open-pi-robot-scenes) | spatial questions on other robots' scenes |
-| [open-pi-bridge-latents](https://huggingface.co/datasets/tarat122/open-pi-bridge-latents) | Wan 2.1 video latents of every Bridge training frame, the video-prediction targets |
-| [open-pi-fast](https://huggingface.co/datasets/tarat122/open-pi-fast) · [open-pi-fast-codes](https://huggingface.co/datasets/tarat122/open-pi-fast-codes) | the FAST action tokenizer fit on Bridge, and the codes of every action chunk |
-| [open-pi-bridge-sessions](https://huggingface.co/datasets/tarat122/open-pi-bridge-sessions) | Bridge clips joined back into the longer sessions they were recorded in |
-| [open-pi-join](https://huggingface.co/datasets/tarat122/open-pi-join) · [raw data](https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-data) · [raw videos](https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-videos) | how Bridge episodes match their ECoT labels, and the raw downloads |
+<p align="center">
+  <a href="https://taruntomar122.github.io/open-pi/"><img src="https://img.shields.io/badge/Project-page-1f6feb" alt="Project page"></a>
+  <a href="https://huggingface.co/tarat122/open-pi-runs"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-live%20runs-ffcc4d" alt="Hugging Face: live runs"></a>
+  <a href="https://huggingface.co/tarat122"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-datasets-ffcc4d" alt="Hugging Face: datasets"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-lightgrey" alt="License: Apache 2.0"></a>
+</p>
 
 Can I build a small version of π1 all by myself? π1 is the robot model that Physical Intelligence released in December 2026, and we want to find out how much of its recipe one person can rebuild with public data and a shared cluster. This project runs as a one-person open robotics lab and builds in public. The aim is high: the base model should score as well as we can make it, and each later stage builds one idea from the recipe on top of it, tests it, and explains it in a plain-words note.
 
@@ -50,6 +44,19 @@ The model learns from real recordings, not simulated ones. [BridgeData V2](https
 ![Eight sample frames from the training data, each with its written instruction](docs/assets/bridge-samples.jpg)
 
 The model is then tested in a simulator that rebuilds the same robot and the same kind of table, so no real robot is needed. None of the data is stored in this repository apart from the few sample frames above. The details are in [docs/data.md](docs/data.md).
+
+Everything we prepare is on Hugging Face, so anyone can reuse it:
+
+| On Hugging Face | What it holds |
+|---|---|
+| [open-pi-runs](https://huggingface.co/tarat122/open-pi-runs) | every training run as it trains: checkpoints, logs, gate and simulator results |
+| [open-pi-bridge-frames](https://huggingface.co/datasets/tarat122/open-pi-bridge-frames) | BridgeData V2 packed for training: 256 × 256 frames, actions and instructions |
+| [open-pi-bridge-grounding](https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding) | questions and answers on Bridge frames: boxes, points, traces and objects |
+| [open-pi-robot-scenes](https://huggingface.co/datasets/tarat122/open-pi-robot-scenes) | spatial questions on other robots' scenes |
+| [open-pi-bridge-latents](https://huggingface.co/datasets/tarat122/open-pi-bridge-latents) | Wan 2.1 video latents of every Bridge training frame, the video-prediction targets |
+| [open-pi-fast](https://huggingface.co/datasets/tarat122/open-pi-fast) · [open-pi-fast-codes](https://huggingface.co/datasets/tarat122/open-pi-fast-codes) | the FAST action tokenizer fit on Bridge, and the codes of every action chunk |
+| [open-pi-bridge-sessions](https://huggingface.co/datasets/tarat122/open-pi-bridge-sessions) | Bridge clips joined back into the longer sessions they were recorded in |
+| [open-pi-join](https://huggingface.co/datasets/tarat122/open-pi-join) · [raw data](https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-data) · [raw videos](https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-videos) | how Bridge episodes match their ECoT labels, and the raw downloads |
 
 ## The stages
 
