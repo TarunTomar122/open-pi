@@ -82,6 +82,23 @@
     // The stage track: one strip, a segment per stage, each as wide as its effort.
     var track = el("div", "track");
     var segs = el("div", "segs"), labs = el("div", "labs");
+    // Optional brackets over the track for the runs (v1, v2), from d.runs.
+    if (d.runs && d.runs.length) {
+      var runs = el("div", "runs"), i = 0;
+      while (i < stages.length) {
+        var s0 = stages[i];
+        var r = d.runs.filter(function (r) { return s0.n >= r.from && s0.n <= r.to; })[0];
+        var w = 0, j = i;
+        while (j < stages.length && (r ? stages[j].n <= r.to : !d.runs.some(function (q) { return stages[j].n >= q.from && stages[j].n <= q.to; }))) { w += effort(stages[j]); j++; }
+        var g = el("span", r ? "run-b" + (r.now ? " now" : "") : "run-gap");
+        g.style.flexGrow = String(w);
+        g.style.flexBasis = ((j - i) * 62 + (j - i - 1) * 4) + "px";
+        if (r) { g.appendChild(el("b", null, r.label)); if (r.sub) g.appendChild(el("span", null, r.sub)); }
+        runs.appendChild(g);
+        i = j;
+      }
+      track.appendChild(runs);
+    }
     stages.forEach(function (s) {
       var w = String(effort(s));
       var state = s._frac >= 0.999 ? "done" : (s.n === cur.n ? "cur" : (s._frac > 0 ? "started" : "todo"));

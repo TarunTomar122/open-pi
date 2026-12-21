@@ -6,11 +6,12 @@
     "Each stage's effort is a rough guess in days: build_days (writing and testing code) plus gpu_days (training and testing time). The overall percentage weights each stage by build_days + gpu_days.",
     "Inside a stage, each task's weight is its share of that stage's effort, also in rough days. A task marked doing counts as half done unless it has its own 'progress' between 0 and 1.",
     "current is the stage shown as 'Now'. next is the line shown as 'Next'. current_run is the run id the dashboard links to (null means: ask the run-data branch which run is current).",
-    "name is the full description shown in the details; short is the label under the stage track."
+    "name is the full description shown in the details; short is the label under the stage track.",
+    "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
   "updated": "2026-12-21",
   "current": 2,
-  "next": "Finish the code and data changes, then start the short warm-up for both language models once the GPUs are back.",
+  "next": "v1: once the big GPUs are back, run the short warm-up (2a), then a short pilot of 2b. Meanwhile we prepare v2's data: long Bridge sessions, licence checks and the reasoning dataset pilot.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -164,7 +165,8 @@
         },
         {
           "status": "todo",
-          "name": "Train actions and image-text together, with an extra action loss that trains the vision encoder directly."
+          "name": "Train actions and image-text together, with an extra action loss that trains the vision encoder directly.",
+          "note": "This is run v1: Bridge is the only robot data. Run v2 later repeats it on the broad multi-robot mix, from the same warm-up checkpoint."
         },
         {
           "name": "Train two versions for 5,000 steps, one on Qwen3 and one on Granite, and keep the better one.",
@@ -200,10 +202,12 @@
         {
           "name": "Add video prediction to the action expert as π1 does: video sees the actions, and actions never see the video.",
           "weight": 2,
-          "status": "todo"
+          "status": "done",
+          "date": "2026-12-21",
+          "note": "Written and tested in a short run. With the video weight set to 0 it reproduces plain 2b."
         },
         {
-          "name": "Rerun stage 2b from the same starting point with video added, rather than bolting it onto the finished model.",
+          "name": "Rerun stage 2b from the same starting point with video added (part of v1), rather than bolting it onto the finished model.",
           "weight": 3,
           "status": "todo"
         },
@@ -231,7 +235,8 @@
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
           "weight": 1,
-          "status": "todo"
+          "status": "doing",
+          "note": "Bridge was recorded as continuous play: about 37k clips join into about 1,500 sessions of 2 to 4 minutes. We are checking every join now."
         },
         {
           "name": "Publish the dataset on Hugging Face for anyone to use.",
@@ -239,7 +244,7 @@
           "status": "todo"
         },
         {
-          "name": "Train reasoning into the same run from the stage 2a starting point, with thinking dropped half the time.",
+          "name": "Train reasoning into run v2 from the stage 2a starting point, with thinking dropped half the time.",
           "weight": 2,
           "status": "todo"
         },
@@ -259,12 +264,12 @@
       "gpu_days": 5,
       "tasks": [
         {
-          "name": "Run an earlier model in the simulator on practice tasks only, to collect successes and failures.",
+          "name": "Run v1 models in the simulator on practice tasks only, to collect successes and failures.",
           "weight": 2,
           "status": "todo"
         },
         {
-          "name": "Add a value expert that learns how good each moment and each action is, trained alongside the policy as in π1.",
+          "name": "Add a value expert that learns how good each moment and each action is, trained alongside the policy in run v2, as in π1.",
           "weight": 2,
           "status": "todo"
         },
@@ -283,14 +288,42 @@
     },
     {
       "n": 6,
-      "name": "Final evaluation and write-up",
+      "name": "Run v2: everything together on broad data, then the final evaluation",
       "color": "accent",
-      "build_days": 3,
-      "gpu_days": 2,
+      "build_days": 10,
+      "gpu_days": 8,
       "tasks": [
         {
-          "name": "Train the final model with video, reasoning and the value expert together, from the same starting point, as π1 does.",
-          "weight": 3,
+          "name": "Plan v2: broad multi-robot data, past frames as memory, video, reasoning and the value expert in one run from the 2a starting point.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-21",
+          "link": "#flow",
+          "link_text": "how it runs"
+        },
+        {
+          "name": "Check the licence of every candidate dataset, and keep only ones that allow fully open weights.",
+          "weight": 0.5,
+          "status": "doing"
+        },
+        {
+          "name": "Download and pack the broad robot data: SOAR, Fractal, DROID and community SO-100/101 sets.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Add past frames as visual memory (the current frame plus 5 earlier ones, 1 second apart), and check that the model does not just copy its last move.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Build our long-task test: about 40 tasks covering chains, memory, recovery, language and distractors.",
+          "weight": 2,
+          "status": "todo"
+        },
+        {
+          "name": "Run v2: train video, reasoning and the value expert together on the broad data, from the same 2a starting point, as π1 does.",
+          "weight": 5,
           "status": "todo"
         },
         {
@@ -309,7 +342,22 @@
           "status": "todo"
         }
       ],
-      "short": "Final eval"
+      "short": "v2 run + final eval"
+    }
+  ],
+  "runs": [
+    {
+      "label": "v1",
+      "sub": "Bridge only, now",
+      "from": 2,
+      "to": 3,
+      "now": true
+    },
+    {
+      "label": "v2",
+      "sub": "everything together, after",
+      "from": 4,
+      "to": 6
     }
   ]
 }

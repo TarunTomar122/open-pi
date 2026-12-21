@@ -81,6 +81,13 @@ footer { padding: 54px 0 70px; color: var(--accent-light); font-style: italic; f
 /* ---------- progress dashboard ---------- */
 .track { margin-top: 30px; }
 .track .segs, .track .labs { display: flex; gap: 4px; }
+.track .runs { display: flex; gap: 4px; margin-bottom: 8px; }
+.track .run-b, .track .run-gap { flex-shrink: 1; min-width: 0; }
+.track .run-b { border: 1px solid var(--line-strong); border-bottom: none; border-radius: 4px 4px 0 0; padding: 3px 8px 5px; font-size: 14px; line-height: 1.2; font-style: italic; color: var(--muted); }
+.track .run-b b { font-family: var(--display); font-style: normal; font-weight: 500; font-size: 16px; color: var(--ink-soft); margin-right: 6px; }
+.track .run-b.now { border-color: var(--hl); }
+.track .run-b.now b { color: var(--hl); }
+@media (max-width: 640px) { .track .run-b span { display: none; } }
 .track .seg { display: block; font: inherit; position: relative; flex: 1 1 62px; min-width: 0; height: 16px; padding: 0; border: 1px solid var(--line-strong); border-radius: 3px; background: transparent; cursor: pointer; overflow: visible; }
 .track .seg .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent-light); border-radius: 2px 0 0 2px; }
 .track .seg.done { border-color: var(--accent); }
