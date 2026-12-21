@@ -379,10 +379,10 @@
     }
   ],
   "plan": {
-    "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). 'open' picks the block shown first.",
+    "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first.",
     "days": 14,
-    "now": "All code and data for run v1 are ready. Training starts with stage 2a as soon as the GPU is up.",
-    "open": "2b",
+    "now": "Stage 2a is next: it starts the moment we get a GPU. Meanwhile the reasoning labels are being written.",
+    "open": "2a",
     "lanes": [
       {
         "label": "GPU · run v1 · one robot (Bridge, WidowX)",
@@ -418,7 +418,9 @@
                 ]
               ],
               "pass": "at step 400, answers on held-out pictures beat the step-0 baseline, or we stop and fix it"
-            }
+            },
+            "status": "next",
+            "status_note": "starts when we get a GPU"
           },
           {
             "k": "2b",
@@ -459,7 +461,8 @@
                 ]
               ],
               "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k"
-            }
+            },
+            "status": "todo"
           },
           {
             "k": "3",
@@ -492,7 +495,8 @@
                 ]
               ],
               "pass": "same or better SimplerEnv score than 2b at the same step count"
-            }
+            },
+            "status": "todo"
           },
           {
             "k": "ro",
@@ -525,7 +529,8 @@
                 ]
               ],
               "pass": "enough wins and fails on each task to train a value head on"
-            }
+            },
+            "status": "todo"
           }
         ]
       },
@@ -571,7 +576,8 @@
                 ]
               ],
               "pass": "beats v1 on the WidowX tasks and does not fall apart on the other robots"
-            }
+            },
+            "status": "todo"
           },
           {
             "k": "ev",
@@ -604,7 +610,8 @@
                 ]
               ],
               "pass": "every checkpoint scored and uploaded"
-            }
+            },
+            "status": "todo"
           }
         ]
       },
@@ -642,7 +649,10 @@
                 ]
               ],
               "pass": "labels done and checked before v2 starts on day 8"
-            }
+            },
+            "status": "now",
+            "progress": 0.05,
+            "status_note": "first batch running"
           },
           {
             "k": "dt",
@@ -675,7 +685,9 @@
                 ]
               ],
               "pass": "packed, stats computed and loader tested before day 8"
-            }
+            },
+            "status": "ready",
+            "status_note": "code ready, download waits for the GPU machine"
           }
         ]
       }

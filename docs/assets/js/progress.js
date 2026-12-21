@@ -224,6 +224,8 @@
       var t = el("div", "pt");
       t.appendChild(el("h3", null, dt.title || x.title));
       if (dt.when) t.appendChild(el("span", "chip", dt.when));
+      var sw = { done: "done", now: "running now", next: "next up", ready: "ready", todo: "not started" }[x.status || "todo"];
+      t.appendChild(el("span", "chip st st-" + (x.status || "todo"), sw + (x.status_note ? " · " + x.status_note : "")));
       panel.appendChild(t);
       if (dt.text) panel.appendChild(el("p", "pd", dt.text));
       [["starts from", dt.from], ["we want", dt.want]].forEach(function (r) {
@@ -253,12 +255,17 @@
       g.appendChild(el("div", "lane", ln.label));
       (ln.blocks || []).forEach(function (x) {
         all[x.k] = x;
-        var n = el("button", "blk " + (x.cls || ""));
+        var stt = x.status || "todo";
+        var n = el("button", "blk " + (x.cls || "") + " st-" + stt);
         n.type = "button";
         n._k = x.k;
         n.style.gridColumn = x.from + " / " + (x.to + 1);
+        if (stt !== "todo") n.appendChild(el("i", "tag", stt === "done" ? "✓ done" : stt));
         n.appendChild(el("b", null, x.title));
         if (x.sub) n.appendChild(el("span", null, x.sub));
+        if (stt === "now" && typeof x.progress === "number") {
+          var pf = el("em", "pf"); pf.style.width = Math.max(2, x.progress * 100).toFixed(1) + "%"; n.appendChild(pf);
+        }
         n.title = (x.detail && x.detail.title) || x.title;
         n.addEventListener("click", function () { show(x.k); });
         nodes.push(n);
