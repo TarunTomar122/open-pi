@@ -1,0 +1,220 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "torch==2.14.1",
+#   "torchvision==0.29.1",
+#   "transformers==4.57.6",
+#   "numpy==2.5.5",
+#   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
+#   "scipy==1.18.1",
+# ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu126"
+# url = "https://download.pytorch.org/whl/cu126"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# ///
+"""One FAST tokenizer for every robot of run v2 (V2.md, section 2), with a per-robot check.
+
+Run v2 trains on several robots with different numbers of action dimensions. We first fit ONE
+shared byte-pair vocabulary of 1,024 codes on a mix of every robot's normalised 8-step chunks,
+each chunk at its own width (FAST's cosine transform runs along time, so a 6-number and a 14-number
+chunk share one vocabulary, as FAST+ does). Then we check it on every robot's held-out chunks: the
+largest round-trip error must stay under 0.15 (normalised units) and the share of chunks with more
+than 32 codes (left out of the FAST loss) under 2%. Only a robot that fails gets its own tokenizer,
+fitted on its chunks alone and checked the same way; the model tells the robots apart by the
+embodiment tag in the prompt. The result is a folder with the shared tokenizer, any per-robot
+ones, and tokenizers.json, which maps each robot to its tokenizer and holds every check.
+
+Run from the repo root (on the training machine, once the v2 data is packed):
+  uv run stages/02-base-vla/fast_refit.py --chunks <module>:<function>
+  uv run stages/02-base-vla/fast_refit.py --chunks synthetic --out /some/folder     # a quick try
+
+--chunks names a function(split=, n=, seed=) that returns {robot: float32 [N, 8, D]} chunks,
+normalised with that robot's own statistics, for split "train" or "val"; "bridge" gives Bridge
+alone and "synthetic" gives made-up robots (the test). MultiFast(folder) encodes and decodes by robot.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import io
+import json
+import sys
+import time
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import fast_tokens as FT  # noqa: E402
+
+MAX_ERROR, MAX_LONG = 0.15, 0.02        # the per-robot check: round-trip error, share over 32 codes
+
+
+# ---------- Chunks ----------
+def synthetic_chunks(split="train", n=20_000, seed=0, robots=None):
+    """Made-up normalised chunks: smooth random walks at widths 7, 6 and 14 (a WidowX-, an SO-100-
+    and a two-arm-like robot), and "odd", whose chunks are a few fixed high-frequency patterns,
+    which a vocabulary fitted mostly on smooth motion codes poorly and its own vocabulary codes well."""
+    rng = np.random.default_rng((seed, 0 if split == "train" else 1))
+    robots = robots or dict(arm7=7, arm6=6, bimanual14=14, odd=7)
+    patterns = np.random.default_rng(123).uniform(-1.0, 1.0, (4, FT.CHUNK, 7))      # the same in both splits
+    out = {}
+    for name, d in robots.items():
+        if name == "odd":
+            out[name] = patterns[rng.integers(0, len(patterns), n)].astype(np.float32)
+            continue
+        start = rng.uniform(-0.8, 0.8, (n, 1, d))
+        vel = rng.normal(0, 0.08, (n, 1, d)) + np.cumsum(rng.normal(0, 0.02, (n, FT.CHUNK, d)), 1)
+        out[name] = np.clip(start + np.cumsum(vel, 1), -1, 1).astype(np.float32)
+    return out
+
+
+def bridge_chunks(split="train", n=200_000, seed=0, root=None):
+    sys.path.insert(1, str(FT.REPO / "stages" / "00-set-the-table" / "data"))
+    from loader import BridgeFrames
+    ds = BridgeFrames(split, root=root)
+    idx = np.sort(np.random.default_rng((seed, split == "val")).choice(len(ds), min(n, len(ds)), replace=False))
+    return {"widowx": FT.chunks_of(ds, idx)}
+
+
+def load_chunks(spec, split, n, seed, root=None):
+    if spec == "synthetic":
+        return synthetic_chunks(split, n, seed)
+    if spec == "bridge":
+        return bridge_chunks(split, n, seed, root)
+    mod, fn = spec.split(":")
+    return getattr(importlib.import_module(mod), fn)(split=split, n=n, seed=seed)
+
+
+# ---------- Fit and check ----------
+def mix(chunks, n_fit, weights=None, seed=0):
+    """A fit set of about n_fit chunks: each robot's share follows weights (equal by default), as
+    many as it has at most; the list mixes widths."""
+    names = sorted(chunks)
+    w = np.array([float((weights or {}).get(k, 1.0)) for k in names])
+    w = w / w.sum()
+    rng = np.random.default_rng(seed)
+    out = []
+    for k, share in zip(names, w):
+        c = chunks[k]
+        take = min(len(c), max(1, int(round(share * n_fit))))
+        out += [x.astype(np.float64) for x in c[rng.choice(len(c), take, replace=False)]]
+    order = rng.permutation(len(out))
+    return [out[i] for i in order]
+
+
+def fit(data, scale=10.0, vocab=FT.VOCAB):
+    with redirect_stdout(io.StringIO()):
+        return FT.fast_class().fit(data, scale=scale, vocab_size=vocab)
+
+
+def roundtrip(proc, chunks):
+    """decode(encode(chunk)) against the chunk, at the robot's own width."""
+    T, D = chunks.shape[1:]
+    codes = [list(proc(c.astype(np.float64)[None])[0]) for c in chunks]
+    lens = np.array([len(c) for c in codes])
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        dec = proc.decode(codes, time_horizon=T, action_dim=D)
+    err = np.abs(dec - chunks)
+    per = err.max(axis=(1, 2))
+    return dict(chunks=int(len(chunks)), dim=int(D), max_error=float(err.max()), p99_chunk_max_error=float(np.quantile(per, 0.99)),
+                mean_error=float(err.mean()), decode_failures=int(buf.getvalue().count("Error decoding tokens")),
+                codes_mean=float(lens.mean()), codes_p95=float(np.quantile(lens, 0.95)), codes_max=int(lens.max()),
+                share_over_32=float(np.mean(lens > FT.MAX_CODES)))
+
+
+def passes(c, max_error=MAX_ERROR, max_long=MAX_LONG):
+    return c["max_error"] < max_error and c["share_over_32"] < max_long and c["decode_failures"] == 0
+
+
+def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=None, max_error=MAX_ERROR,
+          max_long=MAX_LONG, seed=0, log=print):
+    """Fit the shared tokenizer on the mix, check each robot, and fit a robot's own tokenizer only
+    where the shared one fails. Writes out/shared, out/robot-<name> and out/tokenizers.json."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    shared = fit(mix(train, n_fit, weights, seed), scale, vocab)
+    shared.save_pretrained(str(out / "shared"))
+    man = dict(scale=scale, vocab=vocab, max_error=max_error, max_long=max_long, n_fit=n_fit, seed=seed,
+               weights=weights or "equal", robots={})
+    for name in sorted(val):
+        c = roundtrip(shared, val[name])
+        r = dict(dim=int(val[name].shape[-1]), tokenizer="shared", check_shared=c, passes=passes(c, max_error, max_long))
+        log(f"{name}: shared max error {c['max_error']:.3f}, over 32 codes {c['share_over_32']:.1%}, "
+            f"mean codes {c['codes_mean']:.1f} -> {'pass' if r['passes'] else 'fail'}")
+        if not r["passes"]:
+            own = fit(mix({name: train[name]}, n_fit, None, seed), scale, vocab)
+            own.save_pretrained(str(out / f"robot-{name}"))
+            c2 = roundtrip(own, val[name])
+            r.update(tokenizer=f"robot-{name}", check_own=c2, passes=passes(c2, max_error, max_long))
+            log(f"{name}: own max error {c2['max_error']:.3f}, over 32 codes {c2['share_over_32']:.1%}, "
+                f"mean codes {c2['codes_mean']:.1f} -> {'pass' if r['passes'] else 'FAIL: needs another scale or a look'}")
+        man["robots"][name] = r
+    man["seconds"] = round(time.time() - t0, 1)
+    man["all_pass"] = all(r["passes"] for r in man["robots"].values())
+    (out / "tokenizers.json").write_text(json.dumps(man, indent=1) + "\n")
+    return man
+
+
+class MultiFast:
+    """Encode and decode by robot with a refit folder. Loaded lazily (picklable for DataLoader workers)."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.manifest = json.loads((self.folder / "tokenizers.json").read_text())
+        self._procs = {}
+
+    def proc(self, robot):
+        name = self.manifest["robots"][robot]["tokenizer"]
+        if name not in self._procs:
+            self._procs[name] = FT.fast_class().from_pretrained(str(self.folder / name))
+        return self._procs[name]
+
+    def encode(self, chunk, robot) -> list[int]:
+        return list(self.proc(robot)(np.asarray(chunk, np.float64)[None])[0])
+
+    def decode(self, codes_list, robot) -> np.ndarray:
+        return self.proc(robot).decode([list(c) for c in codes_list], time_horizon=FT.CHUNK,
+                                       action_dim=self.manifest["robots"][robot]["dim"])
+
+    def __getstate__(self):
+        return {"folder": self.folder, "manifest": self.manifest, "_procs": {}}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--chunks", default="synthetic", help="bridge, synthetic, or <module>:<function>")
+    ap.add_argument("--data-root", default=None)
+    ap.add_argument("--out", default=None, help="default: <data root>/derived/fast/v2-scale<s>-v1024")
+    ap.add_argument("--scale", type=float, default=10.0)
+    ap.add_argument("--fit-chunks", type=int, default=200_000)
+    ap.add_argument("--check-chunks", type=int, default=10_000)
+    ap.add_argument("--weights", default=None, help="JSON {robot: weight} for the fit mix (default: equal)")
+    ap.add_argument("--max-error", type=float, default=MAX_ERROR)
+    ap.add_argument("--max-long", type=float, default=MAX_LONG)
+    a = ap.parse_args()
+    if a.out is None:
+        from common import Paths
+        a.out = str(Paths(a.data_root).root / "derived" / "fast" / f"v2-scale{a.scale:g}-v{FT.VOCAB}")
+    train = load_chunks(a.chunks, "train", a.fit_chunks, 0, a.data_root)
+    val = load_chunks(a.chunks, "val", a.check_chunks, 1, a.data_root)
+    man = refit(train, val, a.out, a.scale, FT.VOCAB, a.fit_chunks, json.loads(a.weights) if a.weights else None,
+                a.max_error, a.max_long)
+    print(json.dumps({k: (v["tokenizer"], v["passes"]) for k, v in man["robots"].items()}, indent=1))
+    print("all robots pass" if man["all_pass"] else "some robot fails: see tokenizers.json")
+    sys.exit(0 if man["all_pass"] else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -420,7 +420,9 @@ def test_value_math():
     t = W.project(p, torch.tensor([-0.1, -0.1]))
     e = (t * W.atoms()).sum(-1)
     assert torch.allclose(e, torch.tensor([-0.4, -1.0]), atol=1e-6), e        # clipped at -1
-    assert W.scaled_return(10, 31, True, 120, 60) == -20 / 120 and W.scaled_return(0, 100, False, 120, 60) == -1.0
+    assert abs(W.scaled_return(10, 31, True, 5, 50, 25) - (-4 / 50)) < 1e-9
+    assert abs(W.scaled_return(0, 100, False, 5, 50, 25) - (-(99 / 5 + 25) / 50)) < 1e-9
+    assert W.scaled_return(0, 1000, False, 5, 50, 25) == -1.0 and W.scaled_return(30, 160, True, 5) > -1.0
     buf = W.AdvantageBuffer(size=5)
     assert buf.rank_and_push(["a"], [0.0])[0] == 0.5
     buf.rank_and_push(["a"] * 4, [1.0, 2.0, 3.0, 4.0])
@@ -432,6 +434,116 @@ def test_value_math():
                             [1, 1, 1, 1, 0])
     assert d["rank_corr_time_to_go"] > 0.9 and d["auroc_mid"] == 1.0
     return d
+
+
+def test_value_seconds():
+    """Value timing is in seconds: a 5, a 15 and a 30 Hz robot with the same time to go get the same
+    return, the same TD reward and a TD partner 0.8 s on; a 30 s Bridge chain (151 frames at 5 Hz)
+    is not clipped; a sample with value data and no fps is refused."""
+    p = prompter()
+    raw = source().get(46)
+    rows = {}
+    for hz in (5, 15, 30):
+        n = W.td_frames(hz)
+        assert abs(n / hz - 0.8) < 1e-9, (hz, n)
+        L, f = 30 * hz + 1, 10 * hz          # a 30 s episode, 20 s to go
+        exs = [W.v2_example(p, dict(raw, fps=hz, value=dict(episode=f"r{hz}", frame=fr, ep_len=L, success=ok,
+                                                             key=f"r{hz}")), S_ALL, None)
+               for fr, ok in ((f, True), (f + n, True))]
+        b = W.collate(exs)
+        assert b["v_next"].tolist() == [1, -1]
+        fail = W.v2_example(p, dict(raw, fps=hz, value=dict(episode="x", frame=f, ep_len=L, success=False)), S_ALL, None)
+        rows[hz] = (b["v_return"].tolist(), b["v_reward"].tolist(), fail["v_return"], b)
+    ref = rows[5]
+    assert abs(ref[0][0] - (-20 / 50)) < 1e-6 and abs(ref[1][0] - (-0.8 / 50)) < 1e-6
+    assert abs(ref[2] - (-(20 + 25) / 50)) < 1e-6
+    g = torch.Generator().manual_seed(0)
+    vl, ql, ev = (torch.randn(2, W.N_BINS, generator=g) for _ in range(3))
+    sums = {}
+    for hz, (ret, rew, fret, b) in rows.items():
+        assert np.allclose(ret, ref[0], atol=1e-6) and np.allclose(rew, ref[1], atol=1e-6) and abs(fret - ref[2]) < 1e-6, hz
+        sums[hz] = float(W.value_loss(b, vl, ql, ev)["value_sum"])
+    assert max(sums.values()) - min(sums.values()) < 1e-4, sums
+    try:
+        W.v2_example(p, {k: v for k, v in raw.items() if k != "fps"}, S_ALL, None)
+        raise AssertionError("a sample with value data and no fps was accepted")
+    except KeyError:
+        pass
+    src = source()
+    i = next(k for k in range(len(src)) if src.partner(k) >= 0)
+    assert src.partner(i) == i + W.td_frames(src.fps)
+    return dict(td_frames={hz: W.td_frames(hz) for hz in (5, 15, 30)}, ret_20s=round(ref[0][0], 4),
+                reward=round(ref[1][0], 4), value_sum=sums)
+
+
+def test_no_video_skip():
+    """A v2 micro-batch where no sample has video latents runs no video tokens and no EMA teacher
+    pass (as in v1's 2b with video): the video and teacher calls are never made, the video RNG is
+    untouched, and every loss equals the same batch without video bit for bit. A batch with latents
+    does reach the video pass (the control)."""
+    from common import Paths
+    from latents import LatentCache
+    torch.manual_seed(0)
+    vid = V.video_settings(dict(video=True))
+    m = V.build(LM, "2b", weights="random", tiny=True, seed=0, video=vid, v2=S_ALL).eval()
+    src = source()
+    src.latents = LatentCache(paths=Paths(DATA))
+    cached = np.isin(src.f.ep, src.latents.episodes("train"))
+    p = prompter()
+    mk = lambda idx: W.collate([W.v2_example(p, src.get(int(i)), S_ALL, None) for i in idx])
+    b_off = mk(np.flatnonzero(~cached)[[0, 5, 10, 15]])
+    b_on = mk(np.flatnonzero(cached)[[0, 5, 10, 15]])
+    assert not bool(b_off["has_video"].any()) and bool(b_on["has_video"].all())
+
+    class Boom:
+        def __getattr__(self, k):
+            raise RuntimeError("teacher used")
+    calls = []
+    real = m.video_pass
+    m.video_pass = lambda *a, **k: calls.append(1) or real(*a, **k)
+    tr = W.Trainer(m, S_ALL)
+    vgen = torch.Generator().manual_seed(7)
+    before = vgen.get_state().clone()
+    with torch.no_grad():
+        o = tr.robot_loss(b_off, torch.Generator().manual_seed(1), step=0, video_gen=vgen, teacher=Boom())
+        ref = tr.robot_loss(b_off, torch.Generator().manual_seed(1), step=0, video_gen=None, teacher=None)
+    assert not calls and torch.equal(vgen.get_state(), before)
+    assert not any(k.startswith(("video", "selfflow")) for k in o), sorted(o)
+    for k in ("flow_sum", "fast_sum", "reason_sum", "vit_sum", "value_sum"):
+        assert torch.equal(torch.as_tensor(o[k]), torch.as_tensor(ref[k])), k
+    with torch.no_grad():
+        o_on = tr.robot_loss(b_on, torch.Generator().manual_seed(1), step=0, video_gen=vgen, teacher=None)
+    assert calls and any(k.startswith("video") for k in o_on), sorted(o_on)
+    return dict(video_calls_without_latents=0, video_keys_with_latents=sorted(k for k in o_on if k.startswith("video")))
+
+
+def test_fast_refit():
+    """One shared FAST tokenizer refit on mixed made-up robots (widths 7, 6 and 14, smooth motion):
+    each passes the per-robot check (largest round-trip error < 0.15, < 2% of chunks over 32 codes).
+    A rare robot with unusual chunks fails the shared tokenizer and gets its own, which passes;
+    MultiFast then encodes and decodes each robot at its own width."""
+    import pickle
+    import fast_refit as R
+    train, val = R.synthetic_chunks("train", 20_000, 0), R.synthetic_chunks("val", 2_000, 1)
+    with tempfile.TemporaryDirectory() as d:
+        man = R.refit(train, val, d, n_fit=20_000, weights={"odd": 0.001}, log=lambda *_: None)
+        rb = man["robots"]
+        for k in ("arm7", "arm6", "bimanual14"):
+            assert rb[k]["tokenizer"] == "shared" and rb[k]["passes"], (k, rb[k])
+        assert rb["odd"]["tokenizer"] == "robot-odd" and not R.passes(rb["odd"]["check_shared"]) and rb["odd"]["passes"]
+        assert man["all_pass"]
+        mf = pickle.loads(pickle.dumps(R.MultiFast(d)))
+        errs = {}
+        for k, c in val.items():
+            codes = [mf.encode(x, k) for x in c[:50]]
+            dec = mf.decode(codes, k)
+            assert dec.shape == (50, 8, c.shape[-1])
+            errs[k] = round(float(np.abs(dec - c[:50]).max()), 3)
+        assert max(errs.values()) < R.MAX_ERROR, errs
+    short = lambda c: {x: round(c[x], 3) for x in ("max_error", "share_over_32", "codes_mean")}
+    return dict({k: dict(tokenizer=v["tokenizer"], shared=short(v["check_shared"]),
+                         **({"own": short(v["check_own"])} if "check_own" in v else {})) for k, v in rb.items()},
+                multifast_max_error=errs)
 
 
 def test_value_learns_synthetic():
@@ -452,7 +564,7 @@ def test_value_learns_synthetic():
     for e in eps[:8]:
         rows = np.flatnonzero(src.f.ep == e)
         for j in (2, 8):
-            idx += [int(rows[j]), int(rows[j + 4])]
+            idx += [int(rows[j]), int(rows[j + src.td])]       # a sample and its TD partner
     b = W.collate([W.v2_example(p, src.get(i), s, None) for i in idx])
     assert int((b["v_next"] >= 0).sum()) == len(idx) // 2
     with torch.no_grad():
@@ -567,7 +679,8 @@ def test_counts():
 
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_learns_synthetic, test_quality_conditioned_acting,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit,
+         test_value_learns_synthetic, test_quality_conditioned_acting,
          test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]
 
 

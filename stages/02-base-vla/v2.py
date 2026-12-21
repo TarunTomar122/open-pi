@@ -42,7 +42,9 @@ N_PAST = 5                  # past frames in a sample, oldest first
 PAST_SECONDS = (5.0, 4.0, 3.0, 2.0, 1.0)
 D_MAX = 32                  # shared action and state size in v2, as pi-0 pads to 32
 N_BINS = 201                # return bins on [-1, 0] (pi*0.6)
-VALUE_N = 4                 # TD step: one re-plan of 4 actions
+# Value timing is in seconds, so robots at different frame rates get the same targets for the same
+# time to go: the TD step (one re-plan of 4 actions at 5 Hz), the return scale and the failure penalty.
+VALUE_STEP_S, VALUE_SCALE_S, FAIL_PENALTY_S = 0.8, 50.0, 25.0
 EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka": "franka", "so100": "so100",
                    "so101": "so101"}
 # Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
@@ -65,7 +67,8 @@ def settings_from_args(a) -> dict | None:
                 reasoning=bool(a.get("reasoning")), corrupt_memory=float(a.get("corrupt_memory", 0.15)),
                 value=bool(a.get("value")), quality=bool(a.get("quality")),
                 value_width=int(a.get("value_width") or 512), value_mlp=int(a.get("value_mlp") or 1536),
-                value_scale=float(a.get("value_scale") or 120.0), fail_penalty=float(a.get("fail_penalty") or 60.0),
+                value_step=float(a.get("value_step") or VALUE_STEP_S), value_scale=float(a.get("value_scale") or VALUE_SCALE_S),
+                fail_penalty=float(a.get("fail_penalty") or FAIL_PENALTY_S),
                 act_dim=act, state_dim=act)
 
 
@@ -202,9 +205,15 @@ def expectation(logits):
     return (logits.float().softmax(-1) * atoms(logits.device, logits.shape[-1])).sum(-1)
 
 
-def scaled_return(frame, ep_len, success, scale, fail):
-    """Return to go: -1 per step left, -fail at a failed end, divided by scale, clipped to [-1, 0]."""
-    g = -(ep_len - 1 - frame) - (0.0 if success else fail)
+def td_frames(fps, step_s=VALUE_STEP_S):
+    """The TD step in frames at this frame rate: the nearest whole number of frames to step_s seconds."""
+    return max(1, int(round(step_s * float(fps))))
+
+
+def scaled_return(frame, ep_len, success, fps, scale=VALUE_SCALE_S, fail=FAIL_PENALTY_S):
+    """Return to go in seconds: -1 per second left, -fail seconds at a failed end, divided by scale
+    (seconds), clipped to [-1, 0]."""
+    g = -(ep_len - 1 - frame) / float(fps) - (0.0 if success else fail)
     return float(np.clip(g / scale, -1.0, 0.0))
 
 
@@ -379,12 +388,19 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
               embodiment=raw.get("embodiment", "widowx"), index=raw.get("index", 0), pad_id=p.pad_id)
     v = raw.get("value")
     if v is not None:
-        sc, fail = s.get("value_scale", 120.0), s.get("fail_penalty", 60.0)
-        ex.update(v_has=True, v_return=scaled_return(v["frame"], v["ep_len"], v["success"], sc, fail),
-                  v_reward=-VALUE_N / sc, v_ep=int(zlib.crc32(str(v["episode"]).encode())), v_frame=int(v["frame"]),
-                  v_len=int(v["ep_len"]), v_success=bool(v["success"]), v_key=str(v.get("key", ex["embodiment"])))
+        if "fps" not in raw:
+            raise KeyError("a sample with value data needs 'fps': the frame rate of value['frame'] and value['ep_len']")
+        fps = float(raw["fps"])
+        sc = s.get("value_scale", VALUE_SCALE_S)
+        n = td_frames(fps, s.get("value_step", VALUE_STEP_S))
+        ex.update(v_has=True, v_return=scaled_return(v["frame"], v["ep_len"], v["success"], fps, sc,
+                                                     s.get("fail_penalty", FAIL_PENALTY_S)),
+                  v_reward=-(n / fps) / sc, v_step=n, v_fps=fps, v_ep=int(zlib.crc32(str(v["episode"]).encode())),
+                  v_frame=int(v["frame"]), v_len=int(v["ep_len"]), v_success=bool(v["success"]),
+                  v_key=str(v.get("key", ex["embodiment"])))
     else:
-        ex.update(v_has=False, v_return=0.0, v_reward=0.0, v_ep=-1, v_frame=-1, v_len=0, v_success=False, v_key="")
+        ex.update(v_has=False, v_return=0.0, v_reward=0.0, v_step=0, v_fps=1.0, v_ep=-1, v_frame=-1, v_len=0,
+                  v_success=False, v_key="")
     if "latents" in raw:
         ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
     return ex
@@ -414,14 +430,15 @@ def collate(samples):
     out["v_has"] = torch.tensor([s["v_has"] for s in samples])
     out["v_return"] = torch.tensor([s["v_return"] for s in samples], dtype=torch.float32)
     out["v_reward"] = torch.tensor([s["v_reward"] for s in samples], dtype=torch.float32)
-    nxt = [-1] * len(samples)          # the TD partner: the next sample, if it is the same episode VALUE_N frames on
+    nxt = [-1] * len(samples)          # the TD partner: the next sample, if it is the same episode one TD step on
     for i in range(len(samples) - 1):
         a, b = samples[i], samples[i + 1]
-        if a["v_has"] and b["v_has"] and a["v_ep"] == b["v_ep"] and b["v_frame"] == a["v_frame"] + VALUE_N:
+        if a["v_has"] and b["v_has"] and a["v_ep"] == b["v_ep"] and b["v_frame"] == a["v_frame"] + a["v_step"]:
             nxt[i] = i + 1
     out["v_next"] = torch.tensor(nxt)
     out["v_frame"] = torch.tensor([s["v_frame"] for s in samples])
     out["v_len"] = torch.tensor([s["v_len"] for s in samples])
+    out["v_fps"] = torch.tensor([s["v_fps"] for s in samples], dtype=torch.float32)
     out["v_success"] = torch.tensor([s["v_success"] for s in samples])
     out["v_key"] = [s["v_key"] for s in samples]
     out["embodiment"] = [s["embodiment"] for s in samples]
@@ -459,7 +476,7 @@ def _order(pool, seed, start):
 
 
 class PairedNumbered(Sampler):
-    """(index, draw number) in pairs: a sample, then its TD partner VALUE_N frames later in the same
+    """(index, draw number) in pairs: a sample, then its TD partner one TD step (0.8 s) later in the same
     episode (source.partner), or another random sample when there is none. Starts at any draw, so a
     resumed run continues the order (architecture.md, section 9.5: the next state's keys and values
     come from a sample the batch trains on anyway)."""
@@ -492,9 +509,9 @@ class BridgeV2Source:
     `outcomes` overrides that per episode, for tests and practice runs)."""
 
     def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
-                 source="demo", fps=5):
+                 source="demo", fps=5, value_step=VALUE_STEP_S):
         self.f, self.fast, self.codes, self.augment, self.latents = frames, fast, codes, augment, latents
-        self.fps = fps
+        self.fps, self.td = fps, td_frames(fps, value_step)
         self.outcomes, self.source = outcomes or {}, source
         self.reason = index_reasoning(reasoning) if reasoning is not None else {}
 
@@ -503,7 +520,7 @@ class BridgeV2Source:
 
     def partner(self, i):
         f = self.f
-        return i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
+        return i + self.td if int(f.frame[i]) + self.td < int(f.row_len[i]) else -1
 
     def image(self, row):
         f = self.f
@@ -529,14 +546,15 @@ class BridgeV2Source:
         elif self.codes is not None:
             codes = self.codes[i]
         else:
-            codes = self.fast.encode(s["actions"])
+            codes = (self.fast.encode(s["actions"], "widowx") if hasattr(self.fast, "manifest")    # fast_refit.MultiFast
+                     else self.fast.encode(s["actions"]))
         prev = f.action[i - 1] if j > 0 else f.action[i]
         prev = f.norm.action(prev[None])[0] if f.norm is not None else prev
         out = dict(image=image, past_images=past, past_valid=past_valid, past_seconds=np.array(PAST_SECONDS, np.float32),
                    instruction=s["instruction"], embodiment="widowx", state=s["state"],
                    state_dim_mask=np.ones(len(s["state"]), bool), actions=s["actions"], action_mask=s["action_mask"],
                    action_dim_mask=np.ones(s["actions"].shape[-1], bool), codes=codes,
-                   prev_action=prev.astype(np.float32), index=i,
+                   prev_action=prev.astype(np.float32), index=i, fps=float(self.fps),
                    reason=reason_at(self.reason.get(ep), j),
                    value=dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=bool(self.outcomes.get(ep, True)),
                               key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}"))
@@ -691,8 +709,9 @@ def value_pass(vla, b, emb, ema=None):
 
 def value_loss(b, vl, ql, ev):
     """Distributional TD (architecture.md, section 9.5): the target of both V(s_t) and Q(s_t, a_t)
-    is the slow copy's V at s_{t+4} shifted by the 4 rewards in between, when that sample is the
-    next one in the batch; otherwise (and at an episode end within 4 steps) the scaled return to go
+    is the slow copy's V one TD step (0.8 s) later, shifted by the reward of that time (-0.8 s /
+    scale), when that sample is the next one in the batch; otherwise (and at an episode end within
+    one TD step) the scaled return to go
     as a two-hot point mass. Cross-entropy, summed over the samples with value data."""
     has = b["v_has"].to(vl.device).float()
     tgt = two_hot(b["v_return"].to(vl.device))
@@ -966,20 +985,22 @@ def probe_r2(x, y, dm, ridge=1.0):
     return float(1 - ss_res / ss_tot.clamp(min=1e-9))
 
 
-def value_diagnostics(v, frame, ep_len, success):
+def value_diagnostics(v, frame, ep_len, success, fps=None):
     """architecture.md, section 9.7, check 4: on successes, the rank correlation of V with minus the
     time to go; the area under the ROC curve for success against failure from V half-way through
     (40 to 60% of the episode); and the share of V's spread on successes that the step number alone
-    explains (R^2 of a line in the step)."""
-    v, frame, ep_len, success = (np.asarray(x, np.float64) for x in (v, frame, ep_len, success))
+    explains (R^2 of a line in the step). Times are in seconds when fps is given, so robots at
+    different frame rates rank together."""
+    fps = np.ones(len(v)) if fps is None else fps
+    v, frame, ep_len, success, fps = (np.asarray(x, np.float64) for x in (v, frame, ep_len, success, fps))
     success = success.astype(bool)
     out = {}
     ok = success
     if ok.sum() > 2:
-        ttg = -(ep_len[ok] - 1 - frame[ok])
+        ttg = -(ep_len[ok] - 1 - frame[ok]) / fps[ok]
         rk = lambda x: np.argsort(np.argsort(x)).astype(np.float64)
         out["rank_corr_time_to_go"] = float(np.corrcoef(rk(v[ok]), rk(ttg))[0, 1])
-        A = np.c_[frame[ok], np.ones(ok.sum())]
+        A = np.c_[frame[ok] / fps[ok], np.ones(ok.sum())]
         fit = A @ np.linalg.lstsq(A, v[ok], rcond=None)[0]
         spread = ((v[ok] - v[ok].mean()) ** 2).sum()
         out["step_r2"] = float(1 - ((v[ok] - fit) ** 2).sum() / spread) if spread > 1e-10 else float("nan")
@@ -1048,7 +1069,8 @@ def make_source(a, split, frames_cls, fast, codes, augment, latents):
         if a.smoke:      # a made-up failure in every fourth episode, so the value loss sees both outcomes
             outcomes = {int(e): False for e in np.unique(frames.ep)[::4]}
         return BridgeV2Source(frames, fast, codes=codes, augment=augment, reasoning=reasoning, latents=latents,
-                              outcomes=outcomes, fps=1 if a.smoke else 5)
+                              outcomes=outcomes, fps=1 if a.smoke else 5,
+                              value_step=getattr(a, "value_step", None) or VALUE_STEP_S)
     import importlib
     mod, fn = a.v2_data.split(":")
     return getattr(importlib.import_module(mod), fn)(split=split, args=a, fast=fast, augment=augment, latents=latents)
@@ -1062,7 +1084,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     vla.eval()
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
                mse=0.0, base=0.0, n=0.0)
-    vs, fr, ln, ok = [], [], [], []
+    vs, fr, ln, ok, hz = [], [], [], [], []
     for bi, b in enumerate(loader):
         b = B.to_device(b, device)
         g = torch.Generator().manual_seed(10_000 + bi)
@@ -1080,6 +1102,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                 fr += b["v_frame"][has].cpu().tolist()
                 ln += b["v_len"][has].cpu().tolist()
                 ok += b["v_success"][has].cpu().tolist()
+                hz += b["v_fps"][has].cpu().tolist()
             q = torch.zeros(Bn) if vla.v2.quality is not None else None
             emb = lm_inputs(vla, b, img, q)
             o = policy_terms(vla, b, emb, feats, g, vit=False)
@@ -1105,7 +1128,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
         out.update(reason=acc["reason"] / acc["reason_n"], reason_acc=acc["reason_ok"] / acc["reason_n"])
     if acc["value_n"]:
         out["value"] = acc["value"] / acc["value_n"]
-        out.update({f"value_{k}": round(v, 4) for k, v in value_diagnostics(vs, fr, ln, ok).items()})
+        out.update({f"value_{k}": round(v, 4) for k, v in value_diagnostics(vs, fr, ln, ok, hz).items()})
     if copycat and s.get("history") and len(raws) >= 4:
         cc = copycat_report(vla, prompter, s, raws, steps=sample_steps)
         out["copycat"] = {k: (round(v, 5) if isinstance(v, float) else v) for k, v in

@@ -165,7 +165,7 @@ DEFAULTS = {
         "2b": dict(steps=5000, lr_new=1e-4, lr_lm=1e-5, lr_vision=5e-6, freeze_steps=1000, ramp_steps=2000,
                    vision_freeze_steps=300, vision_ramp_steps=500, text_weight=0.1, text_every=1, mix="2b",
                    vit_action_loss_weight=0.25, history=5, history_tokens=16, reasoning=1, value=1, quality=1,
-                   act_dim=32),
+                   act_dim=32, quality_start=3000),
     },
     "old": {      # the schedule of 20 December 2026
         "2a": dict(steps=0, lr_new=1e-4, lr_lm=2e-5, lr_vision=1e-5, freeze_steps=500, ramp_steps=0,
@@ -475,10 +475,13 @@ def parse_args(argv=None):
     wg.add_argument("--value-width", type=int, default=512, help="the value expert's width (512: about 0.15B)")
     wg.add_argument("--value-mlp", type=int, default=1536)
     wg.add_argument("--value-ema", type=float, default=0.999, help="decay of the value expert's slow copy")
-    wg.add_argument("--value-scale", type=float, default=120.0, help="returns are divided by this and clipped to [-1, 0]")
-    wg.add_argument("--fail-penalty", type=float, default=60.0, help="reward at a failed end, before scaling")
+    wg.add_argument("--value-step", type=float, default=0.8, help="the TD step in seconds (4 actions at 5 Hz)")
+    wg.add_argument("--value-scale", type=float, default=50.0,
+                    help="seconds: returns (-1 per second left) are divided by this and clipped to [-1, 0]")
+    wg.add_argument("--fail-penalty", type=float, default=25.0, help="seconds added to the time to go at a failed end")
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
-    wg.add_argument("--quality-start", type=int, default=1000, help="q stays 0 before this step (value warm-up)")
+    wg.add_argument("--quality-start", type=int, default=None,
+                    help="q stays 0 before this step (value warm-up; default 3000 with --recipe v2, else 1000)")
     wg.add_argument("--act-dim", type=int, default=None, help="shared action and state size (7 = Bridge, v1)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
@@ -504,6 +507,8 @@ def parse_args(argv=None):
     for k, v in DEFAULTS[a.recipe][a.stage].items():
         if getattr(a, k) is None:
             setattr(a, k, v)
+    if a.quality_start is None:      # recipe v2 sets 3000: the LM unfreezes at step 1,000 and ramps until 3,000
+        a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
         a.video = True
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
@@ -664,7 +669,13 @@ def main(argv=None):
 
     # ---- data
     fast = None
-    if a.stage == "2b":
+    if a.stage == "2b" and a.fast_dir and (Path(a.fast_dir) / "tokenizers.json").exists():
+        import fast_refit       # run v2: the shared tokenizer of fast_refit.py, encoding by robot in the v2 loader
+        fast = fast_refit.MultiFast(a.fast_dir)
+        print(f"FAST: shared v2 tokenizers {json.dumps({k: v['tokenizer'] for k, v in fast.manifest['robots'].items()})}",
+              flush=True)
+        codes_dir = None
+    elif a.stage == "2b":
         folder = FT.ensure(paths, a.fast_scale, a.fast_dir)
         fast = FT.Fast(folder)
         fit_info = json.loads((folder / "fit.json").read_text())
