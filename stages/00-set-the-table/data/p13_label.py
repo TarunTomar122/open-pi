@@ -20,15 +20,23 @@ Two thinking modes, each in its own folder derived/reason/label-<mode>/:
   medium   thinking on, capped at --think-budget tokens (default 2,048; the server rejects
            reasoning_effort for this model, so the budget is the effort control)
 
-  run      label every chain that has no valid reply yet (safe to stop and rerun). At most
-           --workers requests at once (default 4). A request that fails with a rate limit, a server
+  run      label every chain that has no valid reply yet (safe to stop and rerun), in
+           reason_io.chain_order: chains of 2+ episodes first, then single episodes. A chain waits
+           until the detector has finished its hints (sharded detector runs report the chains they
+           finished); the run sleeps while it waits. At most
+           --workers requests at once (default 4, at most 16). --max-episodes takes only the first
+           whole chains holding that many episodes (a first batch); --max-minutes stops sending new
+           chains after that time (a concurrency test). A request that fails with a rate limit, a server
            error or a timeout waits and tries again (exponential backoff, at most 5 tries). A reply
-           that fails reason_format.validate goes back once with its list of problems. The run stops
-           when 8 requests in a row fail, or when more than a third of the first 12 or more fail, or
-           when the tokens used pass --max-total-tokens.
+           that fails reason_format.validate goes back once with its list of problems. After 8
+           chains in a row fail, the run pauses 15 minutes; after 4 such pauses with no success it
+           stops. It also stops when more than a third of all chains tried (60 or more) failed, or
+           when the input or output tokens of all jobs together pass --max-input-tokens or
+           --max-output-tokens. A file STOP in the mode's folder stops it before it starts.
   status   print the counts and tokens so far.
 
-Outputs in the mode's folder: attempts.jsonl (every attempt: chain, try, seconds, usage, finish
+Outputs in the mode's folder: status.json (chains done, failed and left, tokens in and out against
+the caps, fail rate, chains per hour in this job and the ETA; rewritten every 25 chains), attempts.jsonl (every attempt: chain, try, seconds, usage, finish
 reason, the reply text, its problems), replies.jsonl (the best reply per chain, read by
 p13_check.py --run <mode>), expect.json (the ids each chain must answer).
 
@@ -56,12 +64,13 @@ import pyarrow.parquet as pq
 
 import reason_format as rf
 from common import Paths, atomic_write_json, banner, clean_subtask
-from reason_io import FrameStore, reason_dir
+from reason_io import FrameStore, chain_order, hint_files, hints_ready, reason_dir, take_episodes
 
 MODEL = "Qwen/Qwen3.5-397B-A17B-FP8"
 MAX_TOKENS = 12000          # the visible reply; a 13-keyframe chain needs about 3,000
 THINK_BUDGET = 2048
-WORKERS = 4                 # the endpoint allows at most 4 requests at once
+WORKERS = 4                 # default requests at once
+MAX_WORKERS = 16            # the most we allow (concurrency test, 2026-12-21)
 TRIES = 5
 TIMEOUT = 900
 CFG = Path("~/.config/open-pi").expanduser()
@@ -155,13 +164,10 @@ def hints_text(r, points, first_of_episode):
 
 def load_points(out: Path):
     pts = {}
-    for f in ("detect_hints.parquet", "detect_fill.parquet"):
-        if (out / f).exists():
-            for r in pq.read_table(out / f).to_pylist():
-                pts[(r["episode_index"], r["frame"], r["name"])] = (r["source"], r["point"])
+    for f in hint_files(out):
+        for r in pq.read_table(f, columns=["episode_index", "frame", "name", "source", "point"]).to_pylist():
+            pts[(r["episode_index"], r["frame"], r["name"])] = (r["source"], r["point"])
     return pts
-
-
 
 
 # ---------- The endpoint ----------
@@ -192,6 +198,18 @@ class Endpoint:
         if r.status_code != 200:
             return r.status_code, self.scrub(r.text)[:300], time.time() - t0
         return 200, r.json(), time.time() - t0
+
+
+def expect_for(kf_rows) -> dict:
+    """The ids and counts a chain's reply must match (no images needed)."""
+    ordered = sorted(kf_rows, key=lambda r: (r["position"], r["frame"]))
+    names = []
+    for r in ordered:
+        for n in r["episode_names"]:
+            if n not in names:
+                names.append(n)
+    return dict(task_ids=[r["step_id"] for r in ordered if r["is_task"]], motion_ids=[r["step_id"] for r in ordered],
+                episodes=len({r["position"] for r in ordered}), names=names)
 
 
 def build_messages(chain, kf_rows, points, fs: FrameStore):
@@ -253,7 +271,15 @@ def run_dir(paths: Paths, mode: str) -> Path:
 
 
 def read_jsonl(p: Path) -> list[dict]:
-    return [json.loads(line) for line in open(p)] if p.exists() else []
+    """Every whole line; a line cut off by a killed job is skipped."""
+    out = []
+    if p.exists():
+        for line in open(p):
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return out
 
 
 def best_replies(attempts: list[dict]) -> dict:
@@ -277,49 +303,105 @@ def write_replies(d: Path, attempts: list[dict]):
     return best
 
 
+def usage_of(a) -> tuple[int, int]:
+    u = a.get("usage") or {}
+    return int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
+
+
 def run(paths: Paths, args):
     out = reason_dir(paths)
     d = run_dir(paths, args.mode)
     d.mkdir(parents=True, exist_ok=True)
+    if (d / "STOP").exists():
+        print(f"{d / 'STOP'} exists: not labelling. Remove it to go on.")
+        return
     kf = pq.read_table(out / "keyframes.parquet").to_pylist()
-    if not (out / "detect_hints.parquet").exists():
-        raise SystemExit("run p13_detect.py --pass hints first: the hints list the checked points")
-    points = load_points(out)
     by_chain = collections.defaultdict(list)
     for r in kf:
         by_chain[r["chain_id"]].append(r)
-    chains = sorted(by_chain, key=lambda c: min(r["episode_index"] for r in by_chain[c]))
+    del kf
+    chains = chain_order([r for rs in by_chain.values() for r in rs[:1]])
     if args.max_chains:
-        chains = sorted(chains)[:args.max_chains]
-    fs = FrameStore(paths)
+        chains = chains[:args.max_chains]
+    if args.only == "chained":
+        chains = [c for c in chains if by_chain[c][0]["chain_len"] > 1]
+    chains = take_episodes(chains, {c: by_chain[c][0]["chain_len"] for c in chains}, args.max_episodes)
+    n_chained = sum(1 for c in chains if by_chain[c][0]["chain_len"] > 1)
     attempts = read_jsonl(d / "attempts.jsonl")
-    done = {cid for cid, a in best_replies(attempts).items() if not a["errors"]}
+    best = best_replies(attempts)
+    done = {cid for cid, a in best.items() if not a["errors"]}
     tried = collections.Counter(a["chain_id"] for a in attempts if a["type"] == "reply")
-    todo = [c for c in chains if c not in done and tried[c] < 2]
+    failed = {c for c in tried if c not in done and tried[c] >= 2}
     expects = json.load(open(d / "expect.json")) if (d / "expect.json").exists() else {}
-    prepared = {}
-    for c in todo:
-        prepared[c] = build_messages(c, by_chain[c], points, fs)
-        expects[c] = prepared[c][1]
+    for c in chains:
+        if c not in expects:
+            expects[c] = expect_for(by_chain[c])
     atomic_write_json(d / "expect.json", expects)
-    tokens_used = sum((a.get("usage") or {}).get("total_tokens", 0) for a in attempts)
-    print(f"{args.mode}: {len(chains)} chains, {len(done)} done, {len(todo)} to label; {tokens_used:,} tokens used so far",
-          flush=True)
-    if not todo:
+    # Check stored replies again under the current rules (they may have eased since), then recount.
+    for a in attempts:
+        if a["type"] == "reply" and a.get("reply") and a["chain_id"] in expects:
+            errs = rf.validate(a["reply"], expects[a["chain_id"]])
+            if a.get("finish_reason") not in ("stop", None):
+                errs = [f"finish reason {a.get('finish_reason')}"] + errs
+            a["errors"] = errs
+    best = best_replies(attempts)
+    done = {cid for cid, a in best.items() if not a["errors"]}
+    failed = {c for c in tried if c not in done and tried[c] >= 2}
+    tok_in = sum(usage_of(a)[0] for a in attempts)
+    tok_out = sum(usage_of(a)[1] for a in attempts)
+    t_job = time.time()
+    state = dict(tok_in=tok_in, tok_out=tok_out, stop=None, in_a_row=0, pauses=0,
+                 job_done=0, job_failed=0, done=len(done), failed=len(failed))
+    lock = threading.Lock()
+
+    def write_status(final=False, waiting=None):
+        hours = (time.time() - t_job) / 3600
+        rate = state["job_done"] / hours if hours > 0.05 else None
+        left = len(chains) - state["done"] - state["failed"]
+        tried_n = state["done"] + state["failed"]
+        atomic_write_json(d / "status.json", dict(
+            updated=time.strftime("%Y-%m-%d %H:%M:%S"), job=os.environ.get("SLURM_JOB_ID"), mode=args.mode,
+            chains_total=len(chains), chains_chained=n_chained, chains_done=state["done"], chains_failed=state["failed"],
+            chains_left=left, fail_rate=round(state["failed"] / max(1, tried_n), 4),
+            tokens_in=state["tok_in"], tokens_out=state["tok_out"], cap_in=args.max_input_tokens, cap_out=args.max_output_tokens,
+            job_chains_done=state["job_done"], job_hours=round(hours, 2),
+            chains_per_hour=round(rate, 1) if rate else None,
+            eta_hours=round(left / rate, 1) if rate else None,
+            waiting_for_hints=waiting, stopped=state["stop"], final=final))
+
+    def caps_hit():
+        if state["tok_in"] >= args.max_input_tokens:
+            return f"input token cap {args.max_input_tokens:,} reached"
+        if state["tok_out"] >= args.max_output_tokens:
+            return f"output token cap {args.max_output_tokens:,} reached"
+        tried_n = state["done"] + state["failed"]
+        if tried_n >= 60 and state["failed"] > tried_n / 3:
+            return f"{state['failed']} of {tried_n} chains failed"
+        return None
+
+    state["stop"] = caps_hit()
+    write_status()
+    print(f"{args.mode}: {len(chains):,} chains ({n_chained:,} with 2+ episodes), {len(done):,} done, {len(failed):,} failed; "
+          f"tokens so far {tok_in:,} in, {tok_out:,} out" + (f"; STOPPED: {state['stop']}" if state["stop"] else ""), flush=True)
+    if state["stop"]:
         return
 
+    fs = FrameStore(paths)
+    fs_lock = threading.Lock()
     ep = Endpoint()
-    lock = threading.Lock()
-    state = dict(sent=0, failed=0, in_a_row=0, tokens=tokens_used, stop=None)
     f_att = open(d / "attempts.jsonl", "a")
 
     def log(rec):
+        rec.update(t=round(time.time(), 1), workers=args.workers, job=os.environ.get("SLURM_JOB_ID"))
         with lock:
             attempts.append(rec)
             f_att.write(json.dumps(rec) + "\n")
             f_att.flush()
+            tin, tout = usage_of(rec)
+            state["tok_in"] += tin
+            state["tok_out"] += tout
 
-    def one(cid, messages, expect, tr):
+    def one(cid, messages, tr):
         delay = 5.0
         for k in range(TRIES):
             if state["stop"]:
@@ -330,21 +412,22 @@ def run(paths: Paths, args):
             log({"chain_id": cid, "mode": args.mode, "try": tr, "type": "http_error", "status": status, "error": res,
                  "seconds": round(secs, 1), "raw": None, "reply": None, "errors": [f"http {status}"]})
             if status in (400, 401, 403, 404):
-                return None              # will not get better by waiting
+                return None
             time.sleep(delay + random.random() * delay)
-            delay = min(delay * 2, 120)
+            delay = min(delay * 2, 300)
         return None
 
-    def label(cid):
-        messages, expect = prepared[cid]
+    def label(cid, points):
+        with fs_lock:                     # the frame reads; the request itself runs in parallel
+            messages, _ = build_messages(cid, by_chain[cid], points, fs)
+        expect = expects[cid]
         for tr in range(tried[cid], 2):
-            got = one(cid, messages, expect, tr)
+            got = one(cid, messages, tr)
             if got is None:
-                return False
+                return None              # no reply: the chain stays open for the next job
             res, secs = got
             ch = res["choices"][0]
             text = ch["message"].get("content") or ""
-            usage = res.get("usage") or {}
             reply, errors, fixes = None, [], []
             try:
                 reply = parse_reply(text)
@@ -355,69 +438,111 @@ def run(paths: Paths, args):
             if ch.get("finish_reason") not in ("stop", None):
                 errors = [f"finish reason {ch.get('finish_reason')}"] + errors
             log({"chain_id": cid, "mode": args.mode, "try": tr, "type": "reply", "seconds": round(secs, 1),
-                 "usage": usage, "finish_reason": ch.get("finish_reason"), "raw": text, "reply": reply, "errors": errors, "fixes": fixes,
+                 "usage": res.get("usage") or {}, "finish_reason": ch.get("finish_reason"), "raw": text, "reply": reply,
+                 "errors": errors, "fixes": fixes,
                  "reasoning_chars": len(ch["message"].get("reasoning") or ch["message"].get("reasoning_content") or ""),
                  "keyframes": len(expect["motion_ids"]), "task_steps": len(expect["task_ids"])})
-            with lock:
-                state["tokens"] += usage.get("total_tokens", 0)
-                if state["tokens"] > args.max_total_tokens:
-                    state["stop"] = f"token limit {args.max_total_tokens:,} reached"
             if not errors:
                 return True
-            if tr == 0:                  # one repair turn with the list of problems
+            if tr == 0:
                 messages = messages + [{"role": "assistant", "content": text},
                                        {"role": "user", "content": "Your reply has these problems:\n"
                                         + "\n".join(f"- {e}" for e in errors[:40])
                                         + "\nWrite the whole JSON reply again with every problem fixed."}]
         return False
 
-    t0 = time.time()
+    def time_up():
+        return args.max_minutes is not None and time.time() - t_job > args.max_minutes * 60
+
+    since_write = 0
+    no_reply = collections.Counter()
     with ThreadPoolExecutor(args.workers) as pool:
-        futs = {}
-        it = iter(todo)
+        while not state["stop"] and not time_up():
+            ready, all_hints = hints_ready(out)
+            todo = [c for c in chains if c not in done and c not in failed and no_reply[c] < 3
+                    and (ready is None or c in ready)]
+            if not todo:
+                if all_hints or any(no_reply.values()):
+                    break
+                write_status(waiting=True)
+                print("   waiting for detector hints ...", flush=True)
+                time.sleep(600)
+                continue
+            points = load_points(out)
+            todo = todo[:2000]           # reload the hints every 2,000 chains
+            futs, it = {}, iter(todo)
 
-        def feed():
-            while len(futs) < args.workers and not state["stop"]:
-                c = next(it, None)
-                if c is None:
-                    return
-                futs[pool.submit(label, c)] = c
+            def feed():
+                while len(futs) < args.workers and not state["stop"] and not time_up():
+                    c = next(it, None)
+                    if c is None:
+                        return
+                    futs[pool.submit(label, c, points)] = c
 
-        feed()
-        while futs:
-            fut = next(as_completed(futs))
-            cid = futs.pop(fut)
-            ok = fut.result()
-            with lock:
-                state["sent"] += 1
-                state["failed"] += 0 if ok else 1
-                state["in_a_row"] = 0 if ok else state["in_a_row"] + 1
-                if state["in_a_row"] >= 8:
-                    state["stop"] = "8 chains in a row failed"
-                if state["sent"] >= 12 and state["failed"] > state["sent"] / 3:
-                    state["stop"] = f"{state['failed']} of {state['sent']} chains failed"
-            print(f"   {cid}: {'ok' if ok else 'failed'} | {state['sent']}/{len(todo)} | "
-                  f"{state['tokens']:,} tokens | {time.time() - t0:.0f} s", flush=True)
             feed()
+            while futs:
+                fut = next(as_completed(futs))
+                cid = futs.pop(fut)
+                ok = fut.result()
+                with lock:
+                    if ok:
+                        done.add(cid)
+                        state["done"] += 1
+                        state["job_done"] += 1
+                        state["in_a_row"] = 0
+                        state["pauses"] = 0
+                    elif ok is False:
+                        failed.add(cid)
+                        state["failed"] += 1
+                        state["job_failed"] += 1
+                        state["in_a_row"] += 1
+                    else:
+                        state["in_a_row"] += 1    # no reply at all (network or server)
+                        no_reply[cid] += 1        # after 3 in one job, left for the next job
+                    state["stop"] = state["stop"] or caps_hit()
+                    pause = state["in_a_row"] >= 8
+                since_write += 1
+                if since_write >= 25:
+                    write_status()
+                if since_write >= 200:
+                    write_replies(d, attempts)
+                    since_write = 0
+                if pause:
+                    # Many failures in a row: likely the endpoint. Let the requests in flight end,
+                    # wait, then go on; give up after 4 pauses with no success in between.
+                    state["pauses"] += 1
+                    state["in_a_row"] = 0
+                    if state["pauses"] > 4:
+                        state["stop"] = "8 chains in a row failed after 4 pauses of 15 minutes"
+                    else:
+                        print(f"   8 chains in a row failed: pausing 15 minutes (pause {state['pauses']})", flush=True)
+                        while futs:
+                            f2 = next(as_completed(futs))
+                            futs.pop(f2)
+                        time.sleep(900)
+                        break
+                if state["job_done"] % 50 == 0 and ok:
+                    tin, tout = state["tok_in"], state["tok_out"]
+                    print(f"   {state['done']:,}/{len(chains):,} done, {state['failed']:,} failed | {tin:,} in, {tout:,} out | "
+                          f"{(time.time() - t_job) / 3600:.1f} h", flush=True)
+                feed()
     f_att.close()
-    best = write_replies(d, attempts)
-    ok = sum(1 for a in best.values() if not a["errors"])
-    print(f"{args.mode}: {ok} of {len(best)} chains valid; {state['tokens']:,} tokens in all"
-          + (f"; STOPPED: {state['stop']}" if state["stop"] else ""))
+    write_replies(d, attempts)
+    write_status(final=True)
+    print(f"{args.mode}: {state['done']:,} of {len(chains):,} chains valid, {state['failed']:,} failed; "
+          f"{state['tok_in']:,} in, {state['tok_out']:,} out" + (f"; STOPPED: {state['stop']}" if state["stop"] else ""))
 
 
 def status(paths: Paths, args):
     d = run_dir(paths, args.mode)
     attempts = read_jsonl(d / "attempts.jsonl")
     best = write_replies(d, attempts) if attempts else {}
-    tok = collections.Counter()
-    for a in attempts:
-        for k, v in (a.get("usage") or {}).items():
-            if isinstance(v, int):
-                tok[k] += v
-        tok["reasoning_tokens"] += ((a.get("usage") or {}).get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+    tin = sum(usage_of(a)[0] for a in attempts)
+    tout = sum(usage_of(a)[1] for a in attempts)
     print(f"{args.mode}: {len(attempts)} attempts, {len(best)} chains, "
-          f"{sum(1 for a in best.values() if not a['errors'])} valid; tokens {dict(tok)}")
+          f"{sum(1 for a in best.values() if not a['errors'])} valid; tokens {tin:,} in, {tout:,} out")
+    if (d / "status.json").exists():
+        print((d / "status.json").read_text())
 
 
 def main():
@@ -427,9 +552,15 @@ def main():
     ap.add_argument("--think-budget", type=int, default=THINK_BUDGET)
     ap.add_argument("--workers", type=int, default=WORKERS)
     ap.add_argument("--max-chains", type=int, default=None, help="only the first N chains (by chain id)")
-    ap.add_argument("--max-total-tokens", type=int, default=5_000_000, help="stop once this many tokens are used")
+    ap.add_argument("--max-input-tokens", type=int, default=5_000_000, help="stop once this many input tokens are used (all jobs)")
+    ap.add_argument("--max-output-tokens", type=int, default=1_500_000, help="stop once this many output tokens are used (all jobs)")
+    ap.add_argument("--only", choices=("all", "chained"), default="all", help="chained: only chains of 2+ episodes")
+    ap.add_argument("--max-episodes", type=int, default=None,
+                    help="a first batch: only the first whole chains (in labelling order) holding this many episodes")
+    ap.add_argument("--max-minutes", type=float, default=None,
+                    help="stop sending new chains after this many minutes (requests in flight finish); for tests")
     args = ap.parse_args()
-    args.workers = max(1, min(args.workers, WORKERS))
+    args.workers = max(1, min(args.workers, MAX_WORKERS))
     paths = Paths()
     banner(f"P13 label {args.command} ({args.mode})", paths)
     run(paths, args) if args.command == "run" else status(paths, args)

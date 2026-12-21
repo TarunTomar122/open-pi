@@ -109,6 +109,10 @@ The token count is safe against the £500 budget at the assumed price. We have n
   - `compare-off-medium.html`;
   - `chains_sheet.png`.
 
+## Status
+
+**21 Dec:** we picked thinking off and started a first batch: the first 1,486 whole chains (about 5,000 episodes, all from chains of two or more). Short tests showed no rate limits or errors at 8 or 16 requests at once. Each request keeps its speed of about 11–12 output tokens per second, so 16 at once label about 95 chains an hour, against about 44 at 8. The batch runs at 16 and should take about 15 hours. Detector hints for it are done. When it ends, the fill pass and the checks run, and the results go to the private Hugging Face backup. We label nothing more until the user has looked at it.
+
 ## Next
 
 1. The user reads the side-by-side page and picks a mode.
