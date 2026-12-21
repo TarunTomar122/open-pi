@@ -34,6 +34,8 @@ tmux new -d -s v2data 'stages/06-v2-data/fetch_v2.sh --pack --delete-videos 2>&1
 stages/06-v2-data/fetch_v2.sh --all --pack --delete-videos      # also so100_v3 (212 GB), last
 ```
 
+A Taco Play store packed before 21 December carries the wrong state gripper and the loader refuses it: pack it again (`pack_v2.py --source taco_play`, then `stats_v2.py`). Statistics made before then also lack the still-gripper fix for the community sets: run `stats_v2.py` on them again.
+
 It needs `uv` (the box setup installs it) and reads the HF token from `$HF_TOKEN` or `~/.config/open-pi/hf_token`. It keeps 400 GB free by default (`--reserve-gb`) and packs with 3 processes (`--workers`), leaving the rest of the CPUs to v1.
 
 The store lands in `$OPI_DATA/datasets/v2/<source>/`:
@@ -53,7 +55,7 @@ PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py ... --v2-data v2
 OPI_DATA=... PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks
 ```
 
-`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its `MultiFast` as `fast` and every robot it knows gets codes.
+`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its `MultiFast` as `fast` and every robot it knows gets codes.
 
 ## Tests
 

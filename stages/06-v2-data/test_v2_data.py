@@ -27,6 +27,13 @@ Without OPI_V2_SAMPLE only the synthetic tests run. The packed test store goes t
                  normalised; codes from a MultiFast-like tokenizer at that width, None for robots
                  it does not know
   weights        mix_weights: n^0.43, floors and caps
+  gripper        Taco Play's state gripper is the command in force; the community sets of
+                 GRIPPER_LOW_OPEN_OWNERS are turned over after scaling (and back in the inverse); a
+                 gripper that never moves takes its robot type's pooled range; a store packed with an
+                 older gripper conversion is refused; on the sample, the reversed set reads open
+                 where its jaws are open
+  labels         the instruction rules on real community labels; the loader drops those episodes
+                 by mode (off, drop, strict) and says how many
 """
 from __future__ import annotations
 
@@ -89,6 +96,14 @@ def test_convert():
     assert np.allclose(st[:, 3:6], 0) and np.allclose(st[:, 6], [1, 0.8, 0.1, 0]) and np.allclose(act, 1)
     st, act = C.ipec_delta(np.c_[np.zeros((4, 6)), np.full(4, 7.0), [0.2, 0.4, 0.6, 0.8]], A7, 2, "bc_z")
     assert st.shape == (2, 7) and np.allclose(st[:, 6], [0.8, 0.4]) and np.allclose(act[:, :6], 2)
+    # Taco Play: the stored "gripper" (a joint angle) is ignored; the state's gripper is the previous
+    # frame's command (the first frame takes its own).
+    A = np.zeros((7, 7))
+    A[:, 6] = [1, 1, 0, 0, 0, 1, 1]
+    S8 = np.c_[np.zeros((7, 6)), np.zeros(7), np.linspace(-0.2, 0.4, 7)]
+    st, act = C.ipec_delta(S8, A, 3, "taco_play")
+    assert np.allclose(st[:, 6], [1, 0, 1]) and np.allclose(act[:, 6], [0, 1, 1])
+    assert C.GRIPPER_STATE["franka_taco"] == "none"
 
 
 # ---------- helpers for the real-sample tests ----------
@@ -392,6 +407,145 @@ def test_weights():
     assert abs(w["a"] / w["b"] - 100 ** 0.43) < 1e-6 and abs(sum(w.values()) - 1) < 1e-9
     w = mix_weights({"a": 1e6, "b": 1e4, "c": 1e5}, floor={"b": 0.3}, cap={"a": 0.4})
     assert abs(w["b"] - 0.3) < 1e-9 and abs(w["a"] - 0.4) < 1e-9 and abs(sum(w.values()) - 1) < 1e-9
+
+
+# ---------- gripper and labels: a small synthetic community store ----------
+def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], source="so100_v3",
+                    robot="so101_follower", gripper_state=None) -> Path:
+    """A packed-store layout without frames: each set one training episode whose state and action
+    gripper follow the given values, the arm slots a ramp."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import stats_v2
+    root = Path(tempfile.mkdtemp(prefix="opi-v2-syn-"))
+    d = root / source
+    (d / "meta").mkdir(parents=True)
+    (d / "data").mkdir()
+    eps, rows = [], dict(episode=[], row=[], state=[], action=[], jpeg_offset=[], jpeg_size=[])
+    for k, (name, g) in enumerate(sets.items()):
+        n = len(g)
+        arm = np.linspace(-50, 50, n)[:, None] * np.ones((1, 5)) + k
+        st = np.c_[arm, np.zeros(n), g].astype(np.float32)
+        for r in range(n):
+            rows["episode"].append(k)
+            rows["row"].append(r)
+            rows["state"].append(st[r])
+            rows["action"].append(st[r])
+            rows["jpeg_offset"].append(0)
+            rows["jpeg_size"].append(1)
+        eps.append(dict(episode=k, set=name, robot=robot, tag="so101", src_episode=0, length=6 * n, fps=30.0, step=6,
+                        n_rows=n, shard=0, split="train", stats_key=f"{source}/{name}",
+                        instruction=instructions[name], instructions=[instructions[name]]))
+    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), 7)
+    pq.write_table(pa.table(dict(episode=pa.array(rows["episode"], pa.int32()), row=pa.array(rows["row"], pa.int32()),
+                                 state=vec(rows["state"]), action=vec(rows["action"]),
+                                 jpeg_offset=pa.array(rows["jpeg_offset"], pa.int64()),
+                                 jpeg_size=pa.array(rows["jpeg_size"], pa.int32()))), d / "data" / "shard-0000.parquet")
+    pq.write_table(pa.Table.from_pylist(eps), d / "meta" / "episodes.parquet")
+    info = dict(source=source, embodiment="so100", horizon=8, action="joint_abs", dim_mask=C.DIM_MASK["so100"],
+                state_angles=[], gripper_state=gripper_state or C.GRIPPER_STATE["so100"],
+                gripper_action=C.GRIPPER_ACTION["so100"])
+    json.dump(info, open(d / "meta" / "info.json", "w"))
+    stats_v2.build(d)
+    return root
+
+
+def test_gripper():
+    from sources import GRIPPER_LOW_OPEN_OWNERS, gripper_low_open
+    from v2_frames import Normaliser, V2Frames
+    assert GRIPPER_LOW_OPEN_OWNERS and gripper_low_open("so100_v3/psg777/redtape2") and gripper_low_open("psg777/x")
+    assert not gripper_low_open("so100_v3/Jiangeng/so100_413") and not gripper_low_open("so100_v3:so101_follower")
+    # Gripper values in each set's own units: open = 40 on the usual set; on the reversed one the
+    # value falls as the jaws open (open = 2); a third set never moves its gripper (noise of 0.2).
+    n = 600
+    cycle = np.r_[np.zeros(n // 2), np.ones(n // 2)]             # 0 = closed, 1 = open, half each
+    sets = {"someone/pick": 1 + 39 * cycle, "psg777/pick": 30 - 28 * cycle,
+            "other/push": 0.5 + 0.2 * np.sin(np.arange(n))}
+    root = synthetic_store(sets, {k: "Pick up the cube and put it in the box." for k in sets})
+    st = json.load(open(root / "so100_v3" / "meta" / "stats.json"))
+    assert set(st["gripper_static"]) == {"so100_v3/other/push"} and st["gripper_low_open"] == ["so100_v3/psg777/pick"]
+    fr = V2Frames("so100_v3", "train", root=root)
+    for name, g in sets.items():
+        k = list(sets).index(name)
+        i0 = fr.ep_start[k]
+        state = lambda i: fr.norm_of[k].state(fr.state[i])
+        s_closed, s_open = state(i0)[6], state(i0 + n - 1)[6]
+        if name == "other/push":
+            assert s_closed < 0.05 and s_open < 0.05, (s_closed, s_open)   # not stretched to 0 ... 1
+        else:
+            assert s_closed < 0.05 and s_open > 0.95, (name, s_closed, s_open)
+            a = fr.chunk(i0 + n - 8)[0][:, 6]
+            assert np.all(a > 0.95), (name, a)
+    # The inverse gives each set's own units back, the reversed set included.
+    for key, raw in (("so100_v3/psg777/pick", 2.0), ("so100_v3/someone/pick", 40.0)):
+        nm = Normaliser(st, key)
+        a = np.zeros((1, 7), np.float32)
+        a[0, 6] = raw
+        g = nm.action(a)[0, 6]
+        assert g > 0.95 and abs(nm.action_inverse(nm.action(a))[0, 6] - raw) < 1e-3, (key, g)
+    # A store packed with an older gripper conversion is refused, not silently read.
+    old = synthetic_store({"x/y": 1 + 39 * cycle}, {"x/y": "Pick up the cube and put it in the box."},
+                          gripper_state="none")
+    try:
+        V2Frames("so100_v3", "train", root=old)
+        raise AssertionError("a store with another gripper conversion was accepted")
+    except RuntimeError:
+        pass
+    if SAMPLE is not None and SAMPLE.exists() and (SAMPLE / "so100_v3" / "psg777").exists():
+        # On the sample: psg777's jaws are open at the start (gripper about 2 in its units) and
+        # close on the tape later; after the turn-over its first rows read open.
+        f3 = V2Frames("so100_v3", "train", root=packed_store(), labels="off")
+        import pyarrow.parquet as pq
+        et = pq.read_table(packed_store() / "so100_v3" / "meta" / "episodes.parquet").to_pylist()
+        for e in et:
+            if e["set"].startswith("psg777/") and e["split"] == "train":
+                i0 = f3.ep_start[e["episode"]]
+                g0 = f3.norm_of[e["episode"]].state(f3.state[i0])[6]
+                assert g0 > 0.8, g0
+
+
+def test_labels():
+    from sources import label_dropped, label_mode, label_problem
+    cases = {
+        ("Pick up the red cube and place it on top of the blue cube.", "Ityl/so100_recording2"): None,
+        ("Ramasse la gomme et mets-la dans le bol.", "nebo1337/GetTheRubber"): None,
+        ("Stack 3 Blocks on the chosen place.", "tenkau/SO101-Stack3Blocks"): None,
+        ("", "lirislab/guess_who_so100"): "empty",
+        ("toffee_to_hand", "0x00raghu/toffee_to_hand_2"): "identifier",
+        ("so100_pick_taffy", "liyitenga/so100_pick_taffy10"): "identifier",
+        ("Flip A0.", "kantine/flip_A0"): "identifier",
+        ("test1", "liyitenga/so100_pick_taffy1"): "placeholder",
+        ("Do Nothing", "andlyu/newiii_salad"): "placeholder",
+        ("teleoperation", "HITHY/so100-kiwi"): "placeholder",
+        ("task desc.", "1g0rrr/offline_dataset_name2"): "placeholder",
+        ("Play LA", "Cidoyi/so100_all_notes"): "short",
+        ("pack stuff.", "Jiafei1224/so100_pa222per"): "short",
+        ("Pick up the red cube and put it in the box without errors.", "sixpigs1/so100_pick_cube_in_box_error"): "meta",
+        ("0:4 expert test sample, 5:9 put items in the wrong box", "kantine/domotic_groceriesSorting_anomaly"): "meta",
+        ("anomalies while pouring coffe in a cup: 0-4:pour coffee incorrectly", "kantine/x"): "meta",
+        ("Grasp a lego block and put it in the bin.", "ganker5/so100_push_20250328"): "template",
+    }
+    for (text, st), want in cases.items():
+        assert label_problem(text, st) == want, (text, label_problem(text, st), want)
+    assert label_dropped("Grasp a lego block and put it in the bin.", "", "drop") is None
+    assert label_dropped("Grasp a lego block and put it in the bin.", "", "strict") == "template"
+    assert label_dropped("test", "", "off") is None and label_dropped("test", "", "drop") == "placeholder"
+    os.environ["OPI_V2_LABELS"] = "strict"
+    try:
+        assert label_mode() == "strict"
+    finally:
+        os.environ.pop("OPI_V2_LABELS")
+    assert label_mode() == "drop"
+    from v2_frames import V2Frames
+    g = np.r_[np.zeros(30), 40 * np.ones(30)]
+    texts = {"a/good": "Pick up the cube and put it in the box.", "b/x": "test",
+             "c/tmpl": "Grasp a lego block and put it in the bin.", "d/name": "push_0094"}
+    root = synthetic_store({k: g for k in texts}, texts)
+    eps = lambda fr: sorted({fr.instructions[int(e)][0] for e in fr.ep})
+    assert len(eps(V2Frames("so100_v3", "train", root=root, labels="off"))) == 4
+    fr = V2Frames("so100_v3", "train", root=root)
+    assert eps(fr) == sorted([texts["a/good"], texts["c/tmpl"]]) and fr.label_drops == {"identifier": 1, "placeholder": 1}
+    assert eps(V2Frames("so100_v3", "train", root=root, labels="strict")) == [texts["a/good"]]
 
 
 def main():

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -110,6 +111,87 @@ def manifest_rows(source: str | None = None, keep_only: bool = True) -> list[dic
     if keep_only:
         rows = [r for r in rows if r["keep"] == "yes"]
     return rows
+
+
+# ---------- the gripper of the community sets ----------
+# In each set's own units, a larger gripper value means wider jaws on every set we judged by eye (53
+# sets of 52 uploaders), except the sets of the uploaders below, whose value falls as the jaws open
+# (docs/pilots/2026-12-21-v2-data.md, section 9). The loader turns those over after scaling.
+GRIPPER_LOW_OPEN_OWNERS = ("psg777",)
+# A set whose gripper value spans less than this (p01 ... p99, its own units: degrees or 0 ... 100)
+# does not use its gripper (pushing, drawing, a stuck reading). Scaling that span to 0 ... 1 would
+# turn noise into full open-close swings, so stats_v2 gives it the range pooled over its robot type.
+MIN_GRIPPER_SPAN = 5.0
+
+
+def gripper_low_open(key: str) -> bool:
+    """True for a community set whose gripper value falls as the jaws open. key: '<owner>/<set>' or a
+    statistics key '<source>/<owner>/<set>'; anything else (a source, a pooled key) is False."""
+    parts = key.split("/")
+    return len(parts) >= 2 and parts[-2] in GRIPPER_LOW_OPEN_OWNERS
+
+
+# ---------- the instructions of the community sets ----------
+# Rules that mark an instruction as unusable (docs/pilots/2026-12-21-v2-data.md, section 9). The loader
+# drops episodes whose instruction breaks one ($OPI_V2_LABELS, label_mode below).
+LABEL_RULES = ("empty", "identifier", "placeholder", "short", "meta")
+# The recording tool's default task string, left unchanged by many uploaders: right on about two
+# thirds of the sets we looked at, so it is dropped only in "strict" mode.
+LABEL_TEMPLATE = "grasp a lego block and put it in the bin"
+_PLACEHOLDER = re.compile(r"^(tests?\d*|testing|debug|demo|do nothing|nothing|none|null|task( desc)?|default|"
+                          r"record(ing)?|pick|place|grab|grasp|move|push|eval|train(ing)?|data(set)?|teleoperation)"
+                          r"( \d+)?$")
+_META = re.compile(r"\banomal|\berrors?\b|\bfailures?\b|\bincorrect|\bwrong(ly)?\b|"
+                   r"\b\d+\s*[-:]\s*\d+\b.*\b\d+\s*[-:]\s*\d+\b")      # two episode ranges, "0-4: ..., 5-9: ..."
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def label_problem(text: str, set_name: str = "") -> str | None:
+    """Why an instruction is unusable, or None:
+      empty        no text
+      identifier   a file or set name, not a sentence ("toffee_to_hand", "push_0094", the set's own name)
+      placeholder  a filler word ("test1", "Do Nothing", "teleoperation", "task desc")
+      short        under 3 words ("Play LA", "pack stuff.")
+      meta         describes deliberate errors or anomalies, or lists episode ranges
+      template     the recording tool's default task (only counted in strict mode)"""
+    t = (text or "").strip()
+    if not t:
+        return "empty"
+    n = _norm(t)
+    tail = _norm(set_name.split("/")[-1]) if set_name else ""
+    if (" " not in t and re.search(r"[_\-]", t)) or (n == tail and len(n.split()) < 4):
+        return "identifier"
+    if _PLACEHOLDER.match(n):
+        return "placeholder"
+    if len(n.split()) < 3:
+        return "short"
+    if _META.search(t.lower()):
+        return "meta"
+    if n == LABEL_TEMPLATE:
+        return "template"
+    return None
+
+
+def label_mode(mode: str | None = None) -> str:
+    """off: keep every instruction; drop (default): drop LABEL_RULES; strict: also the template."""
+    m = (mode or os.environ.get("OPI_V2_LABELS") or "drop").strip().lower()
+    if m not in ("off", "drop", "strict"):
+        raise ValueError(f"OPI_V2_LABELS={m!r}: use off, drop or strict")
+    return m
+
+
+def label_dropped(text: str, set_name: str = "", mode: str | None = None) -> str | None:
+    """The rule that drops this instruction under the mode, or None if it stays."""
+    m = label_mode(mode)
+    if m == "off":
+        return None
+    p = label_problem(text, set_name)
+    if p in LABEL_RULES or (m == "strict" and p == "template"):
+        return p
+    return None
 
 
 def read_token() -> str | None:

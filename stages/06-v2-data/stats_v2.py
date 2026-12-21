@@ -18,7 +18,11 @@ Each entry holds, for the 7 state and 7 action slots: mean, std, p01, p99, min a
                 Its percentiles are those of the centred values.
 How the loader uses them (v2_frames.Normaliser): slots 0-5 of state and action map p01 ... p99 to
 -1 ... 1 and are clipped; the gripper slot is left alone where the source already gives 1 = open
-and 0 = closed, and otherwise maps p01 ... p99 to 0 ... 1.
+and 0 = closed, and otherwise maps p01 ... p99 to 0 ... 1 (turned over for the community sets of
+sources.GRIPPER_LOW_OPEN_OWNERS). A community set whose gripper spans less than
+sources.MIN_GRIPPER_SPAN (state or action, separately) takes the gripper p01 and p99 of its robot
+type's pooled entry, so a gripper that never moves stays near one end instead of having its noise
+stretched to 0 ... 1; those sets are listed under "gripper_static".
 
 Run from the repo root:  uv run stages/06-v2-data/stats_v2.py --source droid [--out <store root>]
 """
@@ -37,7 +41,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 from common import atomic_write_json, data_root  # noqa: E402
 from convert import wrap  # noqa: E402
-from sources import SOURCES  # noqa: E402
+from sources import MIN_GRIPPER_SPAN, SOURCES, gripper_low_open  # noqa: E402
 
 MIN_ROWS = 500
 
@@ -111,9 +115,19 @@ def build(store: Path) -> dict:
             entries[k] = entry(S, A, angles)
         else:
             fallback[k] = f"{source}:{robot_of[k]}"
-    for rk, parts in by_robot.items():                # pooled per robot type, for the small sets
-        if rk in fallback.values():
-            entries[rk] = entry(np.concatenate([s for s, _ in parts]), np.concatenate([a for _, a in parts]), angles)
+    for rk, parts in by_robot.items():                # pooled per robot type: small sets, still grippers
+        entries[rk] = entry(np.concatenate([s for s, _ in parts]), np.concatenate([a for _, a in parts]), angles)
+    static = {}
+    if info["gripper_state"] == "minmax" or info["gripper_action"] == "minmax":
+        for k in list(entries):
+            pooled = entries.get(f"{source}:{robot_of.get(k)}")
+            if "/" not in k or pooled is None:        # only the community sets' own entries
+                continue
+            for d in ("state", "action"):
+                e = entries[k][d]
+                if e["p99"][6] - e["p01"][6] < MIN_GRIPPER_SPAN:
+                    e["p01"][6], e["p99"][6] = pooled[d]["p01"][6], pooled[d]["p99"][6]
+                    static.setdefault(k, []).append(d)
     checks = {}
     for k, parts in by_key.items():
         S = np.concatenate([s for s, _ in parts])
@@ -122,7 +136,8 @@ def build(store: Path) -> dict:
                                        else entries[source], angles), 4)
     stats = dict(source=source, from_split="train", keys=entries, fallback=fallback,
                  dim_mask=info["dim_mask"], state_angles=angles, gripper_action=info["gripper_action"],
-                 gripper_state=info["gripper_state"],
+                 gripper_state=info["gripper_state"], gripper_static=static,
+                 gripper_low_open=sorted(k for k in by_key if gripper_low_open(k)),
                  slot_names=["x", "y", "z", "roll", "pitch", "yaw", "gripper"] if info["action"] == "delta_eef"
                  else ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "(unused)", "gripper"],
                  normalise="slots 0-5: p01..p99 to -1..1, clipped (angle state slots centred first); gripper: "
@@ -130,7 +145,8 @@ def build(store: Path) -> dict:
                  inside_share=checks)
     atomic_write_json(store / "meta" / "stats.json", stats)
     worst = min(checks.values())
-    print(f"{source}: {len(entries)} statistics entries ({len(fallback)} small sets use the pooled one); "
+    print(f"{source}: {len(entries)} statistics entries ({len(fallback)} small sets use the pooled one, "
+          f"{len(static)} still grippers take the pooled gripper range); "
           f"lowest share of normalised values inside -1..1: {100 * worst:.1f}%", flush=True)
     return stats
 
