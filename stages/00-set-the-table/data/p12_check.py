@@ -43,6 +43,9 @@ TARGETS = {
     ("aokvqa", "train"): 16_539, ("visual7w", "train"): 14_366,
     ("localized_narratives", "train"): 199_998,
 }
+# Group F, varied robot scenes (p12_robot_build.py), when it was built: at least this many
+# training records per source [est from the laptop test and the archive sizes].
+TARGETS_F = {"robopoint": 150_000, "refspatial": 90_000, "libero": 35_000}
 COCO_SOURCES = ("aokvqa", "visual7w", "vsr", "localized_narratives", "vg", "vqav2")
 MAX_BITS = 4
 
@@ -104,6 +107,10 @@ def main():
 
     from p12_build import list_tasks
     names = [t["name"] for t in list_tasks(paths)] + ["bridge"]
+    robot_extra = out / "reports" / "robot_extra.json"     # group F, built by p12_robot_build.py
+    group_f = robot_extra.exists()
+    if group_f:
+        names += json.load(open(robot_extra))["shards"]
     missing = [n for n in names if not (out / "reports" / f"{n}.json").exists()]
     checks.check("every build task has finished", not missing, f"{len(names) - len(missing)} of {len(names)}; missing {missing[:10]}")
     reports = {n: json.load(open(out / "reports" / f"{n}.json")) for n in names if n not in missing}
@@ -133,6 +140,9 @@ def main():
             unit = "turns" if s == "sat" else "records"
             n = counts[f"{s}/{sp}"][unit]
             checks.check(f"{s} {sp}: about {target:,} {unit} (within 10%)", abs(n - target) <= 0.1 * target, n)
+        for s, floor in (TARGETS_F.items() if group_f else ()):
+            n = counts[f"{s}/train"]["records"]
+            checks.check(f"{s} train: at least {floor:,} records", n >= floor, n)
     images_bytes = sum(r.get("tar_bytes", 0) for r in reports.values())
     checks.info("image store size (GB)", round(images_bytes / 1e9, 2))
     checks.info("build time, sum over tasks (CPU-job hours)", round(sum(r.get("seconds_with_copy", r.get("seconds", 0))

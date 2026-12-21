@@ -127,7 +127,8 @@ def load_ecot(paths: Paths, keys: set):
             k = ecot_key(rel, int(ep_id))
             if k in keys:
                 f = e["features"]
-                out[k] = dict(bboxes=f.get("bboxes"), gripper=f.get("gripper_position"), n_steps=e["metadata"]["n_steps"])
+                out[k] = dict(bboxes=f.get("bboxes"), gripper=f.get("gripper_position"), prims=f.get("move_primitive"),
+                              n_steps=e["metadata"]["n_steps"])
     # Word counts over every label in the file, for the rare-word rule of clean_label.
     counts, cache = collections.Counter(), {}
     for eps in raw.values():

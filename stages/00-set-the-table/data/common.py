@@ -31,6 +31,10 @@ REVISIONS = {
     "physical-intelligence/fast": "ec4d7aa71691cac0b8bed6942be45684db2110f4",
     "google/owlv2-base-patch16-ensemble": "cfd3195ba4ea9592eec887ded089f4c08eff231d",   # P12 verify; read 20 December 2026
     "Wan-AI/Wan2.1-T2V-1.3B-Diffusers": "0fad780a534b6463e45facd96134c9f345acfa5b",     # P8, subfolder vae; read 21 December 2026
+    # P12 varied robot scenes (group F, R18-R20); read 21 December 2026
+    "wentao-yuan/robopoint-data": "7b06a4831afe7d5d46f19db0f0042ab4f58388e8",
+    "JingkunAn/RefSpatial": "519a6fd43aee2d0ed1366776e50f9456d212f94f",
+    "Embodied-CoT/embodied_features_and_demos_libero": "52e8a9caf92b81d665af679fac760f7740e3e3aa",
 }
 # Size of the ECoT label file in bytes, as the Hub listed it on 20 December 2026, and its SHA-256.
 ECOT_FILE = "embodied_features_bridge.json"

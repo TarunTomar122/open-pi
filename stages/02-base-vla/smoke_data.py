@@ -99,11 +99,11 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
         part["p99"] = [hi if hi > lo else lo + 1e-3 for lo, hi in zip(part["p01"], part["p99"])]
     (store / "meta" / "stats.json").write_text(json.dumps(stats))
 
-    # ---- Image-text records in the five groups, plus held-out VQAv2 and Bridge box questions
+    # ---- Image-text records in the six groups, plus held-out VQAv2 and Bridge box questions
     it = root / "derived" / "imagetext"
     (it / "images").mkdir(parents=True, exist_ok=True)
     kinds = [("A", "bridge", "box"), ("B", "vg", "point"), ("C", "sat", "spatial"), ("D", "vqav2", "vqa"),
-             ("E", "localized_narratives", "caption")]
+             ("E", "localized_narratives", "caption"), ("F", "robopoint", "point")]
     recs, blob = [], bytearray()
 
     def turns_for(task, colour, obj, box, centre):
@@ -120,9 +120,9 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
 
     for i in range(n_records + n_heldout):
         heldout = i >= n_records
-        group, source, task = kinds[i % 5] if not heldout else (kinds[3] if i % 2 else kinds[0])
+        group, source, task = kinds[i % len(kinds)] if not heldout else (kinds[3] if i % 2 else kinds[0])
         if group == "C":       # the spatial group holds three sources, as the real one does
-            source = ("sat", "vsr", "clevr")[(i // 5) % 3]
+            source = ("sat", "vsr", "clevr")[(i // len(kinds)) % 3]
         jpeg, colour, obj, box, centre = _picture(rng)
         recs.append(dict(id=f"smoke-{i}", source=source, group=group, task=task, split="heldout" if heldout else "train",
                          licence="none (made up)", turns=turns_for(task, colour, obj, box, centre),

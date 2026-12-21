@@ -21,7 +21,8 @@ datasets/bridge_jpeg/
   reports/chunk-XXX.json        what P4 measured for each chunk
   meta/episode_table.parquet  splits.json  env_map.csv  stats.json
   meta/text_siglip2_base.npy  text_siglip2_base.parquet
-raw/image_text/                 P12 downloads: cauldron/<config>/*.parquet, sat/SAT_static.parquet, vg/*.zip, manifest.json
+raw/image_text/                 P12 downloads: cauldron/<config>/*.parquet, sat/SAT_static.parquet, vg/*.zip, manifest.json;
+                                robot_extra/{robopoint,refspatial,libero}/ and robot_extra/manifest.json (group F)
 datasets/bridge_latents/        P8: shards/shard-XXX.npy (float16 latents) and .parquet/.json, index.parquet, plan, report.json
 derived/imagetext/              P12 output: images/<task>.tar, records/<task>.parquet, reports/<task>.json,
                                 prep/vg_*.parquet, index.parquet (all records), manifest.json (licences, counts)
@@ -49,6 +50,14 @@ bash cluster/run-imagetext-pipeline.sh --p3 ID --p5 ID    # the Bridge part wait
 ```
 
 The chain is: P12 download → P12 build (an array of 98 tasks, 8 at a time); P3 and P5 → P12 Bridge; both → P12 check. All of it runs on CPUs only. The second-detector check of the Bridge boxes (P12 verify) runs after P12 Bridge as its own job on one 71 GB GPU slice; fetch its weights on the login machine first with `bash cluster/opi-data-p12-verify.sbatch --fetch`, then `sbatch cluster/opi-data-p12-verify.sbatch`.
+
+The large Bridge grounding set (about 2 million questions, docs/data.md D7) has its own three jobs, after P3, P4 and P5:
+
+```
+sbatch cluster/opi-data-p12-bridge-big.sbatch                    # CPU: build the shards
+J=$(sbatch --parsable cluster/opi-data-p12-verify-big.sbatch)    # GPU array on 11 GB cards: OWLv2 on the boxes
+sbatch --dependency=afterok:$J cluster/opi-data-p12-verify-big-merge.sbatch   # CPU: the checked shards into records/d7/
+```
 
 Any step also runs on its own from the repo root, for example `uv run stages/00-set-the-table/data/p3_join.py --sample`. Most steps have a test option (`--episodes`, `--only-present` or `--partial`) so the chain can be tried on a few episodes on a laptop.
 
@@ -83,9 +92,12 @@ The download goes through `huggingface_hub`. The IPEC copy is about 106,000 smal
 - `p12_build.py` turns each source into records, one task per Cauldron shard, one for SAT and one per 10,000 Visual Genome images. Every image is resized to 256 × 256 (a plain resize, no crop or padding) and stored as JPEG in one tar per task, as in the frame store. It keeps a fixed 1-in-83 slice of VQAv2 images apart as the held-out set of the stage-2a gate.
 - `p12_bridge.py` builds the Bridge grounding records (D7) from the ECoT boxes and gripper positions. The records point into the frame store, so no JPEG is copied. Checks: training records come only from `train` episodes and held-out ones only from `val`; every coordinate is on the 0–1000 grid; the gripper's pixel position correlates with the robot state; a sheet of 24 records with the answers drawn on the frames, for a person.
 - `p12_verify.py` checks every Bridge box question with a second detector, OWLv2, and drops the boxes it does not confirm: a box stays only if OWLv2 finds the named object with score at least 0.1 and overlap (IoU) at least 0.5. It runs in shards of 5,000 records on a GPU in bfloat16, resumes after an interruption, and keeps the raw detections, so `--merge-only --iou X --min-score Y` tries other thresholds in seconds. It writes `records/bridge_verified.parquet`, `reports/bridge_verify.json` (kept and dropped per object name, overlap and score histograms) and a sheet of 48 kept and 48 dropped boxes (`derived/checks/p12_verify_sheet.png`). The loader reads the verified file in place of the index's Bridge rows when it exists, so P12 check need not run again. `--fetch` downloads the pinned weights.
+- `p12_bridge_big.py` builds the large Bridge grounding set: about 2.3 million questions before the box check, in nine kinds (boxes, the gripper now and in 1 second, future traces and traces through the present, object lists, left or right, closer to the gripper, the next move), on every second frame of the `train` episodes, plus a held-out shard of 6,000 questions from `val`. It writes one shard per frame-store chunk under `records/bridge_big/` (records, plus a `.boxes.parquet` with every box a record relies on), `records/bridge_big/index.json` (the shard list) and a sheet of 45 records with the answers drawn (`derived/checks/p12_bridge_big_sheet.png`). A rerun skips finished shards. `p12_verify.py --set big` then checks the boxes, all object names of a frame in one detector pass, as an array over 11 GB cards, and its `--merge-only` run writes the checked training shards to `records/d7/`, which the image-text loader reads, and the held-out shard to `records/d7_heldout/`. `--mode track` checks only 3 frames per (episode, object) instead of every frame; `--simulate-track` reports what that rule would keep.
 - `p12_check.py` joins every table into `derived/imagetext/index.parquet`, marks as `excluded` any training image within 4 bits of a held-out VQAv2 image's hash (the same COCO photo appears in several sources), counts against the targets, runs the loader on 2,000 records and draws a sheet per group. The loader is `imagetext_loader.py`; like `loader.py`, it has no PyTorch in it.
 
-For a laptop test, `p12_download.py --sample 300` fetches only the first 300 rows of each source (by streaming Parquet batches and by HTTP range requests into the Visual Genome zips), in the same layout as the full download, and `p12_bridge.py --partial` and `p12_check.py --partial` skip the count checks. `p12_verify.py --max-records 400 --partial` checks 400 random box questions on a laptop's CPU or GPU.
+- `p12_robot_download.py` and `p12_robot_build.py` add group F, grounding on robot and simulated scenes that are not Bridge (docs/data.md, R18–R20 and P12, "Varied robot scenes"): RoboPoint's synthetic kitchens (part 00 of its `object_ref` and `region_ref` archives), RefSpatial's simulated tabletops, and LIBERO-90, whose segmentation masks give exact object boxes, gripper points and traces. The download (about 100.5 GB) only downloads, so it can run on a machine with internet and no spare CPUs. The build reads each image archive as a gzip stream without unpacking it, cuts it into shards of 10,000 images (LIBERO: 16 TFRecord files per shard, read by a small TFRecord parser of our own, so there is no TensorFlow), drops near-duplicate images by their hash, and skips finished shards on a rerun. It writes `reports/robot_extra.json` with every shard and the counts, and a sheet of 30 records with the answers drawn (`derived/checks/p12_robot_sheet.png`). `p12_check.py` adds the group-F shards to the index when that report exists. Job: `bash cluster/opi-data-p12-robot-extra.sbatch --fetch` on the login machine, then `sbatch cluster/opi-data-p12-robot-extra.sbatch`. The loader gives group F no weight until the stage-2b mix names it.
+
+For a laptop test, `p12_download.py --sample 300` fetches only the first 300 rows of each source (by streaming Parquet batches and by HTTP range requests into the Visual Genome zips), in the same layout as the full download, and `p12_bridge.py --partial` and `p12_check.py --partial` skip the count checks. `p12_verify.py --max-records 400 --partial` checks 400 random box questions on a laptop's CPU or GPU. `p12_bridge_big.py --partial` scales its targets down to the frames present, and `p12_verify.py --set big --max-episodes 150 --partial --workers 0 --simulate-track` checks the boxes of 150 episodes (on a Mac, reading workers hang, so use `--workers 0`).
 
 ## Choices that differ from docs/data.md
 
@@ -123,6 +135,21 @@ P12, on 300 rows of each web source and the 96-episode Bridge subset:
 | OWLv2 second detector, laptop GPU, 32-bit, batch 8 | 2.0 frames per second (200 episodes, 400 box questions) |
 | Box questions that pass the second detector (score ≥ 0.1, IoU ≥ 0.5) | 325 of 400 (81%); at score ≥ 0.05, 91%; at ≥ 0.2, 64%. The overlap cut matters little: 0.3 → 83%, 0.7 → 77% |
 | OWLv2 input prepared on the GPU against the reference processor | mean pixel difference 0.0003; top scores within 0.005 |
+| Large Bridge set, 420-episode test slice (381 `train`, 16 `val`) | 18,400 training records on 6,543 distinct frames (2.8 per frame) and 1,532 held-out ones, in 10 s with the ECoT file read |
+| OWLv2 with all names of a frame in one pass, laptop GPU, 32-bit | 1.91 frames per second at 1.74 names per frame, the same speed as one name per frame |
+| Large set, boxes that pass OWLv2 (150 episodes, 3,563 frame and name pairs) | 79.8%; records kept: box questions 78.5%, closer 66.7%, left or right 58.1% (both boxes must pass) |
+| Track mode (3 frames per episode and object) against checking every frame | runs 42% of the frames; on the boxes it does not run, 95.7% of what it keeps every-frame checking also keeps, and it loses 15% of what every-frame checking keeps |
+
+P12 group F, on `p12_robot_download.py --sample 500` (the full question files, the first 500 MB of each image archive and 8 of the 256 LIBERO files), 8 processes:
+
+| What | Result |
+|---|---|
+| Records built | RoboPoint 2,571 records (3,107 questions) on 2,571 images; RefSpatial 12,640 records (63,197 questions) on 6,320 images; LIBERO 1,394 records (2,456 questions) on 620 frames from 122 episodes. Every answer on the grid |
+| JPEG size at 256 × 256 | 23.0 KB RoboPoint, 21.8 KB RefSpatial, 14.5 KB LIBERO |
+| Near-duplicates dropped | RoboPoint none, RefSpatial 399 of 6,719 images (6%), LIBERO 257 of 877 frames (29%) |
+| Reading the question files | RoboPoint 25 s and about 4 GB of memory; RefSpatial 25 s and about 5 GB |
+| Build time | about 66 s for everything, including both question files |
+| Same scene and camera in RoboPoint | 14 of 15 such pairs in the object sample lie within 2 bits of each other, hence the cap of 4 per hash |
 
 P8, on 26 episodes (1,014 frames) of chunk 0, laptop GPU:
 
@@ -144,6 +171,6 @@ The loader speed with several worker processes is not meaningful on the laptop, 
 
 About 21 GB of downloads (11.7 GB of Bridge, 1.6 GB of labels, 8.6 GB of weights), plus about 43 GB for the frame store and its tables. The peak is about 64 GB; deleting the videos after P4 passes brings it to about 53 GB.
 
-P12 adds about 64 GB of downloads (46 GB of The Cauldron, 2.6 GB of SAT, 15.4 GB of Visual Genome) and about 12 GB of built image tars (estimated from the sample sizes above). Once P12 check passes, `raw/image_text/` can be deleted, which brings P12 down to about 12 GB.
+P12 adds about 64 GB of downloads (46 GB of The Cauldron, 2.6 GB of SAT, 15.4 GB of Visual Genome) and about 12 GB of built image tars (estimated from the sample sizes above). Once P12 check passes, `raw/image_text/` can be deleted, which brings P12 down to about 12 GB. Group F adds about 100.5 GB of downloads (76.5 GB RoboPoint, 6.2 GB RefSpatial, 17.7 GB LIBERO) and about 5.3 GB of built image tars; we suggest downloading it only after the R13–R17 downloads are gone, so the peak stays near the old one. The large Bridge grounding set adds under 0.5 GB: text only, its records point into the frame store.
 
 P8 adds about 0.5 GB of VAE weights and about 10.4 GB of latents.

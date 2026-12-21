@@ -6,10 +6,13 @@ pyarrow are imported inside the functions that use them.
 
 The record format. Every source is turned into the same table, one row per record:
   id            unique string, "<task>/<row>" (for example "vqav2-007/000123")
-  source        vqav2, aokvqa, visual7w, vsr, clevr, sat, localized_narratives, vg, bridge
-  group         A (Bridge grounding), B (Visual Genome), C (spatial), D (VQA), E (captions):
-                the five groups whose stage-2b sampling weights decisions.md sets
-  task          objects, box, point, trace (grounding); vqa, spatial, caption
+  source        vqav2, aokvqa, visual7w, vsr, clevr, sat, localized_narratives, vg, bridge,
+                robopoint, refspatial, libero
+  group         A (Bridge grounding), B (Visual Genome), C (spatial), D (VQA), E (captions),
+                F (grounding on varied robot and simulated scenes, p12_robot_build.py): the
+                groups whose stage-2b sampling weights decisions.md sets
+  task          objects, box, point, trace (grounding); vqa, spatial, caption. The larger Bridge set
+                (p12_bridge_big.py) adds point_1s, trace_path, left_right, closer and move
   split         train, heldout (the stage-2a gate), or excluded (left out, see p12_check.py)
   licence       short licence string of the annotations; the full statement is in manifest.json
   turns         list of {q, a}: one or more question-answer turns about the same image
@@ -38,6 +41,8 @@ the top-left corner, x to the right and y down.
   point   (x, y)
   trace   (x, y), (x, y), (x, y), (x, y), (x, y)   five points in time order
   several objects: one name per item, separated by ", "
+  relation  "left" or "right"; or the name of one of two objects
+  move      one ECoT move primitive, as in "move down, close gripper" or "stop"
 No new tokens are needed: these are ordinary text, so the word table can stay frozen.
 """
 from __future__ import annotations
@@ -88,7 +93,22 @@ SOURCES = {
     "localized_narratives": ("E", "caption", "CC BY 4.0", "COCO, Flickr30k, ADE20K, Open Images; each keeps its own terms", "google.github.io/localized-narratives"),
     "vg": ("B", None, "CC BY 4.0", "Visual Genome images (Flickr), CC BY 4.0", "homes.cs.washington.edu/~ranjay/visualgenome/about.html"),
     "bridge": ("A", None, "MIT (ECoT labels)", "BridgeData V2 frames, CC BY 4.0", "huggingface.co/datasets/Embodied-CoT/embodied_features_bridge (card)"),
+    "robopoint": ("F", "point", "Apache-2.0", "synthetic renders of procedural indoor scenes, Apache-2.0", "huggingface.co/datasets/wentao-yuan/robopoint-data (card)"),
+    "refspatial": ("F", "point", "Apache-2.0", "synthetic Blender renders of tabletop scenes, Apache-2.0", "huggingface.co/datasets/JingkunAn/RefSpatial (card)"),
+    "libero": ("F", None, "MIT", "LIBERO-90 simulator renders (LIBERO code MIT)", "huggingface.co/datasets/Embodied-CoT/embodied_features_and_demos_libero (card); github.com/Lifelong-Robot-Learning/LIBERO (licence)"),
 }
+
+# ---------- Varied robot scenes (group F, docs/data.md R18-R20) ----------
+# Their commits are pinned in common.REVISIONS.
+ROBOPOINT = "wentao-yuan/robopoint-data"
+REFSPATIAL = "JingkunAn/RefSpatial"
+LIBERO_ECOT = "Embodied-CoT/embodied_features_and_demos_libero"
+ROBOPOINT_JSON = "robopoint_1432k.json"
+# Parts taken of the three per kind (37.4 GB each). Each part continues the previous part's gzip
+# stream, so the parts taken must be the first ones; part 00 alone holds about a third of the images.
+ROBOPOINT_PARTS = {"object_ref": 1, "region_ref": 1}
+REFSPATIAL_FILES = ["Simulator/metadata.json", "Simulator/image/image.tar.gz"]
+LIBERO_DIR = "libero_lm_90/1.0.0"
 CAULDRON_NOTE = ("The Cauldron's prompts are CC BY 4.0; its card has no per-subset licence column and says each "
                  "subset keeps its source licence, so each source licence above was read upstream.")
 
@@ -98,6 +118,15 @@ Q_POINT = "Point to {}."
 Q_OBJECTS = "What objects are in the scene?"
 Q_GRIPPER = "Where is the gripper? Answer with a point."
 Q_TRACE = "Where will the gripper go next? Answer with five points."
+A_POINT = "Answer with a point."      # appended to a group-F pointing question with one point
+A_POINTS = "Answer with points."      # ... and with several
+# The larger Bridge grounding set (p12_bridge_big.py). Bridge runs at 5 frames a second, so 1 s is 5 frames.
+Q_GRIPPER_1S = "Where will the gripper be in 1 second? Answer with a point."
+Q_TRACE_PATH = ("Where was the gripper 0.8 seconds ago, and where will it be 0.8 seconds from now? "
+                "Answer with five points, 0.4 seconds apart.")
+Q_LEFT_RIGHT = "In the image, is the {} to the left or to the right of the {}? Answer with left or right."
+Q_CLOSER = "In the image, which is closer to the gripper, the {} or the {}? Answer with its name."
+Q_MOVE = "How will the robot move in the next 0.6 seconds? Answer with a move."
 
 
 # ---------- Boxes and points as text ----------

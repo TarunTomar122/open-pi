@@ -43,13 +43,13 @@ BUCKETS = {
     "spatial": dict(groups=("C",)),                                   # all of C (the old mixes)
     "vqa": dict(groups=("D",)),                                       # R13 VQAv2, R17 A-OKVQA and Visual7W
     "captions": dict(groups=("E",)),                                  # R14 Localized Narratives
-    "robot_grounding": dict(groups=("F",)),                           # varied robot and simulated scenes; no share yet
+    "robot_grounding": dict(groups=("F",)),                           # varied robot and simulated scenes (RoboPoint, RefSpatial, LIBERO)
 }
 # Shares of the draws. "2a" and "2b" are the defaults; the "-old" rows are the schedule of
 # 20 December 2026 (2a-old: every training record equally often, all groups).
 MIXES = {
     "2a": dict(bridge_grounding=0.40, vqa=0.30, captions=0.30),
-    "2b": dict(bridge_grounding=0.60, spatial_small=0.15, vqa=0.13, captions=0.12),
+    "2b": dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12),
     "2a-old": "records",
     "2b-old": dict(bridge_grounding=0.40, visual_genome=0.20, spatial=0.10, vqa=0.15, captions=0.15),
 }

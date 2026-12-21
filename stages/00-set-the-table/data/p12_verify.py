@@ -50,11 +50,26 @@ When every shard is done, it writes:
 imagetext_loader.ImageTextRecords reads bridge_verified.parquet in place of the Bridge rows of
 the index when the file exists, so p12_check.py does not need to run again.
 
+The large Bridge set (p12_bridge_big.py, --set big). Its box questions and its left/right and
+closer questions rely on boxes; every (frame, object name) pair they use is one check, and all
+checks of a frame go through the detector in one pass of the image encoder. Frame mode runs every
+such frame; track mode runs 3 frames per (episode, object) and carries the verdict to that
+object's other boxes when they overlap a passed box (see big_checks and track_verdict). A record
+is dropped if any box it relies on is dropped. The work is cut into parts of 4,000 frames, and a
+Slurm array splits the parts (--array-task, --array-size); a separate --merge-only run writes the
+checked training shards to derived/imagetext/records/d7/ (read by imagetext_loader) and the
+held-out shard to records/d7_heldout/, plus reports/bridge_big_verify.json and
+derived/checks/p12_verify_big_sheet.png. --simulate-track (frame mode) reports what track mode
+would have kept from the same detections.
+
 Run from the repo root:
   uv run stages/00-set-the-table/data/p12_verify.py --fetch          # once, with network: the weights
   uv run stages/00-set-the-table/data/p12_verify.py                  # all shards, then the merge
   uv run stages/00-set-the-table/data/p12_verify.py --merge-only --iou 0.5 --min-score 0.1
   uv run stages/00-set-the-table/data/p12_verify.py --max-records 48 --partial    # a laptop test
+  uv run stages/00-set-the-table/data/p12_verify.py --set big --plan-only        # frames to run, both modes
+  uv run stages/00-set-the-table/data/p12_verify.py --set big --array-task 0 --array-size 24
+  uv run stages/00-set-the-table/data/p12_verify.py --set big --merge-only --simulate-track
 """
 import argparse
 import collections
@@ -70,7 +85,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from common import REVISIONS, Checks, Paths, atomic_write_json, banner, n_cpus, write_parquet
-from imagetext import parse_box, stable_unit
+from imagetext import box_iou, parse_box, stable_unit
 
 DETECTOR = "google/owlv2-base-patch16-ensemble"
 PROMPT = "a photo of a {}"
@@ -173,16 +188,28 @@ class Detector:
         """For each frame, its own phrase and ECoT box (0-1000 grid). Returns per frame, highest
         score first, the top box and each box whose IoU with the ECoT box beats every box scored
         above it: boxes on the grid, scores and IoUs."""
+        return [r[0] for r in self.multi(frames, [[p] for p in phrases], [[b] for b in ecot_boxes])]
+
+    def multi(self, frames, phrases, ecot_boxes):
+        """Several phrases per frame in one pass of the image encoder, which costs nearly all the
+        time: phrases[k] and ecot_boxes[k] are the lists for frames[k]. Returns one list per frame,
+        one summary per phrase, as __call__ does."""
         import torch
-        text = self.proc.tokenizer([PROMPT.format(p) for p in phrases], padding="max_length", max_length=16,
-                                   truncation=True, return_tensors="pt").to(self.device)
+        B, Q = len(frames), max(len(p) for p in phrases)
+        texts = [PROMPT.format(p[q]) if q < len(p) else "" for p in phrases for q in range(Q)]
+        boxes = np.zeros((B, Q, 4), np.float32)
+        for k, bl in enumerate(ecot_boxes):
+            boxes[k, :len(bl)] = bl
+        text = self.proc.tokenizer(texts, padding="max_length", max_length=16, truncation=True,
+                                   return_tensors="pt").to(self.device)
         with torch.inference_mode():
             out = self.model(pixel_values=self.pixels(frames), input_ids=text["input_ids"],
                              attention_mask=text["attention_mask"])
-            score = out.logits[..., 0].float().sigmoid()                      # (B, patches): one query per frame
+            score = out.logits.float().sigmoid().permute(0, 2, 1).reshape(B * Q, -1)     # (B*Q, patches)
             cx, cy, w, h = out.pred_boxes.float().unbind(-1)
             det = torch.stack([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], -1).clamp(0, 1) * 1000
-            e = torch.as_tensor(np.asarray(ecot_boxes, np.float32), device=self.device)[:, None, :]
+            det = det[:, None].expand(-1, Q, -1, -1).reshape(B * Q, -1, 4)
+            e = torch.as_tensor(boxes.reshape(B * Q, 4), device=self.device)[:, None, :]
             ix = (torch.minimum(det[..., 2], e[..., 2]) - torch.maximum(det[..., 0], e[..., 0])).clamp(min=0)
             iy = (torch.minimum(det[..., 3], e[..., 3]) - torch.maximum(det[..., 1], e[..., 1])).clamp(min=0)
             inter = ix * iy
@@ -198,9 +225,10 @@ class Detector:
             front &= score >= KEEP_FLOOR
             front[:, 0] = True                                                  # always keep the top box
         score, iou, det, front, best_any = (v.cpu().numpy() for v in (score, iou, det, front, best_any))
-        return [dict(det_scores=score[k][front[k]].round(4).tolist(), det_ious=iou[k][front[k]].round(4).tolist(),
-                     det_boxes=det[k][front[k]].round().astype(int).tolist(), best_iou_any=round(float(best_any[k]), 4))
-                for k in range(len(frames))]
+        res = [dict(det_scores=score[k][front[k]].round(4).tolist(), det_ious=iou[k][front[k]].round(4).tolist(),
+                    det_boxes=det[k][front[k]].round().astype(int).tolist(), best_iou_any=round(float(best_any[k]), 4))
+               for k in range(B * Q)]
+        return [[res[k * Q + q] for q in range(len(phrases[k]))] for k in range(B)]
 
 
 def shard_schema():
@@ -349,6 +377,268 @@ def merge(paths: Paths, checks: Checks, boxes: pa.Table, shards: list, args, sec
     return report
 
 
+# ---------- The large Bridge set (p12_bridge_big.py): --set big ----------
+# The records live in shards; every box a record relies on (one for a box question, two for a
+# left/right or closer question) is a row of the shard's .boxes.parquet. A "check" is one (frame,
+# object name) pair: names are unique within a frame, so its box is fixed. All checks of one frame
+# go through OWLv2 together, so the cost is one image pass per frame.
+#   frame mode  every frame that holds a check is run.
+#   track mode  for each (episode, object name), only TRACK_FRAMES of its frames are run (first,
+#               middle, last); the object passes if most of them pass. Its other boxes keep that
+#               verdict only if they overlap (IoU >= PROP_IOU) the box of the nearest checked frame
+#               that passed, so a box on an object that has moved, or a box that jumped to another
+#               object, is dropped. In frame mode, --simulate-track computes what track mode would
+#               have kept from the same detections, which measures the rule.
+BIG_DIR = "bridge_big"
+TRACK_FRAMES = 3
+PROP_IOU = 0.5
+BIG_PART = 4000         # frames per part file
+
+
+def big_index(paths: Paths) -> dict:
+    return json.loads((paths.imagetext / "records" / BIG_DIR / "index.json").read_text())
+
+
+def big_checks(paths: Paths, index: dict, max_episodes: int | None):
+    """The box rows of every shard and the unique checks they need."""
+    parts = []
+    for sh in index["shards"]:
+        t = pq.read_table(paths.imagetext / sh["boxes"])
+        parts.append(t.append_column("shard", pa.array([sh["name"]] * t.num_rows, pa.string())))
+    rows = pa.concat_tables(parts)
+    if max_episodes:
+        eps = sorted(set(rows["episode"].to_pylist()), key=lambda e: stable_unit(f"verify-ep/{e}"))[:max_episodes]
+        rows = rows.filter(pc.is_in(rows["episode"], pa.array(eps, pa.int32())))
+    tar, off, phr = (rows[c].to_pylist() for c in ("image_tar", "image_offset", "phrase"))
+    row_check, ck = [], {}
+    for i, k in enumerate(zip(tar, off, phr)):
+        if k not in ck:
+            ck[k] = len(ck)
+        row_check.append(ck[k])
+    first = np.zeros(len(ck), np.int64)
+    first[np.array(row_check)[::-1]] = np.arange(len(row_check))[::-1]     # first row of every check
+    c = rows.take(pa.array(first)).select(["episode", "frame", "image_tar", "image_offset", "image_size", "phrase", "ecot_box"])
+    c = c.append_column("id", pa.array([f"{t}#{o}#{p}" for t, o, p in ck], pa.string()))
+    return rows, np.array(row_check, np.int64), c
+
+
+def track_choice(c: pa.Table) -> np.ndarray:
+    """Track mode: which checks are run (bool per check)."""
+    tracks = collections.defaultdict(list)
+    for i, (e, f, p) in enumerate(zip(c["episode"].to_pylist(), c["frame"].to_pylist(), c["phrase"].to_pylist())):
+        tracks[(e, p)].append((f, i))
+    run = np.zeros(c.num_rows, bool)
+    for items in tracks.values():
+        items.sort()
+        for k in sorted({0, len(items) // 2, len(items) - 1})[:TRACK_FRAMES]:
+            run[items[k][1]] = True
+    return run
+
+
+def frame_groups(c: pa.Table, run: np.ndarray):
+    """The frames to run: frame key -> check indices (all checks of a frame that holds a run check)."""
+    key = [f"{t}#{o}" for t, o in zip(c["image_tar"].to_pylist(), c["image_offset"].to_pylist())]
+    need = {key[i] for i in np.flatnonzero(run)}
+    groups = collections.defaultdict(list)
+    for i, k in enumerate(key):
+        if k in need:
+            groups[k].append(i)
+    order = sorted(groups, key=lambda k: stable_unit(f"verify/{k}"))
+    return [(k, groups[k]) for k in order]
+
+
+def big_part_path(paths: Paths, mode: str, k: int):
+    return paths.imagetext / "records" / "bridge_big_verify" / f"{mode}-part-{k:04d}.parquet"
+
+
+def big_part_done(paths, mode, k, want_ids) -> bool:
+    p = big_part_path(paths, mode, k)
+    return p.exists() and pq.read_table(p, columns=["id"])["id"].to_pylist() == want_ids
+
+
+def run_big_part(paths: Paths, det: Detector, c: pa.Table, groups, path, batch: int, workers: int):
+    import torch
+    ids, phrase, ecot = c["id"].to_pylist(), c["phrase"].to_pylist(), c["ecot_box"].to_pylist()
+    tar, off, size = c["image_tar"].to_pylist(), c["image_offset"].to_numpy(), c["image_size"].to_numpy()
+    first = [g[0] for _, g in groups]
+    frames = Frames(paths.root, [tar[i] for i in first], off[first], size[first])
+    dl = torch.utils.data.DataLoader(frames, batch_size=batch, num_workers=workers, collate_fn=list,
+                                     persistent_workers=False, prefetch_factor=4 if workers else None)
+    out_rows, k = [], 0
+    for imgs in dl:
+        gs = [g for _, g in groups[k:k + len(imgs)]]
+        res = det.multi(imgs, [[phrase[i] for i in g] for g in gs], [[ecot[i] for i in g] for g in gs])
+        for g, r in zip(gs, res):
+            for i, d in zip(g, r):
+                out_rows.append(dict(id=ids[i], phrase=phrase[i], ecot_box=ecot[i], **d))
+        k += len(imgs)
+    write_parquet(pa.Table.from_pylist(out_rows, schema=shard_schema()), path)
+
+
+def track_verdict(c: pa.Table, checked: dict, run: np.ndarray):
+    """Track mode: keep per check (True / False), from the verdicts of the run checks.
+    checked: check index -> keep, for run checks."""
+    tracks = collections.defaultdict(list)
+    for i, (e, f, p) in enumerate(zip(c["episode"].to_pylist(), c["frame"].to_pylist(), c["phrase"].to_pylist())):
+        tracks[(e, p)].append((f, i))
+    box = c["ecot_box"].to_pylist()
+    keep = np.zeros(c.num_rows, bool)
+    for items in tracks.values():
+        ran = [(f, i) for f, i in items if run[i] and i in checked]
+        passed = [(f, i) for f, i in ran if checked[i]]
+        track_ok = bool(ran) and 2 * len(passed) > len(ran)
+        for f, i in items:
+            if run[i] and i in checked:
+                keep[i] = checked[i]
+            elif track_ok:
+                _, ref = min(passed, key=lambda x: abs(x[0] - f))
+                keep[i] = box_iou(box[i], box[ref]) >= PROP_IOU
+    return keep
+
+
+def big_main(paths: Paths, checks: Checks, args):
+    index = big_index(paths)
+    rows, row_check, c = big_checks(paths, index, args.max_episodes)
+    run_frame = np.ones(c.num_rows, bool)
+    run_track = track_choice(c)
+    g_frame, g_track = frame_groups(c, run_frame), frame_groups(c, run_track)
+    checks.info("big set: box rows, checks (frame, name), and frames to run in each mode",
+                dict(box_rows=rows.num_rows, checks=c.num_rows, frames_frame_mode=len(g_frame),
+                     frames_track_mode=len(g_track), checks_per_frame=round(c.num_rows / max(1, len(g_frame)), 2)))
+    groups = g_frame if args.mode == "frame" else g_track
+    parts = [groups[k:k + args.shard_size] for k in range(0, len(groups), args.shard_size)]
+    ids = c["id"].to_pylist()
+    part_ids = [[ids[i] for _, g in p for i in g] for p in parts]
+    mine = [k for k in range(len(parts)) if k % args.array_size == args.array_task]
+    todo = [k for k in mine if not big_part_done(paths, args.mode, k, part_ids[k])]
+    print(f"{len(groups)} frames in {len(parts)} parts ({args.mode} mode); this task: {len(mine)} parts, {len(todo)} to run",
+          flush=True)
+    if args.plan_only:
+        checks.finish()
+        return
+    t0 = time.time()
+    if todo and not args.merge_only:
+        import torch
+        device = args.device or ("cuda" if torch.cuda.is_available() else
+                                 "mps" if torch.backends.mps.is_available() else "cpu")
+        det = Detector(paths, device)
+        workers = args.workers if args.workers is not None else max(0, n_cpus() - 1)
+        print(f"detector on {device} ({det.dtype}), batch {args.batch}, {workers} reading workers", flush=True)
+        n = 0
+        for k in todo:
+            ts = time.time()
+            run_big_part(paths, det, c, parts[k], big_part_path(paths, args.mode, k), args.batch, workers)
+            n += len(parts[k])
+            print(f"   part {k:04d}: {len(parts[k])} frames in {time.time() - ts:.0f} s "
+                  f"({len(parts[k]) / (time.time() - ts):.2f} frames per second)", flush=True)
+        checks.info("detector speed: frames a second (all names of a frame in one pass)",
+                    dict(frames=n, seconds=round(time.time() - t0, 1), per_second=round(n / (time.time() - t0), 2),
+                         device=device, batch=args.batch))
+    if args.array_size > 1 and not args.merge_only:
+        print("array task done; run --merge-only once every part is finished", flush=True)
+        checks.finish()
+        return
+    missing = [k for k in range(len(parts)) if not big_part_done(paths, args.mode, k, part_ids[k])]
+    if not checks.check("every part is finished", not missing, f"{len(parts) - len(missing)} of {len(parts)}"):
+        checks.finish()
+        return
+    big_merge(paths, checks, index, rows, row_check, c, parts, run_track, args)
+    checks.finish()
+
+
+def big_merge(paths, checks, index, rows, row_check, c, parts, run_track, args):
+    v = pa.concat_tables([pq.read_table(big_part_path(paths, args.mode, k)) for k in range(len(parts))])
+    pos = {i: k for k, i in enumerate(c["id"].to_pylist())}
+    vk = np.array([pos[i] for i in v["id"].to_pylist()])
+    ok = decide(v, args.iou, args.min_score)
+    checked = dict(zip(vk.tolist(), ok.tolist()))
+    if args.mode == "frame":
+        keep = np.zeros(c.num_rows, bool)
+        keep[vk] = ok
+        seen = np.zeros(c.num_rows, bool)
+        seen[vk] = True
+    else:
+        keep = track_verdict(c, checked, run_track)
+        seen = np.ones(c.num_rows, bool)
+    if not args.partial and args.mode == "frame":
+        checks.check("every check was run", seen.all(), int((~seen).sum()))
+    keep &= seen                         # an unchecked box (only in tests) is never kept
+
+    sim = None
+    if args.mode == "frame" and args.simulate_track:
+        sub = {i: k for i, k in checked.items() if run_track[i]}
+        tk = track_verdict(c, sub, run_track)
+        other = ~run_track
+        conf = dict(both_keep=int((tk & keep & other).sum()), track_only=int((tk & ~keep & other).sum()),
+                    frame_only=int((~tk & keep & other).sum()), both_drop=int((~tk & ~keep & other).sum()))
+        nk = conf["both_keep"] + conf["track_only"]
+        sim = dict(checks_not_run_in_track_mode=int(other.sum()), **conf,
+                   agreement=round((conf["both_keep"] + conf["both_drop"]) / max(1, int(other.sum())), 4),
+                   track_keep_share=round(float(tk[other].mean()), 4) if other.any() else None,
+                   frame_keep_share=round(float(keep[other].mean()), 4) if other.any() else None,
+                   track_kept_also_kept_by_frame=round(conf["both_keep"] / max(1, nk), 4),
+                   frame_kept_also_kept_by_track=round(conf["both_keep"] / max(1, conf["both_keep"] + conf["frame_only"]), 4),
+                   frames_track_mode=len(frame_groups(c, run_track)), frames_frame_mode=len(frame_groups(c, np.ones(c.num_rows, bool))))
+        checks.info("track mode simulated on the frame-mode detections (checks track mode does not run)", sim)
+
+    # Record verdicts: a record is dropped if any box it relies on is dropped.
+    row_ok = keep[row_check]
+    row_ids = np.array(rows["id"].to_pylist(), dtype=object)
+    bad = set(row_ids[~row_ok].tolist())
+    rec_pass = collections.defaultdict(lambda: [0, 0])          # kind -> [kept, checked], records whose boxes were all run
+    for rid in set(row_ids[seen[row_check]].tolist()) - set(row_ids[~seen[row_check]].tolist()):
+        rec_pass[rid.split("/")[1]][1] += 1
+        rec_pass[rid.split("/")[1]][0] += rid not in bad
+    rec_pass = {k: dict(kept=a, checked=n, share=round(a / n, 4)) for k, (a, n) in sorted(rec_pass.items())}
+    checks.info("records that rely on boxes: kept share, per kind", rec_pass)
+    tested = set(rows["id"].to_pylist())
+    files, by_task = [], collections.Counter()
+    before = collections.Counter()
+    for sh in index["shards"]:
+        t = pq.read_table(paths.imagetext / sh["records"])
+        tid, task, split = t["id"].to_pylist(), t["task"].to_pylist(), t["split"].to_pylist()
+        before.update(f"{s}/{k}" for s, k in zip(split, task))
+        m = np.array([i not in bad for i in tid], bool)
+        if args.max_episodes:          # a test: keep only records whose boxes were all checked
+            m &= np.array([(k not in ("box", "left_right", "closer")) or i in tested for i, k in zip(tid, task)], bool)
+        out = t.filter(pa.array(m))
+        # Training shards go to records/d7/, which imagetext_loader reads. The held-out shard goes
+        # beside it, out of that glob: the stage-2a gate reads only the index's held-out rows, so a
+        # baseline and a later gate score the same questions; a new gate can read this file on purpose.
+        sub = "d7_heldout" if sh["name"] == "heldout" else "d7"
+        name = "bridge-big-" + ("heldout" if sh["name"] == "heldout" else f"train-{sh['name'].split('-')[1]}")
+        write_parquet(out, paths.imagetext / "records" / sub / f"{name}.parquet")
+        files.append(f"records/{sub}/{name}.parquet")
+        by_task.update(f"{s}/{k}" for s, k in zip(out["split"].to_pylist(), out["task"].to_pylist()))
+    index["verified"] = dict(mode=args.mode, iou=args.iou, min_score=args.min_score, detector=DETECTOR,
+                             revision=REVISIONS[DETECTOR], files=files, by_split_and_kind=dict(sorted(by_task.items())))
+    atomic_write_json(paths.imagetext / "records" / BIG_DIR / "index.json", index)
+
+    phr = c["phrase"].to_pylist()
+    per_phrase = collections.defaultdict(lambda: dict(kept=0, dropped=0))
+    for i in np.flatnonzero(seen):
+        per_phrase[phr[i]]["kept" if keep[i] else "dropped"] += 1
+    for d in per_phrase.values():
+        d["kept_share"] = round(d["kept"] / max(1, d["kept"] + d["dropped"]), 3)
+    report = dict(detector=DETECTOR, revision=REVISIONS[DETECTOR], prompt=PROMPT, mode=args.mode, iou=args.iou,
+                  min_score=args.min_score, checks=c.num_rows, checks_run=len(v), kept=int(keep.sum()),
+                  kept_share=round(float(keep[seen].mean()), 4) if seen.any() else None,
+                  track_simulation=sim, record_pass=rec_pass, records_before=dict(sorted(before.items())),
+                  records_after=dict(sorted(by_task.items())), files=files,
+                  by_phrase=dict(sorted(per_phrase.items(), key=lambda kv: -(kv[1]["kept"] + kv[1]["dropped"]))[:300]))
+    atomic_write_json(paths.imagetext / "reports" / "bridge_big_verify.json", report)
+    checks.info("checks kept", dict(checks=c.num_rows, run=len(v), kept=report["kept"], kept_share=report["kept_share"]))
+    checks.info("records before / after, per split and kind",
+                {k: [before[k], by_task.get(k, 0)] for k in sorted(before)})
+    boxes = c.select(["id", "image_tar", "image_offset", "image_size"])
+    vv = v.take(pa.array(np.argsort(vk)))
+    n = draw_sheet(paths, boxes, vv, ok[np.argsort(vk)], args.min_score, paths.checks / "p12_verify_big_sheet.png",
+                   seed=args.sheet_seed)
+    checks.look("p12_verify_big_sheet.png", f"{n} checked boxes of the large set, kept first (green), then dropped (red); "
+                "blue = the detector's best-matching box")
+    print(json.dumps({k: report[k] for k in ("checks", "checks_run", "kept", "kept_share")}))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--fetch", action="store_true", help="download the detector weights and stop (needs network)")
@@ -362,12 +652,27 @@ def main():
     ap.add_argument("--sheet-seed", type=int, default=SEED, help="which random records the sheet shows")
     ap.add_argument("--device", default=None, help="cuda, mps or cpu (default: the best available)")
     ap.add_argument("--partial", action="store_true", help="for tests: skip the count checks")
+    ap.add_argument("--set", choices=("d7", "big"), default="d7",
+                    help="d7: records/bridge.parquet (p12_bridge.py); big: the shards of p12_bridge_big.py")
+    ap.add_argument("--mode", choices=("frame", "track"), default="frame",
+                    help="big only: run every frame, or a few frames per (episode, object)")
+    ap.add_argument("--simulate-track", action="store_true", help="big, frame mode: also report what track mode keeps")
+    ap.add_argument("--max-episodes", type=int, default=None, help="big, for tests: check only this many episodes")
+    ap.add_argument("--plan-only", action="store_true", help="big: count checks and frames, run nothing")
+    ap.add_argument("--array-task", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_ID", 0)),
+                    help="big: run the parts k with k mod array-size = array-task")
+    ap.add_argument("--array-size", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_COUNT", 1)))
     args = ap.parse_args()
     paths = Paths()
     if args.fetch:
         fetch(paths)
         return
     banner("P12 verify Bridge boxes", paths)
+    if args.set == "big":
+        if args.shard_size == SHARD_SIZE:
+            args.shard_size = BIG_PART
+        tag = "" if args.array_size == 1 else f"_{args.array_task:02d}"
+        return big_main(paths, Checks("p12_verify_big", paths, out_name=f"p12_verify_big{tag}"), args)
     checks = Checks("p12_verify", paths)
     boxes = box_records(paths)
     shards = plan(boxes, args.max_records, args.shard_size)
