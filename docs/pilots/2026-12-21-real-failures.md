@@ -92,6 +92,7 @@ Both fit well within the 400 GB reserve. One thing matters for order: `droid_fai
 
 ## 7. Open questions
 
+- **SOAR has only one outcome.** With its success split dropped, every SOAR frame is a failure, so V could learn "SOAR's lab = failure" instead of watching the robot. The pooled real AUROC (`value_real_auroc`) rewards that shortcut, because it compares SOAR's failures with other datasets' successes. So we judge the value expert on `value_auroc_franka_droid`, where successes and failures come from the same robots and rooms (target above 0.8), and read the pooled number only next to it. The real fix is a re-judged set of SOAR successes; until then, a high pooled score on its own proves nothing.
 - **SOAR's licence.** The data states none. We attribute it and never redistribute it, but the weights we publish would be trained on it. Should we ask the authors first, or keep SOAR behind `OPI_V2_FAILURES=off` until they answer?
 - **DROID's category tasks.** 74% of matched failures carry only a GUI category. A VLM pass over their first and last frames, with the category as a hint, could name the real task. That would take DROID's failures from about 2,850 to about 15,000. Until then, the free-text 19% may be a biased slice.
 - **Reasoning labels.** Failures carry no reasoning text. If only successes ever do, the presence of reasoning tokens could itself hint at success. The model side does give failure samples no reasoning, but so do many successes outside Bridge. It's worth an AUROC check split by "has reasoning".
