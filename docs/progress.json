@@ -637,7 +637,7 @@
                 ],
                 [
                   "speed",
-                  "~100 chains per hour"
+                  "about 300 chains an hour (48 requests at once)"
                 ],
                 [
                   "fallback",
@@ -651,8 +651,8 @@
               "pass": "labels done and checked before v2 starts on day 8"
             },
             "status": "now",
-            "progress": 0.05,
-            "status_note": "first batch running"
+            "progress": 0.02,
+            "status_note": "first batch a third done, about 300 chains an hour"
           },
           {
             "k": "dt",
