@@ -143,7 +143,7 @@
       <tr style="--c:var(--voice)"><td><b>Bridge reasoning</b> (ours, to be published on Hugging Face)<span class="d">π1-format text for chains of Bridge clips, written by Claude Sonnet, with coordinates from our object detector</span></td><td>WidowX</td><td>a 100-clip pilot first</td><td>To keep a memory of the plan, check the last step, pick the next one and describe the motion (stage 4).</td><td><span class="run no">maybe v1</span><span class="run v2">v2</span></td><td>open; set when we publish</td></tr>
 
       <tr class="grp" style="--c:var(--judge)"><td colspan="6">Simulator data <small>practice tasks only, kept apart from the test scenes</small></td></tr>
-      <tr style="--c:var(--judge)"><td><b>Practice runs</b> (ours)<span class="d">v1 models trying practice tasks in the simulator, with each try marked as a success or a failure</span></td><td>WidowX (simulated)</td><td>about 2,400 runs</td><td>How good each moment and each action is, for the value expert (stage 5).</td><td><span class="run v2">v2</span></td><td>sim assets: sources disagree; we treat them as non-commercial for now</td></tr>
+      <tr style="--c:var(--judge)"><td><b>Practice runs</b> (ours)<span class="d">v1 models trying practice tasks in the simulator, with each try marked as a success or a failure</span></td><td>WidowX (simulated)</td><td>about 2,400 runs</td><td>How good each moment and each action is, for the value expert (stage 5).</td><td><span class="run v2">v2</span></td><td>our own recordings; the sim assets themselves stay unshared</td></tr>
       <tr style="--c:var(--judge)"><td><b>Scripted long demos</b> (ours)<span class="d">long multi-step demonstrations from a script in our ManiSkill fork</span></td><td>WidowX (simulated)</td><td>—</td><td>More long tasks with known good moves.</td><td><span class="run v2">v2</span></td><td>as above</td></tr>
     </tbody>
   </table>
@@ -156,7 +156,7 @@
     <h4>Why the mix looks like this</h4>
     <p>Robot-scene questions get the largest share of the image-text mix, because published work finds that boxes, points and gripper paths on robot images raise control scores, at the scale of millions of questions (on SimplerEnv WidowX, ST4VLA went from 54.9% to 73.1%). Questions about everyday photos help control little, so they stay a smaller share that keeps the language model reading and writing well.</p>
     <p>For robot data, a broad mix of robots followed by a Bridge-heavy finish beats Bridge alone: on a real WidowX, Octo trained on Bridge only reached 43%, and on the mix 83%, and RoboVLMs found that pretraining on a mix and then on Bridge beats training on both at once.</p>
-    <p>We only take datasets with permissive licences, so our code stays Apache-2.0 and our weights stay fully open. That rules out non-commercial and no-derivatives sets such as AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T. One question stays open: the sources disagree about the simulator's assets, so until the maintainers clarify, we treat them as non-commercial.</p>
+    <p>We only take datasets with permissive licences, so our code stays Apache-2.0 and our weights stay fully open. That rules out non-commercial and no-derivatives sets such as AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T. The simulator's scene assets have unclear licences. We train only on practice runs we record ourselves, never share the asset files, and say so in the model card.</p>
   </div>
 
   <section id="flow">
