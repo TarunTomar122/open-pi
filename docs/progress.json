@@ -278,7 +278,7 @@
           "weight": 3,
           "status": "doing",
           "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. 4,184 of 15,024 sequences are done so far, and 92% of the replies pass our checks after one retry. It runs at about 400 sequences an hour, 48 requests at once.",
-          "progress": 0.57
+          "progress": 0.62
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -717,8 +717,8 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "progress": 0.57,
-            "status_note": "8,552 of 15,024 done"
+            "progress": 0.62,
+            "status_note": "9,284 of 15,024 done"
           },
           {
             "k": "dt",
