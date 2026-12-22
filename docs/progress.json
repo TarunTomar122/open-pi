@@ -473,7 +473,8 @@
                   "boxes 69% (2% before), questions 59% (43% before)"
                 ]
               ],
-              "pass": "passed: both scores rose well past the step-400 baseline, and both fall when the picture is swapped"
+              "pass": "passed: both scores rose well past the step-400 baseline, and both fall when the picture is swapped",
+              "text": "We joined SigLIP 2 to the text-only Qwen3 through a new projector and trained them on picture questions, so the language model learned to see. Done: it boxes 69% of objects well and answers 59% of questions."
             },
             "status": "done",
             "status_note": "2,000 steps in 7 h 40 min on one 48 GB card; gate passed on 22 Dec"
@@ -517,9 +518,7 @@
                 ]
               ],
               "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k",
-              "text": "The 2a model learns to move the arm: an action expert reads Qwen3's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score.",
-              "arch": "base",
-              "arch_stage": 2
+              "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
             "status_note": "running since 04:52 on 22 Dec on one 80 GB card, about a day for the first 5,000 steps",
@@ -555,7 +554,8 @@
                   "no video at run time, same speed"
                 ]
               ],
-              "pass": "same or better SimplerEnv score than 2b at the same step count"
+              "pass": "same or better SimplerEnv score than 2b at the same step count",
+              "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "todo"
           },
@@ -589,7 +589,8 @@
                   "SimplerEnv, WidowX tasks"
                 ]
               ],
-              "pass": "enough wins and fails on each task to train a value head on"
+              "pass": "enough wins and fails on each task to train a value head on",
+              "text": "The best v1 model plays our practice scenes in the simulator. Every win and every fail becomes training data for the value model."
             },
             "status": "todo"
           }
@@ -636,7 +637,8 @@
                   "~1.9× 2b, micro-batch 32"
                 ]
               ],
-              "pass": "beats v1 on the WidowX tasks and does not fall apart on the other robots"
+              "pass": "beats v1 on the WidowX tasks and does not fall apart on the other robots",
+              "text": "One run trains everything from the 2a checkpoint: several robots, the last 5 frames as memory, plans and thoughts in words, future frames and a value model."
             },
             "status": "todo"
           },
@@ -670,7 +672,8 @@
                   "Apache 2.0"
                 ]
               ],
-              "pass": "every checkpoint scored and uploaded"
+              "pass": "every checkpoint scored and uploaded",
+              "text": "Every final model from both runs takes the full simulator test, and we publish the result of every episode."
             },
             "status": "todo"
           }
@@ -709,7 +712,8 @@
                   "format check and re-check of each reply"
                 ]
               ],
-              "pass": "labels done and checked before v2 starts on day 8"
+              "pass": "labels done and checked before v2 starts on day 8",
+              "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
             "progress": 0.28,
@@ -745,7 +749,8 @@
                   "one shared tokenizer, refit on all robots"
                 ]
               ],
-              "pass": "packed, stats computed and loader tested before day 8"
+              "pass": "packed, stats computed and loader tested before day 8",
+              "text": "Robot data from Google, Franka and SO-100 arms joins Bridge, so v2 learns from several robots and cameras."
             },
             "status": "ready",
             "status_note": "the GPU machine is here; the download starts once 2b is past step 500–1,000"

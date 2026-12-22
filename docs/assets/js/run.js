@@ -167,6 +167,8 @@
       drawers.push(function () { OpiChart.line(c2, { label: "learning rate over training steps", xMax: xMax, series: [{ name: "learning rate", points: lr, color: C.lr }] }); });
     }
 
+    wrap.appendChild(c3.parentNode);     // the simulator chart goes last
+
     // per-task table for the latest practice checkpoint
     var last = M.filter(function (m) { return m.eval && m.eval.tasks; }).pop();
     if (last) {

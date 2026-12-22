@@ -248,6 +248,8 @@ footer { padding: 54px 0 70px; color: var(--accent-light); font-style: italic; f
 .archsvg .ab.later rect { fill: none; stroke-dasharray: 4 3; }
 .archsvg .ab.later text { fill: var(--accent-light); }
 .archsvg .ab.on rect { fill: rgba(154,91,46,.08); stroke: var(--hl); stroke-width: 1.8; }
+.archsvg .ab.new rect { fill: rgba(154,91,46,.22); }
+.archsvg .ab.io.new rect { stroke: var(--hl); stroke-width: 1.6; }
 .archsvg .t { font-family: "Cormorant Garamond", Georgia, serif; font-weight: 600; font-size: 16px; fill: var(--ink); }
 .archsvg .s { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 12.5px; fill: var(--ink-soft); }
 .archsvg .k { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 11.5px; fill: var(--hl); }

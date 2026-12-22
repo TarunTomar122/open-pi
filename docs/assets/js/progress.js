@@ -227,11 +227,10 @@
       var sw = { done: "done", now: "running now", next: "next up", ready: "ready", todo: "not started" }[x.status || "todo"];
       t.appendChild(el("span", "chip st st-" + (x.status || "todo"), sw + (x.status_note ? " · " + x.status_note : "")));
       panel.appendChild(t);
-      if (dt.arch && window.OpiArch) {     // the model diagram and a line or two say it better than the specs
-        var L = OpiArch.LAYOUTS[dt.arch];
+      if (dt.text && window.OpiArch) {     // the growing model diagram and a line or two say it better than the specs
         var fig = el("figure", "parch");
-        fig.appendChild(OpiArch.svg(L, dt.arch_highlight || L.stage[dt.arch_stage] || []));
-        fig.appendChild(el("figcaption", "cap", OpiArch.caption(L)));
+        fig.appendChild(OpiArch.plan(x.k));
+        fig.appendChild(el("figcaption", "cap", OpiArch.planCaption(x.k)));
         panel.appendChild(fig);
         if (dt.text) panel.appendChild(el("p", "pd", dt.text));
         requestAnimationFrame(draw);
