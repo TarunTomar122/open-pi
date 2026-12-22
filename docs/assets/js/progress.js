@@ -227,12 +227,11 @@
       var sw = { done: "done", now: "running now", next: "next up", ready: "ready", todo: "not started" }[x.status || "todo"];
       t.appendChild(el("span", "chip st st-" + (x.status || "todo"), sw + (x.status_note ? " · " + x.status_note : "")));
       panel.appendChild(t);
-      if (dt.img) {     // a picture and a line or two say it better than the specs
-        var fig = el("figure", "pimg");
-        var im = document.createElement("img");
-        im.src = dt.img; im.alt = dt.img_alt || ""; im.loading = "lazy";
-        im.addEventListener("load", function () { requestAnimationFrame(draw); });
-        fig.appendChild(im);
+      if (dt.arch && window.OpiArch) {     // the model diagram and a line or two say it better than the specs
+        var L = OpiArch.LAYOUTS[dt.arch];
+        var fig = el("figure", "parch");
+        fig.appendChild(OpiArch.svg(L, dt.arch_highlight || L.stage[dt.arch_stage] || []));
+        fig.appendChild(el("figcaption", "cap", OpiArch.caption(L)));
         panel.appendChild(fig);
         if (dt.text) panel.appendChild(el("p", "pd", dt.text));
         requestAnimationFrame(draw);
