@@ -507,11 +507,13 @@ def test_eval_ema():
     assert torch.allclose(e3.shadow[name], m3, atol=1e-6) and e3.updates == 2
     assert "lm.hf.model.embed_tokens.weight" not in e1.shadow
     # through train.py: straight, and stopped at step 4 and resumed
-    _, out_a, _ = smoke_run(f"s2b-{LM}-ema-straight", ["--init", "none", "--val-every", "0"])
+    _, out_a, _ = smoke_run(f"s2b-{LM}-ema-straight", ["--init", "none", "--val-every", "0", "--keep-weights-at", "4"])
     smoke_run(f"s2b-{LM}-ema-resumed", ["--init", "none", "--val-every", "0", "--stop-at", "4"])
     mid = torch.load(V.REPO / "outputs" / "smoke" / f"s2b-{LM}-ema-resumed" / "ckpt" / "latest.pt", map_location="cpu",
                      weights_only=False)
     assert mid["step"] == 4 and mid["eval_ema"]["updates"] == 4
+    kept = torch.load(out_a / "weights-step000004.pt", map_location="cpu", weights_only=False)     # --keep-weights-at 4
+    assert kept["step"] == 4 and same_weights(kept["model"], mid["model"]) and kept["ema_info"]["updates"] == 4
     _, out_b, _ = smoke_run(f"s2b-{LM}-ema-resumed", ["--init", "none", "--val-every", "0"])
     ka = torch.load(out_a / "final.pt", map_location="cpu", weights_only=False)
     kb = torch.load(out_b / "final.pt", map_location="cpu", weights_only=False)

@@ -745,6 +745,8 @@ def parse_args(argv=None):
     ap.add_argument("--examples", type=int, default=3)
     ap.add_argument("--sample-steps", type=int, default=10)
     ap.add_argument("--ckpt-every-min", type=float, default=60)
+    ap.add_argument("--keep-weights-at", type=int, nargs="*", default=[],
+                    help="also keep the weights of these steps (weights-stepNNNNNN.pt), for simulator checks during the run")
     ap.add_argument("--max-hours", type=float, default=0)
     ap.add_argument("--stop-at", type=int, default=0, help="save and stop at this step (resume tests)")
     ap.add_argument("--overfit", type=int, default=0, help="train on this many fixed examples per stream")
@@ -1197,6 +1199,13 @@ def main(argv=None):
         log.log(at, gate_baseline=G.gate_metrics(gr))
         print(f"[baseline {at}] {G.summary(gr)} | wrote {baseline_json}", flush=True)
 
+    def keep_weights(at):
+        """Weights only (with the evaluation EMA), as in final.pt, for sim_server.py: latest.pt is overwritten."""
+        path = out / f"weights-step{at:06d}.pt"
+        save_checkpoint(path, dict(model=vla.state_dict(), step=at, args=vars(a), params=counts, starts_from=starts_from,
+                                   **(dict(ema=ema.shadow, ema_info=ema.info()) if ema is not None else {})))
+        print(f"kept the weights of step {at} in {path}", flush=True)
+
     print(f"== stage {a.stage} | {a.lm} | run {a.run_id} | {device}, {precision}, batch {a.batch} "
           f"({a.batch // a.micro_batch} x {a.micro_batch}), text batch {a.text_batch} ({a.text_batch // a.text_micro_batch} x "
           f"{a.text_micro_batch}) every {a.text_every} step(s), weight {a.text_weight:g}, mix {a.mix} | ViT head weight "
@@ -1383,6 +1392,9 @@ def main(argv=None):
                 sums = {k: 0.0 for k in sums}
             if not a.overfit and a.val_every and (step % a.val_every == 0 or step == a.steps):
                 run_validation(step)
+                t_log = time.time()
+            if step in a.keep_weights_at and step < a.steps:
+                keep_weights(step)
                 t_log = time.time()
             if time.time() - last_ckpt > a.ckpt_every_min * 60:
                 checkpoint(step)
