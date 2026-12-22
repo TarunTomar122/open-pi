@@ -217,7 +217,7 @@
           "weight": 3,
           "status": "doing",
           "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.67
+          "progress": 0.7
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -257,7 +257,7 @@
           "name": "Rerun stage 2b from the same starting point with video added (part of v1), rather than bolting it onto the finished model.",
           "weight": 3,
           "status": "doing",
-          "progress": 0.01,
+          "progress": 0.03,
           "note": "A spare 71 GB GPU slice opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. The pilot passed (no NaNs, memory fits), and training started at 16:41."
         },
         {
@@ -524,8 +524,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "step 3,350 of 5,000; first grasps at step 2,000",
-            "progress": 0.67
+            "status_note": "step 3,500 of 5,000; first grasps at step 2,000",
+            "progress": 0.7
           },
           {
             "k": "ro",
@@ -603,8 +603,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.0,
-            "status_note": "pilot passed; training started 16:41"
+            "progress": 0.03,
+            "status_note": "step 125 of 5,000"
           }
         ]
       },
