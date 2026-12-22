@@ -49,7 +49,7 @@
           "weight": 1,
           "status": "done",
           "date": "2026-12-20",
-          "note": "5,000 training steps take about 1.3 hours on a 71 GB GPU slice, or 3.3 hours on a 48 GB card. Splitting one run over several cards does not work yet."
+          "note": "5,000 training steps take about 1.3 hours on a large card, or 3.3 hours on a 48 GB card. Splitting one run over several cards does not work yet."
         },
         {
           "name": "Built a publisher that sends live training charts to this site.",
@@ -258,7 +258,7 @@
           "weight": 3,
           "status": "doing",
           "progress": 0.06,
-          "note": "A spare 71 GB GPU slice opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. The pilot passed (no NaNs, memory fits), and training started at 16:41."
+          "note": "A second card opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. The pilot passed (no NaNs, memory fits), and training started at 16:41."
         },
         {
           "name": "Compare it with plain 2b in the simulator, including harder scenes, and write the stage 3 note.",
@@ -566,7 +566,7 @@
         "gpu": true
       },
       {
-        "label": "GPU · run v1 · second card (71 GB slice), alongside 2b",
+        "label": "GPU · run v1 · second card, alongside 2b",
         "gpu": true,
         "blocks": [
           {
