@@ -384,6 +384,8 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 #progress .plan .k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); padding-top: 3px; }
 #progress .plan-panel .pass { margin-top: 12px; padding: 9px 14px; background: var(--paper-soft); border-radius: 6px; color: var(--ink); line-height: 1.4; }
 #progress .plan-panel .pass .k { margin-right: 10px; }
+#progress .plan-panel .pimg { margin: 14px 0 10px; }
+#progress .plan-panel .pimg img { display: block; width: 100%; max-width: 650px; height: auto; aspect-ratio: auto; object-fit: contain; box-sizing: border-box; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; padding: 10px; }
 #progress .plan-hint { font-style: italic; font-size: 15px; color: var(--accent-light); margin-top: 10px; }
 #progress .plan-panel .pd.fw { display: grid; grid-template-columns: 112px 1fr; gap: 10px; margin: 6px 0; }
 #progress .plan-panel .pd.fw + .kv { margin-top: 12px; }

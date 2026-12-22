@@ -516,7 +516,10 @@
                   "swap the instruction or image, actions must change"
                 ]
               ],
-              "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k"
+              "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k",
+              "img": "assets/plan/2b-model.png",
+              "img_alt": "The 2b model: camera into SigLIP 2 and a projector, then Qwen3 1.7B with the prompt; a wall separates it from the 0.44B action expert that outputs 8 moves; the FAST codes and a ViT head are used in training only.",
+              "text": "The 2a model learns to move the arm: an action expert reads Qwen3's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
             "status_note": "running since 04:52 on 22 Dec on one 80 GB card, about a day for the first 5,000 steps",
