@@ -217,7 +217,7 @@
           "weight": 3,
           "status": "doing",
           "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.63
+          "progress": 0.67
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -258,7 +258,7 @@
           "weight": 3,
           "status": "doing",
           "progress": 0.01,
-          "note": "A spare 71 GB GPU slice opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. A short pilot checks memory, speed and resume first."
+          "note": "A spare 71 GB GPU slice opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. The pilot passed (no NaNs, memory fits), and training started at 16:41."
         },
         {
           "name": "Compare it with plain 2b in the simulator, including harder scenes, and write the stage 3 note.",
@@ -524,8 +524,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "step 3,150 of 5,000; first grasps at step 2,000",
-            "progress": 0.63
+            "status_note": "step 3,350 of 5,000; first grasps at step 2,000",
+            "progress": 0.67
           },
           {
             "k": "ro",
@@ -604,7 +604,7 @@
             },
             "status": "now",
             "progress": 0.0,
-            "status_note": "pilot running on a second card"
+            "status_note": "pilot passed; training started 16:41"
           }
         ]
       },
