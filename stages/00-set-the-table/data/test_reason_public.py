@@ -144,7 +144,7 @@ def all_text(rows) -> str:
 
 def test_redact(root):
     dst = root.root / "derived" / "reason_public"
-    stats = rp.build_export(root, "off", dst)
+    stats = rp.build_export(root, "off", dst, min_words=4)   # the fixtures use short steering phrases
     files, rows = read_export(dst)
 
     # Only the public columns, and only the chains with a valid reply.
@@ -197,7 +197,7 @@ def test_redact(root):
 
 def test_drop(root):
     dst = root.root / "derived" / "reason_public"
-    stats = rp.build_export(root, "off", dst, on_match="drop")
+    stats = rp.build_export(root, "off", dst, on_match="drop", min_words=4)
     _, rows = read_export(dst)
     assert {r["chain_id"] for r in rows} == {"c000020"}
     assert stats["steering_check"]["handled"] == dict(action="drop", chains_dropped=1, rows_dropped=5)
