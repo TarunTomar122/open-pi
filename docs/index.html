@@ -429,7 +429,14 @@
       var txt = cur === "v1" ? (dt.text || "") : (s.note ? s.note.charAt(0).toUpperCase() + s.note.slice(1) + "." : "");
       if (cur === "v1" && b.status_note) txt += " Right now: " + b.status_note + ".";
       detail.appendChild(el("p", null, txt));
-      if (window.OpiArch) { var fig = el("div", "figscroll"); fig.appendChild(window.OpiArch.plan(s.k)); detail.appendChild(fig); detail.appendChild(el("p", "cap", window.OpiArch.planCaption(s.k))); }
+      if (window.OpiArch) {
+        var fig = el("div", "figscroll"); fig.appendChild(window.OpiArch.plan(s.k)); detail.appendChild(fig);
+        var cap = el("p", "cap", window.OpiArch.planCaption(s.k)); detail.appendChild(cap);
+        if (cur === "v2") [fig, cap].forEach(function (root) {   // v2 swaps Qwen3-1.7B for Qwen3-4B or 8B
+          var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
+          while ((n = w.nextNode())) n.nodeValue = n.nodeValue.replace(/about 1\.72B/g, "about 4B or 8B").replace(/Qwen3-1\.7B-Base/g, "Qwen3-4B or 8B (Base)").replace(/Qwen3-1\.7B/g, "Qwen3-4B or 8B").replace(/about 2\.5B parameters/g, "about 5B or 9B parameters");
+        });
+      }
     }
     show(pick);
     var two = el("div", "two");
