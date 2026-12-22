@@ -528,8 +528,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "step 5,000 reached; boxes 77% on held-out questions; first simulator score next",
-            "progress": 0.95,
+            "status_note": "first simulator score at step 5,000: 7% success on 8 practice tasks, and it grabs the right object in about a third of tries; training on toward 30,000",
+            "progress": 0.2,
             "name": "2b · learn to act"
           },
           {
@@ -609,8 +609,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.2,
-            "status_note": "step 1,000 of 5,000; it now predicts the next frame better than copying it",
+            "progress": 0.4,
+            "status_note": "step 2,000 of 5,000; ahead of 2b at the same step, and it predicts the next frame twice as well as copying it",
             "name": "3 · imagine the future (video)"
           }
         ]
