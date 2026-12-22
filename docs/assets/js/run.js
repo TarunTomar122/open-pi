@@ -129,7 +129,7 @@
     var showTest = d.status.status === "done" && test.length;
     var legend = [{ name: "practice layouts", color: C.practice }];
     if (showTest) legend.push({ name: "test", color: C.test });
-    var c3 = panel("Simulator success rate", "per checkpoint, in percent" + (showTest ? "" : "; test numbers appear only when the run is finished"), legend);
+    var c3 = panel("Simulator success rate", "Share of simulator tries the robot gets right, per checkpoint" + (showTest ? "." : "; test numbers come when the run ends."), legend);
     drawers.push(function () {
       OpiChart.line(c3, {
         label: "simulator success rate per checkpoint", xMax: xMax, yMin: 0, yMax: Math.max(20, Math.ceil(Math.max.apply(null, practice.concat(test).map(function (p) { return p[1]; }).concat([0])) / 10) * 10 + 10),
@@ -141,6 +141,18 @@
       });
     });
 
+    // One plain line under each chart, so a visitor can tell what each curve means.
+    var keys = losses.map(function (L) { return L.key; });
+    var CAPS = {
+      flow: function () { return "Gap between the action expert's moves and the real robot's; lower is better."; },
+      fast: function () { return "The language model guessing the moves as coarse tokens; lower is better."; },
+      vit: function () { return "Moves from the picture alone, via a small head that teaches the vision encoder motion."; },
+      text: function (k) {
+        return k.indexOf("flow") >= 0
+          ? "Brown: the new 2b mix. Blue: the fixed 2a test, so flat blue means nothing is forgotten."
+          : "Answers to questions about pictures; blue is a fixed held-out set.";
+      }
+    };
     losses.forEach(function (L) {
       var raw = pts(M, "loss", L.key), val = pts(M, "val", L.key);
       var vals = raw.map(function (p) { return p[1]; }).concat(val.map(function (p) { return p[1]; }));
@@ -148,7 +160,9 @@
       var log = lo > 0 && hi / lo > 8;
       var legend = [{ name: "training", color: C.train }];
       if (val.length) legend.push({ name: "held-out", color: C.val });
-      var c = panel(L.label || L.key, log ? "log scale" : null, legend);
+      var cap = CAPS[L.key] ? CAPS[L.key](keys) : null;
+      if (log) cap = cap ? cap + " Log scale." : "log scale";
+      var c = panel(L.label || L.key, cap, legend);
       drawers.push(function () {
         OpiChart.line(c, {
           label: (L.label || L.key) + " over training steps", xMax: xMax, log: log,
@@ -163,7 +177,7 @@
 
     var lr = pts(M, "lr");
     if (lr.length) {
-      var c2 = panel("Learning rate", null, null);
+      var c2 = panel("Learning rate", "How big each update step is.", null);
       drawers.push(function () { OpiChart.line(c2, { label: "learning rate over training steps", xMax: xMax, series: [{ name: "learning rate", points: lr, color: C.lr }] }); });
     }
 
