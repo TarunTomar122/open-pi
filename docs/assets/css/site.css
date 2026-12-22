@@ -405,5 +405,6 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 @media (prefers-reduced-motion: reduce) { #progress .plan .blk.st-now { animation: none; } }
 #progress .plan .blk .pf { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--hl); border-radius: 0 2px 0 0; }
 #progress .plan-panel .chip.st { color: #fff; background: var(--hl); border-color: var(--hl); }
+#progress .plan-panel .stn { color: var(--ink-soft); font-style: italic; line-height: 1.45; margin: 2px 0 10px; }
 #progress .plan-panel .chip.st-todo { color: var(--muted); background: transparent; border-color: var(--line-strong); }
 #progress .plan-panel .chip.st-ready { color: var(--hl); background: transparent; }

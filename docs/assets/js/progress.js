@@ -225,8 +225,9 @@
       t.appendChild(el("h3", null, dt.title || x.title));
       if (dt.when) t.appendChild(el("span", "chip", dt.when));
       var sw = { done: "done", now: "running now", next: "next up", ready: "ready", todo: "not started" }[x.status || "todo"];
-      t.appendChild(el("span", "chip st st-" + (x.status || "todo"), sw + (x.status_note ? " · " + x.status_note : "")));
+      t.appendChild(el("span", "chip st st-" + (x.status || "todo"), sw));
       panel.appendChild(t);
+      if (x.status_note) panel.appendChild(el("p", "stn", x.status_note.charAt(0).toUpperCase() + x.status_note.slice(1)));   // a plain line, not a long pill
       if (dt.text && window.OpiArch) {     // the growing model diagram and a line or two say it better than the specs
         var fig = el("figure", "parch");
         fig.appendChild(OpiArch.plan(x.k));
