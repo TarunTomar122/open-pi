@@ -216,8 +216,8 @@
           "name": "Train 2b on Qwen3 for 5,000 steps.",
           "weight": 3,
           "status": "doing",
-          "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.74
+          "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run. Step 4,000 reached around 18:40.",
+          "progress": 0.8
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -257,7 +257,7 @@
           "name": "Rerun stage 2b from the same starting point with video added (part of v1), rather than bolting it onto the finished model.",
           "weight": 3,
           "status": "doing",
-          "progress": 0.06,
+          "progress": 0.115,
           "note": "A second card opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. The pilot passed (no NaNs, memory fits), and training started at 16:41."
         },
         {
