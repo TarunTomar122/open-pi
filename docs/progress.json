@@ -12,7 +12,7 @@
   "updated": "2026-12-22",
   "current": 2,
   "next": "v1: 2a has passed its gate, so we train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the reasoning dataset.",
-  "current_run": "s1-tiny-1",
+  "current_run": null,
   "weights_are_rough": true,
   "stages": [
     {
