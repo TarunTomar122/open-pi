@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-21",
+  "updated": "2026-12-22",
   "current": 2,
-  "next": "v1: finish 2a and its gate tonight, then train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the reasoning dataset.",
+  "next": "v1: 2a has passed its gate, so we train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the reasoning dataset.",
   "current_run": "s1-tiny-1",
   "weights_are_rough": true,
   "stages": [
@@ -381,8 +381,8 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first.",
     "days": 14,
-    "now": "Stage 2a is running: the short warm-up that connects the image encoder to the language model. Three quarters of the way through, on a small check set, it answers 59% of picture questions correctly and boxes 56% of objects well, up from 45% and 3% at step 500. Its gate comes next, then 2b. Meanwhile the reasoning labels are being written.",
-    "open": "2a",
+    "now": "Stage 2a is done and passed its gate: the model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it does use the image. Stage 2b is ready to start. Meanwhile the reasoning labels are being written.",
+    "open": "2b",
     "lanes": [
       {
         "label": "GPU · run v1 · one robot (Bridge, WidowX)",
@@ -419,9 +419,8 @@
               ],
               "pass": "at step 400, answers on held-out pictures beat the step-0 baseline, or we stop and fix it"
             },
-            "status": "now",
-            "status_note": "running since 19:20 on 21 Dec on one 48 GB card, about 6 to 11 hours",
-            "progress": 0.78
+            "status": "done",
+            "status_note": "2,000 steps in 7 h 40 min on one 48 GB card; gate passed on 22 Dec"
           },
           {
             "k": "2b",
@@ -463,7 +462,7 @@
               ],
               "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k"
             },
-            "status": "todo"
+            "status": "ready"
           },
           {
             "k": "3",
