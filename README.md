@@ -113,6 +113,7 @@ It is also not a test of π1's recipe as π1 ran it. π1 trained all its ideas t
 Thank you to the people who lend us GPUs.
 
 - **[Barras Industries](https://barrasindustries.com/)**: a dedicated 80 GB GPU for run v1, from 22 Dec 2026.
+- **[Nidus](https://nidus.tech/)**: H100 time on Modal for runs v1 and v2, from 22 Dec 2026.
 
 ## Built on
 

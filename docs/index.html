@@ -107,6 +107,7 @@
   .gkey i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
   .gsum { margin-top: 6px; font-size: 18px; color: var(--ink); }
   .gsum b { color: #8a3d12; }
+  .sponsors { font-style: italic; color: var(--accent); font-size: 16px; margin-top: 6px; }
   @media (max-width: 760px) { .gaprow { grid-template-columns: 1fr; } .gbar > div { font-size: 12.5px; padding: 0 6px; } }
   .dsl-wrap { overflow-x: auto; margin: 22px 0 10px; }
   table.dsl { width: 100%; border-collapse: collapse; font-size: 17px; line-height: 1.4; }
@@ -166,6 +167,7 @@
   <header>
     <h1 class="word">open-<span class="pi">π1</span></h1>
     <p class="lede">Can I build an open version of the π1 model all by myself (with crowdfunded compute <span class="emo">🙏</span>)?</p>
+    <p class="sponsors">Compute supported by <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></p>
   </header>
   <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. It can look at a table, work out the steps of a task and move a robot arm to do them. They published a report about it, but no code, no weights and no data, so we are rebuilding it in the open, one idea at a time, under the Apache-2.0 licence.</p>
   <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm, with a vision encoder that also learns from the robot's actions. Every piece of code, every dataset, every training log and every checkpoint goes public as we go.</p>
@@ -181,7 +183,7 @@
   <section id="compute" class="ask">
     <div class="rule"></div>
     <h2>We are looking for compute</h2>
-    <p class="big">Right now we need <b>one H100</b> to finish our first run. Full-size π1 needs about 2,500 H100-hours, and <b>we already have promises for about 60% of it</b>.</p>
+    <p class="big">Our first run is now covered. Full-size π1 needs about 2,500 H100-hours, and <b>we already have promises for about 70% of it</b>.</p>
 
     <div class="gap" aria-label="How much compute we have and how much is missing">
       <div class="gaprow">
@@ -191,21 +193,21 @@
             <div class="done" style="flex:15">Learn to see</div>
             <div class="have" style="flex:30">Learn to act</div>
             <div class="have" style="flex:12">Imagine…</div>
-            <div class="miss" style="flex:43">rest of stage 3 and simulator practice</div>
+            <div class="have" style="flex:43">the rest, on Nidus H100s</div>
           </div>
-          <div class="gkey"><span><i style="background:var(--hl)"></i>done</span><span><i style="background:#e3c29b"></i>running on GPUs we have</span><span><i style="background:repeating-linear-gradient(45deg,#fbe9d6 0 4px,#f3d2ae 4px 8px)"></i>no GPU yet</span></div>
-          <p class="gsum">Missing: <b>one H100 for about a week</b>. Our university cluster goes down for maintenance on 23 December, in the middle of stage 3.</p>
+          <div class="gkey"><span><i style="background:var(--hl)"></i>done</span><span><i style="background:#e3c29b"></i>on GPUs we have</span></div>
+          <p class="gsum">Missing: <b>nothing</b>. <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> gives us H100 time on Modal, so stage 3 keeps training while our university cluster is down for maintenance.</p>
         </div>
       </div>
       <div class="gaprow">
         <h4>Run v2<span>full-size π1, about 2,500 H100-hours</span><a href="#plan" data-go="v2">See the v2 stages</a></h4>
         <div>
           <div class="gbar">
-            <div class="have" style="flex:60">promised, about 1,500 H100-hours</div>
-            <div class="miss" style="flex:40">missing, about 1,000</div>
+            <div class="have" style="flex:70">promised, about 1,800 H100-hours</div>
+            <div class="miss" style="flex:30">missing, about 700</div>
           </div>
           <div class="gkey"><span><i style="background:#e3c29b"></i>promised</span><span><i style="background:repeating-linear-gradient(45deg,#fbe9d6 0 4px,#f3d2ae 4px 8px)"></i>no GPU yet</span></div>
-          <p class="gsum">Missing: <b>about 40%</b>, roughly 1,000 H100-hours, so the full run can start once v1 is done.</p>
+          <p class="gsum">Missing: <b>about 30%</b>, roughly 700 H100-hours, so the full run can start once v1 is done.</p>
         </div>
       </div>
     </div>
@@ -241,8 +243,8 @@
 
     <div class="whybox helpbox">
       <h4>How you can help</h4>
-      <p>The most urgent thing is one H100 for the next week or so, so stage 3 of run v1 can keep training. For run v2, about 60% of the compute is already promised, and we are looking for the rest. If you can lend some, please message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>. Every sponsor is thanked here and on every run their GPUs power.</p>
-      <p class="thanks">Thank you to <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, who lent the 80 GB A100 that trains stage 2b.</p>
+      <p>Run v1 is covered now. For run v2, about 70% of the compute is already promised, and we are looking for the last 30%, about 700 H100-hours. If you can lend some, please message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>. Every sponsor is thanked here and on every run their GPUs power.</p>
+      <p class="thanks">Thank you to <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, who lent the 80 GB A100 that trains stage 2b, and to <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a>, who gave H100 time on Modal for both runs.</p>
     </div>
   </section>
 </div>
@@ -339,7 +341,7 @@
     v1: {
       goal: "Run v1 tests every part of the recipe on one robot, the WidowX arm in BridgeData V2, with a 2.5B model. It trains the same model twice from the same start, once without video prediction and once with it, so we can see whether imagining the future helps.",
       facts: [["Model", "2.5B: Qwen3-1.7B, SigLIP 2 and a 0.45B action expert"], ["Compute", "about 150 GPU-hours"], ["Timing", "21 to 27 December"], ["Status", "#status"]],
-      need: { text: "<b>one H100 for about a week</b>, so stage 3 keeps training while our university cluster is down for maintenance" },
+      need: { text: "<b>nothing right now</b>: Nidus gives us H100 time on Modal for the rest of v1" },
       stages: [
         { k: "2a", name: "Learn to see" }, { k: "2b", name: "Learn to act" },
         { k: "3", name: "Imagine what comes next" }, { k: "ro", name: "Practice in the simulator" }
@@ -358,8 +360,8 @@
     },
     v2: {
       goal: "Run v2 is full-size π1. It takes the recipe v1 proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on: video prediction, a memory of past frames, step-by-step reasoning in words, and learning from its own successes and failures.",
-      facts: [["Model", "about 5B: Qwen3-4B instead of 1.7B, plus SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "about 60%"]],
-      need: { pct: 60, text: "<b>about 40%</b>, roughly 1,000 H100-hours" },
+      facts: [["Model", "about 5B: Qwen3-4B instead of 1.7B, plus SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "about 70%"]],
+      need: { pct: 70, text: "<b>about 30%</b>, roughly 700 H100-hours" },
       stages: [
         { k: "2a", name: "Learn to see, at full size", note: "stage 2a again with Qwen3-4B" },
         { k: "v2", name: "Learn from many robots", note: "6+ robots, video, memory and reasoning in one run" },
