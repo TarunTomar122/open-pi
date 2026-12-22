@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>open-π1: can I build a small version of π1 all by myself?</title>
-<meta name="description" content="Can I build a small version of π1 all by myself? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
+<title>open-π1: can I build an open π1 all by myself?</title>
+<meta name="description" content="Can I build an open version of π1 all by myself, with crowdfunded compute? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
 <meta property="og:title" content="open-π1">
-<meta property="og:description" content="Can I build a small version of π1 all by myself? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
+<meta property="og:description" content="Can I build an open version of π1 all by myself, with crowdfunded compute? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/hero.png">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="open-π1">
-<meta name="twitter:description" content="Can I build a small version of π1 all by myself? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
+<meta name="twitter:description" content="Can I build an open version of π1 all by myself, with crowdfunded compute? We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
 <meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/hero.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -40,6 +40,118 @@
   ol.steps li { counter-increment: s; position: relative; padding: 10px 0 10px 44px; border-top: 1px dotted var(--line-strong); color: var(--ink-soft); line-height: 1.48; }
   ol.steps li::before { content: counter(s); position: absolute; left: 4px; top: 6px; font-family: var(--display); font-size: 30px; line-height: 1.1; color: var(--c, var(--accent)); }
   ol.steps li b { color: var(--ink); font-weight: 600; }
+  table.cmp { min-width: 640px; }
+  table.cmp td:first-child { width: 14%; } table.cmp td:nth-child(2) { width: 44%; } table.cmp td:nth-child(3) { width: 18%; white-space: normal; } table.cmp td:nth-child(4) { width: 24%; font-size: 16px; }
+
+  /* landing: the compute ask */
+  .ask .big { font-family: var(--display); font-size: clamp(23px, 3.4vw, 28px); line-height: 1.3; color: var(--ink); margin: 6px 0 4px; }
+  .ask .big b { color: var(--hl); font-weight: 600; }
+  table.cmp { min-width: 640px; }
+  table.cmp { font-size: 17px; } table.cmp td { padding: 16px 18px; } table.cmp th { padding: 14px 18px 10px; }
+  table.cmp td:first-child { width: 12%; } table.cmp td:nth-child(2) { width: 38%; } table.cmp td:nth-child(3) { width: 14%; white-space: normal; } table.cmp td:nth-child(4) { width: 36%; }
+  table.cmp .st { margin-bottom: 10px; line-height: 1.45; } table.cmp .st:last-of-type { margin-bottom: 0; }
+  .ask .big { max-width: 820px; } .ask ol.steps { columns: 2; column-gap: 40px; } .ask ol.steps li { break-inside: avoid; } @media (max-width: 760px) { .ask ol.steps { columns: 1; } }
+  .pill { display: inline-block; font-style: italic; font-size: 14px; line-height: 1.3; border-radius: 99px; padding: 0 9px 1px; border: 1px solid; margin: 0 4px 3px 0; }
+  .pill.ok { color: var(--judge); border-color: var(--judge); }
+  .cbar { height: 5px; background: var(--line); border-radius: 3px; margin-top: 8px; overflow: hidden; } .cbar i { display: block; height: 100%; background: var(--judge); }
+
+  .proof { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 16px; }
+  .pc { background: var(--card); border: 1px solid var(--line-strong); border-radius: 10px; padding: 14px 16px 16px; }
+  .pc .pv { aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--paper-soft); display: flex; align-items: center; justify-content: center; margin-bottom: 12px; }
+  .pc .pv img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pc .pv-chart { padding: 14px 18px; }
+  .pc h4 { font-family: var(--display); font-weight: 500; font-size: 23px; color: var(--ink); margin: 0 0 4px; }
+  .pc p { color: var(--ink-soft); font-size: 16.5px; line-height: 1.5; margin: 0 0 8px; }
+  .pc > a { font-style: italic; }
+  svg.gatechart { width: 100%; height: auto; font-family: "Crimson Pro", Georgia, serif; }
+  svg.gatechart .gl { font-size: 17px; fill: var(--ink); }
+  svg.gatechart .gv { font-size: 14px; fill: var(--ink-soft); }
+  svg.gatechart .gt { fill: var(--muted); font-style: italic; }
+  svg.gatechart .gb { fill: var(--line-strong); }
+  svg.gatechart .ga { fill: var(--hl); }
+  svg.gatechart .gw { fill: none; stroke: var(--accent-light); stroke-dasharray: 4 3; }
+  @media (max-width: 760px) { .proof { grid-template-columns: 1fr; } }
+  .rule { display: none; }
+  .emo { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; font-style: normal; }
+  /* landing: the plan tabs */
+  .tabs { display: flex; gap: 10px; margin: 22px 0 0; border-bottom: 1px solid var(--line-strong); }
+  .tab { font: inherit; background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 4px 10px; margin-right: 22px; cursor: pointer; font-family: var(--display); font-size: 27px; color: var(--muted); }
+  .tab span { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 16px; margin-left: 6px; }
+  .tab.on { color: var(--ink); border-bottom-color: var(--hl); }
+  .tabpanel { padding-top: 20px; }
+  .tabpanel .goal { font-size: 19px; color: var(--ink-soft); max-width: 860px; }
+  .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin: 22px 0 6px; }
+  .fact span { display: block; font-style: italic; color: var(--accent); font-size: 15.5px; }
+  .fact b { display: block; font-weight: 500; color: var(--ink); line-height: 1.35; margin-top: 2px; }
+  ol.line li { cursor: pointer; border-radius: 8px; padding-top: 4px; padding-bottom: 6px; }
+  ol.line li.sel { background: var(--card); box-shadow: 0 0 0 1px var(--line-strong); }
+  .need { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; margin: 18px 0 8px; padding: 16px 20px; background: #f6e7d3; border-radius: 10px; }
+  .need .nl { font-style: italic; color: var(--accent); font-size: 15.5px; }
+  .need .nv { font-size: 21px; color: var(--ink); }
+  .need .nv b { font-weight: 600; }
+  .need .nbar { flex: 1 1 220px; max-width: 360px; height: 12px; border-radius: 6px; background: repeating-linear-gradient(45deg, #e9cfae 0 6px, #f6e7d3 6px 12px); box-shadow: inset 0 0 0 1px #d9b98f; overflow: hidden; }
+  .need .nbar i { display: block; height: 100%; background: var(--hl); }
+  .need .nk { font-size: 14.5px; color: var(--ink-soft); }
+  .gap { margin: 26px 0 34px; }
+  .gaprow { display: grid; grid-template-columns: 190px 1fr; gap: 8px 26px; align-items: start; margin: 0 0 30px; }
+  .gaprow h4 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 24px; color: var(--ink); line-height: 1.1; }
+  .gaprow h4 span { display: block; font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 15.5px; color: var(--accent); margin-top: 4px; }
+  .gaprow h4 a { font-family: "Crimson Pro", Georgia, serif; font-size: 15.5px; display: inline-block; margin-top: 8px; }
+  .gbar { display: flex; height: 44px; border-radius: 9px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .gbar > div { position: relative; display: flex; align-items: center; padding: 0 10px; font-size: 14.5px; white-space: nowrap; overflow: hidden; border-right: 2px solid var(--paper, #fbf9f4); }
+  .gbar > div:last-child { border-right: 0; }
+  .gbar .done { background: var(--hl); color: #fff; }
+  .gbar .have { background: #e3c29b; color: var(--ink); }
+  .gbar .miss { background: repeating-linear-gradient(45deg, #fbe9d6 0 7px, #f3d2ae 7px 14px); color: #8a3d12; font-weight: 600; }
+  .gkey { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; font-size: 14.5px; color: var(--ink-soft); }
+  .gkey i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .gsum { margin-top: 6px; font-size: 18px; color: var(--ink); }
+  .gsum b { color: #8a3d12; }
+  @media (max-width: 760px) { .gaprow { grid-template-columns: 1fr; } .gbar > div { font-size: 12.5px; padding: 0 6px; } }
+  .dsl-wrap { overflow-x: auto; margin: 22px 0 10px; }
+  table.dsl { width: 100%; border-collapse: collapse; font-size: 17px; line-height: 1.4; }
+  table.dsl th { text-align: left; font-style: italic; font-weight: 400; color: var(--accent); padding: 0 14px 8px 0; }
+  table.dsl td { padding: 9px 14px 9px 0; vertical-align: top; color: var(--ink-soft); }
+  table.dsl td:first-child { width: 52%; }
+  table.dsl td b { color: var(--ink); font-weight: 600; }
+  table.dsl td b i { font-weight: 400; color: var(--accent); font-size: 14.5px; margin-left: 4px; }
+  table.dsl td .d { display: block; font-size: 15.5px; }
+  table.dsl tr.grp td { font-family: var(--display); font-size: 22px; color: var(--accent); padding-top: 22px; }
+  .credits-line { line-height: 1.9; }
+  .stagebox { margin-top: 18px; }
+  .stagebox > p { color: var(--ink-soft); max-width: 860px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 8px; }
+  ul.dots { margin: 8px 0 0 18px; padding: 0; color: var(--ink-soft); }
+  ul.dots li { margin: 6px 0; line-height: 1.5; }
+  ul.dots li b { color: var(--ink); font-weight: 600; }
+  @media (max-width: 760px) { .facts, .two { grid-template-columns: 1fr 1fr; } .two { grid-template-columns: 1fr; } .tab { font-size: 22px; } }
+
+  .pill.ask { color: var(--hl); border-color: var(--hl); }
+  h3.sub3 { font-family: var(--display); font-weight: 500; font-size: 25px; color: var(--ink); margin: 30px 0 0; }
+  .helpbox p.thanks { font-style: italic; color: var(--muted); margin-top: 8px; }
+  /* landing: the line of stages */
+  ol.line { list-style: none; margin: 26px 0 6px; padding: 0; display: grid; grid-template-columns: repeat(var(--n, 6), minmax(0, 1fr)); position: relative; }
+  ol.line::before { content: ""; position: absolute; left: 6%; right: 6%; top: 9px; border-top: 2px solid var(--line-strong); }
+  ol.line li { position: relative; text-align: center; padding: 0 6px; }
+  ol.line li .dot { display: block; width: 20px; height: 20px; margin: 0 auto 10px; border-radius: 50%; background: var(--paper); border: 2px solid var(--line-strong); position: relative; }
+  ol.line li.done .dot { background: var(--accent); border-color: var(--accent); }
+  ol.line li.done .dot::after { content: "✓"; position: absolute; inset: 0; color: #fff; font-size: 12px; line-height: 16px; }
+  ol.line li.now .dot { border-color: var(--hl); background: conic-gradient(var(--hl) calc(var(--p, 0) * 1%), var(--paper) 0); }
+  ol.line li b { display: block; font-family: var(--display); font-weight: 500; font-size: 19px; line-height: 1.15; color: var(--ink); }
+  ol.line li.todo b { color: var(--muted); }
+  ol.line li span { display: block; font-size: 14.5px; line-height: 1.3; color: var(--muted); margin-top: 4px; }
+  ol.line li.now span.pct { color: var(--hl); font-style: italic; }
+  ol.line li.ph { grid-column: 1 / -1; color: var(--muted); font-style: italic; }
+  .overall { color: var(--ink-soft); margin-top: 14px; }
+  .nowfig { margin-top: 18px; }
+  .figscroll { overflow-x: auto; }
+  p.more { margin-top: 18px; }
+  @media (max-width: 760px) {
+    ol.line { grid-template-columns: 1fr; gap: 14px; }
+    ol.line::before { left: 9px; right: auto; top: 0; bottom: 0; border-top: 0; border-left: 2px solid var(--line-strong); }
+    ol.line li { text-align: left; padding-left: 36px; }
+    ol.line li .dot { position: absolute; left: 0; top: 0; margin: 0; }
+  }
   #hf ul.hflist { margin: 6px 0 10px 18px; padding: 0; } #hf ul.hflist li { margin: 3px 0; } a.hf { white-space: nowrap; }
 </style>
 </head>
@@ -48,235 +160,297 @@
 <div class="wrap">
   <nav>
     <a class="name" href="#">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="progress.html">progress</a><a href="#data">data</a><a href="#stages">stages</a><a href="run.html">run</a><a href="https://huggingface.co/tarat122">hugging face</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="progress.html">progress</a><a href="#compute">compute</a><a href="#plan">plan</a><a href="#data">data</a><a href="run.html">run</a><a href="https://huggingface.co/tarat122">hugging face</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
   <header>
     <h1 class="word">open-<span class="pi">π1</span></h1>
-    <p class="lede">Can I build a small version of π1 all by myself?</p>
-    <p class="sponsors"><a href="#compute">Compute</a> supported by <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></p>
+    <p class="lede">Can I build an open version of the π1 model all by myself (with crowdfunded compute <span class="emo">🙏</span>)?</p>
   </header>
+  <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. It can look at a table, work out the steps of a task and move a robot arm to do them. They published a report about it, but no code, no weights and no data, so we are rebuilding it in the open, one idea at a time, under the Apache-2.0 licence.</p>
+  <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm, with a vision encoder that also learns from the robot's actions. Every piece of code, every dataset, every training log and every checkpoint goes public as we go.</p>
+  <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
+
+
+
+
 
 </div>
 
 <div class="wide">
-  <section id="progress" data-mode="summary">
-    <p class="fallback">The plan: a short image-text warm-up (stage 2a), then run v1 on Bridge (stage 2b, then 2b with video prediction), then run v2 with every π1 idea and several robots. This needs JavaScript to show the timeline; the details are in <a href="progress.json">progress.json</a>.</p>
+  <section id="compute" class="ask">
+    <div class="rule"></div>
+    <h2>We are looking for compute</h2>
+    <p class="big">Right now we need <b>one H100</b> to finish our first run. Full-size π1 needs about 2,500 H100-hours, and <b>we already have promises for about 60% of it</b>.</p>
+
+    <div class="gap" aria-label="How much compute we have and how much is missing">
+      <div class="gaprow">
+        <h4>Run v1<span>the 2.5B pilot, about 150 GPU-hours</span><a href="#plan" data-go="v1">See the v1 stages</a></h4>
+        <div>
+          <div class="gbar">
+            <div class="done" style="flex:15">Learn to see</div>
+            <div class="have" style="flex:30">Learn to act</div>
+            <div class="have" style="flex:12">Imagine…</div>
+            <div class="miss" style="flex:43">rest of stage 3 and simulator practice</div>
+          </div>
+          <div class="gkey"><span><i style="background:var(--hl)"></i>done</span><span><i style="background:#e3c29b"></i>running on GPUs we have</span><span><i style="background:repeating-linear-gradient(45deg,#fbe9d6 0 4px,#f3d2ae 4px 8px)"></i>no GPU yet</span></div>
+          <p class="gsum">Missing: <b>one H100 for about a week</b>. Our university cluster goes down for maintenance on 23 December, in the middle of stage 3.</p>
+        </div>
+      </div>
+      <div class="gaprow">
+        <h4>Run v2<span>full-size π1, about 2,500 H100-hours</span><a href="#plan" data-go="v2">See the v2 stages</a></h4>
+        <div>
+          <div class="gbar">
+            <div class="have" style="flex:60">promised, about 1,500 H100-hours</div>
+            <div class="miss" style="flex:40">missing, about 1,000</div>
+          </div>
+          <div class="gkey"><span><i style="background:#e3c29b"></i>promised</span><span><i style="background:repeating-linear-gradient(45deg,#fbe9d6 0 4px,#f3d2ae 4px 8px)"></i>no GPU yet</span></div>
+          <p class="gsum">Missing: <b>about 40%</b>, roughly 1,000 H100-hours, so the full run can start once v1 is done.</p>
+        </div>
+      </div>
+    </div>
+
+
+    <h3 class="sub3">Why we think it's worth backing</h3>
+    <div class="proof">
+      <div class="pc">
+        <div class="pv pv-chart"><svg class="gatechart" viewBox="0 0 560 196" role="img" aria-label="Before and after stage 2a"><text x="0" y="20" class="gl">Draws a good box around an object</text><rect x="0" y="28" width="10.4" height="13" rx="2" class="gb"/><text x="16.4" y="39" class="gv">2% <tspan class="gt">before</tspan></text><rect x="0" y="47" width="358.8" height="13" rx="2" class="ga"/><text x="364.8" y="58" class="gv">69% <tspan class="gt">after 2a</tspan></text><rect x="0" y="66" width="20.8" height="13" rx="2" class="gw"/><text x="26.8" y="77" class="gv">4% <tspan class="gt">wrong picture</tspan></text><text x="0" y="116" class="gl">Answers a picture question right</text><rect x="0" y="124" width="223.6" height="13" rx="2" class="gb"/><text x="229.6" y="135" class="gv">43% <tspan class="gt">before</tspan></text><rect x="0" y="143" width="306.8" height="13" rx="2" class="ga"/><text x="312.8" y="154" class="gv">59% <tspan class="gt">after 2a</tspan></text><rect x="0" y="162" width="135.2" height="13" rx="2" class="gw"/><text x="141.2" y="173" class="gv">26% <tspan class="gt">wrong picture</tspan></text></svg></div>
+        <h4>The base already works</h4>
+        <p>Our first stage taught a text-only language model to see, in 7 hours 40 minutes on a single 48 GB card. Show it the wrong picture and its scores collapse, so it really is looking at the image.</p>
+        <a href="progress.html#stage-2">See the stage 2 results</a>
+      </div>
+      <div class="pc">
+        <div class="pv"><img src="https://raw.githubusercontent.com/TarunTomar122/open-pi/run-data/runs/s2b-qwen3-1/heldout/pick-strawberry.gif" alt="The latest checkpoint trying to pick up a strawberry in a scene it never trained on" loading="lazy"></div>
+        <h4>It is starting to act</h4>
+        <p>This is the newest checkpoint of stage 2b on a scene it never saw in training. It doesn't finish the task yet, but it has started to reach for and grasp things, and the whole first run fits in about 150 GPU-hours.</p>
+        <a href="run.html">Watch the run live</a>
+      </div>
+      <div class="pc">
+        <div class="pv"><img src="assets/x/08-open-data.png" alt="The datasets we have published on Hugging Face" loading="lazy"></div>
+        <h4>We already give back</h4>
+        <p>We have published ten datasets other robot projects can use today, like video latents for all 1.19M Bridge frames. The newest is <a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning"><b>14,264 reasoning chains in π1's format</b></a>: a plan and then a thought for each step of a robot task. No public dataset had these until now.</p>
+        <a href="#hf">See the datasets</a>
+      </div>
+      <div class="pc">
+        <div class="pv"><img src="assets/architecture.png" alt="The open-π1 model, every part of which is open" loading="lazy"></div>
+        <h4>Everything is open</h4>
+        <p>Every part of the model, the code, the data, the weights and the live training curves are public under Apache-2.0, so the GPUs you lend turn into something everyone can use and check.</p>
+        <a href="https://github.com/TarunTomar122/open-pi">Read the code on GitHub</a>
+      </div>
+    </div>
+
+    <div class="whybox helpbox">
+      <h4>How you can help</h4>
+      <p>The most urgent thing is one H100 for the next week or so, so stage 3 of run v1 can keep training. For run v2, about 60% of the compute is already promised, and we are looking for the rest. If you can lend some, please message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>. Every sponsor is thanked here and on every run their GPUs power.</p>
+      <p class="thanks">Thank you to <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, who lent the 80 GB A100 that trains stage 2b.</p>
+    </div>
   </section>
 </div>
 
-<div class="wrap">
-  <section id="about">
-    <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. They published a report but no code, weights or data. We are rebuilding each idea in that report in a smaller model, testing it in a simulator, and explaining it in a note anyone can read. Our aim is the highest score we can reach on the standard simulator test for this robot.</p>
-    <p class="intro">You can start with <a href="https://github.com/TarunTomar122/open-pi/blob/main/notes/00-the-big-picture.md">note 0, the big picture</a>, read <a href="https://github.com/TarunTomar122/open-pi/blob/main/PLAN.md">the full plan</a>, browse <a href="https://github.com/TarunTomar122/open-pi">the repository</a>, or download our prepared data from <a href="#hf">Hugging Face</a>.</p>
-    <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
-  </section>
 
+<div class="wide">
+  <section id="plan">
+    <h2>The plan</h2>
+    <p>We build it in two runs. Run v1 tests the whole recipe on one robot at a small size. Run v2 takes what worked and trains full-size π1 on many robots.</p>
+    <div class="tabs" role="tablist">
+      <button class="tab on" data-run="v1" role="tab">Run v1 <span>the 2.5B pilot</span></button>
+      <button class="tab" data-run="v2" role="tab">Run v2 <span>full π1</span></button>
+    </div>
+    <div class="tabpanel" id="tabpanel"><p class="ph">Loading the plan…</p></div>
+  </section>
+</div>
+
+
+
+<div class="wrap">
   <section id="model">
-    <div class="rule"></div>
     <h2>The model</h2>
-    <div class="sub">The model we build in stage 2 has about 2.5 billion parameters. π1 has 8 billion.</div>
-    <div class="whybox">
-      <h4>Why this design</h4>
-      <p>Most VLAs start from a ready-made vision-language model and add actions at the end, so the vision encoder only ever learned to match images with captions. π1 instead starts from a text-only LLM and trains vision with action losses from the start, treating actions as a first-class citizen. Swapping in an off-the-shelf VLM cut its long-horizon successes per hour from 9.8 to 3.4. Our model copies that idea at small scale: a text-only Qwen3-1.7B, and a pretrained SigLIP 2 fine-tuned with the action losses from step 0, since a vision encoder trained from scratch on 53k clips would not work.</p>
-      <p class="src">π1 technical report, Fig. 17.</p>
-    </div>
-    <p class="t">The <b>language model</b> is Qwen3-1.7B-Base, a ready-made model that has only ever read text. In stage 2 it learns to see through a ready-made <b>vision encoder</b>, SigLIP 2, and a small new <b>projector</b>. It learns about motion by predicting short action codes called FAST tokens.</p>
-    <p class="t">The <b>action expert</b> is a new network of about 0.45 billion parameters. It reads the language model's state at every layer and turns random noise into the arm's next eight small moves, a method called flow matching. A stop-gradient wall keeps the action expert's training from changing the language model, so the language model keeps what it already knows.</p>
+    <p class="t">Most robot models start from a vision-language model someone else trained. π1 starts from a language model that has only read text and teaches it to see using the robot's own actions, and the π1 report shows this works much better on long tasks. We copy that at a smaller size: Qwen3-1.7B learns to see through SigLIP 2, and a new action expert of about 0.45B parameters turns what it sees into the arm's next eight moves.</p>
   </section>
 </div>
 
 <div class="wide">
-  <a href="assets/architecture.png"><img class="pic" src="assets/architecture.png" alt="Diagram of the full open-π1 model: the camera image goes through the SigLIP 2 vision encoder and a projector into the Qwen3-1.7B-Base language model with the instruction and arm state. The language model reasons before it acts (a plan, the next subtask and the next motion) and, in training, writes FAST action tokens; a training-only action head on the vision encoder also predicts the moves. Behind a stop-gradient wall, the action expert reads every layer of the language model and outputs the next eight moves; in training it also predicts future frames as video latents. A training-only value expert reads the language model through the same wall and learns how good each moment and each action is, so the action expert can act at a requested quality level."></a>
+  <a href="assets/architecture.png"><img class="pic" src="assets/architecture.png" alt="Diagram of the open-π1 model: camera image through SigLIP 2 and a projector into the Qwen3-1.7B-Base language model with the instruction and arm state, which feeds an action expert that outputs the next eight moves." loading="lazy"></a>
 </div>
 
 <div class="wrap">
-  <div class="ideas">
-    <div><i style="--c:var(--eyes)">vision encoder</i><span>π1 trained its vision encoder on robot actions from the start. Ours starts ready-made and keeps training with the action losses, at a lower learning rate than the rest.</span></div>
-    <div><i style="--c:var(--imagine)">future frames</i><span>In stage 3, the model also has to predict what the camera will see one and two seconds later while it learns.</span></div>
-    <div><i style="--c:var(--voice)">subtask text</i><span>In stage 4, the model reasons before it moves: it keeps a memory of its plan, checks what just happened, picks the next subtask and describes the motion, such as “lower the gripper onto the carrot”.</span></div>
-    <div><i style="--c:var(--judge)">value model</i><span>In stage 5, a value expert learns how good each moment and each action is, alongside the policy, and the action expert learns to act at a requested quality level.</span></div>
-  </div>
-
   <section id="data">
-    <div class="rule"></div>
-    <h2>What it learns from <small>(5 kinds of data)</small></h2>
-    <div class="sub">Robot clips, image-text questions, future video frames, reasoning text and simulator practice runs.</div>
-    <p class="t">Our main source is BridgeData V2, a public set of about 53,000 real clips of a small robot arm, the WidowX, doing kitchen-toy tasks. Each clip has the camera video, the arm's movements and, for most clips, an instruction a person wrote. The people who recorded it never reset the table between clips, so about 37,000 clips link up into about 1,500 sessions of two to four minutes. Those sessions give us long, multi-step tasks for free.</p>
+    <h2>The data</h2>
+    <p class="t">Most of it is BridgeData V2: about 53,000 real clips of a small WidowX arm doing kitchen-toy tasks. Our main test, SimplerEnv, rebuilds the same robot and table in a simulator, so no real robot is needed. Run v2 adds other robots, image questions, video and reasoning. Sources and licences are in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a>.</p>
   </section>
 </div>
 
 <div class="wide">
-  <img class="pic" src="assets/bridge-clips.gif" alt="Four training clips playing side by side: put carrot on plate, put the chicken leg on the right burner, put the stuffed dog inside the pot, open oven." loading="lazy">
-  <div class="tiles">
-    <figure><img src="assets/bridge/cloth.jpg" alt="Robot arm folding an orange cloth" loading="lazy"><figcaption>“fold the cloth from bottom right to top left”</figcaption></figure>
-    <figure><img src="assets/bridge/bottle.jpg" alt="Robot arm lowering a bottle into a pot" loading="lazy"><figcaption>“put the bottle in the pot”</figcaption></figure>
-    <figure><img src="assets/bridge/fridge.jpg" alt="Robot arm opening a toy fridge" loading="lazy"><figcaption>“open fridge”</figcaption></figure>
-    <figure><img src="assets/bridge/drawer.jpg" alt="Robot arm pulling a drawer open" loading="lazy"><figcaption>“open the drawer”</figcaption></figure>
+  <img class="pic" src="assets/bridge-clips.gif" alt="Four Bridge training clips playing side by side: put carrot on plate, put the chicken leg on the right burner, put the stuffed dog inside the pot, open oven." loading="lazy">
+  <div class="dsl-wrap">
+    <table class="dsl">
+      <thead><tr><th>Data</th><th>Robot</th><th>Size</th><th>Run</th></tr></thead>
+      <tbody>
+      <tr class="grp"><td colspan="4">Robot clips</td></tr>
+      <tr><td><b>BridgeData V2</b><span class="d">kitchen-toy tasks; also joined into long sessions</span></td><td>WidowX</td><td>53k clips</td><td>v1, v2</td></tr>
+      <tr><td><b>SOAR</b><span class="d">a robot's own attempts, good and bad</span></td><td>WidowX</td><td>30k attempts</td><td>v2</td></tr>
+      <tr><td><b>Fractal (RT-1)</b><span class="d">everyday table-top tasks</span></td><td>Google robot</td><td>87k clips</td><td>v2</td></tr>
+      <tr><td><b>DROID</b><span class="d">many different rooms</span></td><td>Franka</td><td>76k clips</td><td>v2</td></tr>
+      <tr><td><b>LeRobot community</b><span class="d">clips people shared from a low-cost arm</span></td><td>SO-100/101</td><td>23k clips</td><td>v2</td></tr>
+      <tr class="grp"><td colspan="4">Image-text questions</td></tr>
+      <tr><td><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding">Bridge questions</a> <i>ours</i></b><span class="d">boxes, points and gripper paths on Bridge frames</span></td><td>WidowX</td><td>2M</td><td>v1, v2</td></tr>
+      <tr><td><b><a href="https://huggingface.co/datasets/tarat122/open-pi-robot-scenes">Other robot scenes</a> <i>ours</i></b><span class="d">the same questions in other rooms and robots</span></td><td>various</td><td>780k</td><td>v1, v2</td></tr>
+      <tr><td><b>Everyday photos</b><span class="d">VQAv2, A-OKVQA, Localized Narratives and others</span></td><td>none</td><td>750k</td><td>v1, v2</td></tr>
+      <tr class="grp"><td colspan="4">Video and reasoning</td></tr>
+      <tr><td><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">Future frames</a> <i>ours</i></b><span class="d">what the camera sees 1 and 2 seconds later</span></td><td>WidowX</td><td>1.19M frames</td><td>v1 stage 3, v2</td></tr>
+      <tr><td><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Reasoning chains</a> <i>ours</i></b><span class="d">a plan and a thought for each step</span></td><td>WidowX</td><td>14,264 chains</td><td>v2</td></tr>
+      <tr><td><b>Practice runs <i>ours</i></b><span class="d">v1 models trying tasks in the simulator</span></td><td>WidowX (sim)</td><td>about 2,400 runs</td><td>v2</td></tr>
+      </tbody>
+    </table>
   </div>
 </div>
 
 <div class="wrap">
-  <p class="cap">Frames from BridgeData V2 (Walke et al., 2023), through the LeRobot copy <span class="mono">IPEC-COMMUNITY/bridge_orig_lerobot</span>.</p>
-  <p class="t">Our main test, SimplerEnv, rebuilds the same robot and the same kind of table in a simulator, so no real robot is needed. Bridge sits at the centre for that reason. Around it, other datasets each teach one thing Bridge cannot: other robots and rooms, real failures, where things are in an image, what the next seconds will look like, and how to think through a long task. The table lists every dataset we use or plan to use. <b>v1</b> is the run we are building now, on Bridge alone; <b>v2</b> is the full π1-style run that follows (see <a href="#flow">how it runs</a>).</p>
-</div>
-
-<div class="wide">
-  <div class="dsscroll">
-  <table class="ds">
-    <thead><tr><th>Dataset, and what it is</th><th>Robot</th><th>Size</th><th>What it teaches the model</th><th>Run</th><th>Licence</th></tr></thead>
-    <tbody>
-      <tr class="grp" style="--c:var(--hands)"><td colspan="6">Robot actions <small>camera video, the arm's moves and an instruction; this trains the action expert</small></td></tr>
-      <tr style="--c:var(--hands)"><td><b>BridgeData V2</b><span class="d">real clips of kitchen-toy tasks, 5 frames a second. Our frames <a class="hf" href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">on Hugging Face</a>; the long sessions <a class="hf" href="https://huggingface.co/datasets/tarat122/open-pi-bridge-sessions">on Hugging Face</a></span></td><td>WidowX</td><td>about 53k clips; about 1,500 long sessions</td><td>The core skills. Our main test copies this robot and these tables, and the joined sessions are our long-task data.</td><td><span class="run">v1</span><span class="run v2">v2</span></td><td>CC BY 4.0</td></tr>
-      <tr style="--c:var(--hands)"><td><b>SOAR</b><span class="d">attempts a robot policy made on its own, about a third of them successful</span></td><td>WidowX</td><td>about 30k attempts</td><td>Real failures: how to retry, and what a bad attempt looks like for the value expert.</td><td><span class="run v2">v2</span></td><td>no licence stated; we will ask the authors before using it</td></tr>
-      <tr style="--c:var(--hands)"><td><b>Fractal (RT-1)</b><span class="d">Google's robot doing everyday table-top tasks</span></td><td>Google robot</td><td>about 87k clips</td><td>A second robot body. SimplerEnv also has Google-robot tasks, so it gives us a second test.</td><td><span class="run v2">v2</span></td><td>CC BY 4.0</td></tr>
-      <tr style="--c:var(--hands)"><td><b>DROID</b><span class="d">successful clips from many different rooms</span></td><td>Franka</td><td>about 76k clips in 564 scenes, about 1.7 TB</td><td>Scene variety: many rooms, lights and objects.</td><td><span class="run v2">v2</span></td><td>CC BY 4.0</td></tr>
-      <tr style="--c:var(--hands)"><td><b>LeRobot SO-100/101 community data</b><span class="d">clips people recorded with a low-cost arm and shared</span></td><td>SO-100/101</td><td>about 23k clips</td><td>The path to running the model on our own SO-101 arm.</td><td><span class="run v2">v2</span></td><td>per dataset; we keep the permissive ones</td></tr>
-      <tr style="--c:var(--hands)"><td><b>Taco Play, BC-Z, Language-Table</b><span class="d">optional extra robot sets</span></td><td>other robots</td><td>—</td><td>More robots and instructions, if v1 shows that more variety pays off.</td><td><span class="run no">maybe v2</span></td><td>CC BY 4.0</td></tr>
-
-      <tr class="grp" style="--c:var(--eyes)"><td colspan="6">Image-text questions <small>an image, a question and an answer; this teaches the language model to see</small></td></tr>
-      <tr style="--c:var(--eyes)"><td><b>Bridge grounding</b> (ours)<span class="d">questions on Bridge frames, answered from existing labels; a second object detector checks every box. <a class="hf" href="https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding">On Hugging Face</a></span></td><td>WidowX</td><td>about 2M questions</td><td>Where each object is (boxes), where the gripper is now and in 1 s, its path, left or right, which is closer, the next move.</td><td><span class="run">2a</span><span class="run">v1</span><span class="run v2">v2</span><span class="d">40% of draws</span></td><td>labels MIT; frames CC BY 4.0</td></tr>
-      <tr style="--c:var(--eyes)"><td><b>Other robot scenes</b><span class="d">RoboPoint, the simulator part of RefSpatial, LIBERO-90. <a class="hf" href="https://huggingface.co/datasets/tarat122/open-pi-robot-scenes">On Hugging Face</a></span></td><td>simulated arms and rooms</td><td>about 780k questions</td><td>The same pointing and box skills in rooms, cameras and objects that Bridge never shows.</td><td><span class="run">v1</span><span class="run v2">v2</span><span class="d">20% of draws</span></td><td>Apache-2.0, Apache-2.0, MIT</td></tr>
-      <tr style="--c:var(--eyes)"><td><b>VQAv2, A-OKVQA, Visual7W</b><span class="d">short questions about everyday photos</span></td><td>—</td><td>about 520k questions</td><td>General looking and short answers.</td><td><span class="run">2a</span><span class="run">v1</span><span class="run v2">v2</span><span class="d">30% in 2a, 13% in 2b</span></td><td>CC BY 4.0, Apache-2.0, MIT</td></tr>
-      <tr style="--c:var(--eyes)"><td><b>Localized Narratives</b><span class="d">long spoken descriptions of photos</span></td><td>—</td><td>about 200k captions</td><td>Fluent, detailed descriptions of a whole scene.</td><td><span class="run">2a</span><span class="run">v1</span><span class="run v2">v2</span><span class="d">30% in 2a, 12% in 2b</span></td><td>CC BY 4.0</td></tr>
-      <tr style="--c:var(--eyes)"><td><b>VSR and CLEVR</b><span class="d">small spatial question sets</span></td><td>—</td><td>about 28k images</td><td>Spatial words (left of, behind) and counting.</td><td><span class="run">v1</span><span class="run v2">v2</span><span class="d">15% of draws</span></td><td>Apache-2.0, CC BY 4.0</td></tr>
-      <tr style="--c:var(--eyes)"><td><b>Visual Genome and SAT</b><span class="d">boxes on photos; spatial questions on simulated rooms</span></td><td>—</td><td>about 108k photos; about 127k questions</td><td>Downloaded, but left out of the current mixes.</td><td><span class="run no">not now</span></td><td>CC BY 4.0, MIT</td></tr>
-      <tr style="--c:var(--eyes)"><td><b>Cosmos-Reason1 (its Bridge part), RoboVQA</b><span class="d">questions about robot and first-person video</span></td><td>various</td><td>—</td><td>Reasoning about what is happening and what to do next.</td><td><span class="run v2">v2</span></td><td>CC BY 4.0, Apache-2.0</td></tr>
-
-      <tr class="grp" style="--c:var(--imagine)"><td colspan="6">Video targets <small>what the camera will see next</small></td></tr>
-      <tr style="--c:var(--imagine)"><td><b>Future-frame latents</b> (ours)<span class="d">Bridge frames 1 s and 2 s ahead, compressed by the frozen Wan 2.1 video VAE. <a class="hf" href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">On Hugging Face</a></span></td><td>WidowX</td><td>about 300k frames to start</td><td>To imagine the next two seconds while it learns to act (stage 3).</td><td><span class="run">v1 + video</span><span class="run v2">v2</span></td><td>VAE Apache-2.0; frames CC BY 4.0</td></tr>
-
-      <tr class="grp" style="--c:var(--voice)"><td colspan="6">Reasoning text <small>the thoughts the model writes before it acts</small></td></tr>
-      <tr style="--c:var(--voice)"><td><b>Bridge reasoning</b> (ours, to be published on Hugging Face)<span class="d">π1-format text for chains of Bridge clips, written by Qwen 3.5 397B, an open model, with coordinates from our object detector</span></td><td>WidowX</td><td>a 100-clip pilot first</td><td>To keep a memory of the plan, check the last step, pick the next one and describe the motion (stage 4).</td><td><span class="run no">maybe v1</span><span class="run v2">v2</span></td><td>open; set when we publish</td></tr>
-
-      <tr class="grp" style="--c:var(--judge)"><td colspan="6">Simulator data <small>practice tasks only, kept apart from the test scenes</small></td></tr>
-      <tr style="--c:var(--judge)"><td><b>Practice runs</b> (ours)<span class="d">v1 models trying practice tasks in the simulator, with each try marked as a success or a failure</span></td><td>WidowX (simulated)</td><td>about 2,400 runs</td><td>How good each moment and each action is, for the value expert (stage 5).</td><td><span class="run v2">v2</span></td><td>our own recordings; the sim assets themselves stay unshared</td></tr>
-      <tr style="--c:var(--judge)"><td><b>Scripted long demos</b> (ours)<span class="d">long multi-step demonstrations from a script in our ManiSkill fork</span></td><td>WidowX (simulated)</td><td>—</td><td>More long tasks with known good moves.</td><td><span class="run v2">v2</span></td><td>as above</td></tr>
-    </tbody>
-  </table>
-  </div>
-</div>
-
-<div class="wrap">
-  <p class="cap">Sizes are about. The full list, with exact sources, sizes and licences, is in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a>.</p>
-  <div class="whybox" id="hf">
-    <h4>Our data on Hugging Face</h4>
-    <p>We publish everything we prepare, so anyone can train on it or check our work. Each set has a card that says how we built it and credits its sources.</p>
+  <div id="hf">
+    <h3 class="sub3">Our data on Hugging Face</h3>
+    <p class="t">We publish everything we prepare, each with a card that credits its sources.</p>
     <ul class="hflist">
-      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">open-pi-bridge-frames</a>: every Bridge clip as small JPEG frames, ready to train on (about 43 GB)</li>
-      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-sessions">open-pi-bridge-sessions</a>: Bridge clips put back in recording order, with how each one links to the next</li>
-      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding">open-pi-bridge-grounding</a>: our questions on Bridge frames (boxes, points, gripper paths), with the box checks</li>
-      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-robot-scenes">open-pi-robot-scenes</a>: the same kinds of questions on other robots and simulated rooms (about 3 GB)</li>
-      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">open-pi-bridge-latents</a>: Wan 2.1 video latents of Bridge frames, the targets for video prediction (about 10 GB)</li>
-      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-fast">open-pi-fast</a>: our FAST action tokenizer fits</li>
-      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-data">open-pi-raw-bridge-data</a> and <a href="https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-videos">open-pi-raw-bridge-videos</a>: the copy of Bridge we started from</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-runs">open-pi-runs</a>: every checkpoint and training log</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">open-pi-bridge-reasoning</a>: 14,264 reasoning chains in π1's format</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">open-pi-bridge-latents</a>: all 1.19M Bridge frames as Wan 2.1 video latents</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-sessions">open-pi-bridge-sessions</a>: Bridge clips joined back into about 3,100 long sessions</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding">open-pi-bridge-grounding</a>: 2M box, point and path questions on Bridge</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-robot-scenes">open-pi-robot-scenes</a>: the same questions on other robots and rooms</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-fast">open-pi-fast</a>: our FAST action tokenizer and codes</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">open-pi-bridge-frames</a>: every Bridge clip as small frames</li>
+      <li><a href="https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-data">open-pi-raw-bridge-data</a>: the Bridge copy we started from</li>
     </ul>
-    <p>Sets with photos under other people's terms, such as the everyday-photo question sets, stay private; their build scripts are in the repository. The reasoning dataset joins this list once it passes its checks.</p>
   </div>
-  <div class="whybox">
-    <h4>Why the mix looks like this</h4>
-    <p>Robot-scene questions get the largest share of the image-text mix, because published work finds that boxes, points and gripper paths on robot images raise control scores, at the scale of millions of questions (on SimplerEnv WidowX, ST4VLA went from 54.9% to 73.1%). Questions about everyday photos help control little, so they stay a smaller share that keeps the language model reading and writing well.</p>
-    <p>For robot data, a broad mix of robots followed by a Bridge-heavy finish beats Bridge alone: on a real WidowX, Octo trained on Bridge only reached 43%, and on the mix 83%, and RoboVLMs found that pretraining on a mix and then on Bridge beats training on both at once.</p>
-    <p>We only take datasets with permissive licences, so our code stays Apache-2.0 and our weights stay fully open. That rules out non-commercial and no-derivatives sets such as AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T. The simulator's scene assets have unclear licences. We train only on practice runs we record ourselves, never share the asset files, and say so in the model card.</p>
-  </div>
-
-  <section id="flow">
-    <div class="rule"></div>
-    <h2>How it runs <small>(two runs)</small></h2>
-    <div class="sub">v1 tests the whole recipe on Bridge now; v2 then trains everything together, as π1 does.</div>
-  </section>
-</div>
-
-<div class="wide">
-  <a href="assets/pipeline.png"><img class="pic" src="assets/pipeline.png" alt="Flow chart of the open-π1 pipelines. Five lanes of data run left to right: robot clips become frames and long Bridge sessions; image-text sets become about 2 million Bridge questions and 780 thousand questions on other robot scenes, with every box checked; the Wan 2.1 video VAE turns future frames into latents; Qwen 3.5 397B, an open model, and our object detector write reasoning labels; and the simulator gives practice runs. The lanes pass through three runs: stage 2a, an image-text warm-up; v1, Bridge only, with stage 2b and then 2b plus video; and v2, which starts again from the same 2a checkpoint and trains on all five lanes together. v1 models play the practice tasks to make the practice runs, and v1 hands its lessons to v2. Both runs go to the tests: SimplerEnv WidowX, the Google-robot tasks, our long-task suite of about 40 tasks, and switch-off tests." loading="lazy"></a>
-</div>
-
-<div class="wrap">
-  <ol class="steps">
-    <li style="--c:var(--accent)"><b>Prepare the data.</b> We decode every Bridge clip into small frames, join back-to-back clips into long sessions, turn labels into image-text questions and check every box with a second detector, compress future frames into video latents, and have Qwen 3.5 397B, an open model, write the reasoning text.</li>
-    <li style="--c:var(--brain)"><b>Warm up (stage 2a).</b> A short run on image-text questions alone, with the vision encoder frozen, teaches the text-only language model to read image tokens. Both v1 and v2 start from this one checkpoint.</li>
-    <li style="--c:var(--hands)"><b>v1, stage 2b.</b> Bridge actions and image-text questions train together on every step, and the vision encoder now learns from the actions too. A go/no-go check comes after 5,000 robot-training steps.</li>
-    <li style="--c:var(--imagine)"><b>v1, stage 3.</b> A second run starts from the same 2a checkpoint and adds video prediction, so we can compare it with plain 2b. A light reasoning run may follow.</li>
-    <li style="--c:var(--judge)"><b>Practice and lessons.</b> v1 models try the practice tasks in the simulator, and every try, good or bad, becomes training data for the value expert. v1 also tells us which settings, mixes and lengths work.</li>
-    <li style="--c:var(--hl)"><b>v2, the full run.</b> Starting again from the same 2a checkpoint, one run trains everything together: the broad robot mix, past frames as memory (the current frame plus 5 earlier ones, one a second), video prediction, reasoning and the value expert. Nothing is bolted on afterwards. It ends on a Bridge-heavy mix.</li>
-    <li style="--c:var(--ink-soft)"><b>Test.</b> Every model runs the SimplerEnv WidowX tasks, later the Google-robot tasks, and our own suite of about 40 long tasks. To measure each piece of v2, we switch it off at test time (reasoning off, quality level 0, no past frames) or compare against the v1 runs.</li>
-  </ol>
-  <p class="t">The <a href="https://github.com/TarunTomar122/open-pi/blob/main/PLAN.md">plan</a> has the full detail of each step, and <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a> has the data side.</p>
-
-  <section id="stages">
-    <div class="rule"></div>
-    <h2>The stages <small>(7)</small></h2>
-    <div class="sub">Each stage adds one part of the π1 recipe and ends with a note, working code, a figure and a SimplerEnv number.</div>
-    <p class="t">In v1, stages 2 and 3 each train their own Bridge-only model from the same stage 2a checkpoint, so we can compare them on the same fixed test. In v2, stages 2 to 5 train together in one run, as in π1, and we measure each piece by switching it off at test time. We are not running control runs for now, so part of any gain could come from extra training alone. Each note will say so.</p>
-
-    <div style="margin-top:14px">
-      <div class="stage"><div class="row"><span class="n">Stage 0</span><span class="ttl">Setup: data, simulator and cluster</span><span class="lead"></span><span class="when">done</span></div><p>Download and preprocess BridgeData V2 (53,192 episodes, one 256×256 camera at 5 Hz), join back-to-back episodes into long sessions, and build the image-text questions. Run SimplerEnv on ManiSkill 3 with headless GPU rendering. Reproduce a published SimplerEnv WidowX score to validate the evaluation pipeline, and measure memory use and throughput for the stage 2 model.</p></div>
-      <div class="stage" style="--c:var(--hands)"><div class="row"><span class="n">Stage 1</span><span class="ttl">Flow matching: a 2-D toy, then a 36M policy</span><span class="lead"></span><span class="when">done</span></div><p>Compare flow matching with plain MSE regression on a 2-D task with two valid routes (done: regression averages the routes and hits the obstacle every time). Then train a 36M policy (small CNN, transformer, flow-matching head, 8-step action chunks) on Bridge. It passes if its held-out error beats always predicting the mean action.</p></div>
-      <div class="stage" style="--c:var(--brain)"><div class="row"><span class="n">Stage 2</span><span class="ttl">Base VLA: text-only Qwen3 + SigLIP 2 + action expert</span><span class="lead"></span><span class="when next">now</span></div><p>Qwen3-1.7B-Base, which has never seen images, gets a SigLIP 2 ViT-L/16 vision encoder and an MLP projector (64 tokens per frame). A 0.45B flow-matching action expert reads the language model's hidden states at every layer. Knowledge insulation: a stop-gradient blocks the action expert's gradients, and the language model learns actions through a FAST-token loss. As in π1, the vision encoder learns from robot actions: the action losses train it, and a small head on its features predicts the actions directly. A short warm-up of about 2,000 image-text steps, with the vision encoder frozen, teaches the language model to read image tokens. Then actions and image-text train together on every step, with most image-text questions about robot scenes: boxes, points and gripper paths on Bridge frames, plus scenes from other robots and simulators. In v1 the robot data is Bridge alone; v2 trains on the broad multi-robot mix and finishes Bridge-heavy. A go/no-go check at 5k robot-training steps (about 15% on practice layouts) is followed by training to 20k–50k+ steps for the highest score we can get.</p></div>
-      <div class="stage" style="--c:var(--imagine)"><div class="row"><span class="n">Stage 3</span><span class="ttl">Video prediction: imagine the next two seconds</span><span class="lead"></span><span class="when">later</span></div><p>In v1, stage 2b is run again from the same starting point, now with the action expert also predicting the Wan 2.1 VAE latents of the camera frames 1 s and 2 s ahead, as π1 does. Video tokens can attend to action tokens but not the reverse, so the robot never needs to generate video and runs just as fast. The video signal stays behind the stop-gradient wall, so it shapes only the action expert. In v2, video prediction is part of the joint run.</p></div>
-      <div class="stage" style="--c:var(--voice)"><div class="row"><span class="n">Stage 4</span><span class="ttl">Reasoning: plan, check and describe each move before acting</span><span class="lead"></span><span class="when">started</span></div><p>We write our own reasoning dataset for Bridge in π1's format, labelled by Qwen 3.5 397B, an open model, with coordinates from our object detector, and publish it. The model keeps a memory of its plan, writes task-level thoughts (what it sees, whether the last step worked, what to do next) and a motion-level thought, then acts; the action expert reads the thoughts. Reasoning trains in v2's joint run from the stage 2a starting point and is dropped half the time, so one model works with and without thinking; v1 may try a light reasoning run first. Bridge episodes recorded back to back become longer multi-step tasks.</p></div>
-      <div class="stage" style="--c:var(--judge)"><div class="row"><span class="n">Stage 5</span><span class="ttl">Value expert: learn from good and bad attempts</span><span class="lead"></span><span class="when">later</span></div><p>v1 models play practice tasks in the simulator, kept apart from the test tasks, and their successes and failures join the real robot data, together with the real failures in SOAR if its authors allow it. A value expert reads the language model through the same stop-gradient wall and learns how good each moment and each action is, trained alongside the policy in v2's joint run, as in π1. Each action's advantage becomes a quality level between 0 and 1 that the action expert is told; at test time we ask for the best.</p></div>
-      <div class="stage"><div class="row"><span class="n">Stage 6</span><span class="ttl">Final evaluation and write-up</span><span class="lead"></span><span class="when">later</span></div><p>Stages 3 to 5 add no bolt-ons: as in π1, v2 trains video, reasoning, past frames and the value expert together from the stage 2a starting point. Each piece is measured by switching it off at test time (reasoning off, quality level 0, past frames off), or against the v1 runs. Then we run SimplerEnv WidowX, the Google-robot tasks and our suite of about 40 long tasks on every model, publish every test episode, and write up what each piece changed.</p></div>
-    </div>
-  </section>
-
-  <section id="results">
-    <div class="rule"></div>
-    <h2>Results</h2>
-    <p class="t"><b>Stage 1, the small 37.6M policy.</b> After 20,000 steps it gets the gripper right 82% of the time on held-out Bridge episodes, against 53% for a simple baseline. In the simulator it succeeds on 2 of 96 tries, about what a small model with no pretraining should get.</p>
-    <p class="t"><b>Stage 2a, the language model learns to see.</b> On held-out questions, it boxes 69% of objects well, up from 2% before the language model trained, and answers 59% of picture questions correctly, up from 43%. With the wrong picture, those fall to 4% and 26%, so it really uses the image.</p>
-    <p class="t">The first simulator score of the full model comes after 5,000 steps of stage 2b.</p>
-    <p class="t"><b>What this can show.</b> Each idea is built in a smaller model and shown working or failing. For each stage, we can show how far its model moves from the previous checkpoint on the same fixed test, with the result of every single test episode published.</p>
-    <p class="t"><b>What it cannot show.</b> It cannot show that an idea "helps" in general. π1 trained on far more data, at about three times the size. Our v1 runs have no control run that trains just as long with nothing added, a switch-off test in v2 only shows what one trained model relies on, and each result comes from one training run.</p>
-  </section>
-
-  <section id="log">
-    <div class="rule"></div>
-    <h2>Log</h2>
-    <div class="log">
-      <div id="log-2026-12-21-runs"><span>21 Dec 2026</span><span>The plan now has two runs. v1 trains on Bridge alone to test the whole recipe and give real numbers; its models also make the simulator practice runs. v2 then starts again from the same stage 2a checkpoint and trains everything together on a broad mix of robots, as π1 does. We added a <a href="#data">table of every dataset</a> and a <a href="#flow">flow chart of the runs</a>.</span></div>
-      <div id="log-2026-12-20-design"><span>20 Dec 2026</span><span>We changed the design for stage 2. The language model is now Qwen3-1.7B-Base, which has only read text and learns to see through the SigLIP 2 vision encoder. With a new action expert of about 0.45 billion parameters, that makes about 2.5 billion in all. The old stage "eyes that know action" is folded into stage 2, which leaves seven stages. There are no control runs for now: each stage is compared with the previous checkpoint.</span></div>
-      <div id="log-2026-12-20-sim"><span>20 Dec 2026</span><span>The simulator draws the Bridge scene on a GPU with no screen (<a href="assets/sim-bridge-first-frame.png">first frame</a>), and the two-dimensional flow matching toy for stage 1 works (<a href="assets/stage1-toy.png">picture</a>).</span></div>
-      <div><span>20 Dec 2026</span><span>Changed the brain to a bigger model, Qwen3-VL-2B, which makes about 2.6 billion parameters in all. Nothing published shows a model of the first size, 460 million, doing well on this test. The cost is roughly five times more GPU time.</span></div>
-      <div><span>20 Dec 2026</span><span>The repository goes public with the plan, the first note and the design documents. Nothing is trained yet.</span></div>
-      <div><span>19 Dec 2026</span><span>Dropped the first plan, which used only simulated data. The model will learn from real robot clips and be tested in a simulator copy of the same robot.</span></div>
-    </div>
-  </section>
-
-  <section id="compute">
-    <div class="rule"></div>
-    <h2>Compute</h2>
-    <p>Thank you to the people who lend us GPUs.</p>
-    <ul class="credits">
-      <li><strong><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></strong>, a dedicated 80 GB GPU for run v1, from 22 Dec 2026</li>
-    </ul>
-  </section>
 
   <section id="credits">
-    <div class="rule"></div>
-    <h2>Built on other people's open work</h2>
-    <ul class="credits">
-      <li><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a>, the real robot recordings</li>
-      <li>The other datasets in <a href="#data">the table above</a>, each credited with its source in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a></li>
-      <li><a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a>, the simulator for the standard test tasks</li>
-      <li><a href="https://github.com/haosulab/ManiSkill">ManiSkill</a>, the faster simulator for everything else</li>
-      <li><a href="https://huggingface.co/INSAIT-Institute/LADDER-SimplerEnv-Long">LADDER SimplerEnv-Long</a>, the chained test tasks</li>
-      <li><a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3-1.7B-Base</a>, the language model</li>
-      <li><a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a>, the vision encoder</li>
-      <li><a href="https://www.pi.website/research/fast">FAST</a>, the action tokens the language model learns to predict</li>
-      <li><a href="https://github.com/starVLA/starVLA">starVLA</a>, a public recipe that trains a language model on this data</li>
-      <li><a href="https://github.com/huggingface/lerobot">LeRobot</a>, the dataset format and a reference for knowledge insulation</li>
-      <li><a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">The Wan video compressor</a>, used for the future frames</li>
-      <li><a href="https://huggingface.co/Embodied-CoT">Embodied Chain-of-Thought labels</a>, the subtask labels</li>
-      <li><a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a>, the public model whose score we reproduce first</li>
-      <li>The <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies</li>
-    </ul>
+    <h2>Built on open work</h2>
+    <p class="t credits-line"><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a> · <a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a> · <a href="https://github.com/haosulab/ManiSkill">ManiSkill</a> · <a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3</a> · <a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a> · <a href="https://www.pi.website/research/fast">FAST</a> · <a href="https://github.com/starVLA/starVLA">starVLA</a> · <a href="https://github.com/huggingface/lerobot">LeRobot</a> · <a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">Wan 2.1</a> · <a href="https://huggingface.co/Embodied-CoT">Embodied CoT</a> · <a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a> · and the <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies.</p>
   </section>
 
   <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. Code under Apache-2.0.</footer>
 </div>
 
 <script src="assets/js/arch.js"></script>
-<script src="assets/js/progress.js"></script>
+<script>
+// The plan, as two tabs (run v1 and run v2). Text lives here; live status comes from progress.json.
+(function () {
+  "use strict";
+  var RUNS = {
+    v1: {
+      goal: "Run v1 tests every part of the recipe on one robot, the WidowX arm in BridgeData V2, with a 2.5B model. It trains the same model twice from the same start, once without video prediction and once with it, so we can see whether imagining the future helps.",
+      facts: [["Model", "2.5B: Qwen3-1.7B, SigLIP 2 and a 0.45B action expert"], ["Compute", "about 150 GPU-hours"], ["Timing", "21 to 27 December"], ["Status", "#status"]],
+      need: { text: "<b>one H100 for about a week</b>, so stage 3 keeps training while our university cluster is down for maintenance" },
+      stages: [
+        { k: "2a", name: "Learn to see" }, { k: "2b", name: "Learn to act" },
+        { k: "3", name: "Imagine what comes next" }, { k: "ro", name: "Practice in the simulator" }
+      ],
+      data: [
+        "<b>BridgeData V2</b>: about 53k recordings of a WidowX arm doing kitchen tasks, 1.19M camera frames with the arm's moves",
+        "<b>An image-text mix</b> of about 1M records: questions on robot scenes answered with boxes, points and gripper paths, plus questions about everyday photos so the model keeps its language",
+        "<b>Wan 2.1 video latents</b> of every Bridge frame, which stage 3 learns to predict"
+      ],
+      tests: [
+        "After stage 2a, a gate test: how well it boxes objects and answers picture questions, and whether those scores fall when we show it the wrong picture",
+        "During training, a swap check: its actions must change when we swap the instruction or the picture",
+        "Every 1,000 steps, practice tasks in the simulator on scenes it never trained on, with clips on the run page",
+        "At 5,000 steps, the standard SimplerEnv WidowX test, and stage 3 against stage 2b at the same step"
+      ]
+    },
+    v2: {
+      goal: "Run v2 is full-size π1. It takes the recipe v1 proved, scales the language model up to Qwen3-8B, and trains on many robots at once with every idea from the π1 report switched on: video prediction, a memory of past frames, step-by-step reasoning in words, and learning from its own successes and failures.",
+      facts: [["Model", "about 9B: Qwen3-8B, SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "about 60%"]],
+      need: { pct: 60, text: "<b>about 40%</b>, roughly 1,000 H100-hours" },
+      stages: [
+        { k: "2a", name: "Learn to see, at full size", note: "stage 2a again with Qwen3-8B" },
+        { k: "v2", name: "Learn from many robots", note: "6+ robots, video, memory and reasoning in one run" },
+        { k: "v2", name: "Learn from its own tries", note: "a value expert and rounds of practice" },
+        { k: "ev", name: "Final tests and release", note: "every checkpoint scored and published" }
+      ],
+      data: [
+        "<b>Six or more robots</b>: Bridge (WidowX), Fractal (Google's robot), BC-Z, Taco Play, DROID (Franka) and 929 community SO-100 sets, about 20 to 25 million frames",
+        "<b>14,264 reasoning chains</b> we wrote for multi-step Bridge sessions, a plan and then thoughts for each step",
+        "<b>Practice runs</b> from the best v1 model in the simulator, every try kept and marked as a win or a fail"
+      ],
+      tests: [
+        "It has to beat v1 on the same WidowX tasks",
+        "It must not fall apart on the other robots, so we test those too",
+        "The full SimplerEnv suite on every final checkpoint, with the result of every episode published"
+      ]
+    }
+  };
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  var by = {}, cur = "v1";
+  function statusOf(k) { var b = by[k]; return b ? b.status : "todo"; }
+  function draw() {
+    var R = RUNS[cur], P = document.getElementById("tabpanel"); P.textContent = "";
+    P.appendChild(el("p", "goal", R.goal));
+    var f = el("div", "facts");
+    R.facts.forEach(function (x) {
+      var v = x[1];
+      if (v === "#status") {
+        var now = R.stages.filter(function (s) { return statusOf(s.k) === "now"; }).map(function (s) { return s.name.toLowerCase() + " " + Math.round((by[s.k].progress || 0) * 100) + "%"; });
+        v = now.length ? "training now: " + now.join(", ") : "starting soon";
+      }
+      var c = el("div", "fact"); c.appendChild(el("span", null, x[0])); c.appendChild(el("b", null, v)); f.appendChild(c);
+    });
+    P.appendChild(f);
+    if (R.need) {
+      var nd = el("div", "need");
+      var t = el("div"); t.appendChild(el("span", "nl", "Still needed")); t.appendChild(el("br"));
+      var nv = el("span", "nv"); nv.innerHTML = R.need.text; t.appendChild(nv); nd.appendChild(t);
+      if (R.need.pct != null) {
+        var w = el("div"); var bar = el("div", "nbar"); var fi = el("i"); fi.style.width = R.need.pct + "%"; bar.appendChild(fi);
+        w.appendChild(bar); w.appendChild(el("span", "nk", R.need.pct + "% promised, " + (100 - R.need.pct) + "% missing"));
+        nd.appendChild(w);
+      }
+      P.appendChild(nd);
+    }
+    var ol = el("ol", "line"); ol.style.setProperty("--n", R.stages.length);
+    var pick = 0;
+    R.stages.forEach(function (s, i) { if (cur === "v1" && statusOf(s.k) === "now" && !pick) pick = i; });
+    var detail = el("div", "stagebox");
+    R.stages.forEach(function (s, i) {
+      var st = cur === "v1" ? statusOf(s.k) : "todo"; st = st === "done" ? "done" : (st === "now" ? "now" : "todo");
+      var li = el("li", st), dot = el("i", "dot");
+      if (st === "now") dot.style.setProperty("--p", Math.round((by[s.k].progress || 0) * 100));
+      li.appendChild(dot); li.appendChild(el("b", null, s.name));
+      var sub = st === "now" ? Math.round((by[s.k].progress || 0) * 100) + "% done" : (st === "done" ? "done" : (s.note || "to do"));
+      li.appendChild(el("span", st === "now" ? "pct" : null, sub));
+      li.tabIndex = 0;
+      li.onclick = li.onkeydown = function (e) { if (e.type === "keydown" && e.key !== "Enter") return; show(i); };
+      ol.appendChild(li);
+    });
+    P.appendChild(ol); P.appendChild(detail);
+    function show(i) {
+      [].forEach.call(ol.children, function (x, j) { x.classList.toggle("sel", i === j); });
+      var s = R.stages[i], b = by[s.k] || {}, dt = b.detail || {};
+      detail.textContent = "";
+      detail.appendChild(el("h3", "sub3", s.name));
+      var txt = cur === "v1" ? (dt.text || "") : (s.note ? s.note.charAt(0).toUpperCase() + s.note.slice(1) + "." : "");
+      if (cur === "v1" && b.status_note) txt += " Right now: " + b.status_note + ".";
+      detail.appendChild(el("p", null, txt));
+      if (window.OpiArch) { var fig = el("div", "figscroll"); fig.appendChild(window.OpiArch.plan(s.k)); detail.appendChild(fig); detail.appendChild(el("p", "cap", window.OpiArch.planCaption(s.k))); }
+    }
+    show(pick);
+    var two = el("div", "two");
+    var d1 = el("div"); d1.appendChild(el("h3", "sub3", "The data it learns from")); var u1 = el("ul", "dots"); R.data.forEach(function (t) { u1.appendChild(el("li", null, t)); }); d1.appendChild(u1);
+    var d2 = el("div"); d2.appendChild(el("h3", "sub3", "How we test it")); var u2 = el("ul", "dots"); R.tests.forEach(function (t) { u2.appendChild(el("li", null, t)); }); d2.appendChild(u2);
+    two.appendChild(d1); two.appendChild(d2); P.appendChild(two);
+    P.appendChild(el("p", "more", 'Every task, day by day, is on <a href="progress.html">the progress page</a>, and the live curves are on <a href="run.html">the run page</a>.'));
+  }
+  [].forEach.call(document.querySelectorAll("[data-go]"), function (a) {
+    a.addEventListener("click", function () { var t = document.querySelector('.tab[data-run="' + a.getAttribute("data-go") + '"]'); if (t) t.click(); });
+  });
+  [].forEach.call(document.querySelectorAll(".tab"), function (t) {
+    t.onclick = function () { cur = t.getAttribute("data-run"); [].forEach.call(document.querySelectorAll(".tab"), function (x) { x.classList.toggle("on", x === t); }); draw(); };
+  });
+  fetch("progress.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
+    (d.plan.lanes || []).forEach(function (ln) { ln.blocks.forEach(function (b) { by[b.k] = b; }); });
+    draw();
+  }).catch(function () { draw(); });
+})();
+</script>
+
+
 </body>
 </html>
