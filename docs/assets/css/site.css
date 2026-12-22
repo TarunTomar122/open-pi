@@ -410,3 +410,8 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 #progress .plan-panel .stn { color: var(--ink-soft); font-style: italic; line-height: 1.45; margin: 2px 0 10px; }
 #progress .plan-panel .chip.st-todo { color: var(--muted); background: transparent; border-color: var(--line-strong); }
 #progress .plan-panel .chip.st-ready { color: var(--hl); background: transparent; }
+
+/* sponsor credit under the page title: plain text, no strip */
+.sponsors { margin: 6px 0 0; font-style: italic; color: var(--muted); font-size: 0.95em; }
+.sponsors a { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.sponsors a:hover { color: var(--hl); }

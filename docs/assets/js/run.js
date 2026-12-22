@@ -298,6 +298,8 @@
     var r = d.run;
     $("#lede").textContent = "We are training " + (r.model || "the model") + (r.params ? " (" + r.params + ")" : "") +
       (r.data ? " on " + r.data.charAt(0).toLowerCase() + r.data.slice(1) : "") + ", with a batch of " + num(r.batch_size || 0) + ".";
+    // The 80 GB card is the one Barras Industries lends us (index.html#compute); cluster runs use 48 GB or smaller.
+    $("#sponsor").hidden = !/(^|\D)(79|80) GB/.test(r.card || "");
     main.hidden = false;
     $("#loading").hidden = true;
     renderCard(d);
