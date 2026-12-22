@@ -750,7 +750,7 @@ def summarise(args, policy, episodes, task_meta, clips, tag, sim_name, wall):
                     gif=c["share_gif"].name if c["share_gif"] else None, gif_bytes=c["share_bytes"],
                     gif_width=c["share_width"], gif_frame_stride=c["share_stride"],
                     mp4=c["share_mp4"].name if c["share_mp4"] else None, page_gif_bytes=c["page_bytes"],
-                    speed="2x real time") for c in clips],
+                    speed="2x real time", pick=c.get("pick", "first")) for c in clips],
         versions=versions(args.device),
     )
 

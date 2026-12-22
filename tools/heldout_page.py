@@ -4,7 +4,7 @@ held-out scenes" section. The probe plays practice layouts the model never train
 
   python3 tools/heldout_page.py --sim outputs/stage2/s2b-qwen3-1-box/sim --page <run-page folder>
 
-It finds the newest step*-probe* folder under --sim with a results.json (raw weights win over EMA at the
+It finds the newest step*-probe* folder under --sim with a results.json (EMA weights win over raw at the
 same step), then writes <page>/heldout/index.json and copies that probe's small page clips (page/*.gif,
 made under 1 MB for the run page) next to it. Plain Python, no packages; safe to run again. Prints
 "heldout: step N" when it wrote something, and nothing when there is no probe yet.
@@ -28,7 +28,7 @@ def newest(sim: Path):
         m = re.match(r"step(\d+)-probe(.*)$", res.parent.name)
         if not m:
             continue
-        key = (int(m.group(1)), 0 if "ema" in m.group(2) else 1)    # newer step first, raw before EMA
+        key = (int(m.group(1)), 1 if "ema" in m.group(2) else 0)    # newer step first, EMA before raw (EMA did better at 2k)
         if best is None or key > best[0]:
             best = (key, res)
     return best[1] if best else None
@@ -65,7 +65,7 @@ def main():
             name = re.sub(r"[^A-Za-z0-9._-]", "-", c["gif"])
             shutil.copy(src, out / name)
             row.update(gif="heldout/" + name, layout=c.get("layout"), clip_success=bool(c.get("success")),
-                       speed=c.get("speed"))
+                       speed=c.get("speed"), pick=c.get("pick", "first"))
         tasks.append(row)
     idx = {
         "step": step,

@@ -39,7 +39,7 @@ Run from the repo root, with the server already started (the job script starts b
   $PY stages/02-base-vla/sim_client.py --server ... --suite practice --layouts 24 --seed 0   # dev 1000-1023
   python stages/02-base-vla/sim_client.py --server ... --dry-run   # stage 1's drawn stand-in, no simulator
 
-It writes results.json (with per-episode times), an .npz per episode, clips of the first episode
+It writes results.json (with per-episode times), an .npz per episode, clips of the first episode (with --probe, of the best try)
 of each task, under outputs/stage2/<run id>/sim/<tag>/, and, if that run has a run page folder,
 the clips and one eval line there (as sim_eval.py does); --publish then pushes the page. Practice
 results stay off the run page (the page shows test scores only).
@@ -117,6 +117,15 @@ class RemotePolicy:
 
 GRASP_KEYS = ("is_src_obj_grasped", "consecutive_grasp", "moved_correct_obj", "moved_wrong_obj")
 N_LAYOUTS = 24     # the standard WidowX tasks wrap episode_id modulo 24
+
+
+def clip_rank(rec):
+    """How good one try looks, for the probe's clip: success, then a held grasp, then any grasp, then
+    moving the right object; an earlier layout wins a tie (the comparison is strict)."""
+    g = rec.get("grasp") or {}
+    ever = lambda k: bool(g.get(k, {}).get("ever"))
+    return (bool(rec.get("success_final")), bool(rec.get("success_ever")), ever("consecutive_grasp"),
+            ever("is_src_obj_grasped"), ever("moved_correct_obj"))
 
 
 def grasp_summary(episodes, tasks):
@@ -245,6 +254,9 @@ def main():
     ap.add_argument("--full", action="store_true", help="test suite: 24 layouts x seeds 0, 1, 2")
     ap.add_argument("--probe", action="store_true",
                     help="the stage-2b grasp probe: 3 practice tasks x dev layouts 1000-1023 x seed 0")
+    ap.add_argument("--clip", choices=["first", "best"], default=None,
+                    help="which try each task's clip shows: the first layout (default; the test never picks "
+                         "good cases) or the best try (default with --probe; the rates still cover every layout)")
     ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8")
     ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
                     help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
@@ -287,7 +299,9 @@ def main():
           f"layouts x seeds {args.seeds} | act {args.act_steps} of 8 | {info['flow_steps']} flow steps | {sim_name} | "
           f"out {out}", flush=True)
 
-    episodes, clips, task_meta = [], [], {}
+    episodes, clips, task_meta, best = [], [], {}, {}
+    if args.clip is None:      # probes show their best try; every other run shows the first layout
+        args.clip = "best" if args.probe else "first"
     for task in args.tasks:
         env = make_env(task)
         uw = env.unwrapped
@@ -311,7 +325,11 @@ def main():
                     S.write_mp4(S.episode_frames(frames, rec, m, 640), out / task / f"{name}.mp4")
                     rec["video"] = f"{task}/{name}.mp4"
                 np.savez_compressed(out / task / f"{name}.npz", **traj)
-                if not any(c["task"] == task for c in clips):
+                if args.clip == "best":      # keep the frames of the best try so far (rank: clip_rank)
+                    r = clip_rank(rec)
+                    if task not in best or r > best[task][0]:
+                        best[task] = (r, frames, rec, m)
+                elif not any(c["task"] == task for c in clips):
                     clips.append(S.make_clips(frames, rec, m, out, task, args))
                 rec["seconds"] = round(time.time() - t0, 1)
                 episodes.append(rec)
@@ -320,6 +338,11 @@ def main():
                       f"{rec['policy_calls']} calls | policy {rec['policy_seconds']} s (model {rec['server_seconds']} s), "
                       f"simulator {rec['sim_seconds']} s, total {rec['seconds']} s", flush=True)
         env.close()
+        if task in best:
+            _, frames, rec, m = best.pop(task)
+            c = S.make_clips(frames, rec, m, out, task, args)
+            c["pick"] = "best"
+            clips.append(c)
 
     # The summary in sim_eval's format, so the run page reads it the same way.
     pol = SimpleNamespace(ckpt_name=info["ckpt"], step=step, params=info["params"], stats_sha256=info["stats_sha256"])

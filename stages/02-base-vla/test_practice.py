@@ -198,6 +198,14 @@ def test_client():
     check(a.tasks == P.PRACTICE_TASKS and a.state_start == 1000, "practice suite defaults: 8 tasks from 1000")
     check(refused(C, suite="practice", state_start=0), "practice suite refuses id 0")
     check(refused(C, suite="practice", state_start=990, states=24), "practice suite refuses ids below 1000")
+    g = lambda **k: {key: {"ever": v, "final": False} for key, v in k.items()}
+    plain = dict(success_final=False, success_ever=False, grasp=g(moved_correct_obj=False))
+    moved = dict(success_final=False, success_ever=False, grasp=g(moved_correct_obj=True))
+    grasp = dict(success_final=False, success_ever=False, grasp=g(is_src_obj_grasped=True, moved_correct_obj=False))
+    held = dict(success_final=False, success_ever=False, grasp=g(consecutive_grasp=True, is_src_obj_grasped=True))
+    won = dict(success_final=True, success_ever=True, grasp={})
+    ranks = [C.clip_rank(r) for r in (plain, moved, grasp, held, won)]
+    check(ranks == sorted(ranks) and len(set(ranks)) == 5, "probe clip rank: success > held grasp > grasp > moved > nothing")
     check(refused(C, suite="practice", tasks=["widowx_carrot_on_plate"]), "practice suite refuses test tasks")
     check(refused(C, suite="practice", state_start=1090, states=24), "practice suite refuses dev + rollout")
     check(refused(C, suite="practice", full=True), "practice suite refuses --full")
