@@ -209,7 +209,7 @@
         {
           "status": "doing",
           "name": "Train actions and image-text together, with an extra action loss that trains the vision encoder directly.",
-          "note": "This is run v1: Bridge is the only robot data. It started on 22 December from the 2a checkpoint and runs on an 80 GB card at about 9 seconds a step. Run v2 later repeats it on the broad multi-robot mix, from the same warm-up checkpoint.",
+          "note": "This is run v1: Bridge is the only robot data. It started on 22 December from the 2a checkpoint and runs on an 80 GB card at about 9 seconds a step. Run v2 later repeats it on the broad multi-robot mix with a bigger language model, Qwen3-4B or Qwen3-8B, from its own new warm-up.",
           "progress": 0.02
         },
         {
@@ -295,7 +295,7 @@
           "status": "todo"
         },
         {
-          "name": "Train reasoning into run v2 from the stage 2a starting point, with thinking dropped half the time.",
+          "name": "Train reasoning into run v2 from its own stage 2a starting point (Qwen3-4B or 8B), with thinking dropped half the time.",
           "weight": 2,
           "status": "todo"
         },
@@ -352,7 +352,7 @@
       "gpu_days": 8,
       "tasks": [
         {
-          "name": "Plan v2: broad multi-robot data, past frames as memory, video, reasoning and the value expert in one run from the 2a starting point.",
+          "name": "Plan v2: broad multi-robot data, past frames as memory, video, reasoning and the value expert in one run, with Qwen3-4B or Qwen3-8B instead of 1.7B and a new stage 2a at that size.",
           "weight": 0.5,
           "status": "done",
           "date": "2026-12-21",
@@ -395,7 +395,7 @@
           "status": "todo"
         },
         {
-          "name": "Run v2: train video, reasoning and the value expert together on the broad data, from the same 2a starting point, as π1 does.",
+          "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B or Qwen3-8B, from a new 2a at that size, as π1 does.",
           "weight": 5,
           "status": "todo"
         },
@@ -616,12 +616,12 @@
             "from": 8,
             "to": 13,
             "cls": "v2",
-            "title": "v2 · 2.67B · from the 2a checkpoint",
+            "title": "v2 · Qwen3-4B or 8B · new 2a at full size",
             "sub": "4 robots · 5-frame memory · reasoning chain · value expert · ~1.9× the cost of 2b",
             "detail": {
               "title": "Run v2 · all of π1 in one model",
               "when": "days 8–13",
-              "from": "The 2a checkpoint again, plus everything v1 told us: which settings worked and whether video helped. It also uses the rollouts, the reasoning labels and the multi-robot data.",
+              "from": "A new stage 2a with Qwen3-4B or Qwen3-8B instead of 1.7B, plus everything v1 told us: which settings worked and whether video helped. It also uses the rollouts, the reasoning labels and the multi-robot data.",
               "want": "One run with every π1 idea switched on, compared with v1 on the same WidowX tasks.",
               "specs": [
                 [
