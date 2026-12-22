@@ -11,7 +11,7 @@
   ],
   "updated": "2026-12-22",
   "current": 2,
-  "next": "v1: 2a has passed its gate, so we train 2b to 5,000 steps and get a first score in the simulator. Meanwhile we write the reasoning dataset.",
+  "next": "v1: 2a passed its gate, and 2b is training to 5,000 steps on an 80 GB card, about a day. Then comes the first simulator score. Meanwhile the reasoning labels are being written.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -174,20 +174,23 @@
           "note": "Tested end to end with random weights: about 18 seconds per simulator try."
         },
         {
-          "status": "todo",
+          "status": "done",
           "name": "Run a short warm-up that teaches the language model to read images, with the vision encoder frozen.",
-          "note": "Next, on a rented Google Colab GPU, with checkpoints saved to Hugging Face as it runs."
+          "note": "Stage 2a: 2,000 steps in 7 h 40 min on one 48 GB card. The model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it really uses the image. The gate passed.",
+          "date": "2026-12-22"
         },
         {
-          "status": "todo",
+          "status": "doing",
           "name": "Train actions and image-text together, with an extra action loss that trains the vision encoder directly.",
-          "note": "This is run v1: Bridge is the only robot data. Run v2 later repeats it on the broad multi-robot mix, from the same warm-up checkpoint."
+          "note": "This is run v1: Bridge is the only robot data. It started on 22 December from the 2a checkpoint and runs on an 80 GB card at about 9 seconds a step. Run v2 later repeats it on the broad multi-robot mix, from the same warm-up checkpoint.",
+          "progress": 0.02
         },
         {
           "name": "Train 2b on Qwen3 for 5,000 steps.",
           "weight": 3,
-          "status": "todo",
-          "note": "We dropped the second language model (Granite) to spend our limited GPU time on one run. A survey of small language models found no clear reason to leave Qwen3."
+          "status": "doing",
+          "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
+          "progress": 0.02
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -247,8 +250,8 @@
           "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
           "weight": 3,
           "status": "doing",
-          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. The first batch (about 5,000 episodes, 1,486 sequences) is done, and about nine in ten sequences pass our checks. A 12-hour second batch is running on the rest of the multi-step sequences, about 26,600 episodes in all.",
-          "progress": 0.3
+          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. 4,184 of 15,024 sequences are done so far, and 92% of the replies pass our checks after one retry. It runs at about 400 sequences an hour, 48 requests at once.",
+          "progress": 0.28
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -327,7 +330,8 @@
         {
           "name": "Download and pack the broad robot data: SOAR, Fractal, DROID and community SO-100/101 sets.",
           "weight": 2,
-          "status": "todo"
+          "status": "todo",
+          "note": "The code is ready. The download runs in the background on the 80 GB machine once 2b has trained cleanly past step 500 to 1,000."
         },
         {
           "name": "Add past frames as visual memory (the current frame plus 5 earlier ones, 1 second apart), and check that the model does not just copy its last move.",
@@ -397,7 +401,7 @@
             "detail": {
               "title": "Stage 2a · teach the LLM to see",
               "when": "day 1 · 2,000 steps",
-              "from": "Qwen3-1.7B-Base, which has only seen text, and SigLIP 2, a ready-made image encoder. Nothing trained by us yet.",
+              "from": "Qwen3-1.7B-Base, which had only seen text, and SigLIP 2, a ready-made image encoder.",
               "want": "To join the two and train on about 1M image–question–answer records, so the language model learns to answer questions about robot scenes. Both runs start from this checkpoint.",
               "specs": [
                 [
@@ -415,9 +419,13 @@
                 [
                   "image",
                   "64 tokens per 256 px frame"
+                ],
+                [
+                  "result",
+                  "boxes 69% (2% before), questions 59% (43% before)"
                 ]
               ],
-              "pass": "at step 400, answers on held-out pictures beat the step-0 baseline, or we stop and fix it"
+              "pass": "passed: both scores rose well past the step-400 baseline, and both fall when the picture is swapped"
             },
             "status": "done",
             "status_note": "2,000 steps in 7 h 40 min on one 48 GB card; gate passed on 22 Dec"
@@ -431,8 +439,8 @@
             "sub": "flow + FAST, KI · 5k → eval → 30k",
             "detail": {
               "title": "Stage 2b · the joint VLA run",
-              "when": "days 2–4 · 5k → ~30k steps",
-              "from": "The 2a checkpoint, if it passes the gate. It can answer questions about Bridge scenes but has never output an action.",
+              "when": "from 22 Dec · 5k → ~30k steps",
+              "from": "The 2a checkpoint, which passed its gate. It can answer questions about Bridge scenes but has never output an action.",
               "want": "To teach it to turn a camera image and an instruction into arm moves on Bridge. At 5k steps we get its first simulator score and check that its actions change when we swap the instruction. If both look right, we train on to about 30k. Knowledge insulation is meant to protect what 2a learned; the image-text validation loss tells us if it does.",
               "specs": [
                 [
@@ -449,7 +457,7 @@
                 ],
                 [
                   "batch",
-                  "256 (micro-batch 64)"
+                  "256 (micro-batch 64 on the 80 GB card)"
                 ],
                 [
                   "eval",
@@ -631,15 +639,15 @@
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
               "from": "Bridge episodes and the object boxes from our detector.",
-              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. The first batch of about 5,000 episodes is done, and a 12-hour second batch is running overnight.",
+              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. The first batch is done, and the second has been running since the evening of 21 December.",
               "specs": [
                 [
                   "chains",
-                  "~24k (≈36k episodes)"
+                  "15,024 multi-step sequences in this pass"
                 ],
                 [
                   "speed",
-                  "about 300 chains an hour at 48 requests at once"
+                  "about 400 sequences an hour at 48 requests at once"
                 ],
                 [
                   "fallback",
@@ -653,8 +661,8 @@
               "pass": "labels done and checked before v2 starts on day 8"
             },
             "status": "now",
-            "progress": 0.02,
-            "status_note": "first batch a third done, about 300 chains an hour"
+            "progress": 0.28,
+            "status_note": "4,184 of 15,024 sequences done, about 400 an hour"
           },
           {
             "k": "dt",
@@ -689,7 +697,7 @@
               "pass": "packed, stats computed and loader tested before day 8"
             },
             "status": "ready",
-            "status_note": "code ready, download waits for the GPU machine"
+            "status_note": "the GPU machine is here; the download starts once 2b is past step 500–1,000"
           }
         ]
       }
