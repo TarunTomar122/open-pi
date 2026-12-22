@@ -217,7 +217,7 @@
           "weight": 3,
           "status": "doing",
           "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.02
+          "progress": 0.04
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -278,7 +278,7 @@
           "weight": 3,
           "status": "doing",
           "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. 4,184 of 15,024 sequences are done so far, and 92% of the replies pass our checks after one retry. It runs at about 400 sequences an hour, 48 requests at once.",
-          "progress": 0.28
+          "progress": 0.3
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -522,7 +522,7 @@
             },
             "status": "now",
             "status_note": "running since 04:52 on 22 Dec on one 80 GB card, about a day for the first 5,000 steps",
-            "progress": 0.01
+            "progress": 0.04
           },
           {
             "k": "3",
@@ -716,7 +716,7 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "progress": 0.28,
+            "progress": 0.3,
             "status_note": "4,184 of 15,024 sequences done, about 400 an hour"
           },
           {
