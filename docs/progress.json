@@ -217,7 +217,7 @@
           "weight": 3,
           "status": "doing",
           "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.57
+          "progress": 0.63
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -522,8 +522,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "step 2,850 of 5,000; first grasps at step 2,000",
-            "progress": 0.57
+            "status_note": "step 3,150 of 5,000; first grasps at step 2,000",
+            "progress": 0.63
           },
           {
             "k": "3",
