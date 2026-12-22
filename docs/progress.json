@@ -217,7 +217,7 @@
           "weight": 3,
           "status": "doing",
           "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.04
+          "progress": 0.11
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -278,7 +278,7 @@
           "weight": 3,
           "status": "doing",
           "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. 4,184 of 15,024 sequences are done so far, and 92% of the replies pass our checks after one retry. It runs at about 400 sequences an hour, 48 requests at once.",
-          "progress": 0.3
+          "progress": 0.34
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -378,8 +378,9 @@
         {
           "name": "Download and pack the broad robot data: SOAR, Fractal, DROID and community SO-100/101 sets.",
           "weight": 2,
-          "status": "todo",
-          "note": "The code is ready. The download runs in the background on the 80 GB machine once 2b has trained cleanly past step 500 to 1,000."
+          "status": "doing",
+          "progress": 0.03,
+          "note": "Running since 06:28 on 22 Dec in the background on the 80 GB machine, at the lowest priority so 2b keeps the GPU busy. taco_play is packed; Fractal is downloading."
         },
         {
           "name": "Add past frames as visual memory (the current frame plus 5 earlier ones, 1 second apart), and check that the model does not just copy its last move.",
@@ -521,8 +522,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "running since 04:52 on 22 Dec on one 80 GB card, about a day for the first 5,000 steps",
-            "progress": 0.04
+            "status_note": "step 550 of 5,000 at 06:42 on 22 Dec, on one 80 GB card; about a day for all 5,000",
+            "progress": 0.11
           },
           {
             "k": "3",
@@ -716,8 +717,8 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "progress": 0.3,
-            "status_note": "4,184 of 15,024 sequences done, about 400 an hour"
+            "progress": 0.34,
+            "status_note": "5,107 of 15,024 sequences done, about 450 an hour"
           },
           {
             "k": "dt",
@@ -752,8 +753,8 @@
               "pass": "packed, stats computed and loader tested before day 8",
               "text": "Robot data from Google, Franka and SO-100 arms joins Bridge, so v2 learns from several robots and cameras."
             },
-            "status": "ready",
-            "status_note": "the GPU machine is here; the download starts once 2b is past step 500–1,000"
+            "status": "now",
+            "status_note": "downloading since 06:28 on 22 Dec, next to 2b at the lowest priority"
           }
         ]
       }
