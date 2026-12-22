@@ -112,8 +112,8 @@ It is also not a test of π1's recipe as π1 ran it. π1 trained all its ideas t
 
 Thank you to the people who lend us GPUs.
 
-- **[Barras Industries](https://barrasindustries.com/)**: a dedicated 80 GB GPU for run v1, from 22 Dec 2026.
-- **[Nidus](https://nidus.tech/)**: H100 time on Modal for runs v1 and v2, from 22 Dec 2026.
+- **[Barras Industries](https://barrasindustries.com/)** (22 Dec 2026): lent us a dedicated 80 GB A100 for two weeks. It trains stage 2b about twice as fast per example as the university card we had, and it gave us our first real grasps. Thank you!
+- **[Nidus](https://nidus.tech/)** (22 Dec 2026): gave us $2,000 in Modal H100 credits, about 500 H100-hours, for one H100 or several at once. It keeps stage 3 running through our cluster's downtime and helps power the v2 scale-up. Thank you!
 
 ## Built on
 
