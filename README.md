@@ -17,7 +17,7 @@ In this repository, “we” means Tarat and Claude, Anthropic's AI model, who b
 
 This is an unofficial project. It is not affiliated with Physical Intelligence, and it is not their own [openpi](https://github.com/Physical-Intelligence/openpi) repository, which holds the models they have released. They have not released weights, code or data for π1, so everything here is built from their public [technical report](https://www.pi.website/download/pi1.pdf) and [blog post](https://www.pi.website/blog/pi1). Where the report does not say how something was done, we make a choice and write it down, saying whether it came from a source, was copied from a different model, or is our own.
 
-**Where we are:** the data for run v1 is ready and backed up on Hugging Face, the stage-1 toy is done, and the stage-2 training code is tested. Run v1 (stage 2a, then 2b, then 2b with video) runs on a dedicated 80 GB GPU that Barras Industries is lending us for two weeks, and every run is published live on [Hugging Face](https://huggingface.co/tarat122/open-pi-runs). Meanwhile we write our own reasoning dataset and prepare the multi-robot data for run v2. The [project page](https://taruntomar122.github.io/open-pi/) shows progress and the current training run.
+**Where we are:** the data for run v1 is ready and backed up on Hugging Face, the stage-1 toy is done, and the stage-2 training code is tested. Run v1 (stage 2a, then 2b, then 2b with video) runs on a dedicated 80 GB GPU that [Barras Industries](https://barrasindustries.com/) is lending us for two weeks, and every run is published live on [Hugging Face](https://huggingface.co/tarat122/open-pi-runs). Meanwhile we write our own reasoning dataset and prepare the multi-robot data for run v2. The [project page](https://taruntomar122.github.io/open-pi/) shows progress and the current training run.
 
 ## The model in one picture
 
@@ -112,7 +112,7 @@ It is also not a test of π1's recipe as π1 ran it. π1 trained all its ideas t
 
 Thank you to the people who lend us GPUs.
 
-- **Barras Industries**: a dedicated 80 GB GPU for run v1, from 22 Dec 2026.
+- **[Barras Industries](https://barrasindustries.com/)**: a dedicated 80 GB GPU for run v1, from 22 Dec 2026.
 
 ## Built on
 
