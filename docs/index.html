@@ -223,7 +223,7 @@
     <div class="rule"></div>
     <h2>Results</h2>
     <p class="t"><b>Stage 1, the small 37.6M policy.</b> After 20,000 steps it gets the gripper right 82% of the time on held-out Bridge episodes, against 53% for a simple baseline. In the simulator it succeeds on 2 of 96 tries, about what a small model with no pretraining should get.</p>
-    <p class="t"><b>Stage 2a, teaching the language model to see.</b> On held-out questions, it boxes 69% of objects well, up from 2% before the language model trained, and answers 59% of picture questions correctly, up from 43%. With the wrong picture, those fall to 4% and 26%, so it really uses the image.</p>
+    <p class="t"><b>Stage 2a, the language model learns to see.</b> On held-out questions, it boxes 69% of objects well, up from 2% before the language model trained, and answers 59% of picture questions correctly, up from 43%. With the wrong picture, those fall to 4% and 26%, so it really uses the image.</p>
     <p class="t">The first simulator score of the full model comes after 5,000 steps of stage 2b.</p>
     <p class="t"><b>What this can show.</b> Each idea is built in a smaller model and shown working or failing. For each stage, we can show how far its model moves from the previous checkpoint on the same fixed test, with the result of every single test episode published.</p>
     <p class="t"><b>What it cannot show.</b> It cannot show that an idea "helps" in general. π1 trained on far more data, at about three times the size. Our v1 runs have no control run that trains just as long with nothing added, a switch-off test in v2 only shows what one trained model relies on, and each result comes from one training run.</p>

@@ -70,6 +70,12 @@
           "status": "done",
           "note": "Our simulator test gives open-pi-zero 68.0% against its published 68.4%, and every task lands within 3 points, so we can trust our own scores.",
           "date": "2026-12-21"
+        },
+        {
+          "name": "Set up a dedicated 80 GB GPU machine for training: data restored from Hugging Face in 3 minutes, and every run backed up there as it trains.",
+          "weight": 1,
+          "status": "done",
+          "date": "2026-12-22"
         }
       ],
       "short": "Setup"
@@ -174,10 +180,31 @@
           "note": "Tested end to end with random weights: about 18 seconds per simulator try."
         },
         {
+          "name": "Built 10 practice scenes for the simulator, kept apart from the test tasks, for quick checks during training and later for practice runs.",
+          "weight": 1,
+          "status": "done",
+          "note": "They use other objects and other layouts, so tuning on them cannot leak into the test score.",
+          "date": "2026-12-21"
+        },
+        {
+          "name": "Upgraded 2b after a research round: the language model and action expert get separate gradient limits, a slow average of the weights is kept for testing, and the image-only action head now reads the instruction.",
+          "weight": 0.5,
+          "status": "done",
+          "note": "We also added a check that swaps the instruction or the picture and measures how much the actions change.",
+          "date": "2026-12-21"
+        },
+        {
+          "name": "Wrote scripts that run each training milestone on a rented GPU machine, back it up to Hugging Face every 30 minutes and resume on a new machine.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-21"
+        },
+        {
           "status": "done",
           "name": "Run a short warm-up that teaches the language model to read images, with the vision encoder frozen.",
           "note": "Stage 2a: 2,000 steps in 7 h 40 min on one 48 GB card. The model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it really uses the image. The gate passed.",
-          "date": "2026-12-22"
+          "date": "2026-12-22",
+          "weight": 2
         },
         {
           "status": "doing",
@@ -256,8 +283,9 @@
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
           "weight": 1,
-          "status": "doing",
-          "note": "Bridge was recorded as continuous play: about 37k clips join into about 1,500 sessions of 2 to 4 minutes. We are checking every join now."
+          "status": "done",
+          "note": "Bridge was recorded as continuous play: about 35k clips join into about 3,100 multi-step sequences, and the reasoning labels are written for these.",
+          "date": "2026-12-21"
         },
         {
           "name": "Publish the dataset on Hugging Face for anyone to use.",
@@ -303,6 +331,13 @@
           "name": "Test the same model with this switched on and off, and write the stage 5 note.",
           "weight": 1,
           "status": "todo"
+        },
+        {
+          "name": "Wrote the code to add real robot failures from SOAR and DROID, plus checks that the value expert is not just learning shortcuts.",
+          "weight": 0.5,
+          "status": "done",
+          "note": "The value expert will be judged on DROID's own failures, since SOAR has failures only.",
+          "date": "2026-12-21"
         }
       ],
       "short": "Value expert"
@@ -326,6 +361,19 @@
           "name": "Check the licence of every candidate dataset, and keep only ones that allow fully open weights.",
           "weight": 0.5,
           "status": "doing"
+        },
+        {
+          "name": "Wrote the v2 model code behind off switches: past frames as memory, reasoning, the value expert and several robots at once.",
+          "weight": 1,
+          "status": "done",
+          "note": "Tested on the laptop. It stays on its own branch until v1 is done.",
+          "date": "2026-12-21"
+        },
+        {
+          "name": "Wrote the fetch, pack and loader code for the broad robot data, with a licence check for each source.",
+          "weight": 1,
+          "status": "done",
+          "date": "2026-12-21"
         },
         {
           "name": "Download and pack the broad robot data: SOAR, Fractal, DROID and community SO-100/101 sets.",
