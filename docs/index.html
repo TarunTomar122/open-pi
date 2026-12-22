@@ -357,11 +357,11 @@
       ]
     },
     v2: {
-      goal: "Run v2 is full-size π1. It takes the recipe v1 proved, scales the language model up from Qwen3-1.7B to Qwen3-4B or Qwen3-8B (we pick after a short speed and memory test), and trains on many robots at once with every idea from the π1 report switched on: video prediction, a memory of past frames, step-by-step reasoning in words, and learning from its own successes and failures.",
-      facts: [["Model", "about 5B or 9B: Qwen3-4B or Qwen3-8B instead of 1.7B, plus SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "about 60%"]],
+      goal: "Run v2 is full-size π1. It takes the recipe v1 proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on: video prediction, a memory of past frames, step-by-step reasoning in words, and learning from its own successes and failures.",
+      facts: [["Model", "about 5B: Qwen3-4B instead of 1.7B, plus SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "about 60%"]],
       need: { pct: 60, text: "<b>about 40%</b>, roughly 1,000 H100-hours" },
       stages: [
-        { k: "2a", name: "Learn to see, at full size", note: "stage 2a again with Qwen3-4B or 8B" },
+        { k: "2a", name: "Learn to see, at full size", note: "stage 2a again with Qwen3-4B" },
         { k: "v2", name: "Learn from many robots", note: "6+ robots, video, memory and reasoning in one run" },
         { k: "v2", name: "Learn from its own tries", note: "a value expert and rounds of practice" },
         { k: "ev", name: "Final tests and release", note: "every checkpoint scored and published" }
@@ -432,9 +432,9 @@
       if (window.OpiArch) {
         var fig = el("div", "figscroll"); fig.appendChild(window.OpiArch.plan(s.k)); detail.appendChild(fig);
         var cap = el("p", "cap", window.OpiArch.planCaption(s.k)); detail.appendChild(cap);
-        if (cur === "v2") [fig, cap].forEach(function (root) {   // v2 swaps Qwen3-1.7B for Qwen3-4B or 8B
+        if (cur === "v2") [fig, cap].forEach(function (root) {   // v2 swaps Qwen3-1.7B for Qwen3-4B
           var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
-          while ((n = w.nextNode())) n.nodeValue = n.nodeValue.replace(/about 1\.72B/g, "about 4B or 8B").replace(/Qwen3-1\.7B-Base/g, "Qwen3-4B or 8B (Base)").replace(/Qwen3-1\.7B/g, "Qwen3-4B or 8B").replace(/about 2\.5B parameters/g, "about 5B or 9B parameters");
+          while ((n = w.nextNode())) n.nodeValue = n.nodeValue.replace(/about 1\.72B/g, "about 4B").replace(/Qwen3-1\.7B-Base/g, "Qwen3-4B-Base").replace(/Qwen3-1\.7B/g, "Qwen3-4B").replace(/about 2\.5B parameters/g, "about 5B parameters");
         });
       }
     }
