@@ -217,7 +217,7 @@
           "weight": 3,
           "status": "doing",
           "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.22
+          "progress": 0.25
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -278,7 +278,7 @@
           "weight": 3,
           "status": "doing",
           "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. 4,184 of 15,024 sequences are done so far, and 92% of the replies pass our checks after one retry. It runs at about 400 sequences an hour, 48 requests at once.",
-          "progress": 0.52
+          "progress": 0.57
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -522,8 +522,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "step 1,125 of 5,000 at 08:42 on 22 Dec: held-out flow loss 0.29 at step 1,000 (1.69 at the start), gripper right 65% of the time; about 13 more hours to 5,000",
-            "progress": 0.22
+            "status_note": "step 1,275 of 5,000 at 09:12 on 22 Dec: held-out flow loss 0.29 at step 1,000 (1.69 at the start), gripper right 65% of the time; the first grasp test of step 1,000 is running",
+            "progress": 0.25
           },
           {
             "k": "3",
@@ -717,8 +717,8 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "progress": 0.52,
-            "status_note": "7,794 of 15,024 sequences done, about 700 an hour"
+            "progress": 0.57,
+            "status_note": "8,552 of 15,024 sequences done, about 750 an hour"
           },
           {
             "k": "dt",
