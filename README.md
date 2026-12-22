@@ -70,6 +70,7 @@ Thank you to the people who lend us GPUs.
 
 - **[Barras Industries](https://barrasindustries.com/)** lent us a dedicated 80 GB A100 for two weeks. It trains stage 2b about twice as fast per example as the university card we had, and it gave us our first real grasps.
 - **[Nidus](https://nidus.tech/)** gave us $2,000 in Modal H100 credits, about 500 H100-hours. It keeps stage 3 running through our cluster's downtime and helps power v2.
+- **[Momentum](https://www.momentumbots.io/)** is backing our upcoming 8x H100 Run v2 on GCP, unlocking full multi-robot Qwen3-4B training with visual memory, video prediction, reasoning, and real-failure RL. Thank you!
 
 Want to help? Email tomartarun2001@gmail.com.
 

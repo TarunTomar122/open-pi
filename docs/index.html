@@ -127,6 +127,7 @@
   .barras { background: #bcd7b4; }
   .nidus { background: #f3c98b; }
   .promised { background: #ddd0ea; }
+  .momentum { background: #a9d4cf; }
   .sbar .miss, .skey i.miss { background: repeating-linear-gradient(45deg, #fff 0 6px, #f6dcd2 6px 12px); box-shadow: inset 0 0 0 1.5px #c9774f; }
   .sbar .miss b { color: #a2431a; }
   .skey { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; font-size: 15px; color: var(--ink-soft); }
@@ -195,7 +196,7 @@
       <dt>Status</dt><dd>run v1 training now, on <a href="run.html">the run page</a></dd>
       <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
       <dt>Data</dt><dd><a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
-      <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></dd>
+      <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> · <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></dd>
       <dt>Contact</dt><dd><a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a></dd>
     </dl>
   </header>
@@ -236,10 +237,11 @@
         <h4>Run v2<span>Qwen3-4B multi-robot, about 2,500 H100-hours</span><a href="#plan" data-go="v2">See the v2 stages</a></h4>
         <div>
           <div class="sbar">
-            <div class="seg promised" style="flex:87"><b>promised</b><small>about 2,320 H100-hours</small></div>
+            <div class="seg momentum" style="flex:72"><b>Momentum</b><small>8x H100s on GCP, about 1,920 H100-hours</small></div>
             <div class="seg nidus" style="flex:13"><b>Nidus</b><small>about 350</small></div>
+            <div class="seg promised" style="flex:15"><b>promised</b><small>about 400</small></div>
           </div>
-          <div class="skey"><span><i class="promised"></i>promised by sponsors we will name soon</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></span></div>
+          <div class="skey"><span><i class="momentum"></i><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a>, 8x H100s on GCP</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></span><span><i class="promised"></i>promised by a sponsor we will name soon</span></div>
           <p class="gsum ok"><span class="emo">✅</span> Fully covered once promised GPUs spin up. Any extra H100s go toward longer training, extra ablations, or a future 8B run.</p>
         </div>
       </div>
@@ -279,6 +281,7 @@
       <p>Both runs are covered now <span class="emo">🙌</span>, thanks to the sponsors below. Extra H100s would go toward longer training, extra ablations, or a future 8B run. If you can lend some, please message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>. Every sponsor is thanked here and on every run their GPUs power.</p>
       <p class="thanks"><b><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></b>, 22 December: lent us a dedicated 80 GB A100 for two weeks. It trains stage 2b about twice as fast per example as our university card, and it gave us our first real grasps. Thank you!</p>
       <p class="thanks"><b><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></b>, 22 December: gave us $2,000 in Modal H100 credits, about 500 H100-hours. It keeps stage 3 running through our cluster's downtime and helps power the v2 scale-up. Thank you!</p>
+      <p class="thanks"><b><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></b>, 22 December: backing our upcoming 8x H100 Run v2 on GCP, unlocking full multi-robot Qwen3-4B training with visual memory, video prediction, reasoning, and real-failure RL. Thank you!</p>
     </div>
   </section>
 </div>
