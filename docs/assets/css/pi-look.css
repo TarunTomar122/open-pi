@@ -111,3 +111,23 @@ table.dsl td b i.new { color: #9a4a1f; }
 .pitem.st-done .ppc { color: #5b7a3a; }
 .pboard .plan-panel { margin: 0; background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.05); padding: 24px 30px 26px; min-height: 300px; }
 @media (max-width: 820px) { .pboard { grid-template-columns: 1fr; } .plist { position: static; } .pboard .plan-panel { padding: 18px 16px; } }
+/* phones */
+.gaprow > * { min-width: 0; }
+@media (max-width: 760px) {
+  nav { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding-top: 26px; }
+  nav .links { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+  nav .links a { margin-left: 0; }
+  .nowrap { white-space: normal; }
+  h1.title { font-size: 34px; line-height: 1.2; }
+  dl.meta { grid-template-columns: 82px minmax(0, 1fr); font-size: 13px; }
+  dl.meta dd { overflow-wrap: anywhere; }
+  .sbar { flex-direction: column; }
+  .sbar .seg { flex: none !important; height: auto; padding: 8px 12px; white-space: normal; }
+  .sbar .seg b, .sbar .seg small { white-space: normal; }
+  .sboard, .pboard { gap: 16px; }
+  table.dsl { font-size: 15px; }
+  table.dsl th:nth-child(2), table.dsl td:nth-child(2) { display: none; }
+}
+.pboard .plan-panel, .sdetail { min-width: 0; }
+.pboard .parch { overflow-x: auto; }
+@media (max-width: 820px) { .pboard, .sboard { grid-template-columns: minmax(0, 1fr); } }
