@@ -278,9 +278,9 @@
         {
           "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
           "weight": 3,
-          "status": "doing",
-          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. Labelling is done: 14,264 of 15,024 sequences have text (95%), and 760 failed even after retries. We are now filling in the coordinates and running the final checks.",
-          "progress": 0.97
+          "status": "done",
+          "note": "No existing dataset had this. Qwen 3.5 397B, an open model, wrote the text, and our object detector supplied every coordinate. 14,264 of 15,024 sequences have text (95%); 760 failed even after retries.",
+          "date": "2026-12-22"
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -292,7 +292,10 @@
         {
           "name": "Publish the dataset on Hugging Face for anyone to use.",
           "weight": 1,
-          "status": "todo"
+          "status": "done",
+          "date": "2026-12-22",
+          "link": "https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning",
+          "link_text": "dataset"
         },
         {
           "name": "Train reasoning into run v2 from its own stage 2a starting point (Qwen3-4B), with thinking dropped half the time.",
