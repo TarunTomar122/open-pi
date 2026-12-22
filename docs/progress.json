@@ -381,7 +381,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first.",
     "days": 14,
-    "now": "Stage 2a is done and passed its gate: the model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it does use the image. Stage 2b is ready to start. Meanwhile the reasoning labels are being written.",
+    "now": "Stage 2a is done and passed its gate: the model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it does use the image. Stage 2b, which teaches it to move the robot arm, started at 04:04 on 22 December. Meanwhile the reasoning labels are being written.",
     "open": "2b",
     "lanes": [
       {
@@ -462,7 +462,9 @@
               ],
               "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k"
             },
-            "status": "ready"
+            "status": "now",
+            "status_note": "running since 04:04 on 22 Dec on one 48 GB card, about 45 hours for the first 5,000 steps",
+            "progress": 0.01
           },
           {
             "k": "3",
