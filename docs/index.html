@@ -182,8 +182,7 @@
 <div class="wide">
   <section id="compute" class="ask">
     <div class="rule"></div>
-    <h2>We are looking for compute</h2>
-    <p class="big">Our first run is now covered. Full-size π1 needs about 2,500 H100-hours, and <b>we already have promises for about 70% of it</b>.</p>
+    <h2>Compute</h2>
 
     <div class="gap" aria-label="How much compute we have and how much is missing">
       <div class="gaprow">
@@ -200,14 +199,14 @@
         </div>
       </div>
       <div class="gaprow">
-        <h4>Run v2<span>full-size π1, about 2,500 H100-hours</span><a href="#plan" data-go="v2">See the v2 stages</a></h4>
+        <h4>Run v2<span>Qwen3-4B multi-robot, about 2,500 H100-hours</span><a href="#plan" data-go="v2">See the v2 stages</a></h4>
         <div>
           <div class="gbar">
-            <div class="have" style="flex:70">promised, about 1,800 H100-hours</div>
-            <div class="miss" style="flex:30">missing, about 700</div>
+            <div class="have" style="flex:87">promised, about 2,320 H100-hours</div>
+            <div class="have" style="flex:13">Nidus, about 350</div>
           </div>
-          <div class="gkey"><span><i style="background:#e3c29b"></i>promised</span><span><i style="background:repeating-linear-gradient(45deg,#fbe9d6 0 4px,#f3d2ae 4px 8px)"></i>no GPU yet</span></div>
-          <p class="gsum">Missing: <b>about 30%</b>, roughly 700 H100-hours, so the full run can start once v1 is done.</p>
+          <div class="gkey"><span><i style="background:#e3c29b"></i>promised</span></div>
+          <p class="gsum ok">Fully covered once promised GPUs spin up. Any extra H100s go toward longer training, extra ablations, or a future 8B run.</p>
         </div>
       </div>
     </div>
@@ -243,7 +242,7 @@
 
     <div class="whybox helpbox">
       <h4>How you can help</h4>
-      <p>Run v1 is covered now. For run v2, about 70% of the compute is already promised, and we are looking for the last 30%, about 700 H100-hours. If you can lend some, please message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>. Every sponsor is thanked here and on every run their GPUs power.</p>
+      <p>Both runs are covered now, thanks to the sponsors below. Extra H100s would go toward longer training, extra ablations, or a future 8B run. If you can lend some, please message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>. Every sponsor is thanked here and on every run their GPUs power.</p>
       <p class="thanks"><b><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></b>, 22 December: lent us a dedicated 80 GB A100 for two weeks. It trains stage 2b about twice as fast per example as our university card, and it gave us our first real grasps. Thank you!</p>
       <p class="thanks"><b><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></b>, 22 December: gave us $2,000 in Modal H100 credits, about 500 H100-hours. It keeps stage 3 running through our cluster's downtime and helps power the v2 scale-up. Thank you!</p>
     </div>
@@ -361,8 +360,8 @@
     },
     v2: {
       goal: "Run v2 is full-size π1. It takes the recipe v1 proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on: video prediction, a memory of past frames, step-by-step reasoning in words, and learning from its own successes and failures.",
-      facts: [["Model", "about 5B: Qwen3-4B instead of 1.7B, plus SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "about 70%"]],
-      need: { pct: 70, text: "<b>about 30%</b>, roughly 700 H100-hours" },
+      facts: [["Model", "about 5B: Qwen3-4B instead of 1.7B, plus SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "all of it"]],
+      need: { text: "<b>nothing</b>: all of it is promised, and extra H100s go to longer training or more ablations" },
       stages: [
         { k: "2a", name: "Learn to see, at full size", note: "stage 2a again with Qwen3-4B" },
         { k: "v2", name: "Learn from many robots", note: "6+ robots, video, memory and reasoning in one run" },
