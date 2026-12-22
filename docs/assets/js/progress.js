@@ -158,7 +158,7 @@
     meta.appendChild(run);
     box.appendChild(meta);
 
-    if (FULL || !d.plan) box.appendChild(el("p", "how",
+    if (!FULL && !d.plan) box.appendChild(el("p", "how",
       "Each stage is as wide as the effort we expect it to take, in days of building plus days of GPU time, and the percentage is weighted the same way" +
       (d.weights_are_rough ? ". These are rough guesses." : ".")));
 
@@ -179,7 +179,7 @@
     var hd = el("div", "plan-hd");
     var left = el("div");
     left.appendChild(el("h2", null, "The plan"));
-    left.appendChild(el("p", "plan-sub", "Two training runs, one block at a time. Click any block for its specs and its pass test."));
+    left.appendChild(el("p", "plan-sub", "Two training runs, one block at a time. Pick a block to see what it does."));
     hd.appendChild(left);
     var pc = el("div", "plan-pct");
     var big = el("div", "pct-big");
@@ -197,39 +197,9 @@
       w.appendChild(now);
     }
 
-    var scroll = el("div", "plan-scroll");
-    var g = el("div", "plan-grid");
-    g.style.gridTemplateColumns = "repeat(" + days + ", minmax(0, 1fr))";
-    for (var i = 1; i <= days; i++) g.appendChild(el("div", "dn", String(i)));
     var all = {}, nodes = [];
     var panel = el("div", "plan-panel");
-    // A line in the left margin from the chosen block down to its details, so it is clear
-    // that the details below belong to the block.
-    var NS = "http://www.w3.org/2000/svg";
-    var svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("class", "plan-link");
-    svg.setAttribute("aria-hidden", "true");
-    var path = document.createElementNS(NS, "path");
-    var head = document.createElementNS(NS, "path");
-    var dot = document.createElementNS(NS, "circle");
-    dot.setAttribute("r", "4");
-    svg.appendChild(path); svg.appendChild(head); svg.appendChild(dot);
     var current = null;
-    function draw() {
-      var n = nodes.filter(function (n) { return n._k === current; })[0];
-      var h = panel.querySelector("h3");
-      if (!n || !h || !w.isConnected) return;
-      var p = w.getBoundingClientRect(), b = n.getBoundingClientRect(), t = h.getBoundingClientRect();
-      var gx = -Math.max(10, Math.min(40, p.left - 8));
-      // Down out of the block's bottom edge, left along the gap under its row, down the margin.
-      var x0 = Math.max(b.left - p.left, 0) + 16, y0 = b.bottom - p.top, yg = y0 + 5;
-      var y1 = t.top - p.top + t.height * 0.55, x1 = t.left - p.left - 9;
-      path.setAttribute("d", "M" + x0 + " " + y0 + " V" + yg + " H" + gx + " V" + y1 + " H" + x1);
-      head.setAttribute("d", "M" + (x1 - 6) + " " + (y1 - 5) + " L" + x1 + " " + y1 + " L" + (x1 - 6) + " " + (y1 + 5));
-      dot.setAttribute("cx", String(x0)); dot.setAttribute("cy", String(y0));
-    }
-    window.addEventListener("resize", draw);
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
     function show(k) {
       var x = all[k]; if (!x) return;
       current = k;
@@ -249,7 +219,6 @@
         fig.appendChild(el("figcaption", "cap", OpiArch.planCaption(x.k)));
         panel.appendChild(fig);
         if (dt.text) panel.appendChild(el("p", "pd", dt.text));
-        requestAnimationFrame(draw);
         return;
       }
       if (dt.text) panel.appendChild(el("p", "pd", dt.text));
@@ -274,80 +243,74 @@
         ps.appendChild(document.createTextNode(dt.pass));
         panel.appendChild(ps);
       }
-      requestAnimationFrame(draw);
     }
+    // A simple list on the left, grouped by run; the chosen block's details on the right.
+    var list = el("div", "plist");
+    var groups = {};
+    function groupOf(label) { var l = (label || "").toLowerCase(); return l.indexOf("run v1") >= 0 ? "Run v1" : l.indexOf("run v2") >= 0 ? "Run v2" : "Data and labels"; }
     (p.lanes || []).forEach(function (ln) {
-      g.appendChild(el("div", "lane", ln.label));
+      var gname = groupOf(ln.label);
+      if (!groups[gname]) { groups[gname] = el("div", "pgroup"); groups[gname].appendChild(el("div", "pglabel", gname)); list.appendChild(groups[gname]); }
       (ln.blocks || []).forEach(function (x) {
         all[x.k] = x;
         var stt = x.status || "todo";
-        var n = el("button", "blk " + (x.cls || "") + " st-" + stt);
+        var n = el("button", "pitem st-" + stt);
         n.type = "button";
         n._k = x.k;
-        n.style.gridColumn = x.from + " / " + (x.to + 1);
-        if (stt !== "todo") n.appendChild(el("i", "tag", stt === "done" ? "✓ done" : stt));
-        n.appendChild(el("b", null, x.title));
-        if (x.sub) n.appendChild(el("span", null, x.sub));
+        n.appendChild(el("span", "pmk", stt === "done" ? "✓" : stt === "now" ? "◐" : "○"));
+        var m = el("span", "pmid");
+        m.appendChild(el("span", "pnm", x.name || x.title));
         if (stt === "now" && typeof x.progress === "number") {
-          var pf = el("em", "pf"); pf.style.width = Math.max(2, x.progress * 100).toFixed(1) + "%"; n.appendChild(pf);
+          var pb = el("span", "pbar"); var pf = el("i"); pf.style.width = Math.max(2, x.progress * 100).toFixed(1) + "%"; pb.appendChild(pf); m.appendChild(pb);
         }
-        n.title = (x.detail && x.detail.title) || x.title;
+        n.appendChild(m);
+        n.appendChild(el("span", "ppc", stt === "done" ? "done" : stt === "now" ? (typeof x.progress === "number" ? Math.round(x.progress * 100) + "%" : "now") : ""));
         n.addEventListener("click", function () { show(x.k); });
         nodes.push(n);
-        g.appendChild(n);
+        groups[gname].appendChild(n);
       });
     });
-    if (p.milestones && p.milestones.length) {
-      var ms = el("div", "ms-row");
-      p.milestones.forEach(function (m) {
-        var s = el("span", "ms", m.text);
-        s.style.left = (100 * (m.day - 0.5) / days).toFixed(2) + "%";
-        ms.appendChild(s);
-      });
-      g.appendChild(ms);
-    }
-    scroll.appendChild(g);
-    scroll.addEventListener("scroll", draw);
-    w.appendChild(svg);
-    w.appendChild(scroll);
-    w.appendChild(panel);
+    var pb2 = el("div", "pboard");
+    pb2.appendChild(list);
+    pb2.appendChild(panel);
+    w.appendChild(pb2);
     show(p.open || (nodes[0] && nodes[0]._k));
-    w.appendChild(el("p", "plan-hint", "We run one block at a time and start the next only once its pass test is met. Days are our estimate."));
     return w;
   }
 
-  // The full page: every stage as a column, side by side across the whole width.
-  // Only one column is open at a time; it takes the spare width and shows every task.
-  // The others are thin collapsed columns; clicking one opens it.
+  // The full page: a list of stages on the left, and the chosen stage's tasks on the right.
   function details(stages, cur, totalEffort) {
-    var board = el("div", "board");
-    var cols = [];
+    var board = el("div", "sboard");
+    var nav = el("div", "snav");
+    nav.setAttribute("role", "tablist");
+    var pane = el("div", "sdetail");
+    var items = [];
     function openCol(n, scroll) {
-      cols.forEach(function (c) {
-        var on = c.n === n;
-        c.node.classList.toggle("open", on);
-        c.node.setAttribute("aria-expanded", String(on));
+      items.forEach(function (it) {
+        var on = it.n === n;
+        it.btn.classList.toggle("on", on);
+        it.btn.setAttribute("aria-selected", String(on));
+        it.body.hidden = !on;
       });
       if (history.replaceState) history.replaceState(null, "", "#stage-" + n);
       if (scroll) board.scrollIntoView({ block: "start" });
     }
     stages.forEach(function (s) {
-      var col = el("div", "col" + (s.n === cur.n ? " cur" : "") + (s._frac >= 0.999 ? " done" : ""));
-      col.id = "stage-" + s.n;
-      col.tabIndex = 0;
-      col.setAttribute("role", "button");
+      var btn = el("button", "sitem" + (s.n === cur.n ? " cur" : "") + (s._frac >= 0.999 ? " done" : ""));
+      btn.type = "button";
+      btn.id = "stage-" + s.n;
+      btn.setAttribute("role", "tab");
+      btn.appendChild(el("span", "sn", String(s.n)));
+      var mid = el("span", "smid");
+      mid.appendChild(el("span", "snm", s.short || s.name));
+      var vb = el("span", "sbarx"); var vf = el("i"); vf.style.width = (s._frac * 100).toFixed(1) + "%"; vb.appendChild(vf);
+      mid.appendChild(vb);
+      btn.appendChild(mid);
+      btn.appendChild(el("span", "spc", s._frac >= 0.999 ? "✓" : pct(s._frac)));
+      btn.addEventListener("click", function () { openCol(s.n, false); });
+      nav.appendChild(btn);
 
-      // Collapsed face: number, a vertical fill bar, the short name written sideways, the %.
-      var face = el("div", "face");
-      face.appendChild(el("span", "fn", String(s.n)));
-      var vb = el("span", "vbar"); var vf = el("i"); vf.style.height = (s._frac * 100).toFixed(1) + "%"; vb.appendChild(vf);
-      face.appendChild(vb);
-      face.appendChild(el("span", "fname", s.short || s.name));
-      face.appendChild(el("span", "fpct", pct(s._frac)));
-      col.appendChild(face);
-
-      // Open body: the full name, effort, a bar and the task list.
-      var body = el("div", "body");
+      var body = el("div", "sbody");
       var h = el("div", "bh");
       h.appendChild(el("i", null, "Stage " + s.n + (s.n === cur.n ? " · now" : "")));
       h.appendChild(el("h3", null, s.name));
@@ -372,7 +335,6 @@
         if (t.link) {
           var a = el("a", "lk", t.link_text || "link");
           a.href = t.link;
-          a.addEventListener("click", function (e) { e.stopPropagation(); });
           tb.appendChild(a);
         }
         if (t.note) tb.appendChild(el("span", "note", t.note));
@@ -380,16 +342,26 @@
         li.appendChild(el("span", "dt", st === "done" && t.date ? fmtDate(t.date) : (st === "doing" ? "in progress" : "")));
         ul.appendChild(li);
       });
+      // Keep it short: only the last few done tasks and no side notes, until asked.
+      var lis = [].slice.call(ul.children), doneLis = lis.filter(function (li) { return li.classList.contains("done"); });
+      var hideN = Math.max(0, doneLis.length - 3);
+      doneLis.slice(0, hideN).forEach(function (li) { li.classList.add("old"); });
+      ul.classList.add("short");
       body.appendChild(ul);
-      col.appendChild(body);
-
-      col.addEventListener("click", function () { if (!col.classList.contains("open")) openCol(s.n, false); });
-      col.addEventListener("keydown", function (e) {
-        if ((e.key === "Enter" || e.key === " ") && !col.classList.contains("open")) { e.preventDefault(); openCol(s.n, false); }
-      });
-      cols.push({ n: s.n, node: col });
-      board.appendChild(col);
+      if (hideN || ul.querySelector(".note")) {
+        var tg = el("button", "more-tasks", hideN ? "show all " + lis.length + " tasks and notes" : "show notes");
+        tg.type = "button";
+        tg.addEventListener("click", function () {
+          var sh = ul.classList.toggle("short");
+          tg.textContent = sh ? (hideN ? "show all " + lis.length + " tasks and notes" : "show notes") : "show less";
+        });
+        body.appendChild(tg);
+      }
+      pane.appendChild(body);
+      items.push({ n: s.n, btn: btn, body: body });
     });
+    board.appendChild(nav);
+    board.appendChild(pane);
     board._open = openCol;
     openCol(cur.n, false);
     var leg = el("div", "legend-marks");
@@ -402,7 +374,7 @@
 
   function openFromHash() {
     var m = /^#stage-(\d+)$/.exec(location.hash);
-    var board = document.querySelector(".board");
+    var board = document.querySelector(".sboard");
     if (!m || !board || !board._open) return;
     board._open(parseInt(m[1], 10), true);
   }

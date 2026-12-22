@@ -439,7 +439,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 2a is done and passed its gate: the model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it does use the image. Stage 2b, which teaches it to move the robot arm, has been running on an 80 GB card since 04:52 on 22 December. Stage 3, the same recipe plus video prediction, started alongside it on a second card on 22 December. The reasoning labels are written: 14,264 of 15,024 sequences.",
+    "now": "Stage 2a is done: the model now boxes 69% of objects well (2% before) and answers 59% of picture questions (43% before). Stage 2b (acting) and stage 3 (video) are training side by side, and the reasoning dataset is public.",
     "open": "2b",
     "lanes": [
       {
@@ -483,7 +483,8 @@
               "text": "We joined SigLIP 2 to the text-only Qwen3 through a new projector and trained them on picture questions, so the language model learned to see. Done: it boxes 69% of objects well and answers 59% of questions."
             },
             "status": "done",
-            "status_note": "2,000 steps in 7 h 40 min; gate passed"
+            "status_note": "2,000 steps in 7 h 40 min; gate passed",
+            "name": "2a · learn to see"
           },
           {
             "k": "2b",
@@ -528,7 +529,8 @@
             },
             "status": "now",
             "status_note": "step 4,500 of 5,000; boxes 76% on held-out questions",
-            "progress": 0.9
+            "progress": 0.9,
+            "name": "2b · learn to act"
           },
           {
             "k": "ro",
@@ -563,7 +565,8 @@
               "pass": "enough wins and fails on each task to train a value head on",
               "text": "The best v1 model plays our practice scenes in the simulator. Every win and every fail becomes training data for the value model."
             },
-            "status": "todo"
+            "status": "todo",
+            "name": "Practice runs in the simulator"
           }
         ],
         "gpu": true
@@ -607,7 +610,8 @@
             },
             "status": "now",
             "progress": 0.2,
-            "status_note": "step 1,000 of 5,000; it now predicts the next frame better than copying it"
+            "status_note": "step 1,000 of 5,000; it now predicts the next frame better than copying it",
+            "name": "3 · imagine the future (video)"
           }
         ]
       },
@@ -655,7 +659,8 @@
               "pass": "beats v1 on the WidowX tasks and does not fall apart on the other robots",
               "text": "One run trains everything from the 2a checkpoint: several robots, the last 5 frames as memory, plans and thoughts in words, future frames and a value model."
             },
-            "status": "todo"
+            "status": "todo",
+            "name": "v2 · full π1 on Qwen3-4B"
           },
           {
             "k": "ev",
@@ -690,7 +695,8 @@
               "pass": "every checkpoint scored and uploaded",
               "text": "Every final model from both runs takes the full simulator test, and we publish the result of every episode."
             },
-            "status": "todo"
+            "status": "todo",
+            "name": "Final tests and release"
           }
         ],
         "gpu": true
@@ -731,9 +737,9 @@
               "pass": "labels done and checked before v2 starts on day 8",
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
-            "status": "now",
-            "progress": 0.97,
-            "status_note": "14,264 of 15,024 labelled; final checks running"
+            "status": "done",
+            "status_note": "14,264 of 15,024 labelled; final checks running",
+            "name": "Reasoning dataset"
           },
           {
             "k": "dt",
@@ -770,7 +776,8 @@
             },
             "status": "now",
             "status_note": "Fractal downloaded, packing",
-            "progress": 0.15
+            "progress": 0.15,
+            "name": "v2 robot data"
           }
         ]
       }
