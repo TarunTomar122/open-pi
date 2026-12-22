@@ -432,7 +432,7 @@
     }
   ],
   "plan": {
-    "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first.",
+    "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
     "now": "Stage 2a is done and passed its gate: the model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it does use the image. Stage 2b, which teaches it to move the robot arm, has been running on an 80 GB card since 04:52 on 22 December. Meanwhile the reasoning labels are being written.",
     "open": "2b",
@@ -595,7 +595,8 @@
             },
             "status": "todo"
           }
-        ]
+        ],
+        "gpu": true
       },
       {
         "label": "GPU · run v2 · every π1 idea, several robots",
@@ -678,7 +679,8 @@
             },
             "status": "todo"
           }
-        ]
+        ],
+        "gpu": true
       },
       {
         "label": "Off the GPU · CPU jobs and an LLM API",
@@ -777,6 +779,7 @@
         "day": 14,
         "text": "open\nrelease"
       }
-    ]
+    ],
+    "prep_days": 2
   }
 }

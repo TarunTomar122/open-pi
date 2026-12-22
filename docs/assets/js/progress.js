@@ -53,6 +53,20 @@
     return total ? got / total : 0;
   }
   function effort(s) { return (s.build_days || 0) + (s.gpu_days || 0); }
+  // The share of the planned time that is done: the prep days (all done before day 1), then every
+  // block on a GPU lane by its length in days, a running block by its progress.
+  function planTime(p) {
+    var total = p.prep_days || 0, got = total;
+    (p.lanes || []).forEach(function (L) {
+      if (!L.gpu) return;
+      L.blocks.forEach(function (x) {
+        var n = (x.to || x.from) - x.from + 1;
+        total += n;
+        got += n * (x.status === "done" ? 1 : x.status === "now" ? (typeof x.progress === "number" ? x.progress : 0.5) : 0);
+      });
+    });
+    return total ? got / total : 0;
+  }
   function nextTask(s) {
     var t = (s.tasks || []).filter(function (t) { return t.status !== "done"; })[0];
     return t ? t.name : "Stage " + (s.n + 1);
@@ -67,6 +81,7 @@
       doneEffort += effort(s) * s._frac;
     });
     var overall = totalEffort ? doneEffort / totalEffort : 0;
+    if (d.plan) overall = planTime(d.plan);   // by planned training time, not by checklist items
     var cur = stages.filter(function (s) { return s.n === d.current; })[0] || stages[0];
 
     var box = el("div", "dash");
@@ -171,7 +186,7 @@
     big.appendChild(document.createTextNode(String(Math.round(overall * 100))));
     big.appendChild(el("small", null, "%"));
     pc.appendChild(big);
-    pc.appendChild(el("div", "plan-cap", "of the whole project done"));
+    pc.appendChild(el("div", "plan-cap", "of planned training time done"));
     hd.appendChild(pc);
     w.appendChild(hd);
     var b = bar(overall); b.classList.add("big"); w.appendChild(b);
