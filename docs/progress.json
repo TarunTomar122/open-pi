@@ -524,7 +524,7 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "step 3,700 of 5,000; first grasps at step 2,000",
+            "status_note": "step 4,000 of 5,000; boxes 74% on held-out questions",
             "progress": 0.74
           },
           {
@@ -604,7 +604,7 @@
             },
             "status": "now",
             "progress": 0.06,
-            "status_note": "step 275 of 5,000; about 12 s a step"
+            "status_note": "step 575 of 5,000; about 14 s a step"
           }
         ]
       },
