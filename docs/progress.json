@@ -217,7 +217,7 @@
           "weight": 3,
           "status": "doing",
           "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run.",
-          "progress": 0.54
+          "progress": 0.57
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -277,8 +277,8 @@
           "name": "Write our own reasoning dataset for Bridge in π1's format: a memory of the plan, task-level thoughts and motion-level thoughts.",
           "weight": 3,
           "status": "doing",
-          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. 4,184 of 15,024 sequences are done so far, and 92% of the replies pass our checks after one retry. It runs at about 400 sequences an hour, 48 requests at once.",
-          "progress": 0.9
+          "note": "No existing dataset has this. Qwen 3.5 397B, an open model, writes the text, and our object detector supplies every coordinate. Labelling is done: 14,264 of 15,024 sequences have text (95%), and 760 failed even after retries. We are now filling in the coordinates and running the final checks.",
+          "progress": 0.97
         },
         {
           "name": "Join Bridge episodes recorded back to back into longer, multi-step tasks, so memory and planning have something to do.",
@@ -522,8 +522,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "step 2,700 of 5,000; first grasps at step 2,000",
-            "progress": 0.54
+            "status_note": "step 2,850 of 5,000; first grasps at step 2,000",
+            "progress": 0.57
           },
           {
             "k": "3",
@@ -719,8 +719,8 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "progress": 0.9,
-            "status_note": "13,589 of 15,024; last batch running"
+            "progress": 0.97,
+            "status_note": "14,264 of 15,024 labelled; final checks running"
           },
           {
             "k": "dt",
