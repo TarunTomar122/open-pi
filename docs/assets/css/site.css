@@ -415,3 +415,10 @@ body.progress-page .backlink, body.progress-page .page-title, body.progress-page
 .sponsors { margin: 6px 0 0; font-style: italic; color: var(--muted); font-size: 0.95em; }
 .sponsors a { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .sponsors a:hover { color: var(--hl); }
+
+/* run switcher on the run page */
+.runswitch { margin: 14px 0 0; font-size: 0.95em; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+.runswitch .lbl { font-style: italic; }
+.runswitch a { color: var(--ink-soft); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.runswitch a:hover { color: var(--hl); }
+.runswitch .on { color: var(--ink); border-bottom: 2px solid var(--hl); padding-bottom: 1px; }

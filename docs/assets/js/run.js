@@ -362,6 +362,30 @@
   });
   lastW = window.innerWidth;
 
-  findBase(0).then(load).then(renderAll).catch(showNone);
+  // ---------- run switcher: the runs that train side by side, shown when more than one is published ----------
+  var RUNS = [
+    { id: "s2b-qwen3-1", label: "Stage 2b · actions" },
+    { id: "s3-qwen3-1", label: "Stage 3 · actions + video" }
+  ];
+  function renderSwitch() {
+    var box = $("#runswitch");
+    return Promise.all(RUNS.map(function (r) {
+      return getJSON(state.base + "runs/" + r.id + "/run.json").then(function () { return r; }, function () { return null; });
+    })).then(function (found) {
+      found = found.filter(Boolean);
+      if (found.length < 2) return;
+      box.textContent = "";
+      box.appendChild(el("span", "lbl", "Runs:"));
+      found.forEach(function (r) {
+        var u = new URLSearchParams(location.search); u.set("id", r.id);
+        var a = el(r.id === state.id ? "span" : "a", r.id === state.id ? "on" : null, r.label);
+        if (r.id !== state.id) a.href = "run.html?" + u.toString();
+        box.appendChild(a);
+      });
+      box.hidden = false;
+    }).catch(function () {});
+  }
+
+  findBase(0).then(function () { renderSwitch(); return load(); }).then(renderAll).catch(showNone);
   setInterval(function () { if (state.base) load().then(renderAll).catch(function () {}); }, REFRESH_MIN * 60 * 1000);
 })();

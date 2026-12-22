@@ -25,6 +25,7 @@
 #   OPI_BRANCH             branch to publish to (default run-data)
 #   OPI_CACHE              persistent clone (default ~/.cache/open-pi-run-data)
 #   OPI_PUBLISH_EVERY_MIN  least minutes between pushes (default 60)
+#   OPI_SET_CURRENT        0 keeps the current run in index.json (default 1: this run becomes current)
 #   OPI_MAX_FILE_MB        largest file allowed, except GIFs (default 5)
 #   OPI_MAX_GIF_MB         larger GIFs are left out with a warning (default 1)
 #   OPI_MAX_TOTAL_MB       largest snapshot allowed, all runs together (default 20)
@@ -224,7 +225,13 @@ while IFS= read -r rel; do
 done < "$WORK/files"
 
 PUBLISHED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-printf '{ "current": "%s", "published": "%s" }\n' "$RUN_ID" "$PUBLISHED" > "$CACHE/index.json"
+# OPI_SET_CURRENT=0 (a second run training alongside) keeps the current run the page opens on.
+CURRENT="$RUN_ID"
+if [ "${OPI_SET_CURRENT:-1}" = "0" ] && [ -f "$CACHE/index.json" ]; then
+  KEEP=$(sed -n 's/.*"current": *"\([A-Za-z0-9._-]*\)".*/\1/p' "$CACHE/index.json")
+  [ -n "$KEEP" ] && [ -d "$CACHE/runs/$KEEP" ] && CURRENT="$KEEP"
+fi
+printf '{ "current": "%s", "published": "%s" }\n' "$CURRENT" "$PUBLISHED" > "$CACHE/index.json"
 
 # Check the JSON files parse, when Python is around to do it.
 if command -v python3 >/dev/null 2>&1; then

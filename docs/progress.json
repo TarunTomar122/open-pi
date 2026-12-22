@@ -256,7 +256,9 @@
         {
           "name": "Rerun stage 2b from the same starting point with video added (part of v1), rather than bolting it onto the finished model.",
           "weight": 3,
-          "status": "todo"
+          "status": "doing",
+          "progress": 0.01,
+          "note": "A spare 71 GB GPU slice opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. A short pilot checks memory, speed and resume first."
         },
         {
           "name": "Compare it with plain 2b in the simulator, including harder scenes, and write the stage 3 note.",
@@ -434,7 +436,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 2a is done and passed its gate: the model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it does use the image. Stage 2b, which teaches it to move the robot arm, has been running on an 80 GB card since 04:52 on 22 December. Meanwhile the reasoning labels are being written.",
+    "now": "Stage 2a is done and passed its gate: the model boxes 69% of objects well (2% before the language model trained) and answers 59% of held-out picture questions correctly (43% before). With the wrong picture those fall to 4% and 26%, so it does use the image. Stage 2b, which teaches it to move the robot arm, has been running on an 80 GB card since 04:52 on 22 December. Stage 3, the same recipe plus video prediction, started alongside it on a second card on 22 December. The reasoning labels are written: 14,264 of 15,024 sequences.",
     "open": "2b",
     "lanes": [
       {
@@ -526,41 +528,6 @@
             "progress": 0.63
           },
           {
-            "k": "3",
-            "from": 5,
-            "to": 6,
-            "cls": "v1c",
-            "title": "3 · + video",
-            "sub": "Wan 2.1 latents, matched steps",
-            "detail": {
-              "title": "Stage 3 · add video prediction",
-              "when": "days 5–6 · same steps as 2b",
-              "from": "The same 2a checkpoint, with 2b's score as the bar to beat.",
-              "want": "To train the same recipe for the same number of steps, with one extra target: what the camera will see 1 s and 2 s later. Comparing it with 2b tells us whether this target helps.",
-              "specs": [
-                [
-                  "target",
-                  "Wan 2.1 VAE latents of frames +1 s and +2 s"
-                ],
-                [
-                  "attention",
-                  "video sees actions, never the reverse"
-                ],
-                [
-                  "init",
-                  "the same 2a checkpoint as 2b"
-                ],
-                [
-                  "inference",
-                  "no video at run time, same speed"
-                ]
-              ],
-              "pass": "same or better SimplerEnv score than 2b at the same step count",
-              "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
-            },
-            "status": "todo"
-          },
-          {
             "k": "ro",
             "from": 7,
             "to": 7,
@@ -597,6 +564,49 @@
           }
         ],
         "gpu": true
+      },
+      {
+        "label": "GPU · run v1 · second card (71 GB slice), alongside 2b",
+        "gpu": true,
+        "blocks": [
+          {
+            "k": "3",
+            "from": 2,
+            "to": 4,
+            "cls": "v1c",
+            "title": "3 · + video",
+            "sub": "Wan 2.1 latents, alongside 2b",
+            "detail": {
+              "title": "Stage 3 · add video prediction",
+              "when": "from 22 Dec · alongside 2b · 5,000 steps",
+              "from": "The same 2a checkpoint, with 2b's score as the bar to beat.",
+              "want": "To train the same recipe for the same number of steps, with one extra target: what the camera will see 1 s and 2 s later. Comparing it with 2b tells us whether this target helps.",
+              "specs": [
+                [
+                  "target",
+                  "Wan 2.1 VAE latents of frames +1 s and +2 s"
+                ],
+                [
+                  "attention",
+                  "video sees actions, never the reverse"
+                ],
+                [
+                  "init",
+                  "the same 2a checkpoint as 2b"
+                ],
+                [
+                  "inference",
+                  "no video at run time, same speed"
+                ]
+              ],
+              "pass": "same or better SimplerEnv score than 2b at the same step count",
+              "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
+            },
+            "status": "now",
+            "progress": 0.0,
+            "status_note": "pilot running on a second card"
+          }
+        ]
       },
       {
         "label": "GPU · run v2 · every π1 idea, several robots",
