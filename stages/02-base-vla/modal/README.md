@@ -1,0 +1,114 @@
+# Stage 3 on Modal
+
+Our cluster is down for maintenance from 23 Dec 2026 12:00 to 24 Dec 12:00 (UK time). Over that window we keep the stage-3 run (`s3-qwen3-1`, stage 2b with video prediction) training on one Modal H100, paid for by [Nidus](https://nidus.tech/)'s credits. The run moves through Hugging Face in both directions: Modal pulls the cluster's last checkpoint from the run repository `tarat122/open-pi-runs`, trains, and pushes back to the same run folder. On 24 Dec the cluster pulls that folder and carries on.
+
+`app.py` holds everything:
+
+| Command | Runs on | What it does |
+|---|---|---|
+| `app.py::prepare` | CPU | restores the stage-3 data sets from our Hugging Face datasets into the `opi-data` volume (about 98 GB), checks them, fetches the pinned weights, and brings the stage-2a `final.pt` the run started from. A second call downloads only what is missing |
+| `app.py::run` | 1 H100 | pulls the run folder, resumes, trains until the deadline, pushes, stops |
+| `app.py::stop` | laptop | asks the trainer to save a checkpoint, push it and stop |
+| `app.py::hf_status` | CPU | the run folder on Hugging Face: file sizes and the run page status (step) |
+| `app.py::push_volume` | CPU | pushes the `opi-runs` volume copy of a run to the Hub, for when a final push failed; `--check-pull` also pulls it back and compares sizes |
+| `app.py::smoke` | 1 H100 | a short scratch run that starts, pushes, then resumes from the Hub in a second container |
+
+## Rules for the GPU
+
+The credits are a gift, so the GPU never waits on anything:
+
+- Downloads, restores and Hub checks run in CPU-only functions (`prepare`, `hf_status`, `push_volume`). Only `train` has a GPU.
+- No H100 training before the cluster shuts down on 23 Dec (about 11:45 UK time), apart from the short smoke test.
+- `train` has a hard 24-hour timeout. It has no idle or sleep loops, and it exits as soon as the trainer ends or fails. A second call for a run that is already training exits at once.
+- It pushes each new checkpoint to the Hub as soon as it appears, every 30 minutes.
+- After any test, `modal app list` must show no running app.
+
+Run ids and file names must not contain the word `modal`. That is the container's host name, and `hf_runs.py` removes host names from everything it uploads. It skips any file whose path would need that.
+
+## What the run does
+
+The training command is the cluster's stage-3 job (`cluster/opi-s3-slice.sbatch`) with the same arguments: `--stage 2b --lm qwen3 --video --fast-scale 10 --micro-batch 64 --ckpt-every-min 30 --keep-weights-at 1000 2000` from the same stage-2a weights. The batch stays 256, so each step is still 4 micro-batches of 64, as on the cluster. The container has 8 CPUs and 48 GiB of memory, as the cluster job asks for. Only the folders differ, and `--max-hours` comes from the deadline.
+
+At the start the job pulls the run folder with `box/hf_runs.py pull`, the same tool the rented box uses. It refuses to start the run from scratch when neither the Hub nor the `opi-runs` volume holds a checkpoint; a new run needs `--fresh`. A second trainer for the same run id exits at once, so one run never has two writers.
+
+While it trains, the job checks every 2 minutes for a new `ckpt/latest.pt`, which the trainer writes every 30 minutes. Each new one goes up at once with `box/hf_runs.py push`, cleaned of anything private as on the box, together with the run page and the job log (`logs/cloud-train.log`). A copy also goes to the `opi-runs` volume. Small files go up at least every 30 minutes.
+
+The trainer stops 35 minutes before the deadline. It then saves a checkpoint, and the job pushes it, trying twice. Only if both pushes fail does it copy the checkpoint to the volume, and `push_volume` then sends that copy up from a CPU. If the run reaches its last step, `final.pt` goes up too. The job never publishes to the GitHub run page itself; like the box, it only feeds Hugging Face.
+
+## Before the launch (once, done on 22 Dec)
+
+The Modal profile is the sponsor's workspace and its environment:
+
+```bash
+modal profile activate nidus
+export MODAL_ENVIRONMENT=<our environment>      # modal environment list
+```
+
+The secrets came from the laptop with the Modal Python SDK, so no value was ever printed or put on a command line. `opi-hf` holds `HF_TOKEN`, our token for the open-pi repositories. `opi-private` holds `OPI_PRIVATE_PATTERNS_TEXT`, the private leak patterns. Without the patterns, `hf_runs.py` uploads checkpoints but no text files. The volumes are `opi-data` (data, weights, the stage-2a init) and `opi-runs` (run copies). `prepare` has filled `opi-data`.
+
+## Launch on 23 Dec
+
+Launch only after the cluster has shut down, at about 11:45. The cluster's last push of `s3-qwen3-1` lands about 11:40. Check that it is there and that the step in the run page's `status.json` is the cluster's last step. Commit times do not help here: each squash of the repository's history resets them all.
+
+```bash
+modal run stages/02-base-vla/modal/app.py::hf_status --run-id s3-qwen3-1
+```
+
+Then launch, from the repository root:
+
+```bash
+modal run --detach stages/02-base-vla/modal/app.py::run --run-id s3-qwen3-1 --stop-by 2026-12-24T11:00:00+00:00
+```
+
+`--detach` keeps the run going after the terminal closes. With `--stop-by` at 11:00 UTC on 24 Dec, the trainer stops at 10:25, saves, and the final push is done by about 11:00. That leaves an hour before the cluster returns. Without `--stop-by` the job runs for at most 24 hours, Modal's limit. In December, UK time is UTC.
+
+## Logs
+
+```bash
+modal app list                       # the app is open-pi-s3; note its id
+modal app logs open-pi-s3            # follow the live log (step lines, pushes)
+```
+
+The step lines show the losses, samples per second and the peak GPU memory. The Modal dashboard shows the same log and the spend. The pushed log is on the Hub under `s3-qwen3-1/logs/cloud-train.log`.
+
+## Stopping
+
+The clean way saves a checkpoint and pushes it first:
+
+```bash
+modal run stages/02-base-vla/modal/app.py::stop --run-id s3-qwen3-1
+```
+
+The job sees the request within 2 minutes. The trainer finishes its step, saves the checkpoint, and the push follows. The whole stop takes about 10 to 15 minutes. Watch the logs for `trainer exit`. `modal app stop open-pi-s3` stops the container at once instead, and the run loses whatever came after the last push, at most about 30 minutes of steps.
+
+## Handing back to the cluster on 24 Dec
+
+1. Wait for the Modal job to end. The log ends with `trainer exit 0` and the final push, and `modal app list` shows the app stopped. `hf_status` shows the step Modal reached.
+2. On the cluster, replace the run folder's checkpoint with the one on the Hub before any training job starts. The folder on the node's local disk still holds the older checkpoint from 23 Dec, and the training job resumes from whatever it finds there. Pull on the same node that the stage-3 jobs use:
+
+   ```bash
+   uv run -q --script stages/02-base-vla/box/hf_runs.py pull --run-id s3-qwen3-1 \
+       --out outputs/stage2/s3-qwen3-1 --page outputs/run-page/runs/s3-qwen3-1
+   ```
+
+   The pull overwrites `ckpt/latest.pt`, the run page metrics and the other files with the Hub's copies. Check that the step in the run page status moved forward. The background mirror on the cluster then copies the newer checkpoint to the home folder by itself. If the maintenance wiped the node's local disk, pull into the mirror folder `outputs/stage2-mirror/s3-qwen3-1` instead. The first job restores the local folder from it.
+3. Submit the stage-3 chain again as before (`LM=qwen3 sbatch cluster/opi-s3-slice.sbatch`, chained with `--dependency=afterany`). The first job prints `resumed from step N` with N the step Modal reached.
+4. Keep the cluster's Hugging Face sync off until the first cluster job has resumed. An older copy must never be pushed over the newer one.
+
+If the run reaches its 5,000 steps on Modal, `final.pt` and `results.json` are on the Hub, and a cluster job exits at once unless it gets a larger `--steps`.
+
+## Cost
+
+One H100 with 8 CPUs and 48 GiB costs about $5 an hour at Modal's rates ($4.29 for the GPU). The 23-hour window is therefore about $115. Staging the data on CPUs cost under $0.25.
+
+## The smoke test (22 Dec)
+
+We ran a scratch run from the stage-2a weights with the stage-3 arguments, in two containers on one H100, for about 14 GPU minutes in all:
+
+- The first container started fresh, ran the step-0 validation, and stopped on its time budget at step 39. It saved a 24.7 GB checkpoint.
+- The second resumed from that checkpoint (`resumed from step 39`), trained to step 64, and saved again.
+- Speed was 61.6 robot samples per second at step 25 and 81.5 at step 50, with a peak of 26.8 GiB on the GPU. The language model and the vision encoder stay frozen until step 200, so a resumed run past step 500 is slower and needs more memory. The cluster ran that phase in 71 GB at the same micro-batch, and the H100 has 80 GB.
+
+The first scratch id contained `modal`, so its push was skipped (see the rules above). We then tested the Hub path from a CPU with `push_volume --check-pull`. The 24.7 GB checkpoint went up in 103 s and came back in 40 s at the same size, and the copy on the Hub loads in torch at step 64. Afterwards we removed the scratch folder from the Hub and the volume.
+
+`modal run stages/02-base-vla/modal/app.py::smoke` repeats the test with the id `s3-cloud-smoke`. Keep it short: each part counts about 3 minutes of start-up in its budget.
