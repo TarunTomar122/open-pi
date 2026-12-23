@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import math
+import re
 import zlib
 
 import numpy as np
@@ -1608,11 +1609,29 @@ def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, g
     dev = next(vla.parameters()).device
     qv = torch.tensor([float(q or 0.0)]) if vla.v2.quality is not None else None
     D = int(s.get("act_dim", V.ACT_DIM))
+    raw = _act_raw(raw, D)
+    ex, text = _act_example(vla, p, raw, s, mode, qv, max_new, dev)
+    bt = B.to_device(collate([ex]), dev)
+    feats, img = image_tokens(vla, bt, False)
+    emb = lm_inputs(vla, bt, img, qv)
+    _, kv = vla.lm(emb, bt["attn"], bt["pos"], capture=True)
+    ctx = vla.expert.context(kv, bt["pos"], bt["read_mask"], vla.lm.rope)
+    noise = noise if noise is not None else torch.randn(1, V.CHUNK, D, generator=generator)
+    x = V.S1.sample_actions(V._Velocity(vla, bt), ctx, noise.to(dev), steps=steps)
+    return x[0], text
+
+
+def _act_raw(raw, D):
     raw = dict(raw, codes=None)
     raw.setdefault("actions", np.zeros((V.CHUNK, D), np.float32))      # not read: only fills the batch layout
     # with pad_mask the steps outside this are hidden from attention, as in training: give a robot
     # with a shorter horizon (Fractal: 5 of 8) its own mask
     raw.setdefault("action_mask", np.ones(V.CHUNK, bool))
+    return raw
+
+
+def _act_example(vla, p, raw, s, mode, qv, max_new, dev):
+    """act()'s sequence: the prefix with the reasoning text the model writes (mode), and that text."""
     r = raw.get("reason") or dict(role="task", memory_in=None)
     text = ""
     if mode != "off":
@@ -1633,14 +1652,129 @@ def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, g
         ex = _append_text(ex, new)
     else:
         ex = v2_example(p, dict(raw, reason=None), s, None, mode="none")
+    return ex, text
+
+
+# ---------- Run time: the v2 policy behind sim_server.py (V2.md, section 5d) ----------
+PICKS = ("mean", "q25")
+
+
+def expand_rows(x, n):
+    """A batch of one (tensors, dicts, lists) repeated to n rows."""
+    return x if n <= 1 else _rows(x, torch.zeros(n - 1, dtype=torch.long), 1)
+
+
+class _Guided:
+    """Classifier-free guidance on the language (--cfg-scale; trained by --instruction-dropout):
+    v = v(no instruction) + w (v(instruction) - v(no instruction)). w = 1 is the plain velocity."""
+
+    def __init__(self, vla, b, bu, w):
+        self.vla, self.b, self.bu, self.w = vla, b, bu, float(w)
+
+    def velocity(self, ctx, x, tau):
+        c, u = ctx
+        vc = self.vla.action_velocity(c, x, tau, self.b)
+        vu = self.vla.action_velocity(u, x, tau, self.bu)
+        return vu + self.w * (vc - vu)
+
+
+def score_chunks(vla, b, emb, chunks):
+    """The value expert on candidate chunks of one state (value-guided Best-of-N): the value prefix
+    through the LM once, then Q(s, a) for every chunk in one call. Returns the Q logits [N, bins]
+    and V's [N, bins] (the same row N times)."""
+    Lv = int(b["vlen"].max())
+    rm = b["vread_mask"][:, :Lv]
+    _, kv = vla.lm(emb[:, :Lv], b["attn"][:, :Lv] * rm, b["pos"][:, :Lv], capture=True)
+    ctx = vla.v2.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
+    n = chunks.shape[0]
+    vl, ql = vla.v2.value(expand_rows(ctx, n), chunks.to(emb.dtype if emb.is_floating_point() else torch.float32),
+                          expand_rows(b["vlen"], n), vla.lm.rope, expand_rows(b.get("action_dim_mask"), n),
+                          expand_rows(b.get("action_valid"), n))
+    return ql, vl
+
+
+def pick_score(ql, pick="mean"):
+    """The number Best-of-N ranks chunks by: E[Q] ("mean", V-GPS's greedy choice) or the 25th
+    percentile of Q's return distribution ("q25", a pessimistic choice)."""
+    if pick == "mean":
+        return expectation(ql)
+    if pick == "q25":
+        cdf = ql.float().softmax(-1).cumsum(-1)
+        k = (cdf < 0.25).sum(-1).clamp(max=ql.shape[-1] - 1)
+        return atoms(ql.device, ql.shape[-1])[k]
+    raise ValueError(f"pick must be one of {PICKS}")
+
+
+@torch.no_grad()
+def act_plan(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, cfg=1.0, pick="mean"):
+    """act() for the policy server: one LM pass (and the reasoning text the model writes in `mode`),
+    then a chunk from every noise in `noise` [N, chunk, D] in one batched flow; with N > 1 and a value
+    expert, each scored by Q(s, a) (score_chunks, pick_score) and the best returned (value-guided
+    Best-of-N). cfg != 1: language guidance against the same sample without its instruction (and
+    without reasoning text, as instruction dropout trains it). With N = 1 and cfg = 1 the chunk is
+    act()'s for the same noise. Returns dict(actions [chunk, D], chunks [N, chunk, D], text, best,
+    scores [N] or None, value: E[V] or None)."""
+    vla.eval()
+    dev = next(vla.parameters()).device
+    qv = torch.tensor([float(q or 0.0)]) if vla.v2.quality is not None else None
+    D = int(s.get("act_dim", V.ACT_DIM))
+    raw = _act_raw(raw, D)
+    ex, text = _act_example(vla, p, raw, s, mode, qv, max_new, dev)
     bt = B.to_device(collate([ex]), dev)
     feats, img = image_tokens(vla, bt, False)
     emb = lm_inputs(vla, bt, img, qv)
     _, kv = vla.lm(emb, bt["attn"], bt["pos"], capture=True)
     ctx = vla.expert.context(kv, bt["pos"], bt["read_mask"], vla.lm.rope)
-    noise = noise if noise is not None else torch.randn(1, V.CHUNK, D, generator=generator)
-    x = V.S1.sample_actions(V._Velocity(vla, bt), ctx, noise.to(dev), steps=steps)
-    return x[0], text
+    noise = noise if noise is not None else torch.randn(1, V.CHUNK, D)
+    n = noise.shape[0]
+    bn, cn = expand_rows(bt, n), expand_rows(ctx, n)
+    if float(cfg) != 1.0:
+        bu = B.to_device(collate([v2_example(p, drop_instruction(dict(raw, reason=None)), s, None, mode="none")]), dev)
+        _, imgu = image_tokens(vla, bu, False)
+        embu = lm_inputs(vla, bu, imgu, qv)
+        _, kvu = vla.lm(embu, bu["attn"], bu["pos"], capture=True)
+        cu = vla.expert.context(kvu, bu["pos"], bu["read_mask"], vla.lm.rope)
+        x = V.S1.sample_actions(_Guided(vla, bn, expand_rows(bu, n), cfg), (cn, expand_rows(cu, n)), noise.to(dev), steps=steps)
+    else:
+        x = V.S1.sample_actions(V._Velocity(vla, bn), cn, noise.to(dev), steps=steps)
+    x = V.mask_dims(x, bn)
+    best, scores, value = 0, None, None
+    if vla.v2.value is not None:
+        ql, vl = score_chunks(vla, bt, emb, x)
+        scores, value = pick_score(ql, pick).float(), float(expectation(vl[:1])[0])
+        if n > 1:
+            best = int(scores.argmax())
+    return dict(actions=x[best], chunks=x, text=text, best=best, scores=scores, value=value)
+
+
+_TAG = re.compile(r"<subtask>(.*?)</subtask>", re.S)
+_MEM = re.compile(r"(<memory>.*?</memory>)", re.S)
+
+
+class Reasoner:
+    """The reasoning state of one episode at run time (sim_server.py --reasoning on), on P13's
+    cadence (reason_format: a task-level step every TASK_EVERY frames, motion steps in between):
+    the memory a task step wrote is the next steps' input memory, and its subtask the motion steps'
+    context. Frame numbers are the environment's steps (5 Hz, Bridge's rate)."""
+
+    def __init__(self):
+        self.memory, self.subtask, self.last_task = None, "", None
+
+    def reason(self, frame):
+        """The raw sample's "reason" for the call at this frame."""
+        if self.last_task is None or frame - self.last_task >= RF.TASK_EVERY:
+            return dict(role="task", memory_in=self.memory)
+        return dict(role="motion", memory_in=self.memory, latest_subtask=self.subtask)
+
+    def update(self, frame, role, text):
+        if role != "task":
+            return
+        self.last_task = frame
+        m, t = _MEM.search(text or ""), _TAG.search(text or "")
+        if m:
+            self.memory = m.group(1)
+        if t:
+            self.subtask = t.group(1).strip()
 
 
 def _append_text(ex, new_ids):

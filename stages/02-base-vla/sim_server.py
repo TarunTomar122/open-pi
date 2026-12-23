@@ -36,7 +36,31 @@ so this server holds the model and sim_client.py drives the simulator and calls 
               answer: an .npz with chunk_raw [8, 7] (metres, radians, gripper 0 ... 1),
                 chunk_norm [8, 7] (the model's units), state_norm [7], seconds (model time) and
                 nonfinite (how many chunk numbers were infinite or missing and were replaced)
-  GET /info   JSON: the checkpoint, its step, the precision, the stats file's hash
+  GET /info   JSON: the checkpoint, its step, the precision, the stats file's hash; for a run-v2
+              checkpoint also "v2": what the client must send (past frames and their seconds) and
+              the run-time settings below
+
+A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's past frames:
+                past_images  [5, 256, 256, 3] uint8, the frames 5, 4, 3, 2 and 1 s before this one
+                             (oldest first), resized as the current one; zeros where there is none
+                past_valid   [5] bool, which of them exist (the episode's first seconds have fewer)
+                episode      a string naming the episode, and step, the environment step of this
+                             frame (the reasoning state is kept per episode and starts at step 0)
+              and builds the sample training builds (v2.v2_example: 256 + 5 x 16 image tokens, the
+              "widowx" tag, the Bridge numbers padded to 32), with
+                --quality q       the quality token (default 1.0: the best quantile; 0 = behaviour cloning)
+                --reasoning m     off (default), subtask (the model writes its subtask first) or on
+                                  (effort, think, subtask, memory and motion on P13's cadence: a task
+                                  step every 8 frames, motion steps in between; the memory it writes
+                                  is its next input memory)
+                --best-of N       N chunks from N noises (the client's first) in one batched flow,
+                                  each scored by the value expert's Q(s, a); the best is returned
+                                  (--best-of-pick mean: E[Q], V-GPS's greedy choice; q25: Q's 25th
+                                  percentile). N = 1 (default): one chunk, as before
+                --cfg-scale w     language classifier-free guidance (trained by --instruction-dropout;
+                                  default 1 = off)
+              The answer gains text (what the model wrote), scores [N] and best (the chunk sent).
+              A run-v1 checkpoint refuses these flags and serves exactly as before.
 
 What happens to a call is what training does to a Bridge sample (loader.BridgeFrames and
 batches.robot_example / collate): the instruction is normalised (lower case, no full stop), the
@@ -64,6 +88,7 @@ Run from the repo root:
   uv run stages/02-base-vla/sim_server.py --ckpt outputs/stage2/s2b-qwen3-1/final.pt --ema   # the EMA weights
   uv run stages/02-base-vla/sim_server.py --random qwen3            # random weights, for a smoke test
   uv run stages/02-base-vla/sim_server.py --random qwen3 --tiny --self-test   # laptop check, no client
+  uv run stages/02-base-vla/sim_server.py --random qwen3 --tiny --v2 --best-of 4 --reasoning on --self-test
 """
 from __future__ import annotations
 
@@ -96,12 +121,22 @@ def video_settings(a: dict):
                 shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1))
 
 
+# The v2 parts a random --v2 model gets (as test_v2.py's S_ALL): history, reasoning, value, quality.
+RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1)
+V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None)
+
+
 def load_model(args):
     """(model, info) from a checkpoint, or a random stage-2b model for a smoke test."""
     if args.random:
         if getattr(args, "ema", False):
             raise SystemExit("--ema needs a checkpoint")
-        vla = V.build(args.random, "2b", weights="random", tiny=args.tiny, seed=0, projector=getattr(args, "projector", None))
+        v2 = None
+        if getattr(args, "v2", False):
+            import v2 as W
+            v2 = W.settings_from_args(RANDOM_V2)
+        vla = V.build(args.random, "2b", weights="random", tiny=args.tiny, seed=0, projector=getattr(args, "projector", None),
+                      v2=v2)
         return vla, dict(lm=args.random, stage="2b", step=0, ckpt="random weights", tiny=args.tiny, run_id=None,
                          weights="random")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False, mmap=True)
@@ -153,6 +188,85 @@ class Policy:
         self.crop = args.center_crop
         self.info["center_crop"] = self.crop
         self.calls = self.nonfinite_calls = 0
+        self.setup_v2(args)
+
+    def setup_v2(self, args):
+        """The run-v2 settings (None for a v1 checkpoint, which refuses the v2 flags)."""
+        self.v2 = getattr(self.vla, "v2", None)
+        given = {k: getattr(args, k, None) for k in V2_FLAGS if getattr(args, k, None) is not None}
+        if self.v2 is None:
+            if given:
+                raise SystemExit(f"{sorted(given)} need a run-v2 checkpoint; this one is v1 (served as before)")
+            return
+        import v2 as W
+        self.W = W
+        self.s = dict(self.v2.s)
+        self.quality = float(given.get("quality", 1.0)) if self.v2.quality is not None else None
+        self.reasoning = given.get("reasoning", "off")
+        if self.reasoning != "off" and not self.s.get("reasoning"):
+            raise SystemExit("--reasoning needs a checkpoint trained with reasoning")
+        self.best_of = int(given.get("best_of", 1))
+        self.pick = given.get("best_of_pick", "mean")
+        if self.best_of > 1 and self.v2.value is None:
+            raise SystemExit("--best-of needs a checkpoint with a value expert")
+        self.cfg = float(given.get("cfg_scale", 1.0))
+        self.D = int(self.s.get("act_dim", V.ACT_DIM))
+        self.p = make_prompter(self.info["lm"], self.vla.n_image)
+        self.episodes = {}
+        self.info["v2"] = dict(history=int(self.s.get("history", 0)), past_seconds=list(W.PAST_SECONDS), fps=5.0,
+                               quality=self.quality, reasoning=self.reasoning, best_of=self.best_of, best_of_pick=self.pick,
+                               cfg_scale=self.cfg, act_dim=self.D, embodiment="widowx")
+
+    def noises(self, noise):
+        """[N, chunk, D]: the client's noise in the first 7 numbers of the first chunk; the padded
+        numbers and the other N - 1 noises from a generator keyed on the client's noise, so a run
+        is repeatable and N = 1 is the client's noise alone."""
+        g = torch.Generator().manual_seed(int(hashlib.sha256(np.ascontiguousarray(noise, np.float32).tobytes())
+                                              .hexdigest()[:15], 16))
+        x = torch.randn(self.best_of, V.CHUNK, self.D, generator=g)
+        x[0, :, :V.ACT_DIM] = torch.from_numpy(np.asarray(noise, np.float32))
+        return x
+
+    @torch.no_grad()
+    def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0) -> dict:
+        W = self.W
+        if past_images.shape != (W.N_PAST, V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or past_images.dtype != np.uint8:
+            raise ValueError(f"past_images must be {W.N_PAST} x {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
+                             f"{past_images.shape} {past_images.dtype}")
+        t0 = time.time()
+        if self.crop < 1:
+            image = center_crop(image, self.crop)
+            past_images = np.stack([center_crop(f, self.crop) for f in past_images])
+        state = self.norm.state7(np.asarray(state_raw, np.float32).reshape(V.STATE_DIM))
+        raw = dict(image=image, past_images=past_images, past_valid=np.asarray(past_valid, bool).reshape(W.N_PAST),
+                   past_seconds=np.array(W.PAST_SECONDS, np.float32), instruction=normalise_instruction(instruction),
+                   embodiment="widowx", state=state, state_dim_mask=np.ones(V.STATE_DIM, bool),
+                   actions=np.zeros((V.CHUNK, V.ACT_DIM), np.float32), action_mask=np.ones(V.CHUNK, bool),
+                   action_dim_mask=np.ones(V.ACT_DIM, bool), codes=None, reason=None, value=None, fps=5.0)
+        rs, role = None, None
+        if self.reasoning == "on":
+            if int(step) == 0 or episode not in self.episodes:
+                self.episodes = {episode: W.Reasoner()}       # one episode at a time: the last one's state goes
+            rs = self.episodes[episode]
+            raw["reason"] = rs.reason(int(step))
+            role = raw["reason"]["role"]
+        with self.amp:
+            out = W.act_plan(self.vla, self.p, raw, self.s, mode=self.reasoning, q=self.quality,
+                             noise=self.noises(noise).to(self.device), steps=self.flow_steps, cfg=self.cfg, pick=self.pick)
+        if rs is not None:
+            rs.update(int(step), role, out["text"])
+        norm_chunk = out["actions"][:, :V.ACT_DIM].float().cpu().numpy()
+        bad = int((~np.isfinite(norm_chunk)).sum())
+        if bad:
+            norm_chunk = np.nan_to_num(norm_chunk, nan=0.0, posinf=1.0, neginf=-1.0)
+            self.nonfinite_calls += 1
+        self.calls += 1
+        scores = out["scores"]
+        return dict(chunk_norm=norm_chunk, chunk_raw=self.norm.action_inverse(norm_chunk), state_norm=state,
+                    seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad), text=np.array(out["text"]),
+                    role=np.array(role or ""), best=np.int32(out["best"]),
+                    scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),
+                    value=np.float32(out["value"] if out["value"] is not None else np.nan))
 
     @torch.no_grad()
     def act(self, image: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray) -> dict:
@@ -227,7 +341,15 @@ def make_handler(policy: Policy):
             try:
                 n = int(self.headers.get("Content-Length", 0))
                 z = np.load(io.BytesIO(self.rfile.read(n)), allow_pickle=False)
-                out = policy.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
+                if policy.v2 is not None:
+                    if "past_images" not in z:
+                        raise ValueError("a run-v2 checkpoint needs past_images and past_valid (sim_client.py sends "
+                                         "them when /info has v2)")
+                    out = policy.act_v2(z["image"], z["state"], str(z["instruction"]), z["noise"], z["past_images"],
+                                        z["past_valid"], str(z["episode"]) if "episode" in z else "",
+                                        int(z["step"]) if "step" in z else 0)
+                else:
+                    out = policy.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
                 self._send(200, npz_bytes(out), "application/octet-stream")
             except Exception as e:  # noqa: BLE001 - report to the client, keep serving
                 self._send(500, f"{type(e).__name__}: {e}".encode(), "text/plain")
@@ -246,7 +368,13 @@ def self_test(policy: Policy, n=5):
     state = np.array([0.30, 0.02, 0.07, 0.05, -0.10, 0.20, 1.0], np.float32)
     times = []
     for k in range(n):
-        out = policy.act(img, state, "Put the carrot on the plate.", rng.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32))
+        nz = rng.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+        if policy.v2 is not None:
+            past = rng.integers(0, 256, (5, V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
+            out = policy.act_v2(img, state, "Put the carrot on the plate.", nz, past, np.arange(5) >= 4 - k,
+                                "self-test", 4 * k)
+        else:
+            out = policy.act(img, state, "Put the carrot on the plate.", nz)
         times.append(float(out["seconds"]))
     raw = out["chunk_raw"]
     assert raw.shape == (V.CHUNK, V.ACT_DIM) and np.isfinite(raw).all(), raw
@@ -262,6 +390,7 @@ def main():
     g.add_argument("--ckpt", help="a stage-2b (or stage-3) final.pt or ckpt/latest.pt")
     g.add_argument("--random", choices=list(V.LMS), help="random weights of this LM's stage-2b model (a smoke test)")
     ap.add_argument("--tiny", action="store_true", help="with --random: the small laptop config")
+    ap.add_argument("--v2", action="store_true", help="with --random: the run-v2 parts (history, reasoning, value, quality)")
     ap.add_argument("--ema", action="store_true", help="evaluate the EMA weights saved with train.py --eval-ema")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
@@ -274,12 +403,22 @@ def main():
                     help="share of the frame's area to keep around the middle, resized back (default 1: the whole frame)")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--self-test", action="store_true", help="time a few calls on a made-up frame and exit")
+    g2 = ap.add_argument_group("run v2 (a run-v2 checkpoint only; a v1 one refuses them)")
+    g2.add_argument("--quality", type=float, default=None, help="the quality token q (default 1.0, the best; 0 = BC)")
+    g2.add_argument("--reasoning", default=None, choices=["off", "subtask", "on"], help="written reasoning (default off)")
+    g2.add_argument("--best-of", type=int, default=None, help="value-guided Best-of-N: N chunks, the best by Q (default 1)")
+    g2.add_argument("--best-of-pick", default=None, choices=["mean", "q25"], help="rank by E[Q] (default) or its 25th percentile")
+    g2.add_argument("--cfg-scale", type=float, default=None, help="language classifier-free guidance (default 1 = off)")
     args = ap.parse_args()
     torch.set_num_threads(max(1, args.threads))
     policy = Policy(args)
     i = policy.info
     print(f"== policy server | {i['ckpt']} step {i['step']} ({i['weights']} weights) | {i['lm']} | {i['params'] / 1e9:.2f}B parameters | "
           f"{i['device']} {i['precision']} | {i['flow_steps']} flow steps | loaded in {i['load_seconds']} s", flush=True)
+    if policy.v2 is not None:
+        v = i["v2"]
+        print(f"== run v2 | {v['history']} past frames at {v['past_seconds']} s | q {v['quality']} | reasoning {v['reasoning']} | "
+              f"best of {v['best_of']} ({v['best_of_pick']}) | cfg {v['cfg_scale']}", flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
     policy.calls = policy.nonfinite_calls = 0

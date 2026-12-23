@@ -30,6 +30,14 @@ simulator side, so stage 1 and stage 2 are scored the same way:
            tasks x dev layouts 1000 to 1023 x seed 0 (72 episodes, about 15 minutes on one GPU).
 Only the policy call differs: it goes to the server as one small HTTP request on a kept-open
 connection (the frame, the raw state, the instruction text and the noise).
+  run v2   when the server's /info has "v2" (a run-v2 checkpoint), the client also keeps every frame
+           of the episode (resized once) and sends the 5 frames 5, 4, 3, 2 and 1 s before the current
+           one (oldest first; at the simulator's control rate, 5 Hz on these tasks, 5 steps a second),
+           which of them exist, the episode's name and the step, so the server builds v2's 336-token
+           image input and keeps the reasoning state per episode. What the model wrote, the Best-of-N
+           scores and the chunk picked go in each episode's .npz; the run-time settings (q, reasoning,
+           best of N, guidance) in results.json and, when not the defaults, in the output folder's name.
+           A v1 server gets exactly the request it got before.
 
 Run from the repo root, with the server already started (the job script starts both):
   $PY stages/02-base-vla/sim_client.py --server http://127.0.0.1:8765                  # 4 tasks x 24 layouts
@@ -93,6 +101,8 @@ class RemotePolicy:
                     sys.exit(f"no policy server at {url} after {wait:.0f} s")
                 time.sleep(5)
         self.server_seconds, self.nonfinite = 0.0, 0
+        self.v2 = self.info.get("v2")          # a run-v2 server: send the past frames (past_frames)
+        self.extra = {}
 
     def _request(self, method, path, body=None):
         if self.conn is None:
@@ -105,14 +115,53 @@ class RemotePolicy:
             raise RuntimeError(f"policy server: {r.status} {data[:400].decode(errors='replace')}")
         return data
 
-    def act(self, frame256: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray):
+    def act(self, frame256: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray, v2=None):
+        """v2 (a run-v2 server only): dict(past_images, past_valid, episode, step), sent with the call;
+        the answer's text, role, best and scores land in self.extra."""
         buf = io.BytesIO()
-        np.savez(buf, image=np.ascontiguousarray(frame256, np.uint8), state=np.asarray(state_raw, np.float32),
-                 instruction=np.array(instruction), noise=np.asarray(noise, np.float32).reshape(8, 7))
+        body = dict(image=np.ascontiguousarray(frame256, np.uint8), state=np.asarray(state_raw, np.float32),
+                    instruction=np.array(instruction), noise=np.asarray(noise, np.float32).reshape(8, 7))
+        if v2 is not None:
+            body.update(past_images=np.ascontiguousarray(v2["past_images"], np.uint8),
+                        past_valid=np.asarray(v2["past_valid"], bool), episode=np.array(str(v2["episode"])),
+                        step=np.int64(v2["step"]))
+        np.savez(buf, **body)
         z = np.load(io.BytesIO(self._request("POST", "/act", buf.getvalue())), allow_pickle=False)
         self.server_seconds += float(z["seconds"])
         self.nonfinite += int(z["nonfinite"]) > 0
+        self.extra = {k: z[k] for k in ("text", "role", "best", "scores", "value") if k in z}
         return z["chunk_norm"], z["chunk_raw"], z["state_norm"]
+
+
+def past_frames(small, hz, past_seconds, side=256):
+    """The v2 history at the current (last) frame: [5, side, side, 3] uint8, the frames past_seconds
+    before it (oldest first; round(seconds x hz) steps back), zeros where the episode has none, and
+    which exist."""
+    n = len(small) - 1
+    back = [int(round(sec * hz)) for sec in past_seconds]
+    valid = np.array([n - k >= 0 for k in back])
+    out = np.zeros((len(back), side, side, 3), np.uint8)
+    for i, k in enumerate(back):
+        if valid[i]:
+            out[i] = small[n - k]
+    return out, valid
+
+
+def v2_tag(v2: dict | None) -> str:
+    """The output folder's suffix for run-time settings other than the defaults (q 1, reasoning off,
+    best of 1, guidance 1), so two settings never write into one folder."""
+    if not v2:
+        return ""
+    t = ""
+    if v2.get("quality") is not None and float(v2["quality"]) != 1.0:
+        t += f"-q{float(v2['quality']):g}"
+    if v2.get("reasoning", "off") != "off":
+        t += f"-reason-{v2['reasoning']}"
+    if int(v2.get("best_of", 1)) > 1:
+        t += f"-bo{int(v2['best_of'])}" + ("" if v2.get("best_of_pick", "mean") == "mean" else f"-{v2['best_of_pick']}")
+    if float(v2.get("cfg_scale", 1.0)) != 1.0:
+        t += f"-cfg{float(v2['cfg_scale']):g}"
+    return t
 
 
 GRASP_KEYS = ("is_src_obj_grasped", "consecutive_grasp", "moved_correct_obj", "moved_wrong_obj")
@@ -137,12 +186,16 @@ def grasp_summary(episodes, tasks):
     return out
 
 
-def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
-    """sim_eval.run_episode with the policy behind the server; the instruction goes as text."""
+def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5.0):
+    """sim_eval.run_episode with the policy behind the server; the instruction goes as text. With a
+    run-v2 server, also the past frames (hz: the simulator's control steps per second)."""
     obs, _ = env.reset(options={"obj_init_options": {"episode_id": state_id}})
     instruction = normalise_instruction(env.get_language_instruction())
     limit = env.spec.max_episode_steps
     frames = [S.camera_frame(obs)]
+    v2 = policy.v2
+    small = [S.resize_frame(frames[0])] if v2 else None
+    texts, roles, scores, best = [], [], [], []
     states, chunks, sim_actions, ever, first, step, call = [], [], [], False, None, 0, 0
     t_policy, done, terminated, info, state0_norm = 0.0, False, False, {}, None
     seen = {}
@@ -150,9 +203,18 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
     while not done:
         raw_state = S.sim_state_raw(obs["agent"]["eef_pos"])
         t0 = time.time()
-        _, raw_chunk, state_n = policy.act(S.resize_frame(frames[-1]), raw_state, instruction,
-                                           S.noise_for(task, state_id, seed, call)[0].numpy())
+        extra = None
+        if v2:
+            past, valid = past_frames(small, hz, v2["past_seconds"])
+            extra = dict(past_images=past, past_valid=valid, episode=f"{task}/{state_id}/{seed}", step=step)
+        _, raw_chunk, state_n = policy.act(small[-1] if v2 else S.resize_frame(frames[-1]), raw_state, instruction,
+                                           S.noise_for(task, state_id, seed, call)[0].numpy(), extra)
         t_policy += time.time() - t0
+        if v2:
+            texts.append(str(policy.extra.get("text", "")))
+            roles.append(str(policy.extra.get("role", "")))
+            best.append(int(policy.extra.get("best", 0)))
+            scores.append(np.asarray(policy.extra.get("scores", np.zeros(0)), np.float32))
         state0_norm = state_n if state0_norm is None else state0_norm
         env_actions = S.actions_to_simpler(raw_chunk)
         states.append(raw_state)
@@ -163,6 +225,8 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
             step += 1
             sim_actions.append(a)
             frames.append(S.camera_frame(obs))
+            if v2:
+                small.append(S.resize_frame(frames[-1]))
             for k in GRASP_KEYS:
                 if k in info:
                     seen[k] = seen.get(k, False) or bool(info[k])
@@ -182,6 +246,11 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
                nonfinite_calls=policy.nonfinite - n0,
                grasp={k: dict(ever=v, final=bool(info.get(k))) for k, v in seen.items()})
     traj = dict(states_raw=np.stack(states), chunks_raw=np.stack(chunks), sim_actions=np.stack(sim_actions))
+    if v2:
+        traj.update(texts=np.array(texts), roles=np.array(roles), best=np.array(best, np.int32))
+        if scores and all(len(x) == len(scores[0]) for x in scores) and len(scores[0]):
+            traj["scores"] = np.stack(scores)
+        rec["v2"] = dict(calls_with_text=sum(1 for t in texts if t), best_not_first=sum(1 for b in best if b))
     return rec, frames, traj
 
 
@@ -274,7 +343,7 @@ def main():
     kind = "full" if args.full else "quick"
     if args.suite == "practice":
         kind = "probe" if args.probe else f"practice-{P.split_of(args.state_start)}"
-    tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + ("-dry-run" if args.dry_run else "")
+    tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + v2_tag(info.get("v2")) + ("-dry-run" if args.dry_run else "")
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
     out.mkdir(parents=True, exist_ok=True)
     states = list(range(args.state_start, args.state_start + args.states))
@@ -297,7 +366,8 @@ def main():
         for seed in args.seeds:
             for sid in states:
                 t0 = time.time()
-                rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps)
+                rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps,
+                                                hz=float(task_meta[task]["control_freq"] or 5.0))
                 rec["suite"] = args.suite
                 if args.suite == "practice":
                     rec["task_class"], rec["split"] = P.REGISTRY[task]["cls"], P.split_of(sid)
@@ -332,6 +402,9 @@ def main():
     summary["protocol"]["state"] = "eef_pos -> xyz, sxyz Euler of R @ DEFAULT_ROT.T, gripper opening; normalised by the server"
     summary["server"] = {k: info.get(k) for k in ("lm", "precision", "torch", "warm_call_ms", "load_seconds", "video",
                                                   "weights")}
+    if info.get("v2"):
+        summary["server"]["v2"] = info["v2"]
+        summary["protocol"]["policy"] += "; run v2: also the 5 past frames at 5 ... 1 s, the episode and the step"
     summary["nonfinite_calls"] = int(sum(e["nonfinite_calls"] for e in episodes))
     summary["weights"] = info.get("weights", "raw")
     summary["grasp"] = grasp_summary(episodes, args.tasks)

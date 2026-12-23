@@ -56,6 +56,9 @@ Tests:
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
                   FrameSkip's sampler (the same pairs before the warm-up, kept frames after, resumable)
                   and train.py --frame-importance on Bridge, stopped and resumed
+  serving v2      sim_server.py on a v2 checkpoint: the training sample and v2.act's chunk; Best-of-N;
+                  guidance; the reasoning cadence; sim_client's frame buffer over HTTP; v1 refuses
+                  the v2 flags
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
 from __future__ import annotations
@@ -1547,6 +1550,148 @@ def test_frame_importance_sampler():
         path.unlink(missing_ok=True)
 
 
+# ---------- serving run v2 (sim_server.py, sim_client.py; V2.md, section 5d) ----------
+def _client_module():
+    import importlib.util
+    import types
+    stub = types.ModuleType("sim_eval")                    # the simulator side is not needed here
+    stub.SHORT, stub.INSTRUCTIONS = {}, {}
+    sys.modules.setdefault("sim_eval", stub)
+    spec = importlib.util.spec_from_file_location("sim_client_v2", HERE / "sim_client.py")
+    C = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(C)
+    return C
+
+
+def _policy(path, **kw):
+    import argparse as ap
+    import sim_server as SS
+    stats = DATA / "datasets" / "bridge_jpeg" / "meta" / "stats.json"
+    a = dict(random=None, ckpt=str(path), ema=False, tiny=False, device="cpu", precision="fp32", flow_steps=4,
+             stats=str(stats), data_root=None, center_crop=1.0, **{k: None for k in SS.V2_FLAGS})
+    a.update(kw)
+    return SS.Policy(ap.Namespace(**a))
+
+
+def test_serve_v2():
+    """sim_server.py with a run-v2 checkpoint: the sample it builds from the client's frame, past
+    frames and raw state is the training sample's (the state as BridgeV2Source normalises it; the
+    chunk is v2.act's for the same noise, at q = 1 by default); value-guided Best-of-N returns the
+    chunk with the highest score and its first candidate is the N = 1 chunk; guidance at scale 1 is
+    no guidance; the reasoning state follows P13's cadence and carries the written memory; over
+    HTTP, sim_client's request with its frame buffer gives the same chunk. A v1 checkpoint refuses
+    the v2 flags, has no "v2" in /info and needs no past frames."""
+    import threading
+    from http.server import HTTPServer
+    from types import SimpleNamespace as SimpleNS
+    import sim_server as SS
+    from loader import BridgeFrames
+    m = wake(build())
+    tmp = Path(tempfile.mkdtemp(prefix="opi-serve-"))
+    try:
+        path = tmp / "final.pt"
+        args = dict(lm=LM, stage="2b", tiny=True, **{k: v for k, v in SS.RANDOM_V2.items()})
+        torch.save(dict(model=m.state_dict(), args=args, step=7), path)
+        pol = _policy(path)
+        assert pol.v2 is not None and pol.info["v2"]["quality"] == 1.0 and pol.info["v2"]["best_of"] == 1
+        src = source()
+        rawf = BridgeFrames("train", root=DATA, normalise=False)
+        sm = pol.vla
+        S = dict(sm.v2.s)
+        g = np.random.default_rng(0)
+        worst = 0.0
+        for i in (3, 40, 90):
+            x = src.get(i)
+            nz = g.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+            out = pol.act_v2(x["image"], rawf[i]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "e", 0)
+            assert np.allclose(out["state_norm"], x["state"], atol=1e-6)
+            # at run time every step of the chunk is real (a training sample near its episode's end hides the last ones)
+            full = dict(x, reason=None, value=None, action_mask=np.ones(V.CHUNK, bool))
+            want, _ = W.act(sm, pol.p, full, S, mode="off", q=1.0, noise=pol.noises(nz)[:1], steps=4)
+            worst = max(worst, float(np.abs(out["chunk_norm"] - want[:, :V.ACT_DIM].numpy()).max()))
+            assert out["best"] == 0 and len(out["scores"]) == 1
+        assert worst < 1e-5, worst
+        # Best-of-N
+        x = src.get(40)
+        nz = g.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+        one = pol.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"])
+        pol4 = _policy(path, best_of=4)
+        four = pol4.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"])
+        assert len(four["scores"]) == 4 and four["best"] == int(np.argmax(four["scores"]))
+        raw = dict(x, reason=None, value=None)
+        plan = W.act_plan(pol4.vla, pol4.p, raw, S, q=1.0, noise=pol4.noises(nz), steps=4)
+        assert np.allclose(plan["chunks"][0][:, :7].numpy(), one["chunk_norm"], atol=1e-5)
+        assert np.allclose(plan["chunks"][four["best"]][:, :7].numpy(), four["chunk_norm"], atol=1e-5)
+        assert float(plan["chunks"].std(0).mean()) > 1e-3          # the candidates differ
+        assert torch.allclose(W.pick_score(torch.zeros(2, W.N_BINS), "mean"), W.pick_score(torch.zeros(2, W.N_BINS), "mean"))
+        sharp = torch.full((1, W.N_BINS), -30.0)
+        sharp[0, 150] = 30.0
+        assert abs(float(W.pick_score(sharp, "q25")[0]) - float(W.atoms(n=W.N_BINS)[150])) < 1e-6
+        # guidance
+        g1 = W.act_plan(sm, pol.p, raw, S, q=1.0, noise=pol.noises(nz)[:1], steps=4, cfg=1.0)
+        g3 = W.act_plan(sm, pol.p, raw, S, q=1.0, noise=pol.noises(nz)[:1], steps=4, cfg=3.0)
+        assert torch.allclose(g1["actions"][:, :7], torch.from_numpy(one["chunk_norm"]), atol=1e-5)
+        assert float((g3["actions"] - g1["actions"]).abs().max()) > 1e-4
+        # the reasoning state
+        rs = W.Reasoner()
+        roles = []
+        for st in (0, 4, 8, 12, 16):
+            r = rs.reason(st)
+            roles.append(r["role"])
+            rs.update(st, r["role"], "<effort>low</effort>\n<think>t</think>\n<subtask>pick up the carrot</subtask>\n"
+                                     f"<memory>\nstep {st}\n</memory>\n<motion>m</motion>\n")
+        assert roles == ["task", "motion", "task", "motion", "task"], roles
+        assert rs.memory == "<memory>\nstep 16\n</memory>" and rs.subtask == "pick up the carrot"
+        assert rs.reason(20) == dict(role="motion", memory_in=rs.memory, latest_subtask="pick up the carrot")
+        polr = _policy(path, reasoning="on")
+        polr.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "ep1", 0)
+        r1 = polr.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "ep1", 4)
+        assert str(r1["role"]) == "motion" and polr.episodes["ep1"].last_task == 0
+        # the client's frame buffer and the HTTP round trip
+        C = _client_module()
+        small = [np.full((256, 256, 3), k, np.uint8) for k in range(12)]
+        past, valid = C.past_frames(small, 5.0, W.PAST_SECONDS)
+        assert valid.tolist() == [False, False, False, True, True] and past[3, 0, 0, 0] == 1 and past[4, 0, 0, 0] == 6
+        assert not past[:3].any()
+        assert C.v2_tag(pol.info["v2"]) == "" and C.v2_tag(pol4.info["v2"]) == "-bo4"
+        srv = HTTPServer(("127.0.0.1", 0), SS.make_handler(pol))
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        rp = SimpleNS(conn=None)
+        try:
+            rp = C.RemotePolicy(f"http://127.0.0.1:{srv.server_address[1]}", 5)
+            assert rp.v2 and rp.v2["past_seconds"] == list(W.PAST_SECONDS)
+            cn, craw, _ = rp.act(x["image"], rawf[40]["state"], x["instruction"], nz,
+                                 dict(past_images=x["past_images"], past_valid=x["past_valid"], episode="e", step=0))
+            assert np.allclose(cn, one["chunk_norm"], atol=1e-6) and "scores" in rp.extra
+            try:
+                rp.act(x["image"], rawf[40]["state"], x["instruction"], nz)       # a v1 request to a v2 server
+                raise AssertionError("a v2 server took a call without past frames")
+            except RuntimeError as e:
+                assert "past_images" in str(e)
+        finally:
+            if rp.conn is not None:          # the server is single-threaded: it waits on a kept-open connection
+                rp.conn.close()
+            srv.shutdown()
+        # v1: refuses the flags, serves as before
+        v1 = V.build(LM, "2b", weights="random", tiny=True, seed=0)
+        p1 = tmp / "v1.pt"
+        torch.save(dict(model=v1.state_dict(), args=dict(lm=LM, stage="2b", tiny=True), step=0), p1)
+        pv1 = _policy(p1)
+        assert pv1.v2 is None and "v2" not in pv1.info
+        for kw in (dict(best_of=4), dict(quality=0.5), dict(reasoning="on"), dict(cfg_scale=2.0)):
+            try:
+                _policy(p1, **kw)
+                raise AssertionError(f"v1 took {kw}")
+            except SystemExit as e:
+                assert "run-v2" in str(e)
+        o = pv1.act(x["image"], rawf[40]["state"], x["instruction"], nz)
+        assert o["chunk_norm"].shape == (V.CHUNK, V.ACT_DIM) and "text" not in o
+        return dict(parity_max_diff=worst, best_of_4=int(four["best"]), scores=[round(float(v), 4) for v in four["scores"]])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ---------- sizes ----------
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
@@ -1568,6 +1713,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
+         test_serve_v2,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_video_all_run,
          test_v1_unchanged]
