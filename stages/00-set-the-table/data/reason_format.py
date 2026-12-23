@@ -177,7 +177,9 @@ def validate(reply: dict, expect: dict) -> list[str]:
         first = False
         check_text(f"{sid} think", s.get("think", ""), "think_high" if eff == "high" else "think_low")
         sub = s.get("subtask", "")
-        if "{" in sub or re.search(r"\d", sub) or not sub.strip() or over(words(sub), "subtask"):
+        # A subtask copied from the plan (normalise does this) may be as long as a plan step.
+        longest = "plan_step" if norm_step(sub) in [norm_step(t) for t in plan] else "subtask"
+        if "{" in sub or re.search(r"\d", sub) or not sub.strip() or over(words(sub), longest):
             err.append(f"{sid} subtask: 1-{LIMITS['subtask']} words, no braces, no digits")
         mem = s.get("memory", {})
         ev = mem.get("event", "")
@@ -221,13 +223,18 @@ def validate(reply: dict, expect: dict) -> list[str]:
 
 
 def normalise(reply: dict) -> list[str]:
-    """Fix, in place, the two subtask slips that have one right answer, and return what changed:
-    "done" while a plan step is still open becomes the first open step; any other subtask once
-    every step is done becomes "done"."""
+    """Fix, in place, the slips that have one right answer, and return what changed: a "done" list
+    that stops before the plan steps of later episodes gets false for each of them (the plan has one
+    step per episode, so they have not begun); "done" while a plan step is still open becomes the
+    first open step; any other subtask once every step is done becomes "done"."""
     fixes = []
     plan = reply.get("plan") or []
     for s in reply.get("task_steps", []):
         done = (s.get("memory") or {}).get("done")
+        episode = re.match(r"e(\d+)f", str(s.get("id")))
+        if isinstance(done, list) and episode and int(episode[1]) <= len(done) < len(plan):
+            done.extend([False] * (len(plan) - len(done)))
+            fixes.append(f"{s.get('id')}: later episodes' plan steps -> not done")
         if not isinstance(done, list) or len(done) != len(plan) or not plan:
             continue
         sub = norm_step(s.get("subtask", ""))
