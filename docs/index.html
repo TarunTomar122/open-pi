@@ -232,6 +232,14 @@
   .dc .ct b i.new { color: #9a4a1f; }
   .dc .cm { display: block; font-family: var(--monof); font-size: 12px; color: #6f6846; margin-top: 3px; }
   .dc .ct p { font-size: 14.5px; line-height: 1.45; color: #3a3a3a; margin: 6px 0 0; }
+  @media (max-width: 600px) {
+    .dcards.c5, .dcards.c4 { grid-template-columns: 1fr; gap: 10px; }
+    .dc { flex-direction: row; }
+    .dc .cv { aspect-ratio: auto; width: 40%; flex: 0 0 40%; min-height: 120px; }
+    .dc .cv.qa { padding: 10px; gap: 6px; } .dc .cv.qa p { font-size: 13px; }
+    .dc .ct { padding: 10px 12px; } .dc .ct p { font-size: 13.5px; }
+    .tsub { font-size: .58em; }
+  }
 </style>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=9">
@@ -263,6 +271,7 @@
     <li class="s"><a href="#main-compute">Compute</a></li>
     <li class="s"><a href="#main-data">The data</a></li>
     <li class="s"><a href="#main-goal">End goal</a></li>
+    <li class="s"><a href="#main-progress">Progress</a></li>
     <li class="s"><a href="#main-release">What we release</a></li>
     <li><a href="#credits">Credits</a></li>
   </ul></nav>
@@ -292,7 +301,7 @@
   <section id="intro" class="part">
     <p class="kicker">Intro</p>
     <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. It can look at a table, work out the steps of a task and move a robot arm to do them. They published a report about it, but no code, no weights and no data, so we are rebuilding it in the open, one idea at a time, under the Apache-2.0 licence.</p>
-    <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm. We do it in two runs: a small <a href="#pilot">pilot run</a> on one robot to test the recipe cheaply, then the <a href="#main">main run</a>, full-size and on many robots. Every piece of code, every dataset, every training log and every checkpoint goes public as we go.</p>
+    <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm. We do it in two runs: a small <a href="#pilot">pilot run</a> on one robot to test the recipe cheaply, then the <a href="#main">main run</a>, full-size and on many robots. Every piece of code, every dataset, every training log and every checkpoint goes public as we go, so anyone can take the final Apache-2.0 model and fine-tune it on one big GPU for their own arm, like an SO-101, a Franka or a WidowX.</p>
     <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
 
     <div id="done" class="donebox">
@@ -349,7 +358,7 @@
       <div class="dc"><div class="cv qa"><p><i>Q</i> Where is the carrot?<br><i>A</i> a box around it</p><p><i>Q</i> Where will the gripper go?<br><i>A</i> a path of points</p></div><div class="ct"><span class="cg">image-text questions</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding">Bridge questions</a> <i>ours</i></b><span class="cm">WidowX · 2M</span><p>Boxes, points and gripper paths on Bridge frames.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/scenes.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">image-text questions</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-robot-scenes">Other robot scenes</a> <i>ours</i></b><span class="cm">various · 780k</span><p>The same questions in other rooms and on other robots.</p></div></div>
       <div class="dc"><div class="cv qa"><p><i>Q</i> What colour is the bus?<br><i>A</i> red</p><p><i>Q</i> Describe the picture.<br><i>A</i> a short paragraph</p></div><div class="ct"><span class="cg">image-text questions</span><b>Everyday photos</b><span class="cm">none · 750k</span><p>VQAv2, A-OKVQA, Localized Narratives and others, so it keeps its language.</p></div></div>
-      <div class="dc"><div class="cv trip"><figure><img src="assets/data/future0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/future4.jpg" alt="" loading="lazy"><figcaption>+0.8 s</figcaption></figure><figure><img src="assets/data/future8.jpg" alt="" loading="lazy"><figcaption>+1.6 s</figcaption></figure></div><div class="ct"><span class="cg">video</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">Future frames</a> <i>ours</i></b><span class="cm">WidowX · 1.19M frames</span><p>What the camera sees 1 and 2 seconds later, as Wan 2.1 latents.</p></div></div>
+      <div class="dc"><div class="cv trip"><figure><img src="assets/data/bfuture0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/bfuture5.jpg" alt="" loading="lazy"><figcaption>+1 s</figcaption></figure><figure><img src="assets/data/bfuture10.jpg" alt="" loading="lazy"><figcaption>+2 s</figcaption></figure></div><div class="ct"><span class="cg">video</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">Future frames</a> <i>ours</i></b><span class="cm">WidowX · 1.19M frames</span><p>What the camera sees 1 and 2 seconds later, as Wan 2.1 latents.</p></div></div>
     </div>
   </div>
 </div>
@@ -393,7 +402,7 @@
   <section id="main" class="part">
     <p class="kicker">Part 2</p>
     <h2>Main run <span class="h2s">about 5.2B, many robots, about 2,500 H100-hours</span></h2>
-    <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It starts around 27 to 28 December and takes about two weeks. Right now we are preparing its data.</p>
+    <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It starts around 27 to 28 December. The main training takes about 5 to 6 days on the 8 H100s, and the rest of the compute goes to ablations and fine-tuning tests. Right now we are preparing its data.</p>
   </section>
 
   <div id="main-model">
@@ -473,8 +482,10 @@
   <div id="main-release">
     <h3 class="sub3">What we will release</h3>
     <ul class="dots">
-      <li><b>open-π1 4B base:</b> Qwen3-4B after the fresh stage 2a, a model that learned to see starting from text only. It's useful on its own as a small robot-scene VLM.</li>
-      <li><b>open-π1 main checkpoints</b> every 5,000 steps, each with its simulator score, plus the final weights and their EMA.</li>
+      <li><b>open-pi1-v2-2a:</b> Qwen3-4B after the fresh stage 2a, a model that learned to see starting from text only. It's useful on its own as a small robot-scene VLM.</li>
+      <li><b>open-pi1-v2-base:</b> the balanced multi-robot model before the final WidowX finish. This is the one to fine-tune on a new arm, like an SO-101, a Franka or a LIBERO setup.</li>
+      <li><b>open-pi1-v2-widowx:</b> the same model after a short Bridge-heavy finish, for zero-shot SimplerEnv tests.</li>
+      <li><b>Every checkpoint along the way</b>, every 5,000 steps, each with its simulator score and its EMA weights.</li>
       <li><b>The pilot checkpoints:</b> stage 2a, stage 2b and stage 3, so anyone can repeat the video comparison.</li>
       <li><b>The cleaned data:</b> filter lists for every robot set, the grounding pool, every reasoning chain and every practice run.</li>
       <li><b>The code and the logs:</b> training, evaluation and data scripts, and every training curve.</li>
@@ -501,7 +512,7 @@
     <h3 class="sub3">Sponsors</h3>
     <p>Thank you to <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> and <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a> for the compute, to <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a> for Ivy, which audits, filters and verifies our robot video, and to the sponsors we will name soon. None of this runs without you <span class="emo">🙏</span></p>
     <h3 class="sub3">Built on open work</h3>
-    <p class="credits-line"><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a> · <a href="https://droid-dataset.github.io/">DROID</a> · <a href="https://robotics-transformer1.github.io/">RT-1</a> · <a href="https://sites.google.com/view/bc-z/home">BC-Z</a> · <a href="https://github.com/huggingface/lerobot">LeRobot</a> and its community · <a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a> · <a href="https://github.com/haosulab/ManiSkill">ManiSkill</a> · <a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3</a> · <a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a> · <a href="https://www.pi.website/research/fast">FAST</a> · <a href="https://github.com/starVLA/starVLA">starVLA</a> · <a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">Wan 2.1</a> · <a href="https://huggingface.co/Embodied-CoT">Embodied CoT</a> · <a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a> · and the <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies.</p>
+    <p class="credits-line"><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a> · <a href="https://droid-dataset.github.io/">DROID</a> · <a href="https://robotics-transformer1.github.io/">RT-1</a> · <a href="https://sites.google.com/view/bc-z/home">BC-Z</a> · <a href="https://github.com/huggingface/lerobot">LeRobot</a> and its community · <a href="https://huggingface.co/datasets/allenai/MolmoAct-Dataset">MolmoAct</a> · <a href="https://functional-manipulation-benchmark.github.io/">FMB</a> · <a href="https://sites.google.com/view/hydra-il-2023">Stanford Hydra</a> · <a href="https://huggingface.co/villekuosmanen">ArmnetBench</a> · <a href="https://robo-arena.github.io/">RoboArena</a> · <a href="https://robo-point.github.io/">RoboPoint</a> · <a href="https://huggingface.co/datasets/keplerccc/Robo2VLM-1">Robo2VLM</a> · <a href="https://zhoues.github.io/RoboRefer/">RefSpatial</a> · <a href="https://cs.stanford.edu/people/dorarad/gqa/">GQA</a> · <a href="https://google.github.io/localized-narratives/">Localized Narratives</a> · <a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a> · <a href="https://github.com/haosulab/ManiSkill">ManiSkill</a> · <a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3-1.7B</a> and <a href="https://huggingface.co/Qwen/Qwen3-4B-Base">Qwen3-4B</a> · <a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a> · <a href="https://www.pi.website/research/fast">FAST</a> · <a href="https://github.com/starVLA/starVLA">starVLA</a> · <a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">Wan 2.1</a> · <a href="https://huggingface.co/Embodied-CoT">Embodied CoT</a> · <a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a> · and the <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies.</p>
   </section>
 
   <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. Code under Apache-2.0.</footer>

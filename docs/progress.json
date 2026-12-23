@@ -624,7 +624,7 @@
             "to": 13,
             "cls": "v2",
             "title": "v2 · Qwen3-4B · new 2a at full size",
-            "sub": "4 robots · 5-frame memory · reasoning chain · value expert · ~1.9× the cost of 2b",
+            "sub": "many robots · 5-frame memory · reasoning · video · value expert",
             "detail": {
               "title": "Run v2 · all of π1 in one model",
               "when": "days 8–13",
@@ -633,11 +633,11 @@
               "specs": [
                 [
                   "robots",
-                  "WidowX, Google, Franka, SO-100; actions padded to 32 dims"
+                  "WidowX, Google, Franka, SO-100/101 and more; actions padded to 32 dims"
                 ],
                 [
                   "memory",
-                  "5 past frames at 1 s, pooled to 16 tokens each (144 image tokens)"
+                  "256 tokens for the current frame and 16 for each of 5 past frames at 1 s (336 image tokens)"
                 ],
                 [
                   "reasoning",
@@ -645,7 +645,7 @@
                 ],
                 [
                   "value",
-                  "154M expert, C51 201 bins, TD at t+0.8 s"
+                  "0.20B value expert, C51 201 bins, TD at t+0.8 s"
                 ],
                 [
                   "quality",
