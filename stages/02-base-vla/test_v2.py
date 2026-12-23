@@ -698,8 +698,8 @@ def test_stage5_balance():
 
 def test_stage5_wrong_instruction():
     """Wrong-instruction negatives: with the share at 1 every value sample takes another instruction
-    of its own source, aims at the failure return, has no policy target, forms no TD pair and pushes
-    nothing into the advantage buffer; at 0 the sequences are those of before. In a balanced batch
+    of its own source, aims at the failure return, has no policy target and no video target, forms
+    no TD pair and pushes nothing into the advantage buffer; at 0 the sequences are those of before. In a balanced batch
     through Trainer.robot_loss, failures under low_q get q in (0, 0.2]."""
     p = prompter()
     eps = np.unique(source().f.ep)
@@ -720,6 +720,10 @@ def test_stage5_wrong_instruction():
     assert (W.collate([plain[0], negs[1]])["v_next"] < 0).all() and (W.collate([negs[0], plain[1]])["v_next"] < 0).all()
     texts = set(texts)
     assert texts <= set(src._texts), texts
+    # a negative keeps its latents but no video target (the true future under the wrong instruction)
+    raw = dict(src.get(8, 101), latents=np.zeros((3, 16, 32, 32), np.float16), has_video=True)
+    neg = W.wrong_instruction(raw, "another task")
+    assert neg["has_video"] is False and raw["has_video"] is True and "latents" in neg
     # through robot_loss: negatives push nothing, low-q failures get a small q
     m = build(S5)
     tr = W.Trainer(m, S5, quality_start=0)

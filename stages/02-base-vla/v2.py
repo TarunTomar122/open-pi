@@ -477,11 +477,16 @@ def wrong_instruction(raw: dict, other: str) -> dict:
     """A wrong-instruction negative (V2.md, section 5b): the same frames with another instruction of
     the same source, trained towards the failure return with no policy loss and no reasoning text,
     so V and Q have to read the instruction. Its episode id names the wrong instruction, so it forms a
-    TD pair only with a negative of the same episode under the same wrong instruction."""
+    TD pair only with a negative of the same episode under the same wrong instruction. No video
+    target either: the true future under the wrong instruction would teach the video tokens to
+    ignore the instruction (the 23 Dec audit)."""
     v = dict(raw["value"])
     v.update(orig_success=bool(v.get("success", True)), success=False, wrong_instruction=True,
              episode=f"{v['episode']}/wrong/{task_text(other)}", task=task_text(raw["instruction"]))
-    return dict(raw, instruction=other, reason=None, codes=None, value=v)
+    out = dict(raw, instruction=other, reason=None, codes=None, value=v)
+    if "has_video" in raw:
+        out["has_video"] = False
+    return out
 
 
 def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past=None) -> dict:
