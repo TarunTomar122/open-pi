@@ -848,8 +848,8 @@
       {
         "name": "Multi-robot reasoning chains",
         "status": "now",
-        "progress": 0.55,
-        "note": "14,264 Bridge chains are out; 5,000 DROID and 4,000 Fractal chains are being written now, then 3,000 from FMB, Hydra, MolmoAct and SO-101"
+        "progress": 0.85,
+        "note": "14,264 Bridge chains, plus 4,815 DROID and 3,946 Fractal chains (97% passed our checks) are out and public; 3,000 from FMB, Hydra, MolmoAct and SO-101 are next"
       },
       {
         "name": "Shared action tokenizer and statistics",
