@@ -1106,6 +1106,14 @@ def main(argv=None):
                                               "samples without text_emb get the null vector"), flush=True)
         src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, cache, text=text_table)
         vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, cache, text=text_table)
+        if hasattr(src, "fast_report"):
+            # Every behaviour-cloning source needs FAST codes: without them the LM gets no action signal
+            # there (the action expert reads it behind a stop-gradient). OPI_V2_ALLOW_NO_FAST=1 only warns.
+            fast_lines, fast_problems = src.fast_report(fast)
+            print("\n".join(fast_lines), flush=True)
+            if fast_problems and os.environ.get("OPI_V2_ALLOW_NO_FAST") != "1":
+                raise SystemExit("v2: FAST check failed: " + "; ".join(fast_problems) + ". Run fast_refit.py on every "
+                                 "source and pass its folder with --fast-dir (V2.md, section 2)")
         pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
         robot_loader = DataLoader(W.V2Samples(src, prompter, v2s, seed=a.seed), batch_size=a.micro_batch,
                                   sampler=W.PairedNumbered(pool, a.seed, src.partner, step * a.batch),

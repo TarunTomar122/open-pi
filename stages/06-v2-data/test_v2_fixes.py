@@ -301,6 +301,70 @@ def test_filter():
     s = trimmed[i]
     assert s["frame"] == 0 and not s["past_valid"].any()
 
+
+# ---------- task 3: FAST coverage guard ----------
+class FakeMulti:
+    """Stands in for fast_refit.MultiFast: encode(chunk, robot) and a manifest."""
+
+    def __init__(self, robots, all_pass=True, max_codes=10):
+        self.manifest = dict(all_pass=all_pass, robots={r: dict(dim=7, tokenizer="shared", passes=all_pass)
+                                                         for r in robots})
+        self.max_codes = max_codes
+        self.seen = []
+
+    def encode(self, chunk, robot):
+        self.seen.append((np.asarray(chunk).shape, robot))
+        return [1] * self.max_codes
+
+
+class FakeBridgeSrc:
+    def __init__(self, fast):
+        self.fast = fast
+
+    def __len__(self):
+        return 10
+
+
+def guard_mix(fast, bridge_fast=None, root=None):
+    from v2_frames import V2Frames, V2Mix, V2Source
+    root = root or make_store(Path(tempfile.mkdtemp(prefix="opi-fast-")), "droid", [eef_episode(30) for _ in range(3)])
+    if not (root / "droid_fail").exists():
+        make_store(root, "droid_fail", [eef_episode(30, success=False) for _ in range(2)])
+    with redirect_stdout(io.StringIO()):       # droid_fail warns that its statistics are its own
+        srcs = {"bridge": FakeBridgeSrc(bridge_fast),
+                "droid": V2Source(V2Frames("droid", "train", root=root, options=opts()), fast=fast),
+                "droid_fail": V2Source(V2Frames("droid_fail", "train", root=root, options=opts()), fast=fast)}
+    return V2Mix(srcs, {"bridge": 0.5, "droid": 0.4, "droid_fail": 0.1}), root
+
+
+def test_fast_guard():
+    good = FakeMulti(["widowx", "franka"])
+    mix, root = guard_mix(good, bridge_fast=object())
+    lines, problems = mix.fast_report(good, n=16)
+    assert problems == [], problems
+    assert any("droid (" in x and "100.0% of 16" in x for x in lines), lines
+    assert all(shape == (8, 7) and robot == "franka" for shape, robot in good.seen)
+    mix, _ = guard_mix(None, bridge_fast=None, root=root)            # no tokenizer at all
+    _, problems = mix.fast_report(None)
+    assert "no FAST tokenizer" in problems and any(p.startswith("droid has") for p in problems)
+    assert not any(p.startswith("droid_fail") for p in problems)      # value only: not a problem
+    v1 = object()                                                     # v1's Bridge tokenizer (no manifest)
+    mix, _ = guard_mix(v1, bridge_fast=v1, root=root)
+    lines, problems = mix.fast_report(v1)
+    assert problems == ["droid has no FAST codes (unknown tags franka)"], problems
+    failing = FakeMulti(["widowx", "franka"], all_pass=False)
+    mix, _ = guard_mix(failing, bridge_fast=object(), root=root)
+    _, problems = mix.fast_report(failing, n=4)
+    assert len(problems) == 1 and "all_pass false" in problems[0], problems
+    other = FakeMulti(["widowx", "so100"])
+    mix, _ = guard_mix(other, bridge_fast=object(), root=root)
+    _, problems = mix.fast_report(other, n=4)
+    assert problems == ["droid has no FAST codes (unknown tags franka)"], problems
+    long = FakeMulti(["widowx", "franka"], max_codes=40)              # every chunk over 32 codes
+    mix, _ = guard_mix(long, bridge_fast=object(), root=root)
+    lines, problems = mix.fast_report(long, n=4)
+    assert problems == ["droid has no FAST codes"] and any("0.0% of 4" in x for x in lines), (problems, lines)
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and (only is None or only in n)]

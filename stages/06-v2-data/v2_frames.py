@@ -79,6 +79,7 @@ FAILURE_MIX = {"droid_fail": 0.06, "soar_fail": 0.06}
 FAILURE_MIX_FINISH = {"droid_fail": 0.02, "soar_fail": 0.02}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
+FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
 
 
 def _task(text) -> str:
@@ -519,6 +520,25 @@ class V2Source:
         f = self.f
         return i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
 
+    def _codes(self, actions, robot, dim_mask):
+        return fast_codes(self.fast, actions, robot, dim_mask) if self.fast else None
+
+    def codes_at(self, i: int):
+        """FAST codes of sample i's chunk without reading any picture (the start-up coverage check)."""
+        f = self.f
+        return self._codes(f.chunk(i)[0], f.tag[int(f.ep[i])], f.dim_mask)
+
+    def fast_coverage(self, n: int = 64, seed: int = 0) -> dict:
+        """Tags of this source and, over n rows drawn at random, the share whose chunk gets FAST codes
+        the model trains on (codes not None and at most FAST_MAX), and the mean number of codes."""
+        f = self.f
+        tags = sorted({f.tag[int(e)] for e in f.ep_start})
+        rows = np.random.default_rng((seed, 77)).integers(0, len(self), min(n, len(self)))
+        got = [self.codes_at(int(i)) for i in rows]
+        ok = [c for c in got if c is not None and len(c) <= FAST_MAX]
+        return dict(tags=tags, bc=f.role == "bc", share=len(ok) / max(len(got), 1), n=len(got),
+                    codes_mean=float(np.mean([len(c) for c in ok])) if ok else 0.0)
+
     def get(self, i: int, draw=None) -> dict:
         f = self.f
         s = f[(i, draw) if draw is not None else i]
@@ -527,7 +547,7 @@ class V2Source:
             s["past_images"], s["image"] = stack[:-1], stack[-1]
         r, L = s["frame"], int(f.row_len[i])
         prev = f.action[i - 1] if r > 0 else f.action[i]
-        codes = fast_codes(self.fast, s["actions"], s["embodiment"], s["action_dim_mask"]) if self.fast else None
+        codes = self._codes(s["actions"], s["embodiment"], s["action_dim_mask"])
         ep = int(s["episode"])
         s.update(codes=codes, prev_action=f.norm_action(i, prev[None])[0].astype(np.float32), reason=None, index=i,
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
@@ -590,6 +610,44 @@ class V2Mix:
         k, row = self.locate(int(i))
         fn = getattr(self.sets[k], "other_instruction", None)
         return fn(row, draw) if fn is not None else None
+
+    def fast_report(self, fast, n: int = 64) -> tuple[list[str], list[str]]:
+        """(log lines, problems) for train.py at start: which tokenizer each source's codes come from
+        and what share of sampled chunks get codes. A problem (train.py stops on any) is a
+        behaviour-cloning source without codes, a robot tag the tokenizer does not know, or a
+        tokenizer folder whose tokenizers.json says all_pass false. Without codes the LM gets no
+        action signal on that source: the action expert reads it behind a stop-gradient."""
+        lines, problems = [], []
+        multi = is_multi(fast)
+        if fast is None:
+            problems.append("no FAST tokenizer")
+        elif multi:
+            man = fast.manifest
+            bad = sorted(k for k, v in man.get("robots", {}).items() if not v.get("passes", False))
+            lines.append(f"FAST: refit tokenizers ({len(man.get('robots', {}))} robots: "
+                         f"{', '.join(sorted(man.get('robots', {})))}); all_pass {man.get('all_pass')}")
+            if not man.get("all_pass", False):
+                problems.append(f"tokenizers.json says all_pass false (failing: {', '.join(bad) or '?'})")
+        else:
+            lines.append("FAST: v1's Bridge tokenizer (not a fast_refit.py folder): only Bridge gets codes")
+        for name, src in zip(self.names, self.sets):
+            share = f"{100 * self.share[name]:.1f}% of draws"
+            if hasattr(src, "fast_coverage"):
+                c = src.fast_coverage(n) if src.fast is not None else dict(tags=sorted({src.f.tag[int(e)] for e in src.f.ep_start}),
+                                                                         bc=src.f.role == "bc", share=0.0, n=0, codes_mean=0.0)
+                unknown = [t for t in c["tags"] if not multi or t not in fast.manifest.get("robots", {})]
+                lines.append(f"FAST coverage {name} ({share}, {'bc' if c['bc'] else 'value only'}): tags "
+                             f"{', '.join(c['tags'])}; {100 * c['share']:.1f}% of {c['n']} sampled chunks get codes"
+                             + (f" (mean {c['codes_mean']:.1f})" if c["share"] else "")
+                             + (f"; tokenizer does not know {', '.join(unknown)}" if unknown else ""))
+                if c["bc"] and (unknown or c["share"] == 0):
+                    problems.append(f"{name} has no FAST codes" + (f" (unknown tags {', '.join(unknown)})" if unknown else ""))
+            else:                                     # Bridge through the model side's BridgeV2Source
+                has = getattr(src, "fast", None) is not None
+                lines.append(f"FAST coverage {name} ({share}, bc): " + ("codes on every sample" if has else "NO codes"))
+                if not has:
+                    problems.append(f"{name} has no FAST codes")
+        return lines, problems
 
     def partner(self, i: int) -> int:
         k, row = self.locate(int(i))

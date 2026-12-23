@@ -547,6 +547,23 @@ def test_fast_refit():
                 multifast_max_error=errs)
 
 
+def test_fast_refit_steps():
+    """A robot whose chunks cover fewer steps (Fractal's 5 of 8 with OPI_V2_FAST_STEPS=valid) shares
+    the refit: tokenizers.json records its steps and MultiFast decodes it at that length."""
+    import fast_refit as R
+    train, val = R.synthetic_chunks("train", 6_000, 0, dict(arm7=7)), R.synthetic_chunks("val", 600, 1, dict(arm7=7))
+    train["five"], val["five"] = train["arm7"][:, :5].copy(), val["arm7"][:, :5].copy()
+    with tempfile.TemporaryDirectory() as d:
+        man = R.refit(train, val, d, n_fit=6_000, log=lambda *_: None)
+        assert man["robots"]["five"]["steps"] == 5 and man["robots"]["arm7"]["steps"] == 8, man["robots"]
+        mf = R.MultiFast(d)
+        codes = [mf.encode(x, "five") for x in val["five"][:20]]
+        dec = mf.decode(codes, "five")
+        assert dec.shape == (20, 5, 7) and np.abs(dec - val["five"][:20]).max() < R.MAX_ERROR
+        assert mf.decode([mf.encode(val["arm7"][0], "arm7")], "arm7").shape == (1, 8, 7)
+    return dict(five=round(man["robots"]["five"]["check_shared"]["max_error"], 3))
+
+
 def test_value_learns_synthetic():
     """A stub of the practice-run data: smoke episodes, every second one a failure, through the
     real source and collate (TD pairs included). Only the value expert trains (on fixed keys and
@@ -882,7 +899,7 @@ def test_counts():
 
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]
