@@ -320,6 +320,8 @@ for name in (f"final-step{tag}.pt", "final.pt"):
         break
 if (out / "ckpt" / "latest.pt").exists():
     d["latest_gb"] = round((out / "ckpt" / "latest.pt").stat().st_size / 1e9, 2)
+elif (out / "ckpt" / "sharded").is_dir():      # train.py --gpus N: one file per GPU
+    d["latest_gb"] = round(sum(f.stat().st_size for f in (out / "ckpt" / "sharded").iterdir()) / 1e9, 2)
 lines = [l for l in Path(log).read_text(errors="replace").splitlines() if l.startswith("step ")]
 if lines:
     d["last_log"] = lines[-1][:240]

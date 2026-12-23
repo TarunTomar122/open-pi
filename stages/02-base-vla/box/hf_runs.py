@@ -24,8 +24,9 @@ Hugging Face. run.sh calls it.
   uv run --script hf_runs.py delete --path RUN_ID[/FILE]
       Remove a run (test runs) or one of its files (a finished run's latest.pt) from the repository.
 
-Layout in the run repository:  <run id>/out/...  (the run's output folder: ckpt/latest.pt,
-final.pt, gate-baseline.json, gate-*.json, results.json),  <run id>/run-page/...  and
+Layout in the run repository:  <run id>/out/...  (the run's output folder: ckpt/latest.pt, or
+on several GPUs ckpt/sharded/ with one rank*.pt per GPU and meta.pt, final.pt, gate-baseline.json,
+gate-*.json, results.json),  <run id>/run-page/...  and
 <run id>/logs/... . After a large file is replaced, the history is squashed so old copies do not
 pile up. OPI_RUNS_CAP_GB (default 250) caps the repository's size.
 
@@ -68,7 +69,8 @@ import hf_backup as HB  # noqa: E402  (SETS: which dataset repository holds whic
 RUNS_REPO = os.environ.get("OPI_RUNS_REPO", f"{HB.USER}/open-pi-runs")
 STATE = Path(os.environ.get("OPI_PUSH_STATE", "~/.cache/open-pi-runs-push.json")).expanduser()
 BIG = 1 << 30                                  # files above this trigger a history squash when replaced
-SKIP = ("*.tmp*", "*/final-step*.pt", "final-step*.pt")
+# *.old/*: the sharded checkpoint folder a multi-GPU save is replacing (multigpu.save), for a moment
+SKIP = ("*.tmp*", "*.old/*", "*/final-step*.pt", "final-step*.pt")
 
 
 def say(*a):

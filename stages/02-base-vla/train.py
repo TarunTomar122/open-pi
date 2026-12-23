@@ -26,8 +26,9 @@
 stage 2b (the joint run: robot data and image-text together). docs/architecture.md, sections 6.3
 and 6.4; docs/decisions.md, section 8 (stage 2 follows pi-1's joint recipe).
 
-Run from the repo root. We train Qwen3 (--lm qwen3, the default); --lm granite still builds the Granite
-model, which we no longer train.
+Run from the repo root. We train Qwen3 (--lm qwen3, Qwen3-1.7B-Base, the default and v1's model;
+--lm qwen3-4b, Qwen3-4B-Base with a 256-token current frame, run v2's model); --lm granite still
+builds the Granite model, which we no longer train.
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --fetch       # download the pinned weights, then stop
   uv run stages/02-base-vla/train.py --stage 2a --lm qwen3 --run-id s2a-qwen3-1
   uv run stages/02-base-vla/gate.py --ckpt outputs/stage2/s2a-qwen3-1/final.pt --run-id s2a-qwen3-1
@@ -100,7 +101,7 @@ they are cut into micro-batches (--no-length-groups turns this off).
 What it writes (as stage 1 does):
   <out>/ckpt/latest.pt   weights, optimiser, step, random state. Every --ckpt-every-min minutes,
                          at the end, and when the job is told to stop. The same command resumes.
-                         About 36 to 40 GB at full size.
+                         About 36 to 40 GB at full size. On several GPUs <out>/ckpt/sharded/ instead.
   <out>/final.pt         the weights alone and the settings, at the end (stage 2b starts from it),
                          and final-step<N>.pt, a second name for the same file that a later
                          continuation (a larger --steps) does not replace. With --eval-ema also
@@ -119,6 +120,18 @@ and against-the-truth forms). It does not touch training or its random streams.
 
 --smoke builds small random models of the same classes and a made-up data root (smoke_data.py)
 and trains a few steps on the CPU, for tests on a laptop. smoke_test.py runs the checks.
+
+Several GPUs of one machine (run v2 at 4B on 8 H100; multigpu.py; V2.md, section 6b): --gpus N
+starts one process per GPU through torch.distributed.run, or start it under torchrun yourself.
+The model is sharded layer by layer with FSDP2; --batch and --text-batch stay the whole step's and
+--micro-batch is per GPU; each GPU takes its slice of every step's draws, so a step is the one-GPU
+step on the same draws (each GPU draws its own flow noise). Validation and the gate run on GPU 0.
+Checkpoints go to <out>/ckpt/sharded/ (one file per GPU; a resume needs the same number); final.pt
+is gathered whole, as from one GPU. --dry-run-memory prints the weights, gradients and Adam moments
+per GPU without building anything real (estimate_memory.py adds the activations).
+  uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3-4b --gpus 8 --micro-batch 32 \\
+      --run-id v2-qwen3-4b-1 --init outputs/stage2/s2a-qwen3-4b-1/final.pt --v2-data <module>:<function>
+  uv run stages/02-base-vla/test_multigpu.py          # two processes on the CPU against one
 """
 from __future__ import annotations
 
