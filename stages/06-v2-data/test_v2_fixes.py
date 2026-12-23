@@ -42,10 +42,10 @@ TEXT = "Pick up the cube and put it in the box."
 
 
 # ---------- a small synthetic store, with real (tiny) JPEG frames ----------
-def jpeg(value: int, noise: int = 0, seed: int = 0) -> bytes:
-    """An 8 x 8 JPEG of one grey value (plus noise), quality 90 as the stores."""
+def jpeg(value: int, noise: int = 0, seed: int = 0, size: int = 8) -> bytes:
+    """A size x size JPEG of one grey value (plus noise), quality 90 as the stores."""
     from PIL import Image
-    im = np.full((8, 8, 3), value, np.uint8)
+    im = np.full((size, size, 3), value, np.uint8)
     if noise:
         im = np.clip(im.astype(int) + np.random.default_rng(seed).integers(-noise, noise + 1, im.shape), 0, 255).astype(np.uint8)
     b = io.BytesIO()
@@ -547,6 +547,37 @@ def test_video():
     assert f1[f1.ep_start[fe]]["future_frames"].tolist() == [2, 5]       # 0.8 s and 1.6 s at 3 Hz
     g = V2Source(d1, latents=object()).get(L - 6)
     assert g["latents"].shape == (3, 16, 32, 32) and not g["has_video"] and g["video_valid"].tolist() == [True, False]
+
+
+# ---------- smoke_fixes.py ----------
+def test_smoke():
+    import smoke_fixes
+    root = Path(tempfile.mkdtemp(prefix="opi-smoke-"))
+    big = lambda n, seed: [jpeg(60 + (r * 7) % 120, 20, seed + r, size=256) for r in range(n)]
+    make_store(root, "droid", [eef_episode(30, frames=big(30, 100 * k)) for k in range(3)])
+    make_store(root, "fractal", [eef_episode(30, robot="google_robot", fps=3.0, step=1, frames=big(30, 1000 + k))
+                                 for k in range(2)])
+    make_store(root, "so100_v1", [episode(40, set_name="u/one", frames=big(40, 5000))])
+    env = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_IDLE="1", OPI_V2_STATE_DROPOUT="0.5",
+               OPI_V2_VIDEO_SECONDS="0.8,1.6", OPI_V2_FUTURE_IMAGES="1", OPI_V2_SO100_RELATIVE="1", OPI_V2_LABELS="off")
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    argv, sys.argv = sys.argv, ["smoke_fixes.py", "--data", str(root), "--samples", "12"]
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            smoke_fixes.main()
+    finally:
+        sys.argv = argv
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    text = buf.getvalue()
+    assert "smoke check passed" in text and "google_robot_fractal" in text and "FAIL" not in text, text
+    if os.environ.get("OPI_TEST_SHOW"):
+        print(text)
 
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
