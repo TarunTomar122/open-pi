@@ -834,9 +834,8 @@
       },
       {
         "name": "Grounding and spatial questions",
-        "status": "now",
-        "progress": 0.85,
-        "note": "about 5 to 6M questions, built on cloud CPUs; the last clean-up pass is running"
+        "status": "done",
+        "note": "5.8M questions on 3.1M images from MolmoAct, Robo2VLM, RoboPoint, GQA, RefSpatial and Localized Narratives, built on cloud CPUs"
       },
       {
         "name": "Multi-robot reasoning chains",
