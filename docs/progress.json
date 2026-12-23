@@ -837,8 +837,9 @@
       },
       {
         "name": "Video check with Ivy",
-        "status": "todo",
-        "note": "Interlatent's Ivy checks samples of the clips with an open-weights vision model"
+        "status": "ready",
+        "note": "Interlatent's Ivy watched clips and wrote 3,881 new instructions for Bridge tries that had none, checked 5 clips from each of the 403 SO-100 sets (26 sets had wrong text and are dropped), confirmed 88% of 1,000 DROID successes and three quarters of our failures",
+        "progress": 1.0
       },
       {
         "name": "Grounding and spatial questions",
