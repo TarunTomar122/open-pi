@@ -80,7 +80,21 @@
       var h = r[4], sets = h && (h.sets || (h.tasks ? [h] : []));
       sets = (sets || []).filter(function (s) { return s.tasks && s.tasks.length; });
       state.data = { run: r[0], status: r[1], metrics: metrics, samples: r[3], sets: sets, root: root };
+      return getJSON("progress.json").then(function (pj) { applyTarget(state.data, (pj.run_targets || {})[state.id]); }, function () {});
     });
+  }
+
+  // A run started with a shorter --steps than it will train to: progress.json run_targets sets the
+  // real target, and the end time is rescaled from the trainer's own speed.
+  function applyTarget(d, t) {
+    var st = d.status, old = st.total_steps || d.run.total_steps || 0, step = st.step || 0;
+    if (!t || !t.total_steps || t.total_steps <= old) return;
+    if (st.eta && st.updated && old > step) {
+      var per = (new Date(st.eta) - new Date(st.updated)) / (old - step);
+      st.eta = new Date(new Date(st.updated).getTime() + per * (t.total_steps - step)).toISOString();
+    }
+    if (st.status === "done") { st.status = "paused"; st.eta = null; }
+    st.total_steps = t.total_steps; d.run.total_steps = t.total_steps; d.target = t;
   }
 
   // ---------- overview: status bar and four number tiles ----------
@@ -103,6 +117,7 @@
     var line = num(step) + " of " + num(total) + " training steps";
     if (st.status === "done") line += ", finished";
     else if (st.eta) line += ", ends about " + when(st.eta);
+    if (d.target && d.target.note) line += "; " + d.target.note;
     box.appendChild(el("p", "snote", line + "."));
   }
 

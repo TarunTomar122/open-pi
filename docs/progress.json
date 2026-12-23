@@ -801,5 +801,12 @@
       }
     ],
     "prep_days": 2
+  },
+  "run_targets": {
+    "_about": "The run page's step target per run id, when the run was started with a shorter --steps than it will train to (the trainer's own target shows otherwise).",
+    "s3-qwen3-1": {
+      "total_steps": 30000,
+      "note": "first check (official SimplerEnv test) at 5,000"
+    }
   }
 }
