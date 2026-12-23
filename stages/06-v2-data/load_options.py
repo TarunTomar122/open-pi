@@ -14,8 +14,8 @@ stores exactly as before. Only the standard library here.
                                 stays absolute), scaled with statistics computed at load time
   OPI_V2_STATE_DROPOUT=p        in training draws, the state is zeroed (and its mask cleared) with
                                 probability p; "so100_v1=0.2,so100_v2=0.2" sets it per source
-  OPI_V2_IDLE=1                 leave out samples whose chunk is near still and whose gripper does
-                                not change (a number scales the stillness thresholds)
+  OPI_V2_IDLE=1                 behaviour-cloning sources: leave out samples whose chunk is near still
+                                and whose gripper does not change (a number scales the arm thresholds)
   OPI_V2_VIDEO_SECONDS=0.8,1.6  the video targets' offsets in seconds (default 1, 2: frames t + 5
                                 and t + 10 at 5 Hz, as the Bridge latent cache has them)
   OPI_V2_VIDEO_PAST_END=drop    a Bridge sample whose video target falls past the episode's end

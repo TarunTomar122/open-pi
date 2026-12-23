@@ -80,6 +80,11 @@ FAILURE_MIX_FINISH = {"droid_fail": 0.02, "soar_fail": 0.02}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
+# A chunk counts as near still (OPI_V2_IDLE) when, over its valid steps, the arm moves less than this
+# (end-effector robots: metres and radians of the measured pose, and the commanded translation;
+# SO-100: joint units) and the gripper changes by less than IDLE_GRIP of its range. OPI_V2_IDLE=<x>
+# scales the arm thresholds by x.
+IDLE_POS, IDLE_ROT, IDLE_JOINT, IDLE_GRIP = 0.005, 0.03, 2.0, 0.05
 
 
 def _task(text) -> str:
@@ -394,6 +399,7 @@ class V2Frames:
         self.task = {e: _task(t[0] if t else "") for e, t in self.instructions.items()}
         self.t_ref = self._reference_times(all_eps)
         self._texts = None
+        self.sample_rows = None                       # the rows samples come from (None: every row)
         self.norm_of = {}
         if normalise:
             stats = json.load(open(self.dir / "meta" / "stats.json"))
@@ -415,6 +421,11 @@ class V2Frames:
                 print(f"{source} ({split}): SO-100 arm targets relative to the state ({sum(k in rel for k in norms)} of "
                       f"{len(norms)} sets with their own statistics)", flush=True)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
+        if self.opts.idle > 0 and self.role == "bc":      # a failure's idle stretch is what V should see
+            still = self.still_chunks(self.opts.idle)
+            self.sample_rows = np.flatnonzero(~still)
+            print(f"{source} ({split}): {100 * still.mean():.1f}% of rows start a near-still chunk with no gripper "
+                  f"change and are not sampled", flush=True)
 
     def _filter_lists(self, et, split):
         """filter_v2.py's lists ($OPI_V2_FILTER): the episodes it marks keep=no leave (unless every
@@ -475,6 +486,42 @@ class V2Frames:
         t = reference_times({k: v[0] for k, v in both.items()}, {k: v[1] for k, v in both.items()},
                             {k: v[2] for k, v in both.items()}, T_REF_MIN_EPISODES)
         return {e: t[("own", e)] for e in own}
+
+    def still_chunks(self, scale: float = 1.0) -> np.ndarray:
+        """bool per row: the chunk starting there is near still (the arm moves less than the IDLE_*
+        thresholds times scale over its valid steps) and the gripper, commanded or measured, changes
+        by less than IDLE_GRIP of its range. Those rows are left out of sampling with OPI_V2_IDLE."""
+        N = len(self.ep)
+        base = np.arange(N)
+        end = self.row_start + self.row_len - 1
+        S, A = self.state.astype(np.float64), self.action.astype(np.float64)
+        joint = self.info.get("action") == "joint_abs"
+        # each row's gripper range in raw units (1 where the source already gives 0 ... 1)
+        eps, first = np.unique(self.ep, return_index=True)
+        span = {}
+        for e in eps.tolist():
+            n = self.norm_of.get(e)
+            gs = float(n.s_hi[6] - n.s_lo[6]) if n is not None and n.grip_s == "minmax" else 1.0
+            ga = float(n.a_hi[6] - n.a_lo[6]) if n is not None and n.grip_a == "minmax" else 1.0
+            span[e] = (max(gs, 1e-6), max(ga, 1e-6))
+        gs = np.array([span[int(e)][0] for e in self.ep])
+        ga = np.array([span[int(e)][1] for e in self.ep])
+        move, rot, grip, cmd = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
+        for k in range(min(self.horizon, self.chunk_len)):
+            j = np.minimum(base + k, end)
+            grip = np.maximum(grip, np.maximum(np.abs(S[j, 6] - S[:, 6]) / gs, np.abs(A[j, 6] - A[:, 6]) / ga))
+            if joint:
+                # changes of the state and of the target (a servo's steady offset from its target is not motion)
+                move = np.maximum(move, np.maximum(np.abs(S[j, :5] - S[:, :5]).max(1), np.abs(A[j, :5] - A[:, :5]).max(1)))
+            else:
+                move = np.maximum(move, np.linalg.norm(S[j, :3] - S[:, :3], axis=1))
+                rot = np.maximum(rot, np.abs(wrap(S[j, 3:6] - S[:, 3:6])).max(1))
+                cmd = cmd + np.where(base + k <= end, np.linalg.norm(A[j, :3], axis=1), 0.0)
+        if joint:
+            still = move < IDLE_JOINT * scale
+        else:
+            still = (move < IDLE_POS * scale) & (rot < IDLE_ROT * scale) & (cmd < IDLE_POS * scale)
+        return still & (grip < IDLE_GRIP)
 
     def other_instruction(self, i: int, draw: int = 0):
         """Another instruction of this source, for a wrong-instruction negative (v2.V2Samples), or None."""
@@ -591,28 +638,38 @@ class V2Source:
     """A V2Frames in the sample format of V2.md, section 2. augment: a batches.ImageAug or None (one
     draw for the current and the past frames; draw=None means no augmentation). latents: pass the
     run's latent cache when the run has video, so that every sample carries latents (zeros here).
-    fast: the refit tokenizer (fast_refit.MultiFast) once it exists; codes are None without it."""
+    fast: the refit tokenizer (fast_refit.MultiFast) once it exists; codes are None without it.
+    Sample k is frame row k, or with OPI_V2_IDLE row frames.sample_rows[k] (near-still chunks left out;
+    their rows still serve as past frames, and a partner that falls on one is -1)."""
 
     def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None):
         self.f, self.augment, self.latents = frames, augment, latents
         self.fast = fast if is_multi(fast) else None
+        self.rows = frames.sample_rows
+        if self.rows is not None:
+            self.pos_of = np.full(len(frames), -1, np.int64)
+            self.pos_of[self.rows] = np.arange(len(self.rows))
+
+    def row(self, k: int) -> int:
+        return int(self.rows[k]) if self.rows is not None else int(k)
 
     def __len__(self):
-        return len(self.f)
+        return len(self.rows) if self.rows is not None else len(self.f)
 
-    def other_instruction(self, i: int, draw: int = 0):
-        return self.f.other_instruction(i, draw)
+    def other_instruction(self, k: int, draw: int = 0):
+        return self.f.other_instruction(self.row(k), draw)
 
-    def partner(self, i: int) -> int:
-        f = self.f
-        return i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
+    def partner(self, k: int) -> int:
+        f, i = self.f, self.row(k)
+        p = i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
+        return int(self.pos_of[p]) if p >= 0 and self.rows is not None else p
 
     def _codes(self, actions, robot, dim_mask):
         return fast_codes(self.fast, np.asarray(actions)[: self.f.fast_steps], robot, dim_mask) if self.fast else None
 
-    def codes_at(self, i: int):
-        """FAST codes of sample i's chunk without reading any picture (the start-up coverage check)."""
-        f = self.f
+    def codes_at(self, k: int):
+        """FAST codes of sample k's chunk without reading any picture (the start-up coverage check)."""
+        f, i = self.f, self.row(k)
         return self._codes(f.chunk(i)[0], f.tag[int(f.ep[i])], f.dim_mask)
 
     def fast_coverage(self, n: int = 64, seed: int = 0) -> dict:
@@ -626,8 +683,8 @@ class V2Source:
         return dict(tags=tags, bc=f.role == "bc", share=len(ok) / max(len(got), 1), n=len(got),
                     codes_mean=float(np.mean([len(c) for c in ok])) if ok else 0.0)
 
-    def get(self, i: int, draw=None) -> dict:
-        f = self.f
+    def get(self, k: int, draw=None) -> dict:
+        f, i = self.f, self.row(k)
         s = f[(i, draw) if draw is not None else i]
         if self.augment is not None and draw is not None:
             stack = self.augment(np.concatenate([s["past_images"], s["image"][None]]), draw)
@@ -636,7 +693,7 @@ class V2Source:
         prev = f.action[i - 1] if r > 0 else f.action[i]
         codes = self._codes(s["actions"], s["embodiment"], s["action_dim_mask"])
         ep = int(s["episode"])
-        s.update(codes=codes, prev_action=f.norm_action(i, prev[None])[0].astype(np.float32), reason=None, index=i,
+        s.update(codes=codes, prev_action=f.norm_action(i, prev[None])[0].astype(np.float32), reason=None, index=k,
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain="real",
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
@@ -865,8 +922,12 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
         except ValueError:
             continue
         tags = np.array([fr.tag[int(e)] for e in fr.ep])
+        sampled = np.ones(len(fr), bool)
+        if fr.sample_rows is not None:                # OPI_V2_IDLE: the tokenizer sees what training sees
+            sampled[:] = False
+            sampled[fr.sample_rows] = True
         for tag in np.unique(tags):
-            rows = np.flatnonzero(tags == tag)
+            rows = np.flatnonzero((tags == tag) & sampled)
             pools.setdefault(str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.dim_mask, fr.fast_steps))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))

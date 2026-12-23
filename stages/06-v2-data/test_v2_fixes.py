@@ -473,6 +473,57 @@ def test_relative():
     assert all(np.array_equal(g["state_dim_mask"], dr.dim_mask) for g, x in zip(got, gone) if not x)
     assert dr[5]["state_dim_mask"].any() and one[(5, 3)]["state_dim_mask"].any()    # no draw; other source
 
+
+# ---------- task 4d: idle chunks ----------
+def test_idle():
+    import v2_frames as F
+    from v2_frames import V2Frames, V2Source
+    # end-effector: rows 0-19 still (gripper open), 20-39 moving, 40-59 still with the gripper closing
+    # at row 50, 60-79 still
+    n = 80
+    x = np.r_[np.zeros(20), 0.01 * np.arange(1, 21), np.full(40, 0.2)]
+    g = np.where(np.arange(n) < 50, 1.0, 0.0)
+    S = np.c_[x, np.zeros((n, 5)), g]
+    A = np.c_[np.r_[np.diff(S[:, :6], axis=0), np.zeros((1, 6))], g]
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-idle-")), "droid",
+                      [episode(n, S, A, robot="franka", fps=15.0, step=3), eef_episode(40)])
+    with redirect_stdout(io.StringIO()):
+        fr = V2Frames("droid", "train", root=root, options=opts(idle=1.0))
+        plain = V2Frames("droid", "train", root=root, options=opts())
+    e = 0
+    st = fr.still_chunks()[fr.ep_start[e]: fr.ep_start[e] + n]
+    # row 19's action already moves, so chunks from row 12 on are not still; the arm stops at row 39
+    assert st[:12].all() and not st[12:39].any() and st[39:43].all(), np.flatnonzero(st)
+    # the gripper command changes between rows 49 and 50: the chunks from rows 43-49 hold that change
+    assert not st[43:50].any() and st[50:].all(), np.flatnonzero(st)
+    assert plain.sample_rows is None and len(fr.sample_rows) == len(fr) - int(fr.still_chunks().sum())
+    src, ps = V2Source(fr), V2Source(plain)
+    assert len(src) < len(ps) == len(plain)
+    for k in range(len(src)):
+        i = src.row(k)
+        assert src.get(k)["frame"] == fr.frame[i] and fr.ep[i] == src.get(k)["episode"]
+        p = src.partner(k)
+        if p >= 0:
+            assert src.row(p) == i + 4 and fr.frame[i] + 4 < fr.row_len[i]
+        else:
+            assert fr.frame[i] + 4 >= fr.row_len[i] or (i + 4) not in set(fr.sample_rows.tolist())
+    # SO-100: still, with a steady 3-unit offset between target and state: still all the same
+    m = 60
+    S2 = np.c_[np.full((m, 5), 10.0), np.zeros(m), np.full(m, 30.0)]
+    A2 = S2 + np.r_[[3.0] * 5, 0, 0]
+    S2[30:, 0] += np.linspace(0, 40, 30)                  # then it moves
+    A2[30:, 0] += np.linspace(0, 40, 30)
+    root2 = make_store(Path(tempfile.mkdtemp(prefix="opi-idle2-")), "so100_v1", [episode(m, S2, A2, set_name="z/z")])
+    with redirect_stdout(io.StringIO()):
+        so = V2Frames("so100_v1", "train", root=root2, labels="off", options=opts(idle=1.0))
+    st = so.still_chunks()
+    # the motion is 1.4 units a row from row 30: row 24's chunk (to row 31) moves 1.4 < 2, row 25's 2.8;
+    # the last two rows' chunks are too short to move 2 units
+    assert st[:25].all() and not st[25:58].any() and st[58:].all(), np.flatnonzero(st)
+    with redirect_stdout(io.StringIO()):
+        out = F.chunks("train", n=50, root=root, options=opts(idle=1.0))["franka"]
+    assert out.shape == (50, 8, 7)
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and (only is None or only in n)]
