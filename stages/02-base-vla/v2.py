@@ -1145,7 +1145,7 @@ class Trainer:
                     qgen=self.qgen.get_state(), balance=self.balance.state_dict())
 
     def load_state_dict(self, d):
-        if self.ema is not None:
+        if self.ema is not None and d.get("ema") is not None:      # None: train.py's FSDP path loads it itself
             self.ema.load_state_dict(d["ema"])
         self.buffer.load_state_dict(d["buffer"])
         self.qgen.set_state(d["qgen"])

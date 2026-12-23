@@ -1,0 +1,441 @@
+"""train.py on several GPUs of one machine (run v2: 8 x H100), with FSDP2 (torch's fully_shard).
+
+  uv run stages/02-base-vla/train.py --gpus 8 ...     # starts 8 copies through torch.distributed.run
+
+What each GPU holds:
+  sharded     every LM decoder layer, every SigLIP encoder layer, every action-expert layer and every
+              value-expert layer is its own unit, and the rest of each of those four parts (the LM's
+              final norm, SigLIP's embeddings, the experts' input and output layers) is a fifth: each
+              GPU keeps 1/N of their float32 weights, gradients and Adam moments. A unit's weights
+              are gathered in bfloat16 just before it runs and stay gathered until its backward pass
+              (--reshard-after-forward frees them after the forward pass instead: less memory, one
+              more gather). The self-flow teacher's expert and the value expert's slow copy are
+              sharded the same way, so their EMA updates are local.
+  replicated  the small parts (projector, state token, FAST parts, ViT head, video parts, v2's pooling,
+              time and quality inputs; about 40M weights at 4B): whole on every GPU, their gradients
+              summed once per step.
+  the word table and output head (one tensor) are whole on every GPU and never train.
+Each GPU takes its slice of every step's draws (batches.RankSlice). Losses are sums over a GPU's
+samples divided by the counts of the whole step, and gradients are summed over the GPUs, so a step is
+the one-GPU step on the same draws (up to the flow noise, which each GPU draws from its own stream).
+A frozen group (rate 0) still gets gradients, which are dropped before the clip and the step, as
+v1's requires_grad switch would; every GPU therefore runs the same layers in the same order, which
+FSDP needs (a GPU that skips a unit's gather waits for ever). For the same reason every robot sample
+of a run with video runs the video tokens (VLA.uniform_video).
+Validation and the gate run on GPU 0 alone, with every unit gathered beforehand (rank0).
+Checkpoints: <out>/ckpt/sharded/ holds one file per GPU (its shards, its Adam moments, its random
+streams, its share of the evaluation EMA) and meta.pt; a resume needs the same number of GPUs. final.pt
+is gathered whole, in the one-GPU format.
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import torch
+import torch.distributed as tdist
+
+import vla as V
+
+SEED_STEP = 1000      # rank r's random streams start from seed + SEED_STEP * r (rank 0: as with one GPU)
+
+
+# ---------- The job ----------
+def relaunch(gpus, script, argv):
+    """With --gpus N > 1 and no launcher: start N copies of this script on this machine through
+    torch.distributed.run, in place of this process."""
+    if gpus <= 1 or "LOCAL_RANK" in os.environ:
+        return
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={gpus}", str(script),
+           *map(str, argv)]
+    sys.stdout.flush()
+    os.execv(sys.executable, cmd)
+
+
+def world_size(gpus=1):
+    return int(os.environ.get("WORLD_SIZE", gpus or 1))
+
+
+class Dist:
+    """This process's place in the job. With one process everything here is a no-op."""
+
+    def __init__(self):
+        self.world, self.rank = world_size(), int(os.environ.get("RANK", "0"))
+        self.local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+        self.on, self.main = self.world > 1, self.rank == 0
+        self.dev = torch.device("cpu")
+
+    def start(self, device, timeout_min):
+        """nccl on GPUs, gloo on the CPU (the laptop test). The timeout covers GPU 0's validation and
+        gate check, while the others wait."""
+        if not self.on:
+            return self
+        if device not in ("cuda", "cpu"):
+            raise SystemExit(f"several processes need CUDA or the CPU, not {device}")
+        if device == "cuda":
+            torch.cuda.set_device(self.local_rank)
+            self.dev = torch.device("cuda", self.local_rank)
+        kw = dict(device_id=self.dev) if device == "cuda" else {}
+        tdist.init_process_group("nccl" if device == "cuda" else "gloo", timeout=timedelta(minutes=timeout_min), **kw)
+        if not self.main:      # one log: the others print nothing (errors still go to stderr)
+            sys.stdout = open(os.devnull, "w")
+        return self
+
+    def close(self):
+        if self.on and tdist.is_initialized():
+            tdist.destroy_process_group()
+
+    def _reduce(self, xs, op):
+        xs = [float(x) for x in xs]
+        if not self.on or not xs:
+            return xs
+        t = torch.tensor(xs, dtype=torch.float64, device=self.dev)
+        tdist.all_reduce(t, op=op)
+        return t.tolist()
+
+    def sum(self, xs):
+        return self._reduce(xs, tdist.ReduceOp.SUM)
+
+    def max(self, xs):
+        return self._reduce(xs, tdist.ReduceOp.MAX)
+
+    def gather(self, obj):
+        """Every rank's obj, in rank order."""
+        if not self.on:
+            return [obj]
+        out = [None] * self.world
+        tdist.all_gather_object(out, obj)
+        return out
+
+    def broadcast(self, obj):
+        """Rank 0's obj, on every rank."""
+        if not self.on:
+            return obj
+        box = [obj]
+        tdist.broadcast_object_list(box, src=0)
+        return box[0]
+
+    def barrier(self):
+        if self.on:
+            tdist.barrier(**(dict(device_ids=[self.local_rank]) if self.dev.type == "cuda" else {}))
+
+
+class Quiet:
+    """Stands in for the run logger on ranks other than 0."""
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+# ---------- Sharding ----------
+def parts_of(vla):
+    """(part, its layers) for each sharded part of the model, in a fixed order."""
+    out = [(vla.vision, list(vla.vision.vision_model.encoder.layers)), (vla.lm.hf.model, list(vla.lm.hf.model.layers))]
+    if vla.action_parts:
+        out.append((vla.expert, list(vla.expert.layers)))
+    if vla.v2 is not None and vla.v2.value is not None:
+        out.append((vla.v2.value, list(vla.v2.value.layers)))
+    return out
+
+
+def is_sharded(t):
+    from torch.distributed.tensor import DTensor
+    return isinstance(t, DTensor)
+
+
+class Shards:
+    """The model (and the self-flow teacher and the value expert's slow copy, if any) sharded over
+    every rank. vla, teacher and value_ema come from vla.build(empty=True) and their deep copies:
+    parameters on the meta device, buffers real. After this the parameters exist (uninitialised)
+    on this rank's device; load_full or load_local fills them."""
+
+    def __init__(self, vla, teacher, value_ema, dist, precision, reshard_after_forward=False):
+        from torch.distributed.device_mesh import init_device_mesh
+        from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
+        self.dist, self.vla = dist, vla
+        self.mesh = init_device_mesh(dist.dev.type, (dist.world,))
+        # Weights gathered in bfloat16, gradients reduced in float32. Inputs are not cast: the LM's
+        # residual stream and the rotary tables stay float32 under autocast, as with one GPU.
+        mp = MixedPrecisionPolicy(param_dtype=torch.bfloat16 if precision == "bf16" else None,
+                                  reduce_dtype=torch.float32, cast_forward_inputs=False)
+        mods = [m for m in (vla, teacher, value_ema) if m is not None]
+        saved = [{n: b.detach().clone() for n, b in m.named_buffers()} for m in mods]
+        hf = vla.lm.hf
+        tied = hf.lm_head.weight is hf.model.embed_tokens.weight
+        self.units, self.roots, self.model_units, self.raf = [], [], [], {}
+
+        def shard(part, layers, raf, model, ignored=None):
+            for m in layers + [part]:
+                fully_shard(m, mesh=self.mesh, reshard_after_forward=raf, mp_policy=mp,
+                            **(dict(ignored_params=ignored) if ignored and m is part else {}))
+                self.units.append(m)
+                self.raf[m] = raf
+                if model:
+                    self.model_units.append(m)
+            self.roots.append(part)
+
+        for part, layers in parts_of(vla):
+            shard(part, layers, reshard_after_forward, True, {vla.lm.word_table} if part is vla.lm.hf.model else None)
+        if teacher is not None:          # used once per step, without a graph: freed right after
+            shard(teacher.expert, list(teacher.expert.layers), True, False)
+        if value_ema is not None:
+            shard(value_ema.value, list(value_ema.value.layers), True, False)
+        for m in self.units:      # gradients summed over the ranks: the losses are divided by the step's counts
+            m.set_gradient_divide_factor(1.0)
+            m.set_force_sum_reduction_for_comms(True)       # a plain sum, which gloo (the laptop test) also has
+        for m, buf in zip(mods, saved):
+            m.to_empty(device=dist.dev)
+            own = dict(m.named_buffers())
+            with torch.no_grad():
+                for n, b in buf.items():
+                    own[n].copy_(b)
+        if tied:      # to_empty makes new parameters, one per module: the output head is the word table again
+            hf.lm_head.weight = hf.model.embed_tokens.weight
+        table = vla.lm.word_table
+        assert not tied or hf.lm_head.weight.data_ptr() == table.data_ptr(), "the output head is not the word table"
+        # Each part is the root of its units on every rank, whichever runs first (rank 0 alone
+        # runs the model during validation, possibly before the first training step).
+        for r in self.roots:
+            r._get_fsdp_state()._lazy_init()
+        self.replicated = [p for p in vla.parameters() if not is_sharded(p) and p is not table]
+
+    # -- weights
+    @torch.no_grad()
+    def load_full(self, module, full):
+        """Rank 0's whole state dict (None on the others) into every rank's shards."""
+        from torch.distributed.tensor import distribute_tensor
+        for k, t in module.state_dict().items():
+            src = full[k] if self.dist.main else None
+            if is_sharded(t):
+                buf = src.to(self.dist.dev, t.dtype) if src is not None else torch.empty(t.shape, dtype=t.dtype,
+                                                                                         device=self.dist.dev)
+                tdist.broadcast(buf, 0)
+                t.to_local().copy_(distribute_tensor(buf, t.device_mesh, t.placements, src_data_rank=None).to_local())
+            else:
+                buf = src.to(self.dist.dev, t.dtype) if src is not None else torch.empty_like(t, device=self.dist.dev)
+                tdist.broadcast(buf, 0)
+                t.copy_(buf)
+
+    def full(self, named):
+        """Whole float tensors on rank 0's CPU ({} on the others) from a state dict of this rank's
+        shards (every rank must call it)."""
+        out = {}
+        for k, t in named.items():
+            w = t.full_tensor() if is_sharded(t) else t
+            if self.dist.main:
+                out[k] = w.detach().to("cpu", copy=True)
+        return out
+
+    def full_shadow(self, shadow):
+        """The evaluation EMA (this rank's shards, train.EvalEma) whole, on rank 0's CPU."""
+        from torch.distributed.tensor import DTensor
+        params = dict(self.vla.named_parameters())
+        out = {}
+        for n, s in shadow.items():
+            p = params[n]
+            if is_sharded(p):
+                w = DTensor.from_local(s.to(self.dist.dev), p.device_mesh, p.placements, run_check=False,
+                                       shape=p.shape, stride=p.stride()).full_tensor()
+            else:
+                w = s
+            if self.dist.main:
+                out[n] = w.to("cpu", torch.float32, copy=True)
+        return out
+
+    # -- a step
+    @torch.no_grad()
+    def finish_grads(self, opt):
+        """After the step's backward passes: the gradients of the groups at rate 0 are dropped (v1's
+        requires_grad switch never makes them) and the replicated parts' gradients are summed over the
+        ranks (FSDP has summed the sharded ones)."""
+        for g in opt.param_groups:
+            if g["lr"] == 0.0:
+                for p in g["params"]:
+                    p.grad = None
+        self.sync_replicated()
+
+    @torch.no_grad()
+    def sync_replicated(self):
+        """Sums the replicated parts' gradients over the ranks (one all-reduce). A weight with a
+        gradient on any rank gets one on every rank."""
+        ps = self.replicated
+        has = self.dist.max([p.grad is not None for p in ps])
+        grads = []
+        for p, h in zip(ps, has):
+            if h:
+                if p.grad is None:
+                    p.grad = torch.zeros_like(p)
+                grads.append(p.grad)
+        if grads:
+            from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
+            flat = _flatten_dense_tensors(grads)
+            tdist.all_reduce(flat)
+            for g, s in zip(grads, _unflatten_dense_tensors(flat, grads)):
+                g.copy_(s)
+
+    @torch.no_grad()
+    def clip(self, trainable, expert, clip, mode):
+        """train.clip_grads over shards: the squared norms of this rank's shards are summed over the
+        ranks (the replicated gradients are the same on every rank and counted once)."""
+        groups = [trainable] if mode == "joint" else [[p for p in trainable if id(p) not in expert],
+                                                      [p for p in trainable if id(p) in expert]]
+        sq = []
+        for ps in groups:
+            sh = sum((V.local(p.grad).float().pow(2).sum() for p in ps if is_sharded(p.grad)), torch.zeros((), device=self.dist.dev))
+            rep = sum((p.grad.float().pow(2).sum() for p in ps if not is_sharded(p.grad)), torch.zeros((), device=self.dist.dev))
+            sq.append((sh, rep))
+        flat = torch.stack([s for s, _ in sq])
+        tdist.all_reduce(flat)
+        norms = [torch.sqrt(flat[i] + sq[i][1]) for i in range(len(groups))]
+        for ps, n in zip(groups, norms):
+            coef = torch.clamp(clip / (n + 1e-6), max=1.0)
+            gs = [V.local(p.grad) for p in ps]
+            if gs:
+                torch._foreach_mul_(gs, coef.to(gs[0].device))
+        if mode == "joint":
+            return norms[0], None, None
+        gb, ge = norms
+        if not any(id(p) in expert for p in trainable):
+            return gb, gb, None
+        return torch.sqrt(gb ** 2 + ge ** 2), gb, ge
+
+    def reshard(self):
+        """After the optimiser step: no unit keeps gathered weights from before the step."""
+        for m in self.units:
+            m.reshard()
+
+    @contextlib.contextmanager
+    def rank0(self):
+        """Rank 0 alone runs the model inside (validation, the gate check): every rank first gathers
+        every unit of the model, so rank 0's passes make no collective call; at the end every rank
+        frees them again and rank 0 forgets the order of those passes (FSDP prefetches by it)."""
+        for m in self.model_units:
+            m.set_reshard_after_forward(False, recurse=False)
+        for m in self.model_units:
+            m.unshard()
+        try:
+            yield self.dist.main
+        finally:
+            self.dist.barrier()
+            if self.dist.main:
+                for r in self.roots:
+                    if r in self.model_units:
+                        r.reset_iter_state()
+            for m in self.model_units:
+                m.reshard()
+                m.set_reshard_after_forward(self.raf[m], recurse=False)
+
+
+def optimizer(groups):
+    """AdamW as on one GPU, with each group split into its sharded and its replicated weights."""
+    pg = []
+    for name, ps in groups.items():
+        for sub in ([p for p in ps if is_sharded(p)], [p for p in ps if not is_sharded(p)]):
+            if sub:
+                pg.append(dict(params=sub, lr=0.0, name=name))
+    return torch.optim.AdamW(pg, betas=(0.9, 0.95), weight_decay=0.0, foreach=True)
+
+
+@torch.no_grad()
+def copy_module(dst, src):
+    """dst's weights and buffers from src (the same layout, sharded alike): the teacher and the slow
+    value copy at the start."""
+    s = src.state_dict()
+    for k, t in dst.state_dict().items():
+        V.local(t).copy_(V.local(s[k]))
+
+
+# ---------- Checkpoints ----------
+def local_tree(x):
+    """A nested dict or list with every sharded tensor replaced by this rank's shard, on the CPU."""
+    if is_sharded(x):
+        return x.to_local().detach().to("cpu", copy=True)
+    if torch.is_tensor(x):
+        return x.detach().to("cpu", copy=True) if x.device.type != "cpu" else x.detach().clone()
+    if isinstance(x, dict):
+        return {k: local_tree(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return type(x)(local_tree(v) for v in x)
+    return x
+
+
+def local_state(module, skip=()):
+    return {k: local_tree(v) for k, v in module.state_dict().items() if k not in skip}
+
+
+@torch.no_grad()
+def load_local(module, sd):
+    """This rank's saved shards back into a module sharded the same way."""
+    own = module.state_dict()
+    missing = set(own) - set(sd)
+    if missing:
+        raise SystemExit(f"the sharded checkpoint lacks {sorted(missing)[:5]}")
+    for k, t in own.items():
+        V.local(t).copy_(sd[k])
+
+
+def load_optimizer(opt, sd):
+    """An optimiser state saved with local_tree, back onto sharded weights."""
+    from torch.distributed.tensor import DTensor
+    params = [p for g in opt.param_groups for p in g["params"]]
+    state = {}
+    for i, st in sd["state"].items():
+        p = params[int(i)]
+        state[i] = {k: (DTensor.from_local(v.to(V.local(p).device), p.device_mesh, p.placements, run_check=False,
+                                           shape=p.shape, stride=p.stride())
+                        if is_sharded(p) and torch.is_tensor(v) and v.dim() else v) for k, v in st.items()}
+    opt.load_state_dict(dict(state=state, param_groups=sd["param_groups"]))
+
+
+def table_keys(vla):
+    """The state-dict names of the word table (with its tied output head): saved by rank 0 only."""
+    ptr = V.local(vla.lm.word_table).data_ptr()
+    return {k for k, t in vla.state_dict().items() if not is_sharded(t) and t.data_ptr() == ptr}
+
+
+def repair(folder: Path):
+    """A save that stopped between its two renames leaves the new copy as .tmp or the old one as .old."""
+    tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
+    if not (folder / "meta.pt").exists():
+        for c in (tmp, old):
+            if (c / "meta.pt").exists():
+                shutil.rmtree(folder, ignore_errors=True)
+                c.rename(folder)
+                break
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def save(folder: Path, dist, rank_state, meta):
+    """One file per rank and meta.pt (written last), into folder.tmp, which then replaces folder."""
+    tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
+    if dist.main:
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+    dist.barrier()
+    torch.save(rank_state, tmp / f"rank{dist.rank:03d}.pt")
+    dist.barrier()
+    if dist.main:
+        torch.save(dict(meta, world=dist.world), tmp / "meta.pt")
+        shutil.rmtree(old, ignore_errors=True)
+        if folder.exists():
+            folder.rename(old)
+        tmp.rename(folder)
+        shutil.rmtree(old, ignore_errors=True)
+    dist.barrier()
+
+
+def load(folder: Path, dist):
+    """(meta, this rank's state, rank 0's state for the word table)."""
+    meta = torch.load(folder / "meta.pt", map_location="cpu", weights_only=False)
+    if meta["world"] != dist.world:
+        raise SystemExit(f"the checkpoint was made on {meta['world']} GPUs, this job has {dist.world}; resume "
+                         "with the same number (or start a new --run-id)")
+    own = torch.load(folder / f"rank{dist.rank:03d}.pt", map_location="cpu", weights_only=False, mmap=True)
+    first = own if dist.main else torch.load(folder / "rank000.pt", map_location="cpu", weights_only=False, mmap=True)
+    if own["step"] != meta["step"]:
+        raise SystemExit(f"rank {dist.rank}'s checkpoint file is from step {own['step']}, meta.pt from {meta['step']}")
+    return meta, own, first
