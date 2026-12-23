@@ -2,8 +2,9 @@
 sections 8 and 9; V2.md in this folder). Everything here is behind train.py flags that are off in
 v1, so a v1 run builds, draws and trains exactly as before.
 
-  visual memory   the current frame (64 tokens) and up to 5 past frames 1 s apart, each pooled to
-                  16 tokens (V2.md, "Token budget"), with a fixed sinusoidal time offset that is zero
+  visual memory   the current frame (the model's n_image tokens: 256 with the per-patch projector,
+                  64 with v1's merge) and up to 5 past frames 1 s apart, each pooled to
+                  HISTORY_TOKENS = 16 tokens (V2.md, "Token budget"), with a fixed sinusoidal time offset that is zero
                   for the current frame. Past frames go through the vision encoder without a graph.
                   History dropout is the guard against copying the last action; copycat_report()
                   is the check.
@@ -39,6 +40,7 @@ import reason_format as RF   # noqa: E402  (vla puts the stage-0 data folder on 
 
 KIND_QUALITY = 5            # the quality token's slot (vla's kinds are 0 ... 4)
 N_PAST = 5                  # past frames in a sample, oldest first
+HISTORY_TOKENS = 16         # image tokens per past frame: its token grid average-pooled to 4 x 4
 PAST_SECONDS = (5.0, 4.0, 3.0, 2.0, 1.0)
 D_MAX = 32                  # shared action and state size in v2, as pi-0 pads to 32
 N_BINS = 201                # return bins on [-1, 0] (pi*0.6)
@@ -61,7 +63,7 @@ def settings_from_args(a) -> dict | None:
     if not any(a.get(k) for k in keys) and int(a.get("act_dim") or V.ACT_DIM) == V.ACT_DIM:
         return None
     act = int(a.get("act_dim") or V.ACT_DIM)
-    return dict(history=int(a.get("history") or 0), history_tokens=int(a.get("history_tokens") or 16),
+    return dict(history=int(a.get("history") or 0), history_tokens=int(a.get("history_tokens") or HISTORY_TOKENS),
                 history_grad=bool(a.get("history_grad")), history_dropout=float(a.get("history_dropout", 0.2)),
                 frame_dropout=float(a.get("frame_dropout", 0.1)),
                 reasoning=bool(a.get("reasoning")), corrupt_memory=float(a.get("corrupt_memory", 0.15)),
@@ -143,7 +145,7 @@ class ValueExpert(nn.Module):
         rm = ctx["read_mask"]
         mask = torch.cat([rm[:, None, None, :].expand(Bn, 1, T, rm.shape[1]), own.expand(Bn, 1, T, T)], dim=-1)
         for layer, (k, v) in zip(self.layers, ctx["kv"]):
-            x = layer(x, k, v, cos, sin, mask)
+            x = layer(x, k, v, cos, sin, mask, None, ctx.get("rope"))
         h = self.norm(x)
         return self.v_head(h[:, 0]).float(), self.q_head(h[:, C + 1]).float()
 
@@ -156,13 +158,16 @@ class V2Parts(nn.Module):
         super().__init__()
         self.s = dict(s)
         self.width = lm.width
-        self.history, self.history_tokens = int(s.get("history", 0)), int(s.get("history_tokens", 16))
+        self.history, self.history_tokens = int(s.get("history", 0)), int(s.get("history_tokens", HISTORY_TOKENS))
         self.register_buffer("word_rms", torch.ones(()))
         tiny = bool(s.get("tiny"))
         self.value = self.quality = None
         if s.get("value"):
             w, mlp = (16, 32) if tiny else (int(s.get("value_width", 512)), int(s.get("value_mlp", 1536)))
-            self.value = ValueExpert(lm.n_layers, w, lm.heads, lm.kv_heads, lm.head_dim, mlp, act_dim)
+            # Query heads pinned to 16 (V.VALUE_HEADS; Qwen3-1.7B has 16 itself, so its value expert is
+            # unchanged); with Qwen3-4B's 32 heads it would be about 0.27B instead of 0.20B.
+            heads = lm.heads if tiny else int(s.get("value_heads") or V.VALUE_HEADS)
+            self.value = ValueExpert(lm.n_layers, w, heads, lm.kv_heads, lm.head_dim, mlp, act_dim)
         if s.get("quality"):
             hid = 16 if tiny else 256
             self.quality = nn.Sequential(nn.Linear(3, hid), nn.SiLU(), nn.Linear(hid, lm.width))
@@ -188,7 +193,8 @@ class V2Parts(nn.Module):
         return e * (0.5 * self.word_rms.float())
 
     def pool(self, tok):
-        """[P, 64, H] -> [P, history_tokens, H]: average pooling of the 8 x 8 token grid."""
+        """[P, N, H] -> [P, history_tokens, H]: average pooling of the square token grid (16 x 16 with
+        the per-patch projector, 8 x 8 with v1's merge) to sqrt(history_tokens) on a side (4 x 4)."""
         n = self.history_tokens
         if n == tok.shape[1]:
             return tok
@@ -281,10 +287,19 @@ class AdvantageBuffer:
         return 0.5 if buf is None or not len(buf) else float((np.asarray(buf) < a).mean())
 
     def rank_and_push(self, keys, adv, tasks=None):
+        r = self.rank(keys, adv, tasks)
+        self.push(keys, adv, tasks)
+        return r
+
+    def rank(self, keys, adv, tasks=None):
+        """The quantile of each advantage among the buffered ones, without adding it."""
         r = np.zeros(len(keys), np.float32)
         for i, (k, a) in enumerate(zip(keys, adv)):
             tb = self.tasks.get(f"{k}|{tasks[i]}") if tasks is not None else None
             r[i] = self._rank(tb, a) if tb is not None and len(tb) >= self.min_task else self._rank(self.data.get(k), a)
+        return r
+
+    def push(self, keys, adv, tasks=None):
         for i, (k, a) in enumerate(zip(keys, adv)):
             buf = self.data.setdefault(k, [])
             buf.append(float(a))
@@ -297,7 +312,6 @@ class AdvantageBuffer:
                 self.tasks[tk] = tb[-self.task_size:]
                 while len(self.tasks) > self.max_tasks:
                     self.tasks.pop(next(iter(self.tasks)))
-        return r
 
     def state_dict(self):
         d = {k: list(v) for k, v in self.data.items()}
@@ -376,7 +390,7 @@ class ValueEma(nn.Module):
 
     @torch.no_grad()
     def update(self, value, decay):
-        t, s = list(self.value.parameters()), list(value.parameters())
+        t, s = [V.local(x) for x in self.value.parameters()], [V.local(x) for x in value.parameters()]
         torch._foreach_lerp_(t, s, 1.0 - decay)
 
 
@@ -472,7 +486,7 @@ def wrong_instruction(raw: dict, other: str) -> dict:
 
 def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past=None) -> dict:
     """One training or evaluation sequence from a raw sample (V2.md, "Interface"):
-        [start] [past frames, 16 tokens each, oldest first] [current frame, 64] [end]
+        [start] [past frames, 16 tokens each, oldest first] [current frame, p.n_image] [end]
         Robot: <tag>\\nTask: <instruction>\\n [STATE] <memory> ... </memory>\\n [QUALITY]
         <effort> <think> <subtask> <memory> <motion>   (or <subtask> alone, or nothing)
         [FAST codes]
@@ -491,7 +505,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
             pv[: N_PAST - k] = False
         pv &= rng.random(N_PAST) >= s.get("frame_dropout", 0.1)
     past_idx = np.flatnonzero(pv)
-    n_img = len(past_idx) * int(s.get("history_tokens", 16)) + V.N_IMAGE
+    n_img = len(past_idx) * int(s.get("history_tokens", HISTORY_TOKENS)) + p.n_image
 
     ids = [p.start_id] + [p.pad_id] * n_img + [p.end_id]
     kind = [V.KIND_TEXT] + [V.KIND_IMAGE] * n_img + [V.KIND_TEXT]
@@ -706,7 +720,8 @@ class PairedNumbered(Sampler):
     """(index, draw number) in pairs: a sample, then its TD partner one TD step (0.8 s) later in the same
     episode (source.partner), or another random sample when there is none. Starts at any draw, so a
     resumed run continues the order (architecture.md, section 9.5: the next state's keys and values
-    come from a sample the batch trains on anyway)."""
+    come from a sample the batch trains on anyway). On several GPUs train.py wraps it in
+    batches.RankSlice: each rank takes its slice of every step's draws, pairs intact."""
 
     def __init__(self, pool, seed, partner, start=0):
         self.pool, self.seed, self.partner, self.start = np.asarray(pool), seed, partner, int(start)
@@ -918,7 +933,7 @@ def synthetic_reasoning(frames, episodes=None):
 def image_tokens(vla, b, train_vision=True):
     """SigLIP features of the current frame (for the ViT head) and the image tokens of every
     sample in slot order: its past frames (pooled, with their time embedding), then the current
-    frame's 64 tokens. Past frames run without a graph unless history_grad is on."""
+    frame's n_image tokens. Past frames run without a graph unless history_grad is on."""
     parts = vla.v2
     feats = vla.vision_features(b["image"], train_vision)
     cur = vla.projector(feats)
@@ -1018,7 +1033,7 @@ def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teache
     else:
         out["reason_sum"], out["reason_correct"] = h.sum() * 0, 0
     ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope, insulate=insulate)
-    use_video = vla.video is not None and "latents" in b and video_gen is not None
+    use_video = vla.use_video(b, video_gen)
     out.update(vla.flow_terms(ctx, b, generator, video_gen if use_video else None, teacher=teacher, kv=kv))
     out["vit_sum"] = vla.vit_terms(feats, b, vla.vit_text(b) if vit_text else None) if vit else h.sum() * 0
     out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()
@@ -1039,8 +1054,12 @@ class Trainer:
     """train.py's hooks for v2: the robot loss with every v2 term, the slow value copy, the
     advantage buffer and the quality draws, and their checkpoint state."""
 
-    def __init__(self, vla, s, seed=0, quality_start=1000, ema_decay=0.999, p_zero=0.25):
+    def __init__(self, vla, s, seed=0, quality_start=1000, ema_decay=0.999, p_zero=0.25, gather=None):
+        """gather (several GPUs): a function that takes this rank's object and returns every rank's,
+        in rank order. The outcome counts and the advantage buffer are then fed with the samples of
+        every rank, so they are the same on every rank, as with one GPU and the whole batch."""
         self.vla, self.s = vla, s
+        self.gather = gather
         self.ema = ValueEma(vla.v2.value) if vla.v2.value is not None else None
         self.buffer = AdvantageBuffer()
         self.balance = OutcomeBalance(s.get("value_fail_share", 0.0), s.get("value_sim_fail_share", 0.0))
@@ -1066,18 +1085,27 @@ class Trainer:
             w = None
             if self.balance.active():
                 dom = b.get("v_domain", [""] * Bn)
-                self.balance.update(dom, b["v_success"].tolist(), (has & ~neg).tolist())
+                upd = (list(dom), b["v_success"].tolist(), (has & ~neg).tolist())
+                for d_, s_, g_ in (self.gather(upd) if self.gather else [upd]):
+                    self.balance.update(d_, s_, g_)
                 w = self.balance.weights(dom, b["v_orig_success"].tolist() if "v_orig_success" in b else
                                          b["v_success"].tolist(), has.tolist())
             out.update(value_loss(b, vl, ql, ev, w))
             adv = (expectation(eq) - expectation(ev)).cpu().numpy()
             push = has & ~neg                  # negatives' advantages say nothing about their actions
             r = np.zeros(Bn, np.float32)
-            if push.any():
-                keys = [k for k, h_ in zip(b["v_key"], push) if h_]
-                tasks = ([t for t, h_ in zip(b["v_task"], push) if h_]
-                         if self.s.get("adv_key", "source") == "source_task" else None)
-                r[push] = self.buffer.rank_and_push(keys, adv[push], tasks)
+            keys = [k for k, h_ in zip(b["v_key"], push) if h_]
+            tasks = ([t for t, h_ in zip(b["v_task"], push) if h_]
+                     if self.s.get("adv_key", "source") == "source_task" else None)
+            if self.gather is None:
+                if push.any():
+                    r[push] = self.buffer.rank_and_push(keys, adv[push], tasks)
+            else:                              # rank against the shared buffer, then add every rank's
+                if push.any():
+                    r[push] = self.buffer.rank(keys, adv[push], tasks)
+                for k_, a_, t_ in self.gather((keys, adv[push].tolist(), tasks)):
+                    if k_:
+                        self.buffer.push(k_, np.asarray(a_, np.float32), t_)
             out.update(adv_sum=float(adv[has].sum()), adv_sq=float((adv[has] ** 2).sum()), v_mean_sum=float(
                 expectation(ev)[torch.as_tensor(has, device=ev.device)].sum()))
             if q is None:
@@ -1423,7 +1451,7 @@ def estimate_cost(past_frames=4.0, labelled=1.0, video=True):
     full = (6 * 315 + 34 * 167) / 40
     reason = labelled * (REASON_SPLIT[0] * full + REASON_SPLIT[1] * 12)
     mem_in = labelled * REASON_SPLIT[0] * 90
-    img_v1, img_v2 = 2 + V.N_IMAGE, 2 + V.N_IMAGE + past_frames * 16
+    img_v1, img_v2 = 2 + V.N_IMAGE_MERGE, 2 + V.N_IMAGE_MERGE + past_frames * HISTORY_TOKENS     # the 1.7B model of V2.md
     t_v1 = img_v1 + prompt_v1 + fast
     t_v2 = img_v2 + prompt_v2 + 1 + reason + fast
     v_prefix = img_v2 + prompt_v2 + mem_in

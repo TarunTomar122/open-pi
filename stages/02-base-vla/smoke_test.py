@@ -168,7 +168,8 @@ def check_insulation_and_masks(lm):
         # A sanity check that the mask test can fail: changing the prompt does change the velocity.
         b3 = dict(b)
         ids = b["ids"].clone()
-        ids[:, N_TEXT_START] = (ids[:, N_TEXT_START] + 5) % 1000
+        at = 1 + vla.n_image + 1          # the first prompt token, after the image and its two markers
+        ids[:, at] = (ids[:, at] + 5) % 1000
         b3["ids"] = ids
         res["prompt_changes_expert"] = not torch.equal(v0, velocity(b3, noise))
     res["pass"] = (res["flow_reaches_only_expert"] and res["fast_never_reaches_expert"]
@@ -176,9 +177,6 @@ def check_insulation_and_masks(lm):
                    and not res["noisy_actions_change_lm"] and res["lm_keys_values_unchanged_by_expert"]
                    and res["prompt_changes_expert"])
     return res
-
-
-N_TEXT_START = 1 + V.N_IMAGE + 1      # the first prompt token, after the image and its two markers
 
 
 def check_mix():

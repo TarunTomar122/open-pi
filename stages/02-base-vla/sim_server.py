@@ -82,8 +82,8 @@ import torch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import vla as V  # noqa: E402  (also puts the stage-0 data folder on the path)
-from batches import Prompter, collate, robot_example, to_device  # noqa: E402
-from common import REVISIONS, Paths, normalise_instruction  # noqa: E402
+from batches import Prompter, collate, make_prompter, robot_example, to_device  # noqa: E402
+from common import Paths, normalise_instruction  # noqa: E402
 from loader import Normaliser  # noqa: E402
 
 
@@ -101,16 +101,17 @@ def load_model(args):
     if args.random:
         if getattr(args, "ema", False):
             raise SystemExit("--ema needs a checkpoint")
-        vla = V.build(args.random, "2b", weights="random", tiny=args.tiny, seed=0)
+        vla = V.build(args.random, "2b", weights="random", tiny=args.tiny, seed=0, projector=getattr(args, "projector", None))
         return vla, dict(lm=args.random, stage="2b", step=0, ckpt="random weights", tiny=args.tiny, run_id=None,
                          weights="random")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False, mmap=True)
     a = ck["args"]
     if a["stage"] != "2b":
         raise SystemExit(f"{args.ckpt} is a stage-{a['stage']} checkpoint, which has no action expert")
-    # Built as gate.load_checkpoint_model does, with the video parts of a stage-3 run (not used at
-    # run time, but the weights load strictly); kept on the CPU until the precision is chosen.
-    vla = V.build(a["lm"], "2b", weights="random", tiny=a["tiny"], video=getattr(V, "video_settings", video_settings)(a))
+    # Built as gate.load_checkpoint_model does: its projector, and the video parts of a stage-3 run or
+    # the v2 parts of a run-v2 checkpoint (not used here, but the weights load strictly); kept on the
+    # CPU until the precision is chosen.
+    vla = V.build_from_args(a, stage="2b")
     V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
     which = "raw"
     if getattr(args, "ema", False):
@@ -140,9 +141,7 @@ class Policy:
         self.amp = (torch.autocast(device_type=self.device.split(":")[0], enabled=False) if prec == "fp32" else
                     torch.autocast(device_type=self.device.split(":")[0],
                                    dtype=torch.bfloat16 if prec == "bf16" else torch.float16))
-        from transformers import AutoTokenizer
-        repo = V.LMS[self.info["lm"]]["repo"]
-        self.p = Prompter(AutoTokenizer.from_pretrained(repo, revision=REVISIONS[repo]), self.info["lm"])
+        self.p = make_prompter(self.info["lm"], self.vla.n_image)
         stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
         if not stats_file.exists():
             raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")

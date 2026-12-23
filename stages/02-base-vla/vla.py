@@ -4,11 +4,16 @@ model, state token, FAST action-token parts and the action expert.
 Parts and how they connect:
   vision encoder  SigLIP 2 (google/siglip2-large-patch16-256) without its pooling head. A 256 x 256
                   frame gives a 16 x 16 grid of 256 patch features of width 1,024.
-  projector       MergeProjector from the stage-0 pilot: LayerNorm, then each 2 x 2 group of patches
-                  joined into one vector of 4,096 numbers, then Linear(4,096 -> 4,096), GELU,
-                  Linear(4,096 -> LM width). 64 image tokens per frame.
-  language model  Qwen3-1.7B-Base or Granite-4.0-1B-Base, loaded by its Hugging Face id. Its word
-                  table (shared with its output head) never trains.
+  projector       "patch" (PatchProjector, run v2 and the 4B model): LayerNorm, then Linear(1,024 ->
+                  LM width), GELU, Linear(LM width -> LM width) on each patch feature on its own:
+                  N_IMAGE = 256 image tokens per frame, the native 16 x 16 grid.
+                  "merge" (v1, MergeProjector from the stage-0 pilot): LayerNorm, then each 2 x 2
+                  group of patches joined into one vector of 4,096 numbers, then Linear(4,096 ->
+                  4,096), GELU, Linear(4,096 -> LM width): N_IMAGE_MERGE = 64 tokens per frame.
+                  The model's n_image (and the Prompter's) says which; nothing else assumes a count.
+  language model  Qwen3-4B-Base (--lm qwen3-4b, run v2), Qwen3-1.7B-Base (--lm qwen3, v1) or
+                  Granite-4.0-1B-Base, loaded by its Hugging Face id. Its word table (shared with
+                  its output head) never trains.
   state token     Linear(7 -> LM width), one token after the prompt (stage 2b).
   FAST parts      an input embedding of 1,025 rows (1,024 codes and an end token) and a head
                   Linear(LM width -> 1,025) on the LM's last layer (stage 2b, training only).
@@ -19,8 +24,9 @@ Parts and how they connect:
                   text embedding of the instruction (stage 0, P7), through Linear(768 -> width),
                   is added to the query; a learned null vector stands in when there is none.
                   Its gradient reaches the vision encoder and nothing else.
-  action expert   one layer per LM layer (28 for Qwen3, 40 for Granite), width 1,024, 16 query
-                  heads of size 128 and as many key-value heads as the LM. Each layer's attention
+  action expert   one layer per LM layer (36 for Qwen3-4B, 28 for Qwen3-1.7B, 40 for Granite),
+                  width 1,024, 16 query heads of size 128 and as many key-value heads as the LM
+                  (expert_shape gives the rules; about 0.57B for Qwen3-4B). Each layer's attention
                   reads the keys and values of the LM layer at the same depth, side by side with
                   its own, as in pi-0. Its 8 action tokens see the LM's prefix (image, prompt,
                   state token) and each other, never the FAST tokens. Its output is the
@@ -74,7 +80,12 @@ from common import REVISIONS  # noqa: E402
 from pilot import MergeProjector  # noqa: E402
 import model as S1  # noqa: E402  (stage-1 policy: sample_tau, time_embedding, sample_actions)
 
-IMAGE_SIDE, N_IMAGE = 256, 64
+IMAGE_SIDE = 256
+# Image tokens per frame. Each count has one constant; a model's own count is VLA.n_image (and
+# Prompter.n_image), which follows from its projector.
+N_IMAGE = 256                    # the current frame: SigLIP 2's native 16 x 16 grid, one token per patch
+N_IMAGE_MERGE = 64               # v1: the 2 x 2 merge of that grid (MergeProjector)
+PROJECTOR_TOKENS = {"patch": N_IMAGE, "merge": N_IMAGE_MERGE}
 CHUNK, ACT_DIM, STATE_DIM = 8, 7, 7
 FAST_CODES = 1024
 FAST_END = FAST_CODES            # the end token is the last of the 1,025 FAST classes
@@ -83,16 +94,47 @@ FAST_MAX = 32                    # chunks with more codes are left out of the FA
 VISION_REPO = "google/siglip2-large-patch16-256"
 TEXT_DIM = 768                   # the cached SigLIP 2 base text embedding of an instruction (stage 0, P7)
 EXPERT_WIDTH, EXPERT_HEADS = 1024, 16
+VALUE_HEADS = 16                 # the value expert's query heads, pinned (run v2): about 0.20B with Qwen3-4B
 
-# The two language models. expert_mlp keeps the action expert near 0.44B parameters for both:
-# 28 layers with an MLP of 3,072 for Qwen3, 40 layers with an MLP of 1,856 for Granite
-# (see README.md for the counts).
+# The language models. The action expert has one layer per LM layer, width 1,024 and 16 query heads
+# of the LM's head size (expert_shape). expert_mlp: the expert's MLP width; "auto" = 3 x width.
+# Qwen3-1.7B: 28 x 1,024 with an MLP of 3,072, about 0.44B; Qwen3-4B: 36 x 1,024, the same MLP,
+# about 0.57B; Granite: 40 layers with an MLP of 1,856 (README.md has the counts). projector: the
+# default image tokens of a new run (a checkpoint records its own). tokenizer: the repo the
+# tokenizer is read from (Qwen3-4B-Base's tokenizer files are byte for byte those of
+# Qwen3-1.7B-Base, so both read the same pinned copy). shape: the config numbers, used when the hub
+# config is not cached (a meta build for the memory dry run).
 LMS = {
     "qwen3": dict(repo="Qwen/Qwen3-1.7B-Base", name="Qwen3-1.7B-Base",
-                  markers=("<|vision_start|>", "<|vision_end|>"), expert_mlp=3072),
+                  markers=("<|vision_start|>", "<|vision_end|>"), expert_mlp=3072, projector="merge"),
+    "qwen3-4b": dict(repo="Qwen/Qwen3-4B-Base", name="Qwen3-4B-Base", tokenizer="Qwen/Qwen3-1.7B-Base",
+                     markers=("<|vision_start|>", "<|vision_end|>"), expert_mlp="auto", projector="patch",
+                     shape=dict(hidden_size=2560, intermediate_size=9728, num_hidden_layers=36, num_attention_heads=32,
+                                num_key_value_heads=8, head_dim=128, vocab_size=151936, tie_word_embeddings=True,
+                                rope_theta=1_000_000, max_position_embeddings=32768, rms_norm_eps=1e-6)),
     "granite": dict(repo="ibm-granite/granite-4.0-1b-base", name="Granite-4.0-1B-Base",
-                    markers=("<|unused_15|>", "<|unused_16|>"), expert_mlp=1856),
+                    markers=("<|unused_15|>", "<|unused_16|>"), expert_mlp=1856, projector="merge"),
 }
+
+
+def tokenizer_repo(lm_key) -> str:
+    """The Hugging Face repo the LM's tokenizer is read from."""
+    return LMS[lm_key].get("tokenizer", LMS[lm_key]["repo"])
+
+
+def expert_shape(lm, lm_key, tiny=False) -> dict:
+    """The action expert's layout for a language model (the width rules): one layer per LM layer,
+    width 1,024, 16 query heads of the LM's head size, the LM's key-value heads (so each layer reads
+    its LM layer's keys and values as they are), and an MLP of expert_mlp ("auto": 3 x width).
+    Small random models (tiny) get width 32 and an MLP of 64."""
+    if tiny:
+        return dict(n_layers=lm.n_layers, width=32, heads=lm.heads, kv_heads=lm.kv_heads, head_dim=lm.head_dim, mlp=64)
+    mlp = LMS[lm_key]["expert_mlp"]
+    mlp = 3 * EXPERT_WIDTH if mlp == "auto" else int(mlp)
+    if EXPERT_HEADS % lm.kv_heads:
+        raise ValueError(f"{EXPERT_HEADS} expert heads cannot share {lm.kv_heads} key-value heads evenly")
+    return dict(n_layers=lm.n_layers, width=EXPERT_WIDTH, heads=EXPERT_HEADS, kv_heads=lm.kv_heads,
+                head_dim=lm.head_dim, mlp=mlp)
 
 
 def prepare_image(images: torch.Tensor) -> torch.Tensor:
@@ -103,12 +145,46 @@ def prepare_image(images: torch.Tensor) -> torch.Tensor:
     return (x - 0.5) / 0.5
 
 
+def local(t):
+    """This rank's part of a tensor: the local shard of a parameter sharded by train.py's FSDP path
+    (a DTensor), or the tensor itself."""
+    return t.to_local() if hasattr(t, "to_local") else t
+
+
 def rotate(x, cos, sin):
     """Rotary position embedding, in the form of the transformers Qwen3 and Granite code.
     x: [B, heads, T, D]; cos, sin: [B, T, D]."""
     cos, sin = cos[:, None].to(x.dtype), sin[:, None].to(x.dtype)
     x1, x2 = x[..., : x.shape[-1] // 2], x[..., x.shape[-1] // 2:]
     return x * cos + torch.cat((-x2, x1), dim=-1) * sin
+
+
+class PatchProjector(nn.Module):
+    """One image token per SigLIP patch (run v2): LayerNorm over the vision width, then Linear(vision
+    width -> LM width), GELU, Linear(LM width -> LM width), on each patch feature on its own, so a
+    256 x 256 frame gives the 16 x 16 grid's 256 tokens. The attribute names follow MergeProjector
+    (grid, n_tokens, norm, fc1, fc2), so match_input_scale works on both."""
+
+    def __init__(self, eye_width, grid, out_width):
+        super().__init__()
+        self.grid, self.n_tokens = grid, grid * grid
+        self.norm = nn.LayerNorm(eye_width, eps=1e-6)
+        self.fc1 = nn.Linear(eye_width, out_width)
+        self.act = nn.GELU()
+        self.fc2 = nn.Linear(out_width, out_width)
+
+    def forward(self, x):  # x: (B, grid * grid, vision width)
+        assert x.shape[1] == self.n_tokens, f"expected {self.n_tokens} patch features, got {x.shape[1]}"
+        return self.fc2(self.act(self.fc1(self.norm(x))))
+
+
+def make_projector(kind, eye_width, grid, out_width):
+    """kind "patch" (256 tokens per frame) or "merge" (v1's 2 x 2 merge, 64 tokens)."""
+    if kind == "patch":
+        return PatchProjector(eye_width, grid, out_width)
+    if kind == "merge":
+        return MergeProjector(eye_width, grid, out_width)
+    raise ValueError(f"unknown projector {kind!r}: patch or merge")
 
 
 # ---------- The language model, with read access to each layer's keys and values ----------
@@ -221,9 +297,15 @@ class ExpertLayer(nn.Module):
         k = rotate(self.read_k_norm(k_lm).transpose(1, 2), cos, sin)
         return k, self.read_v_norm(v_lm).transpose(1, 2)
 
-    def forward(self, x, k_lm, v_lm, cos, sin, mask, mod=None):
+    def forward(self, x, k_lm, v_lm, cos, sin, mask, mod=None, lm_rope=None):
         """mod: None (plain stage 2b), or a callable mod(h, which) that applies the adaptive
-        RMSNorm scale and shift to the rows it covers (which: 0 = attention norm, 1 = MLP norm)."""
+        RMSNorm scale and shift to the rows it covers (which: 0 = attention norm, 1 = MLP norm).
+        lm_rope: (cos, sin) at the LM's positions when k_lm, v_lm are the LM's raw keys and values
+        [B, L, kv, D] (ActionExpert.context); they are read (normalised, keys rotated) here, inside
+        the layer's own forward, so a sharded layer (train.py's FSDP path) holds its weights while
+        it reads. None: k_lm, v_lm were read already ([B, kv, L, D])."""
+        if lm_rope is not None:
+            k_lm, v_lm = self.read(k_lm, v_lm, *lm_rope)
         B, T, _ = x.shape
         h = self.attn_norm(x)
         if mod is not None:
@@ -260,15 +342,17 @@ class ActionExpert(nn.Module):
                     nn.init.zeros_(m.bias)
 
     def context(self, kv, positions, read_mask, rope, insulate=True):
-        """What every Euler step reuses: each layer's normalised, rotated LM keys and values, and
-        the part of the attention mask over them. kv is the LM's list of (keys, values)."""
+        """What every Euler step reuses: each layer's LM keys and values (behind the stop-gradient),
+        the rotary angles at the LM's positions, and the part of the attention mask over them. kv is
+        the LM's list of (keys, values). Each layer normalises and rotates what it reads in its own
+        forward (ExpertLayer.read), so this touches no expert weight."""
         cos, sin = rope(kv[0][0], positions)
         out = []
-        for layer, (k, v) in zip(self.layers, kv):
+        for k, v in kv[:len(self.layers)]:
             if insulate:                       # knowledge insulation: the stop-gradient
                 k, v = k.detach(), v.detach()
-            out.append(layer.read(k, v, cos, sin))
-        return dict(kv=out, read_mask=read_mask)
+            out.append((k, v))
+        return dict(kv=out, rope=(cos, sin), read_mask=read_mask)
 
     def forward(self, ctx, x_tau, tau, state, act_pos, rope, video=None):
         """Velocity [B, chunk, 7] for noisy chunks x_tau at times tau [B].
@@ -303,10 +387,11 @@ class ActionExpert(nn.Module):
             if i == stop:
                 break
             mod = video["mod"](i) if video is not None else None
+            lr = ctx.get("rope")
             if self.checkpoint and torch.is_grad_enabled():
-                x = torch.utils.checkpoint.checkpoint(layer, x, k, v, cos, sin, mask, mod, use_reentrant=False)
+                x = torch.utils.checkpoint.checkpoint(layer, x, k, v, cos, sin, mask, mod, lr, use_reentrant=False)
             else:
-                x = layer(x, k, v, cos, sin, mask, mod)
+                x = layer(x, k, v, cos, sin, mask, mod, lr)
             if i + 1 in keep:
                 feats[i + 1] = x[:, A:]
         if video is None:
@@ -456,7 +541,7 @@ class EmaTeacher(nn.Module):
     @torch.no_grad()
     def update(self, vla, decay):
         t, s = zip(*self.pairs(vla))
-        torch._foreach_lerp_(list(t), list(s), 1.0 - decay)
+        torch._foreach_lerp_([local(x) for x in t], [local(x) for x in s], 1.0 - decay)
 
 
 # ---------- The direct action loss on the vision encoder (pi-1, section 3.1) ----------
@@ -513,7 +598,14 @@ class VLA(nn.Module):
                  expert_heads=EXPERT_HEADS, action_parts=False, video=None, v2=None):
         super().__init__()
         self.vision, self.projector, self.lm = vision, projector, lm
+        self.n_image = projector.n_tokens          # image tokens of the current frame (N_IMAGE or N_IMAGE_MERGE)
         self.action_parts = action_parts
+        # Several GPUs (train.py's FSDP path): every micro-batch takes the same path through the
+        # sharded layers on every rank, or the ranks wait on each other for ever. With video parts,
+        # every sample then runs the video tokens (and the self-flow teacher), with the video terms
+        # of samples without latents weighted 0 (flow_terms). The action terms are unchanged: the
+        # action tokens never see the video tokens.
+        self.uniform_video = False
         self.video = None
         self.v2 = None
         # v2 pads actions and state to a shared size; v1 keeps Bridge's 7 (the same shapes, so the
@@ -600,12 +692,12 @@ class VLA(nn.Module):
         return self.projector(self.vision_features(images, train_vision))
 
     def lm_inputs(self, b, train_vision=True, img=None):
-        """Word vectors, with the 64 image tokens at positions 1 ... 64, the state token and the
+        """Word vectors, with the n_image image tokens at positions 1 ... n_image, the state token and the
         FAST tokens put in at their slots (batches.py builds the slots). img: image tokens already
         made (the gate's word-by-word decoding reuses them)."""
         emb = self.lm.embed(b["ids"])
         img = (img if img is not None else self.image_tokens(b["image"], train_vision)).to(emb.dtype)
-        emb = torch.cat([emb[:, :1], img, emb[:, 1 + N_IMAGE:]], dim=1)
+        emb = torch.cat([emb[:, :1], img, emb[:, 1 + self.n_image:]], dim=1)
         kind = b["kind"][..., None]
         if self.action_parts and "state" in b:
             emb = torch.where(kind == KIND_STATE, self.state_lm(b["state"]).to(emb.dtype)[:, None], emb)
@@ -653,7 +745,7 @@ class VLA(nn.Module):
         out["fast_sum"] = F.cross_entropy(logits, tgt, reduction="sum") if out["fast_n"] else h.sum() * 0
         out["fast_correct"] = int((logits.argmax(-1) == tgt).sum())
         ctx = self.expert.context(kv, b["pos"], b["read_mask"], self.lm.rope, insulate=insulate)
-        use_video = self.video is not None and "latents" in b and video_gen is not None
+        use_video = self.use_video(b, video_gen)
         out.update(self.flow_terms(ctx, b, generator, video_gen if use_video else None,
                                    teacher=teacher if self_flow else None, kv=kv))
         if vit:
@@ -663,6 +755,15 @@ class VLA(nn.Module):
         else:
             out["vit_sum"] = h.sum() * 0
         return out
+
+    def use_video(self, b, video_gen):
+        """Whether this micro-batch runs the video part of the expert's pass."""
+        if self.video is None or video_gen is None:
+            return False
+        if self.uniform_video and "latents" not in b:
+            raise ValueError("on several GPUs every robot sample of a run with video needs latents (zeros and "
+                             "has_video False where there are none), so every rank takes the same path")
+        return "latents" in b
 
     def vit_terms(self, feats, b, text=None):
         """The ViT action head's summed l1 error over the valid chunk steps, averaged over the
@@ -684,6 +785,12 @@ class VLA(nn.Module):
         # Only the samples with latents (has_video) run the video tokens and the teacher; the others
         # take the plain action pass. A micro-batch with no such sample is plain 2b exactly, bit for bit.
         has = b["has_video"].to(actions.device).bool() if video_gen is not None else None
+        if video_gen is not None and self.uniform_video:
+            v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
+            err = dim_mean((v.float() - (noise - actions)) ** 2, b)
+            out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+            out.update(vl)
+            return out
         if video_gen is None or not bool(has.any()):
             v = self.action_velocity(ctx, x_tau, tau, b)
             err = dim_mean((v.float() - (noise - actions)) ** 2, b)
@@ -892,7 +999,10 @@ def _rows(b, idx):
 
 
 def _ctx_rows(ctx, idx):
-    return dict(kv=[(k[idx], v[idx]) for k, v in ctx["kv"]], read_mask=ctx["read_mask"][idx])
+    out = dict(kv=[(k[idx], v[idx]) for k, v in ctx["kv"]], read_mask=ctx["read_mask"][idx])
+    if ctx.get("rope") is not None:
+        out["rope"] = tuple(t[idx] for t in ctx["rope"])
+    return out
 
 
 def _ce_piece(lm, h, tgt):
@@ -917,9 +1027,9 @@ def word_ce(lm, h, tgt, piece=2048):
 # ---------- Building ----------
 def tiny_configs(lm_key):
     """Small random configs of the same classes, for tests on a laptop. The vocabulary stays at
-    full size so the real tokenizer can be used."""
+    full size so the real tokenizer can be used. Both Qwen3 sizes get the same small Qwen3."""
     from transformers import GraniteMoeHybridConfig, Qwen3Config, SiglipVisionConfig
-    if lm_key == "qwen3":
+    if lm_key in ("qwen3", "qwen3-4b"):
         lm = Qwen3Config(hidden_size=64, intermediate_size=128, num_hidden_layers=3, num_attention_heads=4,
                          num_key_value_heads=2, head_dim=16, vocab_size=151936, tie_word_embeddings=True,
                          rope_theta=1_000_000, max_position_embeddings=2048)
@@ -942,25 +1052,62 @@ def configs(lm_key, tiny=False):
         lm, vision = tiny_configs(lm_key)
     else:
         repo = LMS[lm_key]["repo"]
-        lm = AutoConfig.from_pretrained(repo, revision=REVISIONS[repo])
-        vision = SiglipVisionConfig.from_pretrained(VISION_REPO, revision=REVISIONS[VISION_REPO])
+        try:
+            lm = AutoConfig.from_pretrained(repo, revision=REVISIONS[repo])
+        except OSError:
+            if "shape" not in LMS[lm_key]:
+                raise
+            from transformers import Qwen3Config     # not cached and offline: the recorded shape (meta builds)
+            lm = Qwen3Config(**LMS[lm_key]["shape"])
+        try:
+            vision = SiglipVisionConfig.from_pretrained(VISION_REPO, revision=REVISIONS[VISION_REPO])
+        except OSError:
+            vision = SiglipVisionConfig(**SIGLIP_SHAPE)
     vision.vision_use_head = False     # the pooling head is not used (pilot: set on the config, not as a keyword)
     lm.use_cache = False
     return lm, vision
 
 
-def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, v2=None):
+# google/siglip2-large-patch16-256's vision config, for a meta build when it is not cached.
+SIGLIP_SHAPE = dict(hidden_size=1024, intermediate_size=4096, num_hidden_layers=24, num_attention_heads=16,
+                    image_size=256, patch_size=16, num_channels=3)
+
+
+@contextlib.contextmanager
+def params_on_meta():
+    """Parameters are made on the meta device, buffers as usual (on the CPU). For train.py's FSDP
+    path: every rank builds the model's shapes and its buffers (rotary tables, position ids) without
+    allocating the weights, which then arrive sharded."""
+    old = nn.Module.register_parameter
+
+    def register(self, name, param):
+        if param is not None and param.device.type != "meta":
+            param = nn.Parameter(param.to("meta"), requires_grad=param.requires_grad)
+        old(self, name, param)
+
+    nn.Module.register_parameter = register
+    try:
+        yield
+    finally:
+        nn.Module.register_parameter = old
+
+
+def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, v2=None, projector=None,
+          empty=False):
     """weights: "hub" (pretrained LM and vision encoder, strictly checked), or "random".
-    meta=True builds shapes only (to count parameters without memory or downloads).
+    meta=True builds shapes only (to count parameters without memory or downloads); empty=True
+    builds the parameters on the meta device and the buffers on the CPU (train.py's FSDP path).
     video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan).
-    v2: None (v1), or the v2.V2Parts settings (stage 2b only; v2.settings_from_args)."""
+    v2: None (v1), or the v2.V2Parts settings (stage 2b only; v2.settings_from_args).
+    projector: "patch" (256 image tokens) or "merge" (64); default the LM's own (LMS)."""
     from transformers import AutoModelForCausalLM, SiglipVisionModel
     if lm_key not in LMS:
         raise ValueError(f"unknown --lm {lm_key}; choose from {', '.join(LMS)}")
+    projector = projector or LMS[lm_key]["projector"]
     lm_cfg, v_cfg = configs(lm_key, tiny)
-    hub = weights == "hub" and not tiny and not meta
+    hub = weights == "hub" and not tiny and not meta and not empty
     torch.manual_seed(seed)
-    with torch.device("meta") if meta else contextlib.nullcontext():
+    with torch.device("meta") if meta else (params_on_meta() if empty else contextlib.nullcontext()):
         if hub:
             repo = LMS[lm_key]["repo"]
             hf, info = AutoModelForCausalLM.from_pretrained(repo, revision=REVISIONS[repo], dtype=torch.float32,
@@ -981,17 +1128,14 @@ def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=No
             vision = SiglipVisionModel._from_config(v_cfg, dtype=torch.float32, attn_implementation="sdpa")
         hf.config.use_cache = False
         lm = LanguageModel(hf)
-        projector = MergeProjector(v_cfg.hidden_size, v_cfg.image_size // v_cfg.patch_size, lm.width)
-        if tiny:
-            ew, eh, emlp = 32, lm.heads, 64
-        else:
-            ew, eh, emlp = EXPERT_WIDTH, EXPERT_HEADS, LMS[lm_key]["expert_mlp"]
+        proj = make_projector(projector, v_cfg.hidden_size, v_cfg.image_size // v_cfg.patch_size, lm.width)
+        es = expert_shape(lm, lm_key, tiny)
         if v2 is not None and tiny:
             v2 = dict(v2, tiny=True)
-        vla = VLA(vision, projector, lm, expert_mlp=emlp, expert_width=ew, expert_heads=eh,
+        vla = VLA(vision, proj, lm, expert_mlp=es["mlp"], expert_width=es["width"], expert_heads=es["heads"],
                   action_parts=stage == "2b", video=video if stage == "2b" else None,
                   v2=v2 if stage == "2b" else None)
-    if meta:
+    if meta or empty:
         return vla
     if tiny:
         # The word table is also the output head and never trains. Drawn at the usual 0.02, a small
@@ -1010,7 +1154,7 @@ def fetch(lm_key):
     Hugging Face cache, without loading them. For a machine with internet, before jobs that run
     with HF_HUB_OFFLINE=1."""
     from huggingface_hub import snapshot_download
-    for repo in (LMS[lm_key]["repo"], VISION_REPO):
+    for repo in dict.fromkeys((LMS[lm_key]["repo"], tokenizer_repo(lm_key), VISION_REPO)):
         snapshot_download(repo, revision=REVISIONS[repo], allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model"])
 
 
@@ -1058,6 +1202,28 @@ def video_settings(a):
         return None
     return dict(context=not a.get("no_video_context", False), action_adarms=bool(a.get("action_adarms", False)),
                 shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1))
+
+
+def projector_of(a) -> str:
+    """The projector a run used (train.py's arguments or a checkpoint's "args"). A checkpoint from
+    before the 256-token projector records none: it used the 2 x 2 merge."""
+    a = a if isinstance(a, dict) else vars(a)
+    return a.get("projector") or "merge"
+
+
+def build_from_args(a, stage=None, tiny=None, **kw):
+    """The model a run's settings describe (train.py's arguments or a checkpoint's "args"), with
+    random weights: the LM, the projector, the video parts and the v2 parts. kw goes to build()."""
+    a = a if isinstance(a, dict) else vars(a)
+    stage = stage or a["stage"]
+    v2 = None
+    if stage == "2b" and (any(a.get(k) for k in ("history", "reasoning", "value", "quality"))
+                          or int(a.get("act_dim") or ACT_DIM) != ACT_DIM):
+        import v2 as W                           # a run-v2 checkpoint also holds the v2 parts
+        v2 = W.settings_from_args(a)
+    kw.setdefault("weights", "random")
+    return build(a["lm"], stage, tiny=a.get("tiny", False) if tiny is None else tiny,
+                 video=video_settings(a) if stage == "2b" else None, v2=v2, projector=projector_of(a), **kw)
 
 
 def compile_layers(vla, dynamic=True):

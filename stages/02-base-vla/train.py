@@ -143,9 +143,9 @@ import vla as V  # noqa: E402  (puts the stage-0 and stage-1 folders on the path
 import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
-from batches import (ImageAug, Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
-                     load_text_table, regroup_by_length, robot_example, to_device)
-from common import REVISIONS, Paths, n_cpus  # noqa: E402
+from batches import (ImageAug, Numbered, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
+                     load_text_table, make_prompter, regroup_by_length, robot_example, to_device)
+from common import Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
 
@@ -211,7 +211,7 @@ DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
 LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
 # --smoke: settings small enough for a laptop CPU in a minute or two. The freeze and ramp steps
 # are short so that the unfreezing and the ramps also run within 8 steps.
-SMOKE = dict(steps=8, batch=4, micro_batch=2, text_max_len=160, freeze_steps=2, ramp_steps=2, new_warmup=2, log_every=1, val_every=4,
+SMOKE = dict(steps=8, batch=4, micro_batch=2, freeze_steps=2, ramp_steps=2, new_warmup=2, log_every=1, val_every=4,
              val_samples=8, val_batch=4, gate_vqa=8, gate_box=8, examples=2, sample_steps=3, device="cpu")
 SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2, val_video_samples=8, latent_stats_frames=64, grad_diag_every=2,
                 grad_diag_samples=2, eval_ema_every=1)
@@ -711,7 +711,12 @@ def v2_settings(a):
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--stage", required=True, choices=["2a", "2b"])
-    ap.add_argument("--lm", default="qwen3", choices=list(V.LMS), help="the language model: qwen3 (Qwen3-1.7B-Base, the one we train) or granite (Granite-4.0-1B-Base, no longer trained)")
+    ap.add_argument("--lm", default="qwen3", choices=list(V.LMS),
+                    help="the language model: qwen3-4b (Qwen3-4B-Base, run v2), qwen3 (Qwen3-1.7B-Base, v1) or granite "
+                         "(Granite-4.0-1B-Base, no longer trained)")
+    ap.add_argument("--projector", default=None, choices=list(V.PROJECTOR_TOKENS),
+                    help="image tokens of the current frame: patch (256, one per SigLIP patch) or merge (64, v1's 2 x 2 "
+                         "merge); default the LM's own (qwen3-4b: patch; qwen3: merge)")
     ap.add_argument("--run-id", default=None, help="lowercase letters, digits and dashes; public")
     ap.add_argument("--init", default=None, help="2b: the stage-2a final.pt to start from ('none' = random, tests only)")
     ap.add_argument("--out", default=None, help="checkpoints and results (default outputs/stage2/<run id>)")
@@ -728,7 +733,9 @@ def parse_args(argv=None):
     ap.add_argument("--micro-batch", type=int, default=64, help="robot examples per forward pass")
     ap.add_argument("--text-batch", type=int, default=0, help="image-text examples per text step (default --batch)")
     ap.add_argument("--text-micro-batch", type=int, default=0, help="default --micro-batch")
-    ap.add_argument("--text-max-len", type=int, default=384, help="tokens per image-text sequence, image included")
+    ap.add_argument("--text-max-len", type=int, default=None,
+                    help="tokens per image-text sequence, image included (default the image tokens + 2 markers + 318: "
+                         "384 with 64 image tokens, 576 with 256; 94 text tokens with --smoke)")
     for k in ["lr_new", "lr_lm", "lr_vision", "text_weight", "vit_action_loss_weight", "lr_new_pre", "decay_frac", "decay_to"]:
         ap.add_argument("--" + k.replace("_", "-"), type=float, default=None)
     for k in ["freeze_steps", "ramp_steps", "vision_freeze_steps", "vision_ramp_steps", "text_every", "new_warmup"]:
@@ -858,6 +865,9 @@ def parse_args(argv=None):
     ap.add_argument("--publish-every-min", type=float, default=60)
     a = ap.parse_args(argv)
     a.tiny = a.smoke
+    a.projector = a.projector or V.LMS[a.lm]["projector"]
+    if a.text_max_len is None:      # the same room for text whatever the image takes
+        a.text_max_len = 2 + V.PROJECTOR_TOKENS[a.projector] + (94 if a.smoke else 318)
     if (a.video or a.video_debug_from) and a.stage != "2b":
         ap.error("--video belongs to stage 2b")
     if a.video_debug_from:
@@ -911,8 +921,9 @@ def build_model(a, device):
     if a.stage == "2a":
         what = ("small random stand-ins of the same classes (a laptop test)" if a.tiny else
                 f"the pretrained {LM_NAMES[a.lm]} and SigLIP 2; a new projector")
-        return V.build(a.lm, "2a", weights=stage_weights, tiny=a.tiny, seed=a.seed), what
-    vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a), v2=v2_settings(a))
+        return V.build(a.lm, "2a", weights=stage_weights, tiny=a.tiny, seed=a.seed, projector=a.projector), what
+    vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a), v2=v2_settings(a),
+                  projector=a.projector)
     if a.video_debug_from:
         ck = torch.load(a.video_debug_from, map_location="cpu", weights_only=False, mmap=True)
         if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny or ck["args"]["stage"] != "2b":
@@ -932,6 +943,9 @@ def build_model(a, device):
     ck = torch.load(a.init, map_location="cpu", weights_only=False, mmap=True)
     if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny:
         raise SystemExit(f"--init was trained with {ck['args']['lm']} (tiny={ck['args']['tiny']}), not {a.lm}")
+    if V.projector_of(ck["args"]) != a.projector:
+        raise SystemExit(f"--init has the {V.projector_of(ck['args'])} projector, this run the {a.projector} one "
+                         "(--projector); a 4B run starts from a 4B stage 2a with the same projector")
     own = vla.state_dict()
     wanted = {k for k in own if k.startswith(("vision.", "projector.", "lm."))}
     got = {k: v for k, v in ck["model"].items() if k.startswith(("vision.", "projector.", "lm."))}
@@ -976,15 +990,13 @@ def main(argv=None):
         smoke_data.make_root(a.data_root)
     paths = Paths(a.data_root)
     it_root = Paths(a.imagetext_root or a.data_root).root
-    from transformers import AutoTokenizer
-    repo = V.LMS[a.lm]["repo"]
-    prompter = Prompter(AutoTokenizer.from_pretrained(repo, revision=REVISIONS[repo]), a.lm)
+    prompter = make_prompter(a.lm, V.PROJECTOR_TOKENS[a.projector])
 
     # ---- model
     resume = ckpt_path.exists()
     if resume:
         vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
-                      v2=v2_settings(a) if a.stage == "2b" else None)
+                      v2=v2_settings(a) if a.stage == "2b" else None, projector=a.projector)
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
@@ -1017,10 +1029,12 @@ def main(argv=None):
     if resume:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False, mmap=True)
         for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
-                  "vit_head_text", "history", "reasoning", "value", "quality", "act_dim"):
+                  "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector"):
             # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
-            # a video setting: it was made without video; nor an instruction for the ViT head.
-            was = ck["args"].get(k, {"recipe": "old", "video": False, "vit_head_text": False}.get(k, getattr(a, k)))
+            # a video setting: it was made without video; nor an instruction for the ViT head; nor
+            # (before 23 Dec) a projector: it had the 2 x 2 merge.
+            was = ck["args"].get(k, {"recipe": "old", "video": False, "vit_head_text": False,
+                                     "projector": "merge"}.get(k, getattr(a, k)))
             if was != getattr(a, k):
                 sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
         V.load_weights(vla, ck["model"])

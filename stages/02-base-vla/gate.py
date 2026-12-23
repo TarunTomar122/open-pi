@@ -67,7 +67,7 @@ import torch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import vla as V  # noqa: E402  (also puts the stage-0 data folder on the path)
-from batches import Prompter, to_device  # noqa: E402
+from batches import Prompter, make_prompter, to_device  # noqa: E402
 from imagetext_loader import ImageTextRecords  # noqa: E402
 
 VQA_PASS, BOX_PASS = 0.60, 0.50          # the old absolute bars (--absolute); still reported
@@ -377,13 +377,8 @@ def find_baseline(ckpt, given=None):
 def load_checkpoint_model(path, device, tiny=None):
     """Build the model a checkpoint was trained with and load its weights."""
     ck = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
-    a = ck["args"]
-    v2 = None
-    if any(a.get(k) for k in ("history", "reasoning", "value", "quality")) or int(a.get("act_dim") or V.ACT_DIM) != V.ACT_DIM:
-        import v2 as W                           # a run-v2 checkpoint also holds the v2 parts
-        v2 = W.settings_from_args(a)
-    vla = V.build(a["lm"], a["stage"], weights="random", tiny=a["tiny"] if tiny is None else tiny,
-                  video=V.video_settings(a), v2=v2)     # a stage-3 (--video) checkpoint also holds the video parts
+    # The LM, the projector, and the video (stage 3) and v2 parts the run was trained with.
+    vla = V.build_from_args(ck["args"], tiny=tiny)
     V.load_weights(vla, ck["model"])       # an older 2b checkpoint lacks the ViT head's instruction parts
     return vla.to(device), ck
 
@@ -407,16 +402,14 @@ def main():
                     help="score this checkpoint and write it as gate-baseline.json in its folder; no verdict")
     ap.add_argument("--absolute", action="store_true", help="the old rule: VQAv2 >= 60%% and half of the boxes")
     args = ap.parse_args()
-    from transformers import AutoTokenizer
-    from common import REVISIONS, Paths
+    from common import Paths
 
     device = "cuda" if args.device == "auto" and torch.cuda.is_available() else ("cpu" if args.device == "auto" else args.device)
     bf16 = args.precision == "bf16" or (args.precision == "auto" and device == "cuda" and torch.cuda.get_device_capability()[0] >= 8)
     amp = torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=bf16)
     vla, ck = load_checkpoint_model(args.ckpt, device)
     a = ck["args"]
-    repo = V.LMS[a["lm"]]["repo"]
-    p = Prompter(AutoTokenizer.from_pretrained(repo, revision=REVISIONS[repo]), a["lm"])
+    p = make_prompter(a["lm"], vla.n_image)
     root = Paths(args.data_root).root
     print(f"== gate | {a['lm']} | stage {a['stage']} step {ck['step']} | {device} {'bf16' if bf16 else 'fp32'}", flush=True)
     res = run_gate(vla, p, root, device, amp, args.max_vqa, args.max_box, shuffled=True, batch=args.batch,

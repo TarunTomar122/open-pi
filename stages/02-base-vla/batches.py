@@ -1,13 +1,13 @@
 """Token sequences and batches for stage 2 (docs/architecture.md, section 1.3).
 
 Robot example (stage 2b):
-    [start] [64 image tokens] [end] Task: <instruction>\\n [STATE] [FAST codes]
+    [start] [n_image image tokens] [end] Task: <instruction>\\n [STATE] [FAST codes]
   The prefix is everything up to and including the state token. The LM predicts the first FAST
   code from the state token, each next code from the one before, and the end token from the last
   code. A chunk with more than 32 codes gets no FAST tokens at all and no FAST loss (its share is
   logged). The action expert reads only the prefix.
 Image-text example (stages 2a and 2b):
-    [start] [64 image tokens] [end] Question: <q1>\\nAnswer: <a1>\\nQuestion: <q2>\\nAnswer: <a2>\\n ...
+    [start] [n_image image tokens] [end] Question: <q1>\\nAnswer: <a1>\\nQuestion: <q2>\\nAnswer: <a2>\\n ...
   The loss falls on the answer tokens only, including the newline that ends each answer (it is the
   stop signal when the model writes an answer). The turns of a record are shuffled for each draw
   and as many as fit in --text-max-len tokens are kept; a first answer that alone is too long is cut.
@@ -15,7 +15,9 @@ Image-text example (stages 2a and 2b):
 [start] and [end] are <|vision_start|> and <|vision_end|> for Qwen3 (architecture.md, section 1.3)
 and two unused special tokens for Granite, whose tokenizer has no image markers. Both are rows of
 the frozen word table that the text-only LMs never trained. Image tokens always sit at positions
-1 ... 64, so they are placed by position, not by a token id. Text is tokenized piece by piece
+1 ... n_image, so they are placed by position, not by a token id. n_image is the model's image
+tokens per frame: 256 with the per-patch projector (vla.N_IMAGE), 64 with v1's 2 x 2 merge
+(vla.N_IMAGE_MERGE); the Prompter carries it. Text is tokenized piece by piece
 (the prompt, each question, each answer), so the answer tokens are known exactly; training and the
 gate evaluation tokenize the same way.
 
@@ -29,15 +31,19 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, Sampler
 
 from vla import (CHUNK, FAST_END, FAST_MAX, KIND_FAST, KIND_IMAGE, KIND_PAD, KIND_STATE, KIND_TEXT, LMS,
-                 N_IMAGE)
+                 PROJECTOR_TOKENS)
 from latents import LATENT_SHAPE  # noqa: E402  (vla puts the stage-0 data folder on the path)
 
 TASK_CAP = 32          # tokens of "Task: <instruction>\n" (architecture.md, section 1.3)
 
 
 class Prompter:
-    def __init__(self, tokenizer, lm_key):
+    """Token ids of the prompt pieces. n_image: image tokens per frame (VLA.n_image); default the
+    LM's own projector's count (vla.LMS)."""
+
+    def __init__(self, tokenizer, lm_key, n_image=None):
         self.tok = tokenizer
+        self.n_image = int(n_image or PROJECTOR_TOKENS[LMS[lm_key]["projector"]])
         ids = tokenizer.convert_tokens_to_ids(list(LMS[lm_key]["markers"]))
         if any(i is None or i == tokenizer.unk_token_id for i in ids):
             raise ValueError(f"the tokenizer has no marker tokens {LMS[lm_key]['markers']}")
@@ -49,8 +55,8 @@ class Prompter:
         return self.tok(text, add_special_tokens=False)["input_ids"]
 
     def image_head(self):
-        ids = [self.start_id] + [self.pad_id] * N_IMAGE + [self.end_id]
-        kind = [KIND_TEXT] + [KIND_IMAGE] * N_IMAGE + [KIND_TEXT]
+        ids = [self.start_id] + [self.pad_id] * self.n_image + [self.end_id]
+        kind = [KIND_TEXT] + [KIND_IMAGE] * self.n_image + [KIND_TEXT]
         return ids, kind
 
     def question(self, q: str) -> list[int]:
@@ -58,6 +64,15 @@ class Prompter:
 
     def answer(self, a: str) -> list[int]:
         return self.ids(f" {a}\n")
+
+
+def make_prompter(lm_key, n_image=None) -> Prompter:
+    """The Prompter of an LM with its pinned tokenizer (vla.tokenizer_repo); n_image as Prompter."""
+    from transformers import AutoTokenizer
+    from common import REVISIONS
+    from vla import tokenizer_repo
+    repo = tokenizer_repo(lm_key)
+    return Prompter(AutoTokenizer.from_pretrained(repo, revision=REVISIONS[repo]), lm_key, n_image)
 
 
 def robot_example(p: Prompter, instruction: str, codes: list[int] | None) -> dict:
@@ -335,6 +350,34 @@ class Numbered(Sampler):
     def __iter__(self):
         for k, i in enumerate(self.inner):
             yield (int(i), self.start + k)
+
+
+class RankSlice(Sampler):
+    """One GPU's share of a stream of draws (train.py on several GPUs). The stream must start at an
+    optimiser step: position step * per_step. Of each step's per_step draws, rank r takes the r-th
+    of world equal, consecutive slices. Every rank walks the same global stream, seeded by the run's
+    seed alone, so the ranks never draw the same position, a step's draws are the same whatever the
+    number of GPUs, and a resumed run continues exactly where it stopped (deterministic per seed,
+    rank and step). The draw numbers (Numbered, v2.PairedNumbered) stay global, so augmentation does
+    not depend on the rank either. world = 1 passes the stream through unchanged. With
+    v2.PairedNumbered the slices are even in length, so a pair (t, t + 0.8 s) stays on one rank."""
+
+    def __init__(self, inner, per_step, rank=0, world=1):
+        if per_step % world:
+            raise ValueError(f"{per_step} draws per step do not split over {world} GPUs")
+        if not 0 <= rank < world:
+            raise ValueError(f"rank {rank} of {world}")
+        self.inner, self.per_step, self.rank, self.world = inner, int(per_step), int(rank), int(world)
+
+    def __iter__(self):
+        if self.world == 1:
+            yield from self.inner
+            return
+        n = self.per_step // self.world
+        lo, hi = self.rank * n, (self.rank + 1) * n
+        for k, x in enumerate(self.inner):
+            if lo <= k % self.per_step < hi:
+                yield x
 
 
 class ResumableWeighted(Sampler):
