@@ -610,7 +610,7 @@
             },
             "status": "now",
             "progress": 0.16,
-            "status_note": "step 4,675; first check (official SimplerEnv test) at 5,000 this morning, then on to 30,000; it predicts the next frame 2.7 times better than copying it",
+            "status_note": "the cluster reached step 5,000 before its maintenance; we copied its step 4,889 checkpoint out and are finishing the last 111 steps on a Modal H100, then the official SimplerEnv test at 5,000, then on to 30,000",
             "name": "3 · imagine the future (video)"
           }
         ]
@@ -808,5 +808,47 @@
       "total_steps": 30000,
       "note": "first check (official SimplerEnv test) at 5,000"
     }
+  },
+  "v2_prep": {
+    "_about": "The data prep tracker on the one-pager (main run, The data). status: done | now | next | todo; progress (0-1) counts for a 'now' item. The tracker's % is the mean over items, and it also sets the main run's 'Prepare the data' step.",
+    "items": [
+      {
+        "name": "Six robot sets packed",
+        "status": "done",
+        "note": "DROID, Fractal, BC-Z, Taco Play and two SO-100 sets, about 15M frames beside Bridge"
+      },
+      {
+        "name": "Automatic filters and calibration checks",
+        "status": "done",
+        "note": "still, frozen, mislabelled and badly calibrated clips dropped; SO-100 sets checked one by one"
+      },
+      {
+        "name": "New robot sets",
+        "status": "next",
+        "note": "MolmoAct, FMB, Hydra, ArmnetBench and RoboArena fails, plus free relabelled SO-100 sets from Ai2"
+      },
+      {
+        "name": "Video check with Ivy",
+        "status": "todo",
+        "note": "Interlatent's Ivy checks samples of the clips with an open-weights vision model"
+      },
+      {
+        "name": "Grounding and spatial questions",
+        "status": "now",
+        "progress": 0.85,
+        "note": "about 5 to 6M questions, built on cloud CPUs; the last clean-up pass is running"
+      },
+      {
+        "name": "Multi-robot reasoning chains",
+        "status": "now",
+        "progress": 0.1,
+        "note": "14,264 Bridge chains are out; 9,000 DROID and Fractal chains are being written now, then 3,000 from FMB, Hydra, MolmoAct and SO-101"
+      },
+      {
+        "name": "Shared action tokenizer and statistics",
+        "status": "todo",
+        "note": "one FAST tokenizer and one set of statistics refit over every robot, once the data is final"
+      }
+    ]
   }
 }

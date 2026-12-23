@@ -194,6 +194,21 @@
   .drows > div { display: grid; grid-template-columns: 90px 1fr 46px; gap: 12px; align-items: center; font-size: 15px; }
   .drows b { font-family: var(--monof); font-size: 13px; font-weight: 400; text-align: right; }
   .dnote { font-size: 14px; color: #6b6b6b; margin: 12px 0 0; }
+  #main-data p + p { margin-top: 14px; }
+  ul.hours { list-style: none; padding: 0; margin: 14px 0 18px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; }
+  ul.hours li { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; border-bottom: 1px solid var(--line-strong); padding: 6px 0; }
+  ul.hours b { font-family: var(--display); font-weight: 500; font-size: 18px; white-space: nowrap; }
+  ul.hours span { font-size: 14.5px; color: var(--muted); text-align: right; }
+  @media (max-width: 600px) { ul.hours { grid-template-columns: 1fr; } }
+  .prows { display: grid; gap: 12px; margin-top: 18px; }
+  .prow { display: grid; grid-template-columns: 74px 1fr 46px; gap: 12px; align-items: baseline; }
+  .prow .chip { font-family: var(--monof); font-size: 11.5px; text-transform: uppercase; letter-spacing: .3px; text-align: center; border-radius: 99px; padding: 1px 0 2px; border: 1px solid var(--line-strong); color: var(--muted); }
+  .prow.done .chip { background: #9a4a1f; border-color: #9a4a1f; color: #fff; }
+  .prow.now .chip { border-color: #9a4a1f; color: #9a4a1f; }
+  .prow b { font-family: var(--display); font-weight: 500; font-size: 19px; display: block; line-height: 1.2; }
+  .prow p { margin: 2px 0 0; font-size: 14.5px; line-height: 1.35; color: var(--muted); }
+  .prow .pp { font-family: var(--monof); font-size: 13px; text-align: right; }
+  @media (max-width: 600px) { .prow { grid-template-columns: 64px 1fr; } .prow .pp { display: none; } }
   .spons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-top: 8px; }
   .sp { background: #fff; border-radius: 12px; padding: 14px 16px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
   .sp b { font-family: var(--display); font-weight: 500; font-size: 21px; display: block; }
@@ -436,7 +451,19 @@
 
   <div id="main-data">
     <h3 class="sub3">The data</h3>
-    <p>Many single-arm robots, about 18 million robot frames in all. It keeps the pilot data and adds the rows marked new. We only use sets whose licence allows it. Clean-up comes in two steps: automatic filters drop still, frozen, badly calibrated and duplicate clips, then <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a>&#8217;s Ivy watches samples of the clips with an open-weights vision model and checks that each instruction matches what the robot does and that each success or failure is marked right. Ivy helps us audit, filter and verify the multi-robot video, so the main run learns from cleaner data.</p>
+    <p><b>About 1,000 hours of real robot data, and counting,</b> or about 17 million frames from four kinds of single arm, all under licences that allow it. Hours below are measured from our packed copies.</p>
+    <ul class="hours">
+      <li><b>DROID</b><span>Franka · about 370 h</span></li>
+      <li><b>Fractal (RT-1)</b><span>Google robot · about 350 h</span></li>
+      <li><b>BC-Z</b><span>Google robot · about 150 h</span></li>
+      <li><b>SO-100 and SO-101</b><span>community sets, cleaned · about 90 h</span></li>
+      <li><b>BridgeData V2</b><span>WidowX · about 65 h</span></li>
+      <li><b>Being added</b><span>MolmoAct, FMB, Stanford Hydra, Taco Play, ArmnetBench</span></li>
+      <li><b>Questions</b><span>5 to 6 million grounding and spatial questions</span></li>
+      <li><b>Reasoning</b><span>about 26,000 chains on WidowX, Franka, the Google robot and SO-101</span></li>
+    </ul>
+    <p>For comparison, OpenVLA trained on about 970,000 Open X-Embodiment clips and Octo on about 800,000, with light filtering. Ours is the same scale, cleaned with automatic filters and Ivy, and it trains on richer signals: flow matching, FAST tokens, future video, reasoning and a value expert.</p>
+    <p><b>Cleaned, and focused on the moments that matter.</b> Automatic filters drop wrong labels, frozen and still clips, jumps and dead pauses. Then <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a>&#8217;s Ivy watches samples of the clips with an open-weights vision model and checks that each instruction matches what the robot does and that each success or failure is marked right. In training, importance sampling puts more weight on contacts, grasps and changes of motion than on frames where the arm moves through empty air.</p>
   </div>
 </div>
 <div class="wide">
@@ -463,6 +490,12 @@
 </div>
 
 <div class="wrap">
+  <div class="donebox" id="main-prep">
+    <div class="dhead"><span class="dl">Data prep for the main run</span><span class="dpct" id="pct-prep">…</span></div>
+    <div class="dbar"><i id="bar-prep"></i></div>
+    <div class="prows" id="prep-rows"></div>
+    <p class="dnote" id="prep-left"></p>
+  </div>
   <div id="main-goal">
     <h3 class="sub3">End goal</h3>
     <ul class="dots">
@@ -471,6 +504,7 @@
       <li><b>Show what each π1 idea adds:</b> reasoning on and off in the same model, and the value expert's effect on success.</li>
       <li><b>Publish everything:</b> the full SimplerEnv suite on every final checkpoint, with the result of every episode.</li>
     </ul>
+    <p class="dnote">After v2, a v2.1 could carry on from open-pi1-v2-base with bimanual data from the YAM arms, taking the mix towards 2,000 hours.</p>
   </div>
 
   <div id="main-progress">
@@ -555,6 +589,23 @@
   function pct(id, v) { var e = document.getElementById("pct-" + id), b = document.getElementById("bar-" + id); if (e) e.textContent = Math.round(v * 100) + "%"; if (b) b.style.width = (v * 100).toFixed(1) + "%"; }
   fetch("progress.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
     (d.plan.lanes || []).forEach(function (ln) { ln.blocks.forEach(function (b) { by[b.k] = b; }); });
+    var items = (d.v2_prep || {}).items || [];
+    if (items.length && by.dt) {
+      var LBL = { done: "done", now: "now", next: "next", todo: "to do" }, rows = document.getElementById("prep-rows"), left = [];
+      var f = items.map(function (it) { return it.status === "done" ? 1 : (it.status === "now" ? (it.progress || 0) : 0); });
+      items.forEach(function (it, i) {
+        var r = el("div", "prow " + it.status);
+        r.appendChild(el("span", "chip", LBL[it.status] || it.status));
+        var t = el("div"); t.appendChild(el("b", null, it.name)); if (it.note) t.appendChild(el("p", null, it.note)); r.appendChild(t);
+        r.appendChild(el("span", "pp", Math.round(f[i] * 100) + "%"));
+        rows.appendChild(r);
+        if (it.status !== "done") left.push(it.name);
+      });
+      var pf = f.reduce(function (a, x) { return a + x; }, 0) / f.length;
+      pct("prep", pf);
+      document.getElementById("prep-left").textContent = left.length ? "Still to do: " + left.join("; ") + "." : "All data prep is done.";
+      by.dt.status = pf >= 1 ? "done" : "now"; by.dt.progress = pf;
+    }
     line(PILOT, "line-pilot", "box-pilot"); line(MAIN, "line-main", "box-main");
     var p = PILOT.reduce(function (a, s) { return a + frac(s[0]); }, 0) / PILOT.length;
     var m = (0.25 * frac("dt") + 0.6 * frac("v2") + 0.15 * frac("ev"));
