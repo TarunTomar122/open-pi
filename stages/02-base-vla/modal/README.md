@@ -112,3 +112,67 @@ We ran a scratch run from the stage-2a weights with the stage-3 arguments, in tw
 The first scratch id contained `modal`, so its push was skipped (see the rules above). We then tested the Hub path from a CPU with `push_volume --check-pull`. The 24.7 GB checkpoint went up in 103 s and came back in 40 s at the same size, and the copy on the Hub loads in torch at step 64. Afterwards we removed the scratch folder from the Hub and the volume.
 
 `modal run stages/02-base-vla/modal/app.py::smoke` repeats the test with the id `s3-cloud-smoke`. Keep it short: each part counts about 3 minutes of start-up in its budget.
+
+# The SimplerEnv eval on Modal (`sim_app.py`)
+
+The cluster's stage-3 node cannot run the simulator: its split GPU slices have no Vulkan. `sim_app.py` runs the official stage-2 test, `sim_eval.sh --ema CKPT` with the client's default arguments (4 tasks × 24 layouts × seed 0), on one Modal L40S. The L40S is the Modal card closest to the 48 GB card our first stage-2b numbers came from (the box), and the policy server runs in bf16 on it, as it did there.
+
+| Command | Runs on | What it does |
+|---|---|---|
+| `sim_app.py::smoke` | 1 L40S, about 2 min | random weights, 2 carrot episodes: preflight, server and client |
+| `sim_app.py::get --ckpt RUN/out/FILE` | CPU | fetches a checkpoint from the run repository into the `opi-sim` volume |
+| `sim_app.py::evaluate --ckpt RUN/out/FILE --ema [--publish]` | CPU, 1 L40S, CPU | fetch, the eval, then with `--publish` the push of the results to the run folder on the Hub |
+| `sim_app.py::publish --label L --run-id RUN` | CPU | the push alone, for an eval already in the volume |
+| `sim_app.py::first_frame` | CPU | preflight's first frame of a task through the CPU renderer, for a side-by-side |
+| `sim_app.py::vulkan_check --icd nvidia\|lavapipe` | 1 L40S, 1 min | what the Vulkan loader and SAPIEN see |
+
+```bash
+export MODAL_ENVIRONMENT=tarun
+modal run stages/02-base-vla/modal/sim_app.py::smoke
+modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt s3-qwen3-1/out/ckpt/latest.pt \
+    --ema --step 5000 --force --publish
+```
+
+`--force` downloads `ckpt/latest.pt` again even if the volume holds an older copy. `--step 5000` reads the step from the checkpoint before any GPU starts and stops if it is not 5000. `--ema` serves the `eval_ema` weights a resumable checkpoint holds (`final.pt` holds them as `ema`). The s3 5k checkpoint did not reach the Hub on 23 Dec (its node drained before the upload), so run this once the cluster has pushed it, after 24 Dec 12:00.
+
+## Rendering on the CPU
+
+Modal's GPU containers in our workspace have no graphics: Modal says "GPU capability 'graphics' isn't enabled for this workspace" (it is an Enterprise option). The containers get the NVIDIA Vulkan ICD file, and the driver's graphics libraries can be added at the host's exact version (`prep` unpacks them from NVIDIA's driver package), but the driver still refuses to create a Vulkan instance. So SAPIEN draws with Mesa's Vulkan on the CPU (lavapipe), and the policy still runs on the L40S:
+
+- The image is Ubuntu 24.04, for Mesa 25. Debian 12's Mesa 22 lacks features SAPIEN requires, and its device shows as not supported.
+- SAPIEN 2.2.2's renderer, built with CUDA interop, always asks for `VK_KHR_external_semaphore_fd`, which lavapipe does not offer. `vk_strip_layer.c` is a small Vulkan layer that drops device extensions the driver lacks before `vkCreateDevice`. It prints the one it drops. The simulator copies pictures to the CPU and never uses that extension.
+- Every results.json and sim-eval JSON from here carries `"renderer"`, so these numbers are never mistaken for the NVIDIA ones.
+
+A software renderer can draw slightly different pixels than the NVIDIA driver, and that can move success rates. So the same 2b checkpoint was run both ways (below). When Modal enables graphics, `--renderer nvidia` uses the driver instead.
+
+## Where the outputs go
+
+The `opi-sim` volume holds `ckpt/<run>/` (fetched checkpoints), `page/<run>/` (the run page before an eval), and `evals/<label>/`: the client's output folder (`out/<run>/sim/<tag>/`: results.json, the clips, an .npz per episode), the run page after the client's update, the job log, the server log and the preflight frame. `modal volume get opi-sim evals/<label>/out` copies one to the laptop.
+
+`--publish` (or `publish`) puts the eval into the run folder on the Hub, as the box does after an eval. It pulls the run page again, merges this eval into it (the clips under `samples/stepNNNNNN/`, `sim-eval-<tag>.json`, the eval line in `metrics.jsonl`), and leak-scans the cleaned copies with `tools/leak_patterns.txt` and the private patterns. Only then does `box/hf_runs.py push` upload `out/sim/<tag>/` and the changed run page files. The GitHub run page (the run-data branch) shows the eval after the cluster's next `publish_run.sh` from a run folder pulled from the Hub. That push needs the deploy key, which lives only on the cluster.
+
+A trainer that pulled the run page before this push and pushes its own copy later would replace `metrics.jsonl` and `samples/index.json` without the eval line and clips. The files under `out/sim/` and `sim-eval-<tag>.json` stay. Running `publish` again afterwards puts them back.
+
+## The CPU renderer against the box (23 Dec)
+
+`s2b-qwen3-1/out/final.pt` (step 5000, EMA), with the official test both ways. On the box the policy ran in bf16 and SAPIEN drew with the NVIDIA driver. On Modal the policy ran in bf16 on the L40S and SAPIEN drew with lavapipe:
+
+| task | box | Modal L40S + lavapipe |
+|---|---|---|
+| spoon on towel | 0.250 (6/24) | 0.250 (6/24) |
+| carrot on plate | 0.083 (2/24) | 0.042 (1/24) |
+| stack cube | 0.000 | 0.000 |
+| eggplant in basket | 0.000 | 0.042 (1/24) |
+| mean | 0.083 | 0.083 |
+| simulator time | 39.1 min | 14.6 min |
+
+Each task is within one episode. The simulator's progress flags (share of the 24 episodes, at any step), box against Modal:
+
+| task | object grasped | right object moved |
+|---|---|---|
+| spoon | 0.375 / 0.333 | 0.750 / 0.750 |
+| carrot | 0.167 / 0.250 | 0.750 / 0.667 |
+| stack | 0.250 / 0.208 | 0.625 / 0.542 |
+| eggplant | 0.167 / 0.042 | 0.458 / 0.333 |
+
+Eggplant moved the most (3 fewer grasps out of 24). The first frames of the layout-0 clips differ by 1.5 to 2.2 grey levels on average (out of 255), on about 2% of the pixels, mostly palette noise and object edges. The difference grows only as the two runs' arms drift apart. A run's own variance between layouts is far larger than this, but a single task's rate should not be compared across the two renderers to better than one episode.
