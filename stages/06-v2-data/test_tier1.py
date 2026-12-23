@@ -162,6 +162,44 @@ def test_fmb():
         print(f"  FMB: {info['episodes']} episodes packed, left out {rep['left_out']}")
 
 
+def test_wrist_sidecar():
+    """pack_wrist.py on the synthetic FMB store: one sidecar row per data row in the same order, -1 / 0
+    for the episode whose wrist video is missing, frames readable at their offsets, and a sheet."""
+    import pack_v2
+    import pack_wrist as PW
+    from sources import SOURCES
+    src = SOURCES["fmb"]
+    with tempfile.TemporaryDirectory() as d:
+        raw, out = Path(d) / "raw", Path(d) / "out"
+        eps = fmb_copy(raw / "fmb")
+        for i, (t, n) in enumerate(eps):
+            if i != 2:                                # the short multi-stage clip has no wrist video
+                write_mp4(raw / "fmb" / "wrist" / "videos" / "chunk-000" / "observation.images.image_wrist_1"
+                          / f"episode_{i:06d}.mp4", n, seed=10 + i)
+        plan = pack_v2.make_plan(src, raw, out / "fmb", None)
+        for k, us in enumerate(plan["shards"]):
+            pack_v2.pack_shard(src, out / "fmb", k, us, workers=1)
+        pack_v2.finalize(src, out / "fmb", plan)
+        store = out / "fmb"
+        jobs = PW.episode_jobs("fmb", store, raw)
+        rep = PW.pack_shard("fmb", store, 0, jobs, workers=1)
+        PW.check(store, [0])
+        w = pq.read_table(store / "wrist" / "shard-0000.parquet")
+        dd = pq.read_table(store / "data" / "shard-0000.parquet")
+        assert w.column_names == ["episode", "row", "wrist_offset", "wrist_size", "wrist_std"] and len(w) == len(dd)
+        off = w["wrist_offset"].to_numpy()
+        assert (off[:35] >= 0).all() and (off[35:] == -1).all() and (w["wrist_size"].to_numpy()[35:] == 0).all(), off
+        assert rep["missing_why"] == {"video not downloaded": 1}, rep
+        from PIL import Image
+        with open(store / "wrist" / "shard-0000.tar", "rb") as f:
+            f.seek(int(off[3]))
+            im = Image.open(io.BytesIO(f.read(int(w["wrist_size"][3].as_py()))))
+        assert im.size == (256, 256)
+        assert sorted(p.name for p in (store / "wrist").iterdir()) == ["shard-0000.parquet", "shard-0000.tar"]
+        PW.sheet(store, 10, Path(d) / "sheet.jpg")
+        print(f"  wrist: {rep['with_wrist']}/{rep['rows']} rows")
+
+
 # ---------- R1, R2 ----------
 def npz_bytes(obj) -> bytes:
     b = io.BytesIO()

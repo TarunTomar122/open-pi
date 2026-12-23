@@ -38,6 +38,9 @@ WRIST = {
     "fmb": ["videos/*/observation.images.image_wrist_1/*", "videos/*/observation.images.image_wrist_2/*"],
     "armnetbench": ["videos/observation.images.wrist/*"],
     "roboarena_fail": None,                    # from the failure index (roboarena.py)
+    "taco_play": ["videos/*/observation.images.rgb_gripper/*"],
+    "so100_v1": None,                          # each set's wrist camera of so100_wrist.csv
+    "so100_v2": None,
 }
 WRIST_WORDS = ("wrist", "gripper", "hand", "attached_arm")       # camera names that mean a wrist view
 
@@ -73,6 +76,13 @@ def wanted(name: str) -> dict[str, int]:
         rows = [json.loads(x) for x in open(idx) if x.strip()]
         return {r["video_wrist"]: int(r["video_wrist_bytes"]) for r in rows
                 if r.get("binary_success") in (0, False) and r.get("video_wrist")}
+    if src.kind == "community":
+        import csv
+        with open(HERE / "so100_wrist.csv", newline="") as f:
+            pats = [f"{r['set']}/videos/*/observation.images.{r['camera']}/*" for r in csv.DictReader(f)
+                    if r["source"] == name and r["view"] == "wrist"]
+        tree = hub_tree(src.repo, src.revision)
+        return {p: n for p, n in tree.items() if "/videos/" in p and any(fnmatch.fnmatch(p, g) for g in pats)}
     tree = hub_tree(src.repo, src.revision, "videos")
     return {p: n for p, n in tree.items() if any(fnmatch.fnmatch(p, g) for g in WRIST[name])}
 
