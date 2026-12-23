@@ -416,14 +416,14 @@ def test_weights():
 
 # ---------- gripper and labels: a small synthetic community store ----------
 def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], source="so100_v3",
-                    robot="so101_follower", gripper_state=None, cameras: dict[str, str] | None = None) -> Path:
+                    robot="so101_follower", gripper_state=None, cameras: dict[str, str] | None = None, root=None) -> Path:
     """A packed-store layout without frames: each set one training episode whose state and action
     gripper follow the given values, the arm slots a ramp. cameras: set -> camera key in episodes.parquet
     (none: no camera column, as in a store packed before the camera check)."""
     import pyarrow as pa
     import pyarrow.parquet as pq
     import stats_v2
-    root = Path(tempfile.mkdtemp(prefix="opi-v2-syn-"))
+    root = root or Path(tempfile.mkdtemp(prefix="opi-v2-syn-"))
     d = root / source
     (d / "meta").mkdir(parents=True)
     (d / "data").mkdir()
@@ -455,6 +455,31 @@ def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], s
     json.dump(info, open(d / "meta" / "info.json", "w"))
     stats_v2.build(d)
     return root
+
+
+def test_mix_source_errors():
+    import pyarrow.parquet as pq
+    from unittest.mock import patch
+    from v2_frames import build_mix, chunks
+
+    sets = {"a/pick": np.arange(12)}
+    root = synthetic_store(sets, {"a/pick": "Pick up the cube and put it in the box."})
+    synthetic_store(sets, {"a/pick": "test"}, source="so100_v2", root=root)
+    with patch.dict(os.environ, OPI_V2_SOURCES="so100_v2,so100_v3", OPI_V2_MIX="", OPI_V2_LABELS="drop"):
+        # No usable labels in v2: only v3 contributes.
+        assert build_mix("train", root=root, bridge=False).names == ["so100_v3"]
+        shard = root / "so100_v2" / "data" / "shard-0000.parquet"
+        pq.write_table(pq.read_table(shard).slice(1), shard)  # missing row 0
+        os.environ["OPI_V2_LABELS"] = "off"
+        skipped = []
+        for load, kwargs in ((build_mix, dict(bridge=False)), (chunks, dict(n=2, data_root=root))):
+            try:
+                load("train", root=root, **kwargs)
+            except ValueError as e:
+                assert "rows are not 0..n-1 in order" in str(e)
+            else:
+                skipped.append(load.__name__)
+        assert not skipped, f"silently skipped a broken source: {skipped}"
 
 
 def test_gripper():
