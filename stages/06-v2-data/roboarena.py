@@ -173,9 +173,10 @@ def build_index(src, out: Path, workers: int) -> list[dict]:
                 ep = sessions[sid].get("eps", {}).get(label, {})
                 rows.append(dict(session=sid, label=label, instruction=m["language_instruction"] or "",
                                  preference=m["preference"], **pol,
-                                 **{k: ep.get(k) for k in ("npz_file", "video_left", "video_right",
-                                                           "npz_file_bytes", "video_left_bytes", "video_right_bytes")}))
-    if has_at([{k: v for k, v in r.items() if k not in ("npz_file", "video_left", "video_right")} for r in rows]):
+                                 **{k: ep.get(k) for k in ("npz_file", "video_left", "video_right", "video_wrist",
+                                                           "npz_file_bytes", "video_left_bytes", "video_right_bytes",
+                                                           "video_wrist_bytes")}))
+    if has_at([{k: v for k, v in r.items() if k not in ("npz_file", "video_left", "video_right", "video_wrist")} for r in rows]):
         bad = sum(1 for r in rows if has_at(r["instruction"]))
         print(f"roboarena: {bad} episodes have an '@' in their instruction; they are left out", flush=True)
         rows = [r for r in rows if not has_at(r["instruction"])]

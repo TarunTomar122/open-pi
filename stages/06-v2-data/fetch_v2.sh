@@ -17,7 +17,8 @@
 #   --all               also so100_v3 (212 GB)
 #   --reserve-gb N      always leave N GB free on the data disk (default 400: v1 data, checkpoints and saves)
 #   --pack              after a source is complete, pack it (pack_v2.py) and build its statistics
-#   --delete-videos     after packing passes, delete the source's raw videos (keeps data/ and meta/)
+#   --delete-videos     after packing passes, delete the source's raw main-camera videos (keeps data/ and
+#                       meta/); never touches raw/v2/<source>/wrist/ (fetch_wrist.py), which is never deleted
 #   --workers N         packing processes (default 3 of the box's 12 CPUs; v1 keeps the rest)
 #   --max-workers N     parallel downloads per source (default 3)
 #   --dry-run           print what would run
