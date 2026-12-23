@@ -36,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -60,6 +61,8 @@ DRIVER_URL = "https://us.download.nvidia.com/tesla/{v}/NVIDIA-Linux-x86_64-{v}.r
 GPU = "L40S"
 LAVAPIPE_ICD = "/opt/vklayer/lvp_icd.json"   # Mesa's Vulkan on the CPU (a link to its ICD file)
 EVAL_TIMEOUT_S = 2 * 3600                    # the full test is about 40 minutes of simulator
+MAX_VARIANTS = 2                             # policy servers side by side on the L40S (13.4 GiB each)
+VARIANT_STAGGER_S = 60
 
 app = modal.App("open-pi-sim")
 data_vol = modal.Volume.from_name("opi-data", version=2)
@@ -374,13 +377,22 @@ RENDERERS = {"cpu": "Mesa lavapipe (Vulkan on the CPU, through vk_strip_layer.c)
 @app.function(image=image, gpu=GPU, volumes={SIM: sim_vol, DATA: data_vol}, cpu=16, memory=65536,
               timeout=EVAL_TIMEOUT_S, single_use_containers=True)
 def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bool = False,
-             page: bool = False, renderer: str = "cpu") -> dict:
+             page: bool = False, renderer: str = "cpu", variants: list[list[str]] | None = None) -> dict:
     """GPU: sim_eval.sh [--ema] CKPT --run-id RUN_ID [client args]. ckpt is random:<lm> or a path
     in the volume. With page, the client updates a copy of page/<run id>/. Everything it writes
-    goes to evals/<label>/ in the volume."""
+    goes to evals/<label>/ in the volume.
+
+    variants: up to MAX_VARIANTS client configurations run side by side, each as its own
+    sim_eval.sh (its own policy server, port and simulator) with client_args + the variant's
+    arguments, e.g. [["--ensemble", "adaptive"], ["--ensemble", "vote"]]. Each server holds 13.4 GiB
+    of the L40S's 44.4, so two fit; the simulator draws on the CPU, and the two runs share the card.
+    Each variant needs its own output tag (a different --ensemble or suite gives one)."""
     t0 = time.time()
+    variants = variants or [[]]
+    if len(variants) > MAX_VARIANTS or (page and len(variants) > 1):
+        raise ValueError(f"at most {MAX_VARIANTS} variants, and the run page only with one")
     env = {k: v for k, v in os.environ.items() if k not in ("UV_NO_CACHE", "UV_INDEX_URL")}
-    env.update(HF_HOME=HF_HOME, HF_HUB_OFFLINE="1", OPI_SIM_PORT="20123", UV_CACHE_DIR=UV_CACHE)
+    env.update(HF_HOME=HF_HOME, HF_HUB_OFFLINE="1", UV_CACHE_DIR=UV_CACHE)
     if renderer == "nvidia":       # needs Modal's "graphics" GPU capability, off in our workspace
         install_graphics()
     else:
@@ -396,14 +408,28 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
         args += ["--page-out", str(page_root)]
     args += client_args
     # HF_HOME (above): the pinned tokenizer and model configs from the opi-data volume, read only.
-    say("running: " + " ".join(args[1:]))
-    log_lines: list[str] = []
-    proc = subprocess.Popen(args, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            bufsize=1)
-    for line in proc.stdout:
-        sys.stdout.write(line)
-        log_lines.append(line)
-    rc = proc.wait()
+    procs, logs, readers = [], [], []
+    for i, v in enumerate(variants):
+        if i:      # the first server is loading the 2.5B weights in host memory; let it get to the card
+            time.sleep(VARIANT_STAGGER_S)
+        pre = f"[v{i + 1}] " if len(variants) > 1 else ""
+        say(f"running {pre}" + " ".join(args[1:] + v))
+        p = subprocess.Popen(args + v, cwd=REPO, env=dict(env, OPI_SIM_PORT=str(20123 + i)), stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, bufsize=1)
+        lines: list[str] = []
+
+        def pump(p=p, lines=lines, pre=pre):
+            for line in p.stdout:
+                sys.stdout.write(pre + line)
+                lines.append(pre + line)
+        th = threading.Thread(target=pump, daemon=True)
+        th.start()
+        procs.append(p), logs.append(lines), readers.append(th)
+    codes = [p.wait() for p in procs]
+    for th in readers:
+        th.join(timeout=30)
+    rc = max(codes, key=abs)
+    log_lines = [line for lines in logs for line in lines]
     # The renderer is part of the record: the cluster's numbers come from the NVIDIA driver.
     new = list(out_root.glob("sim/*/results.json"))
     tags = {f.parent.name for f in new}
@@ -428,15 +454,21 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
         shutil.copy2(f, dest / f.name)
     sim_vol.commit()
     res = sorted((dest / "out" / run_id).glob("sim/*/results.json"))
-    summary = {}
-    if res:
-        r = json.loads(res[-1].read_text())
-        summary = dict(tag=r["tag"], mean=r["mean_success"], episodes=r["episodes_total"],
-                       tasks={t: v["success"] for t, v in r["tasks"].items()},
-                       sim_minutes=round(r["wall_seconds"] / 60, 1), weights=r.get("weights"),
-                       precision=r["server"]["precision"], step=r["checkpoint"]["step"], timing=r.get("timing"),
-                       results=str(res[-1].relative_to(SIM)))
-    return dict(exit=rc, label=label, renderer=renderer, minutes=round((time.time() - t0) / 60, 1), **summary)
+    runs = []
+    for f in res:
+        r = json.loads(f.read_text())
+        runs.append(dict(tag=r["tag"], mean=r["mean_success"], episodes=r["episodes_total"],
+                         tasks={t: v["success"] for t, v in r["tasks"].items()},
+                         successes={t: v["successes"] for t, v in r["tasks"].items()},
+                         ensemble=r.get("ensemble", "none"), query_every=r.get("query_every"), alpha=r.get("alpha"),
+                         sim_minutes=round(r["wall_seconds"] / 60, 1), weights=r.get("weights"),
+                         precision=r["server"]["precision"], step=r["checkpoint"]["step"], timing=r.get("timing"),
+                         results=str(f.relative_to(SIM))))
+    summary = dict(runs[-1]) if runs else {}
+    if len(runs) > 1:
+        summary = {"runs": runs}
+    return dict(exit=rc, exits=codes, label=label, renderer=renderer, minutes=round((time.time() - t0) / 60, 1),
+                **summary)
 
 
 MERGE = r"""
@@ -444,25 +476,34 @@ import json, os, shutil, sys
 from pathlib import Path
 mine, fresh, tag = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 step = int(tag[4:10])
-# The clips and the summary of this eval.
+ENS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau")   # as sim_eval.same_ensemble
+def same_ensemble(a, b):
+    if a.get("ensemble", "none") == "none" and b.get("ensemble", "none") == "none":
+        return True
+    return all(a.get(k) == b.get(k) for k in ENS)
+summ = json.loads((mine / f"sim-eval-{tag}.json").read_text())
+mine_ens = {k: summ.get(k) for k in ENS} if summ.get("ensemble", "none") != "none" else {}
+# The clips (not those of an ensemble run, as sim_eval.update_run_page) and the summary of this eval.
 shutil.copy2(mine / f"sim-eval-{tag}.json", fresh / f"sim-eval-{tag}.json")
-src = mine / "samples" / f"step{step:06d}"
-(fresh / "samples" / src.name).mkdir(parents=True, exist_ok=True)
-for g in src.glob("sim-*.gif"):
-    shutil.copy2(g, fresh / "samples" / src.name / g.name)
-# This step's rollouts in samples/index.json, as sim_eval.update_run_page writes them.
-mi = json.loads((mine / "samples" / "index.json").read_text())
-rollouts = next(c for c in mi["checkpoints"] if c["step"] == step)["rollouts"]
-fp = fresh / "samples" / "index.json"
-idx = json.loads(fp.read_text()) if fp.exists() else {"checkpoints": []}
-cps = idx.setdefault("checkpoints", [])
-cp = next((c for c in cps if c.get("step") == step), None)
-if cp is None:
-    cp = {"step": step, "examples": [], "rollouts": []}
-    cps.append(cp)
-    cps.sort(key=lambda c: c["step"])
-cp["rollouts"] = rollouts
-fp.write_text(json.dumps(idx, indent=1) + "\n")
+rollouts = []
+if not mine_ens:
+    src = mine / "samples" / f"step{step:06d}"
+    (fresh / "samples" / src.name).mkdir(parents=True, exist_ok=True)
+    for g in src.glob("sim-*.gif"):
+        shutil.copy2(g, fresh / "samples" / src.name / g.name)
+    # This step's rollouts in samples/index.json, as sim_eval.update_run_page writes them.
+    mi = json.loads((mine / "samples" / "index.json").read_text())
+    rollouts = next(c for c in mi["checkpoints"] if c["step"] == step)["rollouts"]
+    fp = fresh / "samples" / "index.json"
+    idx = json.loads(fp.read_text()) if fp.exists() else {"checkpoints": []}
+    cps = idx.setdefault("checkpoints", [])
+    cp = next((c for c in cps if c.get("step") == step), None)
+    if cp is None:
+        cp = {"step": step, "examples": [], "rollouts": []}
+        cps.append(cp)
+        cps.sort(key=lambda c: c["step"])
+    cp["rollouts"] = rollouts
+    fp.write_text(json.dumps(idx, indent=1) + "\n")
 # The eval line in metrics.jsonl (an earlier line of the same eval is replaced).
 line = None
 for raw in (mine / "metrics.jsonl").read_text().splitlines():
@@ -471,7 +512,8 @@ for raw in (mine / "metrics.jsonl").read_text().splitlines():
     except ValueError:
         continue
     ev = row.get("eval") or {}
-    if row.get("step") == step and ev.get("sim", "").startswith("original SimplerEnv") and ev.get("protocol"):
+    if (row.get("step") == step and ev.get("sim", "").startswith("original SimplerEnv") and ev.get("protocol")
+            and same_ensemble(ev, mine_ens)):
         line = row
 if line is None:
     sys.exit("no eval line for this step in the eval's metrics.jsonl")
@@ -483,7 +525,8 @@ for raw in (mf.read_text().splitlines() if mf.exists() else []):
     except ValueError:
         continue
     ev = row.get("eval") or {}
-    if row.get("step") == step and ev.get("sim") == line["eval"]["sim"] and ev.get("protocol") == line["eval"]["protocol"]:
+    if (row.get("step") == step and ev.get("sim") == line["eval"]["sim"] and ev.get("protocol") == line["eval"]["protocol"]
+            and same_ensemble(ev, line["eval"])):
         continue
     keep.append(raw)
 keep.append(json.dumps(line))
@@ -564,18 +607,23 @@ def publish_remote(label: str, run_id: str, dry_run: bool = False) -> str:
 # ---------------------------------------------------------------- on the laptop
 
 @app.local_entrypoint()
-def smoke(episodes: int = 2, renderer: str = "cpu", page_run: str = ""):
+def smoke(episodes: int = 2, renderer: str = "cpu", page_run: str = "", variants: str = ""):
     """Random weights, the carrot task, a few episodes: preflight, the server and the client. With
     --page-run RUN, the client also writes into a copy of RUN's run page, and the publish step runs
-    as a dry run (merge and leak scan, no push)."""
+    as a dry run (merge and leak scan, no push). --variants "A;B": two client configurations side
+    by side, as evaluate's (e.g. "--ensemble adaptive;--ensemble vote")."""
+    vs = [v.split() for v in variants.split(";")] if variants else None
+    if vs and page_run:
+        raise SystemExit("--variants without --page-run")
     if renderer == "nvidia":
         prep.remote()
     if page_run:
         page_pull.remote(page_run)
-    label = f"smoke-random-{renderer}" + ("-page" if page_run else "")
-    res = run_eval.remote("random:qwen3", page_run or "s2-sim-random", label,
-                          ["--tasks", "widowx_carrot_on_plate", "--episodes", str(episodes), "--videos", "none"]
-                          + ([] if page_run else ["--no-page"]), renderer=renderer, page=bool(page_run))
+    label = f"smoke-random-{renderer}" + ("-page" if page_run else "") + ("-variants" if vs else "")
+    res = run_eval.with_options(timeout=1200).remote(
+        "random:qwen3", page_run or "s2-sim-random", label,
+        ["--tasks", "widowx_carrot_on_plate", "--episodes", str(episodes), "--videos", "none"]
+        + ([] if page_run else ["--no-page"]), renderer=renderer, page=bool(page_run), variants=vs)
     print(json.dumps(res, indent=1))
     if page_run and res["exit"] == 0:
         print(publish_remote.remote(label, page_run, dry_run=True))
@@ -583,10 +631,13 @@ def smoke(episodes: int = 2, renderer: str = "cpu", page_run: str = ""):
 
 @app.local_entrypoint()
 def evaluate(ckpt: str, ema: bool = False, publish: bool = False, label: str = "", extra: str = "",
-             renderer: str = "cpu", step: int = -1, force: bool = False):
+             renderer: str = "cpu", step: int = -1, force: bool = False, variants: str = "", minutes: int = 0):
     """The official test (4 tasks x 24 layouts x seed 0) of a checkpoint in the run repository,
     e.g. --ckpt s3-qwen3-1/out/final.pt --ema. --publish puts the results in the run folder on the
-    Hub; without it they stay in the volume (evals/<label>/)."""
+    Hub; without it they stay in the volume (evals/<label>/). --extra: more client arguments.
+    --variants "A;B": two client configurations side by side in one container, each with --extra
+    plus its own arguments, e.g. --variants "--ensemble adaptive;--ensemble vote" (no --publish).
+    --minutes: a stricter time limit for the GPU container than EVAL_TIMEOUT_S."""
     run_id = ckpt.split("/")[0]
     label = label or re.sub(r"[^a-z0-9-]+", "-", f"{run_id}-{Path(ckpt).stem}-{'ema' if ema else 'raw'}-l40s".lower())
     if renderer == "nvidia":
@@ -599,8 +650,12 @@ def evaluate(ckpt: str, ema: bool = False, publish: bool = False, label: str = "
         raise SystemExit(f"{ckpt} holds no evaluation EMA")
     path = got["path"]
     args = extra.split() if extra else []     # the client's defaults otherwise, as on the cluster
-    res = run_eval.remote(path, run_id, label, args + ([] if publish else ["--no-page"]), ema=ema, page=publish,
-                         renderer=renderer)
+    vs = [v.split() for v in variants.split(";")] if variants else None
+    if vs and publish:
+        raise SystemExit("--variants runs stay in the volume: run the chosen setting alone with --publish")
+    fn = run_eval.with_options(timeout=minutes * 60) if minutes else run_eval
+    res = fn.remote(path, run_id, label, args + ([] if publish else ["--no-page"]), ema=ema, page=publish,
+                    renderer=renderer, variants=vs)
     print(json.dumps(res, indent=1))
     if res["exit"] != 0:
         raise SystemExit("the eval failed; nothing was published")

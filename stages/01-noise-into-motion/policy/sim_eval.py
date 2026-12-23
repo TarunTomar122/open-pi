@@ -385,10 +385,18 @@ def fit_gif(frames, rec, meta, path: Path, widths, max_bytes):
 
 
 # ---------- Run page ----------
-def update_run_page(run_dir: Path, step: int, summary: dict, clips: list, tag: str):
-    """Copy the clips and the summary into the run folder (tools/RUN_FORMAT.md): the GIFs into
-    samples/stepNNNNNN/ with entries under that checkpoint's "rollouts", the summary as
-    sim-eval-<tag>.json, and one "eval" line in metrics.jsonl."""
+ENSEMBLE_KEYS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau")
+
+
+def same_ensemble(a: dict, b: dict) -> bool:
+    """Whether two eval lines ran the same test-time ensemble (a line without one ran none)."""
+    if a.get("ensemble", "none") == "none" and b.get("ensemble", "none") == "none":
+        return True
+    return all(a.get(k) == b.get(k) for k in ENSEMBLE_KEYS)
+
+
+def add_clips(run_dir: Path, step: int, clips: list):
+    """The GIFs into samples/stepNNNNNN/, with entries under that checkpoint's "rollouts"."""
     folder = run_dir / "samples" / f"step{step:06d}"
     folder.mkdir(parents=True, exist_ok=True)
     rollouts = []
@@ -406,12 +414,23 @@ def update_run_page(run_dir: Path, step: int, summary: dict, clips: list, tag: s
         cps.sort(key=lambda c: c["step"])
     cp["rollouts"] = rollouts
     _write_json(idx_path, idx)
+
+
+def update_run_page(run_dir: Path, step: int, summary: dict, clips: list, tag: str):
+    """Copy the clips and the summary into the run folder (tools/RUN_FORMAT.md): the GIFs into
+    samples/stepNNNNNN/ with entries under that checkpoint's "rollouts", the summary as
+    sim-eval-<tag>.json, and one "eval" line in metrics.jsonl. A run with a test-time ensemble
+    (stage 2's --ensemble) adds its summary and its own line, and leaves the step's clips alone."""
+    if summary.get("ensemble", "none") == "none":
+        add_clips(run_dir, step, clips)
     _write_json(run_dir / f"sim-eval-{tag}.json", summary)
 
     line = {"step": step, "time": _iso_now(),
             "eval": {"split": "test", "success": summary["mean_success"], "episodes": summary["episodes_total"],
                      "tasks": {t["instruction"]: t["success"] for t in summary["tasks"].values()},
                      "sim": summary["sim"], "protocol": summary["protocol_name"]}}
+    if summary.get("ensemble", "none") != "none":     # stage 2's sim_client.py --ensemble: test-time blending
+        line["eval"].update({k: summary.get(k) for k in ENSEMBLE_KEYS})
     mf = run_dir / "metrics.jsonl"
     keep = []
     if mf.exists():
@@ -421,7 +440,8 @@ def update_run_page(run_dir: Path, step: int, summary: dict, clips: list, tag: s
             except ValueError:
                 continue
             ev = row.get("eval") or {}
-            if row.get("step") == step and ev.get("sim") == line["eval"]["sim"] and ev.get("protocol") == line["eval"]["protocol"]:
+            if (row.get("step") == step and ev.get("sim") == line["eval"]["sim"] and ev.get("protocol") == line["eval"]["protocol"]
+                    and same_ensemble(ev, line["eval"])):
                 continue   # an earlier run of the same evaluation: replace it
             keep.append(raw)
     keep.append(json.dumps(line))

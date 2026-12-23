@@ -10,7 +10,11 @@ simulator side, so stage 1 and stage 2 are scored the same way:
   action   the server's chunk in metres and radians -> position change as is, roll-pitch-yaw
            change as an axis-angle vector, gripper +1 open if above 0.5 else -1
            (sim_eval.actions_to_simpler, from open-pi-zero's Bridge adapter)
-  chunks   8 predicted, the first 4 executed, then a new call (open-pi-zero executes 4 too)
+  chunks   8 predicted, the first 4 executed, then a new call (open-pi-zero executes 4 too). With
+           --ensemble adaptive|vote: a call every step (or every --query-every steps), and the
+           action of each step blended from the predictions every kept chunk made for that step
+           (ensemble.py: CogACT's adaptive ensemble or VOTE's ensemble voting; the gripper is a
+           majority vote). --ensemble none (the default) is the chunked execution above
   layouts  episode_id 0 ... 23 of simpler_env.make(task); success = the task condition at the last
            step (60 steps, 120 for the eggplant). These tasks take episode_id modulo 24 (24 fixed
            layouts each), so ids 24 and up only repeat the same 24 test layouts: there are no
@@ -67,6 +71,7 @@ from common import normalise_instruction  # noqa: E402  (sim_eval put the stage-
 
 sys.path.insert(0, str(HERE))
 import practice_tasks as P  # noqa: E402  (the practice task list; no simulator needed)
+import ensemble as E  # noqa: E402  (test-time action ensembling)
 
 # The practice tasks in sim_eval's tables, so its clips, stand-in and summary read them as they read
 # the test tasks.
@@ -146,8 +151,10 @@ def grasp_summary(episodes, tasks):
     return out
 
 
-def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
-    """sim_eval.run_episode with the policy behind the server; the instruction goes as text."""
+def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, ens: E.Ensembler | None = None,
+                query_every: int = 1):
+    """sim_eval.run_episode with the policy behind the server; the instruction goes as text. With
+    an ensembler: a call every query_every steps, and each step's action blended from the chunks."""
     obs, _ = env.reset(options={"obj_init_options": {"episode_id": state_id}})
     instruction = normalise_instruction(env.get_language_instruction())
     limit = env.spec.max_episode_steps
@@ -156,6 +163,9 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
     t_policy, done, terminated, info, state0_norm = 0.0, False, False, {}, None
     seen = {}
     s0, n0 = policy.server_seconds, policy.nonfinite
+    blended, query_steps, n_cands, newest_won = [], [], [], []
+    if ens is not None:
+        ens.reset()
     while not done:
         raw_state = S.sim_state_raw(obs["agent"]["eef_pos"])
         t0 = time.time()
@@ -163,11 +173,23 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
                                            S.noise_for(task, state_id, seed, call)[0].numpy())
         t_policy += time.time() - t0
         state0_norm = state_n if state0_norm is None else state0_norm
-        env_actions = S.actions_to_simpler(raw_chunk)
         states.append(raw_state)
         chunks.append(raw_chunk)
+        query_steps.append(step)
         call += 1
-        for a in env_actions[:act_steps]:
+        if ens is None:
+            env_actions = S.actions_to_simpler(raw_chunk)[:act_steps]
+        else:          # the next query_every steps, each blended when it comes (lazily, below)
+            ens.add(step, raw_chunk)
+            env_actions = range(query_every)
+        for a in env_actions:
+            if ens is not None:
+                raw_a, how = ens.act(step)
+                blended.append(raw_a)
+                n_cands.append(how["n"])
+                if "newest_set_won" in how:
+                    newest_won.append(how["newest_set_won"])
+                a = S.actions_to_simpler(raw_a[None])[0]
             obs, _, terminated, truncated, info = env.step(a)
             step += 1
             sim_actions.append(a)
@@ -190,8 +212,62 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps):
                policy_seconds=round(t_policy, 2), server_seconds=round(policy.server_seconds - s0, 2),
                nonfinite_calls=policy.nonfinite - n0,
                grasp={k: dict(ever=v, final=bool(info.get(k))) for k, v in seen.items()})
-    traj = dict(states_raw=np.stack(states), chunks_raw=np.stack(chunks), sim_actions=np.stack(sim_actions))
+    traj = dict(states_raw=np.stack(states), chunks_raw=np.stack(chunks), sim_actions=np.stack(sim_actions),
+                query_steps=np.array(query_steps))
+    if ens is not None:
+        traj["blended_raw"] = np.stack(blended)
+        rec["ensemble"] = dict(method=ens.method, mean_candidates=round(float(np.mean(n_cands)), 3))
+        if newest_won:
+            rec["ensemble"]["newest_set_won"] = round(float(np.mean(newest_won)), 4)
     return rec, frames, traj
+
+
+def ensemble_label(args) -> str:
+    if args.ensemble == "none":
+        return f"act {args.act_steps} of 8"
+    knob = f"alpha {args.alpha:g}" if args.ensemble == "adaptive" else f"tau {args.vote_tau:g}"
+    return f"{args.ensemble} ensemble, a call every {args.query_every} step(s), {args.ensemble_horizon} chunks, {knob}"
+
+
+def ensemble_record(args, episodes) -> dict:
+    """The ensemble setting for results.json and the run page's eval line (none: chunked execution)."""
+    d = dict(ensemble=args.ensemble, query_every=args.query_every, alpha=args.alpha)
+    if args.ensemble != "none":
+        d.update(ensemble_horizon=args.ensemble_horizon, gripper_rule=E.GRIPPER_RULE)
+        if args.ensemble == "vote":
+            d["vote_tau"] = args.vote_tau
+            won = [e["ensemble"]["newest_set_won"] for e in episodes if "newest_set_won" in e.get("ensemble", {})]
+            d["vote_newest_set_won"] = round(float(np.mean(won)), 4) if won else None
+    return d
+
+
+def check_ensemble(args):
+    """Fill the ensemble defaults (ensemble.DEFAULTS) and refuse settings that do not go together;
+    the ensembler, or None for chunked execution."""
+    if args.ensemble == "none":
+        if any(v is not None for v in (args.ensemble_horizon, args.alpha, args.vote_tau)) or args.query_every != 1:
+            sys.exit("--query-every, --ensemble-horizon, --alpha and --vote-tau need --ensemble adaptive or vote")
+        if args.act_steps == 1:
+            print("warning: --act-steps 1 without an ensemble is open-loop 1-step replanning (the known-bad "
+                  "baseline); --ensemble adaptive or vote blends instead", flush=True)
+        args.query_every = None
+        return None
+    d = E.DEFAULTS[args.ensemble]
+    args.ensemble_horizon = args.ensemble_horizon or d["horizon"]
+    if args.ensemble == "adaptive":
+        if args.vote_tau is not None:
+            sys.exit("--vote-tau is for --ensemble vote")
+        args.alpha = d["alpha"] if args.alpha is None else args.alpha
+    else:
+        if args.alpha is not None:
+            sys.exit("--alpha is for --ensemble adaptive")
+        args.vote_tau = d["tau"] if args.vote_tau is None else args.vote_tau
+    try:
+        E.check(args.ensemble, args.query_every, args.ensemble_horizon)
+    except ValueError as e:
+        sys.exit(str(e))
+    args.act_steps = None
+    return E.Ensembler(args.ensemble, args.ensemble_horizon, alpha=args.alpha, tau=args.vote_tau)
 
 
 def check_suite(args):
@@ -260,7 +336,16 @@ def main():
     ap.add_argument("--replay-wins", type=Path, default=None,
                     help="results.json of an earlier run: play again only its successful tries (same task, layout, "
                          "seed and noise), to record their clips; the rates of record stay those of the earlier run")
-    ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8")
+    ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8 (--ensemble none)")
+    ap.add_argument("--ensemble", default="none", choices=E.METHODS,
+                    help="none (default): execute --act-steps of each chunk, then call again. adaptive: CogACT's "
+                         "adaptive ensemble; vote: VOTE's ensemble voting (ensemble.py); both call every "
+                         "--query-every steps and blend the predictions of the kept chunks for each step")
+    ap.add_argument("--query-every", type=int, default=1, help="with --ensemble: steps between policy calls (1-4)")
+    ap.add_argument("--ensemble-horizon", type=int, default=None,
+                    help="chunks blended per step, the newest counted (default: adaptive 7, vote 8)")
+    ap.add_argument("--alpha", type=float, default=None, help="adaptive: the temperature on the cosine (default 0.1)")
+    ap.add_argument("--vote-tau", type=float, default=None, help="vote: the cosine threshold of the majority (default 0.5)")
     ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
                     help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
     ap.add_argument("--max-gif-kb", type=int, default=S.SHARE_GIF_BYTES // 1000)
@@ -280,6 +365,7 @@ def main():
         args.tasks, args.clip, args.no_page = list(wins), "best", True
         args.state_start, args.states = min(min(v) for v in wins.values()), 1
     check_suite(args)
+    ens = check_ensemble(args)
     import cv2
     cv2.setNumThreads(1)
 
@@ -303,6 +389,8 @@ def main():
     if args.suite == "practice":
         kind = "probe" if args.probe else f"practice-{P.split_of(args.state_start)}"
     tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + ("-dry-run" if args.dry_run else "")
+    if ens is not None:   # its own folder and its own run page line, next to the chunked one
+        tag += f"-{args.ensemble}" + (f"-q{args.query_every}" if args.query_every != 1 else "")
     if wins:
         tag += "-wins"
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
@@ -316,7 +404,7 @@ def main():
     meta = f"open-π1 · stage 2 · ckpt {ck} · layout {{sid}}" + (" · stand-in" if args.dry_run else "")
     print(f"== stage-2 sim eval | run {args.run_id} | {info['ckpt']} step {step} | server {info['device']} "
           f"{info['precision']}, warm call {info.get('warm_call_ms')} ms | {len(args.tasks)} tasks x {len(states)} "
-          f"layouts x seeds {args.seeds} | act {args.act_steps} of 8 | {info['flow_steps']} flow steps | {sim_name} | "
+          f"layouts x seeds {args.seeds} | {ensemble_label(args)} | {info['flow_steps']} flow steps | {sim_name} | "
           f"out {out}", flush=True)
 
     episodes, clips, task_meta, best = [], [], {}, {}
@@ -331,7 +419,7 @@ def main():
         for seed in args.seeds:
             for sid in (wins[task] if wins else states):
                 t0 = time.time()
-                rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps)
+                rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps, ens, args.query_every)
                 rec["suite"] = args.suite
                 if args.suite == "practice":
                     rec["task_class"], rec["split"] = P.REGISTRY[task]["cls"], P.split_of(sid)
@@ -378,6 +466,15 @@ def main():
     summary["nonfinite_calls"] = int(sum(e["nonfinite_calls"] for e in episodes))
     summary["weights"] = info.get("weights", "raw")
     summary["grasp"] = grasp_summary(episodes, args.tasks)
+    summary.update(ensemble_record(args, episodes))
+    if ens is not None:
+        summary["protocol"]["executed_per_chunk"] = None
+        summary["protocol"]["blending"] = (
+            f"{args.ensemble} ensemble (ensemble.py): a call every {args.query_every} step(s); each step's arm "
+            f"action blended from the newest {args.ensemble_horizon} chunks that cover it ("
+            + (f"weights exp({args.alpha} x cosine to the newest), CogACT" if args.ensemble == "adaptive" else
+               f"mean of the majority split at cosine {args.vote_tau} to the newest, VOTE")
+            + f"); gripper: {E.GRIPPER_RULE}")
     summary["suite"] = args.suite
     if wins:
         summary["replay_of"] = args.replay_wins.parent.name
