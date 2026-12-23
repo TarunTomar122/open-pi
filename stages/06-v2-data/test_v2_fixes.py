@@ -391,6 +391,7 @@ def test_steps_and_tags():
     assert m.tolist() == [True] * 5 + [False] * 3 and np.allclose(a[5:], a[4])
     assert fr.horizon == 5 and fr.fast_steps == 8 and {fr.tag[e] for e in fr.ep_start} == {"google_robot"}
     assert {bz.tag[e] for e in bz.ep_start} == {"google_robot"} and {df.tag[e] for e in df.ep_start} == {"franka"}
+    assert {dr.tag[e] for e in dr.ep_start} == {"franka"}
     fm = FakeMulti(["google_robot", "google_robot_fractal", "google_robot_bcz", "franka_droid"])
     V2Source(fr, fast=fm).codes_at(0)
     assert fm.seen[-1] == ((8, 7), "google_robot")
