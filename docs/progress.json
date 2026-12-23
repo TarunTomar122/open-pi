@@ -528,8 +528,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "official SimplerEnv score at step 5,000: 8% (spoon 25%, carrot 8%, stack and eggplant 0%), 15% with adaptive action ensembling; step 9,250 now, step 10,000 due about 16:00 on 23 Dec",
-            "progress": 0.31,
+            "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; on to 30,000, next check at 15,000 about 09:30 on 24 Dec",
+            "progress": 0.34,
             "name": "2b · learn to act"
           },
           {
@@ -825,8 +825,8 @@
       {
         "name": "New robot sets",
         "status": "now",
-        "note": "Stanford Hydra (9.5 h), FMB (26 h) and MolmoAct Tabletop (7 h) are packed, filtered and public; MolmoAct Household, ArmnetBench and RoboArena next, plus optional wrist-camera views; 6,644 SO-100 episodes now carry Ai2's checked task text",
-        "progress": 0.5
+        "note": "all six are packed and filtered: Stanford Hydra (9.5 h), FMB (26 h), MolmoAct Tabletop (7 h) and Household (18 h), ArmnetBench (3.5 h of wins, 11 h of failures) and RoboArena (64 h of failures for the value expert); all public on Hugging Face but MolmoAct Household, which follows its wrist views; 6,644 SO-100 episodes now carry Ai2's checked task text",
+        "progress": 0.9
       },
       {
         "name": "Wrist-camera views",
