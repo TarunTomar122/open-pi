@@ -213,7 +213,10 @@ def eef_episode(n, still_start=0, still_end=0, text=TEXT, grip=True, **kw):
     g = np.where(np.arange(n) < n // 2, 1.0, 0.0) if grip else np.ones(n)
     S = np.c_[x, np.zeros((n, 5)), g]
     A = np.c_[np.r_[np.diff(S[:, :6], axis=0), np.zeros((1, 6))], g]
-    return episode(n, S, A, text=text, robot="franka", fps=15.0, step=3, **kw)
+    kw.setdefault("robot", "franka")
+    kw.setdefault("fps", 15.0)
+    kw.setdefault("step", 3)
+    return episode(n, S, A, text=text, **kw)
 
 
 def filter_stores() -> Path:
@@ -364,6 +367,54 @@ def test_fast_guard():
     mix, _ = guard_mix(long, bridge_fast=object(), root=root)
     lines, problems = mix.fast_report(long, n=4)
     assert problems == ["droid has no FAST codes"] and any("0.0% of 4" in x for x in lines), (problems, lines)
+
+
+# ---------- task 4a, 4b: Fractal's valid steps, tags per source ----------
+def steps_store() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="opi-steps-"))
+    make_store(root, "fractal", [eef_episode(30, robot="google_robot", fps=3.0, step=1) for _ in range(3)])
+    make_store(root, "bc_z", [eef_episode(30, robot="google_robot", fps=10.0, step=2) for _ in range(3)])
+    make_store(root, "droid", [eef_episode(30) for _ in range(3)])
+    make_store(root, "droid_fail", [eef_episode(30, success=False) for _ in range(2)])
+    return root
+
+
+def test_steps_and_tags():
+    import v2_frames as F
+    from v2_frames import V2Frames, V2Source
+    root = steps_store()
+    q = lambda name, **kw: V2Frames(name, "train", root=root, options=opts(**kw))
+    with redirect_stdout(io.StringIO()):
+        fr, bz, dr, df = q("fractal"), q("bc_z"), q("droid"), q("droid_fail")
+    # the valid-step mask: Fractal's chunk is 5 steps, the rest padding the flow and ViT losses skip
+    a, m = fr.chunk(0)
+    assert m.tolist() == [True] * 5 + [False] * 3 and np.allclose(a[5:], a[4])
+    assert fr.horizon == 5 and fr.fast_steps == 8 and {fr.tag[e] for e in fr.ep_start} == {"google_robot"}
+    assert {bz.tag[e] for e in bz.ep_start} == {"google_robot"} and {df.tag[e] for e in df.ep_start} == {"franka"}
+    fm = FakeMulti(["google_robot", "google_robot_fractal", "google_robot_bcz", "franka_droid"])
+    V2Source(fr, fast=fm).codes_at(0)
+    assert fm.seen[-1] == ((8, 7), "google_robot")
+    with redirect_stdout(io.StringIO()):
+        fr2 = q("fractal", tags="split", fast_steps="valid")
+        bz2, dr2 = q("bc_z", tags="split", fast_steps="valid"), q("droid", tags="split")
+        df2 = q("droid_fail", tags="split")
+    assert {fr2.tag[e] for e in fr2.ep_start} == {"google_robot_fractal"} and fr2.fast_steps == 5
+    assert {bz2.tag[e] for e in bz2.ep_start} == {"google_robot_bcz"} and bz2.fast_steps == 8
+    assert {dr2.tag[e] for e in dr2.ep_start} == {df2.tag[e] for e in df2.ep_start} == {"franka_droid"}
+    V2Source(fr2, fast=fm).codes_at(0)
+    assert fm.seen[-1] == ((5, 7), "google_robot_fractal")
+    s = V2Source(fr2, fast=fm).get(0)
+    assert s["embodiment"] == "google_robot_fractal" and s["value"]["key"] == "google_robot_fractal/fractal"
+    assert V2Source(df2).get(0)["value"]["key"] == V2Source(dr2).get(0)["value"]["key"] == "franka_droid/droid"
+    # chunks() for fast_refit.py, under the same options
+    with redirect_stdout(io.StringIO()):
+        out = F.chunks("train", n=20, root=root, options=opts(tags="split", fast_steps="valid"))
+        assert out["google_robot_fractal"].shape == (20, 5, 7) and out["google_robot_bcz"].shape == (20, 8, 7)
+        try:
+            F.chunks("train", n=20, root=root, options=opts(fast_steps="valid"))
+            raise AssertionError("valid steps under a shared tag were accepted")
+        except ValueError as e:
+            assert "OPI_V2_TAGS=split" in str(e)
 
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None

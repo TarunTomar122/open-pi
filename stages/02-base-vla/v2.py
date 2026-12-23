@@ -46,7 +46,11 @@ N_BINS = 201                # return bins on [-1, 0] (pi*0.6)
 # time to go: the TD step (one re-plan of 4 actions at 5 Hz), the return scale and the failure penalty.
 VALUE_STEP_S, VALUE_SCALE_S, FAIL_PENALTY_S = 0.8, 50.0, 25.0
 EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka": "franka", "so100": "so100",
-                   "so101": "so101"}
+                   "so101": "so101",
+                   # one tag per source and rate (the v2 loader's OPI_V2_TAGS=split, sources.SPLIT_TAGS)
+                   "google_robot_fractal": "google robot fractal 3hz", "google_robot_bcz": "google robot bc-z",
+                   "franka_taco": "franka taco play", "franka_droid": "franka droid"}
+TAG_CAP = 16                # tokens of "Robot: <tag>\n"; every tag above fits (8 cut the longer split tags)
 # Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
 CAPS = dict(memory=240, effort=12, think=160, subtask=24, motion=100)
 REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5)
@@ -496,7 +500,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
     ids = [p.start_id] + [p.pad_id] * n_img + [p.end_id]
     kind = [V.KIND_TEXT] + [V.KIND_IMAGE] * n_img + [V.KIND_TEXT]
     tag = EMBODIMENT_TAGS.get(raw.get("embodiment", "widowx"), str(raw.get("embodiment", "")).replace("_", " "))
-    head = p.ids(f"Robot: {tag}\n")[:8] + p.ids(f"Task: {raw['instruction']}\n")[:B.TASK_CAP]
+    head = p.ids(f"Robot: {tag}\n")[:TAG_CAP] + p.ids(f"Task: {raw['instruction']}\n")[:B.TASK_CAP]
     ids += head + [p.pad_id]
     kind += [V.KIND_TEXT] * len(head) + [V.KIND_STATE]
     tgt = [-100] * len(ids)

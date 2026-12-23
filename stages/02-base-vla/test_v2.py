@@ -836,6 +836,12 @@ def test_multirobot():
     b = W.collate(exs)
     assert b["actions"].shape[-1] == 32 and b["action_dim_mask"].sum(1).tolist() == [7, 6]
     assert "Robot: so100\nTask:" in p.tok.decode(exs[1]["ids"]) and "Robot: widowx\nTask:" in p.tok.decode(exs[0]["ids"])
+    # every tag's prompt fits whole (the split tags of the v2 loader too); the first five fit the
+    # earlier cap of 8 tokens, so their sequences are as before
+    lens = {k: len(p.ids(f"Robot: {t}\n")) for k, t in W.EMBODIMENT_TAGS.items()}
+    assert max(lens.values()) <= W.TAG_CAP and all(lens[k] <= 8 for k in ("widowx", "google_robot", "franka", "so100", "so101")), lens
+    for k, t in W.EMBODIMENT_TAGS.items():
+        assert f"Robot: {t}\nTask:" in p.tok.decode(W.v2_example(p, dict(r7, embodiment=k), S_ALL, None)["ids"]), k
     g = lambda: torch.Generator().manual_seed(1)
     with torch.no_grad():
         o = m.robot_loss  # noqa: F841  (the v1 path is not used for v2 batches)

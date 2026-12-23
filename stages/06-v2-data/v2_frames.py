@@ -60,7 +60,7 @@ sys.path.insert(0, str(HERE))
 from convert import GRIPPER_ACTION, GRIPPER_STATE, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
-                     label_mode, manifest_rows, set_camera)
+                     label_mode, manifest_rows, set_camera, tag_of)
 
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
 FUTURE_SECONDS = (1, 2)
@@ -269,6 +269,12 @@ class V2Frames:
         eps = et["episode"].to_numpy().tolist()
         col = lambda name: dict(zip(eps, et[name].to_pylist()))
         self.instructions, stats_key, self.tag = col("instructions"), col("stats_key"), col("tag")
+        if self.opts.tags == "split":                 # one tag per source and rate (sources.SPLIT_TAGS)
+            robot = col("robot") if "robot" in et.column_names else {}
+            self.tag = {e: tag_of(source, robot.get(e) or "", split=True) for e in eps}
+        # The chunk steps FAST encodes: all 8, or with OPI_V2_FAST_STEPS=valid only the source's own
+        # horizon (Fractal: 5 steps of 0.33 s; the rest are padding the flow loss already skips).
+        self.fast_steps = self.horizon if self.opts.fast_steps == "valid" else self.chunk_len
         fps, step = col("fps"), col("step")
         # Stores packed before 21 December have no success column: every episode was a success then.
         self.success = col("success") if "success" in et.column_names else {e: True for e in eps}
@@ -482,8 +488,9 @@ def is_multi(fast) -> bool:
 
 
 def fast_codes(fast, chunk: np.ndarray, robot: str, dim_mask: np.ndarray):
-    """FAST codes of one chunk from the refit tokenizer, at the robot's own width (its used slots),
-    as fast_refit.py fits them; None if there is no refit tokenizer or it does not know the robot."""
+    """FAST codes of one chunk from the refit tokenizer, at the robot's own width (its used slots)
+    and the steps given (8, or the source's horizon with OPI_V2_FAST_STEPS=valid), as fast_refit.py
+    fits them; None if there is no refit tokenizer or it does not know the robot."""
     if not is_multi(fast) or robot not in fast.manifest.get("robots", {}):
         return None
     return fast.encode(np.asarray(chunk)[:, dim_mask], robot)
@@ -521,7 +528,7 @@ class V2Source:
         return i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
 
     def _codes(self, actions, robot, dim_mask):
-        return fast_codes(self.fast, actions, robot, dim_mask) if self.fast else None
+        return fast_codes(self.fast, np.asarray(actions)[: self.f.fast_steps], robot, dim_mask) if self.fast else None
 
     def codes_at(self, i: int):
         """FAST codes of sample i's chunk without reading any picture (the start-up coverage check)."""
@@ -757,12 +764,14 @@ def source_finish(split, args=None, fast=None, augment=None, latents=None):
     return build_mix(split, args, fast, augment, latents, weights=with_failures(FINISH_MIX, FAILURE_MIX_FINISH))
 
 
-def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None):
-    """For stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks: {robot tag: float32 [N, 8, D]}
+def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None):
+    """For stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks: {robot tag: float32 [N, T, D]}
     normalised action chunks of split, D the robot's own width (its used slots: 7, or 6 for SO-100
-    and SO-101). Within a tag the sources are drawn by their mix share; Bridge (widowx) comes from
-    v1's BridgeFrames when its store exists. Steps past an episode's end repeat the last action, as
-    in training."""
+    and SO-101), T = 8, or the source's horizon with OPI_V2_FAST_STEPS=valid (Fractal: 5; its tag
+    must then be its own, OPI_V2_TAGS=split). Within a tag the sources are drawn by their mix share;
+    Bridge (widowx) comes from v1's BridgeFrames when its store exists. Steps past an episode's end
+    repeat the last action, as in training. The load-time options (load_options.py) apply as in
+    training: filters, calibration, tags, relative targets, idle chunks left out."""
     rng = np.random.default_rng((seed, 31, 0 if split == "train" else 1))
     root = Path(root) if root is not None else store_root(None if data_root is None else
                                                           type("A", (), {"data_root": data_root})())
@@ -772,13 +781,13 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
         if src.kind == "bridge" or src.role != "bc" or not (root / name / "meta" / "stats.json").exists():
             continue                                  # failures do not shape the tokenizer
         try:
-            fr = V2Frames(name, split, root=root)
+            fr = V2Frames(name, split, root=root, options=options)
         except ValueError:
             continue
         tags = np.array([fr.tag[int(e)] for e in fr.ep])
         for tag in np.unique(tags):
             rows = np.flatnonzero(tags == tag)
-            pools.setdefault(str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.dim_mask))
+            pools.setdefault(str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.dim_mask, fr.fast_steps))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames
@@ -789,17 +798,20 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             idx = np.arange(j, j + bf.chunk_len)
             a = bf.action[s + np.minimum(idx, L - 1)]
             return (bf.norm.action(a) if bf.norm is not None else a).astype(np.float32), idx < L
-        pools["widowx"] = [(1.0, bridge_chunk, np.arange(len(bf)), np.ones(7, bool))]
+        pools["widowx"] = [(1.0, bridge_chunk, np.arange(len(bf)), np.ones(7, bool), bf.chunk_len)]
     except Exception as e:                            # no Bridge store here (a laptop test)
         print(f"chunks: Bridge left out ({type(e).__name__})", flush=True)
     out = {}
     for tag, parts in pools.items():
+        steps = {x[4] for x in parts}
+        if len(steps) > 1:
+            raise ValueError(f"tag {tag}: sources with {sorted(steps)} FAST steps share it; set OPI_V2_TAGS=split")
         p = np.array([x[0] for x in parts], np.float64)
         which = rng.choice(len(parts), n, p=p / p.sum())
         got = []
         for k, cnt in zip(*np.unique(which, return_counts=True)):
-            _, fn, rows, dm = parts[k]
+            _, fn, rows, dm, T = parts[k]
             for i in rows[rng.integers(0, len(rows), cnt)]:
-                got.append(fn(int(i))[0][:, dm])
+                got.append(fn(int(i))[0][:T, dm])
         out[tag] = np.stack(got).astype(np.float32)
     return out
