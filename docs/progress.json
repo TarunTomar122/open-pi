@@ -815,7 +815,7 @@
       {
         "name": "Six robot sets packed",
         "status": "done",
-        "note": "DROID, Fractal, BC-Z, Taco Play and two SO-100 sets, about 15M frames beside Bridge"
+        "note": "DROID, Fractal, BC-Z, Taco Play and two SO-100 sets, about 15M frames beside Bridge; all backed up on Hugging Face"
       },
       {
         "name": "Automatic filters and calibration checks",
@@ -827,6 +827,12 @@
         "status": "now",
         "note": "Stanford Hydra (9.5 h), FMB (26 h) and MolmoAct Tabletop (7 h) are packed, filtered and public; MolmoAct Household, ArmnetBench and RoboArena next, plus optional wrist-camera views; 6,644 SO-100 episodes now carry Ai2's checked task text",
         "progress": 0.5
+      },
+      {
+        "name": "Wrist-camera views",
+        "status": "now",
+        "progress": 0.6,
+        "note": "optional second camera for the robots that have one; the model and loader are built and tested, DROID's wrist views (6.6M frames) and 3,186 newly packed DROID failures are done and public, the rest are packing"
       },
       {
         "name": "Video check with Ivy",
