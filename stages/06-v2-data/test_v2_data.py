@@ -416,8 +416,9 @@ def test_weights():
 
 # ---------- gripper and labels: a small synthetic community store ----------
 def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], source="so100_v3",
-                    robot="so101_follower", gripper_state=None, cameras: dict[str, str] | None = None) -> Path:
-    """A packed-store layout without frames: each set one training episode whose state and action
+                    robot="so101_follower", gripper_state=None, cameras: dict[str, str] | None = None,
+                    val_robots: dict[str, str] | None = None) -> Path:
+    """A packed-store layout without frames: one episode per set (train unless listed in val_robots). State and action
     gripper follow the given values, the arm slots a ramp. cameras: set -> camera key in episodes.parquet
     (none: no camera column, as in a store packed before the camera check)."""
     import pyarrow as pa
@@ -428,6 +429,7 @@ def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], s
     (d / "meta").mkdir(parents=True)
     (d / "data").mkdir()
     eps, rows = [], dict(episode=[], row=[], state=[], action=[], jpeg_offset=[], jpeg_size=[])
+    val_robots = val_robots or {}
     for k, (name, g) in enumerate(sets.items()):
         n = len(g)
         arm = np.linspace(-50, 50, n)[:, None] * np.ones((1, 5)) + k
@@ -439,8 +441,10 @@ def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], s
             rows["action"].append(st[r])
             rows["jpeg_offset"].append(0)
             rows["jpeg_size"].append(1)
-        eps.append(dict(episode=k, set=name, robot=robot, tag="so101", src_episode=0, length=6 * n, fps=30.0, step=6,
-                        n_rows=n, shard=0, split="train", stats_key=f"{source}/{name}",
+        val = name in val_robots
+        eps.append(dict(episode=k, set=name, robot=val_robots.get(name, robot), tag="so101",
+                        src_episode=0, length=6 * n, fps=30.0, step=6,
+                        n_rows=n, shard=0, split="val" if val else "train", stats_key=f"{source}/{name}",
                         instruction=instructions[name], instructions=[instructions[name]],
                         **({"camera": cameras[name]} if cameras else {})))
     vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), 7)
@@ -455,6 +459,31 @@ def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], s
     json.dump(info, open(d / "meta" / "info.json", "w"))
     stats_v2.build(d)
     return root
+
+
+def test_val_only_stats():
+    from v2_frames import V2Frames, build_mix
+    source, robot = "so100_v3", "so101_follower"
+    instructions = dict.fromkeys(["a/train", "b/val"], "Pick up the cube and put it in the box.")
+
+    def store(value, val_robot=robot):
+        sets = {"a/train": np.arange(600), "b/val": np.full(30, value)}
+        return synthetic_store(sets, instructions, val_robots={"b/val": val_robot})
+
+    root = store(10)
+    frames = V2Frames(source, "val", root=root)
+    mix = build_mix("val", root=root, bridge=False, weights={source: 1})
+    assert len(frames) == len(mix) == 30
+    stats = json.loads((root / source / "meta/stats.json").read_text())
+    assert stats["fallback"][f"{source}/b/val"] == f"{source}:{robot}"
+    assert stats["keys"][f"{source}:{robot}"]["rows"] == 600
+    assert stats == json.loads((store(1e12) / source / "meta/stats.json").read_text())
+
+    try:
+        store(10, "so100_follower")
+        raise AssertionError("used another robot's training rows")
+    except ValueError as e:
+        assert "so100_follower" in str(e)
 
 
 def test_gripper():

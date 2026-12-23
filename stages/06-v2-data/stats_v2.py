@@ -98,12 +98,11 @@ def build(store: Path) -> dict:
             m = keys == k
             by_key.setdefault(k, []).append((S[m], A[m]))
     if not by_key:
-        raise SystemExit(f"{store}: no training rows")
+        raise ValueError(f"{store}: no training rows")
     pooled_S = np.concatenate([s for v in by_key.values() for s, _ in v])
     pooled_A = np.concatenate([a for v in by_key.values() for _, a in v])
     source = info["source"]
     entries = {source: entry(pooled_S, pooled_A, angles)}
-    fallback = {}
     by_robot: dict[str, list] = {}
     for k, parts in sorted(by_key.items()):
         if k == source:
@@ -113,8 +112,14 @@ def build(store: Path) -> dict:
         A = np.concatenate([a for _, a in parts])
         if len(S) >= MIN_ROWS:
             entries[k] = entry(S, A, angles)
-        else:
-            fallback[k] = f"{source}:{robot_of[k]}"
+    # Include sets with no training episodes, without adding their rows to the pools.
+    fallback = {}
+    for k, robot in robot_of.items():
+        if k not in entries:
+            rk = f"{source}:{robot}"
+            if rk not in by_robot:
+                raise ValueError(f"{k}: no training rows for robot {robot}")
+            fallback[k] = rk
     for rk, parts in by_robot.items():                # pooled per robot type: small sets, still grippers
         entries[rk] = entry(np.concatenate([s for s, _ in parts]), np.concatenate([a for _, a in parts]), angles)
     static = {}
