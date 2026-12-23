@@ -870,6 +870,11 @@ def parse_args(argv=None):
                     help="auto: float16 on a GPU, as P8 made the Bridge cache; float32 on the CPU")
     vg.add_argument("--video-encode-chunk", type=int, default=8,
                     help="frames per encoder call; bounds its working memory (about 0.4 GB a frame in float16)")
+    vg.add_argument("--latent-stats", default=None, choices=["bridge", "per_source"],
+                    help="the statistics the frame-borne sources' latents are normalised with: per_source = each "
+                         "source's own (its store's meta/latent_stats.json, source_latent_stats.py; Bridge keeps the "
+                         "latent cache's, as in stage 3), bridge = the latent cache's for every source (before 24 Dec). "
+                         "Default per_source with --recipe v2, else bridge")
     vg.add_argument("--latent-check-frames", type=int, default=64,
                     help="at start, encode this many frames per source and compare their latent statistics with the "
                          "training ones (0 = off)")
@@ -997,6 +1002,8 @@ def parse_args(argv=None):
                 setattr(a, k, v)
     if a.video_all is None:
         a.video_all = 0
+    if a.latent_stats is None:
+        a.latent_stats = "per_source" if a.recipe == "v2" and a.stage == "2b" else "bridge"
     for k in ("value_clip", "instruction_dropout", "action_negatives"):      # off outside --recipe v2
         if getattr(a, k) is None:
             setattr(a, k, 0.0)
@@ -1102,6 +1109,45 @@ def main(argv=None):
         dist.close()
 
 
+def settle_latent_stats(a, src, vsrc, on, enc_id, was_args=None):
+    """--latent-stats per_source: every frame-borne source of the train and validation mixes must have
+    its own statistics (meta/latent_stats.json from source_latent_stats.py) made by this run's encoder.
+    A missing or mismatched file stops the run, or with --smoke falls back to the training statistics
+    with a warning. The statistics used go into the run's arguments (a.latent_stats_used, so into every
+    checkpoint) and a resume with others is refused. Returns {source: (mean, std)}."""
+    import hashlib
+    own, bad = {}, []
+    for mix in (src, vsrc):
+        for name, s_ in zip(getattr(mix, "names", []), getattr(mix, "sets", [])):
+            if name not in on:
+                continue
+            info = getattr(s_, "latent_info", None)
+            why = (f"no meta/latent_stats.json" if info is None else
+                   f"made by {info.get('encoder')}, this run encodes with {enc_id}" if info.get("encoder") != enc_id else None)
+            if why:
+                bad.append(f"{name}: {why}")
+                s_.latent_src = None
+            elif mix is src:
+                own[name] = (np.asarray(info["mean"], np.float64), np.asarray(info["std"], np.float64))
+    bad = sorted(set(bad))
+    if bad:
+        msg = ("per-source latent statistics: " + "; ".join(bad) + ". Make them with stages/02-base-vla/"
+               "source_latent_stats.py, or train with --latent-stats bridge")
+        if not a.smoke:
+            sys.exit(msg)
+        print(f"WARNING {msg}; those sources use the training statistics (--smoke)", flush=True)
+    used = {n: hashlib.sha256(json.dumps([np.round(m, 6).tolist(), np.round(s_, 6).tolist()]).encode()).hexdigest()[:12]
+            for n, (m, s_) in sorted(own.items())}
+    if was_args is not None and "latent_stats_used" in was_args and was_args["latent_stats_used"] != used:
+        sys.exit(f"the checkpoint was made with other per-source latent statistics ({was_args['latent_stats_used']}, "
+                 f"now {used}); use a new --run-id")
+    a.latent_stats_used = used
+    for n, (m, s_) in sorted(own.items()):
+        print(f"latent statistics {n}: its own, std {s_.min():.3f}-{s_.max():.3f}, mean {m.min():.3f}-{m.max():.3f} ({used[n]})",
+              flush=True)
+    return own
+
+
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
@@ -1119,6 +1165,10 @@ def check_resume_args(a, was_args):
         for k in ("fi_ratio", "fi_warmup", "fi_cycle", "fi_draw"):
             if k in was_args and was_args[k] != getattr(a, k):
                 sys.exit(f"the checkpoint was made with {k}={was_args[k]}, not {getattr(a, k)}; use a new --run-id")
+    if a.video and a.v2_data != "bridge" and a.video_all and was_args.get("latent_stats", "bridge") != a.latent_stats:
+        # how the frame-borne sources' latents are normalised (before 24 Dec: with the cache's statistics)
+        sys.exit(f"the checkpoint was made with latent_stats={was_args.get('latent_stats', 'bridge')}, not "
+                 f"{a.latent_stats}; use a new --run-id")
     if a.video and a.v2_data != "bridge" and int(was_args.get("video_all") or 0) != int(a.video_all or 0):
         # which robot samples carry video (before 23 Dec: Bridge only)
         sys.exit(f"the checkpoint was made with video_all={was_args.get('video_all') or 0}, not {a.video_all}; "
@@ -1242,10 +1292,11 @@ def train(a, dist):
         import video_encoder as VE
         venc = VE.VideoEncoder(a.video_encoder if a.video_encoder != "auto" else ("tiny" if a.tiny else "wan"), device,
                                paths=paths, dtype=a.video_encoder_dtype, chunk=a.video_encode_chunk)
-    step, ema_state = 0, None
+    step, ema_state, was_args = 0, None, None
     if resume and dist.on:
         meta, ck, first = MG.load(shard_dir, dist)
         check_resume_args(a, meta["args"])
+        was_args = meta["args"]
         MG.load_local(vla, {**{k: first["model"][k] for k in MG.table_keys(vla)}, **ck["model"]})
         MG.load_optimizer(opt, ck["opt"])
         gen.set_state(ck["gen"])
@@ -1267,6 +1318,7 @@ def train(a, dist):
     elif resume:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False, mmap=True)
         check_resume_args(a, ck["args"])
+        was_args = ck["args"]
         V.load_weights(vla, ck["model"])
         ema_state = ck.get("eval_ema")
         set_trainable(vla, groups, table, sched, ck["step"])
@@ -1385,13 +1437,17 @@ def train(a, dist):
         train_frames = getattr(src, "f", tf_)
         if venc is not None:
             on = [n for n, s_ in zip(getattr(src, "names", []), getattr(src, "sets", [])) if getattr(s_, "video", "") == "frames"]
+            own = settle_latent_stats(a, src, vsrc, on, VE.encoder_id(venc), was_args) if a.latent_stats == "per_source" else {}
             print(f"video targets: Bridge from the latent cache; {', '.join(on) or 'no other source'} as frames, encoded in "
                   f"each step by {venc.describe()}, outside the model (no gradient, no optimiser state, not sharded); "
-                  f"normalised with the training statistics, as Bridge's", flush=True)
+                  + ("normalised with the training statistics, as Bridge's" if not own else
+                     f"normalised with each source's own statistics ({', '.join(sorted(own))}; Bridge with the cache's)"),
+                  flush=True)
             if a.latent_check_frames > 0 and on and dist.main:
                 sets = {n: s_ for n, s_ in zip(src.names, src.sets) if n in on}
                 lines, warns = VE.latent_check(venc, sets, vla.video.lat_mean.float().cpu().numpy(),
-                                               vla.video.lat_std.float().cpu().numpy(), n=a.latent_check_frames, seed=a.seed)
+                                               vla.video.lat_std.float().cpu().numpy(), n=a.latent_check_frames, seed=a.seed,
+                                               own=own)
                 print("\n".join(lines) + "".join(f"\nWARNING {w}" for w in warns), flush=True)
                 venc.frames, venc.seconds = 0, 0.0
         print(f"v2: {len(src):,} robot training samples from {a.v2_data}; history {a.history} x {a.history_tokens} tokens "
@@ -1738,7 +1794,7 @@ def train(a, dist):
                 for b in rb:
                     b = to_device(b, device)
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
-                        b = W.encode_video(b, venc)
+                        b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     with amp:
                         if v2t is not None:
                             o = v2t.robot_loss(b, gen, step, train_vision=vision_on, vit=use_vit,

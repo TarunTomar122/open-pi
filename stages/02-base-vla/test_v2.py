@@ -56,6 +56,9 @@ Tests:
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
                   FrameSkip's sampler (the same pairs before the warm-up, kept frames after, resumable)
                   and train.py --frame-importance on Bridge, stopped and resumed
+  latent stats    per-source Wan latent statistics (--latent-stats per_source): the map, the script, the
+                  loader's video_stats, encode_video, the start-up check against each source's own, the
+                  refusals (missing, another encoder, a resume with others); bridge = the old run
   serving v2      sim_server.py on a v2 checkpoint: the training sample and v2.act's chunk; Best-of-N;
                   guidance; the reasoning cadence; sim_client's frame buffer over HTTP; v1 refuses
                   the v2 flags
@@ -1031,7 +1034,7 @@ def test_v2_old_behaviour():
             os.symlink(V.REPO / d, ref / d)
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
-               "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0"]
+               "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -1345,7 +1348,7 @@ def test_expert_width():
     assert o.expert_width is None and o.expert_mlp is None and V.expert_settings(o) is None
     assert (o.value_clip, o.instruction_dropout, o.action_negatives) == (0.0, 0.0, 0.0)
     w = T.parse_args(["--stage", "2b", "--recipe", "v2", "--init", "none", "--expert-width", "1024", "--expert-mlp", "3072",
-                      "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0"])
+                      "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge"])
     assert (w.expert_width, w.expert_mlp, w.value_clip, w.instruction_dropout, w.action_negatives) == (1024, 3072, 0, 0, 0)
     t1 = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S_ALL)
     t2 = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S_ALL, expert=dict(width=1280, mlp=3840))
@@ -1469,6 +1472,16 @@ def test_action_negatives():
     with torch.no_grad():
         o = pr.robot_loss(b, torch.Generator().manual_seed(1), step=5)
     assert o.get("neg_n") == 3.0, {k: v for k, v in o.items() if "neg" in k}
+    # under bfloat16 autocast, as on a GPU (the TD target's fix of 23 Dec, v2.project): the negatives'
+    # Q logits come out in bfloat16, their targets stay float32, and the whole value loss is finite
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        negb = W.negatives(b)
+        vlb, qlb, evb, _ = W.value_pass(m, b, emb, pr.ema if hasattr(pr, "ema") else None, negb)
+        ob = W.value_loss(b, vlb, qlb, evb, None, negb)
+    assert torch.isfinite(ob["value_sum"]) and ob["neg_n"] == 3.0 and ob["value_sum"].dtype == torch.float32
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        ob2 = pr.robot_loss(b, torch.Generator().manual_seed(1), step=5)
+    assert torch.isfinite(torch.as_tensor(ob2["value_sum"])) and ob2.get("neg_n") == 3.0
     return dict(pick_share=round(share, 3), neg_q_gap=round(o_neg["neg_gap_sum"] / 3, 4))
 
 
@@ -1554,6 +1567,140 @@ def test_frame_importance_sampler():
         return dict(kept=info["kept"], keyframes=info["reasoning_keyframes"], step6=a[6]["loss"])
     finally:
         path.unlink(missing_ok=True)
+
+
+# ---------- per-source latent statistics (V2.md, section 5c; 24 Dec) ----------
+def test_latent_stats_per_source():
+    """--latent-stats per_source: map_latents puts a source's latents where the model's normalisation
+    gives (z - its mean) / its std; source_latent_stats.py writes each frame-borne store's
+    statistics with the run's encoder; the loader attaches them (video_stats) and encode_video maps
+    those rows only (rows without them, and Bridge's cached latents, as before, bit for bit); the
+    start-up check compares each source with its own statistics; a missing file or another encoder
+    stops a full run (a warning with --smoke); the statistics go into the checkpoint and a resume
+    with others is refused. train.py: --latent-stats bridge with the files present is the run of
+    before bit for bit (the same as per_source without files under --smoke); per_source trains,
+    and a stop and resume gives the same losses."""
+    import types
+    import source_latent_stats as SLS
+    import train as T
+    import video_encoder as VE
+    smoke_data.make_v2_root(DATA)
+    root = DATA / "datasets" / "v2"
+    names = [n for n in ("droid", "fractal", "so100_v1") if (root / n / "meta" / "stats.json").exists()]
+    files = [root / n / "meta" / VE.STATS_FILE for n in names]
+    for f in files:
+        f.unlink(missing_ok=True)
+    try:
+        # the map
+        g = torch.Generator().manual_seed(0)
+        z = torch.randn(6, V.LAT_C, 4, 4, generator=g) * 0.7 + 0.3
+        sm, ss = torch.rand(V.LAT_C, generator=g) - 0.5, torch.rand(V.LAT_C, generator=g) + 0.3
+        lm, ls = torch.rand(V.LAT_C, generator=g) - 0.5, torch.rand(V.LAT_C, generator=g) + 0.2
+        vp = types.SimpleNamespace(lat_mean=lm, lat_std=ls)
+        got = V.VideoParts.normalise(vp, VE.map_latents(z, sm, ss, lm, ls))
+        want = (z - sm[:, None, None]) / ss[:, None, None]
+        assert torch.allclose(got, want, atol=1e-5), float((got - want).abs().max())
+        per = VE.map_latents(z, torch.stack([sm] * 6), torch.stack([ss] * 6), lm, ls)
+        assert torch.allclose(per, VE.map_latents(z, sm, ss, lm, ls))
+        # the script and the files
+        enc = VE.VideoEncoder("tiny", "cpu")
+        assert VE.encoder_id(enc) == "tiny"
+        os.environ["OPI_V2_LABELS"] = "off"
+        for n in names:
+            path, d = SLS.write_source(n, root, enc, n=96)
+            r = VE.read_stats(path)
+            assert r["frames"] == 96 and r["encoder"] == "tiny" and (r["std"] > 0).all() and r["source"] == n
+            assert SLS.write_source(n, root, enc, n=96)[1] is None          # kept unless forced
+        # the loader: video_stats on frame-borne samples; encode_video maps those rows only
+        sys.path.insert(0, str(smoke_data.V2_DATA))
+        import v2_frames as VF
+        args = types.SimpleNamespace(video_all=1, data_root=str(DATA), latent_stats="per_source")
+        with open(os.devnull, "w") as dn:
+            import contextlib
+            with contextlib.redirect_stdout(dn):
+                mix = VF.source("train", args, latents=_CACHE.get("cache") or __import__("latents").LatentCache(
+                    paths=__import__("common").Paths(DATA)))
+                plain = VF.source("train", types.SimpleNamespace(video_all=1, data_root=str(DATA), latent_stats="bridge"),
+                                  latents=__import__("latents").LatentCache(paths=__import__("common").Paths(DATA)))
+        sets = dict(zip(mix.names, mix.sets))
+        assert all(sets[n].latent_src is not None for n in names) and getattr(sets["bridge"], "latent_src", None) is None
+        assert all(dict(zip(plain.names, plain.sets))[n].latent_src is None for n in names)
+        p = prompter()
+        S = dict(S_ALL)
+        off = {n: int(mix.offsets[k]) for k, n in enumerate(mix.names)}
+        pick = [off["bridge"], off[names[0]], off[names[0]] + 3, off[names[-1]]]
+        ex = [W.v2_example(p, mix.get(i), S, None) for i in pick]
+        exp = [W.v2_example(p, plain.get(i), S, None) for i in pick]
+        b, bp = W.collate(ex), W.collate(exp)
+        assert "video_stats" in b and "video_stats" not in bp and len(b["video_stats"]) == len(b["video_rows"])
+        stats = (torch.rand(V.LAT_C) - 0.5, torch.rand(V.LAT_C) + 0.3)
+        e1, e0 = W.encode_video(b, enc, stats), W.encode_video(bp, enc, stats)
+        rows = b["video_rows"].tolist()
+        for r in range(len(pick)):
+            if r not in rows:            # Bridge from the cache: untouched
+                assert torch.equal(e1["latents"][r], e0["latents"][r])
+        k = rows.index(1)
+        m_s, s_s = b["video_stats"][k, 0], b["video_stats"][k, 1]
+        vp = types.SimpleNamespace(lat_mean=stats[0], lat_std=stats[1])
+        want = (e0["latents"][1].float() - m_s[:, None, None]) / s_s[:, None, None]
+        assert torch.allclose(V.VideoParts.normalise(vp, e1["latents"][1]), want, atol=2e-2)     # float16 latents
+        # the start-up check against each source's own statistics
+        own = {n: (sets[n].latent_info["mean"], sets[n].latent_info["std"]) for n in names}
+        lines, warns = VE.latent_check(enc, {n: sets[n] for n in names}, stats[0].numpy(), stats[1].numpy(), n=64, own=own)
+        assert all("its own std" in x for x in lines) and not warns, (lines, warns)
+        _, warns_b = VE.latent_check(enc, {n: sets[n] for n in names}, stats[0].numpy(), stats[1].numpy(), n=64)
+        assert warns_b                                     # the made-up training statistics fit no source
+        # settle: missing, other encoder, resume
+        a = types.SimpleNamespace(smoke=False)
+        used = T.settle_latent_stats(a, mix, mix, names, "tiny")
+        assert sorted(used) == sorted(names) and sorted(a.latent_stats_used) == sorted(names)
+        for bad in ("wan@0123456789ab", None):
+            try:
+                T.settle_latent_stats(types.SimpleNamespace(smoke=False), mix, mix, names, bad or "tiny",
+                                      None if bad else dict(latent_stats_used={names[0]: "000000000000"}))
+                raise AssertionError("not refused")
+            except SystemExit as e:
+                assert ("made by tiny" in str(e)) if bad else ("other per-source latent statistics" in str(e))
+        files[0].unlink()
+        with open(os.devnull, "w") as dn:
+            import contextlib
+            with contextlib.redirect_stdout(dn):
+                mix2 = VF.source("train", args, latents=__import__("latents").LatentCache(paths=__import__("common").Paths(DATA)))
+        try:
+            T.settle_latent_stats(types.SimpleNamespace(smoke=False), mix2, mix2, names, "tiny")
+            raise AssertionError("a missing file was not refused")
+        except SystemExit as e:
+            assert "no meta/latent_stats.json" in str(e)
+        assert names[0] not in T.settle_latent_stats(types.SimpleNamespace(smoke=True), mix2, mix2, names, "tiny")
+        SLS.write_source(names[0], root, enc, n=96)
+        # train.py: bridge with the files = per_source without them (--smoke) = the old run; per_source resumes
+        page = OUT / "run-page"
+        ids = ("ls-bridge", "ls-nofiles", "ls-own", "ls-own-resumed")
+        for r in ids:
+            shutil.rmtree(OUT / r, ignore_errors=True)
+            shutil.rmtree(page / "runs" / r, ignore_errors=True)
+        base = ["--steps", "4", "--val-every", "2"]
+        _v2_loader_run(base + ["--latent-stats", "bridge"], ids[0])
+        out_own = _v2_loader_run(base, ids[2])
+        assert "normalised with each source's own statistics" in out_own and "its own std" in out_own
+        _v2_loader_run(base + ["--stop-at", "2"], ids[3])
+        out_res = _v2_loader_run(base, ids[3])
+        assert "resumed from step 2" in out_res
+        for f in files:
+            f.unlink()
+        out_none = _v2_loader_run(base, ids[1])
+        assert "WARNING per-source latent statistics" in out_none
+        mb, mn, mo, mr = (metrics(page, r) for r in ids)
+        assert mb == mn, (mb, mn)
+        assert mo == mr, (mo, mr)
+        assert any(mo[s_]["loss"].get("video") != mb[s_]["loss"].get("video") for s_ in mo if "loss" in mo[s_])
+        ck = torch.load(OUT / ids[2] / "final.pt", weights_only=False)
+        assert sorted(ck["args"]["latent_stats_used"]) == sorted(names) and ck["args"]["latent_stats"] == "per_source"
+        return dict(sources=names, video_bridge=mb[4]["loss"].get("video"), video_own=mo[4]["loss"].get("video"))
+    finally:
+        for f in files:
+            f.unlink(missing_ok=True)
+        os.environ.pop("OPI_V2_LABELS", None)
 
 
 # ---------- serving run v2 (sim_server.py, sim_client.py; V2.md, section 5d) ----------
@@ -1719,7 +1866,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
-         test_serve_v2,
+         test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_video_all_run,
          test_v1_unchanged]

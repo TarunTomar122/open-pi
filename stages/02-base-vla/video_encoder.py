@@ -125,17 +125,83 @@ def channel_stats(z) -> tuple[np.ndarray, np.ndarray]:
     return z.mean((0, 2, 3)).numpy(), z.std((0, 2, 3)).numpy()
 
 
+# ---------- per-source latent statistics (V2.md, section 5c; 24 Dec) ----------
+# Each frame-borne source's own per-channel mean and standard deviation of its encoded current
+# frames, in <store>/<source>/meta/latent_stats.json (source_latent_stats.py). With train.py
+# --latent-stats per_source a source's latents are normalised with its own numbers (map_latents);
+# Bridge keeps the latent cache's statistics, exactly as in stage 3.
+STATS_FILE = "latent_stats.json"
+STATS_VERSION = 1
+
+
+def encoder_id(encoder) -> str:
+    """What the statistics depend on: "tiny", or "wan@<the VAE's pinned revision>"."""
+    if encoder.kind == "tiny":
+        return "tiny"
+    from common import REVISIONS
+    return f"wan@{REVISIONS['Wan-AI/Wan2.1-T2V-1.3B-Diffusers'][:12]}"
+
+
+def source_stats(encoder, frames, n: int = 512, seed: int = 0, batch: int = 64) -> dict:
+    """The statistics of one source: n current frames at rows drawn at random from its training
+    split (frames: an object with __len__ and image(row), as v2_frames.V2Frames), encoded, and per
+    channel the mean and standard deviation over the frames and the 32 x 32 positions."""
+    rows = np.random.default_rng((seed, 505)).integers(0, len(frames), int(n))
+    s1, s2, cnt = np.zeros(V.LAT_C), np.zeros(V.LAT_C), 0
+    t0 = time.perf_counter()
+    for k in range(0, len(rows), batch):
+        z = encoder(torch.from_numpy(np.stack([frames.image(int(i)) for i in rows[k:k + batch]]))).double().cpu()
+        s1 += z.sum((0, 2, 3)).numpy()
+        s2 += (z ** 2).sum((0, 2, 3)).numpy()
+        cnt += z.shape[0] * z.shape[2] * z.shape[3]
+    mean = s1 / cnt
+    std = np.sqrt(np.maximum(s2 / cnt - mean ** 2, 1e-12))
+    return dict(version=STATS_VERSION, mean=[float(x) for x in mean], std=[float(x) for x in std], frames=int(len(rows)),
+                seed=int(seed), split="train", encoder=encoder_id(encoder), seconds=round(time.perf_counter() - t0, 1))
+
+
+def read_stats(path):
+    """A latent_stats.json as dict(mean, std, ...) with numpy arrays, or None if there is none."""
+    import json
+    from pathlib import Path
+    p = Path(path)
+    if not p.exists():
+        return None
+    d = json.loads(p.read_text())
+    d["mean"], d["std"] = np.asarray(d["mean"], np.float64), np.asarray(d["std"], np.float64)
+    if d["mean"].shape != (V.LAT_C,) or d["std"].shape != (V.LAT_C,) or not (d["std"] > 0).all():
+        raise ValueError(f"{p}: not {V.LAT_C} channel means and positive standard deviations")
+    return d
+
+
+def map_latents(z, src_mean, src_std, lat_mean, lat_std):
+    """Latents [N, 16, h, w] of a source with its own statistics (src_mean, src_std: [16], or [N, 16]
+    per row), put where the model's normalisation ((z - lat_mean) / lat_std, the Bridge cache's
+    numbers) gives (z - src_mean) / src_std: centred, unit-scale targets for every source, while
+    Bridge's stay exactly as they were. Computed in float32, returned in z's dtype."""
+    f = lambda t: torch.as_tensor(t, dtype=torch.float32, device=z.device)
+    sm, ss = f(src_mean), f(src_std)
+    if sm.dim() == 1:
+        sm, ss = sm[None], ss[None]
+    lm, ls = f(lat_mean)[None, :, None, None], f(lat_std)[None, :, None, None]
+    return ((z.float() - sm[:, :, None, None]) / ss[:, :, None, None] * ls + lm).to(z.dtype)
+
+
 def latent_check(encoder, sources: dict, lat_mean, lat_std, n: int = 64, seed: int = 0, ratio=(0.67, 1.5),
-                 shift: float = 0.5) -> tuple[list[str], list[str]]:
-    """The start-up check that one set of latent statistics (the Bridge cache's, as in stage 3) fits
-    every source: n frames of each source that carries video frames (its current frames, at rows
-    drawn at random), encoded, and per channel their mean and standard deviation in units of the
-    training statistics. Returns (log lines, warnings): a warning when some channel's standard
-    deviation is outside `ratio` times the training one, or its mean more than `shift` training
+                 shift: float = 0.5, own: dict | None = None) -> tuple[list[str], list[str]]:
+    """The start-up check that the latent statistics a source is normalised with fit it: n frames
+    of each source that carries video frames (its current frames, at rows drawn at random),
+    encoded, and per channel their mean and standard deviation in units of the statistics it trains
+    with: its own (own[name] = (mean, std), --latent-stats per_source) or else the training ones
+    (the Bridge cache's, as in stage 3). Returns (log lines, warnings): a warning when some channel's
+    standard deviation is outside `ratio` times that one, or its mean more than `shift` of its
     standard deviations away. sources: {name: an object with __len__ and get(i) giving video_frames}."""
-    m0, s0 = np.asarray(lat_mean, np.float64), np.asarray(lat_std, np.float64)
     lines, warns = [], []
     for name, src in sources.items():
+        mine = (own or {}).get(name)
+        m0, s0 = (np.asarray(lat_mean, np.float64), np.asarray(lat_std, np.float64)) if mine is None else \
+            (np.asarray(mine[0], np.float64), np.asarray(mine[1], np.float64))
+        which = "training" if mine is None else "its own"
         rng = np.random.default_rng((seed, 404, len(name)))
         frames = []
         for i in rng.integers(0, len(src), min(n, len(src))):
@@ -147,9 +213,9 @@ def latent_check(encoder, sources: dict, lat_mean, lat_std, n: int = 64, seed: i
         mean, std = channel_stats(encoder(torch.from_numpy(np.stack(frames))))
         r = std / s0
         d = (mean - m0) / s0
-        lines.append(f"latents {name} ({len(frames)} frames): std / training std {r.min():.2f}-{r.max():.2f}, "
-                     f"mean shift {np.abs(d).max():.2f} training std at most")
+        lines.append(f"latents {name} ({len(frames)} frames): std / {which} std {r.min():.2f}-{r.max():.2f}, "
+                     f"mean shift {np.abs(d).max():.2f} {which} std at most")
         if r.min() < ratio[0] or r.max() > ratio[1] or np.abs(d).max() > shift:
-            warns.append(f"{name}: latent statistics off the training ones (std ratio {r.min():.2f}-{r.max():.2f}, "
-                         f"mean shift up to {np.abs(d).max():.2f} std)")
+            warns.append(f"{name}: latent statistics off {'the training ones' if mine is None else 'its own'} (std ratio "
+                         f"{r.min():.2f}-{r.max():.2f}, mean shift up to {np.abs(d).max():.2f} std)")
     return lines, warns

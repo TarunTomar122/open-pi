@@ -677,6 +677,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
                       has_video=bool(raw["has_video"]))
             if ex["has_video"]:            # a sample without video is never encoded
                 ex["video_frames"] = vf
+                if raw.get("video_stats") is not None:      # the source's own latent statistics (--latent-stats)
+                    ex["video_stats"] = np.asarray(raw["video_stats"], np.float32)
         if s.get("pad_mask"):
             # which video targets fall inside the episode (False: past its end, a clamped copy of the
             # last frame); vla.video_loss weights each frame's tokens by it
@@ -761,21 +763,35 @@ def collate(samples):
     if rows:       # frames for encode_video: [n, 1 + F, H, W, 3] uint8 and their rows in the batch
         out["video_frames"] = torch.from_numpy(np.stack([samples[i]["video_frames"] for i in rows]))
         out["video_rows"] = torch.tensor(rows, dtype=torch.long)
+        if any("video_stats" in samples[i] for i in rows):      # [n, 2, 16]; NaN: the training statistics
+            nan = np.full((2, V.LAT_C), np.nan, np.float32)
+            out["video_stats"] = torch.from_numpy(np.stack([samples[i].get("video_stats", nan) for i in rows]))
     return out
 
 
-def encode_video(b, encoder):
+def encode_video(b, encoder, stats=None):
     """The latents of the samples whose video targets came as frames (collate's video_frames and
     video_rows), by the frozen encoder (video_encoder.VideoEncoder), written over their zero
     placeholders; returns the batch without the frame keys. A batch without frames comes back
-    as it is. train.py calls it on each robot micro-batch once it is on the device, before the
+    as it is. stats (lat_mean, lat_std: the model's, the Bridge cache's): rows whose source brought
+    its own latent statistics (video_stats, --latent-stats per_source) are mapped so that the
+    model's normalisation gives (z - their mean) / their std (video_encoder.map_latents). train.py calls it on each robot micro-batch once it is on the device, before the
     forward pass; no graph is made (the encoder is frozen and outside the model)."""
     if "video_frames" not in b:
         return b
     b = dict(b)
     frames, rows = b.pop("video_frames"), b.pop("video_rows")
+    own = b.pop("video_stats", None)
     n, k = frames.shape[:2]
     z = encoder(frames.reshape(n * k, *frames.shape[2:]))
+    if own is not None and stats is not None:
+        import video_encoder as VE
+        own = own.to(z.device).float()
+        ok = torch.isfinite(own).all(-1).all(-1).repeat_interleave(k)        # per encoded frame
+        if bool(ok.any()):
+            per = own.repeat_interleave(k, 0)
+            z = z.clone()
+            z[ok] = VE.map_latents(z[ok], per[ok, 0], per[ok, 1], stats[0], stats[1])
     lat = b["latents"]
     if tuple(z.shape[1:]) != tuple(lat.shape[2:]) or lat.shape[1] != k:
         raise ValueError(f"encoded latents {tuple(z.shape)} do not fit the batch's {tuple(lat.shape)}")
@@ -799,7 +815,7 @@ def head(b, n):
     keep = int(b["past_count"][:n].sum())
     out = {}
     for k, v in b.items():
-        if k in ("video_frames", "video_rows"):      # the check runs no video: nothing to encode
+        if k in ("video_frames", "video_rows", "video_stats"):      # the check runs no video: nothing to encode
             continue
         if k in ("past_images", "past_seconds"):
             out[k] = v[:keep]

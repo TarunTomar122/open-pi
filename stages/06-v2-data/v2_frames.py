@@ -85,6 +85,7 @@ from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
 FUTURE_SECONDS = (1, 2)
 LATENT_SHAPE = (3, 16, 32, 32)
+LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistics (V2Source latent_stats)
 # The recommended robot mix (shares of robot samples; docs/pilots/2026-12-21-v2-data.md, section 5),
 # and the Bridge-heavy finish (decisions.md, section 14). A missing source's share is spread over the rest.
 DEFAULT_MIX = {"bridge": 0.30, "droid": 0.22, "fractal": 0.16, "bc_z": 0.08, "taco_play": 0.04,
@@ -687,17 +688,30 @@ class V2Source:
     ($OPI_V2_VIDEO_PAST_END) gives a sample whose target falls past the episode's end no video, as
     BridgeV2Source does; "keep" trains it with the clamped frame weighted 0 (video_valid False).
     fast: the refit tokenizer (fast_refit.MultiFast) once it exists; codes are None without it.
+    latent_stats (train.py --latent-stats per_source): read the store's meta/latent_stats.json (the
+    source's own Wan latent statistics, stages/02-base-vla/source_latent_stats.py) and give every
+    sample with video frames video_stats, float32 [2, 16] (mean, std), so the model side normalises
+    its latents with them (v2.encode_video); latent_info is the file (None if there is none).
     Sample k is frame row k, or with OPI_V2_IDLE row frames.sample_rows[k] (near-still chunks left out;
     their rows still serve as past frames, and a partner that falls on one is -1)."""
 
     def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None, video: str = "zeros",
-                 past_end: str = "keep"):
+                 past_end: str = "keep", latent_stats: bool = False):
         if video not in ("zeros", "frames"):
             raise ValueError(f"video={video!r}: use zeros or frames")
         self.f, self.augment, self.latents = frames, augment, latents
         self.video, self.past_end = video, past_end
         self.fast = fast if is_multi(fast) else None
         self.rows = frames.sample_rows
+        self.latent_info, self.latent_src = None, None
+        if latent_stats and video == "frames":
+            p = frames.dir / "meta" / LATENT_STATS_FILE
+            if p.exists():
+                self.latent_info = json.loads(p.read_text())
+                self.latent_src = np.stack([np.asarray(self.latent_info["mean"], np.float32),
+                                            np.asarray(self.latent_info["std"], np.float32)])
+                if self.latent_src.shape != (2, LATENT_SHAPE[1]) or not (self.latent_src[1] > 0).all():
+                    raise ValueError(f"{p}: not {LATENT_SHAPE[1]} channel means and positive standard deviations")
         if self.rows is not None:
             self.pos_of = np.full(len(frames), -1, np.int64)
             self.pos_of[self.rows] = np.arange(len(self.rows))
@@ -772,6 +786,8 @@ class V2Source:
             s["video_frames"] = np.concatenate([current[None], fut if fut is not None else f.future_images(i)])
             s["video_valid"] = s["future_valid"].copy()
             s["has_video"] = bool(s["video_valid"].all()) or self.past_end != "drop"
+            if self.latent_src is not None:
+                s["video_stats"] = self.latent_src
         elif self.latents is not None:        # the earlier behaviour: zeros, has_video False
             s["latents"] = np.zeros((1 + len(s["future_frames"]),) + LATENT_SHAPE[1:], np.float16)
             s["has_video"] = False
@@ -984,7 +1000,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                 continue
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast,
                                      video="frames" if getattr(args, "video_all", 0) else "zeros",
-                                     past_end=opts.video_past_end)
+                                     past_end=opts.video_past_end,
+                                     latent_stats=getattr(args, "latent_stats", "bridge") == "per_source")
     w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
     mix = V2Mix(sources, w)
     if opts.describe():
