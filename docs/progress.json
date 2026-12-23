@@ -610,7 +610,7 @@
             },
             "status": "now",
             "progress": 0.17,
-            "status_note": "reached step 5,000 (the last 111 steps on a Modal H100, about twice the cluster's speed); it predicts the next frame 2.8 times better than copying it and keeps 2a's skills (picture questions 60%, boxes 76%); the official SimplerEnv test at 5,000 is running now, then on to 30,000",
+            "status_note": "official SimplerEnv score at step 5,000: 9% (spoon 17%, carrot 4%, stack 8%, eggplant 8%), against 8% for 2b at the same step, with the pilot's first stacking wins; it predicts the next frame 2.8 times better than copying it and keeps 2a's skills; next, on to 30,000",
             "name": "3 · imagine the future (video)"
           }
         ]
