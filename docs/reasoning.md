@@ -198,6 +198,8 @@ Run v2 trains reasoning on several robots. On top of the 14.2k Bridge chains, we
 
 **Endpoint behaviour.** The labeller is the same model and endpoint as Bridge's, thinking off. At 50 requests at once, the endpoint answered with plain rate-limit errors (HTTP 429, "API rate limit exceeded"). The client backs off, drops to 32 workers when 20 rate limits come within 10 minutes, and stops at once on a quota or budget error.
 
+**The full run** (23 December) labelled 4,815 of 5,000 DROID chains (96.3%) and 3,946 of 4,000 Fractal chains (98.7%) with 93M tokens in and 26M out. Every multi-part instruction got a plan of 2 to 5 steps, and no row says the gripper holds something on an open keyframe. The [pilot report](pilots/2026-12-23-reasoning-v2-pilot.md) has the numbers.
+
 **In training.** `v2_frames.build_mix` reads `derived/reason-v2/<source>/label-off/reasoning.parquet` and gives each labelled source a view of its labelled rows. Reasoning draws take 25% of robot draws by default and split by robot: 35% WidowX, 35% Franka (25% DROID, 10% Stanford Hydra, FMB and MolmoAct), 20% Google robot and 10% SO-100/101 (stages/02-base-vla/V2.md, section 2).
 
 | Part (v2 sets) | Licence |

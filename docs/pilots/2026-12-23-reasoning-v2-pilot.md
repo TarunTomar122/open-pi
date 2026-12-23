@@ -113,7 +113,34 @@ So on Fractal the hint said "closed" up to 1.3 s early. But the contradictions i
 
 We kept the note for the full run. We also stopped the check from flagging "opened again after closing".
 
-## Time and tokens for the full run
+## The full run (23 December)
+
+5,000 DROID and 4,000 Fractal chains with pilot 7's prompt, at 40 to 48 requests at once (rate limits dropped the first start to 32). The first start stopped after 1.5 hours on "too many open files": the frame reader kept one file per shard and thread. It now shares one file per shard. The run resumed from its attempts. We also stopped the check from flagging "No object held", "presses the drawer shut" and "the gripper is opening while holding the can". Restarting re-checked the stored replies and recovered 6 chains. No quota error came.
+
+| | DROID | Fractal |
+|---|---|---|
+| Valid chains | 4,815 of 5,000 (96.3%) | 3,946 of 4,000 (98.7%) |
+| Valid on the first try | 2,663 (53%) | 2,577 (64%) |
+| Rows (task steps) | 101,566 (53,798) | 82,832 (43,890) |
+| Plan steps 1 / 2 / 3 / 4 / 5 | 2,333 / 2,249 / 157 / 70 / 6 | 3,411 / 532 / 3 / 0 / 0 |
+| Multi-part instructions with 2 or more steps | 1,346 of 1,346 | 526 of 526 |
+| Task rows with the gripper open or closing | 31,760 | 25,047 |
+| Open-but-holds rows (the check) | 0 | 0 |
+| Done at the end | 4,672 (97%) | 3,877 (98%) |
+| Motion names a hint direction / says close or open | 96% / 94% | 96% / 93% |
+| Tokens in / out | 54.5M / 14.9M | 38.6M / 11.0M |
+| Tokens in / out per chain | 10.9k / 3.0k | 9.7k / 2.8k |
+
+- **Time:** about 11.3 hours in all, at about 720 chains an hour at 40 requests at once.
+- **Failures.**
+  - On DROID, most are the open-but-holds check after the repair turn. We read the measured jaws on five of them: fully open at the flagged row every time, so the text was wrong.
+  - The rest are the usual format errors: a subtask that shares no word with an open plan step, a `{name}` missing from the objects list, a think of more than 25 words.
+- **Plans.**
+  - 1,136 DROID chains whose main phrasing has one part got 2 or more steps. Most have another phrasing with two parts ("pick up the cup and put it in the bowl"), so the check counts two.
+  - 9 Fractal chains split "place X into the drawer" into a pick-up and a place. Their pick-up step names a place ("from the counter") that the next step lacks, so the merge check missed them.
+- **Loose count.** A looser regex ("hold", "carry", "grasped" on an open row, no denial) flags 726 DROID and 714 Fractal rows. In a sample of 30, none says the gripper holds something now: "Close the gripper to hold it", "hold position", "the black bowl holds five rings", or the next subtask ("Carry the apple over to the sponge").
+
+## Time and tokens for the full run (estimate before it)
 
 | | Chains | Tokens in | Tokens out |
 |---|---|---|---|
@@ -133,4 +160,4 @@ All under `derived/reason-v2/` of the data root:
 
 ## Next
 
-The full run of 5,000 DROID and 4,000 Fractal chains, started after pilot 7 with its prompt. With pilot 7's repair rate, its tokens are about 1.6 times the table above. Then its sync to Hugging Face (`hf_backup.py sync --sets reasoning-v2,reasoning-v2-runs`), and the 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed.
+The 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed (README's ready command). The labels are on Hugging Face: `open-pi-reasoning-v2` (public) and `open-pi-reasoning-v2-runs` (private).
