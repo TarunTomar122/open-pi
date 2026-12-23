@@ -609,8 +609,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.6,
-            "status_note": "step 3,000 of 5,000; action error keeps falling (chunk MSE 0.146), and it predicts the next frame 2.5 times better than copying it",
+            "progress": 0.8,
+            "status_note": "step 4,000 of 5,000; action error keeps falling (chunk MSE 0.141), and it predicts the next frame 2.7 times better than copying it",
             "name": "3 · imagine the future (video)"
           }
         ]
