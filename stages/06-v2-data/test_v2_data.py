@@ -460,7 +460,7 @@ def test_reasoning_mix():
         robot[F.REASON_ROBOT[s]] = robot.get(F.REASON_ROBOT[s], 0) + v
     assert {k: round(v, 6) for k, v in robot.items()} == {"widowx": 0.35, "franka": 0.35, "google_robot": 0.2,
                                                            "so100/so101": 0.1}
-    assert abs(rw["droid"] - 0.25) < 1e-12 and abs(rw["stanford_hydra"] + rw["fmb"] + rw["molmoact"] - 0.10) < 1e-12
+    assert abs(rw["droid"] - 0.25) < 1e-12 and abs(rw["hydra"] + rw["fmb"] + rw["molmoact_household"] + rw["molmoact_tabletop"] - 0.10) < 1e-12
     # Today's labels: Bridge, DROID and Fractal. Franka keeps its 35 (all DROID); SO-100/101's 10 is spread.
     rw = F.reason_weights(["bridge", "droid", "fractal", "so100_v1"])
     assert set(rw) == {"bridge", "droid", "fractal"}

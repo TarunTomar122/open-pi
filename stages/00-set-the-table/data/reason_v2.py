@@ -88,6 +88,8 @@ MODEL = "Qwen/Qwen3.5-397B-A17B-FP8"
 MAX_TOKENS = 14000
 TIMEOUT = 900
 TRIES = 5
+LONG_KEYFRAMES = 40              # a chain this long (or longer) gets up to three repair turns, not one:
+LONG_TRIES = 4                   # on DROID, chains of 40+ keyframes failed 12 to 21% after one repair
 WORKERS = 48
 MIN_WORKERS = 32
 MAX_WORKERS = 64
@@ -98,23 +100,29 @@ HINTS = "none"                   # no coordinate hints on the v2 sets (module no
 # Episodes to label per source, and the length window (seconds). DROID: a uniform draw; Fractal:
 # round-robin over its instructions, since its 87k episodes repeat a few hundred templated tasks.
 # The 2k Franka slice is long-horizon (the user's note, 23 December 2026): every Stanford Hydra
-# episode (about 570, about 58 s each), about 1,000 FMB multi-stage episodes (4 to 5 skills each) and
-# about 430 MolmoAct Household and Tabletop episodes. match: a regex an episode's `set` column (or,
-# where that is empty, its instruction) must contain; the values below are our guess at how the packs
-# name those subsets: check them against meta/episodes.parquet when the packs exist.
+# episode (570, 41 to 125 s), 1,000 FMB multi-stage episodes (the pack keeps only those: 4,563 of
+# them, 10 to 77 s, one per object and board) and 430 MolmoAct Household and Tabletop episodes, in
+# proportion to the two sets (7,529 and 2,959 episodes). ArmnetBench: every packed episode (915, all
+# successful; its failures are packed apart as armnetbench_fail). Source names are the store's.
+# match (optional): a regex an episode's `set` column (or, where that is empty, its instruction) must
+# contain.
 SELECT = {
     "droid": dict(n=5000, min_s=4.0, max_s=40.0, by="random"),
     "fractal": dict(n=4000, min_s=3.0, max_s=40.0, by="instruction"),
-    "stanford_hydra": dict(n=None, min_s=3.0, max_s=180.0, by="random"),
-    "fmb": dict(n=1000, min_s=3.0, max_s=180.0, by="instruction", match=r"multi"),
-    "molmoact": dict(n=430, min_s=3.0, max_s=180.0, by="instruction", match=r"household|tabletop"),
-    "armnetbench": dict(n=1000, min_s=3.0, max_s=60.0, by="instruction"),
+    "hydra": dict(n=None, min_s=3.0, max_s=180.0, by="random"),
+    "fmb": dict(n=1000, min_s=3.0, max_s=180.0, by="instruction"),
+    "molmoact_household": dict(n=310, min_s=3.0, max_s=60.0, by="instruction"),
+    "molmoact_tabletop": dict(n=120, min_s=3.0, max_s=60.0, by="instruction"),
+    "armnetbench": dict(n=None, min_s=3.0, max_s=60.0, by="instruction"),
 }
 DEFAULT_SELECT = dict(n=1000, min_s=3.0, max_s=60.0, by="instruction")
 
 # What the labeller is told about each robot (by meta/info.json's embodiment). moves: how the arm's
 # motion is put into words ("eef": x, y, z, roll, pitch, yaw in the robot's base frame; "joint":
-# SO-100 / SO-101 joint readings). jaws: the measured gripper opening is reliable enough to say that
+# SO-100 / SO-101 joint readings, in degrees: joint_min is the change that counts). open_at: the
+# scaled gripper value from which it counts as open (SO-101 opens only as far as a task needs: 13.7 of
+# 39 degrees for a ring, about 0.34; shut is about 1 degree). measured=False: the hint is the command
+# alone (SO-101's jaws stop on objects at any opening, and follow the command within a row). jaws: the measured gripper opening is reliable enough to say that
 # the jaws stopped part-way (DROID: 0 = shut, 1 = open; Fractal reads fully shut on a held can too).
 PROFILES = {
     "franka_droid": dict(
@@ -128,6 +136,21 @@ PROFILES = {
         scene="office kitchens: counters, drawers of a cabinet, cans, bottles, fruit, chips bags, sponges, bowls",
         camera="the camera is on the robot's head and looks down at the counter from behind the arm",
         moves="eef", jaws=False),
+    "franka_hydra": dict(
+        robot="a Franka Panda arm with a two-finger gripper (the Stanford HYDRA dataset)",
+        scene="a kitchen mock-up with long tasks of many steps: a Keurig coffee machine with mugs and coffee pods, "
+              "a toaster oven with bread and plates, a sink area with dishes and a dish rack",
+        camera="one fixed camera views the workspace", moves="eef", jaws=False),
+    "franka_fmb": dict(
+        robot="a Franka Panda arm with a two-finger gripper (the Functional Manipulation Benchmark)",
+        scene="a tabletop with a board that has shaped holes and coloured plastic pieces (round, square, star, arch, "
+              "hexagon and other shapes); a piece is picked up, often put down and grasped again or turned to a "
+              "new orientation, and then inserted into its hole in the board",
+        camera="a fixed camera views the table from the side", moves="eef", jaws=False),
+    "franka_molmoact": dict(
+        robot="a Franka arm with a two-finger gripper (the MolmoAct dataset)",
+        scene="homes and tabletops: drawers, doors, boxes, pillows, dishwashers, towels, toys and household objects",
+        camera="one fixed camera views the workspace", moves="eef", jaws=False),
     "franka": dict(
         robot="a Franka Panda arm with a two-finger gripper",
         scene="tabletop manipulation",
@@ -137,7 +160,7 @@ PROFILES = {
         robot="a small low-cost SO-100 or SO-101 arm with a two-finger gripper",
         scene="desks and tabletops with small objects",
         camera="one fixed camera views the desk",
-        moves="joint", jaws=False),
+        moves="joint", jaws=False, joint_min=4.0, open_at=0.15, measured=False),
 }
 
 
@@ -215,7 +238,8 @@ def joint_words(d: np.ndarray, grip_from: float, grip_to: float, min_change=0.08
     return w
 
 
-def moves_ahead(state: np.ndarray, action: np.ndarray, r: int, rate: float, kind: str) -> list[str]:
+def moves_ahead(state: np.ndarray, action: np.ndarray, r: int, rate: float, kind: str,
+                joint_min: float = 0.08) -> list[str]:
     """The motion over the next AHEAD_S seconds in two halves, each a short phrase ("forward, down" /
     "down, close gripper"); "stop" where nothing moves, "end" after the episode's last row."""
     n = len(state)
@@ -233,7 +257,7 @@ def moves_ahead(state: np.ndarray, action: np.ndarray, r: int, rate: float, kind
             d[3:6] = _wrap(d[3:6])
             w = eef_words(d, g0, action[b - 1, 6])
         else:
-            w = joint_words(d, g0, action[b - 1, 6])
+            w = joint_words(d, g0, action[b - 1, 6], joint_min)
         out.append(", ".join(w) if w else "stop")
         a = b
     return out
@@ -252,7 +276,7 @@ def gripper_command(action: np.ndarray, r: int) -> str:
     return "open" if action[max(r - 1, 0), 6] >= 0.5 else "closed"
 
 
-def gripper_text(state: np.ndarray, action: np.ndarray, r: int, rate: float, jaws: bool) -> str:
+def gripper_text(state: np.ndarray, action: np.ndarray, r: int, rate: float, jaws: bool, measured: bool = True) -> str:
     """The gripper as this frame shows it, from the command in force and the measured jaw opening
     (slot 6 of the state, 1 = open, on every v2 set). The command leads the frames: after a close
     command Fractal's jaws shut about four rows (1.3 s) later and DROID's about two (0.4 s), and the
@@ -267,6 +291,8 @@ def gripper_text(state: np.ndarray, action: np.ndarray, r: int, rate: float, jaw
     chips bag, a cloth) both shut them, and the pilot's "holding nothing" note made the labeller call
     real grasps failed."""
     cmd = action[max(r - 1, 0), 6]
+    if not measured:
+        return "open" if cmd >= 0.5 else "closed"
     o = float(state[r, 6])
     if cmd >= 0.5:
         return OPENING if o < SHUT_JAWS else "open"
@@ -301,6 +327,35 @@ def instruction_parts(text: str) -> int:
 
 # ---------------------------------------------------------------- picking episodes
 
+def gripper_scales(src: Path) -> dict:
+    """{stats key: ((state lo, hi) or None, (action lo, hi) or None)}: the 1st and 99th percentiles of the
+    gripper slot (6) from meta/stats.json, for the slots the set marks "minmax". The packs keep the
+    gripper in the robot's own units (Stanford Hydra: metres, 0 to 0.081; ArmnetBench: degrees, 0.5 to
+    39), and the hints need 0 = closed and 1 = open, as DROID and Fractal already have (their percentiles
+    are 0 and 1, so the scaling changes nothing there). Larger is open on every v2 set (no set is listed
+    in gripper_low_open)."""
+    p = src / "meta" / "stats.json"
+    if not p.exists():
+        return {}
+    st = json.load(open(p))
+    out = {}
+    for key, v in st.get("keys", {}).items():
+        pair = []
+        for field, mode in (("state", st.get("gripper_state")), ("action", st.get("gripper_action"))):
+            q = v.get(field) or {}
+            ok = mode == "minmax" and "p01" in q and q["p99"][6] - q["p01"][6] > 1e-6
+            pair.append((float(q["p01"][6]), float(q["p99"][6])) if ok else None)
+        out[key] = tuple(pair)
+    return out
+
+
+def scale_gripper(S: np.ndarray, A: np.ndarray, scales) -> None:
+    """Map the gripper slot of state S and action A (in place) to 0 = closed, 1 = open."""
+    for M, sc in zip((S, A), scales or (None, None)):
+        if sc:
+            M[:, 6] = (M[:, 6] - sc[0]) / (sc[1] - sc[0])
+
+
 def norm_instr(t: str) -> str:
     return " ".join(str(t or "").lower().replace(".", " ").split())
 
@@ -333,6 +388,7 @@ def pick_episodes(et: list[dict], sel: dict, seed: int) -> list[dict]:
 def cmd_chains(args):
     src = store(args.source, args.root)
     info = json.load(open(src / "meta" / "info.json"))
+    scales = gripper_scales(src)
     prof = profile_for(info["embodiment"])
     et = pq.read_table(src / "meta" / "episodes.parquet").to_pylist()
     sel = dict(SELECT.get(args.source, DEFAULT_SELECT))
@@ -360,6 +416,10 @@ def cmd_chains(args):
             e = meta[ep]
             rate = e["fps"] / e["step"]
             S, A = st[idx].astype(np.float64), ac[idx].astype(np.float64)
+            scale_gripper(S, A, scales.get(e.get("stats_key") or args.source))
+            if prof.get("open_at"):              # so that 0.5 means "open" on this robot too
+                S[:, 6] *= 0.5 / prof["open_at"]
+                A[:, 6] *= 0.5 / prof["open_at"]
             task, motion = keyframes(len(idx), rate)
             tset = set(task)
             for r in motion:
@@ -369,8 +429,9 @@ def cmd_chains(args):
                     frame=int(r), step_id=sid(r), is_task=r in tset, length=int(len(idx)), rate=float(rate),
                     instruction=e["instruction"], instructions=list(e.get("instructions") or [e["instruction"]]),
                     shard=int(shard), image_offset=int(off[idx[r]]), image_size=int(size[idx[r]]),
-                    gripper=gripper_text(S, A, r, rate, prof["jaws"]), gripper_cmd=gripper_command(A, r),
-                    moves=moves_ahead(S, A, r, rate, prof["moves"]), hints=HINTS))
+                    gripper=gripper_text(S, A, r, rate, prof["jaws"], prof.get("measured", True)),
+                    gripper_cmd=gripper_command(A, r),
+                    moves=moves_ahead(S, A, r, rate, prof["moves"], prof.get("joint_min", 0.08)), hints=HINTS))
         if n_done % 20 == 0:
             print(f"   shard {n_done + 1}/{len(by_shard)}, {len(rows):,} keyframes, {time.time() - t0:.0f} s", flush=True)
     rows.sort(key=lambda r: (r["order"], r["frame"]))
@@ -511,6 +572,11 @@ class Frames:
         return data
 
 
+def tries_for(expect: dict) -> int:
+    """Replies a chain may get: the first and its repairs."""
+    return LONG_TRIES if len(expect["motion_ids"]) >= LONG_KEYFRAMES else 2
+
+
 def expect_for(krs) -> dict:
     """What a reply must have (reason_format.validate), and what check() needs: the instruction's parts and
     the task steps whose gripper hint says the jaws are open."""
@@ -528,7 +594,7 @@ _HOLDS = re.compile(r"\b(?:held|grasped|gripped|carried|clutched)\b|"
                     re.I)
 _NOT_HELD = re.compile(r"\b(?:nothing|no|no longer|not|never|yet|opening|opens|empty|releas\w*|let go|lets go|dropped|free|without|"
                        r"before|until|once|earlier|previously|about to|ready to|will|opened|after (?:clos|grasp)\w*)\b|n't|"
-                       r"\bhold(?:s|ing)? (?:still|steady|position)\b", re.I)
+                       r"\bhold(?:s|ing)? (?:\w+ )?(?:still|steady|position|pose)\b", re.I)
 
 
 # On an "open" keyframe the jaws are not closing either: the close the move hint announces comes later.
@@ -749,7 +815,8 @@ class SourceRun:
         best = best_replies(self.attempts)
         self.done = {c for c, a in best.items() if not a["errors"]}
         self.tried = collections.Counter(a["chain_id"] for a in self.attempts if a["type"] == "reply")
-        self.failed = {c for c in self.tried if c not in self.done and self.tried[c] >= 2}
+        self.failed = {c for c in self.tried if c not in self.done and c in self.expects
+                       and self.tried[c] >= tries_for(self.expects[c])}
         self.tok_in = sum(usage_of(a)[0] for a in self.attempts)
         self.tok_out = sum(usage_of(a)[1] for a in self.attempts)
         self.f = open(self.dir / "attempts.jsonl", "a")
@@ -842,7 +909,8 @@ def cmd_label(args):
     def label(run: SourceRun, cid: str):
         messages = build_messages(cid, run.by_chain[cid], run.frames, run.system)
         expect = run.expects[cid]
-        for tr in range(run.tried[cid], 2):
+        base, tries = messages, tries_for(expect)
+        for tr in range(run.tried[cid], tries):
             got = one(run, cid, messages, tr)
             if got is None:
                 return None
@@ -863,8 +931,8 @@ def cmd_label(args):
                       "keyframes": len(expect["motion_ids"]), "task_steps": len(expect["task_ids"])})
             if not errors:
                 return True
-            if tr == 0:
-                messages = messages + [{"role": "assistant", "content": text},
+            if tr < tries - 1:                # the repair turn answers the latest reply only
+                messages = base + [{"role": "assistant", "content": text},
                                        {"role": "user", "content": "Your reply has these problems:\n"
                                         + "\n".join(f"- {e}" for e in errors[:40])
                                         + "\nWrite the whole JSON reply again with every problem fixed."}]

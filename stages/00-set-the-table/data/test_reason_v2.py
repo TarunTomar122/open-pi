@@ -112,6 +112,7 @@ def test_plan_parts_and_held_checks():
     assert V.held_claims("The {gripper} opened again after closing.", "open") == []
     assert V.held_claims("No object held. The open {gripper} presses the {drawer} shut.", "open") == []
     assert V.held_claims("The {gripper} is opening while holding the {can}.", "open") == []
+    assert V.held_claims("The {gripper} holds final position.", "open") == []
     assert V.held_claims("The {gripper} still carries the {cube}. The jaws are closing.", "open") == [
         "The {gripper} still carries the {cube}.", "The jaws are closing."]
     # The prompt's example passes every check, with a plan of two steps done in order.
@@ -219,4 +220,22 @@ def test_pick_match_and_all():
     assert len(got) == 15 and all(e["set"] == "multi_object" for e in got)
     assert len(V.pick_episodes(et, dict(n=None, min_s=1, max_s=60, by="instruction"), 0)) == 30
     sel = V.SELECT
-    assert sel["stanford_hydra"]["n"] is None and sel["fmb"]["n"] + sel["molmoact"]["n"] + 570 == 2000
+    assert sel["hydra"]["n"] is None and sel["armnetbench"]["n"] is None
+    assert sel["fmb"]["n"] + sel["molmoact_household"]["n"] + sel["molmoact_tabletop"]["n"] + 570 == 2000
+
+
+def test_gripper_scales_and_joint_words(tmp_path):
+    (tmp_path / "meta").mkdir()
+    q = lambda lo, hi: dict(p01=[0] * 6 + [lo], p99=[1] * 6 + [hi])
+    json.dump(dict(gripper_state="minmax", gripper_action="none",
+                   keys=dict(hydra=dict(state=q(0.0, 0.08), action=q(0.0, 1.0)))), open(tmp_path / "meta" / "stats.json", "w"))
+    sc = V.gripper_scales(tmp_path)
+    assert sc == {"hydra": ((0.0, 0.08), None)}
+    S, A = np.zeros((3, 7)), np.zeros((3, 7))
+    S[:, 6], A[:, 6] = [0.08, 0.04, 0.0], [1, 1, 0]
+    V.scale_gripper(S, A, sc["hydra"])
+    assert np.allclose(S[:, 6], [1, 0.5, 0]) and np.allclose(A[:, 6], [1, 1, 0])
+    # SO-101 joints in degrees: 4 degrees count, 2 do not.
+    assert V.joint_words(np.array([5.0, 2.0, -6.0, 0, 0, 0]), 1, 1, 4.0) == ["shoulder pan +", "elbow -"]
+    long = dict(motion_ids=[f"e1f{k:02d}" for k in range(45)])
+    assert V.tries_for(long) == V.LONG_TRIES and V.tries_for(dict(motion_ids=["e1f00"])) == 2
