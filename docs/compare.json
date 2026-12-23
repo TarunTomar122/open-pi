@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-23T13:05:00Z",
+  "updated": "2026-12-23T13:45:00Z",
   "a": {
     "id": "s2b-qwen3-1",
     "name": "Stage 2b",
@@ -16,7 +16,7 @@
   "checkpoints": [
     {
       "step": 5000,
-      "verdict": "A tie on the score, 9 wins against 8, so no clear gain yet. The signs that lean toward Stage 3 are smaller: it grasps more often on 3 of the 4 tasks (the eggplant most, 11 tries against 1), it has the first stacking wins of either run, and its held-out action error and gripper accuracy are slightly better. Stage 2b is ahead on the spoon, 6 wins against 4.",
+      "verdict": "A tie on the score, 9 wins against 8, so no clear gain yet; with action ensembling it is 13 against 14, a tie the other way. The signs that lean toward Stage 3 are smaller: it grasps more often on 3 of the 4 tasks (the eggplant most, 11 tries against 1), and its held-out action error and gripper accuracy are slightly better. Stage 2b is ahead on the spoon without ensembling, 6 wins against 4.",
       "tasks": [
         {
           "task": "Spoon on towel",
@@ -82,6 +82,32 @@
         "src": "assets/compare/stack-5k-layout2.mp4",
         "poster": "assets/compare/stack-5k-layout2.jpg",
         "caption": "Stack the green block on the yellow block, layout 2, the same start for both. Both arms reach the green block the same way. Stage 2b's fingers close slightly off it, the block slips out, and the arm carries an empty gripper over. Stage 3 holds it, lifts it about 2 cm higher and lets go on top. We picked this layout because it is one of Stage 3's 2 stacking wins; it is not a typical try."
+      },
+      "ensemble": {
+        "title": "With adaptive action ensembling",
+        "note": "The same tests again, with the policy asked at every step and each step's move averaged over the last 7 predictions (CogACT's adaptive ensemble). It helps both runs about equally, so the tie stays: 14 wins against 13.",
+        "tasks": [
+          {
+            "task": "Spoon on towel",
+            "a": 7,
+            "b": 9
+          },
+          {
+            "task": "Carrot on plate",
+            "a": 4,
+            "b": 2
+          },
+          {
+            "task": "Stack the blocks",
+            "a": 3,
+            "b": 0
+          },
+          {
+            "task": "Eggplant in basket",
+            "a": 0,
+            "b": 2
+          }
+        ]
       }
     }
   ]

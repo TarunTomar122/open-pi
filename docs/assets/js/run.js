@@ -570,6 +570,23 @@
         });
         hb.appendChild(hbody); sec.appendChild(hb);
       }
+      if (cp.ensemble) {
+        var en = cp.ensemble, eb = el("table", "cmptable cmpheld"), eh = el("thead"), ehr = el("tr");
+        [en.title, A.name + " wins", B.name + " wins"].forEach(function (h) { ehr.appendChild(el("th", null, h)); });
+        eh.appendChild(ehr); eb.appendChild(eh);
+        var ebody = el("tbody"), ta = 0, tbb = 0;
+        en.tasks.forEach(function (t) {
+          ta += t.a; tbb += t.b;
+          var tr = el("tr"), w = who(t.a, t.b); tr.appendChild(el("td", "tl", t.task));
+          [t.a, t.b].forEach(function (v, i) { var td = el("td", null, v + " of " + cp.episodes); if (w === "ab"[i]) td.className = "up"; tr.appendChild(td); });
+          ebody.appendChild(tr);
+        });
+        var tr2 = el("tr"), w2 = who(ta, tbb); tr2.appendChild(el("td", "tl", "All four"));
+        [ta, tbb].forEach(function (v, i) { var td = el("td", null, pct(v / all)); if (w2 === "ab"[i]) td.className = "up"; tr2.appendChild(td); });
+        ebody.appendChild(tr2);
+        eb.appendChild(ebody); sec.appendChild(eb);
+        if (en.note) sec.appendChild(el("p", "cmpnote", en.note));
+      }
       sec.appendChild(el("p", "rfoot", "Darker numbers are the better of the two. Grasped: the share of tries in which the gripper ever held the object."));
       if (cp.clip) {
         var fig = el("figure", "cmpclip"), v = el("video");

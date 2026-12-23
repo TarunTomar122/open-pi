@@ -126,3 +126,4 @@
 @media (max-width: 640px) { .cmptable { font-size: 14px; } .cmptable th, .cmptable td { padding: 7px 8px; } }
 #compare section.part { padding-top: 36px; margin-top: 0; }
 .cmpclip figcaption { font-family: "Source Sans 3", sans-serif; }
+.cmpnote { font-size: 15px; color: #3a3a3a; margin-top: 8px; }
