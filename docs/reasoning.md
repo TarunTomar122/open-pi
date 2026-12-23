@@ -175,3 +175,34 @@ See [the pilot report](pilots/2026-12-21-reasoning-pilot.md) for the numbers, th
 | Our code and our text | Apache-2.0 |
 
 The text is model-written: it can be wrong about what the frame shows, and the checks catch form, not truth.
+
+## 7. The v2 robot sets
+
+Run v2 trains reasoning on several robots. On top of the 14.2k Bridge chains, we label 12k more: 5,000 DROID, 4,000 Fractal, 2,000 FMB and MolmoAct, and 1,000 SO-101 episodes (ArmnetBench). The code is `reason_v2.py`; the [v2 pilot report](pilots/2026-12-23-reasoning-v2-pilot.md) has the numbers.
+
+**Same format, other inputs.** The text format, the limits, the reply schema, the validator and the rendering are Bridge's (`reason_format.py`). What changes is what the labeller sees, since the v2 sets have no ECoT features, no steering subtasks and no recording-session table:
+
+- **Chains are single episodes.** The plan has one step; the memory still carries the plan flag and the object states across the episode's task steps.
+- **Inputs from the packed store.** The robot tag and the instruction come from `meta/episodes.parquet` (DROID has up to three phrasings, all shown to the labeller); the frames come from the main camera at 256 px.
+- **Hints from the robot's own readings:**
+  - the gripper command in force (open or closed);
+  - on DROID, whose measured jaw opening is reliable, whether the jaws stopped part-way (probably holding something). Nothing is said when they shut, since a thin or soft object (a handle, a chips bag) shuts them as far as an empty grip; the first pilot's "holding nothing" note made the labeller call real grasps failed;
+  - the arm's motion over the next second in two halves, as words in the robot's own frame (forward, left, up, rotate, tilt, close gripper, stop), with thresholds of 1.5 cm and 0.2 rad. SO-100/101 sets get joint words.
+- **A prompt per robot.** It describes the robot, its scenes and its camera, and holds a one-episode worked example. Rules added after the first pilot: the episodes are demonstrations marked successful, so a step fails only when the frames show it, never from the gripper hint alone; a closed gripper may hold something thin or push on purpose; no questions, and no searching for an object in view; digits in names are written as words ("seven up can"); every subtask uses the plan step's own words.
+
+**Cadence in seconds.** A motion step every round(0.8 s × rate) rows and a task step every two motion steps, plus the last row when it is at least 0.6 s after the previous task step. DROID (5 rows a second) gets Bridge's 4 and 8 rows. Fractal (3 rows a second) gets 2 and 4 rows, 0.67 s and 1.33 s.
+
+**Picking episodes.** We keep episodes of 4 to 40 s for DROID and 3 to 40 s for Fractal. DROID is a uniform draw with a fixed seed (4,210 distinct instructions in 5,000). Fractal repeats a few hundred templated tasks, so it is drawn round-robin over its instructions (578 distinct, about 7 episodes each). Validation episodes are drawn at their natural share, about 2%.
+
+**No coordinate hints.** These chains are hint-free: every `{name}` stays a bare name, and every row says `hints = "none"`. The Bridge points came from ECoT's boxes checked by OWLv2 on a GPU. The machine that labels v2 has its GPU busy with training, and two CPU cores cannot run OWLv2 on the 190,000 keyframes of DROID and Fractal in any useful time. The pilot text reads well without points (see the report). Bridge already has 24% of mentions without a point, so the model sees both forms.
+
+**Endpoint behaviour.** The labeller is the same model and endpoint as Bridge's, thinking off. At 50 requests at once, the endpoint answered with plain rate-limit errors (HTTP 429, "API rate limit exceeded"). The client backs off, drops to 32 workers when 20 rate limits come within 10 minutes, and stops at once on a quota or budget error.
+
+**In training.** `v2_frames.build_mix` reads `derived/reason-v2/<source>/label-off/reasoning.parquet` and gives each labelled source a view of its labelled rows. Reasoning draws take 25% of robot draws by default and split by robot: 35% WidowX, 35% Franka (25% DROID, 10% FMB and MolmoAct), 20% Google robot and 10% SO-100/101 (stages/02-base-vla/V2.md, section 2).
+
+| Part (v2 sets) | Licence |
+|---|---|
+| DROID frames and instructions | CC BY 4.0 |
+| Fractal (RT-1) frames and instructions | CC BY 4.0 |
+| Qwen 3.5 397B (labeller) | Apache-2.0 |
+| Our code and our text | Apache-2.0 |

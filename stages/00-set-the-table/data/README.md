@@ -99,6 +99,31 @@ The download goes through `huggingface_hub`. The IPEC copy is about 106,000 smal
 
 For a laptop test, `p12_download.py --sample 300` fetches only the first 300 rows of each source (by streaming Parquet batches and by HTTP range requests into the Visual Genome zips), in the same layout as the full download, and `p12_bridge.py --partial` and `p12_check.py --partial` skip the count checks. `p12_verify.py --max-records 400 --partial` checks 400 random box questions on a laptop's CPU or GPU. `p12_bridge_big.py --partial` scales its targets down to the frames present, and `p12_verify.py --set big --max-episodes 150 --partial --workers 0 --simulate-track` checks the boxes of 150 episodes (on a Mac, reading workers hang, so use `--workers 0`).
 
+**P13 for run v2, `reason_v2.py`.** π1-style reasoning labels (docs/reasoning.md, section 7) on the v2 robot sets, read straight from the packed store (`datasets/v2/<source>/`): the robot tag and the instructions from `meta/episodes.parquet`, the main camera's frames from `frames/shard-*.tar`, and the hints (gripper command, jaw opening on DROID, the arm's motion over the next second in words) from the state and action columns. The chains are single episodes and hint-free (no detector points). It needs only numpy, pyarrow, Pillow and requests, so the v2 training environment runs it; keep it to two cores and low priority on a shared machine. Outputs go to `derived/reason-v2/<source>/`: `chains.parquet`, `keyframes.parquet`, `chains.json`, and per run `label-<run>/` with `attempts.jsonl`, `replies.jsonl`, `status.json`, `reasoning.parquet` and `quality.json`; `derived/reason-v2/status-<run>.json` sums every source of a run. `test_reason_v2.py` tests it on a made-up store.
+
+```
+PY=<python with numpy, pyarrow, Pillow, requests>
+cd <data root>/derived/reason-v2          # the code in code/: reason_v2.py, reason_format.py, common.py
+nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source droid          # 5,000 episodes
+nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source fractal        # 4,000, round-robin over instructions
+nohup nice -n 19 taskset -c 10,11 $PY code/reason_v2.py label --sources droid,fractal --run off --workers 48 \
+    > label-off.log 2>&1 < /dev/null &
+$PY code/reason_v2.py status --run off
+$PY code/reason_v2.py build --sources droid,fractal --run off                    # reasoning.parquet, quality.json
+$PY code/reason_v2.py sheet --sources droid,fractal --run off --chains 5 --out sheet-off
+```
+
+FMB, MolmoAct and ArmnetBench (1,000 chains each: 2,000 Franka, 1,000 SO-101) are not packed yet. Once `datasets/v2/fmb`, `datasets/v2/molmoact` and `datasets/v2/armnetbench` exist (with `meta/info.json`, `meta/episodes.parquet`, `data/` and `frames/` as pack_v2.py writes them), the same commands label them; their selection is in `reason_v2.SELECT` and the SO-101 prompt describes motion with joint words:
+
+```
+for s in fmb molmoact armnetbench; do nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source $s; done
+nohup nice -n 19 taskset -c 10,11 $PY code/reason_v2.py label --sources fmb,molmoact,armnetbench --run off \
+    --workers 48 > label-off-more.log 2>&1 < /dev/null &
+$PY code/reason_v2.py build --sources fmb,molmoact,armnetbench --run off
+```
+
+If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training.
+
 ## Choices that differ from docs/data.md
 
 - **Frames are stored in tar files, not inside one Parquet file per episode.** The shared filesystem is slow with many small files. One tar per chunk (54 files of about 0.75 GB) plus one Parquet table per chunk holds the same data; the table stores each frame's byte offset in the tar, so reading a frame is one seek and one read.
