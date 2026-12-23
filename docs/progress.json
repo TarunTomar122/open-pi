@@ -824,8 +824,9 @@
       },
       {
         "name": "New robot sets",
-        "status": "next",
-        "note": "MolmoAct, FMB, Hydra, ArmnetBench and RoboArena fails, plus free relabelled SO-100 sets from Ai2"
+        "status": "now",
+        "note": "Stanford Hydra (9.5 h), FMB (26 h) and MolmoAct Tabletop (7 h) are packed, filtered and public; MolmoAct Household, ArmnetBench and RoboArena next, plus optional wrist-camera views; 6,644 SO-100 episodes now carry Ai2's checked task text",
+        "progress": 0.5
       },
       {
         "name": "Video check with Ivy",
