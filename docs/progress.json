@@ -543,7 +543,7 @@
               "title": "Rollouts · practice in the simulator",
               "when": "day 7",
               "from": "The best v1 model, 2b or 3.",
-              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, as training data for v2's value expert. We are collecting about 2,400 tries on 8 practice tasks, never the test ones, half wins and half fails.",
+              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, as training data for v2's value expert. Done: 2,400 tries on 8 practice tasks (never the test ones), 150 wins and 150 fails per task, from 2b and a noisy scripted helper, on 16 new table photos.",
               "specs": [
                 [
                   "policy",
@@ -565,9 +565,9 @@
               "pass": "enough wins and fails on each task to train a value head on",
               "text": "The best v1 model plays our practice scenes in the simulator. Every win and every fail becomes training data for the value model."
             },
-            "status": "now",
+            "status": "ready",
             "name": "Practice runs in the simulator",
-            "progress": 0.2
+            "progress": 1.0
           }
         ],
         "gpu": true
