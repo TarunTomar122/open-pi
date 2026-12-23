@@ -43,7 +43,7 @@
   .st.done span { color: var(--ink-soft); }
   .st.on span { color: var(--ink); }
   .st.on span b { font-weight: 600; font-style: normal; color: var(--hl); }
-  .track::after { content: ""; position: absolute; left: 7.14%; width: 42.86%; top: 17px; border-top: 2px solid var(--accent-light); }
+  .track::after { content: ""; position: absolute; left: 7.14%; width: 28.57%; top: 17px; border-top: 2px solid var(--accent-light); }
 </style>
 </head>
 <body>
@@ -51,12 +51,12 @@
   <div class="left">
     <div class="word">open-<span class="pi">π1</span></div>
     <div class="head">Building an open version of π1<br>all by myself</div>
-    <div class="body">We are rebuilding the π1 recipe stage by stage on real robot data, testing each stage in the SimplerEnv simulator, and publishing every result.</div>
-    <div class="fine">Not affiliated with Physical Intelligence. First simulator score: 8% at step 5,000.</div>
+    <div class="body">We are rebuilding the π1 recipe on real data from many robots, testing it in the SimplerEnv simulator, and publishing every result.</div>
+    <div class="fine">Not affiliated with Physical Intelligence. The main run starts around 27 December.</div>
     <div class="stats">
-      <div class="stat"><b>~2.5B</b><span>parameters in run v1,<br>about 5.2B in run v2</span></div>
-      <div class="stat"><b>18M</b><span>robot frames from<br>many robots in v2</span></div>
-      <div class="stat"><b>7</b><span>stages, each adds<br>one π1 component</span></div>
+      <div class="stat"><b>~5.2B</b><span>parameters,<br>π1 has 8B</span></div>
+      <div class="stat"><b>18M</b><span>robot frames from<br>many robots</span></div>
+      <div class="stat"><b>8</b><span>H100s for about<br>two weeks, crowdfunded</span></div>
     </div>
     <div class="url mono"><i>github.com/</i>TarunTomar122/open-pi</div>
   </div>
@@ -71,14 +71,14 @@
     <div>
       <div class="cap">The model</div>
       <div class="flow">
-        <div class="node" style="--c:var(--eyes)"><div class="r">vision encoder</div><div class="w">SigLIP 2 turns the camera frame into 64 tokens</div></div>
+        <div class="node" style="--c:var(--eyes)"><div class="r">vision encoder</div><div class="w">SigLIP 2 turns each frame into 256 tokens</div></div>
         <div class="arrow">→</div>
-        <div class="node" style="--c:var(--brain)"><div class="r">language model</div><div class="w">text-only Qwen3-1.7B learns to read those tokens</div></div>
+        <div class="node" style="--c:var(--brain)"><div class="r">language model</div><div class="w">text-only Qwen3-4B learns to read those tokens</div></div>
         <div class="arrow">→</div>
-        <div class="node" style="--c:var(--hands)"><div class="r">action expert</div><div class="w">flow matching outputs the next 8 actions</div></div>
+        <div class="node" style="--c:var(--hands)"><div class="r">action expert</div><div class="w">flow matching outputs the next 8 actions for any robot</div></div>
       </div>
       <div class="chips">
-        <div class="chip" style="--c:var(--imagine)"><div class="r">stage 3 · video</div><div class="w">predicts frames 1 s and 2 s ahead</div></div>
+        <div class="chip" style="--c:var(--imagine)"><div class="r">stage 3 · video</div><div class="w">predicts frames 0.8 s and 1.6 s ahead</div></div>
         <div class="chip" style="--c:var(--voice)"><div class="r">stage 4 · reasoning</div><div class="w">plans, checks and describes each move</div></div>
         <div class="chip" style="--c:var(--judge)"><div class="r">stage 5 · value expert</div><div class="w">learns which actions are good</div></div>
       </div>
@@ -89,8 +89,8 @@
       <div class="track">
         <div class="st done"><i>0</i><span>setup</span></div>
         <div class="st done"><i>1</i><span>flow matching</span></div>
-        <div class="st on"><i>2</i><span>base VLA<br><b>now</b></span></div>
-        <div class="st on"><i>3</i><span>video prediction<br><b>now</b></span></div>
+        <div class="st on"><i>2</i><span>base VLA<br><b>next</b></span></div>
+        <div class="st"><i>3</i><span>video prediction</span></div>
         <div class="st"><i>4</i><span>reasoning</span></div>
         <div class="st"><i>5</i><span>value expert</span></div>
         <div class="st"><i>6</i><span>final eval</span></div>
