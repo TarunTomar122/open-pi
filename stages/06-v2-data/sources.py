@@ -148,6 +148,16 @@ TAGS["soar"] = "widowx"
 if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["soar"] = "widowx"
 
+# Simulated practice runs, half wins and half failures on 8 tasks (tools/sim_practice on main). Value
+# expert and the low-q policy only, like droid_fail; its store's info.json says domain "sim" and sim_data.
+SOURCES["sim_practice"] = Source(
+    "sim_practice", "sim", "tarat122/open-pi-sim-practice", "main", "private: ManiSkill assets, treated as "
+    "CC BY-NC 4.0", "widowx_bridge", "3rd_view_camera", 5, 1, 8, "delta_eef", 3.0, role="value", family="practice",
+    stats_from="bridge_v1", redistribute=False)
+TAGS["sim_practice"] = "widowx"
+if "SPLIT_TAGS" in globals():
+    SPLIT_TAGS["sim_practice"] = "widowx"
+
 
 def source_step(src: Source, fps: float | None = None) -> int:
     """Native frames per model step: the source's own, or for a community set from its own rate."""

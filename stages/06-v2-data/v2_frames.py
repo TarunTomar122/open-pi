@@ -113,10 +113,10 @@ FINISH_MIX = {"bridge": 0.80, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "t
 # 24 Dec: the Tier-1 failures join at the same 12% in all: RoboArena's (ranked with droid; check auroc
 # with and without it before it trains V for real, README) and ArmnetBench's (ranked with armnetbench).
 # SOAR is in from 23 Dec (used with approval, never redistributed), value only and in success/failure pairs
-# by match group (tools/soar on main). When sim_practice lands, the plan is droid_fail 4.5%, soar 3.5%,
-# sim_practice 2%, roboarena_fail 1%, armnetbench_fail 1%; until then its 2% stays with the real sources.
-FAILURE_MIX = {"droid_fail": 0.055, "soar": 0.035, "roboarena_fail": 0.015, "armnetbench_fail": 0.015}
-FAILURE_MIX_FINISH = {"droid_fail": 0.018, "soar": 0.012, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
+# by match group (tools/soar on main). sim_practice: simulated wins and failures (tools/sim_practice on main).
+FAILURE_MIX = {"droid_fail": 0.045, "soar": 0.035, "sim_practice": 0.02, "roboarena_fail": 0.01, "armnetbench_fail": 0.01}
+FAILURE_MIX_FINISH = {"droid_fail": 0.015, "soar": 0.012, "sim_practice": 0.007, "roboarena_fail": 0.003,
+                      "armnetbench_fail": 0.003}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
@@ -421,6 +421,8 @@ class V2Frames:
         self.role = self.info.get("role", SOURCES[source].role)
         self.family = self.info.get("family", SOURCES[source].key_family)
         self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
+        self.domain = self.info.get("domain", "real")                   # sim_practice: "sim" (v2.OutcomeBalance)
+        self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         all_eps = et
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         self.label_drops: dict[str, int] = {}
@@ -906,7 +908,7 @@ class V2Source:
         ep = int(s["episode"])
         s.update(codes=codes, prev_action=f.norm_action(i, prev[None])[0].astype(np.float32), reason=None, index=k,
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
-                            bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain="real",
+                            bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain=f.domain,
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
         if f.match_group:
             s["value"]["match_group"] = f.match_group[ep]
@@ -923,7 +925,7 @@ class V2Source:
             s["latents"] = np.zeros((1 + len(s["future_frames"]),) + LATENT_SHAPE[1:], np.float16)
             s["has_video"] = False
             s["video_valid"] = s["future_valid"].copy()
-        if f.value_only and "has_video" in s:
+        if f.no_video and "has_video" in s:
             s["has_video"] = False
         return s
 
