@@ -529,7 +529,7 @@
             },
             "status": "now",
             "status_note": "official SimplerEnv score at step 5,000: 8% (spoon 25%, carrot 8%, stack and eggplant 0%); training on toward 30,000",
-            "progress": 0.2,
+            "progress": 0.27,
             "name": "2b · learn to act"
           },
           {
@@ -609,8 +609,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.8,
-            "status_note": "step 4,000 of 5,000; action error keeps falling (chunk MSE 0.141), and it predicts the next frame 2.7 times better than copying it",
+            "progress": 0.89,
+            "status_note": "step 4,450 of 5,000; action error keeps falling, and it predicts the next frame 2.7 times better than copying it",
             "name": "3 · imagine the future (video)"
           }
         ]
@@ -772,11 +772,11 @@
                 ]
               ],
               "pass": "packed, stats computed and loader tested before day 8",
-              "text": "Robot data from Google, Franka and SO-100 arms joins Bridge, so v2 learns from several robots and cameras."
+              "text": "Robot data from Google, Franka and SO-100 arms joins Bridge, so the main run learns from several robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
             "status": "now",
-            "status_note": "Fractal downloaded, packing",
-            "progress": 0.15,
+            "status_note": "all six robot sets are packed (about 15M frames) and the first clean-up filters ran; the grounding questions and multi-robot reasoning chains are being made now",
+            "progress": 0.4,
             "name": "v2 robot data"
           }
         ]

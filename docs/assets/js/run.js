@@ -359,7 +359,7 @@
       : "No training run has been published yet. The first one will be the stage 1 tiny policy.";
     $("#loading").appendChild(p);
     var b = el("p", "cap");
-    b.innerHTML = 'Back to <a href="progress.html">where we are</a>.' + (isLocalHost ? " Running locally? Make the example run with <span class=\"mono\">python3 tools/make_fake_run.py</span>." : "");
+    b.innerHTML = 'Back to <a href="index.html">the open-π1 page</a>.' + (isLocalHost ? " Running locally? Make the example run with <span class=\"mono\">python3 tools/make_fake_run.py</span>." : "");
     $("#loading").appendChild(b);
   }
 

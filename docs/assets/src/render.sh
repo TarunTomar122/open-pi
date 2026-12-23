@@ -26,6 +26,8 @@ xshot() { # source page (without .html), output name in ../x/ (without .png); al
 want="${1:-all}"
 [ "$want" = all ] || [ "$want" = hero ] && shot hero 1600 900 && cp ../hero.png ../x/01-hero.png
 [ "$want" = all ] || [ "$want" = architecture ] && shot architecture 1600 1000
+[ "$want" = all ] || [ "$want" = architecture-v1 ] && shot architecture-v1 1600 1000
+[ "$want" = all ] || [ "$want" = architecture-v2 ] && shot architecture-v2 1600 1000
 [ "$want" = all ] || [ "$want" = stages ] && shot stages 1600 900 && cp ../stages.png ../x/04-stages.png
 [ "$want" = all ] || [ "$want" = pipeline ] && shot pipeline 1600 1360
 # the images for the X thread, one per post, all 1600 x 900

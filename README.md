@@ -31,7 +31,7 @@ Most robot models start from a vision-language model someone else trained. π1 s
 | Status | training now | data being prepared |
 | Compute | covered | covered once promised GPUs arrive |
 
-**Where v1 is now.** Stage 2a, which teaches the language model to see, is done: it boxes 69% of objects well (2% before) and answers 59% of held-out picture questions (43% before). Stage 2b, which teaches it to move the arm, and stage 3, which adds video prediction, are training side by side. No simulator scores yet. The day-by-day list is on the [progress page](https://taruntomar122.github.io/open-pi/progress.html).
+**Where v1 is now.** Stage 2a, which teaches the language model to see, is done: it boxes 69% of objects well (2% before) and answers 59% of held-out picture questions (43% before). Stage 2b, which teaches it to move the arm, and stage 3, which adds video prediction, are training side by side. No simulator scores yet.
 
 ## The data
 
