@@ -101,7 +101,18 @@ def load_task_map(path: str | None) -> dict[int, str]:
         return {int(k): str(v) for k, v in json.load(open(p)).items()}
     import csv
     with open(p, newline="") as f:           # droid_task_map.py's CSV: only free-text tasks become instructions
-        return {int(r["episode_index"]): r["task"] for r in csv.DictReader(f) if r.get("kind", "free") == "free"}
+        rows = list(csv.DictReader(f))
+    other = sorted({r.get("kind", "free") for r in rows} - TASK_KINDS)
+    if other:
+        raise SystemExit(f"{p.name}: task kind(s) {other} look like a relabeller's output. Failures named by a "
+                         "relabeller need their matched DROID successes rewritten by the same relabeller, or V "
+                         "learns the wording style as failure (README, 'Rules for sets not converted yet', D1)")
+    return {int(r["episode_index"]): r["task"] for r in rows if r.get("kind", "free") == "free"}
+
+
+# droid_task_map.py's kinds: the operator's own text ("free") is used, the rest never is. Any other kind
+# is refused above until the success side of a relabelling exists.
+TASK_KINDS = {"free", "category", "unusable", "none"}
 
 
 def list_units(src, raw: Path, max_episodes: int | None, task_map: dict | None = None,

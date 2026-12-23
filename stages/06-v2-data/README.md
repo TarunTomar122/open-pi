@@ -94,6 +94,21 @@ uv run stages/06-v2-data/filter_v2.py --data $OPI_DATA/datasets/v2 --out <folder
 uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir <refit folder>]
 ```
 
+## Rules for sets not converted yet
+
+FMB, MolmoAct and RoboArena have no converter here yet (they are not in `sources.SOURCES`). Whoever writes one puts these rules in it, with a test:
+
+- **F1, FMB: insert-only clips.** Drop the 4 s clips that only insert. Decide which clips those are from the clip's own primitive or stage label, and use the length only to confirm it: a short pick is not an insert.
+- **F2, FMB: multi-stage labels.** Rewrite a multi-stage label to "pick up X and insert it into the board", with X the object named in the episode's metadata. If there is no object name, leave the episode out instead of writing "the object".
+- **M1, MolmoAct: roll wrap.** `action.del_ee_action` jumps by about 2π when roll crosses ±π. Wrap every angle delta into (−π, π]: `d = np.pi - (np.pi - d) % (2 * np.pi)`. `convert.wrap` gives [−π, π), which differs only at π itself. Test it with a roll that goes 3.1 → −3.1, which must give a delta of about +0.08, not −6.2.
+- **M2, MolmoAct: duplicate instructions.** Merge strings that name the same task ("close the door" and "shut the door") with a small synonym map, applied after `common.normalise_instruction`. Map whole strings or verbs only ("shut" → "close"), never objects, and print every merge the map makes so it can be read once.
+- **R1, RoboArena: personal data.** `evaluator_name` is an email address, and free-text feedback may hold names (docs/data.md, section 9.2). On arrival, keep only the instruction, binary and partial success, preference, duration and policy name. Strip every other metadata field, and test that no `@` survives in the packed metadata.
+- **R2, RoboArena: pickles.** Never call plain `pickle.load` on a downloaded file. Use a `pickle.Unpickler` subclass whose `find_class` allows only builtin containers and scalars plus what numpy needs to rebuild arrays (`numpy.ndarray`, `numpy.dtype`, `numpy._core.multiarray._reconstruct` and `scalar`, and the `numpy.core` names on older pickles), and raises `pickle.UnpicklingError` for anything else. Test it with a pickle that names `os.system`.
+- **D1, DROID failures with relabelled text.** If a relabeller (a VLM, say) ever names DROID's unlabelled failures, rewrite their matched DROID successes with the same relabeller, so V cannot tell them apart by wording. "Matched" means the same lab and scene, or the nearest by the GUI category and length. `pack_v2.load_task_map` enforces the first half today: it refuses any `droid_task_map` row whose kind is not one of `free`, `category`, `unusable` or `none`. A relabeller must therefore write its own kind (for example `vlm`), not `free`, and it needs a path that rewrites the successes before that refusal is lifted. A JSON task map has no kind and is read as the operator's own text, so do not use JSON for relabelled tasks.
+- **D2, the same concern today.** The free-text failures that `droid_task_map.py` keeps are the operator's typed `current_task` ("put pen in cup"). DROID's successes carry crowdsourced language instead. That is a small wording-style gap already, on about 19% of the matched failures. Before the failure stores train V for real, either compare `auroc` with and without them, or give their successes the operator's `current_task` as well where it is free text.
+
+BC-Z needs nothing: its delta actions track the state change (median correlation 0.63 to 0.70 on 50 episodes, almost none negative).
+
 ## Tests
 
 ```

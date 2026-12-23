@@ -562,7 +562,7 @@ def test_soar():
 def test_droid_task_map():
     """droid_task_map: GUI categories and rule-breaking text are never instructions; a raw record
     matches a LeRobot failure only on collector, length + 1 and all three extrinsics; pack_v2 reads
-    only the free-text rows."""
+    only the free-text rows and refuses a relabeller's."""
     import csv
     import pack_v2
     import droid_task_map as M
@@ -593,6 +593,14 @@ def test_droid_task_map():
             rows = list(csv.DictReader(open(Path(d) / "t.csv")))
             assert [(r["episode_index"], r["kind"]) for r in rows] == [("7", "free"), ("8", "category")]
             assert pack_v2.load_task_map(Path(d) / "t.csv") == {7: "put pen in cup"}
+            # a relabeller's rows are refused: its successes would need the same relabelling
+            with open(Path(d) / "t.csv", "a", newline="") as f:
+                csv.writer(f).writerow([9, "fold the towel", "vlm"])
+            try:
+                pack_v2.load_task_map(Path(d) / "t.csv")
+                raise AssertionError("relabelled failures were accepted")
+            except SystemExit as e:
+                assert "relabeller" in str(e) and "vlm" in str(e)
     finally:
         M.lerobot_failures = real
 
