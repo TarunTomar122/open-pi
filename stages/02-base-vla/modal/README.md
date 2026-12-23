@@ -176,3 +176,22 @@ Each task is within one episode. The simulator's progress flags (share of the 24
 | eggplant | 0.167 / 0.042 | 0.458 / 0.333 |
 
 Eggplant moved the most (3 fewer grasps out of 24). The first frames of the layout-0 clips differ by 1.5 to 2.2 grey levels on average (out of 255), on about 2% of the pixels, mostly palette noise and object edges. The difference grows only as the two runs' arms drift apart. A run's own variance between layouts is far larger than this, but a single task's rate should not be compared across the two renderers to better than one episode.
+
+## Two client settings in one container, and the ensemble runs (23 Dec)
+
+`evaluate --variants "A;B"` runs two client settings side by side in one L40S container. Each gets its own `sim_eval.sh`, so its own policy server, port and simulator. Each takes `--extra` plus its own arguments. A server holds 13.4 GiB of the card's 44.4, so two fit but three would not. With two servers the card served each at 0.19 s per call, the same as one server alone, so two settings cost about the time of the longer one. `--minutes N` caps the GPU container's time. Each variant needs its own output tag, and `--variants` cannot `--publish`.
+
+```bash
+export MODAL_ENVIRONMENT=tarun
+# practice dev set, adaptive and vote side by side (53 min), and the chunked baseline alone (35 min)
+modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt s2b-qwen3-1/out/final.pt --ema --step 5000 \
+    --label s2b-5k-practice-adaptive-vote --extra "--suite practice --layouts 24 --seed 0" \
+    --variants "--ensemble adaptive;--ensemble vote" --minutes 110
+modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt s2b-qwen3-1/out/final.pt --ema --step 5000 \
+    --label s2b-5k-practice-none --extra "--suite practice --layouts 24 --seed 0" --minutes 45
+# the official test with adaptive, and the chunked run again in the same container (29 min)
+modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt s2b-qwen3-1/out/final.pt --ema --step 5000 \
+    --label s2b-5k-test-adaptive-none --variants "--ensemble adaptive;--ensemble none" --minutes 60
+```
+
+The results are in `../README.md` (Test-time action ensembling). In short, adaptive scored 22/192 on practice against 8/192 for none and 11/192 for vote, and 0.146 against 0.083 on the official test. The chunked rerun matched the 23 Dec baseline layout for layout. That shows a second server on the card changes no result, and that this setup repeats exactly. The four containers (smoke, two practice runs, official test) ran 119 minutes in all. At $3.26 an hour for the L40S, 16 cores and 64 GiB, that is about $6.5. The results stay in the volume under `evals/<label>/`. To put the adaptive test on the run page, run it alone with `--extra "--ensemble adaptive" --publish`.
