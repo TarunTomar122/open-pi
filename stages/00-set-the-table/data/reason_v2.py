@@ -95,11 +95,17 @@ HINTS = "none"                   # no coordinate hints on the v2 sets (module no
 
 # Episodes to label per source, and the length window (seconds). DROID: a uniform draw; Fractal:
 # round-robin over its instructions, since its 87k episodes repeat a few hundred templated tasks.
+# The 2k Franka slice is long-horizon (the user's note, 23 December 2026): every Stanford Hydra
+# episode (about 570, about 58 s each), about 1,000 FMB multi-stage episodes (4 to 5 skills each) and
+# about 430 MolmoAct Household and Tabletop episodes. match: a regex an episode's `set` column (or,
+# where that is empty, its instruction) must contain; the values below are our guess at how the packs
+# name those subsets: check them against meta/episodes.parquet when the packs exist.
 SELECT = {
     "droid": dict(n=5000, min_s=4.0, max_s=40.0, by="random"),
     "fractal": dict(n=4000, min_s=3.0, max_s=40.0, by="instruction"),
-    "fmb": dict(n=1000, min_s=3.0, max_s=60.0, by="instruction"),
-    "molmoact": dict(n=1000, min_s=3.0, max_s=60.0, by="instruction"),
+    "stanford_hydra": dict(n=None, min_s=3.0, max_s=180.0, by="random"),
+    "fmb": dict(n=1000, min_s=3.0, max_s=180.0, by="instruction", match=r"multi"),
+    "molmoact": dict(n=430, min_s=3.0, max_s=180.0, by="instruction", match=r"household|tabletop"),
     "armnetbench": dict(n=1000, min_s=3.0, max_s=60.0, by="instruction"),
 }
 DEFAULT_SELECT = dict(n=1000, min_s=3.0, max_s=60.0, by="instruction")
@@ -258,16 +264,20 @@ def pick_episodes(et: list[dict], sel: dict, seed: int) -> list[dict]:
     """The episodes to label, in labelling order (the first k of the list are the first k chains)."""
     ok = [e for e in et if e.get("instruction") and norm_instr(e["instruction"])
           and sel["min_s"] <= (e["n_rows"] - 1) / (e["fps"] / e["step"]) <= sel["max_s"]]
+    if sel.get("match"):
+        m = re.compile(sel["match"], re.I)
+        ok = [e for e in ok if m.search(e.get("set") or e["instruction"])]
+    n = len(ok) if sel.get("n") is None else sel["n"]
     rng = random.Random(seed)
     rng.shuffle(ok)
     if sel["by"] == "random":
-        return ok[:sel["n"]]
+        return ok[:n]
     groups = collections.OrderedDict()
     for e in ok:
         groups.setdefault(norm_instr(e["instruction"]), []).append(e)
     keys = list(groups)
     out, k = [], 0
-    while len(out) < sel["n"] and any(groups.values()):
+    while len(out) < n and any(groups.values()):
         g = groups[keys[k % len(keys)]]
         if g:
             out.append(g.pop())

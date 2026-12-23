@@ -159,3 +159,13 @@ def test_pick_round_robin():
     et = [dict(episode=i, instruction=f"task {i % 3}", n_rows=20, fps=3.0, step=1) for i in range(30)]
     got = V.pick_episodes(et, dict(n=6, min_s=1, max_s=60, by="instruction"), 0)
     assert sorted(V.norm_instr(e["instruction"]) for e in got) == ["task 0"] * 2 + ["task 1"] * 2 + ["task 2"] * 2
+
+
+def test_pick_match_and_all():
+    et = [dict(episode=i, set="multi_object" if i % 2 else "single_object", instruction=f"task {i % 3}", n_rows=20,
+               fps=3.0, step=1) for i in range(30)]
+    got = V.pick_episodes(et, dict(n=None, min_s=1, max_s=60, by="random", match="multi"), 0)
+    assert len(got) == 15 and all(e["set"] == "multi_object" for e in got)
+    assert len(V.pick_episodes(et, dict(n=None, min_s=1, max_s=60, by="instruction"), 0)) == 30
+    sel = V.SELECT
+    assert sel["stanford_hydra"]["n"] is None and sel["fmb"]["n"] + sel["molmoact"]["n"] + 570 == 2000

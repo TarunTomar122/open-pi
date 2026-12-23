@@ -113,14 +113,23 @@ $PY code/reason_v2.py build --sources droid,fractal --run off                   
 $PY code/reason_v2.py sheet --sources droid,fractal --run off --chains 5 --out sheet-off
 ```
 
-FMB, MolmoAct and ArmnetBench (1,000 chains each: 2,000 Franka, 1,000 SO-101) are not packed yet. Once `datasets/v2/fmb`, `datasets/v2/molmoact` and `datasets/v2/armnetbench` exist (with `meta/info.json`, `meta/episodes.parquet`, `data/` and `frames/` as pack_v2.py writes them), the same commands label them; their selection is in `reason_v2.SELECT` and the SO-101 prompt describes motion with joint words:
+The remaining 3,000 chains are not packed yet:
+- **2,000 Franka chains, the long-horizon slice.** All of Stanford Hydra (about 570 episodes of about 58 s), about 1,000 FMB multi-stage episodes (4 to 5 skills each) and about 430 MolmoAct Household and Tabletop episodes.
+- **1,000 SO-101 chains** from ArmnetBench.
+
+Once `datasets/v2/stanford_hydra`, `datasets/v2/fmb`, `datasets/v2/molmoact` and `datasets/v2/armnetbench` exist (with `meta/info.json`, `meta/episodes.parquet`, `data/` and `frames/` as pack_v2.py writes them), the commands below label them.
+
+`reason_v2.SELECT` holds the selection: Hydra takes every episode of 3 to 180 s; FMB takes 1,000 episodes whose `set` (or instruction) matches `multi`; MolmoAct takes 430 that match `household|tabletop`. Check those two patterns against the packs' `meta/episodes.parquet` first, and change `match` if the subsets are named otherwise. The SO-101 prompt describes motion with joint words. A 58 s Hydra episode has about 73 keyframes, so expect about three times the tokens of a DROID chain.
 
 ```
-for s in fmb molmoact armnetbench; do nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source $s; done
-nohup nice -n 19 taskset -c 10,11 $PY code/reason_v2.py label --sources fmb,molmoact,armnetbench --run off \
-    --workers 48 > label-off-more.log 2>&1 < /dev/null &
-$PY code/reason_v2.py build --sources fmb,molmoact,armnetbench --run off
+for s in stanford_hydra fmb molmoact armnetbench; do nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source $s; done
+cat stanford_hydra/chains.json fmb/chains.json molmoact/chains.json     # about 570, 1,000 and 430 chains
+nohup nice -n 19 taskset -c 10,11 $PY code/reason_v2.py label --sources stanford_hydra,fmb,molmoact,armnetbench \
+    --run off --workers 48 > label-off-more.log 2>&1 < /dev/null &
+$PY code/reason_v2.py build --sources stanford_hydra,fmb,molmoact,armnetbench --run off
 ```
+
+In training, Hydra, FMB and MolmoAct share Franka's 10% of the reasoning draws in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
 
 If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training.
 

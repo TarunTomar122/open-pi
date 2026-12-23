@@ -81,4 +81,4 @@ All under `derived/reason-v2/` of the data root:
 
 ## Next
 
-The user reviews the pilot chains. Then the full run of 5,000 DROID and 4,000 Fractal chains, its sync to Hugging Face, and the 3,000 FMB, MolmoAct and ArmnetBench chains once those sets are packed.
+The user reviews the pilot chains. Then the full run of 5,000 DROID and 4,000 Fractal chains, its sync to Hugging Face, and the 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed.

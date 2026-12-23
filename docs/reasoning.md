@@ -178,7 +178,7 @@ The text is model-written: it can be wrong about what the frame shows, and the c
 
 ## 7. The v2 robot sets
 
-Run v2 trains reasoning on several robots. On top of the 14.2k Bridge chains, we label 12k more: 5,000 DROID, 4,000 Fractal, 2,000 FMB and MolmoAct, and 1,000 SO-101 episodes (ArmnetBench). The code is `reason_v2.py`; the [v2 pilot report](pilots/2026-12-23-reasoning-v2-pilot.md) has the numbers.
+Run v2 trains reasoning on several robots. On top of the 14.2k Bridge chains, we label 12k more: 5,000 DROID, 4,000 Fractal, a 2,000-episode long-horizon Franka slice (all of Stanford Hydra, about 1,000 FMB multi-stage and about 430 MolmoAct Household and Tabletop episodes), and 1,000 SO-101 episodes (ArmnetBench). The code is `reason_v2.py`; the [v2 pilot report](pilots/2026-12-23-reasoning-v2-pilot.md) has the numbers.
 
 **Same format, other inputs.** The text format, the limits, the reply schema, the validator and the rendering are Bridge's (`reason_format.py`). What changes is what the labeller sees, since the v2 sets have no ECoT features, no steering subtasks and no recording-session table:
 
@@ -198,7 +198,7 @@ Run v2 trains reasoning on several robots. On top of the 14.2k Bridge chains, we
 
 **Endpoint behaviour.** The labeller is the same model and endpoint as Bridge's, thinking off. At 50 requests at once, the endpoint answered with plain rate-limit errors (HTTP 429, "API rate limit exceeded"). The client backs off, drops to 32 workers when 20 rate limits come within 10 minutes, and stops at once on a quota or budget error.
 
-**In training.** `v2_frames.build_mix` reads `derived/reason-v2/<source>/label-off/reasoning.parquet` and gives each labelled source a view of its labelled rows. Reasoning draws take 25% of robot draws by default and split by robot: 35% WidowX, 35% Franka (25% DROID, 10% FMB and MolmoAct), 20% Google robot and 10% SO-100/101 (stages/02-base-vla/V2.md, section 2).
+**In training.** `v2_frames.build_mix` reads `derived/reason-v2/<source>/label-off/reasoning.parquet` and gives each labelled source a view of its labelled rows. Reasoning draws take 25% of robot draws by default and split by robot: 35% WidowX, 35% Franka (25% DROID, 10% Stanford Hydra, FMB and MolmoAct), 20% Google robot and 10% SO-100/101 (stages/02-base-vla/V2.md, section 2).
 
 | Part (v2 sets) | Licence |
 |---|---|

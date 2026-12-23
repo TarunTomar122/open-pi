@@ -78,17 +78,19 @@ FINISH_MIX = {"bridge": 0.80, "droid": 0.06, "fractal": 0.05, "bc_z": 0.02, "tac
 FAILURE_MIX = {"droid_fail": 0.06, "soar_fail": 0.06}
 FAILURE_MIX_FINISH = {"droid_fail": 0.02, "soar_fail": 0.02}
 # Reasoning draws by robot (the user's decision, 23 December 2026): of the robot samples that carry
-# reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID, 10% FMB and MolmoAct together), 20%
-# Google robot (Fractal) and 10% SO-100/101 (ArmnetBench). These draws come from views of each
+# reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
+# Stanford Hydra, FMB and MolmoAct, split by their chain counts, 570, 1,000 and 430), 20% Google robot
+# (Fractal) and 10% SO-100/101 (ArmnetBench). These draws come from views of each
 # source's labelled rows ("<source>+reason" in V2Mix); every other draw carries no reasoning, so the
 # robot shares hold however many episodes each source has labelled. A source without labels gives
 # its share to the other sources of its robot, and a robot with none to the other robots in
 # proportion (reason_weights). REASON_SHARE is the share of all robot draws that carry reasoning
 # ($OPI_V2_REASON_SHARE overrides it); it is taken from the demonstration sources only, so the
 # failure sources keep their shares.
-REASON_MIX = {"bridge": 0.35, "droid": 0.25, "fmb": 0.05, "molmoact": 0.05, "fractal": 0.20, "armnetbench": 0.10}
-REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "fmb": "franka", "molmoact": "franka", "fractal": "google_robot",
-                "armnetbench": "so100/so101"}
+REASON_MIX = {"bridge": 0.35, "droid": 0.25, "stanford_hydra": 0.0285, "fmb": 0.05, "molmoact": 0.0215,
+              "fractal": 0.20, "armnetbench": 0.10}
+REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "stanford_hydra": "franka", "fmb": "franka", "molmoact": "franka",
+                "fractal": "google_robot", "armnetbench": "so100/so101"}
 REASON_SHARE = 0.25
 REASON_SUFFIX = "+reason"
 T_REF_MIN_EPISODES = 5
