@@ -131,3 +131,38 @@ table.dsl td b i.new { color: #9a4a1f; }
 .pboard .plan-panel, .sdetail { min-width: 0; }
 .pboard .parch { overflow-x: auto; }
 @media (max-width: 820px) { .pboard, .sboard { grid-template-columns: minmax(0, 1fr); } }
+/* ---- side-label page layout, shared by index.html and run.html ----
+   index.html still carries the same rules inline; these are exact copies, so either can go first. */
+.page { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 16px; max-width: 1480px; margin: 0 auto; padding: 0 20px; }
+main { min-width: 0; }
+.side nav.toc { display: block; position: sticky; top: 40px; left: auto; width: auto; padding: 160px 0 0; }
+.side nav.toc ul { list-style: none; margin: 0; padding: 0; }
+.side nav.toc a { display: block; font-family: "Source Sans 3", sans-serif; font-size: 15px; font-weight: 600; line-height: 1.3; padding: 6px 0 6px 12px; border-left: 2px solid #dcd9cf; color: #6b6b6b; text-decoration: none; }
+.side nav.toc li.s a { font-weight: 400; font-size: 13.5px; padding: 3px 0 3px 24px; }
+.side nav.toc a.on, .side nav.toc a:hover { color: #000; border-left-color: #000; }
+@media (max-width: 1060px) { .page { grid-template-columns: 1fr; padding: 0; } .side { display: none; } }
+nav.top { padding: 44px 0 10px; display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
+section.part { padding-top: 84px; }
+.kicker { font-family: var(--monof); font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: #9a4a1f; margin: 0 0 4px; }
+h2 .h2s { display: block; font-family: var(--monof); font-size: 13px; color: #6f6846; letter-spacing: 0; margin-top: 6px; }
+main .wide { max-width: 1040px; }
+.tsub { display: block; font-size: .5em; line-height: 1.3; color: #3a3a3a; margin-top: 8px; }
+ul.dots { margin: 8px 0 0 18px; padding: 0; color: var(--ink-soft); }
+ul.dots li { margin: 6px 0; line-height: 1.5; }
+ul.dots li b { color: var(--ink); font-weight: 600; }
+.donebox { margin: 34px 0 10px; padding: 20px 22px 16px; background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
+.dbar { height: 14px; border-radius: 7px; background: #ece9df; overflow: hidden; margin-top: 8px; }
+.dbar i { display: block; height: 100%; width: 0; background: #9a4a1f; border-radius: 7px; transition: width .6s; }
+.dbar.sm { height: 8px; margin: 0; }
+.dsl-wrap { overflow-x: auto; margin: 22px 0 10px; }
+.dcards { display: grid; gap: 16px; margin-top: 8px; }
+.dcards.c5 { grid-template-columns: repeat(5, 1fr); } .dcards.c4 { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 900px) { .dcards.c5, .dcards.c4 { grid-template-columns: repeat(2, 1fr); } }
+.dc .cg { display: block; font-family: var(--monof); font-size: 10.5px; text-transform: uppercase; letter-spacing: .3px; color: #9a4a1f; margin-bottom: 3px; }
+.dc { background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); display: flex; flex-direction: column; }
+.dc .cv { aspect-ratio: 4 / 3; background: #ece9df; overflow: hidden; }
+.dc .cv img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dc .ct { padding: 12px 14px 14px; }
+.dc .ct b { font-weight: 600; font-size: 16.5px; display: block; line-height: 1.3; }
+.dc .cm { display: block; font-family: var(--monof); font-size: 12px; color: #6f6846; margin-top: 3px; }
+.dc .ct p { font-size: 14.5px; line-height: 1.45; color: #3a3a3a; margin: 6px 0 0; }

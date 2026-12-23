@@ -4,74 +4,123 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1 · training run</title>
-<meta name="description" content="The current training run of open-π1: losses, simulator scores, examples and clips, updated every few hours.">
+<meta name="description" content="The current training run of open-π1: its step, simulator scores, training curves, checkpoints and the model it trains, updated every few hours.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/css/pi-look.css?v=9">
+<link rel="stylesheet" href="assets/css/pi-look.css?v=10">
+<link rel="stylesheet" href="assets/css/run.css?v=1">
 </head>
 <body class="runpage">
 
+<div class="page">
+<aside class="side">
+  <nav class="toc" aria-label="On this page"><ul id="toc">
+    <li><a href="#overview">Overview</a></li>
+    <li class="s"><a href="#status">Where it is</a></li>
+    <li class="s"><a href="#notes">How it trains</a></li>
+    <li data-for="results"><a href="#results">Results</a></li>
+    <li data-for="curves"><a href="#curves">Training curves</a></li>
+    <li data-for="checkpoints"><a href="#checkpoints">Checkpoints</a></li>
+    <li><a href="#model">The model</a></li>
+  </ul></nav>
+</aside>
+
+<main>
 <div class="wrap">
-  <nav>
+  <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
     <span class="links"><a href="run.html">live run</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
-  <a class="backlink" href="index.html">← back to the open-π1 page</a>
-  <p class="runswitch" id="runswitch" hidden></p>
-  <header class="runhead">
-    <h1 id="title">The current run</h1>
-    <p class="sub" id="lede"></p>
-    <p class="sponsors" id="sponsor" hidden>80 GB A100 lent by <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></p>
+  <header id="overview">
+    <p class="kicker">Live run · pilot</p>
+    <div class="runtabs" id="runswitch" role="tablist" aria-label="Runs" hidden></div>
+    <h1 class="title" id="title">The current run</h1>
+    <p class="lede" id="lede"></p>
+    <div id="loading">
+      <p class="fallback">Loading the run data. This page needs JavaScript; the raw files are described in <a href="https://github.com/TarunTomar122/open-pi/blob/main/tools/RUN_FORMAT.md">RUN_FORMAT.md</a>.</p>
+    </div>
   </header>
+</div>
 
-  <div id="loading">
-    <p class="fallback">Loading the run data. This page needs JavaScript; the raw files are described in <a href="https://github.com/TarunTomar122/open-pi/blob/main/tools/RUN_FORMAT.md">RUN_FORMAT.md</a>.</p>
+<div id="run" hidden>
+  <div class="wrap">
+    <div id="fake" class="fake" hidden>We made up this example run to build the page. No real run has published data yet.</div>
+    <div id="status" class="donebox statusbox"></div>
+  </div>
+  <div class="wide">
+    <div id="tiles" class="dcards c4 tiles"></div>
+  </div>
+  <div class="wrap">
+    <p class="sponsorline" id="sponsor" hidden>The 80 GB A100 is lent to us by <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>.</p>
+    <div id="notes">
+      <h3 class="sub3">How it trains</h3>
+      <p id="notes-text"></p>
+    </div>
+
+  </div>
+
+  <!-- ============ RESULTS ============ -->
+  <div id="results-block" hidden>
+  <div class="wrap">
+    <section id="results" class="part">
+      <p class="kicker">Results</p>
+      <h2>In the simulator <span class="h2s" id="results-sub"></span></h2>
+      <p>We test each checkpoint in SimplerEnv, a simulator copy of the WidowX robot and table, on scenes that training never shows it.</p>
+    </section>
+  </div>
+  <div class="wide"><div id="heldout"></div></div>
+  <div class="wrap"><div id="simcurve"></div></div>
+  </div>
+
+  <!-- ============ TRAINING CURVES ============ -->
+  <div class="wrap">
+    <section id="curves" class="part">
+      <p class="kicker">Training</p>
+      <h2>Training curves</h2>
+      <p>The thick line is the smoothed training loss, and the dots are held-out Bridge episodes. Hover a chart to read its values.</p>
+    </section>
+  </div>
+  <div class="wide"><div id="charts" class="panels"></div></div>
+
+  <!-- ============ CHECKPOINTS ============ -->
+  <div class="wrap">
+    <section id="checkpoints" class="part">
+      <p class="kicker">Checkpoints</p>
+      <h2>What it sees and does</h2>
+      <p>For each saved checkpoint: a camera frame and its instruction, and the next 8 steps of the arm's motion, as recorded in the data and as the model predicts them.</p>
+      <div id="cppick" class="cppick"></div>
+    </section>
+  </div>
+  <div class="wide"><div id="samples"></div></div>
+
+  <!-- ============ THE MODEL ============ -->
+  <div class="wrap">
+    <section id="model" class="part">
+      <p class="kicker">The model</p>
+      <h2>What this run trains <span class="h2s" id="model-sub"></span></h2>
+      <p id="model-text"></p>
+    </section>
+  </div>
+  <div class="wide">
+    <a href="assets/architecture-v1.png"><img class="pic" src="assets/architecture-v1.png" alt="Diagram of the pilot model: the camera frame goes through the SigLIP 2 vision encoder and a projector into the Qwen3-1.7B-Base language model with the instruction and arm state; an action expert behind a stop-gradient wall reads every layer and outputs the next 8 moves; in stage 3 it also predicts future frames. Dashed parts only teach during training." loading="lazy"></a>
+    <p class="figcap"><a href="assets/architecture-v1.png">Open the diagram full size</a></p>
+  </div>
+  <div class="wrap">
+    <dl class="meta" id="facts"></dl>
   </div>
 </div>
 
-<main id="run" hidden>
-  <div class="wrap">
-    <div id="fake" class="fake" hidden>We made up this example run to build the page. No real run has published data yet.</div>
-  </div>
-
-  <div class="wide">
-    <section class="arch-first">
-      <h2>What this run trains</h2>
-      <div id="arch"></div>
-    </section>
-
-    <section>
-      <div class="rule"></div>
-      <h2>Training</h2>
-      <div id="card" class="runcard"></div>
-      <p class="sub">The thick line is the smoothed training loss, and the dots are held-out Bridge episodes.</p>
-      <div id="charts" class="panels"></div>
-    </section>
-
-    <section id="heldout-sec" hidden>
-      <div class="rule"></div>
-      <h2>Latest checkpoint on held-out scenes</h2>
-      <div id="heldout"></div>
-    </section>
-
-    <section>
-      <div class="rule"></div>
-      <h2>What it sees and does</h2>
-      <div id="samples"></div>
-    </section>
-  </div>
-</main>
-
 <div class="wrap">
-  <footer><a href="index.html">← back to the open-π1 page</a></footer>
+  <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. The raw run files are on the <a href="https://github.com/TarunTomar122/open-pi/tree/run-data">run-data branch</a>, in the format of <a href="https://github.com/TarunTomar122/open-pi/blob/main/tools/RUN_FORMAT.md">RUN_FORMAT.md</a>. <a href="index.html">Back to the open-π1 page</a>.</footer>
+</div>
+</main>
 </div>
 
 <script src="assets/js/charts.js"></script>
-<script src="assets/js/arch.js"></script>
-<script src="assets/js/run.js?v=2"></script>
+<script src="assets/js/run.js?v=3"></script>
 </body>
 </html>
