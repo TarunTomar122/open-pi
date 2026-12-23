@@ -61,6 +61,22 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                                   default 1 = off)
               The answer gains text (what the model wrote), scores [N] and best (the chunk sent).
               A run-v1 checkpoint refuses these flags and serves exactly as before.
+              Optional in the body, for a checkpoint trained with --wrist 1 (V2.md, section 5e):
+                wrist_image  [256, 256, 3] uint8, the wrist camera's current frame, resized as the
+                             main one; never centre-cropped. Without it the sample has no wrist block,
+                             as training's samples without a wrist view; a checkpoint without the
+                             wrist camera refuses it
+              and, for a robot other than the simulator's WidowX (a physical SO-100, say):
+                --robot TAG          the robot tag of the prompt (default widowx), as the v2 loader
+                                     wrote it (so100, so101, franka_droid, ...)
+                --robot-store DIR    a packed v2 store of that robot (datasets/v2/<source>): its
+                                     meta/stats.json and meta/info.json give the normalisation, the
+                                     used slots and the chunk horizon in place of Bridge's
+                --stats-key KEY      the statistics entry of that store (per set for SO-100); needed
+                                     when the store holds more than one
+                --so100-relative     arm targets relative to the state, as OPI_V2_SO100_RELATIVE trained
+              The state is then the robot's 7 raw numbers in the store's units (convert.py), and
+              chunk_raw comes back in the same units.
 
 What happens to a call is what training does to a Bridge sample (loader.BridgeFrames and
 batches.robot_example / collate): the instruction is normalised (lower case, no full stop), the
@@ -123,7 +139,45 @@ def video_settings(a: dict):
 
 # The v2 parts a random --v2 model gets (as test_v2.py's S_ALL): history, reasoning, value, quality.
 RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1)
-V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None)
+V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
+                robot_store=None, stats_key=None, so100_relative=None)
+
+
+class RobotNorm:
+    """A v2 store's normalisation for a robot other than the WidowX (--robot-store): state in, chunk
+    out, through v2_frames.Normaliser with the store's statistics entry (as the v2 loader applies it),
+    and the store's used slots and chunk horizon."""
+
+    def __init__(self, store, key=None, relative=False):
+        sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+        import v2_frames as VF
+        store = Path(store)
+        info = json.loads((store / "meta" / "info.json").read_text())
+        self.stats_file = store / "meta" / "stats.json"
+        stats = json.loads(self.stats_file.read_text())
+        known = sorted(set(stats["keys"]) | set(stats.get("fallback", {})))
+        if key is None:
+            if len(stats["keys"]) != 1:
+                raise SystemExit(f"{store}: --stats-key is needed, one of {len(known)}: {', '.join(known[:8])}"
+                                 + (" ..." if len(known) > 8 else ""))
+            key = next(iter(stats["keys"]))
+        if key not in known:
+            raise SystemExit(f"{store}: no statistics entry {key!r}")
+        self.key, self.embodiment = key, info["embodiment"]
+        self.n = VF.Normaliser(stats, key)
+        if relative:
+            rel = VF.relative_stats(store, VF.CHUNK, int(info["horizon"]))
+            self.n.set_relative(*rel.get(key, rel[""]))
+        self.relative = bool(relative)
+        self.dim_mask = np.array(info["dim_mask"], bool)
+        self.horizon = int(info["horizon"])
+        self.a_lo, self.a_hi = self.n.a_lo, self.n.a_hi
+
+    def state7(self, s):
+        return self.n.state(np.asarray(s, np.float32))
+
+    def action_inverse(self, a, state=None):
+        return self.n.action_inverse(a, state)
 
 
 def load_model(args):
@@ -177,10 +231,16 @@ class Policy:
                     torch.autocast(device_type=self.device.split(":")[0],
                                    dtype=torch.bfloat16 if prec == "bf16" else torch.float16))
         self.p = make_prompter(self.info["lm"], self.vla.n_image)
-        stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
-        if not stats_file.exists():
-            raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")
-        self.norm = Normaliser(json.loads(stats_file.read_text()))
+        if getattr(args, "robot_store", None):      # another robot's v2 store (setup_v2 checks it is a v2 checkpoint)
+            self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(getattr(args, "so100_relative", None)))
+            stats_file = self.norm.stats_file
+        else:
+            if getattr(args, "stats_key", None) or getattr(args, "so100_relative", None):
+                raise SystemExit("--stats-key and --so100-relative need --robot-store")
+            stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
+            if not stats_file.exists():
+                raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")
+            self.norm = Normaliser(json.loads(stats_file.read_text()))
         self.info.update(params=sum(p.numel() for p in self.vla.parameters()), precision=prec,
                          flow_steps=self.flow_steps, stats_sha256=hashlib.sha256(stats_file.read_bytes()).hexdigest(),
                          device=card_label(self.device), torch=torch.__version__,
@@ -213,9 +273,18 @@ class Policy:
         self.D = int(self.s.get("act_dim", V.ACT_DIM))
         self.p = make_prompter(self.info["lm"], self.vla.n_image)
         self.episodes = {}
+        self.wrist = bool(self.s.get("wrist"))
+        self.robot = given.get("robot", "widowx")
+        if self.robot != "widowx" and not isinstance(self.norm, RobotNorm):
+            raise SystemExit(f"--robot {self.robot} needs --robot-store: the WidowX's Bridge statistics would scale it wrongly")
+        rn = self.norm if isinstance(self.norm, RobotNorm) else None
+        self.dim_mask = rn.dim_mask if rn is not None else np.ones(V.ACT_DIM, bool)
+        self.horizon = rn.horizon if rn is not None else V.CHUNK
         self.info["v2"] = dict(history=int(self.s.get("history", 0)), past_seconds=list(W.PAST_SECONDS), fps=5.0,
                                quality=self.quality, reasoning=self.reasoning, best_of=self.best_of, best_of_pick=self.pick,
-                               cfg_scale=self.cfg, act_dim=self.D, embodiment="widowx")
+                               cfg_scale=self.cfg, act_dim=self.D, embodiment=self.robot, wrist=self.wrist,
+                               stats_key=rn.key if rn is not None else None, horizon=self.horizon,
+                               dim_mask=self.dim_mask.tolist(), relative=bool(rn is not None and rn.relative))
 
     def noises(self, noise):
         """[N, chunk, D]: the client's noise in the first 7 numbers of the first chunk; the padded
@@ -228,21 +297,33 @@ class Policy:
         return x
 
     @torch.no_grad()
-    def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0) -> dict:
+    def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0,
+               wrist_image=None) -> dict:
         W = self.W
         if past_images.shape != (W.N_PAST, V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or past_images.dtype != np.uint8:
             raise ValueError(f"past_images must be {W.N_PAST} x {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
                              f"{past_images.shape} {past_images.dtype}")
+        if wrist_image is not None:
+            if not self.wrist:
+                raise ValueError("wrist_image: this checkpoint was trained without the wrist camera (--wrist 0)")
+            if wrist_image.shape != (V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or wrist_image.dtype != np.uint8:
+                raise ValueError(f"wrist_image must be {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
+                                 f"{wrist_image.shape} {wrist_image.dtype}")
         t0 = time.time()
-        if self.crop < 1:
+        if self.crop < 1:            # the external view only: the wrist view is never cropped (nor in training)
             image = center_crop(image, self.crop)
             past_images = np.stack([center_crop(f, self.crop) for f in past_images])
-        state = self.norm.state7(np.asarray(state_raw, np.float32).reshape(V.STATE_DIM))
+        state_in = np.asarray(state_raw, np.float32).reshape(V.STATE_DIM)
+        state = self.norm.state7(state_in)
+        dm = self.dim_mask
         raw = dict(image=image, past_images=past_images, past_valid=np.asarray(past_valid, bool).reshape(W.N_PAST),
                    past_seconds=np.array(W.PAST_SECONDS, np.float32), instruction=normalise_instruction(instruction),
-                   embodiment="widowx", state=state, state_dim_mask=np.ones(V.STATE_DIM, bool),
-                   actions=np.zeros((V.CHUNK, V.ACT_DIM), np.float32), action_mask=np.ones(V.CHUNK, bool),
-                   action_dim_mask=np.ones(V.ACT_DIM, bool), codes=None, reason=None, value=None, fps=5.0)
+                   embodiment=self.robot, state=state, state_dim_mask=dm.copy(),
+                   actions=np.zeros((V.CHUNK, V.ACT_DIM), np.float32),
+                   action_mask=np.arange(V.CHUNK) < self.horizon,       # a shorter horizon hidden, as in training
+                   action_dim_mask=dm.copy(), codes=None, reason=None, value=None, fps=5.0)
+        if wrist_image is not None:
+            raw.update(wrist_image=wrist_image, has_wrist=True)
         rs, role = None, None
         if self.reasoning == "on":
             if int(step) == 0 or episode not in self.episodes:
@@ -262,7 +343,9 @@ class Policy:
             self.nonfinite_calls += 1
         self.calls += 1
         scores = out["scores"]
-        return dict(chunk_norm=norm_chunk, chunk_raw=self.norm.action_inverse(norm_chunk), state_norm=state,
+        chunk_raw = (self.norm.action_inverse(norm_chunk, state_in) if isinstance(self.norm, RobotNorm)
+                     else self.norm.action_inverse(norm_chunk))
+        return dict(chunk_norm=norm_chunk, chunk_raw=chunk_raw, state_norm=state, wrist=np.bool_(wrist_image is not None),
                     seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad), text=np.array(out["text"]),
                     role=np.array(role or ""), best=np.int32(out["best"]),
                     scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),
@@ -347,7 +430,8 @@ def make_handler(policy: Policy):
                                          "them when /info has v2)")
                     out = policy.act_v2(z["image"], z["state"], str(z["instruction"]), z["noise"], z["past_images"],
                                         z["past_valid"], str(z["episode"]) if "episode" in z else "",
-                                        int(z["step"]) if "step" in z else 0)
+                                        int(z["step"]) if "step" in z else 0,
+                                        z["wrist_image"] if "wrist_image" in z else None)
                 else:
                     out = policy.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
                 self._send(200, npz_bytes(out), "application/octet-stream")
@@ -371,14 +455,17 @@ def self_test(policy: Policy, n=5):
         nz = rng.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
         if policy.v2 is not None:
             past = rng.integers(0, 256, (5, V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
-            out = policy.act_v2(img, state, "Put the carrot on the plate.", nz, past, np.arange(5) >= 4 - k,
-                                "self-test", 4 * k)
+            wrist = rng.integers(0, 256, (V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8) if policy.wrist and k % 2 else None
+            st = state if not isinstance(policy.norm, RobotNorm) else (policy.norm.n.s_lo + policy.norm.n.s_hi) / 2
+            out = policy.act_v2(img, st, "Put the carrot on the plate.", nz, past, np.arange(5) >= 4 - k,
+                                "self-test", 4 * k, wrist)
         else:
             out = policy.act(img, state, "Put the carrot on the plate.", nz)
         times.append(float(out["seconds"]))
     raw = out["chunk_raw"]
     assert raw.shape == (V.CHUNK, V.ACT_DIM) and np.isfinite(raw).all(), raw
-    assert np.all(raw[:, :6] >= policy.norm.a_lo - 1e-5) and np.all(raw[:, :6] <= policy.norm.a_hi + 1e-5)
+    if not getattr(policy.norm, "relative", False):     # relative targets add the state to the arm slots
+        assert np.all(raw[:, :6] >= policy.norm.a_lo[:6] - 1e-5) and np.all(raw[:, :6] <= policy.norm.a_hi[:6] + 1e-5)
     print(f"self-test: {n} calls, first {times[0] * 1000:.0f} ms, then median {np.median(times[1:]) * 1000:.0f} ms; "
           f"chunk range {out['chunk_norm'].min():.3f} ... {out['chunk_norm'].max():.3f}", flush=True)
     return times
@@ -409,6 +496,11 @@ def main():
     g2.add_argument("--best-of", type=int, default=None, help="value-guided Best-of-N: N chunks, the best by Q (default 1)")
     g2.add_argument("--best-of-pick", default=None, choices=["mean", "q25"], help="rank by E[Q] (default) or its 25th percentile")
     g2.add_argument("--cfg-scale", type=float, default=None, help="language classifier-free guidance (default 1 = off)")
+    g2.add_argument("--robot", default=None, help="the robot tag of the prompt (default widowx; another needs --robot-store)")
+    g2.add_argument("--robot-store", default=None, help="a packed v2 store of that robot: its statistics, slots and horizon")
+    g2.add_argument("--stats-key", default=None, help="the store's statistics entry (per set for SO-100)")
+    g2.add_argument("--so100-relative", action="store_true", default=None,
+                    help="arm targets relative to the state (as OPI_V2_SO100_RELATIVE trained)")
     args = ap.parse_args()
     torch.set_num_threads(max(1, args.threads))
     policy = Policy(args)
@@ -418,7 +510,9 @@ def main():
     if policy.v2 is not None:
         v = i["v2"]
         print(f"== run v2 | {v['history']} past frames at {v['past_seconds']} s | q {v['quality']} | reasoning {v['reasoning']} | "
-              f"best of {v['best_of']} ({v['best_of_pick']}) | cfg {v['cfg_scale']}", flush=True)
+              f"best of {v['best_of']} ({v['best_of_pick']}) | cfg {v['cfg_scale']} | robot {v['embodiment']}"
+              + (f" ({v['stats_key']}, horizon {v['horizon']})" if v["stats_key"] else "")
+              + f" | wrist camera {'accepted' if v['wrist'] else 'no'}", flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
     policy.calls = policy.nonfinite_calls = 0

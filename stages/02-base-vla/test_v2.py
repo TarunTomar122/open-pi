@@ -1845,6 +1845,403 @@ def test_serve_v2():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---------- the wrist camera (V2.md, section 5e) ----------
+S_WRIST = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
+                                    pad_mask=1, wrist=1))
+BEFORE_WRIST = "382cdcd"       # v2-upgrades just before the wrist camera (24 Dec 2026)
+
+
+def wrist_view(i, seed=0):
+    """A made-up wrist frame for sample i: uint8 256 x 256 x 3, coarse random blocks unlike the scene."""
+    base = np.random.default_rng((seed, int(i))).integers(0, 256, (16, 16, 3), dtype=np.uint8)
+    return np.kron(base, np.ones((16, 16, 1), np.uint8))
+
+
+def with_wrist(r, i, on=True):
+    return dict(r, has_wrist=True, wrist_image=wrist_view(i)) if on else dict(r)
+
+
+class WristSource:
+    """A BridgeV2Source whose samples all carry a made-up wrist view (the v2 loader's has_wrist and
+    wrist_image), for the model-side tests."""
+
+    def __init__(self, src):
+        self.src = src
+
+    def __len__(self):
+        return len(self.src)
+
+    def get(self, i, draw=None):
+        return with_wrist(self.src.get(i, draw), i)
+
+    def partner(self, i):
+        return self.src.partner(i)
+
+    def other_instruction(self, i, draw=0):
+        return self.src.other_instruction(i, draw)
+
+
+def _same(a, b):
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        return torch.equal(torch.as_tensor(a), torch.as_tensor(b))
+    return a == b
+
+
+def test_wrist_off_identical():
+    """Gate 1a, no wrist view = the model of before, bit for bit. (1) The wrist settings add no
+    weight; a batch without a wrist view gives the same sequences, image tokens and every term of
+    Trainer.robot_loss as with the wrist camera off; a sample with a wrist view under settings
+    without it is the sample without one. (2) train.py --smoke --recipe v2 (Bridge, no wrist view)
+    with --wrist 0 and with --wrist 1 gives the same losses, validation numbers and final weights,
+    bit for bit, as the code before the wrist camera ($OPI_WRIST_REF, default BEFORE_WRIST)."""
+    src = source()
+    p = prompter()
+    m0, mw = build(S_ALL), build(S_WRIST)
+    s0, sw = m0.state_dict(), mw.state_dict()
+    assert set(s0) == set(sw) and all(torch.equal(s0[k], sw[k]) for k in s0)
+    wake(m0), wake(mw)
+    idx = (0, 7, 15, 30, 61)
+    raws = [src.get(i) for i in idx]
+    b0 = W.collate([W.v2_example(p, r, S_ALL, None) for r in raws])
+    bw = W.collate([W.v2_example(p, r, S_WRIST, None) for r in raws])
+    assert "has_wrist" not in b0 and not bw["has_wrist"].any() and not bw["wrist_image"].any()
+    for k in b0:
+        assert _same(b0[k], bw[k]) if not isinstance(b0[k], list) else b0[k] == bw[k], k
+    with torch.no_grad():
+        f0, i0 = W.image_tokens(m0, b0, False)
+        f1, i1 = W.image_tokens(mw, bw, False)
+    assert torch.equal(f0, f1) and torch.equal(i0, i1)
+    o0 = W.Trainer(m0, S_ALL).robot_loss(b0, torch.Generator().manual_seed(1), step=5000)
+    o1 = W.Trainer(mw, S_WRIST).robot_loss(bw, torch.Generator().manual_seed(1), step=5000)
+    assert set(o0) == set(o1) and all(_same(o0[k], o1[k]) for k in o0), [k for k in o0 if not _same(o0[k], o1[k])]
+    # a wrist view under settings without the wrist camera is ignored
+    e0 = W.v2_example(p, raws[1], S_ALL, None)
+    e1 = W.v2_example(p, with_wrist(raws[1], 7), S_ALL, None)
+    assert e0["ids"] == e1["ids"] and "has_wrist" not in e1
+    # the training runs
+    tmp = Path(tempfile.mkdtemp(prefix="opi-wristref-"))
+    try:
+        ref = tmp / "repo"
+        (ref / "stages").mkdir(parents=True)
+        arch = subprocess.run(["git", "archive", os.environ.get("OPI_WRIST_REF", BEFORE_WRIST), "stages/02-base-vla"],
+                              cwd=V.REPO, capture_output=True, check=True)
+        subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
+        for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
+            os.symlink(V.REPO / d, ref / d)
+        out = {}
+        for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0"]),
+                                   ("on", HERE, ["--wrist", "1"])):
+            rid = f"wristoff-{which}"
+            o, page = tmp / "out" / rid, tmp / "page"
+            txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
+                       "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
+                      root=root)
+            out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
+            if which == "on":
+                assert "no held-out sample has a wrist view" in txt, txt[-2000:]
+        mr, wr = out["ref"]
+        for which in ("off", "on"):
+            mn, wn = out[which]
+            assert mr == mn, (which, mr, mn)
+            assert set(wr) == set(wn) and all(torch.equal(wr[k], wn[k]) for k in wr), which
+        return dict(steps=len(mr), weights=len(wr), last=mr[max(mr)])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_wrist_layout():
+    """The wrist block: "[end] Wrist camera: [start] [n_image] [end] Robot: ..." right after the
+    external frame, n_image more image slots, nothing else moved; its tokens are the projector's
+    tokens of the wrist frame's SigLIP features, from the one vision call of the batch; the ViT
+    head's features stay the external frame's; the wrist view changes the actions."""
+    src = source()
+    p = prompter()
+    m = wake(build(S_WRIST))
+    r = src.get(40)
+    e0 = W.v2_example(p, r, S_WRIST, None)
+    e1 = W.v2_example(p, with_wrist(r, 40), S_WRIST, None)
+    n_ext = sum(k == V.KIND_IMAGE for k in e0["kind"])
+    at = e0["ids"].index(p.end_id)                     # the external frame's end marker
+    wt = p.ids(W.WRIST_TAG)
+    block = wt + [p.start_id] + [p.pad_id] * p.n_image + [p.end_id]
+    assert e1["ids"][:at + 1] == e0["ids"][:at + 1]
+    assert e1["ids"][at + 1:at + 1 + len(block)] == block
+    assert e1["ids"][at + 1 + len(block):] == e0["ids"][at + 1:]
+    assert sum(k == V.KIND_IMAGE for k in e1["kind"]) == n_ext + p.n_image
+    assert e1["vlen"] == e0["vlen"] + len(block) and e1["prefix_len"] == e0["prefix_len"] + len(block)
+    assert p.tok.decode(e1["ids"][at + 1:at + 1 + len(wt)]) == W.WRIST_TAG
+    b = W.collate([e1])
+    with torch.no_grad():
+        feats, img = W.image_tokens(m, b, False)
+        ext = m.vision_features(b["image"], False)
+        wtok = m.projector(m.vision_features(torch.from_numpy(wrist_view(40))[None], False))[0]
+    assert feats.shape == ext.shape and torch.allclose(feats, ext, atol=1e-5)
+    assert torch.allclose(img[-p.n_image:], wtok, atol=1e-5) and img.shape[0] == n_ext + p.n_image
+    with torch.no_grad():
+        v_on, _ = velocity(m, b)
+        v_off, _ = velocity(m, W.collate([e0]))
+    gap = float((v_on - v_off).abs().max())
+    assert gap > 1e-4, gap
+    return dict(block_tokens=len(block), image_slots=n_ext + p.n_image, wrist_changes_velocity=round(gap, 5))
+
+
+def test_wrist_mixed_batch():
+    """Gate 1b: in a micro-batch where some samples have a wrist view and some do not, every row's
+    velocity, LM state and value logits equal those of the row run alone (the combined vision call
+    and the slot order mix nothing between rows); and the wrist rows differ from themselves
+    without the view."""
+    src = source(fps=5)
+    p = prompter()
+    m = wake(build(S_WRIST))
+    idx = (3, 40, 61, 90, 120)
+    on = (True, False, True, False, True)
+    raws = [with_wrist(src.get(i), i, w) for i, w in zip(idx, on)]
+    exs = [W.v2_example(p, r, S_WRIST, None) for r in raws]
+    b = W.collate(exs)
+    assert b["has_wrist"].tolist() == list(on)
+    g = torch.Generator().manual_seed(4)
+    noise = torch.randn(len(idx), V.CHUNK, W.D_MAX, generator=g)
+    with torch.no_grad():
+        v, h = velocity(m, b, noise=noise)
+        _, img = W.image_tokens(m, b, False)
+        vl, ql, _, _ = W.value_pass(m, b, W.lm_inputs(m, b, img))
+        hs = h[b["kind"] == V.KIND_STATE]
+        worst = 0.0
+        for k, ex in enumerate(exs):
+            bk = W.collate([ex])
+            vk, hk = velocity(m, bk, noise=noise[k:k + 1])
+            _, ik = W.image_tokens(m, bk, False)
+            vlk, qlk, _, _ = W.value_pass(m, bk, W.lm_inputs(m, bk, ik))
+            for x, y in ((v[k], vk[0]), (hs[k], hk[bk["kind"] == V.KIND_STATE][0]), (vl[k], vlk[0]), (ql[k], qlk[0])):
+                worst = max(worst, float((x - y).abs().max() / (y.abs().max() + 1e-6)))
+        off = W.collate([W.v2_example(p, dict(r, has_wrist=False), S_WRIST, None) for r in raws])
+        v_off, _ = velocity(m, off, noise=noise)
+    assert worst < 1e-4, worst
+    d = (v - v_off).abs().flatten(1).max(1).values
+    assert all(float(d[k]) > 1e-4 for k in range(len(idx)) if on[k]), d
+    assert all(float(d[k]) < 1e-4 for k in range(len(idx)) if not on[k]), d
+    return dict(worst_relative_diff=worst, wrist_effect=[round(float(x), 5) for x in d])
+
+
+def test_wrist_dropout():
+    """--wrist-dropout: a share of the training samples with a wrist view lose it (never the external
+    view), drawn from its own random stream, so every other draw of the sample (history, reasoning,
+    negatives, instruction dropout) is as without wrist dropout; no dropout in validation; the
+    train.py flags (0.15 under --recipe v2, 0 outside; --wrist belongs to 2b; a resume with another
+    wrist setting is refused)."""
+    import train as T
+    ws = WristSource(source(fps=5))
+    p = prompter()
+    s_drop = dict(S_WRIST, wrist_dropout=0.5)
+    keep = W.V2Samples(ws, p, dict(S_WRIST, wrist_dropout=0.0), seed=3)
+    drop = W.V2Samples(ws, p, s_drop, seed=3)
+    plain = W.V2Samples(ws.src, p, S_WRIST, seed=3)
+    n, dropped = 120, 0
+    for k in range(n):
+        key = (k * 7 % len(ws), k)
+        a, b, c = keep[key], drop[key], plain[key]
+        assert a["has_wrist"] and a["ids"] != c["ids"]
+        if b["has_wrist"]:
+            assert b["ids"] == a["ids"] and np.array_equal(b["wrist_image"], a["wrist_image"])
+        else:
+            dropped += 1
+            assert b["ids"] == c["ids"] and b["reason_tgt"] == c["reason_tgt"] and not b["wrist_image"].any()
+        assert np.array_equal(b["image"], a["image"])
+    share = dropped / n
+    assert 0.35 < share < 0.65, share
+    val = W.V2Samples(ws, p, s_drop, train=False)
+    assert all(val[i]["has_wrist"] for i in range(10))
+    base = ["--stage", "2b", "--lm", LM, "--smoke"]
+    a = T.parse_args(base + ["--recipe", "v2"])
+    assert a.wrist == 0 and a.wrist_dropout == 0.15
+    assert T.parse_args(base + ["--recipe", "v2", "--wrist", "1"]).wrist == 1
+    assert T.parse_args(base + ["--wrist", "1"]).wrist_dropout == 0.0
+    s = W.settings_from_args(vars(T.parse_args(base + ["--recipe", "v2", "--wrist", "1"])))
+    assert s["wrist"] == 1 and s["wrist_dropout"] == 0.15
+    for bad in (["--stage", "2a", "--lm", LM, "--smoke", "--wrist", "1"], base + ["--wrist-dropout", "1.0"]):
+        try:
+            T.parse_args(bad)
+            raise AssertionError(f"took {bad}")
+        except SystemExit:
+            pass
+    old = dict(vars(a))
+    old.pop("wrist"), old.pop("wrist_dropout")          # a checkpoint from before the wrist camera
+    T.check_resume_args(a, old)                          # --wrist 0: resumes
+    try:
+        T.check_resume_args(T.parse_args(base + ["--recipe", "v2", "--wrist", "1"]), old)
+        raise AssertionError("a resume turned the wrist camera on")
+    except SystemExit as e:
+        assert "wrist" in str(e)
+    return dict(dropped_share=round(share, 3))
+
+
+def test_wrist_views():
+    """Gate 2, the view checks (v2.view_report, in v2.validate with the wrist camera on): the
+    recorded chunk against the truth, the instruction swapped, and on the samples with a wrist view
+    the view on, off and swapped with another episode's, each as a mean absolute change of the
+    chunk from the same noise; a model that reads the wrist view moves with it; without the wrist
+    camera validate reports no views (the run of before)."""
+    import contextlib
+    src = source(fps=5)
+    p = prompter()
+    m = wake(build(S_WRIST))
+    idx = (3, 40, 61, 90, 120, 150, 170)
+    raws = [with_wrist(src.get(i), i, k % 3 != 1) for k, i in enumerate(idx)]
+    res = W.view_report(m, p, S_WRIST, raws, steps=3)
+    keys = {"n", "n_wrist", "swap_norm_mae", "instr_swap_mae", "instr_swap_step0_mae", "instr_swap_val_mae",
+            "wrist_on_val_mae", "wrist_off_swap_mae", "wrist_off_swap_step0_mae", "wrist_off_swap_val_mae",
+            "wrist_swap_swap_mae", "wrist_swap_swap_step0_mae", "wrist_swap_swap_val_mae"}
+    assert set(res) == keys, set(res) ^ keys
+    assert res["n"] == 7 and res["n_wrist"] == 5
+    assert res["wrist_off_swap_mae"] > 1e-4 and res["wrist_swap_swap_mae"] > 1e-4 and res["instr_swap_mae"] > 1e-4, res
+    # the same noise: the report is repeatable, and no wrist view gives no wrist checks
+    assert W.view_report(m, p, S_WRIST, raws, steps=3) == res
+    none = W.view_report(m, p, S_WRIST, [dict(r, has_wrist=False) for r in raws], steps=3)
+    assert none["n_wrist"] == 0 and "wrist_off_swap_mae" not in none and "instr_swap_mae" in none, none
+    loader = [W.collate([W.v2_example(p, r, S_WRIST, None) for r in raws[:4]])]
+    with_v = W.validate(m, S_WRIST, loader, raws, p, "cpu", contextlib.nullcontext(), sample_steps=3, copycat=False)
+    assert with_v["views"] == W.view_report(m, p, S_WRIST, raws, steps=3), with_v["views"]
+    m0 = wake(build(S_ALL))
+    loader0 = [W.collate([W.v2_example(p, r, S_ALL, None) for r in raws[:4]])]
+    assert "views" not in W.validate(m0, S_ALL, loader0, raws, p, "cpu", contextlib.nullcontext(), sample_steps=3,
+                                     copycat=False)
+    return {k: v for k, v in res.items() if k.endswith("_mae") and "step0" not in k}
+
+
+def test_wrist_loader_run():
+    """train.py --smoke --recipe v2 --wrist 1 with the v2 loader (the smoke DROID store has a wrist
+    sidecar, Fractal and SO-100 none): the log reports each source's wrist share and the view
+    checks; it trains, validates with views, and a stop at step 3 with a resume gives the same
+    losses and validation numbers."""
+    smoke_data.make_v2_root(DATA)
+    ids = ("v2wrist-straight", "v2wrist-resumed")
+    page = OUT / "run-page"
+    for r in ids:
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(page / "runs" / r, ignore_errors=True)
+    base = ["--steps", "6", "--val-every", "3", "--wrist", "1"]
+    out = _v2_loader_run(base, ids[0])
+    _v2_loader_run(base + ["--stop-at", "3"], ids[1])
+    out2 = _v2_loader_run(base, ids[1])
+    assert "resumed from step 3" in out2
+    line = [x for x in out.splitlines() if x.startswith("v2 wrist views (train)")]
+    assert line and "droid " in line[0] and "fractal 0.0%" in line[0], line
+    assert "wrist camera: on, dropout 0.15" in out and "| views {" in out
+    a, b = metrics(page, ids[0]), metrics(page, ids[1])
+    for s_ in range(1, 7):
+        assert a[s_] == b[s_], (s_, a[s_], b[s_])
+    det = [json.loads(x) for x in open(page / "runs" / ids[0] / "metrics.jsonl") if '"views"' in x]
+    assert det, "no view checks logged"
+    return dict(wrist_line=line[0][:160], step6=a[6]["loss"])
+
+
+def test_serve_wrist():
+    """sim_server.py with a wrist checkpoint: a call with wrist_image gives v2.act's chunk for the
+    sample with the wrist block (not centre-cropped), a call without it the chunk without the block;
+    a checkpoint without the wrist camera refuses wrist_image; over HTTP the image reaches the
+    model. --robot so100 with --robot-store: the store's normalisation (state as the v2 loader
+    gives it, the chunk back in the store's units), its used slots and horizon, the tag in the
+    prompt; a robot other than the WidowX without a store is refused."""
+    import contextlib
+    import io as _io
+    import http.client
+    import threading
+    from http.server import HTTPServer
+    import sim_server as SS
+    from loader import BridgeFrames
+    m = wake(build(S_WRIST))
+    tmp = Path(tempfile.mkdtemp(prefix="opi-servew-"))
+    try:
+        path = tmp / "final.pt"
+        args = dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2, wrist=1, wrist_dropout=0.15)
+        torch.save(dict(model=m.state_dict(), args=args, step=7), path)
+        pol = _policy(path, center_crop=0.9)
+        assert pol.info["v2"]["wrist"] and pol.info["v2"]["embodiment"] == "widowx"
+        src = source()
+        rawf = BridgeFrames("train", root=DATA, normalise=False)
+        sm = pol.vla
+        S = dict(sm.v2.s)
+        assert S["wrist"] == 1
+        x = src.get(40)
+        nz = np.random.default_rng(0).standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+        wimg = wrist_view(40)
+        out_w = pol.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"],
+                           "e", 0, wimg)
+        out_n = pol.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "e", 0)
+        crop = dict(x, image=SS.center_crop(x["image"], 0.9),
+                    past_images=np.stack([SS.center_crop(f, 0.9) for f in x["past_images"]]),
+                    reason=None, value=None, action_mask=np.ones(V.CHUNK, bool))
+        want_w, _ = W.act(sm, pol.p, dict(crop, has_wrist=True, wrist_image=wimg), S, q=1.0, noise=pol.noises(nz)[:1], steps=4)
+        want_n, _ = W.act(sm, pol.p, crop, S, q=1.0, noise=pol.noises(nz)[:1], steps=4)
+        dw = float(np.abs(out_w["chunk_norm"] - want_w[:, :V.ACT_DIM].numpy()).max())
+        dn = float(np.abs(out_n["chunk_norm"] - want_n[:, :V.ACT_DIM].numpy()).max())
+        assert dw < 1e-5 and dn < 1e-5, (dw, dn)
+        assert bool(out_w["wrist"]) and not bool(out_n["wrist"])
+        assert float(np.abs(out_w["chunk_norm"] - out_n["chunk_norm"]).max()) > 1e-4
+        for bad in (wimg[:128], wimg.astype(np.float32)):
+            try:
+                pol.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "e", 0, bad)
+                raise AssertionError("a bad wrist image was taken")
+            except ValueError:
+                pass
+        # over HTTP
+        srv = HTTPServer(("127.0.0.1", 0), SS.make_handler(pol))
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            buf = _io.BytesIO()
+            np.savez(buf, image=x["image"], state=rawf[40]["state"], instruction=np.array(x["instruction"]), noise=nz,
+                     past_images=x["past_images"], past_valid=x["past_valid"], episode=np.array("e"), step=np.int32(0),
+                     wrist_image=wimg)
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=60)
+            c.request("POST", "/act", body=buf.getvalue(), headers={"Content-Length": str(len(buf.getvalue()))})
+            r = c.getresponse()
+            z = np.load(_io.BytesIO(r.read()))
+            c.close()
+            assert r.status == 200 and bool(z["wrist"]) and np.allclose(z["chunk_norm"], out_w["chunk_norm"], atol=1e-6)
+        finally:
+            srv.shutdown()
+        # a checkpoint without the wrist camera refuses the image
+        m0 = wake(build())
+        p0 = tmp / "nowrist.pt"
+        torch.save(dict(model=m0.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2), step=0), p0)
+        pol0 = _policy(p0)
+        assert not pol0.info["v2"]["wrist"]
+        try:
+            pol0.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "e", 0, wimg)
+            raise AssertionError("a checkpoint without the wrist camera took a wrist image")
+        except ValueError as e:
+            assert "without the wrist camera" in str(e)
+        # another robot: the SO-100 smoke store's normalisation
+        smoke_data.make_v2_root(DATA)
+        sys.path.insert(0, str(smoke_data.V2_DATA))
+        import v2_frames as VF
+        store = DATA / "datasets" / "v2" / "so100_v1"
+        with contextlib.redirect_stdout(_io.StringIO()):
+            fr = VF.V2Frames("so100_v1", "train", root=store.parent)
+        key = "so100_v1/smoke/one"
+        ps = _policy(path, robot="so100", robot_store=str(store), stats_key=key)
+        v = ps.info["v2"]
+        assert v["embodiment"] == "so100" and v["stats_key"] == key and v["horizon"] == fr.horizon
+        assert v["dim_mask"] == fr.dim_mask.tolist()
+        i = fr.ep_start[next(iter(fr.ep_start))] + 5
+        st_raw = fr.state[i]
+        o = ps.act_v2(x["image"], st_raw, "pick up the red block", nz, x["past_images"], x["past_valid"], "s", 0, wimg)
+        assert np.allclose(o["state_norm"], fr.norm_of[int(fr.ep[i])].state(st_raw), atol=1e-6)
+        assert np.allclose(o["chunk_raw"], fr.norm_of[int(fr.ep[i])].action_inverse(o["chunk_norm"]), atol=1e-5)
+        ex = W.v2_example(ps.p, dict(crop, embodiment="so100", has_wrist=True, wrist_image=wimg), S, None, mode="none")
+        assert ps.p.tok.decode(ex["ids"]).count("Robot: so100") == 1
+        for kw in (dict(robot="so100"), dict(stats_key=key)):
+            try:
+                _policy(path, **kw)
+                raise AssertionError(f"took {kw}")
+            except SystemExit:
+                pass
+        return dict(parity=max(dw, dn), so100_horizon=v["horizon"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ---------- sizes ----------
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
@@ -1869,6 +2266,8 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_video_all_run,
+         test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
+         test_wrist_off_identical, test_wrist_loader_run,
          test_v1_unchanged]
 
 

@@ -50,6 +50,12 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   future_valid      bool [F]                False for a target past the episode's end
   future_seconds    float32 [F]             1, 2 (OPI_V2_VIDEO_SECONDS, e.g. 0.8, 1.6)
   future_images     uint8 [F, 256, 256, 3]  only with OPI_V2_FUTURE_IMAGES: the target frames
+  has_wrist         bool                    only with V2Source(wrist=True) (train.py --wrist 1): whether
+                                            this row has a usable wrist view in the store's sidecar
+                                            (wrist/shard-XXXX.parquet and .tar; offset -1 or size 0:
+                                            none; a near-blank frame, wrist_std < WRIST_BLANK_STD: none)
+  wrist_image       uint8 [256, 256, 3]     the wrist view, colour jitter only (its own draw), when
+                                            has_wrist; absent otherwise
   video_frames, has_video, video_valid      in a run with video (a latent cache is passed) and
                     uint8 [1 + F, 256, 256, 3], bool, bool [F]
                                             video "frames" (train.py --video-all 1, the v2 recipe):
@@ -88,16 +94,24 @@ LATENT_SHAPE = (3, 16, 32, 32)
 LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistics (V2Source latent_stats)
 # The recommended robot mix (shares of robot samples; docs/pilots/2026-12-21-v2-data.md, section 5),
 # and the Bridge-heavy finish (decisions.md, section 14). A missing source's share is spread over the rest.
-DEFAULT_MIX = {"bridge": 0.30, "droid": 0.22, "fractal": 0.16, "bc_z": 0.08, "taco_play": 0.04,
-               "so100_v1": 0.06, "so100_v2": 0.06, "so100_v3": 0.08}
-FINISH_MIX = {"bridge": 0.80, "droid": 0.06, "fractal": 0.05, "bc_z": 0.02, "taco_play": 0.01,
-              "so100_v1": 0.02, "so100_v2": 0.02, "so100_v3": 0.02}
+# 24 Dec: the Tier-1 sets (sources.py on v2-tier1: MolmoAct Household and Tabletop, FMB, Hydra,
+# ArmnetBench) get 15% of the main mix by n^0.43 on their estimated rows (V2.md, section 5e), taken
+# from DROID, Fractal, BC-Z, Taco Play and SO-100 alike; Bridge keeps 30%. A source named here that
+# this checkout does not know, or that is not packed, gets no draws and the rest is renormalised.
+DEFAULT_MIX = {"bridge": 0.30, "droid": 0.17, "fractal": 0.13, "bc_z": 0.06, "taco_play": 0.03,
+               "so100_v1": 0.05, "so100_v2": 0.05, "so100_v3": 0.06,
+               "molmoact_household": 0.05, "molmoact_tabletop": 0.025, "fmb": 0.025, "hydra": 0.02, "armnetbench": 0.03}
+FINISH_MIX = {"bridge": 0.80, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "taco_play": 0.01,
+              "so100_v1": 0.02, "so100_v2": 0.02, "so100_v3": 0.02,
+              "molmoact_household": 0.01, "molmoact_tabletop": 0.005, "fmb": 0.005, "hydra": 0.005, "armnetbench": 0.005}
 # Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md): their share of all robot draws,
 # taken from the other sources in proportion. They train V, Q and the low-q policy only; the value
 # loss weights them up to about 40% of the real value weight (v2.OutcomeBalance). Off with
 # $OPI_V2_FAILURES=off, or a share of 0 in $OPI_V2_MIX.
-FAILURE_MIX = {"droid_fail": 0.06, "soar_fail": 0.06}
-FAILURE_MIX_FINISH = {"droid_fail": 0.02, "soar_fail": 0.02}
+# 24 Dec: the Tier-1 failures join at the same 12% in all: RoboArena's (ranked with droid; check auroc
+# with and without it before it trains V for real, README) and ArmnetBench's (ranked with armnetbench).
+FAILURE_MIX = {"droid_fail": 0.045, "soar_fail": 0.05, "roboarena_fail": 0.015, "armnetbench_fail": 0.01}
+FAILURE_MIX_FINISH = {"droid_fail": 0.015, "soar_fail": 0.015, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
@@ -106,6 +120,15 @@ FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left
 # SO-100: joint units) and the gripper changes by less than IDLE_GRIP of its range. OPI_V2_IDLE=<x>
 # scales the arm thresholds by x.
 IDLE_POS, IDLE_ROT, IDLE_JOINT, IDLE_GRIP = 0.005, 0.03, 2.0, 0.05
+# The optional wrist camera (stages/02-base-vla/V2.md, section 5e): a sidecar beside frames/, one
+# wrist/shard-XXXX.parquet (episode, row, wrist_offset, wrist_size, wrist_std; offset -1 and size 0 for
+# a row without a wrist view) and wrist/shard-XXXX.tar of JPEG bytes per data shard. A source without
+# the folder has no wrist view. A wrist frame whose pixel spread is under filter_v2.BLANK_STD counts
+# as no view (a lens cap, a dead camera).
+WRIST_DIR = "wrist"
+WRIST_COLUMNS = ("episode", "row", "wrist_offset", "wrist_size", "wrist_std")
+WRIST_BLANK_STD = 5.0
+WRIST_AUG_SEED = 1_000_003       # stages/02-base-vla/v2.WRIST_AUG_SEED: the wrist view's own colour draw
 
 
 def _task(text) -> str:
@@ -123,6 +146,50 @@ def reference_times(seconds: dict, task: dict, success: dict, min_eps: int = T_R
         by.setdefault(task.get(e, ""), []).append(seconds[e])
     med = {t: float(np.median(v)) for t, v in by.items() if len(v) >= min_eps}
     return {e: max(med.get(task.get(e, ""), base), 0.2) for e in seconds}
+
+
+def read_wrist(folder: Path, shard: int):
+    """The wrist sidecar table of one data shard (WRIST_COLUMNS), or None if the shard has none."""
+    f = Path(folder) / f"shard-{shard:04d}.parquet"
+    return pq.read_table(f, columns=list(WRIST_COLUMNS)) if f.exists() else None
+
+
+def join_wrist(t: pa.Table, w: pa.Table | None) -> tuple[pa.Table, int]:
+    """t (a data shard as read, every row) with wrist_offset (int64, -1: none), wrist_size (int32, 0:
+    none) and wrist_std (float32, NaN: unknown) from the sidecar w, matched on (episode, row), the row
+    as packed. It runs before any episode filter, sort or trim, which carry the columns along.
+    Returns the table and the number of its rows the sidecar does not list (0 for a complete one)."""
+    n = len(t)
+    off, size, std = np.full(n, -1, np.int64), np.zeros(n, np.int32), np.full(n, np.nan, np.float32)
+    missing = n if w is not None else 0
+    if w is not None and len(w) and n:
+        key = lambda e, r: (np.asarray(e, np.int64) << 32) | np.asarray(r, np.int64)
+        kt = key(t["episode"].to_numpy(), t["row"].to_numpy())
+        kw = key(w["episode"].to_numpy(), w["row"].to_numpy())
+        order = np.argsort(kw, kind="stable")
+        ks = kw[order]
+        if len(ks) > 1 and (ks[1:] == ks[:-1]).any():
+            raise ValueError("the wrist sidecar lists a row twice")
+        pos = np.minimum(np.searchsorted(ks, kt), len(ks) - 1)
+        hit = ks[pos] == kt
+        src = order[pos[hit]]
+        off[hit] = w["wrist_offset"].to_numpy(zero_copy_only=False)[src]
+        size[hit] = w["wrist_size"].to_numpy(zero_copy_only=False)[src]
+        std[hit] = w["wrist_std"].to_numpy(zero_copy_only=False).astype(np.float32)[src]
+        missing = int((~hit).sum())
+    t = t.append_column("wrist_offset", pa.array(off, pa.int64())).append_column("wrist_size", pa.array(size, pa.int32()))
+    return t.append_column("wrist_std", pa.array(std, pa.float32())), missing
+
+
+def wrist_aug(augment):
+    """The wrist view's augmentation from the external one (a batches.ImageAug): the same colour
+    jitter, no crop (scale and ratio 1), its own draws (seed + WRIST_AUG_SEED). None without one."""
+    if augment is None:
+        return None
+    import copy
+    w = copy.copy(augment)
+    w.seed, w.scale, w.ratio = int(augment.seed) + WRIST_AUG_SEED, (1.0, 1.0), (1.0, 1.0)
+    return w
 
 
 def _decode_jpeg(data: bytes) -> np.ndarray:
@@ -374,9 +441,17 @@ class V2Frames:
         self.success = col("success") if "success" in et.column_names else {e: True for e in eps}
 
         parts = []
+        wdir = self.dir / WRIST_DIR
+        self.wrist_missing, self.wrist_shards = 0, 0     # data rows the sidecar does not list; shards with one
         for shard in sorted(set(et["shard"].to_pylist())):
             t = pq.read_table(self.dir / "data" / f"shard-{shard:04d}.parquet",
                               columns=["episode", "row", "state", "action", "jpeg_offset", "jpeg_size"])
+            # the wrist sidecar, joined on (episode, row as packed) before the episode filter, the sort
+            # and OPI_V2_TRIM (which renumbers rows)
+            w = read_wrist(wdir, shard) if wdir.is_dir() else None
+            t, miss = join_wrist(t, w)
+            self.wrist_missing += miss if w is not None else 0
+            self.wrist_shards += w is not None
             t = t.filter(pc.is_in(t["episode"], pa.array(eps)))
             parts.append(t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))))
         t = pa.concat_tables(parts).sort_by([("episode", "ascending"), ("row", "ascending")])
@@ -399,6 +474,14 @@ class V2Frames:
         self.shard = t["shard"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
         self.size = t["jpeg_size"].to_numpy()
+        self.wrist_offset = t["wrist_offset"].to_numpy()
+        self.wrist_size = t["wrist_size"].to_numpy()
+        wstd = t["wrist_std"].to_numpy(zero_copy_only=False)
+        self.wrist_ok = (self.wrist_offset >= 0) & (self.wrist_size > 0) & ~(wstd < WRIST_BLANK_STD)
+        self.wrist_store = ShardStore(wdir) if wdir.is_dir() else None
+        if self.wrist_store is not None and self.wrist_missing:
+            print(f"{source} ({split}): WARNING the wrist sidecar does not list {self.wrist_missing:,} data rows "
+                  f"(of {self.wrist_shards} shards with one); they have no wrist view. Pack the sidecar again.", flush=True)
         starts = np.flatnonzero(np.r_[True, self.ep[1:] != self.ep[:-1]])
         lengths = np.diff(np.r_[starts, len(self.ep)])
         self.row_start = np.repeat(starts, lengths).astype(np.int64)
@@ -578,6 +661,20 @@ class V2Frames:
     def image(self, i: int) -> np.ndarray:
         return self.store.image(int(self.shard[i]), int(self.offset[i]), int(self.size[i]))
 
+    def has_wrist(self, i: int) -> bool:
+        return bool(self.wrist_ok[i]) and self.wrist_store is not None
+
+    def wrist_image(self, i: int) -> np.ndarray:
+        """Row i's wrist view as stored (wrist/shard-XXXX.tar of the same shard number)."""
+        return self.wrist_store.image(int(self.shard[i]), int(self.wrist_offset[i]), int(self.wrist_size[i]))
+
+    def wrist_share(self, rows=None) -> float:
+        """The share of rows (default every row) with a usable wrist view."""
+        if self.wrist_store is None:
+            return 0.0
+        ok = self.wrist_ok if rows is None else self.wrist_ok[rows]
+        return float(ok.mean()) if len(ok) else 0.0
+
     def past(self, i: int):
         """The rows of the 5 past frames of sample i, oldest first, and whether each is valid."""
         ep, r = int(self.ep[i]), int(self.frame[i])
@@ -693,14 +790,24 @@ class V2Source:
     sample with video frames video_stats, float32 [2, 16] (mean, std), so the model side normalises
     its latents with them (v2.encode_video); latent_info is the file (None if there is none).
     Sample k is frame row k, or with OPI_V2_IDLE row frames.sample_rows[k] (near-still chunks left out;
-    their rows still serve as past frames, and a partner that falls on one is -1)."""
+    their rows still serve as past frames, and a partner that falls on one is -1).
+    wrist (train.py --wrist 1): every sample says has_wrist, and a row with a wrist view gives
+    wrist_image, the current wrist frame only, with colour jitter of its own draw and no crop
+    (wrist_aug); without it the samples are as before and no wrist frame is read."""
 
     def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None, video: str = "zeros",
-                 past_end: str = "keep", latent_stats: bool = False):
+                 past_end: str = "keep", latent_stats: bool = False, wrist: bool = False):
         if video not in ("zeros", "frames"):
             raise ValueError(f"video={video!r}: use zeros or frames")
         self.f, self.augment, self.latents = frames, augment, latents
         self.video, self.past_end = video, past_end
+        self.wrist = bool(wrist)
+        self.wrist_augment = wrist_aug(augment) if self.wrist else None
+        if self.wrist and frames.wrist_store is not None and frames.wrist_ok.any():
+            k = int(np.flatnonzero(frames.wrist_ok)[0])          # the model takes the main frame's size
+            if frames.wrist_image(k).shape != frames.image(k).shape:
+                raise ValueError(f"{frames.dir}: wrist frames are {frames.wrist_image(k).shape}, the main frames "
+                                 f"{frames.image(k).shape}: pack the wrist sidecar at the main frame's size")
         self.fast = fast if is_multi(fast) else None
         self.rows = frames.sample_rows
         self.latent_info, self.latent_src = None, None
@@ -773,6 +880,11 @@ class V2Source:
         if self.augment is not None and draw is not None:
             stack = self.augment(np.concatenate([s["past_images"], s["image"][None]]), draw)
             s["past_images"], s["image"] = stack[:-1], stack[-1]
+        if self.wrist:
+            s["has_wrist"] = f.has_wrist(i)
+            if s["has_wrist"]:
+                w = f.wrist_image(i)
+                s["wrist_image"] = self.wrist_augment(w, draw) if self.wrist_augment is not None and draw is not None else w
         r, L = s["frame"], int(f.row_len[i])
         prev = f.action[i - 1] if r > 0 else f.action[i]
         codes = self._codes(s["actions"], s["embodiment"], s["action_dim_mask"])
@@ -1001,14 +1113,37 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast,
                                      video="frames" if getattr(args, "video_all", 0) else "zeros",
                                      past_end=opts.video_past_end,
-                                     latent_stats=getattr(args, "latent_stats", "bridge") == "per_source")
+                                     latent_stats=getattr(args, "latent_stats", "bridge") == "per_source",
+                                     wrist=bool(getattr(args, "wrist", 0)))
     w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
+    for line in mix_warnings(sources, w):
+        print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
     if opts.describe():
         print(f"v2 load-time options: {opts.describe()}", flush=True)
     print(f"v2 robot mix ({split}): " + ", ".join(f"{n} {100 * mix.share[n]:.1f}% of draws, {len(sources[n]):,} rows"
                                                     for n in mix.names) + f"; pool {len(mix):,}", flush=True)
+    if getattr(args, "wrist", 0):
+        print(f"v2 wrist views ({split}): " + ", ".join(
+            f"{n} {100 * s.f.wrist_share(s.rows):.1f}% of rows" if isinstance(s, V2Source) else f"{n} none"
+            for n, s in zip(mix.names, mix.sets))
+              + f"; {100 * wrist_draw_share(mix):.1f}% of draws before dropout", flush=True)
     return mix
+
+
+def mix_warnings(sources: dict, weights: dict[str, float]) -> list[str]:
+    """What the mix would leave out silently: a packed source without a weight (it gets no draws: name
+    it in DEFAULT_MIX, FAILURE_MIX or $OPI_V2_MIX) and a weighted name that is no source (a typo)."""
+    out = [f"{n} is packed but has no weight in the mix: it gets no draws" for n in sources if weights.get(n, 0) <= 0]
+    known = set(SOURCES) | {"bridge"}
+    out += [f"{n} in the mix is not a source this checkout knows" for n in weights if n not in known and weights[n] > 0
+            and n not in DEFAULT_MIX and n not in FINISH_MIX and n not in FAILURE_MIX]
+    return out
+
+
+def wrist_draw_share(mix: V2Mix) -> float:
+    """The share of the mix's draws that come with a wrist view (each source's share times its rows')."""
+    return float(sum(mix.share[n] * s.f.wrist_share(s.rows) for n, s in zip(mix.names, mix.sets) if isinstance(s, V2Source)))
 
 
 def source(split, args=None, fast=None, augment=None, latents=None):

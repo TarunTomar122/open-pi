@@ -93,7 +93,9 @@ samples come from --v2-data: "bridge" (Bridge alone, until the v2 loader is read
 loader's <module>:<function>. Everything else is pi1's 2b (schedule, the two clips with the value
 expert in the action expert's, the evaluation EMA over every trained weight, the ViT head reading
 the instruction, the crop). Each v2 flag also works on its own with --recipe pi1; with every one of
-them off, a run is v1 exactly.
+them off, a run is v1 exactly. --wrist 1 adds the wrist camera's current frame where the v2 loader
+has one (its own "Wrist camera:" block, --wrist-dropout 0.15 under the recipe; V2.md, section 5e);
+it stays 0 by default, also under --recipe v2, until the wrist sidecars are packed.
   uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3 --run-id v2-qwen3-1 \\
       --init outputs/stage2/s2a-qwen3-1/final.pt --v2-data <module>:<function>
 Both: AdamW (0.9, 0.95), weight decay 0, gradient clipping at 1.0, float32 weights with bfloat16
@@ -231,6 +233,9 @@ DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
 # recipe: the run is as before.
 V2_UPGRADES = dict(V.V2_EXPERT, value_clip=1.0, instruction_dropout=0.1, action_negatives=0.25)
+# The wrist camera (V2.md, section 5e): --wrist stays 0 by default, also under --recipe v2, until the
+# wrist sidecars are packed (the launch value is 1); the recipe's wrist dropout is REKI's 15%.
+V2_WRIST_DROPOUT = 0.15
 LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
 # --smoke: settings small enough for a laptop CPU in a minute or two. The freeze and ramp steps
 # are short so that the unfreezing and the ramps also run within 8 steps.
@@ -884,6 +889,13 @@ def parse_args(argv=None):
     wg.add_argument("--history-grad", action="store_true", help="train the vision encoder on past frames too (default: no graph)")
     wg.add_argument("--history-dropout", type=float, default=0.2, help="share of samples that see 0 to 4 past frames")
     wg.add_argument("--frame-dropout", type=float, default=0.1, help="chance of dropping each past frame")
+    wg.add_argument("--wrist", type=int, default=0, choices=[0, 1],
+                    help="1: the wrist camera's current frame as its own 'Wrist camera:' block of image tokens after "
+                         "the external one, where the v2 loader has a wrist view (V2.md, section 5e); 0 (default, also "
+                         "under --recipe v2 until the wrist sidecars are packed): no wrist view, the run of before")
+    wg.add_argument("--wrist-dropout", type=float, default=None,
+                    help="with --wrist 1: share of training samples whose wrist view is left out (never the external "
+                         "view; 0.15 with --recipe v2, else 0)")
     wg.add_argument("--reasoning", type=int, default=None, help="1: reasoning text in the robot sequences (P13 format)")
     wg.add_argument("--reason-weight", type=float, default=0.8, help="weight of the reasoning text loss")
     wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
@@ -1000,6 +1012,14 @@ def parse_args(argv=None):
         for k, v in V2_UPGRADES.items():
             if getattr(a, k) is None:
                 setattr(a, k, v)
+        if a.wrist_dropout is None:
+            a.wrist_dropout = V2_WRIST_DROPOUT
+    if a.wrist_dropout is None:
+        a.wrist_dropout = 0.0
+    if not 0.0 <= a.wrist_dropout < 1.0:
+        ap.error("--wrist-dropout must be in [0, 1)")
+    if a.wrist and a.stage != "2b":
+        ap.error("--wrist belongs to stage 2b (stage 2a stays single-image)")
     if a.video_all is None:
         a.video_all = 0
     if a.latent_stats is None:
@@ -1161,6 +1181,11 @@ def check_resume_args(a, was_args):
                                "action_negatives": 0.0, "frame_importance": False}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
+    # the wrist camera (24 Dec): a checkpoint without the setting had none; its dropout only matters with it
+    if int(was_args.get("wrist") or 0) != int(a.wrist or 0) or (
+            a.wrist and float(was_args.get("wrist_dropout") or 0.0) != float(a.wrist_dropout)):
+        sys.exit(f"the checkpoint was made with wrist={was_args.get('wrist') or 0} (dropout "
+                 f"{was_args.get('wrist_dropout') or 0}), not wrist={a.wrist} (dropout {a.wrist_dropout}); use a new --run-id")
     if a.frame_importance:      # the draws of every pruned step follow these
         for k in ("fi_ratio", "fi_warmup", "fi_cycle", "fi_draw"):
             if k in was_args and was_args[k] != getattr(a, k):
@@ -1387,7 +1412,7 @@ def train(a, dist):
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
     swap = None
     video_val_loader = None
-    v2_val_raws = []
+    v2_val_raws, v2_view_raws = [], None
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
@@ -1434,6 +1459,24 @@ def train(a, dist):
         val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
                                 batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers)
         v2_val_raws = [vsrc.get(i) for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
+        if a.wrist:
+            # the view checks (v2.view_report): the copycat samples plus up to 32 held-out samples with a
+            # wrist view, the first ones found among the validation draws
+            picked = {int(i) for i in val_idx[:: max(1, len(val_idx) // 32)][:32]}
+            wr = [r for r in v2_val_raws if r.get("has_wrist")]
+            for i in val_idx[:512]:
+                if len(wr) >= 32:
+                    break
+                if int(i) not in picked:
+                    r_ = vsrc.get(int(i))
+                    if r_.get("has_wrist"):
+                        wr.append(r_)
+            v2_view_raws = [r for r in v2_val_raws if not r.get("has_wrist")] + wr
+            print(f"wrist camera: on, dropout {a.wrist_dropout:g} in training; view checks on {len(v2_view_raws)} held-out "
+                  f"samples, {len(wr)} with a wrist view", flush=True)
+            if not wr:
+                print("WARNING wrist camera: no held-out sample has a wrist view (no wrist sidecar under the v2 stores, "
+                      "or --v2-data bridge): the run trains as without it", flush=True)
         train_frames = getattr(src, "f", tf_)
         if venc is not None:
             on = [n for n, s_ in zip(getattr(src, "names", []), getattr(src, "sets", [])) if getattr(s_, "video", "") == "frames"]
@@ -1622,12 +1665,14 @@ def train(a, dist):
         detail = dict(text_acc=round(tv["text_acc"], 4))
         if v2t is not None:
             import v2 as W
-            res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps)
+            res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
+                             view_raws=v2_view_raws)
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
             print(f"[val {at}] v2: " + " | ".join(f"{k} {v:.4f}" for k, v in res.items() if isinstance(v, float))
-                  + (f" | copycat {res['copycat']}" if "copycat" in res else ""), flush=True)
+                  + (f" | copycat {res['copycat']}" if "copycat" in res else "")
+                  + (f" | views {res['views']}" if "views" in res else ""), flush=True)
             for name, ps in res.get("per_source", {}).items():
                 print(f"[val {at}] v2 {name}: " + " | ".join(f"{k} {v}" for k, v in ps.items() if v is not None), flush=True)
         elif a.stage == "2b":

@@ -46,6 +46,10 @@ Tests:
                  Fractal and SO-100 as frames each process encodes with the frozen stand-in) on 1 and
                  2 processes: the terms that draw no noise and the share of samples with video agree at
                  every step; every process holds the whole encoder, outside the shards
+  wrist          (V2.md, section 5e) a sharded step where only process 0's rows have a wrist view: it
+                 finishes (one vision call on every process, so no FSDP unit waits for ever) and every
+                 gradient equals the one-process gradient of the 4 rows; train.py --wrist 1 with the v2
+                 loader on 2 processes against 1: the noise-free terms agree at every step
   overfit        train.py --smoke --stage 2b --overfit 4 for 20 steps on 1 and 2 processes: the FAST,
                  ViT-head and image-text losses are the same at every step and fall, and so does the
                  total; sim_server.py's Policy acts with the 2-process final.pt (--ema)
@@ -293,6 +297,104 @@ def test_value_clip():
     return r
 
 
+# ---------- the wrist camera on two processes (V2.md, section 5e) ----------
+def worker_wrist():
+    """Run under torch.distributed.run with 2 processes (test_wrist_fsdp starts it). Process 0 takes
+    rows 0 and 1, which have a wrist view; process 1 rows 2 and 3, which have none."""
+    import torch.nn.functional as F
+    import multigpu as MG
+    import test_v2 as T
+    import v2 as W
+    dist = MG.Dist().start("cpu", 3)             # a process that waits for ever fails the test in 3 minutes
+    S = T.S_WRIST
+    p = T.prompter()
+    src = T.source(fps=5)
+    idx = (3, 40, 61, 90)
+    exs = [W.v2_example(p, T.with_wrist(src.get(i), i, k < 2), S, None) for k, i in enumerate(idx)]
+    g = torch.Generator().manual_seed(5)
+    noise, tau = torch.randn(4, V.CHUNK, W.D_MAX, generator=g), torch.rand(4, generator=g)
+    full = W.collate(exs)
+    n_fast, n_flow = float((full["fast_tgt"] >= 0).sum()), float(full["action_mask"].float().sum())
+
+    def loss(m, rows):
+        b = W.collate([exs[i] for i in rows])
+        feats, img = W.image_tokens(m, b, True)
+        h, kv = m.lm(W.lm_inputs(m, b, img, torch.zeros(len(rows))), b["attn"], b["pos"], capture=True)
+        sel = b["fast_tgt"] >= 0
+        out = F.cross_entropy(m.fast_head(h[sel]).float(), b["fast_tgt"][sel], reduction="sum") / n_fast
+        ctx = m.expert.context(kv, b["pos"], b["read_mask"], m.lm.rope)
+        out = out + m.flow_terms(ctx, b, None, tau=tau[rows], noise=noise[rows])["flow_sum"] / n_flow
+        return out + m.vit_terms(feats, b, None) / 4, int(b["has_wrist"].sum())
+
+    ref = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S).train()
+    ref.lm.word_table.requires_grad_(False)
+    loss(ref, [0, 1, 2, 3])[0].backward()
+    sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True, v2=S)
+    sh = MG.Shards(sk, None, None, dist, "fp32")
+    sh.load_full(sk, ref.state_dict() if dist.main else None)
+    sk.train()
+    sk.lm.word_table.requires_grad_(False)
+    t0 = time.time()
+    lo, n_wrist = loss(sk, [2 * dist.rank, 2 * dist.rank + 1])
+    lo.backward()
+    opt = MG.optimizer({"all": [q for q in sk.parameters() if q.requires_grad]})
+    for grp in opt.param_groups:
+        grp["lr"] = 1.0                          # finish_grads drops the gradients of a group at rate 0
+    sh.finish_grads(opt)
+    got = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
+    wrists = [None] * dist.world
+    torch.distributed.all_gather_object(wrists, n_wrist)
+    if dist.main:
+        want = {k: q.grad for k, q in ref.named_parameters() if q.grad is not None}
+        # A key bias's true gradient is 0 (softmax ignores a shift shared by every key): what is left is
+        # round-off near 1e-10, so it is held to an absolute bound and the rest to a relative one.
+        kb = [k for k in want if k.endswith("k_proj.bias")]
+        worst = max((float((got[k] - want[k]).abs().max() / (want[k].abs().max() + 1e-12)), k) for k in want if k not in kb)
+        key_bias = max([float((got[k] - want[k]).abs().max()) for k in kb] or [0.0])
+        print(json.dumps(dict(same_keys=set(got) == set(want), worst=worst, key_bias=key_bias, wrist_rows=wrists,
+                              parts=sorted({k.split(".")[0] for k in want}), step_seconds=round(time.time() - t0, 1),
+                              vision_sharded=sum(MG.is_sharded(q) for n_, q in sk.named_parameters()
+                                                 if n_.startswith("vision")))), flush=True)
+    dist.close()
+
+
+def test_wrist_fsdp():
+    """Gate 1c: a 2-process FSDP step where only one process has wrist rows passes, and its
+    gradients are the one-process gradients of the whole batch."""
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "wrist"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]      # the error first: the report keeps 1,500 characters
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    assert r["same_keys"] and r["worst"][0] < 1e-5 and r["key_bias"] < 1e-8, r
+    assert r["wrist_rows"] == [2, 0] and r["vision_sharded"] > 0, r
+    assert {"vision", "projector", "lm", "expert", "fast_head"} <= set(r["parts"]), r
+    return r
+
+
+def test_wrist_run():
+    """train.py --smoke --recipe v2 --wrist 1 with the v2 loader (DROID's smoke store has a wrist
+    sidecar, the others none) on 2 processes against 1: it runs, and the terms the noise never
+    reaches agree at every step."""
+    import test_v2 as T
+    ids = ("mg-wrist-one", "mg-wrist-two")
+    fresh(*ids)
+    smoke_data.make_v2_root(DATA)
+    base = ["--steps", "4", "--val-every", "2", "--wrist", "1"]
+    out1 = T._v2_loader_run(base, ids[0])
+    out2 = T._v2_loader_run(base, ids[1], gpus=2)
+    assert "wrist camera: on" in out1 and "wrist camera: on" in out2
+    rows = lambda r: [json.loads(x) for x in open(PAGE / "runs" / r / "metrics.jsonl") if '"loss"' in x and '"step"' in x]
+    one, two = rows(ids[0]), rows(ids[1])
+    one = [r for r in one if "fast" in r.get("loss", {})]
+    two = [r for r in two if "fast" in r.get("loss", {})]
+    assert len(one) == len(two) == 4, (len(one), len(two))
+    for r1, r2 in zip(one, two):
+        for k in ("fast", "vit", "value", "text"):
+            assert abs(r1["loss"][k] - r2["loss"][k]) <= 2e-4, (r1["step"], k, r1["loss"], r2["loss"])
+    return dict(step4_one=one[-1]["loss"], step4_two=two[-1]["loss"])
+
+
 # ---------- training runs ----------
 def test_run_and_resume():
     import sim_server as SS
@@ -413,7 +515,8 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_run_and_resume, test_video_all, test_overfit]
+TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_run_and_resume, test_video_all,
+         test_wrist_run, test_overfit]
 
 
 def main():
@@ -423,7 +526,7 @@ def main():
     args = ap.parse_args()
     if args.worker:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
-        return {"gradients": worker_gradients, "value_clip": worker_value_clip}[args.worker]()
+        return {"gradients": worker_gradients, "value_clip": worker_value_clip, "wrist": worker_wrist}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True

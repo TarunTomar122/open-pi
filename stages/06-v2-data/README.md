@@ -62,6 +62,15 @@ frames/shard-XXXX.tar       JPEG bytes
 reports/shard-XXXX.json
 ```
 
+A source with a wrist camera can add a sidecar next to `data/` and `frames/`, one pair per data shard, without repacking anything (the packing jobs write it; the format is theirs):
+
+```
+wrist/shard-XXXX.parquet    episode, row, wrist_offset, wrist_size, wrist_std (offset -1, size 0: no wrist view on that row)
+wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the main frames
+```
+
+`V2Frames` joins it on (episode, row) right after reading each data shard, before the episode filters, the sort and `OPI_V2_TRIM`. A row the sidecar does not list (with a warning), or with `wrist_std` under 5, has no wrist view; a source without `wrist/` has none. `train.py --wrist 1` reads it (stages/02-base-vla/V2.md, section 5e).
+
 ## Training with it
 
 ```

@@ -22,6 +22,12 @@ Run from the repo root:
                  every sample moves forward within its episode to a kept row; value-only sources and
                  stores without scores are left alone; idle-filtered samples); V2Mix keeps every
                  source's slots; the time per row and per thumbnail, and the estimate for 15M rows
+  wrist          the wrist sidecar (wrist/shard-XXXX.parquet and .tar): joined on (episode, row as
+                 packed) before the filters, the sort and OPI_V2_TRIM, in any row order; missing,
+                 size-0 and near-blank rows have no view; an incomplete sidecar warns; a store
+                 without one has none; V2Source gives has_wrist and wrist_image (colour jitter of its
+                 own seed, no crop) only with wrist=True; the mix names the Tier-1 sets and warns
+                 about a packed source without a weight
 """
 from __future__ import annotations
 
@@ -130,6 +136,40 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
         with redirect_stdout(io.StringIO()):
             stats_v2.build(d)
     return Path(root)
+
+
+def make_wrist(store: Path, frames: dict, std: dict | None = None, order_seed: int = 0, shard: int = 0) -> Path:
+    """A wrist sidecar beside a store's shard (pack layout of the wrist spec): wrist/shard-XXXX.tar of
+    JPEG bytes and wrist/shard-XXXX.parquet with episode, row, wrist_offset, wrist_size, wrist_std for
+    every key of frames ({(episode, row): JPEG bytes, or None for a row without a wrist view: offset -1,
+    size 0}), the table's rows shuffled (order_seed) so a reader must join on the keys."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    d = Path(store) / "wrist"
+    d.mkdir(parents=True, exist_ok=True)
+    tar_path = d / f"shard-{shard:04d}.tar"
+    keys = sorted(frames)
+    with tarfile.open(tar_path, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for e, r in keys:
+            if frames[(e, r)] is not None:
+                info = tarfile.TarInfo(f"{e:07d}/{r:05d}.jpg")
+                info.size = len(frames[(e, r)])
+                tar.addfile(info, io.BytesIO(frames[(e, r)]))
+    with tarfile.open(tar_path, "r") as tar:
+        where = {m.name: (m.offset_data, m.size) for m in tar.getmembers()}
+    rows = []
+    for e, r in keys:
+        off, size = where.get(f"{e:07d}/{r:05d}.jpg", (-1, 0))
+        rows.append(dict(episode=e, row=r, wrist_offset=off, wrist_size=size,
+                         wrist_std=float((std or {}).get((e, r), 40.0)) if size else float("nan")))
+    rows = [rows[i] for i in np.random.default_rng(order_seed).permutation(len(rows))]
+    pq.write_table(pa.table(dict(episode=pa.array([x["episode"] for x in rows], pa.int32()),
+                                 row=pa.array([x["row"] for x in rows], pa.int32()),
+                                 wrist_offset=pa.array([x["wrist_offset"] for x in rows], pa.int64()),
+                                 wrist_size=pa.array([x["wrist_size"] for x in rows], pa.int32()),
+                                 wrist_std=pa.array([x["wrist_std"] for x in rows], pa.float32()))),
+                   d / f"shard-{shard:04d}.parquet")
+    return d
 
 
 def opts(**kw) -> LoadOptions:
@@ -599,6 +639,84 @@ def test_video_frames():
         raise AssertionError("an unknown video mode was taken")
     except ValueError:
         pass
+
+
+# ---------- the wrist sidecar (stages/02-base-vla/V2.md, section 5e) ----------
+def test_wrist():
+    import v2_frames as F
+    from v2_frames import V2Frames, V2Source
+    root = Path(tempfile.mkdtemp(prefix="opi-wrist-"))
+    n = 40
+    eps = [eef_episode(n), eef_episode(n, still_start=10, still_end=12), eef_episode(n, split="val")]
+    make_store(root, "droid", eps)
+    make_store(root, "fractal", [eef_episode(30, robot="google_robot", fps=3.0, step=1) for _ in range(2)])
+    wj = lambda e, r: jpeg(10 + (e * 50 + r * 3) % 200, 30, 7000 + 100 * e + r)       # a distinct view per row
+    frames = {(e, r): wj(e, r) for e in range(3) for r in range(n)}
+    frames[(0, 3)] = None                                      # no view: offset -1, size 0
+    del frames[(0, 4)]                                         # a row the sidecar does not list
+    make_wrist(root / "droid", frames, std={(0, 5): 1.0}, order_seed=3)       # (0, 5): a near-blank view
+    # 1. the join, on (episode, row) whatever the sidecar's row order; missing, unlisted and blank rows have none
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        fr = V2Frames("droid", "train", root=root, options=opts())
+        fx = V2Frames("fractal", "train", root=root, options=opts())
+    assert "does not list 1 data rows" in buf.getvalue(), buf.getvalue()
+    i0 = fr.ep_start[0]
+    has = [fr.has_wrist(i0 + r) for r in range(n)]
+    assert has[3] is False and has[4] is False and has[5] is False and sum(has) == n - 3, has
+    for r in (0, 6, n - 1):
+        assert np.array_equal(fr.wrist_image(i0 + r), F._decode_jpeg(wj(0, r)))
+    assert fr.wrist_share() == (2 * n - 3) / (2 * n)
+    assert fx.wrist_store is None and not any(fx.has_wrist(i) for i in range(len(fx))) and fx.wrist_share() == 0.0
+    # 2. before the episode filter and OPI_V2_TRIM: a trimmed episode's row k is the stored row k + trim_start
+    lists = root / "lists"
+    lists.mkdir()
+    (lists / "droid.csv").write_text("episode,keep,reasons,trim_start,trim_end\n0,yes,,0,0\n1,yes,,4,7\n2,yes,,0,0\n")
+    with redirect_stdout(io.StringIO()):
+        tr = V2Frames("droid", "train", root=root, options=opts(filter_dir=str(lists), trim=True))
+    j0 = tr.ep_start[1]
+    assert tr.ep_len[1] == n - 11 and tr.frame[j0] == 0
+    for k in (0, 5, n - 12):
+        assert tr.has_wrist(j0 + k) and np.array_equal(tr.wrist_image(j0 + k), F._decode_jpeg(wj(1, k + 4))), k
+    with redirect_stdout(io.StringIO()):
+        va = V2Frames("droid", "val", root=root, options=opts())
+    assert np.array_equal(va.wrist_image(va.ep_start[2] + 7), F._decode_jpeg(wj(2, 7)))
+    # 3. V2Source: has_wrist and wrist_image only with wrist=True; colour jitter of its own seed, no crop
+
+    class Aug:                                   # records how it was called (a batches.ImageAug stand-in)
+        def __init__(self, seed=0, scale=(0.8, 1.0), ratio=(0.9, 1.1)):
+            self.seed, self.scale, self.ratio, self.calls = seed, scale, ratio, []
+
+        def __call__(self, x, draw):
+            self.calls.append((self.seed, self.scale, self.ratio, np.asarray(x).ndim, draw))
+            return np.ascontiguousarray(255 - np.asarray(x)) if self.scale == (1.0, 1.0) else np.asarray(x)
+
+    aug = Aug(seed=11)
+    plain = V2Source(fr, augment=aug).get(i0 + 6, draw=9)
+    assert "has_wrist" not in plain and "wrist_image" not in plain and len(aug.calls) == 1
+    src = V2Source(fr, augment=aug, wrist=True)
+    assert src.wrist_augment.seed == 11 + F.WRIST_AUG_SEED and src.wrist_augment.scale == (1.0, 1.0)
+    assert src.wrist_augment.ratio == (1.0, 1.0) and aug.scale == (0.8, 1.0)          # the external one unchanged
+    aug.calls.clear()
+    src.wrist_augment.calls = []                 # (a shallow copy shares the stand-in's list)
+    s = src.get(i0 + 6, draw=9)
+    assert s["has_wrist"] and np.array_equal(s["wrist_image"], 255 - F._decode_jpeg(wj(0, 6)))
+    assert aug.calls == [(11, (0.8, 1.0), (0.9, 1.1), 4, 9)], aug.calls                 # the external stack, as before
+    assert src.wrist_augment.calls == [(11 + F.WRIST_AUG_SEED, (1.0, 1.0), (1.0, 1.0), 3, 9)]
+    assert np.array_equal(s["image"], plain["image"]) and np.array_equal(s["past_images"], plain["past_images"])
+    assert np.array_equal(src.get(i0 + 6)["wrist_image"], F._decode_jpeg(wj(0, 6)))     # no draw: as stored
+    miss = src.get(i0 + 3, draw=9)
+    assert miss["has_wrist"] is False and "wrist_image" not in miss
+    assert V2Source(fx, wrist=True).get(0)["has_wrist"] is False
+    # 4. the mix: the Tier-1 sets are named; a packed source without a weight, or a typo, is reported
+    tier1 = ("molmoact_household", "molmoact_tabletop", "fmb", "hydra", "armnetbench")
+    assert all(F.DEFAULT_MIX[k] > 0 and F.FINISH_MIX[k] > 0 for k in tier1)
+    assert abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9 and abs(sum(F.FINISH_MIX.values()) - 1) < 1e-9
+    assert abs(sum(F.FAILURE_MIX.values()) - 0.12) < 1e-9 and F.FAILURE_MIX["roboarena_fail"] > 0
+    assert F.FAILURE_MIX["armnetbench_fail"] > 0 and abs(sum(F.FAILURE_MIX_FINISH.values()) - 0.04) < 1e-9
+    warn = F.mix_warnings({"droid": 1, "fractal": 1}, {"droid": 0.5, "drold": 0.5})
+    assert any(w.startswith("fractal is packed") for w in warn) and any(w.startswith("drold in the mix") for w in warn)
+    assert F.mix_warnings({"droid": 1}, F.with_failures(F.DEFAULT_MIX)) == []
 
 
 # ---------- smoke_fixes.py ----------
