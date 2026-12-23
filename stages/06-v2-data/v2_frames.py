@@ -96,11 +96,12 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # and the Bridge-heavy finish (decisions.md, section 14). A missing source's share is spread over the rest.
 # 24 Dec: the Tier-1 sets (sources.py on v2-tier1: MolmoAct Household and Tabletop, FMB, Hydra,
 # ArmnetBench) get 15% of the main mix by n^0.43 on their estimated rows (V2.md, section 5e), taken
-# from DROID, Fractal, BC-Z, Taco Play and SO-100 alike; Bridge keeps 30%. A source named here that
+# from DROID, Fractal, BC-Z, Taco Play and SO-100 alike; Bridge keeps 30%. ArmnetBench wins are
+# only ~63k rows of one booth, so they get 1% (not 3%) and DROID takes the 2% back (23 Dec). A source named here that
 # this checkout does not know, or that is not packed, gets no draws and the rest is renormalised.
-DEFAULT_MIX = {"bridge": 0.30, "droid": 0.17, "fractal": 0.13, "bc_z": 0.06, "taco_play": 0.03,
+DEFAULT_MIX = {"bridge": 0.30, "droid": 0.19, "fractal": 0.13, "bc_z": 0.06, "taco_play": 0.03,
                "so100_v1": 0.05, "so100_v2": 0.05, "so100_v3": 0.06,
-               "molmoact_household": 0.05, "molmoact_tabletop": 0.025, "fmb": 0.025, "hydra": 0.02, "armnetbench": 0.03}
+               "molmoact_household": 0.05, "molmoact_tabletop": 0.025, "fmb": 0.025, "hydra": 0.02, "armnetbench": 0.01}
 FINISH_MIX = {"bridge": 0.80, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "taco_play": 0.01,
               "so100_v1": 0.02, "so100_v2": 0.02, "so100_v3": 0.02,
               "molmoact_household": 0.01, "molmoact_tabletop": 0.005, "fmb": 0.005, "hydra": 0.005, "armnetbench": 0.005}
@@ -110,8 +111,10 @@ FINISH_MIX = {"bridge": 0.80, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "t
 # $OPI_V2_FAILURES=off, or a share of 0 in $OPI_V2_MIX.
 # 24 Dec: the Tier-1 failures join at the same 12% in all: RoboArena's (ranked with droid; check auroc
 # with and without it before it trains V for real, README) and ArmnetBench's (ranked with armnetbench).
-FAILURE_MIX = {"droid_fail": 0.045, "soar_fail": 0.05, "roboarena_fail": 0.015, "armnetbench_fail": 0.01}
-FAILURE_MIX_FINISH = {"droid_fail": 0.015, "soar_fail": 0.015, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
+# SOAR has no stated data licence, so it stays out of the mix (0%; 23 Dec); its 5% went to the
+# other failure sources, each still ranked within its own match group.
+FAILURE_MIX = {"droid_fail": 0.075, "roboarena_fail": 0.03, "armnetbench_fail": 0.015}
+FAILURE_MIX_FINISH = {"droid_fail": 0.025, "roboarena_fail": 0.01, "armnetbench_fail": 0.005}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss

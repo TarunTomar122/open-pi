@@ -438,9 +438,9 @@ def test_failure_mix():
     from v2_frames import V2Mix, reference_times, with_failures
     os.environ.pop("OPI_V2_FAILURES", None)
     w = with_failures(F.DEFAULT_MIX)
-    assert abs(sum(w.values()) - 1) < 1e-9 and w["soar_fail"] == 0.05 and w["droid_fail"] == 0.045
+    assert abs(sum(w.values()) - 1) < 1e-9 and "soar_fail" not in w and w["droid_fail"] == 0.075
     assert abs(w["bridge"] / w["droid"] - F.DEFAULT_MIX["bridge"] / F.DEFAULT_MIX["droid"]) < 1e-9
-    assert with_failures({"a": 1.0, "soar_fail": 0.5}) == {"a": 1.0, "soar_fail": 0.5}
+    assert with_failures({"a": 1.0, "droid_fail": 0.5}) == {"a": 1.0, "droid_fail": 0.5}
     os.environ["OPI_V2_FAILURES"] = "off"
     try:
         assert with_failures(F.DEFAULT_MIX) == F.DEFAULT_MIX
