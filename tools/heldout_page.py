@@ -4,9 +4,11 @@ held-out scenes" section. The probe plays practice layouts the model never train
 
   python3 tools/heldout_page.py --sim outputs/stage2/s2b-qwen3-1-box/sim --page <run-page folder>
 
-It finds the newest step*-probe* folder under --sim with a results.json (EMA weights win over raw at the
-same step), then writes <page>/heldout/index.json and copies that probe's small page clips (page/*.gif,
-made under 1 MB for the run page) next to it. Plain Python, no packages; safe to run again. Prints
+It finds the newest SimplerEnv test run (step*-quick*/full*) and the newest practice run (step*-probe*,
+step*-practice-dev*) under --sim with a results.json (EMA weights win over raw at the same step), then
+writes <page>/heldout/index.json with one set per family and copies their small page clips (page/*.gif,
+under 1 MB) next to it. When a replay of the run's successful tries sits beside it (<folder>-wins, from
+sim_client.py --replay-wins), a task's clip is its replayed success; the rates always cover every layout. Plain Python, no packages; safe to run again. Prints
 "heldout: step N" when it wrote something, and nothing when there is no probe yet.
 """
 import argparse
@@ -22,34 +24,34 @@ SHORT = {   # the simulator task names, in plain words
 }
 
 
-def newest(sim: Path):
+FAMILIES = (   # (key, folder pattern, heading); the official test tasks first
+    ("test", r"step(\d+)-(quick|full)(.*)$", "SimplerEnv test tasks"),
+    ("practice", r"step(\d+)-(probe|practice-dev)(.*)$", "Practice tasks on layouts training never sees"),
+)
+
+
+def newest(sim: Path, pattern: str):
+    """The newest finished run of one family (EMA wins over raw at the same step); replays (-wins) only lend clips."""
     best = None
-    for res in sim.glob("step*-probe*/results.json"):
-        m = re.match(r"step(\d+)-probe(.*)$", res.parent.name)
-        if not m:
+    for res in sim.glob("step*/results.json"):
+        m = re.match(pattern, res.parent.name)
+        if not m or m.group(3).endswith("-wins"):
             continue
-        key = (int(m.group(1)), 1 if "ema" in m.group(2) else 0)    # newer step first, EMA before raw (EMA did better at 2k)
+        key = (int(m.group(1)), 1 if "ema" in m.group(3) else 0)
         if best is None or key > best[0]:
             best = (key, res)
     return best[1] if best else None
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--sim", required=True, type=Path)
-    ap.add_argument("--page", required=True, type=Path)
-    a = ap.parse_args()
-    res = newest(a.sim)
-    if res is None:
-        return
+def one_set(res: Path, out: Path, prefix: str, heading: str):
     d = json.loads(res.read_text())
-    step = int(d["checkpoint"]["step"])
-    out = a.page / "heldout"
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    wins = res.parent.with_name(res.parent.name + "-wins")      # a replay of the successful tries, for their clips
+    w = json.loads((wins / "results.json").read_text()) if (wins / "results.json").is_file() else None
+    clip = {c["task"]: (res.parent, c) for c in d.get("clips", [])}
+    for c in (w or {}).get("clips", []):
+        if c.get("success"):
+            clip[c["task"]] = (wins, c)
     tasks = []
-    clip = {c["task"]: c for c in d.get("clips", [])}
     for k, t in d["tasks"].items():
         g = d.get("grasp", {}).get(k, {})
         row = {
@@ -59,25 +61,49 @@ def main():
             "grasped": g.get("is_src_obj_grasped_ever"),
             "moved_target": g.get("moved_correct_obj_ever"),
         }
-        c = clip.get(k)
-        src = res.parent / "page" / c["gif"] if c else None
+        folder, c = clip.get(k, (None, None))
+        src = folder / "page" / c["gif"] if c else None
         if src is not None and src.is_file() and src.stat().st_size < 1_000_000:
-            name = re.sub(r"[^A-Za-z0-9._-]", "-", c["gif"])
+            name = prefix + re.sub(r"[^A-Za-z0-9._-]", "-", c["gif"])
             shutil.copy(src, out / name)
             row.update(gif="heldout/" + name, layout=c.get("layout"), clip_success=bool(c.get("success")),
-                       speed=c.get("speed"), pick=c.get("pick", "first"))
+                       speed=c.get("speed"), pick="best" if folder == wins or c.get("pick") == "best" else "first")
         tasks.append(row)
-    idx = {
-        "step": step,
+    practice = d.get("suite") == "practice"
+    lay = (d.get("protocol") or {}).get("layouts", "")
+    m = re.search(r"(\d+) to (\d+)", lay)
+    return {
+        "heading": heading,
+        "suite": "practice" if practice else "test",
+        "step": int(d["checkpoint"]["step"]),
         "weights": "EMA" if "ema" in res.parent.name else "raw",
         "finished": d.get("finished"),
-        "layouts": "practice layouts 1000 to 1023, which training never sees",
+        "layouts": (f"practice layouts {m.group(1)} to {m.group(2)}, which training never sees" if practice and m
+                    else "practice layouts training never sees" if practice
+                    else "the 24 standard SimplerEnv layouts of each task"),
         "episodes": d.get("episodes_total"),
         "mean_success": d.get("mean_success"),
         "tasks": tasks,
     }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sim", required=True, type=Path)
+    ap.add_argument("--page", required=True, type=Path)
+    a = ap.parse_args()
+    found = [(key, newest(a.sim, pat), head) for key, pat, head in FAMILIES]
+    found = [f for f in found if f[1] is not None]
+    if not found:
+        return
+    out = a.page / "heldout"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    sets = [one_set(res, out, key + "-", head) for key, res, head in found]
+    idx = dict(sets[0], sets=sets)       # the top level repeats the first set for older pages
     (out / "index.json").write_text(json.dumps(idx, indent=1) + "\n")
-    print(f"heldout: step {step}")
+    print("heldout: " + ", ".join(f"{s['suite']} step {s['step']}" for s in sets))
 
 
 if __name__ == "__main__":

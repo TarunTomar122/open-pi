@@ -313,34 +313,42 @@
   // ---------- the newest simulator probe, on layouts training never sees (tools/heldout_page.py) ----------
   function renderHeldout(d) {
     var h = d.heldout, sec = $("#heldout-sec"), box = $("#heldout");
-    sec.hidden = !(h && h.tasks && h.tasks.length);
+    var sets = h && (h.sets || (h.tasks ? [h] : []));
+    sets = (sets || []).filter(function (s) { return s.tasks && s.tasks.length; });
+    sec.hidden = !sets.length;
     if (sec.hidden) return;
     box.innerHTML = "";
-    var won = h.tasks.reduce(function (s, t) { return s + (t.successes || 0); }, 0);
-    var all = h.tasks.reduce(function (s, t) { return s + (t.episodes || 0); }, 0);
-    var best = h.tasks.some(function (t) { return t.pick === "best"; });
-    box.appendChild(el("p", "sub", "Step " + num(h.step) + (h.weights === "EMA" ? " (EMA weights)" : "") +
-      " in the simulator, on scenes it never trained on: " + num(won) + " of " + num(all) + " tries succeed. " +
-      (best ? "Each clip is the best try; the rates under it cover all " + num(h.tasks[0].episodes) + " layouts."
-            : "Each clip is the first layout; the rates under it cover all " + num(h.tasks[0].episodes) + " layouts.")));
-    var clips = el("div", "clips three");
-    h.tasks.forEach(function (t) {
-      var fig = el("figure");
-      if (t.gif) {
-        var img = el("img"); img.src = d.root + t.gif; img.loading = "lazy";
-        img.alt = (t.clip_success ? "Success" : "Failure") + " at step " + h.step + ": " + t.task;
-        fig.appendChild(img);
-      }
-      var cap = el("figcaption");
-      cap.appendChild(el("span", t.successes ? "ok" : "no", num(t.successes || 0) + " of " + num(t.episodes)));
-      var bits = [" · “" + t.task + "”"];
-      if (typeof t.grasped === "number") bits.push("grasps in " + Math.round(t.grasped * 100) + "%");
-      if (typeof t.moved_target === "number") bits.push("moves the target in " + Math.round(t.moved_target * 100) + "%");
-      cap.appendChild(document.createTextNode(bits.join(" · ")));
-      fig.appendChild(cap);
-      clips.appendChild(fig);
+    sets.forEach(function (h) {
+      if (sets.length > 1 && h.heading) box.appendChild(el("h3", null, h.heading));
+      var won = h.tasks.reduce(function (s, t) { return s + (t.successes || 0); }, 0);
+      var all = h.tasks.reduce(function (s, t) { return s + (t.episodes || 0); }, 0);
+      var best = h.tasks.some(function (t) { return t.pick === "best"; });
+      var where = h.suite === "test" ? "on " + (h.layouts || "the standard layouts")
+                                     : "on scenes it never trained on";
+      box.appendChild(el("p", "sub", "Step " + num(h.step) + (h.weights === "EMA" ? " (EMA weights)" : "") +
+        " in the simulator, " + where + ": " + num(won) + " of " + num(all) + " tries succeed. " +
+        (best ? "A clip shows a successful try where the task has one, otherwise the first layout; the rates under it cover all " + num(h.tasks[0].episodes) + " layouts."
+              : "Each clip is the first layout; the rates under it cover all " + num(h.tasks[0].episodes) + " layouts.")));
+      var clips = el("div", "clips three");
+      h.tasks.forEach(function (t) {
+        var fig = el("figure");
+        if (t.gif) {
+          var img = el("img"); img.src = d.root + t.gif; img.loading = "lazy";
+          img.alt = (t.clip_success ? "Success" : "Failure") + " at step " + h.step + ": " + t.task;
+          fig.appendChild(img);
+        }
+        var cap = el("figcaption");
+        cap.appendChild(el("span", t.successes ? "ok" : "no", num(t.successes || 0) + " of " + num(t.episodes)));
+        var bits = [" · “" + t.task + "”"];
+        if (t.gif) bits.push(t.clip_success ? "clip: a success" : "clip: a miss");
+        if (typeof t.grasped === "number") bits.push("grasps in " + Math.round(t.grasped * 100) + "%");
+        if (typeof t.moved_target === "number") bits.push("moves the target in " + Math.round(t.moved_target * 100) + "%");
+        cap.appendChild(document.createTextNode(bits.join(" · ")));
+        fig.appendChild(cap);
+        clips.appendChild(fig);
+      });
+      box.appendChild(clips);
     });
-    box.appendChild(clips);
   }
 
   function showNone() {

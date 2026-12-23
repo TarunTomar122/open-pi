@@ -257,12 +257,28 @@ def main():
     ap.add_argument("--clip", choices=["first", "best"], default=None,
                     help="which try each task's clip shows: the first layout (default; the test never picks "
                          "good cases) or the best try (default with --probe; the rates still cover every layout)")
+    ap.add_argument("--replay-wins", type=Path, default=None,
+                    help="results.json of an earlier run: play again only its successful tries (same task, layout, "
+                         "seed and noise), to record their clips; the rates of record stay those of the earlier run")
     ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8")
     ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
                     help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
     ap.add_argument("--max-gif-kb", type=int, default=S.SHARE_GIF_BYTES // 1000)
     ap.add_argument("--dry-run", action="store_true", help="stage 1's drawn stand-in instead of the simulator")
     args = ap.parse_args()
+    wins = None
+    if args.replay_wins:       # the earlier run's successes per task, replayed with its exact noise
+        prev = json.loads(args.replay_wins.read_text())
+        wins = {}
+        for e in prev.get("episodes", []):
+            if e.get("success_final") and e.get("eval_seed") in args.seeds:
+                wins.setdefault(e["task"], set()).add(int(e["state_id"]))
+        if not wins:
+            sys.exit(f"{args.replay_wins} has no successful try with seeds {args.seeds}")
+        wins = {t: sorted(v) for t, v in wins.items()}
+        args.suite = prev.get("suite", args.suite)
+        args.tasks, args.clip, args.no_page = list(wins), "best", True
+        args.state_start, args.states = min(min(v) for v in wins.values()), 1
     check_suite(args)
     import cv2
     cv2.setNumThreads(1)
@@ -287,9 +303,13 @@ def main():
     if args.suite == "practice":
         kind = "probe" if args.probe else f"practice-{P.split_of(args.state_start)}"
     tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + ("-dry-run" if args.dry_run else "")
+    if wins:
+        tag += "-wins"
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
     out.mkdir(parents=True, exist_ok=True)
     states = list(range(args.state_start, args.state_start + args.states))
+    if wins:
+        states = sorted({i for v in wins.values() for i in v})
     sim_name = ("drawn stand-in, not a simulator (dry run)" if args.dry_run else "original SimplerEnv"
                 + (", open-π1 practice tasks" if args.suite == "practice" else ""))
     ck = f"{step / 1000:g}k" if step >= 1000 else str(step)
@@ -309,7 +329,7 @@ def main():
                                control_freq=getattr(uw, "control_freq", getattr(uw, "_control_freq", None)),
                                sim_freq=getattr(uw, "sim_freq", getattr(uw, "_sim_freq", None)))
         for seed in args.seeds:
-            for sid in states:
+            for sid in (wins[task] if wins else states):
                 t0 = time.time()
                 rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps)
                 rec["suite"] = args.suite
@@ -359,6 +379,8 @@ def main():
     summary["weights"] = info.get("weights", "raw")
     summary["grasp"] = grasp_summary(episodes, args.tasks)
     summary["suite"] = args.suite
+    if wins:
+        summary["replay_of"] = args.replay_wins.parent.name
     if args.suite == "practice":
         summary["protocol"]["layouts"] = (f"practice layout ids {states[0]} to {states[-1]} "
                                           f"({P.split_of(states[0])} split), from practice_tasks.layout(task, id)")
