@@ -146,6 +146,13 @@ class Normaliser:
         self.grip_a, self.grip_s = stats["gripper_action"], stats["gripper_state"]
         self.flip = gripper_low_open(key)
         self.turn = [int(k) for k in turn]
+        self.rel = None                               # (lo, hi) of target - state, slots 0-4 (set_relative)
+
+    def set_relative(self, lo, hi):
+        """SO-100 relative targets (OPI_V2_SO100_RELATIVE): arm slots 0-4 of an action become the target
+        minus the current state, scaled with these p01 ... p99 (relative_stats); the gripper stays
+        absolute."""
+        self.rel = (np.asarray(lo, np.float32), np.asarray(hi, np.float32))
 
     @staticmethod
     def _scale(x, lo, hi):
@@ -170,9 +177,16 @@ class Normaliser:
             s[..., k] = -s[..., k]
         return s
 
-    def action(self, a):
+    def action(self, a, state=None):
+        """state: the raw state of the chunk's first row, needed with relative targets."""
         a = np.array(a, np.float32, copy=True)
+        if self.rel is not None:
+            if state is None:
+                raise ValueError("relative targets need the state")
+            arm = a[..., :5] - np.asarray(state, np.float32)[:5]
         a[..., :6] = self._scale(a[..., :6], self.a_lo[:6], self.a_hi[:6])
+        if self.rel is not None:
+            a[..., :5] = self._scale(arm, *self.rel)
         if self.grip_a == "minmax":
             a[..., 6] = self._unit(a[..., 6], self.a_lo[6], self.a_hi[6])
             if self.flip:
@@ -181,18 +195,72 @@ class Normaliser:
             a[..., k] = -a[..., k]
         return a
 
-    def action_inverse(self, a):
+    def action_inverse(self, a, state=None):
         """From the model's range back to the units of convert.py, as a policy output goes to the
-        robot."""
+        robot. state: the raw state the chunk started from, needed with relative targets."""
         a = np.array(a, np.float32, copy=True)
         for k in self.turn:
             a[..., k] = -a[..., k]
+        arm = None
+        if self.rel is not None:
+            if state is None:
+                raise ValueError("relative targets need the state")
+            lo, hi = self.rel
+            arm = (np.clip(a[..., :5], -1, 1) + 1) / 2 * (hi - lo) + lo + np.asarray(state, np.float32)[:5]
         a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi[:6] - self.a_lo[:6]) + self.a_lo[:6]
+        if arm is not None:
+            a[..., :5] = arm
         g = np.clip(a[..., 6], 0, 1)
         if self.grip_a == "minmax" and self.flip:
             g = 1 - g
         a[..., 6] = g * (self.a_hi[6] - self.a_lo[6]) + self.a_lo[6] if self.grip_a == "minmax" else g
         return a
+
+
+REL_ROWS = 20_000              # rows per statistics key sampled for the relative-target statistics
+
+
+def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, min_rows: int = 500,
+                   seed: int = 0) -> dict[str, tuple]:
+    """{stats key: (p01, p99)} of target - state on SO-100's arm slots 0-4, over the valid steps of
+    the chunks of the store's train episodes (every one, whatever the filters, so train and val get
+    the same numbers); "" is the store pooled, for keys with fewer than min_rows rows. Computed at
+    load time: the packed statistics hold absolute targets only."""
+    et = pq.read_table(store / "meta" / "episodes.parquet", columns=["episode", "shard", "split", "stats_key"])
+    train = {e: k for e, k, sp in zip(et["episode"].to_pylist(), et["stats_key"].to_pylist(), et["split"].to_pylist())
+             if sp == "train"}
+    rng = np.random.default_rng(seed)
+    by: dict[str, list] = {}
+    steps = min(chunk_len, horizon)
+    for shard in sorted(set(et["shard"].to_pylist())):
+        t = pq.read_table(store / "data" / f"shard-{shard:04d}.parquet", columns=["episode", "row", "state", "action"])
+        t = t.filter(pc.is_in(t["episode"], pa.array(sorted(train)))).sort_by([("episode", "ascending"), ("row", "ascending")])
+        if not len(t):
+            continue
+        ep = t["episode"].to_numpy()
+        S = t["state"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, :5].astype(np.float64)
+        A = t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, :5].astype(np.float64)
+        end = np.r_[np.flatnonzero(ep[1:] != ep[:-1]) + 1, len(ep)]
+        last = np.repeat(end, np.diff(np.r_[0, end])) - 1                # each row's episode end
+        keys = np.array([train[int(e)] for e in ep], object)
+        for k in set(keys.tolist()):
+            rows = np.flatnonzero(keys == k)
+            if len(rows) > REL_ROWS // 4:
+                rows = rng.choice(rows, REL_ROWS // 4, replace=False)
+            vals = np.concatenate([(A[np.minimum(rows + j, last[rows])] - S[rows])[rows + j <= last[rows]]
+                                   for j in range(steps)])
+            by.setdefault(k, []).append(vals)
+    out = {}
+    pooled = []
+    for k, parts in by.items():
+        v = np.concatenate(parts)
+        pooled.append(v)
+        if len(v) >= min_rows * steps:
+            out[k] = (np.percentile(v, 1, 0), np.percentile(v, 99, 0))
+    if pooled:
+        v = np.concatenate(pooled)
+        out[""] = (np.percentile(v, 1, 0), np.percentile(v, 99, 0))
+    return out
 
 
 def store_root(args=None) -> Path:
@@ -340,6 +408,12 @@ class V2Frames:
                 print(f"{source} ({split}): shoulder_lift turned over on {n} of {len(set(stats_key.values()))} sets "
                       f"({self.opts.calib})", flush=True)
             norms = {k: Normaliser(stats, k, turn.get(k, ())) for k in set(stats_key.values())}
+            if self.opts.so100_relative and self.info["embodiment"] == "so100":
+                rel = relative_stats(self.dir, self.chunk_len, self.horizon)
+                for k, nm in norms.items():
+                    nm.set_relative(*rel.get(k, rel[""]))
+                print(f"{source} ({split}): SO-100 arm targets relative to the state ({sum(k in rel for k in norms)} of "
+                      f"{len(norms)} sets with their own statistics)", flush=True)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
 
     def _filter_lists(self, et, split):
@@ -438,8 +512,9 @@ class V2Frames:
         return rows, ok
 
     def norm_action(self, i: int, a):
+        """Normalised actions of sample i (relative targets count from row i's state)."""
         n = self.norm_of.get(int(self.ep[i]))
-        return n.action(a) if n is not None else np.asarray(a, np.float32)
+        return n.action(a, self.state[i]) if n is not None else np.asarray(a, np.float32)
 
     def chunk(self, i: int):
         """The action chunk of sample i (normalised if the frames are) and its step mask."""
@@ -457,6 +532,11 @@ class V2Frames:
         norm = self.norm_of.get(ep)
         if norm is not None:
             state = norm.state(state)
+        state_mask = self.dim_mask.copy()
+        p_drop = self.opts.dropout_for(self.source)
+        if p_drop > 0 and draw is not None and np.random.default_rng((draw, 8181)).random() < p_drop:
+            # state dropout (its own random stream): no state at all, and a mask that says so
+            state, state_mask = np.zeros_like(self.state[i]), np.zeros_like(state_mask)
         rows, ok = self.past(i)
         texts = self.instructions[ep]
         return dict(
@@ -465,7 +545,7 @@ class V2Frames:
             past_valid=ok,
             past_seconds=self.past_seconds.copy(),
             state=np.asarray(state, np.float32),
-            state_dim_mask=self.dim_mask.copy(),
+            state_dim_mask=state_mask,
             actions=np.asarray(actions, np.float32),
             action_mask=mask,
             action_dim_mask=self.dim_mask.copy(),

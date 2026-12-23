@@ -416,6 +416,63 @@ def test_steps_and_tags():
         except ValueError as e:
             assert "OPI_V2_TAGS=split" in str(e)
 
+
+# ---------- task 4c: SO-100 relative targets, state dropout ----------
+def test_relative():
+    from v2_frames import V2Frames
+    rng = np.random.default_rng(0)
+    eps = []
+    for k in range(10):
+        n = 80
+        walk = np.cumsum(rng.normal(0, 2, (n, 5)), 0) + rng.normal(0, 30, (1, 5))   # each episode elsewhere
+        g = np.where(np.arange(n) < 40, 30.0, 3.0)
+        S = np.c_[walk, np.zeros(n), g]
+        A = np.r_[S[1:], S[-1:]] + np.c_[rng.normal(0, 0.3, (n, 5)), np.zeros((n, 2))]
+        eps.append(episode(n, S, A, set_name="r/set", split="val" if k == 9 else "train"))
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-rel-")), "so100_v1", eps)
+    with redirect_stdout(io.StringIO()):
+        ab = V2Frames("so100_v1", "train", root=root, labels="off", options=opts())
+        rel = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(so100_relative=True))
+        rv = V2Frames("so100_v1", "val", root=root, labels="off", options=opts(so100_relative=True))
+    e = next(iter(rel.ep_start))
+    assert np.allclose(rel.norm_of[e].rel[0], rv.norm_of[next(iter(rv.ep_start))].rel[0])     # same statistics
+    firsts_abs, firsts_rel, states = [], [], []
+    for i in range(0, len(rel), 3):
+        a_rel, m = rel.chunk(i)
+        a_abs, _ = ab.chunk(i)
+        nm = rel.norm_of[int(rel.ep[i])]
+        assert np.allclose(a_rel[:, 6], a_abs[:, 6])                   # the gripper stays absolute
+        raw = rel.action[int(rel.row_start[i]) + np.minimum(np.arange(int(rel.frame[i]), int(rel.frame[i]) + 8),
+                                                              int(rel.row_len[i]) - 1)]
+        back = nm.action_inverse(a_rel, rel.state[i])
+        inside = (np.abs(a_rel[:, :5]) < 0.999).all(1)
+        assert np.allclose(back[inside][:, :5], raw[inside][:, :5], atol=1e-2), (back[:, :5], raw[:, :5])
+        firsts_abs.append(a_abs[0, :5])
+        firsts_rel.append(a_rel[0, :5])
+        states.append(ab.norm_of[int(ab.ep[i])].state(ab.state[i])[:5])
+    X = np.c_[np.array(states), np.ones(len(states))]
+
+    def r2(Y):
+        Y = np.array(Y)
+        res = Y - X @ np.linalg.lstsq(X, Y, rcond=None)[0]
+        return 1 - res.var(0).sum() / Y.var(0).sum()
+    assert r2(firsts_abs) > 0.95 and r2(firsts_rel) < 0.3, (r2(firsts_abs), r2(firsts_rel))
+    try:
+        rel.norm_of[e].action(rel.action[:1])
+        raise AssertionError("relative targets without a state were accepted")
+    except ValueError:
+        pass
+    # state dropout
+    with redirect_stdout(io.StringIO()):
+        dr = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(state_dropout={"*": 0.3}))
+        one = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(state_dropout={"so100_v2": 1.0}))
+    got = [dr[(5, d)] for d in range(200)]
+    gone = [not g["state_dim_mask"].any() for g in got]
+    assert 0.2 < np.mean(gone) < 0.4, np.mean(gone)
+    assert all(not g["state"].any() for g, x in zip(got, gone) if x)
+    assert all(np.array_equal(g["state_dim_mask"], dr.dim_mask) for g, x in zip(got, gone) if not x)
+    assert dr[5]["state_dim_mask"].any() and one[(5, 3)]["state_dim_mask"].any()    # no draw; other source
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and (only is None or only in n)]
