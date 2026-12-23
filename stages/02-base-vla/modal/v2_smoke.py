@@ -6,6 +6,7 @@ catch problems before the 8 x H100 run. V2_SMOKE.md next to this file has the co
   modal run stages/02-base-vla/modal/v2_smoke.py::debug       # CPU: the tiny model on the real slice, 2 gloo processes
   modal run stages/02-base-vla/modal/v2_smoke.py::gpu_debug   # 2 x L4: NCCL gradient check, tiny model on CUDA
   modal run stages/02-base-vla/modal/v2_smoke.py::h100        # 2 x H100: the measurements
+  modal run stages/02-base-vla/modal/v2_smoke.py::latents     # 1 x L4: latent statistics per source
 
 The data: a slice of the v2 stores (shard 0 of each source, with episodes.parquet cut to it) put
 into the opi-data volume under open-pi-data/datasets/v2/, next to the Bridge sets that the stage-3
@@ -33,6 +34,7 @@ TRAIN = "stages/02-base-vla/train.py"
 FAST_REFIT = "stages/02-base-vla/fast_refit.py"
 P8 = "stages/00-set-the-table/data/p8_latents.py"
 NCCL_GRAD = "stages/02-base-vla/modal/nccl_grad.py"
+LATENT_COMPARE = "stages/02-base-vla/modal/latent_compare.py"
 
 DATA = "/data"                                # the opi-data volume
 OPI_DATA = f"{DATA}/open-pi-data"
@@ -196,6 +198,16 @@ def gpu_debug_remote(steps: int = 6, stop_at: int = 3) -> str:
     return g[-1500:] + "\n" + (out + out2)[-7000:]
 
 
+@app.function(image=image, gpu="L4", volumes={DATA: data_ro}, secrets=secrets, cpu=8, memory=32768, timeout=900,
+              single_use_containers=True)
+def latents_remote(n: int = 512) -> str:
+    """1 x L4: per-source latent statistics against Bridge's, with Bridge's own noise floor and the
+    online encoder against the Bridge cache (latent_compare.py)."""
+    rc, out = sh([VENV, LATENT_COMPARE, "--n", str(n)], env(HF_HUB_OFFLINE="1"), None, 800)
+    js = [line for line in out.splitlines() if line.startswith("{")]
+    return js[-1] if js else out[-4000:]
+
+
 def run_cmd(run_id: str, steps: int, *extra: str) -> list[str]:
     """V2.md section 6b's pilot command on 2 GPUs: random 4B weights, the slice, micro-batch 32."""
     return [VENV, TRAIN, "--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--gpus", "2", "--micro-batch", "32",
@@ -340,6 +352,11 @@ def debug(steps: int = 6, stop_at: int = 3):
 @app.local_entrypoint()
 def gpu_debug(steps: int = 6, stop_at: int = 3):
     print(gpu_debug_remote.remote(steps, stop_at))
+
+
+@app.local_entrypoint()
+def latents(n: int = 512):
+    print(latents_remote.remote(n))
 
 
 @app.local_entrypoint()
