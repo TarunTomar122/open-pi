@@ -113,10 +113,12 @@ FINISH_MIX = {"bridge": 0.80, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "t
 # 24 Dec: the Tier-1 failures join at the same 12% in all: RoboArena's (ranked with droid; check auroc
 # with and without it before it trains V for real, README) and ArmnetBench's (ranked with armnetbench).
 # SOAR is in from 23 Dec (used with approval, never redistributed), value only and in success/failure pairs
-# by match group (tools/soar on main). sim_practice: simulated wins and failures (tools/sim_practice on main).
-FAILURE_MIX = {"droid_fail": 0.045, "soar": 0.035, "sim_practice": 0.02, "roboarena_fail": 0.01, "armnetbench_fail": 0.01}
-FAILURE_MIX_FINISH = {"droid_fail": 0.015, "soar": 0.012, "sim_practice": 0.007, "roboarena_fail": 0.003,
-                      "armnetbench_fail": 0.003}
+# by match group (tools/soar on main). sim_practice (simulated wins and failures, tools/sim_practice on main)
+# is packed but 0% here: its ManiSkill objects are CC BY-NC 4.0, and the public v2 weights stay Apache-2.0.
+# It is kept for research-only runs (with it: droid_fail 4.5, soar 3.5, sim_practice 2, roboarena_fail 1,
+# armnetbench_fail 1; set it through $OPI_V2_MIX).
+FAILURE_MIX = {"droid_fail": 0.055, "soar": 0.035, "roboarena_fail": 0.015, "armnetbench_fail": 0.015}
+FAILURE_MIX_FINISH = {"droid_fail": 0.018, "soar": 0.012, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
