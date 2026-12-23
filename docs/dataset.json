@@ -1,0 +1,2192 @@
+{
+ "generated": "23 Dec 2026",
+ "robots": [
+  "WidowX",
+  "Franka",
+  "Google robot",
+  "SO-100/101"
+ ],
+ "skills": [
+  "Fold or unfold",
+  "Pour",
+  "Wipe or clean",
+  "Stack",
+  "Insert or plug",
+  "Open",
+  "Close",
+  "Turn, flip or rotate",
+  "Press or switch",
+  "Push, pull or slide",
+  "Pick and place",
+  "Other"
+ ],
+ "totals": {
+  "episodes": 309116,
+  "hours": 1226.3,
+  "sources": 15,
+  "robot_types": 4,
+  "unique_instructions": 74190,
+  "failures": 14272,
+  "community_sets": 403,
+  "days_of_robot_time": 51.1
+ },
+ "sources": [
+  {
+   "key": "bridge",
+   "name": "Bridge V2",
+   "robot": "WidowX",
+   "arm": "WidowX 250",
+   "kind": "demo",
+   "mix": 0.3,
+   "episodes": 53163,
+   "hours": 105.2,
+   "median_s": 7.0,
+   "unique_instructions": 19450,
+   "wrist": null,
+   "licence": "CC BY 4.0",
+   "hours_share": 0.0858,
+   "layers": {
+    "wrist": [
+     "not used",
+     null
+    ],
+    "video": "stored",
+    "reasoning": [
+     "done",
+     14264,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "droid",
+   "name": "DROID",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "demo",
+   "mix": 0.19,
+   "episodes": 74682,
+   "hours": 366.8,
+   "median_s": 14.7,
+   "unique_instructions": 48501,
+   "wrist": null,
+   "licence": "CC BY 4.0",
+   "hours_share": 0.2991,
+   "layers": {
+    "wrist": [
+     "yes",
+     null
+    ],
+    "video": "online",
+    "reasoning": [
+     "running",
+     3134,
+     5000
+    ],
+    "paraphrases": 0.982,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "fractal",
+   "name": "RT-1 (Fractal)",
+   "robot": "Google robot",
+   "arm": "Everyday Robots arm",
+   "kind": "demo",
+   "mix": 0.13,
+   "episodes": 87204,
+   "hours": 350.6,
+   "median_s": 13.3,
+   "unique_instructions": 577,
+   "wrist": null,
+   "licence": "CC BY 4.0",
+   "hours_share": 0.2859,
+   "layers": {
+    "wrist": [
+     "none",
+     null
+    ],
+    "video": "online",
+    "reasoning": [
+     "running",
+     3205,
+     4000
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "bc_z",
+   "name": "BC-Z",
+   "robot": "Google robot",
+   "arm": "Everyday Robots arm",
+   "kind": "demo",
+   "mix": 0.06,
+   "episodes": 39350,
+   "hours": 152.0,
+   "median_s": 14.9,
+   "unique_instructions": 104,
+   "wrist": null,
+   "licence": "CC BY 4.0",
+   "hours_share": 0.1239,
+   "layers": {
+    "wrist": [
+     "none",
+     null
+    ],
+    "video": "online",
+    "reasoning": [
+     "none",
+     null,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "taco_play",
+   "name": "TACO Play",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "demo",
+   "mix": 0.03,
+   "episodes": 3242,
+   "hours": 4.0,
+   "median_s": 4.4,
+   "unique_instructions": 403,
+   "wrist": 1.0,
+   "licence": "CC BY 4.0",
+   "hours_share": 0.0033,
+   "layers": {
+    "wrist": [
+     "yes",
+     1.0
+    ],
+    "video": "online",
+    "reasoning": [
+     "none",
+     null,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "so100_v1",
+   "name": "SO-100 community, batch 1",
+   "robot": "SO-100/101",
+   "arm": "SO-100",
+   "kind": "demo",
+   "mix": 0.05,
+   "episodes": 10263,
+   "hours": 41.0,
+   "median_s": 13.1,
+   "unique_instructions": 1270,
+   "wrist": 0.4,
+   "licence": "per set",
+   "hours_share": 0.0334,
+   "layers": {
+    "wrist": [
+     "yes",
+     0.4
+    ],
+    "video": "online",
+    "reasoning": [
+     "none",
+     null,
+     null
+    ],
+    "paraphrases": 0.428,
+    "relabelled": 6644,
+    "outcome": "success",
+    "action": "joint positions"
+   }
+  },
+  {
+   "key": "so100_v2",
+   "name": "SO-100 community, batch 2",
+   "robot": "SO-100/101",
+   "arm": "SO-100",
+   "kind": "demo",
+   "mix": 0.05,
+   "episodes": 10404,
+   "hours": 47.9,
+   "median_s": 14.3,
+   "unique_instructions": 1077,
+   "wrist": null,
+   "licence": "per set",
+   "hours_share": 0.0391,
+   "layers": {
+    "wrist": [
+     "making",
+     null
+    ],
+    "video": "online",
+    "reasoning": [
+     "none",
+     null,
+     null
+    ],
+    "paraphrases": 0.172,
+    "relabelled": 6644,
+    "outcome": "success",
+    "action": "joint positions"
+   }
+  },
+  {
+   "key": "molmoact_household",
+   "name": "MolmoAct Household",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "demo",
+   "mix": 0.05,
+   "episodes": 7529,
+   "hours": 18.3,
+   "median_s": 7.6,
+   "unique_instructions": 108,
+   "wrist": 1.0,
+   "licence": "Apache-2.0",
+   "hours_share": 0.0149,
+   "layers": {
+    "wrist": [
+     "yes",
+     1.0
+    ],
+    "video": "online",
+    "reasoning": [
+     "planned",
+     null,
+     null
+    ],
+    "paraphrases": 0.921,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "molmoact_tabletop",
+   "name": "MolmoAct Tabletop",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "demo",
+   "mix": 0.025,
+   "episodes": 2959,
+   "hours": 6.9,
+   "median_s": 8.3,
+   "unique_instructions": 19,
+   "wrist": 1.0,
+   "licence": "Apache-2.0",
+   "hours_share": 0.0056,
+   "layers": {
+    "wrist": [
+     "yes",
+     1.0
+    ],
+    "video": "online",
+    "reasoning": [
+     "planned",
+     null,
+     null
+    ],
+    "paraphrases": 0.959,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "fmb",
+   "name": "FMB",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "demo",
+   "mix": 0.025,
+   "episodes": 4563,
+   "hours": 26.6,
+   "median_s": 19.0,
+   "unique_instructions": 15,
+   "wrist": 1.0,
+   "licence": "CC BY 4.0",
+   "hours_share": 0.0217,
+   "layers": {
+    "wrist": [
+     "yes",
+     1.0
+    ],
+    "video": "online",
+    "reasoning": [
+     "planned",
+     null,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "hydra",
+   "name": "Stanford HYDRA",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "demo",
+   "mix": 0.02,
+   "episodes": 570,
+   "hours": 10.0,
+   "median_s": 60.0,
+   "unique_instructions": 3,
+   "wrist": 1.0,
+   "licence": "MIT",
+   "hours_share": 0.0082,
+   "layers": {
+    "wrist": [
+     "yes",
+     1.0
+    ],
+    "video": "online",
+    "reasoning": [
+     "planned",
+     null,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "armnetbench",
+   "name": "ArmNetBench",
+   "robot": "SO-100/101",
+   "arm": "SO-101",
+   "kind": "demo",
+   "mix": 0.01,
+   "episodes": 915,
+   "hours": 3.5,
+   "median_s": 11.7,
+   "unique_instructions": 8,
+   "wrist": 1.0,
+   "licence": "Apache-2.0",
+   "hours_share": 0.0029,
+   "layers": {
+    "wrist": [
+     "yes",
+     1.0
+    ],
+    "video": "online",
+    "reasoning": [
+     "planned",
+     null,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "success",
+    "action": "joint positions"
+   }
+  },
+  {
+   "key": "droid_fail",
+   "name": "DROID failures",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "failure",
+   "mix": 0.075,
+   "episodes": 3186,
+   "hours": 17.2,
+   "median_s": 13.5,
+   "unique_instructions": 436,
+   "wrist": null,
+   "licence": "CC BY 4.0",
+   "hours_share": 0.014,
+   "layers": {
+    "wrist": [
+     "yes",
+     null
+    ],
+    "video": "online",
+    "reasoning": [
+     "none",
+     null,
+     null
+    ],
+    "paraphrases": 0.018,
+    "relabelled": 0,
+    "outcome": "failure",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "roboarena_fail",
+   "name": "RoboArena failures",
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "kind": "failure",
+   "mix": 0.03,
+   "episodes": 9554,
+   "hours": 64.6,
+   "median_s": 26.7,
+   "unique_instructions": 2641,
+   "wrist": null,
+   "licence": "MIT",
+   "hours_share": 0.0527,
+   "layers": {
+    "wrist": [
+     "making",
+     null
+    ],
+    "video": "online",
+    "reasoning": [
+     "none",
+     null,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "failure",
+    "action": "end-effector steps"
+   }
+  },
+  {
+   "key": "armnetbench_fail",
+   "name": "ArmNetBench failures",
+   "robot": "SO-100/101",
+   "arm": "SO-101",
+   "kind": "failure",
+   "mix": 0.015,
+   "episodes": 1532,
+   "hours": 11.9,
+   "median_s": 24.1,
+   "unique_instructions": 8,
+   "wrist": 1.0,
+   "licence": "Apache-2.0",
+   "hours_share": 0.0097,
+   "layers": {
+    "wrist": [
+     "yes",
+     1.0
+    ],
+    "video": "online",
+    "reasoning": [
+     "none",
+     null,
+     null
+    ],
+    "paraphrases": 0.0,
+    "relabelled": 0,
+    "outcome": "failure",
+    "action": "joint positions"
+   }
+  }
+ ],
+ "robot_types": [
+  {
+   "robot": "WidowX",
+   "episodes": 53163,
+   "hours": 105.2,
+   "unique_instructions": 19450,
+   "sources": 1,
+   "mix": 0.3,
+   "median_s": 7.0,
+   "median_words": 8
+  },
+  {
+   "robot": "Franka",
+   "episodes": 106285,
+   "hours": 514.3,
+   "unique_instructions": 51930,
+   "sources": 8,
+   "mix": 0.445,
+   "median_s": 14.4,
+   "median_words": 8
+  },
+  {
+   "robot": "Google robot",
+   "episodes": 126554,
+   "hours": 502.6,
+   "unique_instructions": 681,
+   "sources": 2,
+   "mix": 0.19,
+   "median_s": 13.7,
+   "median_words": 5
+  },
+  {
+   "robot": "SO-100/101",
+   "episodes": 23114,
+   "hours": 104.2,
+   "unique_instructions": 2301,
+   "sources": 4,
+   "mix": 0.125,
+   "median_s": 14.1,
+   "median_words": 10
+  }
+ ],
+ "skill_matrix": {
+  "WidowX": {
+   "Fold or unfold": 3212,
+   "Pour": 66,
+   "Wipe or clean": 1611,
+   "Stack": 11,
+   "Insert or plug": 4,
+   "Open": 1693,
+   "Close": 1594,
+   "Turn, flip or rotate": 1280,
+   "Press or switch": 81,
+   "Push, pull or slide": 5356,
+   "Pick and place": 22019,
+   "Other": 1731
+  },
+  "Franka": {
+   "Fold or unfold": 2373,
+   "Pour": 2310,
+   "Wipe or clean": 2907,
+   "Stack": 1704,
+   "Insert or plug": 4964,
+   "Open": 5724,
+   "Close": 5400,
+   "Turn, flip or rotate": 5267,
+   "Press or switch": 2922,
+   "Push, pull or slide": 11243,
+   "Pick and place": 54704,
+   "Other": 6767
+  },
+  "Google robot": {
+   "Fold or unfold": 0,
+   "Pour": 0,
+   "Wipe or clean": 5954,
+   "Stack": 790,
+   "Insert or plug": 0,
+   "Open": 7807,
+   "Close": 7118,
+   "Turn, flip or rotate": 0,
+   "Press or switch": 0,
+   "Push, pull or slide": 9615,
+   "Pick and place": 95270,
+   "Other": 0
+  },
+  "SO-100/101": {
+   "Fold or unfold": 235,
+   "Pour": 227,
+   "Wipe or clean": 56,
+   "Stack": 686,
+   "Insert or plug": 770,
+   "Open": 70,
+   "Close": 100,
+   "Turn, flip or rotate": 557,
+   "Press or switch": 48,
+   "Push, pull or slide": 1985,
+   "Pick and place": 17533,
+   "Other": 847
+  }
+ },
+ "skill_totals": {
+  "Fold or unfold": 5820,
+  "Pour": 2603,
+  "Wipe or clean": 10528,
+  "Stack": 3191,
+  "Insert or plug": 5738,
+  "Open": 15294,
+  "Close": 14212,
+  "Turn, flip or rotate": 7104,
+  "Press or switch": 3051,
+  "Push, pull or slide": 28199,
+  "Pick and place": 189526,
+  "Other": 9345
+ },
+ "skill_unique": {
+  "Fold or unfold": 1638,
+  "Pour": 1377,
+  "Wipe or clean": 2024,
+  "Stack": 1196,
+  "Insert or plug": 202,
+  "Open": 2929,
+  "Close": 1918,
+  "Turn, flip or rotate": 2107,
+  "Press or switch": 1292,
+  "Push, pull or slide": 11175,
+  "Pick and place": 45625,
+  "Other": 2710
+ },
+ "skill_examples": {
+  "Fold or unfold": [
+   "unfold the cloth from top left to top left",
+   "fold the cloth from botom to top right",
+   "fold the cloth on the right",
+   "unfold the cloth on the table once",
+   "unfold bag from bottom right corner",
+   "grasp bag's bottom right corner, unfold it"
+  ],
+  "Pour": [
+   "pour almonds in pot",
+   "take the beer and pour it into the cup",
+   "pour the contents from black bin onto the countertop",
+   "pour the contents of the pink bowl into the blue bowl",
+   "grasp bottle, pour soybeans into cup",
+   "grab jar, pour beans into cup"
+  ],
+  "Wipe or clean": [
+   "move the cleaning sponge from right burner to the bottom of left burner",
+   "wipe the middle of the table with the white cloth",
+   "wipe the top of the table with the yellow towel",
+   "scrub the plate with the brush",
+   "place brush in paper cup",
+   "place brush in purple bowl"
+  ],
+  "Stack": [
+   "stack the sticks on top of the other sticks",
+   "put the green stack to the right side of the table",
+   "take the green item off the stack",
+   "stack the right cup in the left cup",
+   "stack cups on top of each other",
+   "stack bowls on top of each other"
+  ],
+  "Insert or plug": [
+   "take the glass and insert it into the hole",
+   "put the stick from the right and insert in the hole",
+   "remove the drain plug from the sink",
+   "do any three tasks consecutively. suggested tasks: * peg insertion * peg insertion * peg insertion",
+   "grasp circuit board, insert into slot",
+   "grasp circuit board, insert screwdriver"
+  ],
+  "Open": [
+   "open the pan lid",
+   "pulls the door of the drawer and opens it",
+   "open the lid on the washing machine",
+   "open the microwave door by clicking on the bottom right button",
+   "open bottom drawer",
+   "open top drawer"
+  ],
+  "Close": [
+   "closed the draw",
+   "pickup the lid and close the pan",
+   "close the lid on the white container on the left",
+   "close the lid on the clear container",
+   "close top drawer",
+   "close bottom drawer"
+  ],
+  "Turn, flip or rotate": [
+   "flip the top left edge of the cloth",
+   "turn the cloth",
+   "turn the tap nozzle slightly to the left",
+   "turn on the light switches",
+   "grasp the screwdriver, and drop it in the box",
+   "rotate the object so it aligns with the silhouette on the table"
+  ],
+  "Press or switch": [
+   "picked the red fork and switched it with the yellow object",
+   "press the blue table cloth",
+   "press a button on the top right side of the microwave",
+   "switch off the air fryer",
+   "press the keys on the keyboard to play music",
+   "press the leftmost button on the keyboard with the robot arm"
+  ],
+  "Push, pull or slide": [
+   "move the blue cube to the right side",
+   "move yellow toy to the right of green spatula",
+   "use the napkin to push the grains on the table slightly to the left",
+   "pick up a yellow block and move it forward",
+   "knock blue plastic bottle over",
+   "knock pepsi can over"
+  ],
+  "Pick and place": [
+   "move the metal pan from the back to the front of the table",
+   "put the black object on the bottom left burner",
+   "take the orange out of the bowl and place it on the tray",
+   "place the small rubik's cube inside the wooden box",
+   "move paper bowl near orange",
+   "move green rice chip bag near orange"
+  ],
+  "Other": [
+   "po\u00e7i_u\u00e8ytgfb nnpoi_uyhbn uyhgb niuythgbv uythgbv loiuyhgbn ,uyhgbn iuyhgbn iuyjhnb",
+   "mova o morango para dentro do escorredor prata dentro da pia",
+   "separate the pots",
+   "lay down the package on the box",
+   "play every note",
+   "placing cube inside a red bawl"
+  ]
+ },
+ "objects_all": [
+  [
+   "drawer",
+   46063
+  ],
+  [
+   "bowl",
+   32665
+  ],
+  [
+   "cup",
+   22883
+  ],
+  [
+   "bag",
+   19976
+  ],
+  [
+   "bottle",
+   19257
+  ],
+  [
+   "chip",
+   18058
+  ],
+  [
+   "sponge",
+   13406
+  ],
+  [
+   "pot",
+   12985
+  ],
+  [
+   "cloth",
+   9802
+  ],
+  [
+   "block",
+   9193
+  ],
+  [
+   "box",
+   8815
+  ],
+  [
+   "apple",
+   8732
+  ],
+  [
+   "rxbar",
+   8679
+  ],
+  [
+   "towel",
+   8377
+  ],
+  [
+   "eraser",
+   7237
+  ],
+  [
+   "water",
+   7097
+  ],
+  [
+   "plate",
+   6673
+  ],
+  [
+   "tray",
+   6296
+  ],
+  [
+   "lid",
+   6222
+  ],
+  [
+   "pepper",
+   5862
+  ],
+  [
+   "bin",
+   5726
+  ],
+  [
+   "banana",
+   5639
+  ],
+  [
+   "redbull",
+   5552
+  ],
+  [
+   "board",
+   5551
+  ],
+  [
+   "coke",
+   5512
+  ],
+  [
+   "marker",
+   5407
+  ],
+  [
+   "pepsi",
+   5256
+  ],
+  [
+   "rice",
+   4950
+  ],
+  [
+   "sink",
+   4939
+  ],
+  [
+   "7up",
+   4840
+  ],
+  [
+   "jalapeno",
+   4684
+  ],
+  [
+   "spoon",
+   4608
+  ],
+  [
+   "chocolate",
+   4587
+  ],
+  [
+   "mug",
+   4577
+  ],
+  [
+   "blueberry",
+   4434
+  ],
+  [
+   "pan",
+   4024
+  ],
+  [
+   "shelf",
+   3994
+  ],
+  [
+   "stove",
+   3432
+  ],
+  [
+   "fridge",
+   3417
+  ],
+  [
+   "cube",
+   3412
+  ]
+ ],
+ "objects_by_robot": {
+  "WidowX": [
+   [
+    "pot",
+    8705
+   ],
+   [
+    "cloth",
+    7663
+   ],
+   [
+    "pan",
+    3256
+   ],
+   [
+    "drawer",
+    2389
+   ],
+   [
+    "burner",
+    2317
+   ],
+   [
+    "sink",
+    2262
+   ],
+   [
+    "spoon",
+    2076
+   ],
+   [
+    "stove",
+    1964
+   ],
+   [
+    "plate",
+    1704
+   ],
+   [
+    "towel",
+    1491
+   ],
+   [
+    "bowl",
+    1310
+   ],
+   [
+    "cardboard",
+    1228
+   ]
+  ],
+  "Franka": [
+   [
+    "bowl",
+    9751
+   ],
+   [
+    "cup",
+    9681
+   ],
+   [
+    "drawer",
+    5219
+   ],
+   [
+    "marker",
+    5176
+   ],
+   [
+    "lid",
+    5103
+   ],
+   [
+    "board",
+    4991
+   ],
+   [
+    "box",
+    4738
+   ],
+   [
+    "block",
+    4683
+   ],
+   [
+    "mug",
+    4430
+   ],
+   [
+    "towel",
+    4410
+   ],
+   [
+    "pot",
+    4210
+   ],
+   [
+    "bottle",
+    3901
+   ]
+  ],
+  "Google robot": [
+   [
+    "drawer",
+    38325
+   ],
+   [
+    "bowl",
+    21043
+   ],
+   [
+    "chip",
+    17794
+   ],
+   [
+    "bag",
+    17794
+   ],
+   [
+    "bottle",
+    14794
+   ],
+   [
+    "sponge",
+    13078
+   ],
+   [
+    "cup",
+    11384
+   ],
+   [
+    "rxbar",
+    8679
+   ],
+   [
+    "apple",
+    8320
+   ],
+   [
+    "eraser",
+    7067
+   ],
+   [
+    "water",
+    5648
+   ],
+   [
+    "redbull",
+    5552
+   ]
+  ],
+  "SO-100/101": [
+   [
+    "bin",
+    4090
+   ],
+   [
+    "box",
+    3833
+   ],
+   [
+    "block",
+    3641
+   ],
+   [
+    "lego",
+    3017
+   ],
+   [
+    "cube",
+    2181
+   ],
+   [
+    "plate",
+    1447
+   ],
+   [
+    "pawn",
+    1132
+   ],
+   [
+    "chess",
+    929
+   ],
+   [
+    "cup",
+    859
+   ],
+   [
+    "tape",
+    800
+   ],
+   [
+    "duck",
+    601
+   ],
+   [
+    "line",
+    578
+   ]
+  ]
+ },
+ "colours": [
+  [
+   "blue",
+   24453
+  ],
+  [
+   "green",
+   23932
+  ],
+  [
+   "white",
+   21600
+  ],
+  [
+   "orange",
+   19613
+  ],
+  [
+   "red",
+   12302
+  ],
+  [
+   "yellow",
+   8843
+  ],
+  [
+   "black",
+   7156
+  ],
+  [
+   "brown",
+   6486
+  ],
+  [
+   "purple",
+   5674
+  ],
+  [
+   "silver",
+   5238
+  ],
+  [
+   "pink",
+   2082
+  ],
+  [
+   "grey",
+   2062
+  ]
+ ],
+ "duration_bins": [
+  0,
+  2,
+  4,
+  6,
+  8,
+  10,
+  12,
+  14,
+  16,
+  18,
+  20,
+  22,
+  24,
+  26,
+  28,
+  30,
+  32,
+  34,
+  36,
+  38,
+  40,
+  42,
+  44,
+  46,
+  48,
+  50,
+  52,
+  54,
+  56,
+  58,
+  60
+ ],
+ "duration": {
+  "WidowX": [
+   134,
+   3246,
+   13799,
+   17001,
+   16929,
+   740,
+   194,
+   375,
+   221,
+   521,
+   1,
+   2,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "Franka": [
+   83,
+   956,
+   6466,
+   8359,
+   10906,
+   11345,
+   10372,
+   8584,
+   6654,
+   5235,
+   3971,
+   3501,
+   3055,
+   2370,
+   2062,
+   1705,
+   1351,
+   1092,
+   961,
+   874,
+   494,
+   425,
+   291,
+   250,
+   219,
+   227,
+   207,
+   173,
+   187,
+   145,
+   1025
+  ],
+  "Google robot": [
+   2171,
+   1865,
+   4408,
+   9670,
+   14535,
+   16480,
+   16127,
+   13681,
+   10895,
+   8542,
+   18036,
+   3310,
+   2176,
+   1444,
+   905,
+   576,
+   420,
+   289,
+   222,
+   154,
+   130,
+   93,
+   70,
+   62,
+   49,
+   32,
+   30,
+   23,
+   23,
+   20,
+   116
+  ],
+  "SO-100/101": [
+   74,
+   40,
+   366,
+   1606,
+   3326,
+   3106,
+   2859,
+   3168,
+   1535,
+   2312,
+   618,
+   437,
+   313,
+   197,
+   718,
+   68,
+   68,
+   78,
+   47,
+   218,
+   33,
+   9,
+   27,
+   11,
+   60,
+   16,
+   8,
+   62,
+   13,
+   63,
+   126
+  ]
+ },
+ "words_hist": {
+  "WidowX": [
+   52,
+   1459,
+   3022,
+   3528,
+   2702,
+   3644,
+   3729,
+   3038,
+   4282,
+   3428,
+   3875,
+   2332,
+   1015,
+   701,
+   548,
+   418,
+   362,
+   240,
+   130,
+   113,
+   10,
+   8,
+   4,
+   4,
+   2,
+   4,
+   0,
+   2,
+   1,
+   5
+  ],
+  "Franka": [
+   3,
+   374,
+   6656,
+   6996,
+   4914,
+   14577,
+   16323,
+   10856,
+   6484,
+   5950,
+   8290,
+   5614,
+   4735,
+   3530,
+   2544,
+   1859,
+   1421,
+   1063,
+   806,
+   580,
+   479,
+   383,
+   321,
+   243,
+   219,
+   151,
+   149,
+   115,
+   85,
+   565
+  ],
+  "Google robot": [
+   0,
+   2013,
+   19613,
+   16680,
+   31899,
+   14590,
+   18571,
+   9653,
+   3468,
+   5931,
+   2615,
+   1521,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "SO-100/101": [
+   199,
+   275,
+   121,
+   271,
+   1144,
+   1956,
+   2391,
+   999,
+   2858,
+   4224,
+   2542,
+   1322,
+   1303,
+   477,
+   442,
+   465,
+   335,
+   252,
+   352,
+   114,
+   256,
+   114,
+   99,
+   118,
+   42,
+   28,
+   45,
+   41,
+   25,
+   304
+  ]
+ },
+ "repetition": {
+  "WidowX": {
+   "top10_share": 0.104,
+   "once_share": 0.91,
+   "top": [
+    [
+     "sweep into pile",
+     963
+    ],
+    [
+     "turn lever vertical to front",
+     510
+    ],
+    [
+     "open the drawer",
+     486
+    ],
+    [
+     "close the drawer",
+     429
+    ],
+    [
+     "put carrot on plate",
+     332
+    ]
+   ]
+  },
+  "Franka": {
+   "top10_share": 0.037,
+   "once_share": 0.858,
+   "top": [
+    [
+     "pick up the blue object and insert it into the board",
+     452
+    ],
+    [
+     "pick up the green object and insert it into the board",
+     452
+    ],
+    [
+     "pour me some water",
+     400
+    ],
+    [
+     "pick up the square circle object and insert it into the board",
+     318
+    ],
+    [
+     "pick up the round object and insert it into the board",
+     312
+    ]
+   ]
+  },
+  "Google robot": {
+   "top10_share": 0.177,
+   "once_share": 0.001,
+   "top": [
+    [
+     "pick banana from white bowl",
+     2833
+    ],
+    [
+     "open top drawer",
+     2696
+    ],
+    [
+     "open middle drawer",
+     2416
+    ],
+    [
+     "close middle drawer",
+     2345
+    ],
+    [
+     "open bottom drawer",
+     2337
+    ]
+   ]
+  },
+  "SO-100/101": {
+   "top10_share": 0.227,
+   "once_share": 0.549,
+   "top": [
+    [
+     "grasp a lego block and put it in the bin",
+     1828
+    ],
+    [
+     "pick up the object from box a and place it in box b",
+     481
+    ],
+    [
+     "move the blue chess pieces as indicated by the highlighted squares",
+     420
+    ],
+    [
+     "grasp a peach and put it on the plate",
+     400
+    ],
+    [
+     "pick up the bolt and put it on the plate",
+     400
+    ]
+   ]
+  }
+ },
+ "failures": {
+  "roboarena_partial": [
+   2326,
+   1434,
+   2206,
+   824,
+   376,
+   1311,
+   482,
+   678,
+   291,
+   314
+  ],
+  "roboarena_policies": 21,
+  "roboarena_top_tasks": [
+   [
+    "close the drawer",
+    80
+   ],
+   [
+    "open the book",
+    71
+   ],
+   [
+    "close the book",
+    62
+   ],
+   [
+    "fold the towel in half",
+    58
+   ],
+   [
+    "rotate the controller by 90 degrees",
+    47
+   ],
+   [
+    "stack up the two cups",
+    39
+   ],
+   [
+    "press the yellow button of the controller",
+    37
+   ],
+   [
+    "press the round button of the controller",
+    35
+   ]
+  ],
+  "by_source": {
+   "droid_fail": 3186,
+   "roboarena_fail": 9554,
+   "armnetbench_fail": 1532
+  },
+  "skills": {
+   "Fold or unfold": 219,
+   "Pour": 180,
+   "Wipe or clean": 471,
+   "Stack": 640,
+   "Insert or plug": 637,
+   "Open": 432,
+   "Close": 483,
+   "Turn, flip or rotate": 697,
+   "Press or switch": 171,
+   "Push, pull or slide": 730,
+   "Pick and place": 7652,
+   "Other": 1960
+  },
+  "demo_skills": {
+   "Fold or unfold": 5601,
+   "Pour": 2423,
+   "Wipe or clean": 10057,
+   "Stack": 2551,
+   "Insert or plug": 5101,
+   "Open": 14862,
+   "Close": 13729,
+   "Turn, flip or rotate": 6407,
+   "Press or switch": 2880,
+   "Push, pull or slide": 27469,
+   "Pick and place": 181874,
+   "Other": 7385
+  }
+ },
+ "so100": {
+  "sets": 403,
+  "contributors": 115,
+  "episodes": 20667,
+  "label_source": {
+   "original": 14023,
+   "molmoact2": 6644
+  },
+  "median_episodes_per_set": 32,
+  "max_episodes_per_set": 577,
+  "bad_label_examples": [
+   "pack stuff",
+   "toffee_blue",
+   "toffee_red",
+   "task desc",
+   "play la",
+   "hold_pieces",
+   "push_0094",
+   "push_gg"
+  ],
+  "relabel_examples": [
+   [
+    "connect the cable to the device",
+    "move the keyboard slightly to the left on the table"
+   ],
+   [
+    "open the top drawer of the teabox",
+    "move the robotic arm towards the top drawer of the teabox. grasp the handle and pull it open"
+   ],
+   [
+    "grasp and put it in the bin",
+    "grasp the purple block and place it into the black box"
+   ],
+   [
+    "stack the two cubes",
+    "move the arm to grasp the first red cube, lift it, and place it on top of the second red cube"
+   ],
+   [
+    "pick up the white object from the table",
+    "move the white object into the box using the robotic arm"
+   ]
+  ]
+ },
+ "bridge": {
+  "scenes": 22,
+  "environments": 68,
+  "no_instruction": 14505
+ },
+ "facts": {
+  "longest_instruction": {
+   "text": "pick up the black cap from the top left hanger and put it on the top shelf of the silver rack, pick up the black cap from the top right hanger and put it on top of the black cap on the first shelf of the silver rack, pick up the gray cap from the bottom left hanger and put it on the stacked black cap on the top shelf of the silver rack, pick up the gray cap from the bottom right hanger and put it on the stacked gray cap on the top shelf of the silver rack",
+   "words": 100,
+   "source": "DROID"
+  },
+  "longest_episode_min": 3.6,
+  "longest_episode_source": "RT-1 (Fractal)",
+  "shortest_median": "TACO Play",
+  "most_common": [
+   [
+    "pick banana from white bowl",
+    2833
+   ],
+   [
+    "open top drawer",
+    2696
+   ],
+   [
+    "open middle drawer",
+    2416
+   ],
+   [
+    "close middle drawer",
+    2345
+   ],
+   [
+    "open bottom drawer",
+    2337
+   ],
+   [
+    "close bottom drawer",
+    2325
+   ],
+   [
+    "close top drawer",
+    2296
+   ],
+   [
+    "grasp a lego block and put it in the bin",
+    1828
+   ],
+   [
+    "pick orange from white bowl",
+    1764
+   ],
+   [
+    "place the bottle in the ceramic bowl",
+    1735
+   ]
+  ]
+ },
+ "gallery": [
+  {
+   "src": "Bridge V2",
+   "robot": "WidowX",
+   "kind": "demo",
+   "img": "assets/dataset/bridge-0.jpg",
+   "text": "put the pot on the right upper part of the stove"
+  },
+  {
+   "src": "Bridge V2",
+   "robot": "WidowX",
+   "kind": "demo",
+   "img": "assets/dataset/bridge-1.jpg",
+   "text": "move the green arch in the middle of the table"
+  },
+  {
+   "src": "Bridge V2",
+   "robot": "WidowX",
+   "kind": "demo",
+   "img": "assets/dataset/bridge-2.jpg",
+   "text": "flip orange pot upright in sink"
+  },
+  {
+   "src": "Bridge V2",
+   "robot": "WidowX",
+   "kind": "demo",
+   "img": "assets/dataset/bridge-3.jpg",
+   "text": "move the white block on middle of the table"
+  },
+  {
+   "src": "DROID",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/droid-0.jpg",
+   "text": "remove the silver cup from the clear cup"
+  },
+  {
+   "src": "DROID",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/droid-1.jpg",
+   "text": "put the blocks in the grey cup"
+  },
+  {
+   "src": "DROID",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/droid-2.jpg",
+   "text": "remove the salt shaker from the silver bowl"
+  },
+  {
+   "src": "DROID",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/droid-3.jpg",
+   "text": "place the bottles and orange toy on the white plate"
+  },
+  {
+   "src": "RT-1 (Fractal)",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/fractal-0.jpg",
+   "text": "open top drawer"
+  },
+  {
+   "src": "RT-1 (Fractal)",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/fractal-1.jpg",
+   "text": "pick green can from bottom drawer and place on counter"
+  },
+  {
+   "src": "RT-1 (Fractal)",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/fractal-2.jpg",
+   "text": "pick banana from white bowl"
+  },
+  {
+   "src": "RT-1 (Fractal)",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/fractal-3.jpg",
+   "text": "move orange can near sponge"
+  },
+  {
+   "src": "BC-Z",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/bc_z-0.jpg",
+   "text": "place brush in paper cup"
+  },
+  {
+   "src": "BC-Z",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/bc_z-1.jpg",
+   "text": "place sponge in tray"
+  },
+  {
+   "src": "BC-Z",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/bc_z-2.jpg",
+   "text": "place towel in paper cup"
+  },
+  {
+   "src": "BC-Z",
+   "robot": "Google robot",
+   "kind": "demo",
+   "img": "assets/dataset/bc_z-3.jpg",
+   "text": "place the pepper on the white sponge"
+  },
+  {
+   "src": "TACO Play",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/taco_play-0.jpg",
+   "text": "close the drawer"
+  },
+  {
+   "src": "TACO Play",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/taco_play-1.jpg",
+   "text": "push the yellow block to the left"
+  },
+  {
+   "src": "TACO Play",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/taco_play-2.jpg",
+   "text": "grasp the purple block, then rotate it right"
+  },
+  {
+   "src": "TACO Play",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/taco_play-3.jpg",
+   "text": "grasp the pink block, then turn it right"
+  },
+  {
+   "src": "SO-100 community, batch 1",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v1-0.jpg",
+   "text": "pick up the orange object and but it in the lego box"
+  },
+  {
+   "src": "SO-100 community, batch 1",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v1-1.jpg",
+   "text": "pick up the triangular object and place it on a green sticker"
+  },
+  {
+   "src": "SO-100 community, batch 1",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v1-2.jpg",
+   "text": "move red pawn to highlighted square"
+  },
+  {
+   "src": "SO-100 community, batch 1",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v1-3.jpg",
+   "text": "push the green cube to the yellow sticker"
+  },
+  {
+   "src": "SO-100 community, batch 2",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v2-0.jpg",
+   "text": "move the orange robotic arm towards the blue lego block, grasp it securely, and place it into the brown bin"
+  },
+  {
+   "src": "SO-100 community, batch 2",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v2-1.jpg",
+   "text": "move the dice block to the number 3 on the paper"
+  },
+  {
+   "src": "SO-100 community, batch 2",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v2-2.jpg",
+   "text": "move the blue chess pieces as indicated by the highlighted squares"
+  },
+  {
+   "src": "SO-100 community, batch 2",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/so100_v2-3.jpg",
+   "text": "grab a piece of tape and put it in the box"
+  },
+  {
+   "src": "MolmoAct Household",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_household-0.jpg",
+   "text": "cover the lid of the food container"
+  },
+  {
+   "src": "MolmoAct Household",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_household-1.jpg",
+   "text": "put the fork into the sink"
+  },
+  {
+   "src": "MolmoAct Household",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_household-2.jpg",
+   "text": "turn off the hot water"
+  },
+  {
+   "src": "MolmoAct Household",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_household-3.jpg",
+   "text": "take a mug cup out of the rack"
+  },
+  {
+   "src": "MolmoAct Tabletop",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_tabletop-0.jpg",
+   "text": "load the bowl"
+  },
+  {
+   "src": "MolmoAct Tabletop",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_tabletop-1.jpg",
+   "text": "load the plate"
+  },
+  {
+   "src": "MolmoAct Tabletop",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_tabletop-2.jpg",
+   "text": "close the box"
+  },
+  {
+   "src": "MolmoAct Tabletop",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/molmoact_tabletop-3.jpg",
+   "text": "knock down the dish soap"
+  },
+  {
+   "src": "FMB",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/fmb-0.jpg",
+   "text": "pick up the hexagon object and insert it into the board"
+  },
+  {
+   "src": "FMB",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/fmb-1.jpg",
+   "text": "pick up the oval object and insert it into the board"
+  },
+  {
+   "src": "FMB",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/fmb-2.jpg",
+   "text": "pick up the green object and insert it into the board"
+  },
+  {
+   "src": "FMB",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/fmb-3.jpg",
+   "text": "pick up the red object and insert it into the board"
+  },
+  {
+   "src": "Stanford HYDRA",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/hydra-0.jpg",
+   "text": "make a cup of coffee with the keurig machine"
+  },
+  {
+   "src": "Stanford HYDRA",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/hydra-1.jpg",
+   "text": "make a piece of toast with the oven"
+  },
+  {
+   "src": "Stanford HYDRA",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/hydra-2.jpg",
+   "text": "place dishes in the dish rack"
+  },
+  {
+   "src": "Stanford HYDRA",
+   "robot": "Franka",
+   "kind": "demo",
+   "img": "assets/dataset/hydra-3.jpg",
+   "text": "make a piece of toast with the oven"
+  },
+  {
+   "src": "ArmNetBench",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/armnetbench-0.jpg",
+   "text": "remove the power cable from cable holder"
+  },
+  {
+   "src": "ArmNetBench",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/armnetbench-1.jpg",
+   "text": "remove the small middle tool (3/8 extension bar 75mm) from the toolbox"
+  },
+  {
+   "src": "ArmNetBench",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/armnetbench-2.jpg",
+   "text": "remove the power cable from cable holder"
+  },
+  {
+   "src": "ArmNetBench",
+   "robot": "SO-100/101",
+   "kind": "demo",
+   "img": "assets/dataset/armnetbench-3.jpg",
+   "text": "remove the power cable from cable holder"
+  },
+  {
+   "src": "RoboArena failures",
+   "robot": "Franka",
+   "kind": "failure",
+   "img": "assets/dataset/roboarena_fail-0.jpg",
+   "text": "pick a random book from the shelf for me"
+  },
+  {
+   "src": "RoboArena failures",
+   "robot": "Franka",
+   "kind": "failure",
+   "img": "assets/dataset/roboarena_fail-1.jpg",
+   "text": "pick up the banana"
+  },
+  {
+   "src": "RoboArena failures",
+   "robot": "Franka",
+   "kind": "failure",
+   "img": "assets/dataset/roboarena_fail-2.jpg",
+   "text": "grasp the orange, then grasp the mobile phone"
+  },
+  {
+   "src": "RoboArena failures",
+   "robot": "Franka",
+   "kind": "failure",
+   "img": "assets/dataset/roboarena_fail-3.jpg",
+   "text": "press the red button of the controller"
+  },
+  {
+   "src": "ArmNetBench failures",
+   "robot": "SO-100/101",
+   "kind": "failure",
+   "img": "assets/dataset/armnetbench_fail-0.jpg",
+   "text": "put the eye drops on the shelf"
+  },
+  {
+   "src": "ArmNetBench failures",
+   "robot": "SO-100/101",
+   "kind": "failure",
+   "img": "assets/dataset/armnetbench_fail-1.jpg",
+   "text": "put the eye drops on the shelf"
+  },
+  {
+   "src": "ArmNetBench failures",
+   "robot": "SO-100/101",
+   "kind": "failure",
+   "img": "assets/dataset/armnetbench_fail-2.jpg",
+   "text": "insert the colourful ring into the central wooden peg"
+  },
+  {
+   "src": "ArmNetBench failures",
+   "robot": "SO-100/101",
+   "kind": "failure",
+   "img": "assets/dataset/armnetbench_fail-3.jpg",
+   "text": "insert the missing tool into the empty slot on the toolbox"
+  }
+ ],
+ "arms": [
+  {
+   "robot": "WidowX",
+   "arm": "WidowX 250",
+   "joints": "6 joints + gripper",
+   "base": "fixed, on a toy-kitchen or table",
+   "arms": 1,
+   "control": "end-effector steps"
+  },
+  {
+   "robot": "Franka",
+   "arm": "Franka Panda",
+   "joints": "7 joints + gripper",
+   "base": "fixed, on a table or a movable stand (DROID)",
+   "arms": 1,
+   "control": "end-effector steps"
+  },
+  {
+   "robot": "Google robot",
+   "arm": "Everyday Robots arm",
+   "joints": "7 joints + gripper",
+   "base": "on a mobile base; we use only its arm and gripper actions",
+   "arms": 1,
+   "control": "end-effector steps"
+  },
+  {
+   "robot": "SO-100/101",
+   "arm": "SO-100 and SO-101",
+   "joints": "5 joints + gripper",
+   "base": "fixed, clamped to a desk",
+   "arms": 1,
+   "control": "joint positions"
+  }
+ ],
+ "grounding": [
+  {
+   "set": "MolmoAct traces",
+   "what": "where the gripper should go next, as 5 points",
+   "images": "robot frames (RT-1, Bridge, BC-Z)",
+   "records": 1315118
+  },
+  {
+   "set": "Robo2VLM",
+   "what": "multiple-choice questions about robot scenes",
+   "images": "robot frames",
+   "records": 678082
+  },
+  {
+   "set": "RoboPoint",
+   "what": "point to an object or a free spot",
+   "images": "rendered indoor scenes",
+   "records": 370029
+  },
+  {
+   "set": "GQA",
+   "what": "short questions and object boxes",
+   "images": "photos",
+   "records": 300886
+  },
+  {
+   "set": "RefSpatial 2D",
+   "what": "spatial pointing and relations",
+   "images": "photos",
+   "records": 457694
+  },
+  {
+   "set": "Localized Narratives",
+   "what": "detailed captions and points",
+   "images": "photos",
+   "records": 805065
+  }
+ ],
+ "reasoning_asof": "23 Dec 2026, 19:20 UK"
+}
