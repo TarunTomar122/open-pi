@@ -124,6 +124,46 @@ $PY stages/02-base-vla/practice_check.py --sheet stages/02-base-vla/practice_she
 
 Practice results go to `outputs/stage2/<run>/sim/step<N>-probe` (or `-practice`), into the box's `evals.jsonl` with kind `probe` or `practice`, and never onto the run page, which shows test scores only. The rollout collector for stage 5 is not written yet (`box/run.sh rollouts` still ends with a note).
 
+### Test-time action ensembling (`--ensemble`)
+
+By default the client executes 4 of each chunk of 8 and then calls again (`--ensemble none`, as every earlier result was made). `--ensemble adaptive` or `--ensemble vote` calls the policy every step instead (or every k steps, `--query-every k`, 1 to 4) and keeps the chunks. The newest chunks each predicted the current step, and `ensemble.py` blends those predictions into the action that is executed. No retraining is needed.
+
+- **adaptive** is CogACT's adaptive ensemble (arXiv 2411.19650, eq. 4-5; code `sim_cogact/adaptive_ensemble.py`). Each candidate gets weight exp(α · cos(candidate, newest)), normalised, over the newest 7 chunks (CogACT's WidowX window, the newest counted), with α = 0.1 (CogACT's default). At α = 0.1 the weights differ by at most 22%, so this is close to a plain mean of the window. `test_ensemble.py` checks it against CogACT's code.
+- **vote** is VOTE's ensemble voting (arXiv 2507.05116, eq. 8-10). The candidates split into M (cosine to the newest > τ = 0.5) and N (the rest), and the action is the mean of the larger set. A tie goes to N, as eq. 8 has it. The window is 8 chunks.
+- **Cosine.** It is taken on the 6 arm numbers (metres and radians). The papers include the gripper, but its 0 ... 1 opening is about 100 times a step's motion and would make every cosine about 1.
+- **Gripper.** It stays a binary decision. Each candidate votes open (> 0.5) or closed, the majority wins, and a tie goes to the newest. There is no unblended "first action of each new chunk" mode, which would be open-loop 1-step replanning.
+
+The setting goes into `results.json` (`ensemble`, `query_every`, `alpha`, `ensemble_horizon`, `vote_tau`, plus `vote_newest_set_won`, the share of steps where the newest prediction's set won). It also goes into the tag (`step005000-quick-ema-adaptive`, and `-q2` for `--query-every 2`) and into the run page's eval line, which sits next to the chunked line rather than replacing it (tools/RUN_FORMAT.md). A call every step is 4 times the calls, so a run takes 1.5 to 2.1 times as long. On the Modal L40S that was 16 s against 10.7 s per practice episode, and 28 against 13 minutes for the official test. The tests are `uv run stages/02-base-vla/test_ensemble.py`.
+
+Results for `s2b-qwen3-1/out/final.pt` (step 5000, EMA), on the Modal L40S with the CPU renderer (`modal/README.md`), 23 Dec. Practice dev set: 8 practice tasks × layouts 1000-1023 × seed 0.
+
+| practice task | none | adaptive | vote |
+|---|---|---|---|
+| strawberry in bowl | 3/24 | 2/24 | 0/24 |
+| marker in bowl | 0/24 | 2/24 | 0/24 |
+| strawberry in purple cup | 0/24 | 0/24 | 0/24 |
+| strawberry on sponge | 2/24 | 8/24 | 3/24 |
+| golf ball in blue cup | 1/24 | 0/24 | 0/24 |
+| pick up strawberry | 0/24 | 1/24 | 0/24 |
+| lego on sponge | 2/24 | 8/24 | 7/24 |
+| golf ball in bowl (choice) | 0/24 | 1/24 | 1/24 |
+| **all 192** | **8 (0.042)** | **22 (0.115)** | **11 (0.057)** |
+| grasp held 5 steps, ever (mean over tasks) | 0.250 | 0.411 | 0.292 |
+
+Under vote, the newest prediction's set won on only 14% of the steps. The 2b policy's successive chunks mostly disagree on the direction of a step (cosine ≤ 0.5), so vote mostly averages the older, dissenting predictions. Adaptive averages all of them.
+
+Then the official test (4 tasks × 24 layouts × seed 0) with the best setting. The chunked run was repeated in the same container, and it gave the earlier result layout for layout:
+
+| test task | none | adaptive |
+|---|---|---|
+| spoon on towel | 6/24 | 7/24 |
+| carrot on plate | 1/24 | 4/24 |
+| stack cube | 0/24 | 3/24 |
+| eggplant in basket | 1/24 | 0/24 |
+| **mean** | **0.083** | **0.146** |
+
+`--ensemble adaptive` (α 0.1, 7 chunks, a call every step) is the recommended setting for SimplerEnv numbers from here. The default stays `none`, so earlier results reproduce, and a report should always say which was used.
+
 ### The gate
 
 `gate.py` decides whether stage 2b may start. It writes greedy answers to held-out questions, one question at a time in the training layout, and measures:

@@ -41,6 +41,7 @@ Run from the repo root, with the server already started (the job script starts b
   $PY stages/02-base-vla/sim_client.py --server ... --full                             # 24 layouts x 3 seeds
   $PY stages/02-base-vla/sim_client.py --server ... --suite practice --probe           # the grasp probe
   $PY stages/02-base-vla/sim_client.py --server ... --suite practice --layouts 24 --seed 0   # dev 1000-1023
+  $PY stages/02-base-vla/sim_client.py --server ... --ensemble adaptive              # CogACT's ensemble, a call every step
   python stages/02-base-vla/sim_client.py --server ... --dry-run   # stage 1's drawn stand-in, no simulator
 
 It writes results.json (with per-episode times), an .npz per episode, clips of the first episode (with --probe, of the best try)
