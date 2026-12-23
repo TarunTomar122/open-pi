@@ -320,10 +320,10 @@
     <p class="t">Each run has its own mix. Sources and licences are in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a>.</p>
     <div class="tabs" role="tablist">
       <button class="tab on" data-d="v1" role="tab">Run v1 <span>one robot</span></button>
-      <button class="tab" data-d="v2" role="tab">Run v2 <span>four robots</span></button>
+      <button class="tab" data-d="v2" role="tab">Run v2 <span>many robots</span></button>
     </div>
     <p class="t dlead" data-p="v1">One robot at a small size. Stage 2a teaches the language model to see using image questions only. Stage 2b adds the Bridge robot clips, and stage 3 adds future frames. We test in SimplerEnv, a simulator copy of the same robot and table, so no real robot is needed.</p>
-    <p class="t dlead" data-p="v2" hidden>Full-size π1 on four kinds of robot. It keeps all of the v1 data and adds the rows marked new. Every set gets its licence checked before we train on it.</p>
+    <p class="t dlead" data-p="v2" hidden>Full-size π1 on many single-arm robots, about 18 million robot frames in all. It keeps the v1 data and adds the rows marked new. We only use sets whose licence allows it, and we check each one before training. Clean-up comes in two steps: automatic filters drop still, frozen, badly calibrated and duplicate clips, then Interlatent&#8217;s Ivy watches samples of the clips and checks their instructions and outcomes.</p>
   </section>
 </div>
 
@@ -350,18 +350,23 @@
       <tbody>
       <tr class="grp"><td colspan="3">Robot clips</td></tr>
       <tr><td><b>BridgeData V2</b><span class="d">the v1 clips, also joined back into about 3,100 long sessions</span></td><td>WidowX</td><td>53k clips</td></tr>
-      <tr><td><b>SOAR <i class="new">new</i></b><span class="d">a robot's own attempts, good and bad; we spot-check its success labels</span></td><td>WidowX</td><td>30k attempts</td></tr>
+      <tr><td><b>DROID <i class="new">new</i></b><span class="d">hundreds of different rooms</span></td><td>Franka</td><td>75k clips</td></tr>
       <tr><td><b>Fractal (RT-1) <i class="new">new</i></b><span class="d">everyday table-top tasks</span></td><td>Google robot</td><td>87k clips</td></tr>
-      <tr><td><b>DROID <i class="new">new</i></b><span class="d">many different rooms; maybe a subset if disk is short</span></td><td>Franka</td><td>76k clips</td></tr>
-      <tr><td><b>LeRobot community <i class="new">new</i></b><span class="d">clips people shared from a low-cost arm</span></td><td>SO-100/101</td><td>23k clips</td></tr>
+      <tr><td><b>BC-Z <i class="new">new</i></b><span class="d">many short table-top tasks</span></td><td>Google robot</td><td>39k clips</td></tr>
+      <tr><td><b>Taco Play <i class="new">new</i></b><span class="d">play in a small kitchen scene</span></td><td>Franka</td><td>3k clips</td></tr>
+      <tr><td><b>LeRobot community <i class="new">new</i></b><span class="d">900+ sets people shared from a low-cost arm</span></td><td>SO-100/101</td><td>21k clips</td></tr>
+      <tr><td><b>MolmoAct Household and Tabletop <i class="new">new</i></b><span class="d">sinks, stoves, doors, wiping, folding and hanging</span></td><td>single arm</td><td>about 450k frames</td></tr>
+      <tr><td><b>FMB <i class="new">new</i></b><span class="d">multi-step pick-and-insert tasks only</span></td><td>Franka</td><td>about 480k frames</td></tr>
+      <tr><td><b>Stanford Hydra <i class="new">new</i></b><span class="d">long tasks like making coffee or toast</span></td><td>Franka</td><td>about 180k frames</td></tr>
+      <tr><td><b>ArmnetBench <i class="new">new</i></b><span class="d">single-arm tries, wins and fails</span></td><td>SO-101</td><td>about 2.4k tries</td></tr>
       <tr class="grp"><td colspan="3">Image-text questions</td></tr>
       <tr><td><b>Bridge questions, other robot scenes, everyday photos</b><span class="d">the whole v1 question mix</span></td><td>various</td><td>3.5M</td></tr>
-      <tr><td><b>Robot planning questions <i class="new">new</i></b><span class="d">RoboVQA, Cosmos-Reason1 (Bridge part), EgoPlan-IT, RefSpatial</span></td><td>various</td><td>to be sized</td></tr>
+      <tr><td><b>Grounding and spatial questions <i class="new">new</i></b><span class="d">Visual Genome, GQA, RoboPoint, Robo2VLM, RefSpatial and more, for a fresh stage 2a at 4B</span></td><td>various</td><td>about 5 to 6M</td></tr>
       <tr class="grp"><td colspan="3">Video, reasoning and practice</td></tr>
-      <tr><td><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">Future frames</a> <i>ours</i></b><span class="d">the v1 video targets</span></td><td>WidowX</td><td>1.19M frames</td></tr>
+      <tr><td><b>Future frames <i class="new">new</i></b><span class="d">what the camera sees 0.8 and 1.6 seconds later, on every robot, made during training with Wan 2.1</span></td><td>all</td><td>every clip</td></tr>
       <tr><td><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Reasoning chains</a> <i>ours</i> <i class="new">new</i></b><span class="d">a plan and a thought for each step, in π1's format</span></td><td>WidowX</td><td>14,264 chains</td></tr>
+      <tr><td><b>Failures for the value expert <i class="new">new</i></b><span class="d">RoboArena tries, ArmnetBench fails and DROID fails, each matched with similar successes</span></td><td>Franka, SO-101</td><td>planned</td></tr>
       <tr><td><b>Practice runs <i>ours</i> <i class="new">new</i></b><span class="d">v1 models trying tasks in the simulator, scored for the value expert</span></td><td>WidowX (sim)</td><td>about 2,400 runs</td></tr>
-      <tr><td><b>Simulator long demos <i>ours</i> <i class="new">new</i></b><span class="d">multi-step tasks solved by a motion planner</span></td><td>WidowX (sim)</td><td>planned</td></tr>
       </tbody>
     </table>
   </div>
@@ -420,7 +425,7 @@
     },
     v2: {
       goal: "Run v2 is full-size π1. It takes the recipe v1 proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on: video prediction, a memory of past frames, step-by-step reasoning in words, and learning from its own successes and failures.",
-      facts: [["Model", "about 5B: Qwen3-4B instead of 1.7B, plus SigLIP 2 and the action and value experts"], ["Compute", "about 2,500 H100-hours"], ["Timing", "about two weeks on 8 H100s, once the GPUs arrive"], ["Compute promised", "all of it"]],
+      facts: [["Model", "about 5.2B: Qwen3-4B-Base, SigLIP 2 (256 image tokens for the current frame, 16 for each past frame), a 0.57B action expert and a 0.20B value expert"], ["World model", "predicts what the camera sees 0.8 and 1.6 seconds ahead, on every robot"], ["Compute", "about 2,500 H100-hours, on Momentum's 8 H100s with FSDP2"], ["Timing", "starts around 27 to 28 December, about two weeks"], ["Compute promised", "all of it"]],
       need: { text: "<b>nothing</b>: all of it is promised, and extra H100s go to longer training or more ablations" },
       stages: [
         { k: "2a", name: "Learn to see, at full size", note: "stage 2a again with Qwen3-4B" },
@@ -429,7 +434,9 @@
         { k: "ev", name: "Final tests and release", note: "every checkpoint scored and published" }
       ],
       data: [
-        "<b>Six or more robots</b>: Bridge (WidowX), Fractal (Google's robot), BC-Z, Taco Play, DROID (Franka) and 929 community SO-100 sets, about 20 to 25 million frames",
+        "<b>Many single-arm robots, about 18 million frames</b>: Bridge (WidowX), DROID, Fractal and BC-Z (Google's robot), Taco Play, 900+ community SO-100/101 sets, MolmoAct Household and Tabletop, FMB, Stanford Hydra and ArmnetBench, all with licences that allow it",
+        "<b>A fresh stage 2a at 4B</b> on about 5 to 6 million grounding, spatial and robot-scene questions",
+        "<b>Two-step clean-up</b>: automatic filters, then Interlatent's Ivy checking samples of the video, instructions and outcomes",
         "<b>14,264 reasoning chains</b> we wrote for multi-step Bridge sessions, a plan and then thoughts for each step",
         "<b>Practice runs</b> from the best v1 model in the simulator, every try kept and marked as a win or a fail"
       ],

@@ -338,10 +338,10 @@
           "status": "todo"
         },
         {
-          "name": "Wrote the code to add real robot failures from SOAR and DROID, plus checks that the value expert is not just learning shortcuts.",
+          "name": "Wrote the code to add real robot failures, plus checks that the value expert is not just learning shortcuts.",
           "weight": 0.5,
           "status": "done",
-          "note": "The value expert will be judged on DROID's own failures, since SOAR has failures only.",
+          "note": "The value expert is judged on DROID's own failures, each matched with similar successes.",
           "date": "2026-12-21"
         }
       ],
@@ -381,11 +381,11 @@
           "date": "2026-12-21"
         },
         {
-          "name": "Download and pack the broad robot data: SOAR, Fractal, DROID and community SO-100/101 sets.",
+          "name": "Download and pack the broad robot data: DROID, Fractal, BC-Z, Taco Play and community SO-100/101 sets.",
           "weight": 2,
-          "status": "doing",
-          "progress": 0.15,
-          "note": "Running in the background on the 80 GB machine, at the lowest priority so 2b keeps the GPU busy. taco_play is packed; Fractal is downloaded and packing."
+          "status": "done",
+          "date": "2026-12-23",
+          "note": "All packed on the 80 GB machine with no bad episodes: DROID 74,682 clips, Fractal 87,204, BC-Z 39,350, SO-100/101 20,667 and Taco Play 3,242, about 15M frames beside Bridge. Next: MolmoAct Household and Tabletop, FMB, Stanford Hydra and ArmnetBench."
         },
         {
           "name": "Add past frames as visual memory (the current frame plus 5 earlier ones, 1 second apart), and check that the model does not just copy its last move.",
