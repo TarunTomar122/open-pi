@@ -244,9 +244,14 @@ def _heldout_questions(root, sources, tasks, limit, seed):
     return recs, qs
 
 
-def shuffled_rows(rows, seed=0):
-    """A fixed swap of records: every record is mapped to a different one (a shuffled cycle)."""
+def shuffled_rows(rows, seed=0, n_records=None):
+    """Swap records in a shuffled cycle, drawing from the full pool if only one record was sampled."""
     uniq = sorted(set(rows))
+    if len(uniq) == 1 and (n_records or 0) >= 2 and 0 <= uniq[0] < n_records:
+        other = int(np.random.default_rng(seed + 99).integers(n_records - 1))
+        if other >= uniq[0]:
+            other += 1
+        return [other] * len(rows)
     if len(uniq) < 2:
         return list(rows)
     order = np.random.default_rng(seed + 99).permutation(uniq)
@@ -257,7 +262,7 @@ def shuffled_rows(rows, seed=0):
 def score(vla, p, recs, qs, kind, device, amp, shuffle=False, max_new=24, batch=32, seed=0, keep=0):
     rows = [r for r, _, _ in qs]
     if shuffle:
-        rows = shuffled_rows(rows, seed)
+        rows = shuffled_rows(rows, seed, n_records=len(recs))
     cache = {}
     for r in rows:
         if r not in cache:
