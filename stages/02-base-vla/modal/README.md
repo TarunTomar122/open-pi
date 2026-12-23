@@ -129,8 +129,11 @@ The cluster's stage-3 node cannot run the simulator: its split GPU slices have n
 ```bash
 export MODAL_ENVIRONMENT=tarun
 modal run stages/02-base-vla/modal/sim_app.py::smoke
-modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt s3-qwen3-1/out/final.pt --ema --publish
+modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt s3-qwen3-1/out/ckpt/latest.pt \
+    --ema --step 5000 --force --publish
 ```
+
+`--force` downloads `ckpt/latest.pt` again even if the volume holds an older copy. `--step 5000` reads the step from the checkpoint before any GPU starts and stops if it is not 5000. `--ema` serves the `eval_ema` weights a resumable checkpoint holds (`final.pt` holds them as `ema`). The s3 5k checkpoint did not reach the Hub on 23 Dec (its node drained before the upload), so run this once the cluster has pushed it, after 24 Dec 12:00.
 
 ## Rendering on the CPU
 
@@ -149,3 +152,27 @@ The `opi-sim` volume holds `ckpt/<run>/` (fetched checkpoints), `page/<run>/` (t
 `--publish` (or `publish`) puts the eval into the run folder on the Hub, as the box does after an eval. It pulls the run page again, merges this eval into it (the clips under `samples/stepNNNNNN/`, `sim-eval-<tag>.json`, the eval line in `metrics.jsonl`), and leak-scans the cleaned copies with `tools/leak_patterns.txt` and the private patterns. Only then does `box/hf_runs.py push` upload `out/sim/<tag>/` and the changed run page files. The GitHub run page (the run-data branch) shows the eval after the cluster's next `publish_run.sh` from a run folder pulled from the Hub. That push needs the deploy key, which lives only on the cluster.
 
 A trainer that pulled the run page before this push and pushes its own copy later would replace `metrics.jsonl` and `samples/index.json` without the eval line and clips. The files under `out/sim/` and `sim-eval-<tag>.json` stay. Running `publish` again afterwards puts them back.
+
+## The CPU renderer against the box (23 Dec)
+
+`s2b-qwen3-1/out/final.pt` (step 5000, EMA), with the official test both ways. On the box the policy ran in bf16 and SAPIEN drew with the NVIDIA driver. On Modal the policy ran in bf16 on the L40S and SAPIEN drew with lavapipe:
+
+| task | box | Modal L40S + lavapipe |
+|---|---|---|
+| spoon on towel | 0.250 (6/24) | 0.250 (6/24) |
+| carrot on plate | 0.083 (2/24) | 0.042 (1/24) |
+| stack cube | 0.000 | 0.000 |
+| eggplant in basket | 0.000 | 0.042 (1/24) |
+| mean | 0.083 | 0.083 |
+| simulator time | 39.1 min | 14.6 min |
+
+Each task is within one episode. The simulator's progress flags (share of the 24 episodes, at any step), box against Modal:
+
+| task | object grasped | right object moved |
+|---|---|---|
+| spoon | 0.375 / 0.333 | 0.750 / 0.750 |
+| carrot | 0.167 / 0.250 | 0.750 / 0.667 |
+| stack | 0.250 / 0.208 | 0.625 / 0.542 |
+| eggplant | 0.167 / 0.042 | 0.458 / 0.333 |
+
+Eggplant moved the most (3 fewer grasps out of 24). The first frames of the layout-0 clips differ by 1.5 to 2.2 grey levels on average (out of 255), on about 2% of the pixels, mostly palette noise and object edges. The difference grows only as the two runs' arms drift apart. A run's own variance between layouts is far larger than this, but a single task's rate should not be compared across the two renderers to better than one episode.
