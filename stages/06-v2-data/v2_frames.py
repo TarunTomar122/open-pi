@@ -349,12 +349,14 @@ class V2Frames:
             if self.label_drops:
                 print(f"{source} ({split}): {sum(self.label_drops.values())} episodes left out for their instruction "
                       f"({', '.join(f'{k} {v}' for k, v in sorted(self.label_drops.items()))})", flush=True)
+        et = self._calibration(et, split)
         et, self.trims = self._filter_lists(et, split)
         if len(et) == 0:
             raise ValueError(f"{self.dir}: no {split} episodes")
         eps = et["episode"].to_numpy().tolist()
         col = lambda name: dict(zip(eps, et[name].to_pylist()))
         self.instructions, stats_key, self.tag = col("instructions"), col("stats_key"), col("tag")
+        self.stats_key = stats_key
         if self.opts.tags == "split":                 # one tag per source and rate (sources.SPLIT_TAGS)
             robot = col("robot") if "robot" in et.column_names else {}
             self.tag = {e: tag_of(source, robot.get(e) or "", split=True) for e in eps}
@@ -422,13 +424,7 @@ class V2Frames:
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
-            turn = {}
-            if self.opts.calib and SOURCES[source].kind == "community":
-                from so100_calib import load_flips
-                turn = load_flips(self.opts.calib)
-                n = sum(1 for k in set(stats_key.values()) if k in turn)
-                print(f"{source} ({split}): shoulder_lift turned over on {n} of {len(set(stats_key.values()))} sets "
-                      f"({self.opts.calib})", flush=True)
+            turn = self.calib_turn
             norms = {k: Normaliser(stats, k, turn.get(k, ())) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
                 rel = relative_stats(self.dir, self.chunk_len, self.horizon)
@@ -442,6 +438,36 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(~still)
             print(f"{source} ({split}): {100 * still.mean():.1f}% of rows start a near-still chunk with no gripper "
                   f"change and are not sampled", flush=True)
+
+    def _calibration(self, et, split):
+        """so100_calib.py's verdicts ($OPI_V2_SO100_CALIB) on a community store: the sets marked flip
+        get shoulder_lift turned over (self.calib_turn, used by the Normaliser), and with
+        $OPI_V2_SO100_UNSURE=drop (the default) every episode of a set marked unsure leaves.
+        self.calib counts what happened in this split."""
+        self.calib_turn: dict[str, list[int]] = {}
+        self.calib: dict[str, int] = {}
+        if not self.opts.calib or SOURCES[self.source].kind != "community":
+            return et
+        from so100_calib import load_flips, load_verdicts
+        verdict = load_verdicts(self.opts.calib)
+        self.calib_turn = load_flips(self.opts.calib)
+        keys = et["stats_key"].to_pylist()
+        sets = set(keys)
+        unsure = {k for k in sets if verdict.get(k) == "unsure"}
+        drop = self.opts.so100_unsure == "drop"
+        keep = [not (drop and k in unsure) for k in keys]
+        self.calib = dict(sets=len(sets), flip=sum(1 for k in sets if k in self.calib_turn), unsure_sets=len(unsure),
+                          unsure_episodes=len(keys) - sum(keep) if drop else 0,
+                          unknown=sum(1 for k in sets if k not in verdict))
+        c = self.calib
+        print(f"{self.source} ({split}): shoulder_lift turned over on {c['flip']} of {c['sets']} sets; "
+              + (f"{c['unsure_sets']} unsure sets left out ({c['unsure_episodes']:,} episodes)" if drop
+                 else f"{c['unsure_sets']} unsure sets kept (OPI_V2_SO100_UNSURE=keep)")
+              + f" ({self.opts.calib})", flush=True)
+        if c["unknown"]:
+            print(f"{self.source} ({split}): WARNING {c['unknown']} sets are not in {self.opts.calib} (packed after "
+                  "it was made?); they are kept as they are. Run so100_calib.py again.", flush=True)
+        return et.filter(pa.array(keep, pa.bool_())) if drop and unsure else et
 
     def _filter_lists(self, et, split):
         """filter_v2.py's lists ($OPI_V2_FILTER): the episodes it marks keep=no leave (unless every

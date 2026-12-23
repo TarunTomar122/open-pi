@@ -184,9 +184,9 @@ def test_calib():
     with redirect_stdout(io.StringIO()):
         fixed = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out)))
     for e in fixed.ep_start:
-        i = fixed.ep_start[e]
-        s0, s1 = plain.norm_of[e].state(plain.state[i]), fixed.norm_of[e].state(fixed.state[i])
-        a0, a1 = plain.chunk(i)[0], fixed.chunk(i)[0]
+        i, j = fixed.ep_start[e], plain.ep_start[e]
+        s0, s1 = plain.norm_of[e].state(plain.state[j]), fixed.norm_of[e].state(fixed.state[i])
+        a0, a1 = plain.chunk(j)[0], fixed.chunk(i)[0]
         assert plain.norm_of[e].turn == []
         if fixed.norm_of[e].turn == [1]:
             assert np.allclose(s1[1], -s0[1]) and np.allclose(a1[:, 1], -a0[:, 1]) and s0[1] != 0
@@ -201,6 +201,38 @@ def test_calib():
     S = np.stack([fixed.norm_of[e].state(fixed.state[fixed.ep_start[e]:fixed.ep_start[e] + fixed.ep_len[e]])
                   for e in sorted(flipped)]).reshape(-1, 7)
     assert K.corr(S[:, 1], S[:, 2]) > 0.9
+    # unsure sets (c/still): every episode leaves by default; OPI_V2_SO100_UNSURE=keep keeps them
+    still = {e for e in plain.ep_start if plain.stats_key[e] == "so100_v1/c/still"}
+    assert len(still) == 2 and not still & set(fixed.ep_start) and set(fixed.ep_start) == set(plain.ep_start) - still
+    assert fixed.calib == dict(sets=3, flip=1, unsure_sets=1, unsure_episodes=2, unknown=0), fixed.calib
+    assert K.load_verdicts(out)["so100_v1/c/still"] == "unsure"
+    with redirect_stdout(io.StringIO()):
+        kept = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out), so100_unsure="keep"))
+    assert set(kept.ep_start) == set(plain.ep_start) and kept.calib["unsure_episodes"] == 0
+    assert {e for e in kept.ep_start if kept.norm_of[e].turn} == flipped
+    # the variables: drop is the default with a verdict file, keep is asked for, and either needs one
+    env = {k: os.environ.get(k) for k in ("OPI_V2_SO100_CALIB", "OPI_V2_SO100_UNSURE")}
+    try:
+        os.environ["OPI_V2_SO100_CALIB"] = str(out)
+        os.environ.pop("OPI_V2_SO100_UNSURE", None)
+        o = LoadOptions.from_env()
+        assert o.so100_unsure == "drop" and "so100_unsure='drop'" in o.describe()
+        os.environ["OPI_V2_SO100_UNSURE"] = "keep"
+        assert LoadOptions.from_env().so100_unsure == "keep"
+        os.environ.pop("OPI_V2_SO100_CALIB")
+        try:
+            LoadOptions.from_env()
+            raise AssertionError("OPI_V2_SO100_UNSURE without a verdict file was accepted")
+        except ValueError as e:
+            assert "OPI_V2_SO100_CALIB" in str(e)
+        os.environ.pop("OPI_V2_SO100_UNSURE")
+        assert "so100_unsure" not in LoadOptions.from_env().describe()
+    finally:
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 
@@ -558,9 +590,15 @@ def test_smoke():
     make_store(root, "droid", [eef_episode(30, frames=big(30, 100 * k)) for k in range(3)])
     make_store(root, "fractal", [eef_episode(30, robot="google_robot", fps=3.0, step=1, frames=big(30, 1000 + k))
                                  for k in range(2)])
-    make_store(root, "so100_v1", [episode(40, set_name="u/one", frames=big(40, 5000))])
+    make_store(root, "so100_v1", [episode(40, set_name="u/one", frames=big(40, 5000)),
+                                  episode(40, set_name="u/unsure", frames=big(40, 6000))])
+    import so100_calib as K
+    calib = root / "calib.json"
+    json.dump(dict(format=K.FORMAT, slots=[1], sets={"so100_v1/u/one": dict(verdict="keep"),
+                                                     "so100_v1/u/unsure": dict(verdict="unsure")}), open(calib, "w"))
     env = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_IDLE="1", OPI_V2_STATE_DROPOUT="0.5",
-               OPI_V2_VIDEO_SECONDS="0.8,1.6", OPI_V2_FUTURE_IMAGES="1", OPI_V2_SO100_RELATIVE="1", OPI_V2_LABELS="off")
+               OPI_V2_VIDEO_SECONDS="0.8,1.6", OPI_V2_FUTURE_IMAGES="1", OPI_V2_SO100_RELATIVE="1", OPI_V2_LABELS="off",
+               OPI_V2_SO100_CALIB=str(calib))
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
     argv, sys.argv = sys.argv, ["smoke_fixes.py", "--data", str(root), "--samples", "12"]
@@ -577,6 +615,8 @@ def test_smoke():
                 os.environ[k] = v
     text = buf.getvalue()
     assert "smoke check passed" in text and "google_robot_fractal" in text and "FAIL" not in text, text
+    row = next(x.split() for x in text.splitlines() if x.startswith("so100_v1 ") and x.split()[1].isdigit())
+    assert row[1] == "1" and row[7] == "0" and row[8] == "1/1", row     # one episode left; unsure 1 set / 1 episode
     if os.environ.get("OPI_TEST_SHOW"):
         print(text)
 

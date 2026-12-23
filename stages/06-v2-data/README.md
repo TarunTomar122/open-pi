@@ -77,7 +77,7 @@ Fixes that change what the stores serve without packing them again (`load_option
 
 | Variable | What it does |
 |---|---|
-| `OPI_V2_SO100_CALIB=<json>` | turns shoulder_lift (slot 1) over, after scaling, on the community sets `so100_calib.py` marks `flip`; the 90 degree offset of the newer calibration needs nothing, since each set is scaled with its own statistics |
+| `OPI_V2_SO100_CALIB=<json>`, `OPI_V2_SO100_UNSURE=keep` | turns shoulder_lift (slot 1) over, after scaling, on the community sets `so100_calib.py` marks `flip`, and leaves out every episode of a set it marks `unsure` (train and val; `OPI_V2_SO100_UNSURE=keep` keeps them). The 90 degree offset of the newer calibration needs nothing, since each set is scaled with its own statistics. On the real stores (23 Dec): 382 keep, 3 flip, 18 unsure |
 | `OPI_V2_FILTER=<folder>`, `OPI_V2_FILTER_IGNORE=a,b`, `OPI_V2_TRIM=1` | `filter_v2.py`'s lists: dropped episodes leave (except for the reasons ignored; `label_*` ignores every label rule); with `OPI_V2_TRIM` the idle ends are cut and the episode renumbered from 0 |
 | `OPI_V2_TAGS=split` | one robot tag per source and rate (`sources.SPLIT_TAGS`: `google_robot_fractal`, `google_robot_bcz`, `franka_taco`, `franka_droid`) |
 | `OPI_V2_FAST_STEPS=valid` | FAST codes cover only the source's horizon (Fractal's 5 steps); needs `OPI_V2_TAGS=split`. The flow and ViT losses already skip the padded steps (`action_mask`) |
