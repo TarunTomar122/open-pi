@@ -35,6 +35,8 @@ Tests:
   gradients      2 processes against 1 on the same batch at the same noise: every gradient of the
                  image-text loss and of the FAST and flow losses (vision encoder, LM, projector,
                  action expert) agrees; the output head is still the word table
+  value clip     the value expert's own clip (--value-clip) over shards on 2 processes: the norms and
+                 clipped gradients of the one-process clip_with_value, in split and joint modes
   run            train.py --smoke --recipe v2 --gpus 2: step 1's deterministic losses equal the
                  one-GPU run's; a stop at step 3 and a resume gives the same losses, validation
                  numbers and final weights as the run without the stop; final.pt has the one-GPU
@@ -229,6 +231,68 @@ def test_gradients():
     return r
 
 
+def worker_value_clip():
+    """Run under torch.distributed.run with 2 processes (test_value_clip starts it)."""
+    import multigpu as MG
+    import train as T
+    import v2 as W
+    from torch.distributed.tensor import distribute_tensor
+    dist = MG.Dist().start("cpu", 10)
+    S = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
+    ref = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S)
+    ref.lm.word_table.requires_grad_(False)
+    vids = T.value_ids(ref)
+    g = torch.Generator().manual_seed(0)
+    full = {}
+    for k, q in ref.named_parameters():
+        if q.requires_grad:
+            full[k] = torch.randn(q.shape, generator=g) * (30.0 if id(q) in vids else 1e-2)
+            q.grad = full[k].clone()
+    out = {}
+    for mode in ("split", "joint"):
+        for k, q in ref.named_parameters():
+            if q.requires_grad:
+                q.grad = full[k].clone()
+        tr = [q for q in ref.parameters() if q.requires_grad]
+        want = T.clip_with_value(tr, T.expert_ids(ref), vids, 1.0, mode, 1.0)
+        wg = {k: q.grad.clone() for k, q in ref.named_parameters() if q.requires_grad}
+        sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True, v2=S)
+        sh = MG.Shards(sk, None, None, dist, "fp32")
+        sh.load_full(sk, ref.state_dict() if dist.main else None)
+        sk.lm.word_table.requires_grad_(False)
+        for k, q in sk.named_parameters():
+            if q.requires_grad:
+                q.grad = (distribute_tensor(full[k], q.device_mesh, q.placements) if MG.is_sharded(q) else full[k].clone())
+        tr = [q for q in sk.parameters() if q.requires_grad]
+        got = sh.clip(tr, T.expert_ids(sk), 1.0, mode, value=T.value_ids(sk), value_clip=1.0)
+        gg = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
+        if dist.main:
+            norms = [None if x is None else float(x) for x in got]
+            ref_n = [None if x is None else float(x) for x in want]
+            worst = max(float((gg[k] - wg[k]).abs().max() / (wg[k].abs().max() + 1e-12)) for k in wg)
+            out[mode] = dict(got=norms, want=ref_n, worst=worst, same_keys=set(gg) == set(wg),
+                             sharded=sum(MG.is_sharded(q) for q in sk.parameters()))
+    if dist.main:
+        print(json.dumps(out), flush=True)
+    dist.close()
+
+
+def test_value_clip():
+    """--value-clip over shards: Shards.clip with the value expert as its own group gives, on 2
+    processes, the norms and the clipped gradients of train.clip_with_value on 1 (split and joint)."""
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "value_clip"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    for mode, x in r.items():
+        assert x["same_keys"] and x["sharded"] > 0 and x["worst"] < 1e-5, (mode, x)
+        for a, b in zip(x["got"], x["want"]):
+            assert (a is None) == (b is None) and (a is None or abs(a - b) <= 1e-3 * max(1.0, abs(b))), (mode, x)
+    assert r["split"]["got"][3] > 100 * r["split"]["got"][2], r        # the value spike
+    return r
+
+
 # ---------- training runs ----------
 def test_run_and_resume():
     import sim_server as SS
@@ -258,10 +322,17 @@ def test_run_and_resume():
     for s in range(1, 7):
         assert a[s] == b[s], (s, a[s], b[s])
     # step 1: the terms that draw no noise equal the one-GPU run's (each GPU draws its own flow noise)
+    # (a step may have no reasoning text: instruction dropout drops it with the instruction)
+    assert set(one[1]["loss"]) == set(a[1]["loss"]), (one[1]["loss"], a[1]["loss"])
     for k in ("fast", "vit", "reason", "value", "text"):
-        assert abs(one[1]["loss"][k] - a[1]["loss"][k]) <= 2e-4, (k, one[1]["loss"], a[1]["loss"])
+        if k in one[1]["loss"]:
+            assert abs(one[1]["loss"][k] - a[1]["loss"][k]) <= 2e-4, (k, one[1]["loss"], a[1]["loss"])
     for k in ("text", "fast", "reason", "value"):
         assert abs(one[3]["val"][k] - a[3]["val"][k]) <= 2e-3, (k, one[3]["val"], a[3]["val"])
+    dropped = lambda r: {x["step"]: x["instruction_dropped"] for x in map(json.loads, open(PAGE / "runs" / r / "metrics.jsonl"))
+                         if "instruction_dropped" in x}
+    d1, d2 = dropped(ids[0]), dropped(ids[1])
+    assert d1 == d2 and len(d1) == 6 and any(d1.values()), (d1, d2)      # the whole step's share, on 1 GPU and 2
     f1 = torch.load(OUT / ids[0] / "final.pt", weights_only=False)
     fa = torch.load(OUT / ids[1] / "final.pt", weights_only=False)
     fb = torch.load(OUT / ids[2] / "final.pt", weights_only=False)
@@ -342,7 +413,7 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_run_and_resume, test_video_all, test_overfit]
+TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_run_and_resume, test_video_all, test_overfit]
 
 
 def main():
@@ -352,7 +423,7 @@ def main():
     args = ap.parse_args()
     if args.worker:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
-        return {"gradients": worker_gradients}[args.worker]()
+        return {"gradients": worker_gradients, "value_clip": worker_value_clip}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True

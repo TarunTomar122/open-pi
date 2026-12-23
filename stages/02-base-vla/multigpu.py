@@ -278,11 +278,39 @@ class Shards:
                 g.copy_(s)
 
     @torch.no_grad()
-    def clip(self, trainable, expert, clip, mode):
+    def clip(self, trainable, expert, clip, mode, value=(), value_clip=0.0):
         """train.clip_grads over shards: the squared norms of this rank's shards are summed over the
-        ranks (the replicated gradients are the same on every rank and counted once)."""
+        ranks (the replicated gradients are the same on every rank and counted once). value_clip > 0
+        (train.clip_with_value): the value expert's parameters (ids in `value`) are a group of their
+        own, clipped at value_clip, and the return value gains its norm (None without value
+        parameters): (total, backbone, expert, value)."""
+        if value_clip > 0:
+            vals = [p for p in trainable if id(p) in value]
+            rest = [p for p in trainable if id(p) not in value]
+            ex = set(expert) - set(value)
+            groups = ([rest] if mode == "joint" else [[p for p in rest if id(p) not in ex], [p for p in rest if id(p) in ex]])
+            norms = self._clip_groups(groups + [vals], [clip] * len(groups) + [value_clip])
+            gv = norms.pop() if vals else None
+            if mode == "joint":
+                total, gb, ge = norms[0], None, None
+            elif not any(id(p) in ex for p in rest):
+                total, gb, ge = norms[0], norms[0], None
+            else:
+                total, gb, ge = torch.sqrt(norms[0] ** 2 + norms[1] ** 2), norms[0], norms[1]
+            return (total if gv is None else torch.sqrt(total ** 2 + gv ** 2)), gb, ge, gv
         groups = [trainable] if mode == "joint" else [[p for p in trainable if id(p) not in expert],
                                                       [p for p in trainable if id(p) in expert]]
+        norms = self._clip_groups(groups, [clip] * len(groups))
+        if mode == "joint":
+            return norms[0], None, None
+        gb, ge = norms
+        if not any(id(p) in expert for p in trainable):
+            return gb, gb, None
+        return torch.sqrt(gb ** 2 + ge ** 2), gb, ge
+
+    def _clip_groups(self, groups, clips):
+        """Each group's global gradient norm (sharded squares summed over the ranks in one all-reduce,
+        replicated ones counted once) and its gradients scaled down to at most its clip."""
         sq = []
         for ps in groups:
             sh = sum((V.local(p.grad).float().pow(2).sum() for p in ps if is_sharded(p.grad)), torch.zeros((), device=self.dist.dev))
@@ -291,17 +319,12 @@ class Shards:
         flat = torch.stack([s for s, _ in sq])
         tdist.all_reduce(flat)
         norms = [torch.sqrt(flat[i] + sq[i][1]) for i in range(len(groups))]
-        for ps, n in zip(groups, norms):
+        for ps, n, clip in zip(groups, norms, clips):
             coef = torch.clamp(clip / (n + 1e-6), max=1.0)
             gs = [V.local(p.grad) for p in ps]
             if gs:
                 torch._foreach_mul_(gs, coef.to(gs[0].device))
-        if mode == "joint":
-            return norms[0], None, None
-        gb, ge = norms
-        if not any(id(p) in expert for p in trainable):
-            return gb, gb, None
-        return torch.sqrt(gb ** 2 + ge ** 2), gb, ge
+        return norms
 
     def reshard(self):
         """After the optimiser step: no unit keeps gathered weights from before the step."""

@@ -79,7 +79,23 @@ def settings_from_args(a) -> dict | None:
                 # padded action steps are no attention key (action and value experts) and video
                 # targets past the episode's end weigh 0 (batch keys action_valid, video_valid)
                 pad_mask=int(a.get("pad_mask") or 0),
-                act_dim=act, state_dim=act, **stage5_settings(a))
+                act_dim=act, state_dim=act, **stage5_settings(a), **upgrade_settings(a))
+
+
+# The upgrades of 24 Dec (V2.md, section 5d) that change what a v2 sample or step trains. A missing
+# key is 0 (off), so older checkpoints and runs without the flags train exactly as before.
+UPGRADES_OLD = dict(instruction_dropout=0.0, action_negatives=0.0)
+NEG_STD = 0.5            # one standard deviation of a normalised action number (1st-99th percentile -> -1 ... 1)
+NEG_MIN = 0.25           # a perturbed chunk moves at least this far per valid step (root mean square), or is scaled up
+
+
+def upgrade_settings(a: dict) -> dict:
+    out = {k: float(a.get(k) or 0.0) for k in UPGRADES_OLD}
+    out["action_noise"] = float(a.get("action_noise") or NEG_STD)
+    for k in UPGRADES_OLD:
+        if not 0.0 <= out[k] < 1.0:
+            raise ValueError(f"{k} must be in [0, 1)")
+    return out
 
 
 # Stage 5's guards against shortcuts (V2.md, section 5b). A missing key means v2's earlier
@@ -504,6 +520,26 @@ def wrong_instruction(raw: dict, other: str) -> dict:
     return out
 
 
+def is_demonstration(raw: dict) -> bool:
+    """A sample that trains the policy as behaviour cloning: no value data, or a success of a
+    behaviour-cloning source that is not a negative. Only these get instruction dropout."""
+    v = raw.get("value")
+    return v is None or (bool(v.get("success", True)) and bool(v.get("bc", True)) and not v.get("wrong_instruction"))
+
+
+def drop_instruction(raw: dict) -> dict:
+    """Instruction dropout (V2.md, section 5d; --instruction-dropout): the same sample with an empty
+    instruction ("Task: \n"), for language classifier-free guidance at run time. It keeps its policy
+    targets (FAST, flow, ViT head, video) and loses what needs the instruction: the reasoning text
+    (it plans for a task it is not told), the value data (V and Q must read the instruction, so they
+    are not taught a value for no task; no TD pair, no advantage, so q = 0) and the ViT head's
+    instruction embedding (its null vector)."""
+    out = dict(raw, instruction="", reason=None, value=None, instruction_dropped=True)
+    if "text_emb" in raw:
+        out.update(text_emb=np.zeros_like(np.asarray(raw["text_emb"], np.float32)), has_text=False)
+    return out
+
+
 def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past=None) -> dict:
     """One training or evaluation sequence from a raw sample (V2.md, "Interface"):
         [start] [past frames, 16 tokens each, oldest first] [current frame, p.n_image] [end]
@@ -606,19 +642,21 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         if s.get("return_norm", "fixed") == "per_key" and t_ref:
             al = s.get("return_alpha", 0.4)
             ret = keyed_return(v["frame"], v["ep_len"], v["success"], fps, t_ref, al, s.get("return_fail", 0.4))
+            fail_ret = keyed_return(v["frame"], v["ep_len"], False, fps, t_ref, al, s.get("return_fail", 0.4))
             reward = -al * (n / fps) / float(t_ref)
         else:
             ret = scaled_return(v["frame"], v["ep_len"], v["success"], fps, sc, s.get("fail_penalty", FAIL_PENALTY_S))
+            fail_ret = scaled_return(v["frame"], v["ep_len"], False, fps, sc, s.get("fail_penalty", FAIL_PENALTY_S))
             reward = -(n / fps) / sc
         key = str(v.get("key", ex["embodiment"]))
         neg = bool(v.get("wrong_instruction"))
-        ex.update(v_has=True, v_return=ret, v_reward=reward, v_step=n, v_fps=fps,
+        ex.update(v_has=True, v_return=ret, v_fail_return=fail_ret, v_reward=reward, v_step=n, v_fps=fps,
                   v_ep=int(zlib.crc32(str(v["episode"]).encode())),
                   v_frame=int(v["frame"]), v_len=int(v["ep_len"]), v_success=bool(v["success"]), v_key=key,
                   v_domain=value_domain(v), v_task=str(v.get("task") or task_text(raw["instruction"])),
                   v_neg=neg, v_fail_q=fail_q, v_orig_success=bool(v.get("orig_success", v["success"])))
     else:
-        ex.update(v_has=False, v_return=0.0, v_reward=0.0, v_step=0, v_fps=1.0, v_ep=-1, v_frame=-1, v_len=0,
+        ex.update(v_has=False, v_return=0.0, v_fail_return=-1.0, v_reward=0.0, v_step=0, v_fps=1.0, v_ep=-1, v_frame=-1, v_len=0,
                   v_success=False, v_key="", v_domain="", v_task="", v_neg=False, v_fail_q=False,
                   v_orig_success=False)
     if "latents" in raw or "video_frames" in raw:
@@ -646,6 +684,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
             assert len(ex["video_offsets"]) == nf, (ex["video_offsets"], nf)
     if s.get("pad_mask"):      # the real steps, on- or off-policy (action_mask is also 0 off-policy)
         ex["action_valid"] = np.asarray(raw["action_mask"], bool)
+    ex["instruction_dropped"] = bool(raw.get("instruction_dropped", False))
     if "text_emb" in raw:      # the ViT head's instruction embedding (train.py --vit-head-text), optional
         ex.update(text_emb=np.asarray(raw["text_emb"], np.float32), has_text=bool(raw["has_text"]))
     return ex
@@ -681,6 +720,11 @@ def collate(samples):
     out["v_has"] = torch.tensor([s["v_has"] for s in samples])
     out["v_return"] = torch.tensor([s["v_return"] for s in samples], dtype=torch.float32)
     out["v_reward"] = torch.tensor([s["v_reward"] for s in samples], dtype=torch.float32)
+    out["v_fail_return"] = torch.tensor([s.get("v_fail_return", -1.0) for s in samples], dtype=torch.float32)
+    out["instr_dropped"] = torch.tensor([bool(s.get("instruction_dropped", False)) for s in samples])
+    if any("neg_pick" in s for s in samples):
+        out["neg_pick"] = torch.tensor([bool(s.get("neg_pick", False)) for s in samples])
+        out["neg_seed"] = torch.tensor([int(s.get("neg_seed", 0)) for s in samples], dtype=torch.long)
     nxt = [-1] * len(samples)          # the TD partner: the next sample, if it is the same episode one TD step on
     for i in range(len(samples) - 1):
         a, b = samples[i], samples[i + 1]
@@ -787,8 +831,21 @@ class V2Samples(Dataset):
                 other = self.src.other_instruction(i, int(g.integers(1 << 31)))
                 if other:
                     raw = wrong_instruction(raw, other)
+        p_drop = float(self.s.get("instruction_dropout", 0.0))
+        if self.train and p_drop > 0 and not (raw.get("value") or {}).get("wrong_instruction"):
+            # its own random stream too; never a negative, a failure or a value-only sample
+            g = np.random.default_rng((self.seed, 71, i if draw is None else draw))
+            if g.random() < p_drop and is_demonstration(raw):
+                raw = drop_instruction(raw)
         rng = np.random.default_rng((self.seed, 9, i if draw is None else draw)) if self.train else None
-        return v2_example(self.p, raw, self.s, rng)
+        ex = v2_example(self.p, raw, self.s, rng)
+        p_neg = float(self.s.get("action_negatives", 0.0))
+        if self.train and p_neg > 0:
+            # perturbed-action negatives (Trainer: v2.negatives): whether this sample brings one, and the
+            # seed of its edits, from its own stream as well
+            g = np.random.default_rng((self.seed, 73, i if draw is None else draw))
+            ex.update(neg_pick=bool(g.random() < p_neg and ex["v_has"] and not ex["v_neg"]), neg_seed=int(g.integers(1 << 62)))
+        return ex
 
 
 def _order(pool, seed, start):
@@ -823,6 +880,108 @@ class PairedNumbered(Sampler):
                 yield (i, k)
                 k += 1
             yield (p if p >= 0 else j, k)
+            k += 1
+            first = False
+
+
+# ---------- FrameSkip: frame-importance sampling (V2.md, section 5d) ----------
+def _frame_importance():
+    import sys
+    d = str(V.REPO / "stages" / "06-v2-data")
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    import frame_importance as FI
+    return FI
+
+
+class Pruned:
+    """A v2 source with a second index range for FrameSkip's pruned steps: index i < N is the
+    source's own sample i; index N + i is sample snap[i], the kept frame a pruned step draws instead
+    (frame_importance.py, the source's frame_importance()). A TD partner is always the partner of the
+    frame drawn, in the first range (never pruned), so V and Q bootstrap from the true next state.
+    Everything else is the source's (__getattr__)."""
+
+    def __init__(self, src, snap):
+        self.src, self.snap = src, np.asarray(snap)
+        self.N = len(src)
+        assert len(self.snap) == self.N
+
+    def __len__(self):
+        return self.N
+
+    def base(self, i):
+        i = int(i)
+        return i if i < self.N else int(self.snap[i - self.N])
+
+    def get(self, i, draw=None):
+        return self.src.get(self.base(i), draw)
+
+    def partner(self, i):
+        return self.src.partner(self.base(i))
+
+    def other_instruction(self, i, draw=0):
+        fn = getattr(self.src, "other_instruction", None)
+        return fn(self.base(i), draw) if fn is not None else None
+
+    def __getattr__(self, name):
+        if name in ("src", "snap", "N"):
+            raise AttributeError(name)
+        return getattr(self.src, name)
+
+
+def importance_view(src, ratio=0.2, mode="snap"):
+    """(Pruned source, log lines) for --frame-importance: the v2 loader's mix (frame_importance) or a
+    single source (importance_map); a source without scores is drawn as before, with a warning."""
+    if hasattr(src, "frame_importance"):
+        snap, info = src.frame_importance(ratio, mode)
+    else:
+        m, inf = src.importance_map(ratio, mode)
+        snap, info = (np.arange(len(src)) if m is None else m), {"source": inf}
+    lines = [f"frame importance: {name}: " + (f"top {ratio:.0%} of each episode kept ({inf.get('kept', 0):.1%} of rows), "
+                                              f"{mode}" + "".join(f", {k} {v}" for k, v in inf.items()
+                                                                  if k not in ("pruned", "kept") and v)
+                                              if inf.get("pruned") else f"every frame ({inf.get('why')})")
+             for name, inf in info.items()]
+    if not any(inf.get("pruned") for inf in info.values()):
+        lines.append("WARNING frame importance: no source has scores; run stages/06-v2-data/frame_importance.py")
+    moved = float((np.asarray(snap) != np.arange(len(snap))).mean()) if len(snap) else 0.0
+    lines.append(f"frame importance: a pruned step moves {moved:.1%} of its draws to a kept frame")
+    return Pruned(src, snap), lines
+
+
+def importance_step(step, warmup, cycle):
+    """True when optimiser step `step` (0-based) draws pruned frames: after `warmup` steps on every
+    frame, every step but the last of each `cycle` (FrameSkip: 5 pruned, then 1 full-frame batch)."""
+    if step < warmup:
+        return False
+    return cycle <= 1 or (step - warmup) % cycle != cycle - 1
+
+
+class PairedImportance(PairedNumbered):
+    """PairedNumbered with FrameSkip: the same pairs in the same order, but on a pruned step
+    (importance_step) both draws of a pair are taken in Pruned's second range, so the first is moved
+    to a kept frame and its partner is that frame's TD partner (or another random sample, also
+    moved). `batch` is the step's number of draws (train.py's --batch), so step = draw // batch.
+    With warmup past the run's end the draws are PairedNumbered's exactly."""
+
+    def __init__(self, pool, seed, partner, start=0, batch=256, warmup=5000, cycle=6, N=None):
+        super().__init__(pool, seed, partner, start)
+        self.batch, self.warmup, self.cycle = int(batch), int(warmup), int(cycle)
+        self.N = int(N if N is not None else len(pool))
+
+    def __iter__(self):
+        m, odd = divmod(self.start, 2)
+        a, b = _order(self.pool, self.seed, m), _order(self.pool, self.seed + 99, m)
+        k, first = self.start, True
+        while True:
+            i, j = next(a), next(b)
+            off = self.N if importance_step((k - (1 if (first and odd) else 0)) // self.batch, self.warmup,
+                                            self.cycle) else 0
+            p = self.partner(i + off)
+            if not (first and odd):
+                yield (i + off, k)
+                k += 1
+            yield (p if p >= 0 else j + off, k)
             k += 1
             first = False
 
@@ -887,6 +1046,29 @@ class BridgeV2Source:
 
     def __len__(self):
         return len(self.f)
+
+    def importance_map(self, ratio=0.2, mode="snap"):
+        """FrameSkip (train.py --frame-importance) on Bridge: (int64 [len], frame -> the frame to draw
+        instead, info) from the frame store's meta/frame_importance.parquet (frame_importance.py), or
+        (None, info) without it. Frames with written reasoning (a task or motion keyframe of the
+        reasoning rows) are always kept, so a drawn keyframe stays itself; practice runs and real
+        failures (outcomes, real_failures) are never moved."""
+        FI = _frame_importance()
+        sc = FI.read_scores(self.f.paths.store_meta / FI.FILE) if hasattr(self.f, "paths") else None
+        if sc is None:
+            return None, dict(pruned=False, why=f"no {FI.FILE}")
+        f = self.f
+        keep, missing = FI.keep_rows(sc, f.ep, f.frame, ratio)
+        kf = np.zeros(len(f), bool)
+        if self.reason:
+            marks = {(e, fr) for e, rows in self.reason.items() for fr, _ in rows}
+            kf = np.fromiter(((int(e), int(j)) in marks for e, j in zip(f.ep, f.frame)), bool, len(f))
+        fixed = np.isin(f.ep, np.array(sorted(set(self.outcomes) | self.real_failures), np.int64))
+        keep |= kf | fixed
+        m = FI.snap_forward(f.ep, keep) if mode == "snap" else FI.uniform_map(keep)
+        m = np.where(kf | fixed, np.arange(len(f)), m)
+        return m, dict(pruned=True, kept=round(float(keep.mean()), 4), reasoning_keyframes=int(kf.sum()),
+                       episodes_without_scores=int(missing))
 
     def partner(self, i):
         f = self.f
@@ -1068,11 +1250,26 @@ def with_quality(vla, emb, kind, q):
     return torch.where((kind == KIND_QUALITY)[..., None], qe[:, None], emb)
 
 
-def value_pass(vla, b, emb, ema=None):
+def _rows(x, idx, B):
+    """x with its rows idx appended along the batch dimension (tensors whose first size is B; any
+    other value, or a tensor that broadcasts over the batch, as it is), through lists, tuples, dicts."""
+    if torch.is_tensor(x):
+        return torch.cat([x, x[idx.to(x.device)]]) if x.dim() and x.shape[0] == B else x
+    if isinstance(x, dict):
+        return {k: _rows(v, idx, B) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return type(x)(_rows(v, idx, B) for v in x)
+    return x
+
+
+def value_pass(vla, b, emb, ema=None, neg=None):
     """The value prefix (images, prompt, state, input memory) through the LM without a graph, then
     the value expert (with its graph) and its slow copy on those keys and values. The quality token
     and everything after it sit beyond the value prefix, so q, the reasoning, the FAST tokens and
-    the policy never reach V or Q. Returns the online V and Q logits and the slow copy's."""
+    the policy never reach V or Q. Returns the online V and Q logits and the slow copy's.
+    neg (perturbed-action negatives, --action-negatives): dict(idx [m], actions [m, chunk, D]): rows idx
+    once more with these actions, in the same value-expert call (every GPU makes one call per
+    micro-batch, whatever m is); their Q logits come back as neg["q"]. No slow-copy pass for them."""
     Lv = int(b["vlen"].max())
     rm = b["vread_mask"][:, :Lv]
     with torch.no_grad():
@@ -1080,7 +1277,15 @@ def value_pass(vla, b, emb, ema=None):
     dm = b.get("action_dim_mask")
     ctx = vla.v2.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
     sm = b.get("action_valid")
-    vl, ql = vla.v2.value(ctx, b["actions"], b["vlen"], vla.lm.rope, dm, sm)
+    if neg is not None and len(neg["idx"]):
+        Bn, idx = b["actions"].shape[0], neg["idx"]
+        acts = torch.cat([b["actions"], neg["actions"].to(b["actions"].device, b["actions"].dtype)])
+        vl, ql = vla.v2.value(_rows(ctx, idx, Bn), acts, _rows(b["vlen"], idx, Bn), vla.lm.rope,
+                              _rows(dm, idx, Bn), _rows(sm, idx, Bn))
+        neg["q"] = ql[Bn:]
+        vl, ql = vl[:Bn], ql[:Bn]
+    else:
+        vl, ql = vla.v2.value(ctx, b["actions"], b["vlen"], vla.lm.rope, dm, sm)
     ev = eq = None
     if ema is not None:
         with torch.no_grad():
@@ -1089,7 +1294,117 @@ def value_pass(vla, b, emb, ema=None):
     return vl, ql, ev, eq
 
 
-def value_loss(b, vl, ql, ev, weight=None):
+GRIP_SLOT = 6            # the gripper's slot in the shared action layout (every v2 robot)
+NEG_OTHER = 0.2          # share of the negatives that take another sample's chunk instead of an edit
+
+
+def _u(gen, lo=0.0, hi=1.0) -> float:
+    return lo + (hi - lo) * float(torch.rand((), generator=gen))
+
+
+def _either(gen, a, b) -> float:
+    """Uniform on interval a or interval b, each with probability 1/2."""
+    return _u(gen, *(a if _u(gen) < 0.5 else b))
+
+
+def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, other=None, min_change=NEG_MIN):
+    """Perturbed copies of real action chunks, the critic's low-value samples (--action-negatives; V2.md,
+    section 5d). The edits follow ACWM-RM (arXiv 2610.32222): the whole chunk with probability 0.3,
+    else 1 to 3 windows of 1 to 7 steps; in it each of four operators with probability 0.5 (at least
+    one): Gaussian noise of a scale drawn once from U[0.25, 2.5] x std on the arm numbers; the arm
+    numbers scaled by U[0.4, 0.8] or U[1.2, 1.6]; the gripper (0 ... 1) flipped with probability 0.25,
+    else scaled by U[0.3, 0.7] or U[1.3, 2.0]; the window's steps reversed, shuffled or rolled. With
+    probability NEG_OTHER the chunk is instead another row's of the same robot layout (`other`, -1
+    for none; CounterAlign, arXiv 2608.21740). A copy that moves less than min_change per valid step
+    (root mean square over the robot's numbers) is scaled up to it, so no negative is a near-copy of
+    the data. actions [B, chunk, D] (normalised), dim_mask [B, D], step_mask [B, chunk] (or None): the
+    whole micro-batch; rows: the rows to perturb (default all), other: a row of the batch per entry
+    of rows. gen: a CPU generator (the draws are reproducible). Returns float32 [len(rows), chunk, D]
+    on the CPU."""
+    full = actions.detach().float().cpu()
+    B, C, D = full.shape
+    rows = torch.arange(B) if rows is None else torch.as_tensor(rows).cpu().long()
+    dmf = torch.ones(B, D, dtype=torch.bool) if dim_mask is None else dim_mask.detach().cpu().bool()
+    smf = torch.ones(B, C, dtype=torch.bool) if step_mask is None else step_mask.detach().cpu().bool()
+    a, dm, sm = full[rows], dmf[rows], smf[rows]
+    out = a.clone()
+    for r in range(len(rows)):
+        if other is not None and int(other[r]) >= 0 and _u(gen) < NEG_OTHER:
+            out[r] = torch.where(dm[r], full[int(other[r])], a[r])     # the robot's numbers only
+        else:
+            valid = max(int(sm[r].sum()), 1)
+            win = torch.zeros(C, dtype=torch.bool)
+            if _u(gen) < 0.3:
+                win[:valid] = True
+            else:
+                for _ in range(1 + int(_u(gen) * 3)):
+                    L = min(1 + int(_u(gen) * 7), valid)
+                    st = int(_u(gen) * (valid - L + 1))
+                    win[st:st + L] = True
+            ops = torch.rand(4, generator=gen) < 0.5
+            if not bool(ops.any()):
+                ops[int(_u(gen) * 4)] = True
+            arm = dm[r].clone()
+            grip = GRIP_SLOT < D and bool(dm[r, GRIP_SLOT])
+            if grip:
+                arm[GRIP_SLOT] = False
+            x = out[r]
+            w = win.nonzero().squeeze(1)
+            am = arm.nonzero().squeeze(1)
+            if ops[0] and len(am):
+                sig = _u(gen, 0.25, 2.5) * std
+                x[w[:, None], am[None]] += sig * torch.randn(len(w), len(am), generator=gen)
+            if ops[1] and len(am):
+                x[w[:, None], am[None]] *= _either(gen, (0.4, 0.8), (1.2, 1.6))
+            if ops[2] and grip:
+                g = x[w, GRIP_SLOT]
+                x[w, GRIP_SLOT] = (1.0 - g) if _u(gen) < 0.25 else (g * _either(gen, (0.3, 0.7), (1.3, 2.0))).clamp(0, 1)
+            if ops[3] and len(w) > 1:
+                k = int(_u(gen) * 3)
+                perm = (w.flip(0) if k == 0 else w[torch.randperm(len(w), generator=gen)] if k == 1
+                        else w.roll(1 + int(_u(gen) * (len(w) - 1))))
+                x[w] = torch.where(dm[r], x[perm], x[w])      # the robot's numbers only
+        d = (out[r] - a[r]) * dm[r]
+        vs = sm[r] if bool(sm[r].any()) else torch.ones(C, dtype=torch.bool)
+        rms = float((d[vs] ** 2).sum(-1).div(max(int(dm[r].sum()), 1)).mean().sqrt())
+        if rms < min_change:
+            if rms < 1e-6:          # nothing moved (a still chunk under a time edit): noise on the robot's numbers
+                d = torch.randn(C, D, generator=gen) * dm[r]
+                rms = float((d[vs] ** 2).sum(-1).div(max(int(dm[r].sum()), 1)).mean().sqrt())
+            out[r] = a[r] + d * (min_change / max(rms, 1e-6))
+    return out
+
+
+def negatives(b, std=NEG_STD):
+    """The perturbed-action negatives of a micro-batch (--action-negatives): dict(idx, actions) for
+    value_pass, or None. The rows are those V2Samples marked (neg_pick, drawn from each sample's
+    own draw number, so a step picks the same rows on any number of GPUs) that carry genuine value
+    data (not a wrong-instruction negative); each row's edits come from its own seed (neg_seed),
+    and its NEG_OTHER partner is another row of the micro-batch with the same robot layout from
+    another episode."""
+    if "neg_pick" not in b:
+        return None
+    Bn = b["ids"].shape[0]
+    has = b["v_has"].cpu().bool() & ~(b["v_neg"].cpu().bool() if "v_neg" in b else torch.zeros(Bn, dtype=torch.bool))
+    idx = (b["neg_pick"].cpu().bool() & has).nonzero().squeeze(1)
+    if not len(idx):
+        return dict(idx=idx, actions=b["actions"][:0].detach().float().cpu())
+    dm = b.get("action_dim_mask")
+    dmc = dm.cpu().bool() if dm is not None else torch.ones(Bn, b["actions"].shape[-1], dtype=torch.bool)
+    ep = b["v_epid"].cpu() if "v_epid" in b else torch.arange(Bn)
+    out = []
+    for r in idx.tolist():
+        g = torch.Generator().manual_seed(int(b["neg_seed"][r]))
+        other = -1
+        for c in torch.randperm(Bn, generator=g).tolist():
+            if c != r and int(ep[c]) != int(ep[r]) and bool((dmc[c] == dmc[r]).all()):
+                other = c
+                break
+        out.append(perturb_actions(b["actions"], dm, b.get("action_valid"), g, std, [r], [other])[0])
+    return dict(idx=idx, actions=torch.stack(out))
+
+
+def value_loss(b, vl, ql, ev, weight=None, neg=None):
     """Distributional TD (architecture.md, section 9.5): the target of both V(s_t) and Q(s_t, a_t)
     is the slow copy's V one TD step (0.8 s) later, shifted by the reward of that time (-0.8 s /
     scale), when that sample is the next one in the batch; otherwise (and at an episode end within
@@ -1105,8 +1420,19 @@ def value_loss(b, vl, ql, ev, weight=None):
         i = (nxt >= 0).nonzero().squeeze(1)
         tgt[i] = project(ev[nxt[i]].softmax(-1), b["v_reward"].to(vl.device)[i])
     ce = lambda lg: -(tgt * lg.float().log_softmax(-1)).sum(-1)
-    return dict(value_sum=((ce(vl) + ce(ql)) * has).sum(), value_n=float(has.sum()),
-                td_share=float(((nxt >= 0).float() * has).sum()) / max(float(has.sum()), 1.0))
+    out = dict(value_sum=((ce(vl) + ce(ql)) * has).sum(), value_n=float(has.sum()),
+               td_share=float(((nxt >= 0).float() * has).sum()) / max(float(has.sum()), 1.0))
+    if neg is not None and "q" in neg and len(neg["idx"]):
+        # perturbed-action negatives: Q only, towards the return the state would have had the episode
+        # failed (v_fail_return), as a point mass: no TD target (the perturbed chunk has no next state)
+        idx = neg["idx"].to(vl.device)
+        fr = b.get("v_fail_return")
+        fr = torch.full((len(idx),), -1.0, device=vl.device) if fr is None else fr.to(vl.device)[idx]
+        qn = neg["q"].float()
+        out["value_sum"] = out["value_sum"] + (-(two_hot(fr) * qn.log_softmax(-1)).sum(-1)).sum()
+        out["neg_n"] = float(len(idx))
+        out["neg_gap_sum"] = float((expectation(ql.detach()[idx]) - expectation(qn.detach())).sum())
+    return out
 
 
 def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True, vit_text=False):
@@ -1174,7 +1500,8 @@ class Trainer:
         out = {}
         Bn = b["ids"].shape[0]
         if vla.v2.value is not None:
-            vl, ql, ev, eq = value_pass(vla, b, emb, self.ema)
+            pert = negatives(b, self.s.get("action_noise", NEG_STD)) if self.s.get("action_negatives", 0.0) > 0 else None
+            vl, ql, ev, eq = value_pass(vla, b, emb, self.ema, pert)
             has = b["v_has"].cpu().numpy().astype(bool)
             neg = b["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
             w = None
@@ -1185,7 +1512,7 @@ class Trainer:
                     self.balance.update(d_, s_, g_)
                 w = self.balance.weights(dom, b["v_orig_success"].tolist() if "v_orig_success" in b else
                                          b["v_success"].tolist(), has.tolist())
-            out.update(value_loss(b, vl, ql, ev, w))
+            out.update(value_loss(b, vl, ql, ev, w, pert))
             adv = (expectation(eq) - expectation(ev)).cpu().numpy()
             push = has & ~neg                  # negatives' advantages say nothing about their actions
             r = np.zeros(Bn, np.float32)

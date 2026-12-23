@@ -392,7 +392,8 @@ class V2Frames:
             shift = ts[(row_all >= ts) & (row_all < n - te)].astype(np.int32)
         vec = lambda name: t[name].combine_chunks().flatten().to_numpy().reshape(len(t), -1).astype(np.float32)
         self.ep = t["episode"].to_numpy().astype(np.int32)
-        self.frame = t["row"].to_numpy().astype(np.int32) - shift
+        self.stored_row = t["row"].to_numpy().astype(np.int32)         # the row as packed (before any trim)
+        self.frame = self.stored_row - shift
         self.state, self.action = vec("state"), vec("action")
         self.shard = t["shard"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
@@ -545,6 +546,16 @@ class V2Frames:
         else:
             still = (move < IDLE_POS * scale) & (rot < IDLE_ROT * scale) & (cmd < IDLE_POS * scale)
         return still & (grip < IDLE_GRIP)
+
+    def importance_keep(self, ratio: float):
+        """FrameSkip (frame_importance.py): (bool per row, kept at ratio r within each episode as loaded,
+        number of episodes without scores, which keep every row), or (None, 0) without
+        meta/frame_importance.parquet."""
+        import frame_importance as FI
+        sc = FI.read_scores(self.dir / "meta" / FI.FILE)
+        if sc is None:
+            return None, 0
+        return FI.keep_rows(sc, self.ep, self.stored_row, ratio)
 
     def other_instruction(self, i: int, draw: int = 0):
         """Another instruction of this source, for a wrong-instruction negative (v2.V2Samples), or None."""
@@ -705,6 +716,23 @@ class V2Source:
         p = i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
         return int(self.pos_of[p]) if p >= 0 and self.rows is not None else p
 
+    def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
+        """FrameSkip (train.py --frame-importance): (int64 [len(self)], sample -> the sample to draw
+        instead, info), or (None, info) to draw every sample as it is: a value-only source (its
+        failures are what V should see) or a store without scores. mode "snap": the next kept sample
+        of the episode (frame_importance.snap_forward); "uniform": every kept sample equally often."""
+        import frame_importance as FI
+        f = self.f
+        if f.role != "bc":
+            return None, dict(pruned=False, why="value only")
+        keep, missing = f.importance_keep(ratio)
+        if keep is None:
+            return None, dict(pruned=False, why=f"no {FI.FILE}")
+        rows = self.rows if self.rows is not None else np.arange(len(f))
+        k = keep[rows]
+        m = FI.snap_forward(f.ep[rows], k) if mode == "snap" else FI.uniform_map(k)
+        return m, dict(pruned=True, kept=round(float(k.mean()), 4), episodes_without_scores=int(missing))
+
     def _codes(self, actions, robot, dim_mask):
         return fast_codes(self.fast, np.asarray(actions)[: self.f.fast_steps], robot, dim_mask) if self.fast else None
 
@@ -840,6 +868,24 @@ class V2Mix:
                 if not has:
                     problems.append(f"{name} has no FAST codes")
         return lines, problems
+
+    def frame_importance(self, ratio: float = 0.2, mode: str = "snap"):
+        """FrameSkip over the pool (v2.Pruned): (int [len(self)], pool slot -> the slot to draw instead,
+        {source: info}). Each source keeps its slots, so the mix's shares are unchanged; a slot of a
+        source with an importance_map moves to the first slot of the row that map gives."""
+        out = np.arange(len(self), dtype=np.int64 if len(self) >= 2 ** 31 else np.int32)
+        info = {}
+        for k, (name, src) in enumerate(zip(self.names, self.sets)):
+            fn = getattr(src, "importance_map", None)
+            m, inf = fn(ratio, mode) if fn is not None else (None, dict(pruned=False, why="no importance_map"))
+            info[name] = inf
+            if m is None:
+                continue
+            a, n, L = int(self.offsets[k]), int(self.n[k]), int(self.L[k])
+            rows = (np.arange(n, dtype=np.int64) * L) // n
+            to = np.minimum(-(-np.asarray(m, np.int64)[rows] * n // L), n - 1)       # the first slot of the new row
+            out[a:a + n] = a + to
+        return out, info
 
     def partner(self, i: int) -> int:
         k, row = self.locate(int(i))

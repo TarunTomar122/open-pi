@@ -24,6 +24,7 @@ model's real sizes (a build on the meta device: no download, no GPU) and token c
 
   uv run stages/02-base-vla/estimate_memory.py                            # run v2: 4B, 8 GPUs, micro-batch 32
   uv run stages/02-base-vla/estimate_memory.py --micro-batch 16 --no-checkpointing
+  uv run stages/02-base-vla/estimate_memory.py --expert-width 1024 --expert-mlp 3072 --action-negatives 0   # before 24 Dec
   uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3-4b --gpus 8 --dry-run-memory
 
 An estimate, not a measurement: the 8 x H100 pilot (V2.md) measures both. What it counts:
@@ -88,7 +89,9 @@ def sizes(vla, teacher_video=True):
                         He=vla.expert.width if vla.action_parts else 0,
                         Ie=vla.expert.layers[0].gate.out_features if vla.action_parts else 0,
                         lm=n(p for p in vla.lm.parameters() if p is not table), vision=n(vla.vision.parameters()),
-                        expert=n(vla.expert.parameters()) if vla.action_parts else 0)
+                        expert=n(vla.expert.parameters()) if vla.action_parts else 0,
+                        Hval=vla.v2.value.width if out["value"] else 0,
+                        Ival=vla.v2.value.layers[0].gate.out_features if out["value"] else 0, value=out["value"])
     return out
 
 
@@ -111,7 +114,8 @@ def layer_work(b, t, h, i):
     return b * t * (16 * h + 6 * i)
 
 
-def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10, vision_tokens=256):
+def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10, vision_tokens=256, neg=0.0):
+    """neg: perturbed-action negatives per robot sample (--action-negatives), extra rows of the value expert."""
     L, H, I = sh["L"], sh["H"], sh["I"]
 
     def tower(b_, t_, layers, h, i):
@@ -122,7 +126,7 @@ def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10
     robot = dict(lm=tower(b, t_lm, L, H, I), vision=tower(b, vision_tokens, sh["Lv"], sh["Hv"], sh["Iv"]),
                  lm_keys_values=2 * sh["Le"] * b * t_lm * sh["kv"] * 2,
                  expert=tower(b, t_exp, sh["Le"], sh["He"], sh["Ie"]) if sh["Le"] else 0,
-                 value=tower(b, t_val, sh["Le"], sh["He"], sh["Ie"]) if sh["Le"] else 0,
+                 value=tower(b * (1 + neg), t_val, sh["Le"], sh["Hval"], sh["Ival"]) if sh["Le"] and sh["Hval"] else 0,
                  word_logits=2 * min(2048, b * 300) * sh["vocab"] * 4)
     text = dict(lm=tower(b_text, t_text, L, H, I), vision=tower(b_text, vision_tokens, sh["Lv"], sh["Hv"], sh["Iv"]),
                 word_logits=2 * 2048 * sh["vocab"] * 4)
@@ -130,12 +134,12 @@ def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10
 
 
 def flops_per_sample(sh, t_lm, t_text, t_value_prefix, past_frames, ckpt=True, video=True, value=True,
-                     vision_tokens=256, t_exp=200, t_val=10):
+                     vision_tokens=256, t_exp=200, t_val=10, neg=0.0):
     k = 8 if ckpt else 6
     attn = lambda t, layers, h, passes: 4 * t * t * h * layers * passes
     p = 4 if ckpt else 3          # forward, backward (2), and the recomputation
     lm, vis, exp = sh["lm"], sh["vision"], sh["expert"]
-    val = 0.35 * exp if value else 0.0        # the value expert, narrower (16 heads pinned)
+    val = sh["value"] * (1 + neg) if value else 0.0     # the value expert's own size (512 wide, 16 heads), and its negatives
     robot = (k * lm * t_lm + attn(t_lm, sh["L"], sh["H"], p) + k * vis * vision_tokens + 2 * vis * vision_tokens * past_frames
              + (2 * lm * t_value_prefix if value else 0) + k * exp * (t_exp if video else 8)
              + (2 * 0.7 * exp * t_exp if video else 0) + (k * val * t_val + 2 * val * t_val if value else 0))
@@ -153,8 +157,9 @@ def report(sz, a):
     venc = a.video and a.video_all
     st = state_bytes(sz, a.gpus, a.reshard_after_forward, a.video, a.value, video_encoder=venc)
     robot, text = activation_bytes(sh, a.micro_batch, t_lm, t_text, a.text_micro_batch or a.micro_batch,
-                                   not a.no_checkpointing, t_exp=200 if a.video else 8)
-    fr, ft = flops_per_sample(sh, t_lm, t_text, t_vp, min(a.history, 4.0), not a.no_checkpointing, a.video, a.value)
+                                   not a.no_checkpointing, t_exp=200 if a.video else 8, neg=a.action_negatives)
+    fr, ft = flops_per_sample(sh, t_lm, t_text, t_vp, min(a.history, 4.0), not a.no_checkpointing, a.video, a.value,
+                              neg=a.action_negatives)
     # the encoder: the current frame and 2 targets per encoded sample, a forward pass only; its working
     # set lives before each forward pass, when the activations are freed, so it counts against them
     enc_flop = 3 * WAN_FLOP_PER_FRAME * VIDEO_ENCODE_SHARE if venc else 0.0
@@ -166,6 +171,8 @@ def report(sz, a):
           f"{'per unit' if a.reshard_after_forward else 'through the backward pass'}")
     print(f"parameters: sharded {sz['sharded'] / 1e9:.3f}B, replicated {sz['replicated'] / 1e6:.1f}M, word table "
           f"{sz['table'] / 1e6:.1f}M, self-flow teacher {sz['teacher'] / 1e6:.1f}M, value copy {sz['value'] / 1e6:.1f}M")
+    print(f"action expert: {sh['Le']} x {sh['He']} wide, MLP {sh['Ie']}, {sh['expert'] / 1e6:.1f}M; value expert "
+          f"{sh['Hval']} wide, MLP {sh['Ival']}, {sh['value'] / 1e6:.1f}M")
     print(f"tokens per robot sample in the LM: {t_lm:.0f} ({img} + {hist} image, {a.prompt} prompt, "
           f"{a.reasoning * a.reasoning_share:.0f} reasoning, {a.fast} FAST); image-text: {t_text}")
     print("per GPU, GB:")
@@ -184,7 +191,7 @@ def report(sz, a):
           f"{ft / 1e12:.1f} TFLOP; step of {a.batch} + {a.batch // a.text_every}: {step / 1e15:.2f} PFLOP")
     print(f"at {a.mfu:.0%} of {a.peak_tflops:.0f} TFLOP/s per GPU: {sec:.2f} s per step, {a.batch / sec:.0f} robot samples/s "
           f"(and as many image-text samples), {a.batch / sec * 3600 * 24 / 1e6:.2f}M robot samples a day")
-    return dict(peak_gb=peak / GB, robot_tflop=fr / 1e12, text_tflop=ft / 1e12, step_s=sec, robot_per_s=a.batch / sec,
+    return dict(peak_gb=peak / GB, robot_activ_gb=sum(robot.values()) / GB, state_gb=sum(st.values()) / GB, robot_tflop=fr / 1e12, text_tflop=ft / 1e12, step_s=sec, robot_per_s=a.batch / sec,
                 encoder_tflop=enc_flop / 1e12, encoder_work_gb=enc_work / GB)
 
 
@@ -192,7 +199,8 @@ def build_meta(a):
     import v2 as W
     v2 = W.settings_from_args(dict(history=a.history, history_tokens=a.history_tokens, reasoning=a.reasoning > 0,
                                    value=a.value, quality=a.value, act_dim=32)) if a.v2 else None
-    vla = V.build(a.lm, "2b", meta=True, video=V.video_settings(dict(video=a.video)), v2=v2, projector=a.projector)
+    vla = V.build(a.lm, "2b", meta=True, video=V.video_settings(dict(video=a.video)), v2=v2, projector=a.projector,
+                  expert=dict(width=a.expert_width, mlp=a.expert_mlp))
     return vla
 
 
@@ -234,6 +242,10 @@ def main(argv=None):
     ap.add_argument("--video-all", type=int, default=1, help="1: the Wan VAE encodes every robot but Bridge in the step")
     ap.add_argument("--video-encode-chunk", type=int, default=8, help="frames per encoder call")
     ap.add_argument("--no-value", dest="value", action="store_false")
+    ap.add_argument("--expert-width", type=int, default=V.V2_EXPERT["expert_width"], help="the action expert's width (v2: 1,280)")
+    ap.add_argument("--expert-mlp", type=int, default=V.V2_EXPERT["expert_mlp"], help="its MLP width (v2: 3,840)")
+    ap.add_argument("--action-negatives", type=float, default=0.25,
+                    help="perturbed-action negatives per value sample (v2: 0.25), extra value-expert rows")
     ap.add_argument("--no-checkpointing", action="store_true")
     ap.add_argument("--reshard-after-forward", action="store_true")
     ap.add_argument("--mfu", type=float, default=0.4, help="share of the GPU's peak the run reaches")

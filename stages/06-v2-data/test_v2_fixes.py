@@ -16,6 +16,12 @@ Run from the repo root:
                  short, spike, label, duplicate across community sources), with 2 worker processes;
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
                  told to, and with trims serves the trimmed episode numbered from 0
+  frame importance  FrameSkip's scores (frame_importance.py): the four signals on a made-up episode,
+                 retention (count, first, last, gripper transitions, the sharpest change), snapping
+                 and the uniform map; a scored store read back by the loader (V2Frames, V2Source:
+                 every sample moves forward within its episode to a kept row; value-only sources and
+                 stores without scores are left alone; idle-filtered samples); V2Mix keeps every
+                 source's slots; the time per row and per thumbnail, and the estimate for 15M rows
 """
 from __future__ import annotations
 
@@ -624,6 +630,79 @@ def test_smoke():
     assert "smoke check passed" in text and "google_robot_fractal" in text and "FAIL" not in text, text
     if os.environ.get("OPI_TEST_SHOW"):
         print(text)
+
+# ---------- 24 Dec: FrameSkip's frame importance (stages/02-base-vla/V2.md, section 5d) ----------
+def test_frame_importance():
+    import frame_importance as FI
+    from v2_frames import V2Frames, V2Mix, V2Source
+    # one episode: a slow ramp, the gripper closing at row 30 and a sharp change of slot 1 at row 45
+    T = 60
+    a = np.zeros((T, 7))
+    a[:, 0] = np.linspace(0, 0.3, T)
+    a[45:, 1] = 0.8
+    a[:, 6] = np.where(np.arange(T) < 30, 1.0, 0.0)
+    d = FI.episode_scores(a, a[:, 6], FI.sample_rows(T), np.random.default_rng(0).random((16, 4)))
+    assert d["tier"][0] == d["tier"][-1] == d["tier"][30] == 2 and d["tier"][45] >= 1, np.flatnonzero(d["tier"])
+    for k in ("avi", "vac", "tpi", "grip"):
+        assert d[k].min() >= 0 and d[k].max() <= 1 + 1e-9, k
+    assert abs(d["tpi"][30] - 1.0) < 0.01 and d["tpi"][0] < d["tpi"][15] < d["tpi"][30]
+    keep = FI.retain(d["score"], d["tier"], 0.2)
+    assert keep.sum() == 12 and keep[[0, 30, 45, 59]].all(), np.flatnonzero(keep)
+    assert FI.retain(d["score"][:4], d["tier"][:4], 0.2).all()            # K_min = 4: a short episode keeps all
+    assert FI.retain(d["score"][:5], d["tier"][:5], 0.2).sum() == 4
+    ep = np.array([0, 0, 0, 0, 1, 1, 1, 2, 2])
+    k = np.array([0, 1, 0, 0, 0, 0, 1, 0, 0], bool)
+    assert FI.snap_forward(ep, k).tolist() == [1, 1, 1, 1, 6, 6, 6, 7, 8]
+    assert FI.uniform_map(np.array([1, 0, 0, 1, 0, 0], bool)).tolist() == [0, 0, 0, 3, 3, 3]
+    # a store, scored and read back
+    tmp = Path(tempfile.mkdtemp(prefix="opi-fi-"))
+    eps = [episode(60) for _ in range(4)] + [episode(40, split="val")]
+    root = make_store(tmp, "so100_v1", eps)
+    with redirect_stdout(io.StringIO()):
+        path, info = FI.score_v2_source("so100_v1", root, visual=True)
+        fr = V2Frames("so100_v1", "train", root=root, labels="off", options=opts())
+    assert path.exists() and info["rows"] == 280 and info["decoded"] == 5 * 16, info
+    keep, missing = fr.importance_keep(0.2)
+    assert missing == 0 and len(keep) == len(fr) == 240
+    per = np.bincount(fr.ep[keep])
+    assert (per >= 12).all() and (per <= 16).all(), per
+    src = V2Source(fr)
+    m, inf = src.importance_map(0.2, "snap")
+    assert inf["pruned"] and abs(inf["kept"] - keep.mean()) < 1e-3
+    for i in range(len(src)):
+        j = int(m[i])
+        assert fr.ep[j] == fr.ep[i] and keep[j] and (j >= i or not keep[i:fr.ep_start[int(fr.ep[i])] + 60].any())
+    mu, _ = src.importance_map(0.2, "uniform")
+    assert keep[mu].all() and len(np.unique(mu)) == keep.sum()
+    fr.role = "value"
+    assert src.importance_map(0.2)[0] is None
+    fr.role = "bc"
+    # idle-filtered samples move within the sample space
+    with redirect_stdout(io.StringIO()):
+        fr_idle = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(idle=1.0))
+    s_idle = V2Source(fr_idle)
+    mi, _ = s_idle.importance_map(0.2)
+    assert len(mi) == len(s_idle) and (mi >= 0).all() and (mi < len(s_idle)).all()
+    # a mix: a scored source and one without scores; every slot stays in its own source's block
+    root2 = make_store(tmp, "droid", [eef_episode(40) for _ in range(3)])
+    with redirect_stdout(io.StringIO()):
+        dr = V2Source(V2Frames("droid", "train", root=root2, options=opts()))
+    mix = V2Mix({"so100_v1": src, "droid": dr}, {"so100_v1": 0.5, "droid": 0.5})
+    snap, minfo = mix.frame_importance(0.2)
+    assert minfo["so100_v1"]["pruned"] and not minfo["droid"]["pruned"]
+    for k, name in enumerate(mix.names):
+        a_, b_ = int(mix.offsets[k]), int(mix.offsets[k + 1])
+        assert (snap[a_:b_] >= a_).all() and (snap[a_:b_] < b_).all()
+        if name == "droid":
+            assert (snap[a_:b_] == np.arange(a_, b_)).all()
+        else:
+            rows = [mix.locate(int(i))[1] for i in snap[a_:b_]]
+            assert keep[rows].all()
+    b = FI.bench(n=100)
+    est = FI.estimate(15e6, 55.0, b["seconds_per_row"], b["seconds_per_decode"], 8)
+    print(f"  frame importance: {b['seconds_per_row'] * 1e6:.1f} us a row, {b['seconds_per_decode'] * 1e3:.2f} ms a "
+          f"thumbnail; 15M rows (55 a episode) on 8 processes: {est['hours']} h", flush=True)
+
 
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None

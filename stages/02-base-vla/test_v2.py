@@ -51,6 +51,11 @@ Tests:
                   in the step; their offsets at each source's rate; targets past the end weigh 0; no
                   video for negatives; the encoder is no part of the model; train.py with the v2 loader
                   trains, logs the encoder, and resumes bit for bit
+  upgrades        (24 Dec, V2.md 5d) the value expert's own clip; the expert width under --recipe v2;
+                  instruction dropout (demonstrations only, nothing else changes); perturbed-action
+                  negatives (reproducible, a minimum change, Q only, toward the failure return);
+                  FrameSkip's sampler (the same pairs before the warm-up, kept frames after, resumable)
+                  and train.py --frame-importance on Bridge, stopped and resumed
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
 from __future__ import annotations
@@ -1016,7 +1021,8 @@ def test_v2_old_behaviour():
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
-               "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0"]
+               "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
+               "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -1269,6 +1275,278 @@ def test_video_all_run():
                 video_share=[r.get("video_share") for r in enc])
 
 
+# ---------- the upgrades of 24 Dec (V2.md, section 5d) ----------
+def test_value_clip():
+    """--value-clip: a spike in the value expert's gradient shrinks the action expert's step under
+    clip_grads' split mode (they share a clip) and not under clip_with_value, which clips the value
+    expert on its own; the three norms are those of each part's gradient before clipping, and with
+    value_clip the backbone and action expert are clipped exactly as clip_grads clips them without
+    the value expert."""
+    import train as T
+    m = build()
+    vids, expert = T.value_ids(m), T.expert_ids(m)
+    assert vids and vids <= expert
+    params = [q for q in m.parameters() if q.requires_grad]
+    g = torch.Generator().manual_seed(0)
+    base = {id(q): torch.randn(q.shape, generator=g) * 1e-3 for q in params}
+
+    def setg(spike):
+        for q in params:
+            q.grad = base[id(q)] * (spike if id(q) in vids else 1.0)
+
+    def norm(ids):
+        return float(torch.sqrt(sum((base[id(q)].double() ** 2).sum() for q in params if id(q) in ids)))
+    exp_only = {i for i in expert if i not in vids}
+    back = {id(q) for q in params} - expert
+    ref = {}
+    setg(1.0)
+    T.clip_grads([q for q in params if id(q) not in vids], exp_only, 1.0, "split")
+    ref = {id(q): q.grad.clone() for q in params if id(q) not in vids}
+    setg(1e4)
+    T.clip_grads(params, expert, 1.0, "split")
+    shrunk = max(float((q.grad - base[id(q)]).abs().max()) for q in params if id(q) in exp_only)
+    assert shrunk > 1e-5, "the spike should shrink the action expert under split"
+    setg(1e4)
+    total, gb, ge, gv = T.clip_with_value(params, expert, vids, 1.0, "split", 1.0)
+    for q in params:
+        if id(q) in ref:
+            assert torch.equal(q.grad, ref[id(q)])
+    vn = float(torch.sqrt(sum((q.grad.double() ** 2).sum() for q in params if id(q) in vids)))
+    assert abs(vn - 1.0) < 1e-3, vn
+    assert abs(float(gv) - 1e4 * norm(vids)) / (1e4 * norm(vids)) < 1e-4
+    # (torch's float32 norm over the 10M-number word table is off by about 0.1% from float64's)
+    assert abs(float(gb) / norm(back) - 1) < 3e-3 and abs(float(ge) / norm(exp_only) - 1) < 1e-4, (gb, norm(back), ge, norm(exp_only))
+    assert abs(float(total) - float(np.sqrt(float(gb) ** 2 + float(ge) ** 2 + float(gv) ** 2))) < 1e-2
+    setg(1e4)                                    # joint mode: the rest under one clip, the value expert apart
+    total_j, gb_j, ge_j, gv_j = T.clip_with_value(params, expert, vids, 1.0, "joint", 1.0)
+    assert gb_j is None and ge_j is None and abs(float(gv_j) - float(gv)) < 1e-3
+    return dict(value_norm=round(float(gv), 2), backbone=round(float(gb), 5), expert=round(float(ge), 5))
+
+
+def test_expert_width():
+    """--expert-width / --expert-mlp: --recipe v2 sets 1,280 and 3,840 (and the other upgrades'
+    values); outside it nothing is set and the expert is 1,024 wide as before; small random models
+    keep their 32-wide expert; at full size (meta build) Qwen3-4B's expert is about 819M against 570M."""
+    import train as T
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--init", "none"])
+    assert (a.expert_width, a.expert_mlp, a.value_clip, a.instruction_dropout, a.action_negatives) == \
+        (1280, 3840, 1.0, 0.1, 0.25), vars(a)
+    assert not a.frame_importance and V.expert_settings(a) == dict(width=1280, mlp=3840)
+    o = T.parse_args(["--stage", "2b", "--init", "none"])
+    assert o.expert_width is None and o.expert_mlp is None and V.expert_settings(o) is None
+    assert (o.value_clip, o.instruction_dropout, o.action_negatives) == (0.0, 0.0, 0.0)
+    w = T.parse_args(["--stage", "2b", "--recipe", "v2", "--init", "none", "--expert-width", "1024", "--expert-mlp", "3072",
+                      "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0"])
+    assert (w.expert_width, w.expert_mlp, w.value_clip, w.instruction_dropout, w.action_negatives) == (1024, 3072, 0, 0, 0)
+    t1 = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S_ALL)
+    t2 = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S_ALL, expert=dict(width=1280, mlp=3840))
+    assert all(torch.equal(x, y) for x, y in zip(t1.state_dict().values(), t2.state_dict().values()))
+    full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
+    try:
+        old = V.count_parts(V.build("qwen3-4b", "2b", meta=True, v2=full))
+        new = V.count_parts(V.build("qwen3-4b", "2b", meta=True, v2=full, expert=dict(width=1280, mlp=3840)))
+    except OSError as e:
+        return dict(skipped=str(e)[:120])
+    assert 560e6 < old["expert"] < 580e6 and 800e6 < new["expert"] < 840e6, (old["expert"], new["expert"])
+    assert {k: v for k, v in old.items() if k not in ("expert", "total")} == \
+        {k: v for k, v in new.items() if k not in ("expert", "total")}
+    return dict(expert_1024=old["expert"], expert_1280=new["expert"], total_1280=new["total"])
+
+
+def test_instruction_dropout():
+    """--instruction-dropout: about the given share of demonstrations train with "Task: \n" and keep
+    their policy targets, but carry no reasoning text, no value data (so no TD pair and q = 0) and
+    no ViT-head instruction; every other sample is the sequence it was without dropout; failures,
+    wrong-instruction negatives and value-only samples are never dropped."""
+    p = prompter()
+    eps = np.unique(source().f.ep)
+    src = source(outcomes={int(e): bool(k % 2) for k, e in enumerate(eps[::4])}, fps=5)
+    S = dict(S5, wrong_instruction=0.0)
+    keys = [(int(i), 1000 + k) for k, i in enumerate(range(0, len(src), max(1, len(src) // 200)))]
+    plain = W.V2Samples(src, p, S, seed=0)
+    drop = W.V2Samples(src, p, dict(S, instruction_dropout=0.5), seed=0)
+    n_dropped = n_demo = 0
+    for k in keys:
+        x, d = plain[k], drop[k]
+        raw = src.get(k[0], k[1])
+        demo = W.is_demonstration(raw)
+        n_demo += demo
+        if d.get("instruction_dropped"):
+            n_dropped += 1
+            assert demo
+            text = p.tok.decode(d["ids"])
+            assert "Task: \n" in text and not d["v_has"] and all(t < 0 for t in d["reason_tgt"]), text[:200]
+            assert np.asarray(d["action_mask"]).any() and d["n_codes"] == x["n_codes"]
+            assert np.array_equal(np.asarray(d["actions"]), np.asarray(x["actions"]))
+        else:
+            assert d["ids"] == x["ids"] and d["v_has"] == x["v_has"] and d["reason_tgt"] == x["reason_tgt"]
+    share = n_dropped / max(n_demo, 1)
+    assert 0.35 < share < 0.65 and n_demo < len(keys), (share, n_demo, len(keys))
+    b = W.collate([drop[k] for k in keys[:8]])
+    assert bool((b["instr_dropped"] <= ~b["v_has"]).all())
+    # negatives are never dropped
+    neg = W.V2Samples(src, p, dict(S, wrong_instruction=0.9, instruction_dropout=0.9), seed=0)
+    for k in keys[:40]:
+        x = neg[k]
+        assert not (x.get("instruction_dropped") and x["v_neg"])
+    raw = dict(src.get(8, 101), text_emb=np.ones(4, np.float32), has_text=True)
+    out = W.drop_instruction(raw)
+    assert out["instruction"] == "" and out["value"] is None and not out["has_text"] and not out["text_emb"].any()
+    assert raw["instruction"] and raw["has_text"]
+    assert not W.is_demonstration(dict(value=dict(success=False))) and not W.is_demonstration(dict(value=dict(bc=False)))
+    assert not W.is_demonstration(dict(value=dict(success=True, wrong_instruction=True)))
+    return dict(dropped_share=round(share, 3), demonstrations=n_demo, samples=len(keys))
+
+
+def test_action_negatives():
+    """--action-negatives: V2Samples marks about the given share of the value samples (never a
+    wrong-instruction negative); perturb_actions is reproducible from its seed, moves every chunk
+    at least NEG_MIN per valid step and never touches a padded number; value_pass scores the
+    negatives in the same value-expert call without changing the other rows; the loss adds Q's
+    cross-entropy against the failure return (v_fail_return, below the success return) for them
+    only, and its gradient reaches the Q head and not the V head."""
+    p = prompter()
+    src = source(fps=5)
+    S = dict(S5, wrong_instruction=0.0, action_negatives=0.25)
+    ds = W.V2Samples(src, p, S, seed=0)
+    keys = [(int(i), 2000 + k) for k, i in enumerate(range(0, len(src), max(1, len(src) // 300)))]
+    xs = [ds[k] for k in keys]
+    has = [x for x in xs if x["v_has"]]
+    share = sum(x["neg_pick"] for x in has) / len(has)
+    assert 0.15 < share < 0.35 and not any(x["neg_pick"] for x in xs if not x["v_has"]), share
+    base = W.V2Samples(src, p, dict(S, action_negatives=0.0), seed=0)
+    assert all(base[k]["ids"] == x["ids"] for k, x in zip(keys[:20], xs[:20]))
+    picked = [x for x in has if x["neg_pick"]][:3] + [x for x in has if not x["neg_pick"]][:3]
+    b = W.collate(picked)
+    assert bool((b["v_fail_return"][b["v_has"]] < b["v_return"][b["v_has"]]).all())
+    n1, n2 = W.negatives(b), W.negatives(b)
+    assert n1["idx"].tolist() == [0, 1, 2] and torch.equal(n1["actions"], n2["actions"])
+    a0, dm, sm = b["actions"][n1["idx"]].float(), b["action_dim_mask"][n1["idx"]].bool(), b["action_valid"][n1["idx"]].bool()
+    d = (n1["actions"] - a0)
+    assert float(d[~dm[:, None, :].expand_as(d)].abs().max()) == 0.0
+    for r in range(len(d)):
+        rms = float((d[r][sm[r]] ** 2).sum(-1).div(dm[r].sum()).mean().sqrt())
+        assert rms >= W.NEG_MIN - 1e-4, rms
+    # many draws: the min change holds and padded numbers stay put
+    g = torch.Generator().manual_seed(3)
+    A = torch.randn(16, 10, 32) * 0.5
+    dmk = torch.zeros(16, 32, dtype=torch.bool)
+    dmk[:, :7] = True
+    smk = torch.ones(16, 10, dtype=torch.bool)
+    smk[::3, 7:] = False
+    out = W.perturb_actions(A, dmk, smk, g, other=[(i + 1) % 16 for i in range(16)])
+    assert float((out - A)[:, :, 7:].abs().max()) == 0.0
+    # through the model
+    m = wake(build(S))
+    pr = W.Trainer(m, S, quality_start=0)
+    feats, img = W.image_tokens(m, b, False)
+    emb = W.lm_inputs(m, b, img, torch.zeros(len(picked)))
+    neg = W.negatives(b)
+    vl, ql, ev, _ = W.value_pass(m, b, emb, pr.ema if hasattr(pr, "ema") else None, neg)
+    vl0, ql0, _, _ = W.value_pass(m, b, emb, None, None)
+    assert torch.allclose(vl, vl0, atol=1e-4) and torch.allclose(ql, ql0, atol=1e-4)
+    assert neg["q"].shape == (3, ql.shape[-1])
+    o_neg = W.value_loss(b, vl, ql, None, None, neg)
+    o_plain = W.value_loss(b, vl, ql, None, None, None)
+    extra = -(W.two_hot(b["v_fail_return"][neg["idx"]]) * neg["q"].float().log_softmax(-1)).sum()
+    assert abs(float((o_neg["value_sum"] - o_plain["value_sum"]).detach()) - float(extra.detach())) < 1e-3
+    assert o_neg["neg_n"] == 3.0
+    m.zero_grad()
+    extra.backward()
+    gv = sum(float(x.grad.abs().sum()) for x in m.v2.value.v_head.parameters() if x.grad is not None)
+    gq = sum(float(x.grad.abs().sum()) for x in m.v2.value.q_head.parameters() if x.grad is not None)
+    assert gv == 0.0 and gq > 0, (gv, gq)
+    # robot_loss runs with them and logs them
+    with torch.no_grad():
+        o = pr.robot_loss(b, torch.Generator().manual_seed(1), step=5)
+    assert o.get("neg_n") == 3.0, {k: v for k, v in o.items() if "neg" in k}
+    return dict(pick_share=round(share, 3), neg_q_gap=round(o_neg["neg_gap_sum"] / 3, 4))
+
+
+def test_frame_importance_sampler():
+    """--frame-importance: PairedImportance draws PairedNumbered's pairs exactly before the warm-up
+    ends and on every cycle's full-frame step; on a pruned step both draws are moved to Pruned's
+    second range (a kept frame) and the partner is the TD partner of the frame drawn; a start at
+    any draw continues the same order. On Bridge: scores from frame_importance.py, reasoning
+    keyframes and practice-run episodes never move, and train.py --frame-importance trains and
+    resumes bit for bit."""
+    N, ep_len = 40, 10
+    snap = np.array([(i // 2) * 2 for i in range(N)])           # every even frame kept
+
+    class Src:
+        def __len__(self):
+            return N
+
+        def partner(self, i):
+            return i + 1 if (i % ep_len) < ep_len - 1 else -1
+
+        def get(self, i, draw=None):
+            return i
+    pr = W.Pruned(Src(), snap)
+    pool, batch = np.arange(N), 4
+
+    def take(sampler, n):
+        it = iter(sampler)
+        return [next(it) for _ in range(n)]
+    plain = take(W.PairedNumbered(pool, 0, pr.partner), 200)
+    late = take(W.PairedImportance(pool, 0, pr.partner, 0, batch, warmup=10_000, cycle=6, N=N), 200)
+    assert plain == late
+    fi = take(W.PairedImportance(pool, 0, pr.partner, 0, batch, warmup=2, cycle=6, N=N), 200)
+    for k, ((i, d), (pi, pd)) in enumerate(zip(fi, plain)):
+        step = d // batch
+        assert d == pd
+        pruned = W.importance_step(step, 2, 6)
+        if not pruned:
+            assert (i, d) == (pi, pd)
+        elif d % 2 == 0:
+            assert i == pi + N and pr.base(i) % 2 == 0, (k, i, pi)
+        else:
+            first = fi[k - 1][0]
+            want = pr.partner(first)
+            assert i == want if want >= 0 else i >= N, (k, i, first, want)
+    assert [W.importance_step(s, 2, 6) for s in range(10)] == [False, False, True, True, True, True, True, False, True, True]
+    for start in (7, 8, 13, 50):
+        assert take(W.PairedImportance(pool, 0, pr.partner, start, batch, 2, 6, N), 40) == fi[start:start + 40]
+    # Bridge: scored, the keyframes and the practice runs stay
+    FI = W._frame_importance()
+    from common import Paths
+    path = Paths(DATA).store_meta / FI.FILE
+    try:
+        with open(os.devnull, "w") as dn:
+            import contextlib
+            with contextlib.redirect_stdout(dn):
+                FI.score_bridge(DATA)
+        eps = np.unique(source().f.ep)
+        src = source(outcomes={int(eps[0]): False}, fps=5)
+        m, info = src.importance_map(0.2)
+        assert info["pruned"] and 0.2 <= info["kept"] < 0.9 and info["reasoning_keyframes"] > 0, info
+        f = src.f
+        marks = {(e, fr) for e, rows in src.reason.items() for fr, _ in rows}
+        for i in range(len(f)):
+            if (int(f.ep[i]), int(f.frame[i])) in marks or int(f.ep[i]) == int(eps[0]):
+                assert m[i] == i
+            assert f.ep[m[i]] == f.ep[i]
+        view, lines = W.importance_view(src, 0.2)
+        assert "top 20%" in lines[0] and view.get(len(src) + 3, 5)["instruction"] == src.get(int(m[3]), 5)["instruction"]
+        ids = ("v2fi-straight", "v2fi-resumed")
+        page = OUT / "run-page"
+        for r in ids:
+            shutil.rmtree(OUT / r, ignore_errors=True)
+            shutil.rmtree(page / "runs" / r, ignore_errors=True)
+        base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "6", "--quality-start", "2",
+                "--val-every", "3", "--frame-importance", "--fi-warmup", "2", "--fi-cycle", "3"]
+        out = run(base + ["--run-id", ids[0]])
+        assert "frame importance: source: top 20%" in out, out[-2000:]
+        run(base + ["--run-id", ids[1], "--stop-at", "3"])
+        run(base + ["--run-id", ids[1]])
+        a, b = metrics(page, ids[0]), metrics(page, ids[1])
+        for s_ in range(1, 7):
+            assert a[s_] == b[s_], (s_, a[s_], b[s_])
+        return dict(kept=info["kept"], keyframes=info["reasoning_keyframes"], step6=a[6]["loss"])
+    finally:
+        path.unlink(missing_ok=True)
+
+
 # ---------- sizes ----------
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
@@ -1288,7 +1566,9 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
-         test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
+         test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
+         test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
+         test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_video_all_run,
          test_v1_unchanged]
 

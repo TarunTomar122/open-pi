@@ -94,12 +94,15 @@ FAST_MAX = 32                    # chunks with more codes are left out of the FA
 VISION_REPO = "google/siglip2-large-patch16-256"
 TEXT_DIM = 768                   # the cached SigLIP 2 base text embedding of an instruction (stage 0, P7)
 EXPERT_WIDTH, EXPERT_HEADS = 1024, 16
+# Run v2's wider action expert (--recipe v2; train.py --expert-width, --expert-mlp): VLAFlow's 1,280
+# with an MLP of 3 x 1,280, the same 16 query heads; about 0.82B with Qwen3-4B's 36 layers.
+V2_EXPERT = dict(expert_width=1280, expert_mlp=3840)
 VALUE_HEADS = 16                 # the value expert's query heads, pinned (run v2): about 0.20B with Qwen3-4B
 
 # The language models. The action expert has one layer per LM layer, width 1,024 and 16 query heads
 # of the LM's head size (expert_shape). expert_mlp: the expert's MLP width; "auto" = 3 x width.
 # Qwen3-1.7B: 28 x 1,024 with an MLP of 3,072, about 0.44B; Qwen3-4B: 36 x 1,024, the same MLP,
-# about 0.57B; Granite: 40 layers with an MLP of 1,856 (README.md has the counts). projector: the
+# about 0.57B (36 x 1,280 with an MLP of 3,840 under --recipe v2, V2_EXPERT: 0.82B); Granite: 40 layers with an MLP of 1,856 (README.md has the counts). projector: the
 # default image tokens of a new run (a checkpoint records its own). tokenizer: the repo the
 # tokenizer is read from (Qwen3-4B-Base's tokenizer files are byte for byte those of
 # Qwen3-1.7B-Base, so both read the same pinned copy). shape: the config numbers, used when the hub
@@ -122,19 +125,36 @@ def tokenizer_repo(lm_key) -> str:
     return LMS[lm_key].get("tokenizer", LMS[lm_key]["repo"])
 
 
-def expert_shape(lm, lm_key, tiny=False) -> dict:
+def expert_shape(lm, lm_key, tiny=False, width=None, mlp=None) -> dict:
     """The action expert's layout for a language model (the width rules): one layer per LM layer,
     width 1,024, 16 query heads of the LM's head size, the LM's key-value heads (so each layer reads
     its LM layer's keys and values as they are), and an MLP of expert_mlp ("auto": 3 x width).
-    Small random models (tiny) get width 32 and an MLP of 64."""
+    width, mlp (run v2's --expert-width and --expert-mlp; None = these defaults): another width and
+    MLP, the heads unchanged (V2_EXPERT: 1,280 and 3,840 under --recipe v2). Small random models
+    (tiny) get width 32 and an MLP of 64 whatever is asked."""
     if tiny:
         return dict(n_layers=lm.n_layers, width=32, heads=lm.heads, kv_heads=lm.kv_heads, head_dim=lm.head_dim, mlp=64)
-    mlp = LMS[lm_key]["expert_mlp"]
-    mlp = 3 * EXPERT_WIDTH if mlp == "auto" else int(mlp)
+    w = int(width) if width else EXPERT_WIDTH
+    if mlp:
+        mlp = int(mlp)
+    else:
+        mlp = LMS[lm_key]["expert_mlp"]
+        mlp = 3 * w if mlp == "auto" or width else int(mlp)
     if EXPERT_HEADS % lm.kv_heads:
         raise ValueError(f"{EXPERT_HEADS} expert heads cannot share {lm.kv_heads} key-value heads evenly")
-    return dict(n_layers=lm.n_layers, width=EXPERT_WIDTH, heads=EXPERT_HEADS, kv_heads=lm.kv_heads,
+    return dict(n_layers=lm.n_layers, width=w, heads=EXPERT_HEADS, kv_heads=lm.kv_heads,
                 head_dim=lm.head_dim, mlp=mlp)
+
+
+def expert_settings(a) -> dict | None:
+    """The action expert's width and MLP a run asked for (train.py's arguments or a checkpoint's
+    "args": expert_width, expert_mlp), or None for the default layout (v1, and every checkpoint from
+    before 24 Dec 2026, which record neither)."""
+    a = a if isinstance(a, dict) else vars(a)
+    w, m = a.get("expert_width"), a.get("expert_mlp")
+    if not w and not m:
+        return None
+    return dict(width=int(w) if w else None, mlp=int(m) if m else None)
 
 
 def prepare_image(images: torch.Tensor) -> torch.Tensor:
@@ -1141,13 +1161,14 @@ def params_on_meta():
 
 
 def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, v2=None, projector=None,
-          empty=False):
+          empty=False, expert=None):
     """weights: "hub" (pretrained LM and vision encoder, strictly checked), or "random".
     meta=True builds shapes only (to count parameters without memory or downloads); empty=True
     builds the parameters on the meta device and the buffers on the CPU (train.py's FSDP path).
     video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan).
     v2: None (v1), or the v2.V2Parts settings (stage 2b only; v2.settings_from_args).
-    projector: "patch" (256 image tokens) or "merge" (64); default the LM's own (LMS)."""
+    projector: "patch" (256 image tokens) or "merge" (64); default the LM's own (LMS).
+    expert: None (the default layout), or expert_settings(): the action expert's width and MLP."""
     from transformers import AutoModelForCausalLM, SiglipVisionModel
     if lm_key not in LMS:
         raise ValueError(f"unknown --lm {lm_key}; choose from {', '.join(LMS)}")
@@ -1177,7 +1198,7 @@ def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=No
         hf.config.use_cache = False
         lm = LanguageModel(hf)
         proj = make_projector(projector, v_cfg.hidden_size, v_cfg.image_size // v_cfg.patch_size, lm.width)
-        es = expert_shape(lm, lm_key, tiny)
+        es = expert_shape(lm, lm_key, tiny, **(expert or {}))
         if v2 is not None and tiny:
             v2 = dict(v2, tiny=True)
         vla = VLA(vision, proj, lm, expert_mlp=es["mlp"], expert_width=es["width"], expert_heads=es["heads"],
@@ -1270,6 +1291,7 @@ def build_from_args(a, stage=None, tiny=None, **kw):
         import v2 as W                           # a run-v2 checkpoint also holds the v2 parts
         v2 = W.settings_from_args(a)
     kw.setdefault("weights", "random")
+    kw.setdefault("expert", expert_settings(a))
     return build(a["lm"], stage, tiny=a.get("tiny", False) if tiny is None else tiny,
                  video=video_settings(a) if stage == "2b" else None, v2=v2, projector=projector_of(a), **kw)
 

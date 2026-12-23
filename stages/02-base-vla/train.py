@@ -227,6 +227,10 @@ DEFAULTS = {
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], history=5, history_tokens=16, reasoning=1, value=1, quality=1,
                              act_dim=32, quality_start=3000)}
+# Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
+# but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
+# recipe: the run is as before.
+V2_UPGRADES = dict(V.V2_EXPERT, value_clip=1.0, instruction_dropout=0.1, action_negatives=0.25)
 LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
 # --smoke: settings small enough for a laptop CPU in a minute or two. The freeze and ramp steps
 # are short so that the unfreezing and the ramps also run within 8 steps.
@@ -342,6 +346,26 @@ def clip_grads(trainable, expert, clip, mode):
         return gb, gb, None
     ge = torch.nn.utils.clip_grad_norm_(exp, clip)
     return torch.sqrt(gb.float() ** 2 + ge.float() ** 2), gb, ge
+
+
+def value_ids(vla):
+    """The value expert's parameters (run v2), for its own clip (--value-clip)."""
+    return {id(p) for p in vla.parts().get("value", [])}
+
+
+def clip_with_value(trainable, expert, value, clip, mode, value_clip):
+    """clip_grads with the value expert clipped on its own (--value-clip, run v2's upgrade of 24 Dec):
+    its gradient norm against value_clip, apart from the backbone and the action expert, so a spike
+    in the value loss never shrinks the action expert's step (in clip_grads' split mode the value
+    expert shares the action expert's clip). The rest is clip_grads on the other parameters, in
+    their order. Returns (total norm, backbone, action expert, value expert), each before clipping."""
+    vals = [p for p in trainable if id(p) in value]
+    rest = [p for p in trainable if id(p) not in value]
+    gv = torch.nn.utils.clip_grad_norm_(vals, value_clip) if vals else None
+    total, gb, ge = clip_grads(rest, expert - value, clip, mode)
+    if gv is not None:
+        total = torch.sqrt(total.float() ** 2 + gv.float() ** 2)
+    return total, gb, ge, gv
 
 
 class EvalEma:
@@ -896,6 +920,33 @@ def parse_args(argv=None):
                          "targets past the episode's end weigh 0 (default 1 with --recipe v2, else 0)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
+    ug = ap.add_argument_group("run v2's upgrades of 24 Dec (V2.md, section 5d; each off outside --recipe v2, "
+                               "on in it but --frame-importance)")
+    ug.add_argument("--expert-width", type=int, default=None,
+                    help="the action expert's width (default 1,024; 1,280 with --recipe v2, VLAFlow's)")
+    ug.add_argument("--expert-mlp", type=int, default=None,
+                    help="the action expert's MLP width (default the LM's own; 3,840 with --recipe v2)")
+    ug.add_argument("--value-clip", type=float, default=None,
+                    help="clip the value expert's gradient on its own at this norm, apart from the action expert's "
+                         "(0 = in the action expert's clip, as before; 1 with --recipe v2)")
+    ug.add_argument("--instruction-dropout", type=float, default=None,
+                    help="share of demonstration samples trained with an empty instruction, for language "
+                         "classifier-free guidance (no value or reasoning target on them; 0.1 with --recipe v2)")
+    ug.add_argument("--action-negatives", type=float, default=None,
+                    help="share of value samples that also bring a perturbed copy of their action chunk, trained "
+                         "as a failure in Q only (0.25 with --recipe v2)")
+    ug.add_argument("--action-noise", type=float, default=None,
+                    help="scale of those perturbations in normalised action units (default v2.NEG_NOISE)")
+    ug.add_argument("--frame-importance", action="store_true",
+                    help="FrameSkip (arXiv 2605.13757) on behaviour-cloning sources: after --fi-warmup steps on every "
+                         "frame, 5 of each 6 steps draw only the top --fi-ratio frames of each episode (scores from "
+                         "stages/06-v2-data/frame_importance.py); never value-only sources, TD partners or reasoning steps")
+    ug.add_argument("--fi-ratio", type=float, default=0.2, help="share of each episode's frames kept (FrameSkip's r)")
+    ug.add_argument("--fi-warmup", type=int, default=5000, help="steps on every frame first (FrameSkip: 5,000)")
+    ug.add_argument("--fi-cycle", type=int, default=6, help="one full-frame step in every n (FrameSkip: 1 in 6)")
+    ug.add_argument("--fi-draw", default="snap", choices=["snap", "uniform"],
+                    help="snap: a drawn frame moves forward to the next kept frame of its episode (FrameSkip); "
+                         "uniform: every kept frame equally often")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -941,8 +992,16 @@ def parse_args(argv=None):
             a.pad_mask = 1
         if a.video_all is None:
             a.video_all = 1
+        for k, v in V2_UPGRADES.items():
+            if getattr(a, k) is None:
+                setattr(a, k, v)
     if a.video_all is None:
         a.video_all = 0
+    for k in ("value_clip", "instruction_dropout", "action_negatives"):      # off outside --recipe v2
+        if getattr(a, k) is None:
+            setattr(a, k, 0.0)
+    if a.frame_importance and a.stage != "2b":
+        ap.error("--frame-importance belongs to stage 2b")
     if a.quality_start is None:      # recipe v2 sets 3000 (V2.md, section 5); 1000 outside it
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
@@ -989,7 +1048,7 @@ def build_model(a, device):
                 f"the pretrained {LM_NAMES[a.lm]} and SigLIP 2; a new projector")
         return V.build(a.lm, "2a", weights=stage_weights, tiny=a.tiny, seed=a.seed, projector=a.projector), what
     vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a), v2=v2_settings(a),
-                  projector=a.projector)
+                  projector=a.projector, expert=V.expert_settings(a))
     if a.video_debug_from:
         ck = torch.load(a.video_debug_from, map_location="cpu", weights_only=False, mmap=True)
         if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny or ck["args"]["stage"] != "2b":
@@ -1045,14 +1104,21 @@ def main(argv=None):
 
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
-              "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector"):
+              "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
+              "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
+        # Nor (before 24 Dec) an expert width: it had the default one.
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
-                               "projector": "merge"}.get(k, getattr(a, k)))
+                               "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
+                               "action_negatives": 0.0, "frame_importance": False}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
+    if a.frame_importance:      # the draws of every pruned step follow these
+        for k in ("fi_ratio", "fi_warmup", "fi_cycle", "fi_draw"):
+            if k in was_args and was_args[k] != getattr(a, k):
+                sys.exit(f"the checkpoint was made with {k}={was_args[k]}, not {getattr(a, k)}; use a new --run-id")
     if a.video and a.v2_data != "bridge" and int(was_args.get("video_all") or 0) != int(a.video_all or 0):
         # which robot samples carry video (before 23 Dec: Bridge only)
         sys.exit(f"the checkpoint was made with video_all={was_args.get('video_all') or 0}, not {a.video_all}; "
@@ -1103,10 +1169,12 @@ def train(a, dist):
         full, starts_from = build_model(a, device) if dist.main and not resume else (None, None)
         starts_from = dist.broadcast(starts_from)
         vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
-                      v2=v2_settings(a) if a.stage == "2b" else None, projector=a.projector, empty=True)
+                      v2=v2_settings(a) if a.stage == "2b" else None, projector=a.projector, empty=True,
+                      expert=V.expert_settings(a))
     elif resume:
         vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
-                      v2=v2_settings(a) if a.stage == "2b" else None, projector=a.projector)
+                      v2=v2_settings(a) if a.stage == "2b" else None, projector=a.projector,
+                      expert=V.expert_settings(a))
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
@@ -1223,6 +1291,7 @@ def train(a, dist):
             print("note: the checkpoint has no evaluation EMA; it starts again from the current weights", flush=True)
         del ema_state
     expert = expert_ids(vla)
+    vids = value_ids(vla) if a.stage == "2b" else set()
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.
@@ -1292,9 +1361,20 @@ def train(a, dist):
                 raise SystemExit("v2: FAST check failed: " + "; ".join(fast_problems) + ". Run fast_refit.py on every "
                                  "source and pass its folder with --fast-dir (V2.md, section 2)")
         pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
+        if a.frame_importance:
+            # FrameSkip (V2.md, section 5d): every frame for --fi-warmup steps, then 5 of each 6 steps draw
+            # each behaviour-cloning episode's kept frames (v2.Pruned's second index range)
+            src, fi_lines = W.importance_view(src, a.fi_ratio, a.fi_draw)
+            print("\n".join(fi_lines) + f"\nframe importance: every frame for {a.fi_warmup} steps, then 1 full-frame step "
+                  f"in each {a.fi_cycle}", flush=True)
+            if a.fi_warmup >= a.steps:
+                print(f"WARNING frame importance: --fi-warmup {a.fi_warmup} >= --steps {a.steps}: no step is pruned", flush=True)
+            sampler = W.PairedImportance(pool, a.seed, src.partner, step * a.batch, a.batch, a.fi_warmup, a.fi_cycle,
+                                         N=len(src))
+        else:
+            sampler = W.PairedNumbered(pool, a.seed, src.partner, step * a.batch)
         robot_loader = DataLoader(W.V2Samples(src, prompter, v2s, seed=a.seed), batch_size=a.micro_batch,
-                                  sampler=RankSlice(W.PairedNumbered(pool, a.seed, src.partner, step * a.batch), a.batch,
-                                                    dist.rank, dist.world),
+                                  sampler=RankSlice(sampler, a.batch, dist.rank, dist.world),
                                   collate_fn=W.collate, drop_last=True, num_workers=workers,
                                   **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {}))
         robot_it = iter(robot_loader)
@@ -1613,7 +1693,7 @@ def train(a, dist):
                              "dropped", "robot", "video", "selfflow", "with_video")}
     if v2t is not None:
         sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
-                                      "n_reason_steps", "n_value_steps")})
+                                      "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped")})
     v2acc = {}
     NBINS = 4
     vbins = np.zeros((2, NBINS))      # the video loss by action noise level: sums, token counts
@@ -1647,11 +1727,14 @@ def train(a, dist):
                 if v2t is not None:
                     n_reason = count(rb, "reason_tgt", lambda t: t >= 0)
                     n_value = count(rb, "v_has", lambda t: t.float())
+                    n_drop = count(rb, "instr_dropped", lambda t: t.float()) if "instr_dropped" in rb[0] else 0
                 if dist.on:      # the whole step's counts: every GPU divides its sums by them
                     n_fast, n_flow, n_vid = dist.sum([n_fast, n_flow, n_vid])
                     if v2t is not None:
-                        n_reason, n_value = dist.sum([n_reason, n_value])
+                        n_reason, n_value, n_drop = dist.sum([n_reason, n_value, n_drop])
                     ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
+                if v2t is not None:
+                    sums["instr_dropped"] += n_drop
                 for b in rb:
                     b = to_device(b, device)
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
@@ -1671,7 +1754,7 @@ def train(a, dist):
                             loss = loss + a.reason_weight * o["reason_sum"] / max(n_reason, 1)
                             if "value_sum" in o:
                                 loss = loss + a.value_weight * o["value_sum"] / max(n_value, 1)
-                            for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum"):
+                            for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum"):
                                 if k in o:
                                     v2acc[k] = v2acc.get(k, 0.0) + (o[k].item() if torch.is_tensor(o[k]) else float(o[k]))
                             v2acc["reason_ok"] = v2acc.get("reason_ok", 0.0) + o["reason_correct"]
@@ -1689,7 +1772,8 @@ def train(a, dist):
                     sums["fast_ok"] += o["fast_correct"]
                     sums["dropped"] += int(b["fast_dropped"].sum())
                 if dist.on:      # the step's sums over every GPU, for the logs
-                    v2k = ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok") if v2t is not None else ()
+                    v2k = (("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok", "neg_n", "neg_gap_sum")
+                           if v2t is not None else ())
                     got = dist.sum([f_sum, fl_sum, v_sum, vid_sum, sf_sum, sums["fast_ok"] - ok0, sums["dropped"] - dr0,
                                     *(vbins - vb0).ravel(), *(v2acc.get(k, 0.0) for k in v2k)])
                     f_sum, fl_sum, v_sum, vid_sum, sf_sum = got[:5]
@@ -1709,6 +1793,8 @@ def train(a, dist):
                         sums["adv_sq"] += v2acc.pop("adv_sq", 0.0)
                         sums["value_samples"] += n_value
                         sums["n_value_steps"] += 1
+                        sums["neg_n"] += v2acc.pop("neg_n", 0.0)
+                        sums["neg_gap"] += v2acc.pop("neg_gap_sum", 0.0)
                     sums["q"] += v2acc.pop("q_sum", 0.0)
                     v2acc.clear()
                 if use_vit:
@@ -1758,8 +1844,16 @@ def train(a, dist):
             diag = None
             if a.stage == "2b" and a.grad_diag_every and step % a.grad_diag_every == 0 and vision_on:
                 diag = vision_grad_diag(vla, rb[0], tb[0] if text_step else None, gen, a, device, amp, v2t=v2t)
-            gnorm, gn_back, gn_exp = (shards.clip(trainable, expert, a.clip, a.clip_mode) if shards
-                                      else clip_grads(trainable, expert, a.clip, a.clip_mode))
+            if a.value_clip > 0 and vids:      # the value expert clipped on its own (V2.md, section 5d)
+                gnorm, gn_back, gn_exp, gn_val = (
+                    shards.clip(trainable, expert, a.clip, a.clip_mode, value=vids, value_clip=a.value_clip) if shards
+                    else clip_with_value(trainable, expert, vids, a.clip, a.clip_mode, a.value_clip))
+                if gn_val is not None:
+                    agg["gnorm_value"] = agg.get("gnorm_value", 0.0) + float(gn_val)
+                    agg["value_clipped"] = agg.get("value_clipped", 0) + int(float(gn_val) > a.value_clip)
+            else:
+                gnorm, gn_back, gn_exp = (shards.clip(trainable, expert, a.clip, a.clip_mode) if shards
+                                          else clip_grads(trainable, expert, a.clip, a.clip_mode))
             if gn_exp is not None:
                 agg["gnorm_backbone"] = agg.get("gnorm_backbone", 0.0) + float(gn_back)
                 agg["gnorm_expert"] = agg.get("gnorm_expert", 0.0) + float(gn_exp)
@@ -1810,6 +1904,9 @@ def train(a, dist):
                 if "gnorm_expert" in agg:
                     extra.update(grad_norm_backbone=round(agg["gnorm_backbone"] / agg["n"], 4),
                                  grad_norm_expert=round(agg["gnorm_expert"] / agg["n"], 4))
+                if "gnorm_value" in agg:       # --value-clip: the value expert's own norm, and how often it clipped
+                    extra.update(grad_norm_value=round(agg["gnorm_value"] / agg["n"], 4),
+                                 value_clip_share=round(agg["value_clipped"] / agg["n"], 4))
                 if ema is not None:
                     extra["ema_seconds"] = round(ema.seconds, 3)
                     ema.seconds = 0.0
@@ -1820,6 +1917,11 @@ def train(a, dist):
                         m_ = sums["adv"] / sums["value_samples"]
                         extra["advantage_std"] = round(max(sums["adv_sq"] / sums["value_samples"] - m_ * m_, 0.0) ** 0.5, 5)
                     extra["quality_mean"] = round(sums["q"] / max(sums["robot"], 1), 4)
+                    if a.instruction_dropout > 0:      # the share of the robot samples trained without an instruction
+                        extra["instruction_dropped"] = round(sums["instr_dropped"] / max(sums["robot"], 1), 4)
+                    if sums["neg_n"]:      # perturbed-action negatives: how many, and E[Q(s, a)] - E[Q(s, a~)]
+                        extra.update(action_negatives=round(sums["neg_n"] / max(sums["value_samples"], 1), 4),
+                                     action_neg_q_gap=round(sums["neg_gap"] / sums["neg_n"], 5))
                 if a.video:
                     extra["grad_norm_video_parts"] = round(agg.get("gnorm_video", 0.0) / agg["n"], 4)
                     extra["video_share"] = round(sums["with_video"] / max(sums["robot"], 1), 4)
@@ -1835,7 +1937,8 @@ def train(a, dist):
                 print(f"step {step:6d} | " + " | ".join(f"{k} {v:.4f}" for k, v in loss_row.items())
                       + f" | grad norm {extra['grad_norm']:.3f}"
                       + (f" (backbone {extra['grad_norm_backbone']:.3f}, expert {extra['grad_norm_expert']:.3f})"
-                         if "grad_norm_expert" in extra else "") + f" | lr lm {lrs['lm']:.2e} vision {lrs['vision']:.2e} new "
+                         if "grad_norm_expert" in extra else "")
+                      + (f" (value {extra['grad_norm_value']:.3f})" if "grad_norm_value" in extra else "") + f" | lr lm {lrs['lm']:.2e} vision {lrs['vision']:.2e} new "
                       f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s"
                       + (f" | FAST acc {extra['fast_acc']:.3f}, dropped {extra['fast_dropped']:.3f}" if "fast_acc" in extra else "")
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
