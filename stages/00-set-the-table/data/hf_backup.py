@@ -263,7 +263,7 @@ BY_NAME = {s.name: s for s in SETS}
 # storage; on the Hub at the pinned revisions in raw/image_text/manifest.json), and download caches.
 # SOAR's data has no stated licence: we never redistribute it, raw or packed (stages/06-v2-data/sources.py,
 # redistribute=False). A future set for datasets/v2 must exclude soar_fail/* too.
-NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*"]
+NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*"]  # soar: never redistributed
 
 
 # ---------------------------------------------------------------- helpers
