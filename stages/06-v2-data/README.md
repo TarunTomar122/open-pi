@@ -33,7 +33,11 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
-| `test_v2_data.py`, `check_contract.py` | the tests, and the check against the model side's own code |
+| `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable and off by default (below) |
+| `so100_calib.py` | per community set, whether shoulder_lift counts the other way (LeRobot's newer calibration): a verdict file for `OPI_V2_SO100_CALIB` |
+| `filter_v2.py` | stage-1 filters: per-source keep and drop lists with reasons, and idle-end trims, for `OPI_V2_FILTER` and `OPI_V2_TRIM` |
+| `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
+| `test_v2_data.py`, `test_v2_fixes.py`, `check_contract.py` | the tests (the second: the load-time fixes, on synthetic stores), and the check against the model side's own code |
 
 ## On the box
 
@@ -60,18 +64,42 @@ reports/shard-XXXX.json
 ## Training with it
 
 ```
-PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py --stage 2b --recipe v2 ... --v2-data v2_frames:source
-PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py ... --v2-data v2_frames:source_finish     # about 80% Bridge
-OPI_DATA=... PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks
+OPI_DATA=... PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks   # once, with the run's OPI_V2_* options set
+PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py --stage 2b --recipe v2 ... --v2-data v2_frames:source --fast-dir <refit folder>
+PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py ... --v2-data v2_frames:source_finish --fast-dir <refit folder>     # about 80% Bridge
 ```
 
-`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. With the failure stores present, `source` and `source_finish` add them at 6% each (2% each when finishing); `OPI_V2_FAILURES=off` leaves them out. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its `MultiFast` as `fast` and every robot it knows gets codes.
+`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. With the failure stores present, `source` and `source_finish` add them at 6% each (2% each when finishing); `OPI_V2_FAILURES=off` leaves them out. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its folder with `--fast-dir` and every robot it knows gets codes. train.py stops at start if a behaviour-cloning source would get none, or if the refit's `tokenizers.json` says `all_pass: false`; it logs every source's coverage either way.
+
+## Load-time fixes
+
+Fixes that change what the stores serve without packing them again (`load_options.py`). Every one is off unless its variable is set, so a run without them reads the stores as before.
+
+| Variable | What it does |
+|---|---|
+| `OPI_V2_SO100_CALIB=<json>` | turns shoulder_lift (slot 1) over, after scaling, on the community sets `so100_calib.py` marks `flip`; the 90 degree offset of the newer calibration needs nothing, since each set is scaled with its own statistics |
+| `OPI_V2_FILTER=<folder>`, `OPI_V2_FILTER_IGNORE=a,b`, `OPI_V2_TRIM=1` | `filter_v2.py`'s lists: dropped episodes leave (except for the reasons ignored; `label_*` ignores every label rule); with `OPI_V2_TRIM` the idle ends are cut and the episode renumbered from 0 |
+| `OPI_V2_TAGS=split` | one robot tag per source and rate (`sources.SPLIT_TAGS`: `google_robot_fractal`, `google_robot_bcz`, `franka_taco`, `franka_droid`) |
+| `OPI_V2_FAST_STEPS=valid` | FAST codes cover only the source's horizon (Fractal's 5 steps); needs `OPI_V2_TAGS=split`. The flow and ViT losses already skip the padded steps (`action_mask`) |
+| `OPI_V2_SO100_RELATIVE=1` | SO-100 arm targets as target minus the chunk's first state (gripper absolute), scaled with statistics computed at load time |
+| `OPI_V2_STATE_DROPOUT=p` | in training draws the state is zeroed and its mask cleared with probability p (or `so100_v1=0.2,...` per source) |
+| `OPI_V2_IDLE=1` | behaviour-cloning sources: samples whose chunk is near still and whose gripper does not change are not drawn |
+| `OPI_V2_VIDEO_SECONDS=0.8,1.6`, `OPI_V2_VIDEO_PAST_END=drop`, `OPI_V2_FUTURE_IMAGES=1` | video targets in seconds (default 1, 2), no Bridge video on a target past the episode's end, and the target frames themselves for online encoding |
+
+The order on the box: `so100_calib.py` and `filter_v2.py` (both read the stores only), then set the variables, `smoke_fixes.py`, `fast_refit.py --chunks v2_frames:chunks` once with the same variables, and train with `--fast-dir`:
+
+```
+uv run stages/06-v2-data/so100_calib.py --data $OPI_DATA/datasets/v2 --out <folder>/so100_calib.json
+uv run stages/06-v2-data/filter_v2.py --data $OPI_DATA/datasets/v2 --out <folder>/filter --workers 2
+uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir <refit folder>]
+```
 
 ## Tests
 
 ```
 uv run stages/06-v2-data/sample_fetch.py --out <folder>                       # about 0.8 GB
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/test_v2_data.py
+uv run stages/06-v2-data/test_v2_fixes.py                                     # synthetic stores only
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer
 ```

@@ -1,0 +1,601 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "av==19.1.0"]
+# ///
+"""Tests of the v2 data fixes (load_options.py, so100_calib.py, filter_v2.py and the load-time
+options of v2_frames.py), on small synthetic stores; no real data needed.
+
+Run from the repo root:
+  uv run stages/06-v2-data/test_v2_fixes.py           # every test
+  uv run stages/06-v2-data/test_v2_fixes.py -k calib  # names holding "calib"
+
+  calib          the shoulder_lift / elbow_flex check: keep, flip and unsure sets; the CLI's file and
+                 summary; the loader turns slot 1 over on flipped sets only, in state and action, and
+                 the inverse gives the units back; no file, no change
+  filter         every stage-1 rule on an episode made to break it (blank, frozen, no motion, gripper,
+                 short, spike, label, duplicate across community sources), with 2 worker processes;
+                 the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
+                 told to, and with trims serves the trimmed episode numbered from 0
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import time
+import traceback
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import convert as C  # noqa: E402
+from load_options import LoadOptions  # noqa: E402
+from sources import SOURCES  # noqa: E402
+
+TEXT = "Pick up the cube and put it in the box."
+
+
+# ---------- a small synthetic store, with real (tiny) JPEG frames ----------
+def jpeg(value: int, noise: int = 0, seed: int = 0, size: int = 8) -> bytes:
+    """A size x size JPEG of one grey value (plus noise), quality 90 as the stores."""
+    from PIL import Image
+    im = np.full((size, size, 3), value, np.uint8)
+    if noise:
+        im = np.clip(im.astype(int) + np.random.default_rng(seed).integers(-noise, noise + 1, im.shape), 0, 255).astype(np.uint8)
+    b = io.BytesIO()
+    Image.fromarray(im).save(b, format="JPEG", quality=90)
+    return b.getvalue()
+
+
+def episode(n, state=None, action=None, set_name="", text=TEXT, frames=None, std=None, split="train", success=True,
+            robot="so100", fps=30.0, step=6):
+    """One episode for make_store. Defaults: a reaching motion (every arm slot a ramp), gripper
+    closing half-way, a different noisy frame per row."""
+    if state is None:
+        t = np.linspace(0, 1, n)
+        state = np.c_[np.outer(t, [30, 40, 50, 20, 10]), np.zeros(n), np.where(t < 0.5, 40.0, 2.0)]
+    if action is None:
+        action = np.r_[state[1:], state[-1:]]
+    if frames is None:
+        frames = [jpeg(60 + (r * 7) % 120, 20, r) for r in range(n)]
+    if std is None:
+        std = np.full(n, 40.0)
+    return dict(state=np.asarray(state, np.float32), action=np.asarray(action, np.float32), set=set_name, text=text,
+                frames=frames, std=np.asarray(std, np.float32), split=split, success=success, robot=robot, fps=fps,
+                step=step)
+
+
+def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> Path:
+    """A packed-store layout (pack_v2.py's) of the given episodes in one shard, with statistics."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import stats_v2
+    from sources import tag_of
+    src = SOURCES[source]
+    d = Path(root) / source
+    for sub in ("meta", "data", "frames"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    cols = {c: [] for c in ("episode", "row", "frame", "state", "action", "jpeg_offset", "jpeg_size", "pixel_std")}
+    rows = []
+    tar_path = d / "frames" / "shard-0000.tar"
+    names = []
+    with tarfile.open(tar_path, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for k, e in enumerate(eps):
+            n = len(e["state"])
+            for r in range(n):
+                info = tarfile.TarInfo(f"{k:07d}/{r:05d}.jpg")
+                info.size = len(e["frames"][r])
+                tar.addfile(info, io.BytesIO(e["frames"][r]))
+                names.append(info.name)
+                cols["episode"].append(k)
+                cols["row"].append(r)
+                cols["frame"].append(r * e["step"])
+                cols["state"].append(e["state"][r])
+                cols["action"].append(e["action"][r])
+                cols["pixel_std"].append(float(e["std"][r]))
+            set_name = e["set"]
+            rows.append(dict(episode=k, set=set_name, robot=e["robot"], tag=tag_of(source, e["robot"]),
+                             camera=src.camera if src.kind != "community" else "observation.images.image",
+                             src_episode=k, length=n * e["step"], fps=e["fps"], step=e["step"], n_rows=n, shard=0,
+                             split=e["split"], stats_key=f"{source}/{set_name}" if src.kind == "community" else source,
+                             instruction=e["text"], instructions=[e["text"]], success=bool(e["success"])))
+    with tarfile.open(tar_path, "r") as tar:
+        where = {m.name: (m.offset_data, m.size) for m in tar.getmembers()}
+    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), 7)
+    pq.write_table(pa.table(dict(
+        episode=pa.array(cols["episode"], pa.int32()), row=pa.array(cols["row"], pa.int32()),
+        frame=pa.array(cols["frame"], pa.int32()), state=vec(cols["state"]), action=vec(cols["action"]),
+        jpeg_offset=pa.array([where[m][0] for m in names], pa.int64()),
+        jpeg_size=pa.array([where[m][1] for m in names], pa.int32()),
+        pixel_std=pa.array(cols["pixel_std"], pa.float32()))), d / "data" / "shard-0000.parquet")
+    pq.write_table(pa.Table.from_pylist(rows), d / "meta" / "episodes.parquet")
+    emb = src.embodiment
+    info = dict(source=source, embodiment=emb, horizon=src.horizon, action=src.action, dim_mask=C.DIM_MASK[emb],
+                state_angles=C.STATE_ANGLES[emb], gripper_state=C.GRIPPER_STATE[emb],
+                gripper_action=C.GRIPPER_ACTION[emb], role=src.role, family=src.key_family)
+    json.dump(info, open(d / "meta" / "info.json", "w"))
+    if stats:
+        with redirect_stdout(io.StringIO()):
+            stats_v2.build(d)
+    return Path(root)
+
+
+def opts(**kw) -> LoadOptions:
+    return LoadOptions(**kw)
+
+
+# ---------- task 1: SO-100 calibration ----------
+def calib_store() -> Path:
+    """Three community sets: "a/old" (shoulder_lift and elbow_flex rise together, the larger set),
+    "b/new" (shoulder_lift counts the other way, 90 units off), "c/still" (no shoulder motion)."""
+    rng = np.random.default_rng(0)
+    eps = []
+    for k in range(6):
+        n = 80
+        t = np.sin(np.linspace(0, 3 * np.pi, n) + k)
+        lift, elbow = 20 * t + rng.normal(0, 1, n), 30 * t + rng.normal(0, 1, n)
+        s = np.c_[rng.normal(0, 5, n), lift, elbow, rng.normal(0, 5, (n, 2)), np.zeros(n), np.r_[np.full(n // 2, 30.0), np.full(n - n // 2, 2.0)]]
+        eps.append(episode(n, s, np.r_[s[1:], s[-1:]], set_name="a/old"))
+    for k in range(3):
+        n = 80
+        t = np.sin(np.linspace(0, 3 * np.pi, n) + k)
+        lift, elbow = 90 - 20 * t + rng.normal(0, 1, n), 30 * t + rng.normal(0, 1, n)
+        s = np.c_[rng.normal(0, 5, n), lift, elbow, rng.normal(0, 5, (n, 2)), np.zeros(n), np.r_[np.full(n // 2, 30.0), np.full(n - n // 2, 2.0)]]
+        eps.append(episode(n, s, np.r_[s[1:], s[-1:]], set_name="b/new", robot="so101_follower"))
+    for k in range(2):
+        n = 80
+        s = np.c_[rng.normal(0, 5, (n, 1)), 10 + rng.normal(0, 0.5, n), rng.normal(0, 5, (n, 3)), np.zeros(n), np.full(n, 20.0)]
+        eps.append(episode(n, s, np.r_[s[1:], s[-1:]], set_name="c/still"))
+    return make_store(Path(tempfile.mkdtemp(prefix="opi-calib-")), "so100_v1", eps)
+
+
+def test_calib():
+    import so100_calib as K
+    from v2_frames import V2Frames
+    root = calib_store()
+    m = K.measure(K.set_rows(root / "so100_v1"))
+    assert m["so100_v1/a/old"]["corr"] > 0.9 and m["so100_v1/b/new"]["corr"] < -0.9, m
+    assert abs(m["so100_v1/c/still"]["corr"]) < K.MIN_CORR
+    ref, v = K.decide(m)
+    assert ref == 1 and {k: x["verdict"] for k, x in v.items()} == {
+        "so100_v1/a/old": "keep", "so100_v1/b/new": "flip", "so100_v1/c/still": "unsure"}
+    ref, v = K.decide(m, reference=-1)
+    assert v["so100_v1/a/old"]["verdict"] == "flip" and v["so100_v1/b/new"]["verdict"] == "keep"
+    # the CLI: the file and the summary the parent pastes back
+    out = root / "calib.json"
+    argv, sys.argv = sys.argv, ["so100_calib.py", "--data", str(root), "--out", str(out)]
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            K.main()
+    finally:
+        sys.argv = argv
+    text = buf.getvalue()
+    assert "histogram" in text and "so100_v1" in text and "1 sets to flip" in text, text
+    assert K.load_flips(out) == {"so100_v1/b/new": [1]}
+    # the loader: slot 1 turned over on b/new only, in state and action; nothing else changes
+    plain = V2Frames("so100_v1", "train", root=root, labels="off", options=opts())
+    with redirect_stdout(io.StringIO()):
+        fixed = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out)))
+    for e in fixed.ep_start:
+        i = fixed.ep_start[e]
+        s0, s1 = plain.norm_of[e].state(plain.state[i]), fixed.norm_of[e].state(fixed.state[i])
+        a0, a1 = plain.chunk(i)[0], fixed.chunk(i)[0]
+        assert plain.norm_of[e].turn == []
+        if fixed.norm_of[e].turn == [1]:
+            assert np.allclose(s1[1], -s0[1]) and np.allclose(a1[:, 1], -a0[:, 1]) and s0[1] != 0
+            assert np.allclose(np.delete(s1, 1), np.delete(s0, 1)) and np.allclose(np.delete(a1, 1, 1), np.delete(a0, 1, 1))
+            raw = fixed.action[i]
+            assert np.allclose(fixed.norm_of[e].action_inverse(fixed.norm_of[e].action(raw[None]))[0], raw, atol=1e-3)
+        else:
+            assert np.array_equal(s0, s1) and np.array_equal(a0, a1)
+    flipped = {e for e in fixed.ep_start if fixed.norm_of[e].turn}
+    assert len(flipped) == 3, flipped
+    # after the turn, b/new's shoulder_lift rises with its elbow, as on a/old
+    S = np.stack([fixed.norm_of[e].state(fixed.state[fixed.ep_start[e]:fixed.ep_start[e] + fixed.ep_len[e]])
+                  for e in sorted(flipped)]).reshape(-1, 7)
+    assert K.corr(S[:, 1], S[:, 2]) > 0.9
+
+
+
+# ---------- task 2: stage-1 filters ----------
+def eef_episode(n, still_start=0, still_end=0, text=TEXT, grip=True, **kw):
+    """An end-effector episode (DROID's layout, 5 Hz grid): x moves 1 cm a row between the still
+    ends; the gripper closes half-way; the action is the next state minus this one."""
+    x = np.r_[np.zeros(still_start), 0.01 * np.arange(1, n - still_start - still_end + 1)]
+    x = np.r_[x, np.full(still_end, x[-1])]
+    g = np.where(np.arange(n) < n // 2, 1.0, 0.0) if grip else np.ones(n)
+    S = np.c_[x, np.zeros((n, 5)), g]
+    A = np.c_[np.r_[np.diff(S[:, :6], axis=0), np.zeros((1, 6))], g]
+    kw.setdefault("robot", "franka")
+    kw.setdefault("fps", 15.0)
+    kw.setdefault("step", 3)
+    return episode(n, S, A, text=text, **kw)
+
+
+def filter_stores() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="opi-filter-"))
+    eps = {}
+    eps["good"] = eef_episode(40)
+    eps["idle"] = eef_episode(40, still_start=10, still_end=12)
+    std = np.full(40, 40.0)
+    std[:6] = 2.0
+    eps["blank"] = eef_episode(40, std=std)
+    fr = [jpeg(60 + (r * 7) % 120, 20, r) for r in range(40)]
+    fr[10:26] = [fr[10]] * 16                               # 15 intervals at 5 Hz: 3 s of one picture
+    eps["frozen"] = eef_episode(40, frames=fr)
+    still = eef_episode(40)
+    still["state"][:, 0] = 0.0
+    still["action"][:, 0] = 0.0
+    eps["still"] = still
+    eps["nogrip"] = eef_episode(40, text="Pick up the red cup.", grip=False)
+    eps["short"] = eef_episode(6)
+    sp = eef_episode(40)
+    sp["action"][20, 1] = 5.0
+    eps["spike"] = sp
+    eps["empty"] = eef_episode(40, text="")
+    make_store(root, "droid", list(eps.values()))
+    names = list(eps)
+    other = lambda seed: [jpeg(50 + (r * 11) % 150, 20, seed + r) for r in range(60)]
+    a = [episode(60, set_name="u/one"),
+         episode(60, set_name="u/tmpl", text="Grasp a lego block and put it in the bin.", frames=other(1000))]
+    make_store(root, "so100_v1", a)
+    b = [episode(60, set_name="w/other", frames=other(2000)), dict(a[0], set="w/copy")]   # a re-upload of u/one
+    make_store(root, "so100_v2", b)
+    return root, names
+
+
+def test_filter():
+    import filter_v2 as Fl
+    from v2_frames import V2Frames
+    root, names = filter_stores()
+    out = root / "lists"
+    argv, sys.argv = sys.argv, ["filter_v2.py", "--data", str(root), "--out", str(out), "--workers", "2"]
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            Fl.main()
+    finally:
+        sys.argv = argv
+    text = buf.getvalue()
+    assert "droid" in text and "so100_v2" in text and "OPI_V2_FILTER" in text, text
+    d = Fl.read_lists(out, "droid")
+    why = {names[e]: r["reasons"] for e, r in d.items()}
+    assert why == {"good": [], "idle": [], "blank": ["blank_frames"], "frozen": ["frozen_video"],
+                   "still": ["no_motion"],
+                   "nogrip": ["gripper_never_moves"], "short": ["short"], "spike": ["action_spike"],
+                   "empty": ["label_empty"]}, why
+    # the idle episode: rows 0-9 at one pose (9 still steps), the last 13 rows at another (12 still
+    # steps); 1 s (5 steps at 5 Hz) of each is kept
+    idle = d[names.index("idle")]
+    assert (idle["trim_start"], idle["trim_end"]) == (9 - 5, 12 - 5), idle
+    assert all(r["trim_start"] == r["trim_end"] == 0 for k, r in d.items() if names[k] == "good")
+    v1, v2 = Fl.read_lists(out, "so100_v1"), Fl.read_lists(out, "so100_v2")
+    assert v1[0]["reasons"] == [] and v1[1]["reasons"] == ["label_template"], v1
+    assert v2[0]["reasons"] == [] and v2[1]["reasons"] == ["duplicate"], v2
+    summ = json.load(open(out / "summary.json"))["sources"]
+    assert summ["droid"]["kept"] == 2 and summ["droid"]["reasons"]["short"] == 1
+    # the loader
+    with redirect_stdout(io.StringIO()):
+        plain = V2Frames("droid", "train", root=root, options=opts())
+        kept = V2Frames("droid", "train", root=root, options=opts(filter_dir=str(out)))
+        trimmed = V2Frames("droid", "train", root=root, options=opts(filter_dir=str(out), trim=True))
+        tm = V2Frames("so100_v1", "train", root=root, labels="off",
+                      options=opts(filter_dir=str(out), filter_ignore=frozenset({"label_template"})))
+        tm2 = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(filter_dir=str(out)))
+    assert len(plain.ep_start) == len(names) and set(kept.ep_start) == {names.index("good"), names.index("idle")}
+    assert kept.filter_drops["short"] == 1 and len(tm.ep_start) == 2 and len(tm2.ep_start) == 1
+    e = names.index("idle")
+    assert trimmed.ep_len[e] == 40 - 4 - 7 and kept.ep_len[e] == 40
+    i = trimmed.ep_start[e]
+    assert trimmed.frame[i] == 0 and np.array_equal(trimmed.state[i], kept.state[kept.ep_start[e] + 4])
+    assert np.array_equal(trimmed.chunk(i + trimmed.ep_len[e] - 1)[1], np.r_[True, np.zeros(7, bool)])
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+    et = pq.read_table(root / "droid" / "meta" / "episodes.parquet")
+    one = et.filter(pc.equal(et["episode"], e))
+    assert trimmed._reference_times(one)[e] == (29 - 1) / 5 and kept._reference_times(one)[e] == (40 - 1) / 5
+    s = trimmed[i]
+    assert s["frame"] == 0 and not s["past_valid"].any()
+
+
+# ---------- task 3: FAST coverage guard ----------
+class FakeMulti:
+    """Stands in for fast_refit.MultiFast: encode(chunk, robot) and a manifest."""
+
+    def __init__(self, robots, all_pass=True, max_codes=10):
+        self.manifest = dict(all_pass=all_pass, robots={r: dict(dim=7, tokenizer="shared", passes=all_pass)
+                                                         for r in robots})
+        self.max_codes = max_codes
+        self.seen = []
+
+    def encode(self, chunk, robot):
+        self.seen.append((np.asarray(chunk).shape, robot))
+        return [1] * self.max_codes
+
+
+class FakeBridgeSrc:
+    def __init__(self, fast):
+        self.fast = fast
+
+    def __len__(self):
+        return 10
+
+
+def guard_mix(fast, bridge_fast=None, root=None):
+    from v2_frames import V2Frames, V2Mix, V2Source
+    root = root or make_store(Path(tempfile.mkdtemp(prefix="opi-fast-")), "droid", [eef_episode(30) for _ in range(3)])
+    if not (root / "droid_fail").exists():
+        make_store(root, "droid_fail", [eef_episode(30, success=False) for _ in range(2)])
+    with redirect_stdout(io.StringIO()):       # droid_fail warns that its statistics are its own
+        srcs = {"bridge": FakeBridgeSrc(bridge_fast),
+                "droid": V2Source(V2Frames("droid", "train", root=root, options=opts()), fast=fast),
+                "droid_fail": V2Source(V2Frames("droid_fail", "train", root=root, options=opts()), fast=fast)}
+    return V2Mix(srcs, {"bridge": 0.5, "droid": 0.4, "droid_fail": 0.1}), root
+
+
+def test_fast_guard():
+    good = FakeMulti(["widowx", "franka"])
+    mix, root = guard_mix(good, bridge_fast=object())
+    lines, problems = mix.fast_report(good, n=16)
+    assert problems == [], problems
+    assert any("droid (" in x and "100.0% of 16" in x for x in lines), lines
+    assert all(shape == (8, 7) and robot == "franka" for shape, robot in good.seen)
+    mix, _ = guard_mix(None, bridge_fast=None, root=root)            # no tokenizer at all
+    _, problems = mix.fast_report(None)
+    assert "no FAST tokenizer" in problems and any(p.startswith("droid has") for p in problems)
+    assert not any(p.startswith("droid_fail") for p in problems)      # value only: not a problem
+    v1 = object()                                                     # v1's Bridge tokenizer (no manifest)
+    mix, _ = guard_mix(v1, bridge_fast=v1, root=root)
+    lines, problems = mix.fast_report(v1)
+    assert problems == ["droid has no FAST codes (unknown tags franka)"], problems
+    failing = FakeMulti(["widowx", "franka"], all_pass=False)
+    mix, _ = guard_mix(failing, bridge_fast=object(), root=root)
+    _, problems = mix.fast_report(failing, n=4)
+    assert len(problems) == 1 and "all_pass false" in problems[0], problems
+    other = FakeMulti(["widowx", "so100"])
+    mix, _ = guard_mix(other, bridge_fast=object(), root=root)
+    _, problems = mix.fast_report(other, n=4)
+    assert problems == ["droid has no FAST codes (unknown tags franka)"], problems
+    long = FakeMulti(["widowx", "franka"], max_codes=40)              # every chunk over 32 codes
+    mix, _ = guard_mix(long, bridge_fast=object(), root=root)
+    lines, problems = mix.fast_report(long, n=4)
+    assert problems == ["droid has no FAST codes"] and any("0.0% of 4" in x for x in lines), (problems, lines)
+
+
+# ---------- task 4a, 4b: Fractal's valid steps, tags per source ----------
+def steps_store() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="opi-steps-"))
+    make_store(root, "fractal", [eef_episode(30, robot="google_robot", fps=3.0, step=1) for _ in range(3)])
+    make_store(root, "bc_z", [eef_episode(30, robot="google_robot", fps=10.0, step=2) for _ in range(3)])
+    make_store(root, "droid", [eef_episode(30) for _ in range(3)])
+    make_store(root, "droid_fail", [eef_episode(30, success=False) for _ in range(2)])
+    return root
+
+
+def test_steps_and_tags():
+    import v2_frames as F
+    from v2_frames import V2Frames, V2Source
+    root = steps_store()
+    q = lambda name, **kw: V2Frames(name, "train", root=root, options=opts(**kw))
+    with redirect_stdout(io.StringIO()):
+        fr, bz, dr, df = q("fractal"), q("bc_z"), q("droid"), q("droid_fail")
+    # the valid-step mask: Fractal's chunk is 5 steps, the rest padding the flow and ViT losses skip
+    a, m = fr.chunk(0)
+    assert m.tolist() == [True] * 5 + [False] * 3 and np.allclose(a[5:], a[4])
+    assert fr.horizon == 5 and fr.fast_steps == 8 and {fr.tag[e] for e in fr.ep_start} == {"google_robot"}
+    assert {bz.tag[e] for e in bz.ep_start} == {"google_robot"} and {df.tag[e] for e in df.ep_start} == {"franka"}
+    assert {dr.tag[e] for e in dr.ep_start} == {"franka"}
+    fm = FakeMulti(["google_robot", "google_robot_fractal", "google_robot_bcz", "franka_droid"])
+    V2Source(fr, fast=fm).codes_at(0)
+    assert fm.seen[-1] == ((8, 7), "google_robot")
+    with redirect_stdout(io.StringIO()):
+        fr2 = q("fractal", tags="split", fast_steps="valid")
+        bz2, dr2 = q("bc_z", tags="split", fast_steps="valid"), q("droid", tags="split")
+        df2 = q("droid_fail", tags="split")
+    assert {fr2.tag[e] for e in fr2.ep_start} == {"google_robot_fractal"} and fr2.fast_steps == 5
+    assert {bz2.tag[e] for e in bz2.ep_start} == {"google_robot_bcz"} and bz2.fast_steps == 8
+    assert {dr2.tag[e] for e in dr2.ep_start} == {df2.tag[e] for e in df2.ep_start} == {"franka_droid"}
+    V2Source(fr2, fast=fm).codes_at(0)
+    assert fm.seen[-1] == ((5, 7), "google_robot_fractal")
+    s = V2Source(fr2, fast=fm).get(0)
+    assert s["embodiment"] == "google_robot_fractal" and s["value"]["key"] == "google_robot_fractal/fractal"
+    assert V2Source(df2).get(0)["value"]["key"] == V2Source(dr2).get(0)["value"]["key"] == "franka_droid/droid"
+    # chunks() for fast_refit.py, under the same options
+    with redirect_stdout(io.StringIO()):
+        out = F.chunks("train", n=20, root=root, options=opts(tags="split", fast_steps="valid"))
+        assert out["google_robot_fractal"].shape == (20, 5, 7) and out["google_robot_bcz"].shape == (20, 8, 7)
+        try:
+            F.chunks("train", n=20, root=root, options=opts(fast_steps="valid"))
+            raise AssertionError("valid steps under a shared tag were accepted")
+        except ValueError as e:
+            assert "OPI_V2_TAGS=split" in str(e)
+
+
+# ---------- task 4c: SO-100 relative targets, state dropout ----------
+def test_relative():
+    from v2_frames import V2Frames
+    rng = np.random.default_rng(0)
+    eps = []
+    for k in range(10):
+        n = 80
+        walk = np.cumsum(rng.normal(0, 2, (n, 5)), 0) + rng.normal(0, 30, (1, 5))   # each episode elsewhere
+        g = np.where(np.arange(n) < 40, 30.0, 3.0)
+        S = np.c_[walk, np.zeros(n), g]
+        A = np.r_[S[1:], S[-1:]] + np.c_[rng.normal(0, 0.3, (n, 5)), np.zeros((n, 2))]
+        eps.append(episode(n, S, A, set_name="r/set", split="val" if k == 9 else "train"))
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-rel-")), "so100_v1", eps)
+    with redirect_stdout(io.StringIO()):
+        ab = V2Frames("so100_v1", "train", root=root, labels="off", options=opts())
+        rel = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(so100_relative=True))
+        rv = V2Frames("so100_v1", "val", root=root, labels="off", options=opts(so100_relative=True))
+    e = next(iter(rel.ep_start))
+    assert np.allclose(rel.norm_of[e].rel[0], rv.norm_of[next(iter(rv.ep_start))].rel[0])     # same statistics
+    firsts_abs, firsts_rel, states = [], [], []
+    for i in range(0, len(rel), 3):
+        a_rel, m = rel.chunk(i)
+        a_abs, _ = ab.chunk(i)
+        nm = rel.norm_of[int(rel.ep[i])]
+        assert np.allclose(a_rel[:, 6], a_abs[:, 6])                   # the gripper stays absolute
+        raw = rel.action[int(rel.row_start[i]) + np.minimum(np.arange(int(rel.frame[i]), int(rel.frame[i]) + 8),
+                                                              int(rel.row_len[i]) - 1)]
+        back = nm.action_inverse(a_rel, rel.state[i])
+        inside = (np.abs(a_rel[:, :5]) < 0.999).all(1)
+        assert np.allclose(back[inside][:, :5], raw[inside][:, :5], atol=1e-2), (back[:, :5], raw[:, :5])
+        firsts_abs.append(a_abs[0, :5])
+        firsts_rel.append(a_rel[0, :5])
+        states.append(ab.norm_of[int(ab.ep[i])].state(ab.state[i])[:5])
+    X = np.c_[np.array(states), np.ones(len(states))]
+
+    def r2(Y):
+        Y = np.array(Y)
+        res = Y - X @ np.linalg.lstsq(X, Y, rcond=None)[0]
+        return 1 - res.var(0).sum() / Y.var(0).sum()
+    assert r2(firsts_abs) > 0.95 and r2(firsts_rel) < 0.3, (r2(firsts_abs), r2(firsts_rel))
+    try:
+        rel.norm_of[e].action(rel.action[:1])
+        raise AssertionError("relative targets without a state were accepted")
+    except ValueError:
+        pass
+    # state dropout
+    with redirect_stdout(io.StringIO()):
+        dr = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(state_dropout={"*": 0.3}))
+        one = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(state_dropout={"so100_v2": 1.0}))
+    got = [dr[(5, d)] for d in range(200)]
+    gone = [not g["state_dim_mask"].any() for g in got]
+    assert 0.2 < np.mean(gone) < 0.4, np.mean(gone)
+    assert all(not g["state"].any() for g, x in zip(got, gone) if x)
+    assert all(np.array_equal(g["state_dim_mask"], dr.dim_mask) for g, x in zip(got, gone) if not x)
+    assert dr[5]["state_dim_mask"].any() and one[(5, 3)]["state_dim_mask"].any()    # no draw; other source
+
+
+# ---------- task 4d: idle chunks ----------
+def test_idle():
+    import v2_frames as F
+    from v2_frames import V2Frames, V2Source
+    # end-effector: rows 0-19 still (gripper open), 20-39 moving, 40-59 still with the gripper closing
+    # at row 50, 60-79 still
+    n = 80
+    x = np.r_[np.zeros(20), 0.01 * np.arange(1, 21), np.full(40, 0.2)]
+    g = np.where(np.arange(n) < 50, 1.0, 0.0)
+    S = np.c_[x, np.zeros((n, 5)), g]
+    A = np.c_[np.r_[np.diff(S[:, :6], axis=0), np.zeros((1, 6))], g]
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-idle-")), "droid",
+                      [episode(n, S, A, robot="franka", fps=15.0, step=3), eef_episode(40)])
+    with redirect_stdout(io.StringIO()):
+        fr = V2Frames("droid", "train", root=root, options=opts(idle=1.0))
+        plain = V2Frames("droid", "train", root=root, options=opts())
+    e = 0
+    st = fr.still_chunks()[fr.ep_start[e]: fr.ep_start[e] + n]
+    # row 19's action already moves, so chunks from row 12 on are not still; the arm stops at row 39
+    assert st[:12].all() and not st[12:39].any() and st[39:43].all(), np.flatnonzero(st)
+    # the gripper command changes between rows 49 and 50: the chunks from rows 43-49 hold that change
+    assert not st[43:50].any() and st[50:].all(), np.flatnonzero(st)
+    assert plain.sample_rows is None and len(fr.sample_rows) == len(fr) - int(fr.still_chunks().sum())
+    src, ps = V2Source(fr), V2Source(plain)
+    assert len(src) < len(ps) == len(plain)
+    for k in range(len(src)):
+        i = src.row(k)
+        assert src.get(k)["frame"] == fr.frame[i] and fr.ep[i] == src.get(k)["episode"]
+        p = src.partner(k)
+        if p >= 0:
+            assert src.row(p) == i + 4 and fr.frame[i] + 4 < fr.row_len[i]
+        else:
+            assert fr.frame[i] + 4 >= fr.row_len[i] or (i + 4) not in set(fr.sample_rows.tolist())
+    # SO-100: still, with a steady 3-unit offset between target and state: still all the same
+    m = 60
+    S2 = np.c_[np.full((m, 5), 10.0), np.zeros(m), np.full(m, 30.0)]
+    A2 = S2 + np.r_[[3.0] * 5, 0, 0]
+    S2[30:, 0] += np.linspace(0, 40, 30)                  # then it moves
+    A2[30:, 0] += np.linspace(0, 40, 30)
+    root2 = make_store(Path(tempfile.mkdtemp(prefix="opi-idle2-")), "so100_v1", [episode(m, S2, A2, set_name="z/z")])
+    with redirect_stdout(io.StringIO()):
+        so = V2Frames("so100_v1", "train", root=root2, labels="off", options=opts(idle=1.0))
+    st = so.still_chunks()
+    # the motion is 1.4 units a row from row 30: row 24's chunk (to row 31) moves 1.4 < 2, row 25's 2.8;
+    # the last two rows' chunks are too short to move 2 units
+    assert st[:25].all() and not st[25:58].any() and st[58:].all(), np.flatnonzero(st)
+    with redirect_stdout(io.StringIO()):
+        out = F.chunks("train", n=50, root=root, options=opts(idle=1.0))["franka"]
+    assert out.shape == (50, 8, 7)
+
+
+# ---------- task 4e-g: video targets ----------
+def test_video():
+    from v2_frames import V2Frames, V2Source
+    root = steps_store()
+    with redirect_stdout(io.StringIO()):
+        d0 = V2Frames("droid", "train", root=root, options=opts())
+        d1 = V2Frames("droid", "train", root=root, options=opts(video_seconds=(0.8, 1.6), future_images=True))
+        f1 = V2Frames("fractal", "train", root=root, options=opts(video_seconds=(0.8, 1.6)))
+    e = next(iter(d1.ep_start))
+    i0, L = d1.ep_start[e], d1.ep_len[e]
+    assert d0[i0]["future_frames"].tolist() == [5, 10] and d0[i0]["future_seconds"].tolist() == [1, 2]
+    s = d1[i0]
+    assert s["future_frames"].tolist() == [4, 8] and np.allclose(s["future_seconds"], [0.8, 1.6])
+    assert s["future_valid"].all() and s["future_images"].shape == (2, 8, 8, 3)
+    assert np.array_equal(s["future_images"][1], d1.image(i0 + 8))
+    late = d1[i0 + L - 6]                                         # row L-6: +4 inside, +8 past the end
+    assert late["future_valid"].tolist() == [True, False] and late["future_frames"].tolist() == [L - 2, L - 1]
+    assert "future_images" not in d0[i0]
+    fe = next(iter(f1.ep_start))
+    assert f1[f1.ep_start[fe]]["future_frames"].tolist() == [2, 5]       # 0.8 s and 1.6 s at 3 Hz
+    g = V2Source(d1, latents=object()).get(L - 6)
+    assert g["latents"].shape == (3, 16, 32, 32) and not g["has_video"] and g["video_valid"].tolist() == [True, False]
+
+
+# ---------- smoke_fixes.py ----------
+def test_smoke():
+    import smoke_fixes
+    root = Path(tempfile.mkdtemp(prefix="opi-smoke-"))
+    big = lambda n, seed: [jpeg(60 + (r * 7) % 120, 20, seed + r, size=256) for r in range(n)]
+    make_store(root, "droid", [eef_episode(30, frames=big(30, 100 * k)) for k in range(3)])
+    make_store(root, "fractal", [eef_episode(30, robot="google_robot", fps=3.0, step=1, frames=big(30, 1000 + k))
+                                 for k in range(2)])
+    make_store(root, "so100_v1", [episode(40, set_name="u/one", frames=big(40, 5000))])
+    env = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_IDLE="1", OPI_V2_STATE_DROPOUT="0.5",
+               OPI_V2_VIDEO_SECONDS="0.8,1.6", OPI_V2_FUTURE_IMAGES="1", OPI_V2_SO100_RELATIVE="1", OPI_V2_LABELS="off")
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    argv, sys.argv = sys.argv, ["smoke_fixes.py", "--data", str(root), "--samples", "12"]
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            smoke_fixes.main()
+    finally:
+        sys.argv = argv
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    text = buf.getvalue()
+    assert "smoke check passed" in text and "google_robot_fractal" in text and "FAIL" not in text, text
+    if os.environ.get("OPI_TEST_SHOW"):
+        print(text)
+
+def main():
+    only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
+    tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and (only is None or only in n)]
+    failed = 0
+    for n, f in tests:
+        t = time.time()
+        try:
+            f()
+            print(f"PASS  {n}  ({time.time() - t:.1f} s)", flush=True)
+        except Exception:
+            failed += 1
+            print(f"FAIL  {n}", flush=True)
+            traceback.print_exc()
+    print(f"{len(tests) - failed} of {len(tests)} passed", flush=True)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

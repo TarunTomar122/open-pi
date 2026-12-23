@@ -39,11 +39,19 @@ EMBODIMENTS = {
 # stay per source (per set for the community data), which is finer than per tag.
 TAGS = {"bridge": "widowx", "fractal": "google_robot", "bc_z": "google_robot", "taco_play": "franka",
         "droid": "franka", "droid_fail": "franka", "soar_fail": "widowx"}
+# One tag per source and rate (the loader's OPI_V2_TAGS=split): the same robot recorded by another lab,
+# with another controller or at another step length gets its own tag, so the model and the FAST
+# tokenizer can tell Fractal's 3 Hz steps from BC-Z's 5 Hz ones and Taco Play from DROID. A failure
+# source keeps its sibling's tag (droid_fail ranks with droid). The prompt text of each tag is in
+# stages/02-base-vla/v2.py (EMBODIMENT_TAGS).
+SPLIT_TAGS = {"bridge": "widowx", "fractal": "google_robot_fractal", "bc_z": "google_robot_bcz",
+              "taco_play": "franka_taco", "droid": "franka_droid", "droid_fail": "franka_droid", "soar_fail": "widowx"}
 
 
-def tag_of(source: str, robot: str = "") -> str:
-    if source in TAGS:
-        return TAGS[source]
+def tag_of(source: str, robot: str = "", split: bool = False) -> str:
+    table = SPLIT_TAGS if split else TAGS
+    if source in table:
+        return table[source]
     return "so101" if robot.startswith("so101") else "so100"
 
 

@@ -547,6 +547,82 @@ def test_fast_refit():
                 multifast_max_error=errs)
 
 
+def test_video_targets():
+    """Video targets for the data fixes: a wrong-instruction negative has no video target (the
+    recorded future follows the true instruction); every Bridge sample with latents says which of its
+    targets fall inside the episode (video_valid, collated), and with video_past_end="drop" a sample
+    with a target past the end gets has_video False while the default keeps it as before."""
+    from common import Paths
+    from latents import LatentCache
+    src = source()
+    src.latents = LatentCache(paths=Paths(DATA))
+    cached = np.flatnonzero(np.isin(src.f.ep, src.latents.episodes("train")))
+    f = src.f
+    end = [int(i) for i in cached if int(f.frame[i]) + 10 > int(f.row_len[i]) - 1][0]     # t + 10 past the end
+    mid = [int(i) for i in cached if int(f.frame[i]) + 10 <= int(f.row_len[i]) - 1][0]
+    r_end, r_mid = src.get(end), src.get(mid)
+    assert r_mid["has_video"] and r_mid["video_valid"].tolist() == [True, True]
+    assert r_end["has_video"] and not r_end["video_valid"][-1]                       # kept, as before
+    neg = W.wrong_instruction(r_mid, "put the spoon in the pot")
+    assert r_mid["has_video"] and not neg["has_video"] and neg["latents"] is r_mid["latents"]
+    drop = W.BridgeV2Source(f, src.fast, latents=src.latents, video_past_end="drop")
+    assert not drop.get(end)["has_video"] and drop.get(mid)["has_video"]
+    p = prompter()
+    b = W.collate([W.v2_example(p, r, S_ALL, None) for r in (r_mid, r_end, neg)])
+    assert b["video_valid"].tolist() == [[True, True], r_end["video_valid"].tolist(), [True, True]]
+    assert b["has_video"].tolist() == [True, True, False]
+    plain = dict(r_mid)
+    plain.pop("has_video")
+    assert "has_video" not in W.wrong_instruction(plain, "x y z")
+    return dict(end_valid=r_end["video_valid"].tolist())
+
+
+def test_validate_per_source():
+    """v2.validate splits its numbers by the samples' source: every source of the held-out batches
+    gets its sample count, flow, FAST, chunk error and value, and the per-source chunk error and
+    value, weighted by their counts, give back the overall numbers."""
+    import contextlib
+    src = source(outcomes={0: False}, fps=5)
+    p = prompter()
+    m = build(S_ALL).eval()
+    raws = []
+    for k, i in enumerate((8, 30, 48, 70, 90, 110)):
+        r = src.get(i)
+        r["source"] = "alpha" if k % 3 else "beta"
+        raws.append(r)
+    loader = [W.collate([W.v2_example(p, r, S_ALL, None) for r in raws[:3]]),
+              W.collate([W.v2_example(p, r, S_ALL, None) for r in raws[3:]])]
+    assert loader[0]["source"] == ["beta", "alpha", "alpha"]
+    res = W.validate(m, S_ALL, loader, [], p, "cpu", contextlib.nullcontext(), sample_steps=2, copycat=False)
+    ps = res["per_source"]
+    assert set(ps) == {"alpha", "beta"} and ps["alpha"]["samples"] == 4 and ps["beta"]["samples"] == 2
+    for k in ("flow", "fast", "chunk_mse", "value"):
+        assert all(ps[n][k] is not None and np.isfinite(ps[n][k]) for n in ps), (k, ps)
+    n_steps = {n: sum(float(r["action_mask"].sum()) for r in raws if r["source"] == n) for n in ps}
+    mse = sum(ps[n]["chunk_mse"] * n_steps[n] for n in ps) / sum(n_steps.values())
+    assert abs(mse - res["chunk_mse"]) < 1e-4, (mse, res["chunk_mse"])
+    val = sum(ps[n]["value"] * ps[n]["samples"] for n in ps) / 6
+    assert abs(val - res["value"]) < 1e-4, (val, res["value"])
+    return {n: {k: v for k, v in x.items() if k in ("samples", "flow", "chunk_mse")} for n, x in ps.items()}
+
+
+def test_fast_refit_steps():
+    """A robot whose chunks cover fewer steps (Fractal's 5 of 8 with OPI_V2_FAST_STEPS=valid) shares
+    the refit: tokenizers.json records its steps and MultiFast decodes it at that length."""
+    import fast_refit as R
+    train, val = R.synthetic_chunks("train", 6_000, 0, dict(arm7=7)), R.synthetic_chunks("val", 600, 1, dict(arm7=7))
+    train["five"], val["five"] = train["arm7"][:, :5].copy(), val["arm7"][:, :5].copy()
+    with tempfile.TemporaryDirectory() as d:
+        man = R.refit(train, val, d, n_fit=6_000, log=lambda *_: None)
+        assert man["robots"]["five"]["steps"] == 5 and man["robots"]["arm7"]["steps"] == 8, man["robots"]
+        mf = R.MultiFast(d)
+        codes = [mf.encode(x, "five") for x in val["five"][:20]]
+        dec = mf.decode(codes, "five")
+        assert dec.shape == (20, 5, 7) and np.abs(dec - val["five"][:20]).max() < R.MAX_ERROR
+        assert mf.decode([mf.encode(val["arm7"][0], "arm7")], "arm7").shape == (1, 8, 7)
+    return dict(five=round(man["robots"]["five"]["check_shared"]["max_error"], 3))
+
+
 def test_value_learns_synthetic():
     """A stub of the practice-run data: smoke episodes, every second one a failure, through the
     real source and collate (TD pairs included). Only the value expert trains (on fixed keys and
@@ -823,6 +899,12 @@ def test_multirobot():
     b = W.collate(exs)
     assert b["actions"].shape[-1] == 32 and b["action_dim_mask"].sum(1).tolist() == [7, 6]
     assert "Robot: so100\nTask:" in p.tok.decode(exs[1]["ids"]) and "Robot: widowx\nTask:" in p.tok.decode(exs[0]["ids"])
+    # every tag's prompt fits whole (the split tags of the v2 loader too); the first five fit the
+    # earlier cap of 8 tokens, so their sequences are as before
+    lens = {k: len(p.ids(f"Robot: {t}\n")) for k, t in W.EMBODIMENT_TAGS.items()}
+    assert max(lens.values()) <= W.TAG_CAP and all(lens[k] <= 8 for k in ("widowx", "google_robot", "franka", "so100", "so101")), lens
+    for k, t in W.EMBODIMENT_TAGS.items():
+        assert f"Robot: {t}\nTask:" in p.tok.decode(W.v2_example(p, dict(r7, embodiment=k), S_ALL, None)["ids"]), k
     g = lambda: torch.Generator().manual_seed(1)
     with torch.no_grad():
         o = m.robot_loss  # noqa: F841  (the v1 path is not used for v2 batches)
@@ -886,7 +968,7 @@ def test_counts():
 
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]

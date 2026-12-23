@@ -35,9 +35,13 @@ Run from the repo root (on the training machine, once the v2 data is packed):
   uv run stages/02-base-vla/fast_refit.py --chunks <module>:<function>
   uv run stages/02-base-vla/fast_refit.py --chunks synthetic --out /some/folder     # a quick try
 
---chunks names a function(split=, n=, seed=) that returns {robot: float32 [N, 8, D]} chunks,
-normalised with that robot's own statistics, for split "train" or "val"; "bridge" gives Bridge
-alone and "synthetic" gives made-up robots (the test). MultiFast(folder) encodes and decodes by robot.
+--chunks names a function(split=, n=, seed=) that returns {robot: float32 [N, T, D]} chunks,
+normalised with that robot's own statistics, for split "train" or "val"; T is 8, or fewer for a
+robot whose chunk covers fewer steps (Fractal's 5 with the loader's OPI_V2_FAST_STEPS=valid); the
+cosine transform runs along time, so lengths can differ as widths do. "bridge" gives Bridge alone
+and "synthetic" gives made-up robots (the test). MultiFast(folder) encodes and decodes by robot, at
+the robot's own width and steps (tokenizers.json). With the v2 loader, run it once after every
+load-time option of the run is set (v2_frames.chunks reads the same environment as training).
 """
 from __future__ import annotations
 
@@ -150,7 +154,8 @@ def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=No
                weights=weights or "equal", robots={})
     for name in sorted(val):
         c = roundtrip(shared, val[name])
-        r = dict(dim=int(val[name].shape[-1]), tokenizer="shared", check_shared=c, passes=passes(c, max_error, max_long))
+        r = dict(dim=int(val[name].shape[-1]), steps=int(val[name].shape[1]), tokenizer="shared", check_shared=c,
+                 passes=passes(c, max_error, max_long))
         log(f"{name}: shared max error {c['max_error']:.3f}, over 32 codes {c['share_over_32']:.1%}, "
             f"mean codes {c['codes_mean']:.1f} -> {'pass' if r['passes'] else 'fail'}")
         if not r["passes"]:
@@ -185,8 +190,9 @@ class MultiFast:
         return list(self.proc(robot)(np.asarray(chunk, np.float64)[None])[0])
 
     def decode(self, codes_list, robot) -> np.ndarray:
-        return self.proc(robot).decode([list(c) for c in codes_list], time_horizon=FT.CHUNK,
-                                       action_dim=self.manifest["robots"][robot]["dim"])
+        r = self.manifest["robots"][robot]
+        return self.proc(robot).decode([list(c) for c in codes_list], time_horizon=int(r.get("steps", FT.CHUNK)),
+                                       action_dim=r["dim"])
 
     def __getstate__(self):
         return {"folder": self.folder, "manifest": self.manifest, "_procs": {}}
