@@ -547,6 +547,36 @@ def test_fast_refit():
                 multifast_max_error=errs)
 
 
+def test_video_targets():
+    """Video targets for the data fixes: a wrong-instruction negative has no video target (the
+    recorded future follows the true instruction); every Bridge sample with latents says which of its
+    targets fall inside the episode (video_valid, collated), and with video_past_end="drop" a sample
+    with a target past the end gets has_video False while the default keeps it as before."""
+    from common import Paths
+    from latents import LatentCache
+    src = source()
+    src.latents = LatentCache(paths=Paths(DATA))
+    cached = np.flatnonzero(np.isin(src.f.ep, src.latents.episodes("train")))
+    f = src.f
+    end = [int(i) for i in cached if int(f.frame[i]) + 10 > int(f.row_len[i]) - 1][0]     # t + 10 past the end
+    mid = [int(i) for i in cached if int(f.frame[i]) + 10 <= int(f.row_len[i]) - 1][0]
+    r_end, r_mid = src.get(end), src.get(mid)
+    assert r_mid["has_video"] and r_mid["video_valid"].tolist() == [True, True]
+    assert r_end["has_video"] and not r_end["video_valid"][-1]                       # kept, as before
+    neg = W.wrong_instruction(r_mid, "put the spoon in the pot")
+    assert r_mid["has_video"] and not neg["has_video"] and neg["latents"] is r_mid["latents"]
+    drop = W.BridgeV2Source(f, src.fast, latents=src.latents, video_past_end="drop")
+    assert not drop.get(end)["has_video"] and drop.get(mid)["has_video"]
+    p = prompter()
+    b = W.collate([W.v2_example(p, r, S_ALL, None) for r in (r_mid, r_end, neg)])
+    assert b["video_valid"].tolist() == [[True, True], r_end["video_valid"].tolist(), [True, True]]
+    assert b["has_video"].tolist() == [True, True, False]
+    plain = dict(r_mid)
+    plain.pop("has_video")
+    assert "has_video" not in W.wrong_instruction(plain, "x y z")
+    return dict(end_valid=r_end["video_valid"].tolist())
+
+
 def test_fast_refit_steps():
     """A robot whose chunks cover fewer steps (Fractal's 5 of 8 with OPI_V2_FAST_STEPS=valid) shares
     the refit: tokenizers.json records its steps and MultiFast decodes it at that length."""
@@ -905,7 +935,7 @@ def test_counts():
 
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]

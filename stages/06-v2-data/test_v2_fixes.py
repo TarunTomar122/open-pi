@@ -524,6 +524,30 @@ def test_idle():
         out = F.chunks("train", n=50, root=root, options=opts(idle=1.0))["franka"]
     assert out.shape == (50, 8, 7)
 
+
+# ---------- task 4e-g: video targets ----------
+def test_video():
+    from v2_frames import V2Frames, V2Source
+    root = steps_store()
+    with redirect_stdout(io.StringIO()):
+        d0 = V2Frames("droid", "train", root=root, options=opts())
+        d1 = V2Frames("droid", "train", root=root, options=opts(video_seconds=(0.8, 1.6), future_images=True))
+        f1 = V2Frames("fractal", "train", root=root, options=opts(video_seconds=(0.8, 1.6)))
+    e = next(iter(d1.ep_start))
+    i0, L = d1.ep_start[e], d1.ep_len[e]
+    assert d0[i0]["future_frames"].tolist() == [5, 10] and d0[i0]["future_seconds"].tolist() == [1, 2]
+    s = d1[i0]
+    assert s["future_frames"].tolist() == [4, 8] and np.allclose(s["future_seconds"], [0.8, 1.6])
+    assert s["future_valid"].all() and s["future_images"].shape == (2, 8, 8, 3)
+    assert np.array_equal(s["future_images"][1], d1.image(i0 + 8))
+    late = d1[i0 + L - 6]                                         # row L-6: +4 inside, +8 past the end
+    assert late["future_valid"].tolist() == [True, False] and late["future_frames"].tolist() == [L - 2, L - 1]
+    assert "future_images" not in d0[i0]
+    fe = next(iter(f1.ep_start))
+    assert f1[f1.ep_start[fe]]["future_frames"].tolist() == [2, 5]       # 0.8 s and 1.6 s at 3 Hz
+    g = V2Source(d1, latents=object()).get(L - 6)
+    assert g["latents"].shape == (3, 16, 32, 32) and not g["has_video"] and g["video_valid"].tolist() == [True, False]
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and (only is None or only in n)]

@@ -467,11 +467,15 @@ def wrong_instruction(raw: dict, other: str) -> dict:
     """A wrong-instruction negative (V2.md, section 5b): the same frames with another instruction of
     the same source, trained towards the failure return with no policy loss and no reasoning text,
     so V and Q have to read the instruction. Its episode id names the wrong instruction, so it forms a
-    TD pair only with a negative of the same episode under the same wrong instruction."""
+    TD pair only with a negative of the same episode under the same wrong instruction. It has no video
+    target either: the recorded future follows the true instruction, not this one."""
     v = dict(raw["value"])
     v.update(orig_success=bool(v.get("success", True)), success=False, wrong_instruction=True,
              episode=f"{v['episode']}/wrong/{task_text(other)}", task=task_text(raw["instruction"]))
-    return dict(raw, instruction=other, reason=None, codes=None, value=v)
+    out = dict(raw, instruction=other, reason=None, codes=None, value=v)
+    if "has_video" in raw:
+        out["has_video"] = False
+    return out
 
 
 def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past=None) -> dict:
@@ -591,6 +595,10 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
                   v_orig_success=False)
     if "latents" in raw:
         ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
+        # which video targets fall inside the episode (False: past its end, a clamped copy of the last
+        # frame). Nothing reads it yet: vla.video_loss would weight its per-frame tokens by it.
+        nf = np.asarray(raw["latents"]).shape[0] - 1
+        ex["video_valid"] = np.asarray(raw.get("video_valid", np.ones(nf, bool)), bool)
     if "text_emb" in raw:      # the ViT head's instruction embedding (train.py --vit-head-text), optional
         ex.update(text_emb=np.asarray(raw["text_emb"], np.float32), has_text=bool(raw["has_text"]))
     return ex
@@ -645,6 +653,8 @@ def collate(samples):
     out["v_epid"] = torch.tensor([s["v_ep"] for s in samples], dtype=torch.long)
     out["embodiment"] = [s["embodiment"] for s in samples]
     out["reason_mode"] = [s["reason_mode"] for s in samples]
+    if all("video_valid" in s for s in samples):
+        out["video_valid"] = torch.from_numpy(np.stack([s["video_valid"] for s in samples]))
     return out
 
 
@@ -741,10 +751,14 @@ class BridgeV2Source:
 
     def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
                  source="demo", fps=5, value_step=VALUE_STEP_S, text=None, text_dropout=0.0, text_seed=0,
-                 real_failures=None):
+                 real_failures=None, video_past_end="keep"):
         # outcomes: {episode: success} marks episodes as simulated practice runs (domain "sim", key
         # widowx/practice); real_failures: episodes that count as real failures (tests and smoke runs;
         # real failures otherwise come from SOAR and DROID through the v2 loader).
+        # video_past_end: "keep" (as before) trains a video target past the episode's end on the clamped
+        # last frame; "drop" gives such a sample has_video False. Either way video_valid says which
+        # targets are real.
+        self.video_past_end = video_past_end
         self.f, self.fast, self.codes, self.augment, self.latents = frames, fast, codes, augment, latents
         self.real_failures = set(int(e) for e in (real_failures or ()))
         # text: the cached SigLIP 2 instruction embeddings for the ViT head (batches.load_text_table),
@@ -833,7 +847,9 @@ class BridgeV2Source:
             has = ep in self.latents
             out["latents"] = (self.latents.frames(ep, np.r_[j, s["future_frames"]]) if has else
                               np.zeros((1 + len(s["future_frames"]), 16, 32, 32), np.float16))
-            out["has_video"] = has
+            valid = np.array([j + k <= L - 1 for k in getattr(f, "future", (5, 10))], bool)
+            out["video_valid"] = valid
+            out["has_video"] = has and (bool(valid.all()) or self.video_past_end != "drop")
         if self.text is not None:
             row = int(s.get("text_row", -1))
             has = 0 <= row < len(self.text)

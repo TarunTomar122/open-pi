@@ -19,13 +19,19 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             chained predecessor, if `prev` links one)
   past_seconds      float32 [5]             5, 4, 3, 2, 1
   instruction       str                     DROID has up to 3 phrasings; the draw number picks one
-  embodiment        str                     widowx, google_robot, franka, so100, so101
+  embodiment        str                     widowx, google_robot, franka, so100, so101 (with
+                                            OPI_V2_TAGS=split one per source: sources.SPLIT_TAGS)
   state             float32 [7]             normalised with this source's own statistics (per set
-                                            for the community data)
-  state_dim_mask    bool [7]                which slots the robot uses (SO-100: not slot 5)
+                                            for the community data); zeros under state dropout
+  state_dim_mask    bool [7]                which slots the robot uses (SO-100: not slot 5); all
+                                            False under state dropout (OPI_V2_STATE_DROPOUT)
   actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end or
-                                            the source's horizon (Fractal: 5) the last valid action
-  action_mask       bool [8]
+                                            the source's horizon (Fractal: 5) the last valid action;
+                                            SO-100 arm slots relative to the state with
+                                            OPI_V2_SO100_RELATIVE
+  action_mask       bool [8]                the valid steps: False past the episode's end and past
+                                            the horizon (Fractal's steps 6-8); the flow and ViT
+                                            losses already skip those steps
   action_dim_mask   bool [7]
   codes             None                    FAST codes come later from a tokenizer refit on the mix
   prev_action       float32 [7]             row r - 1's action, normalised (row 0: its own)
@@ -39,9 +45,16 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   fps               float                   the grid rate the rows and actions are spaced at: 5.0, or
                                             3.0 for Fractal (V2.md's value expert works in seconds)
   time              float                   r / fps, seconds since the episode start
-  latents, has_video                        only when a latent cache is passed: zeros and False here
-                                            (latents exist for Bridge only)
+  future_frames     int [F]                 rows of the video targets, future_seconds later
+                                            (clamped to the last row)
+  future_valid      bool [F]                False for a target past the episode's end
+  future_seconds    float32 [F]             1, 2 (OPI_V2_VIDEO_SECONDS, e.g. 0.8, 1.6)
+  future_images     uint8 [F, 256, 256, 3]  only with OPI_V2_FUTURE_IMAGES: the target frames, for a
+                                            model side that encodes video targets online
+  latents, has_video, video_valid           only when a latent cache is passed: zeros and False here
+                                            (latents exist for Bridge only); video_valid = future_valid
   source, episode, frame, index             bookkeeping
+The load-time options (load_options.py, all off by default) change some of these without a repack.
 """
 from __future__ import annotations
 
@@ -393,6 +406,9 @@ class V2Frames:
         self.fps = {e: float(fps[e]) / int(step[e]) for e in eps}
         self.past_seconds = np.array(sorted(past_seconds, reverse=True), np.float32)        # 5, 4, 3, 2, 1
         self.past_rows = {e: np.round(self.past_seconds * v).astype(np.int64) for e, v in self.fps.items()}
+        # Video targets: future_seconds later in real time, at each episode's own grid rate (Fractal's
+        # 3 Hz included); $OPI_V2_VIDEO_SECONDS sets them (default 1 and 2 s, Bridge's t + 5 and t + 10).
+        self.future_seconds = np.array(future_seconds, np.float32)
         self.future_rows = {e: np.round(np.array(future_seconds) * v).astype(np.int64) for e, v in self.fps.items()}
         self.prev = prev or {}
         self.store = ShardStore(self.dir / "frames")
@@ -605,6 +621,11 @@ class V2Frames:
             episode=ep,
             frame=r,
             future_frames=np.minimum(r + self.future_rows[ep], L - 1),
+            future_valid=r + self.future_rows[ep] <= L - 1,          # False: past the end, a clamped copy
+            future_seconds=self.future_seconds.copy(),
+            **({"future_images": np.stack([self.image(int(self.row_start[i]) + int(f))
+                                           for f in np.minimum(r + self.future_rows[ep], L - 1)])}
+               if self.opts.future_images else {}),
         )
 
 
@@ -697,9 +718,10 @@ class V2Source:
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain="real",
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
-        if self.latents is not None:
-            s["latents"] = np.zeros(LATENT_SHAPE, np.float16)
+        if self.latents is not None:          # no latents outside Bridge yet: zeros, has_video False
+            s["latents"] = np.zeros((1 + len(s["future_frames"]),) + LATENT_SHAPE[1:], np.float16)
             s["has_video"] = False
+            s["video_valid"] = s["future_valid"].copy()
         return s
 
 
@@ -863,29 +885,34 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
     sources = {}
+    opts = LoadOptions.from_env()
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames
-        frames = BridgeFrames(split, root=getattr(args, "data_root", None))
+        # Bridge's video targets at the same times as every source's (5 Hz rows)
+        frames = BridgeFrames(split, root=getattr(args, "data_root", None),
+                              future=tuple(int(round(5 * x)) for x in opts.video_seconds))
         reasoning = None
         if getattr(args, "reasoning", 0) and getattr(args, "reasoning_parquet", None):
             reasoning = W.load_reasoning(args.reasoning_parquet)
         bfast = RobotFast(fast, "widowx") if is_multi(fast) and "widowx" in fast.manifest.get("robots", {}) else (
             None if is_multi(fast) else fast)
         sources["bridge"] = W.BridgeV2Source(frames, bfast, augment=augment if split == "train" else None,
-                                             reasoning=reasoning, latents=latents)
+                                             reasoning=reasoning, latents=latents, video_past_end=opts.video_past_end)
     for name, src in SOURCES.items():
         if src.kind == "bridge" or (only is not None and name not in only):
             continue
         if (root / name / "meta" / "stats.json").exists():
             try:
-                fr = V2Frames(name, split, root=root)
+                fr = V2Frames(name, split, root=root, options=opts)
             except ValueError:                        # no episodes in this split (small test stores)
                 continue
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast)
     w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
     mix = V2Mix(sources, w)
+    if opts.describe():
+        print(f"v2 load-time options: {opts.describe()}", flush=True)
     print(f"v2 robot mix ({split}): " + ", ".join(f"{n} {100 * mix.share[n]:.1f}% of draws, {len(sources[n]):,} rows"
                                                     for n in mix.names) + f"; pool {len(mix):,}", flush=True)
     return mix
