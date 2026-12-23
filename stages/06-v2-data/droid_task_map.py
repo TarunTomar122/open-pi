@@ -19,7 +19,7 @@ kind "category" or "unusable" for a VLM labeller to name later (the category as 
 category string never reaches the model as if it were an instruction (V would learn "category text =
 failure").
 
-  uv run stages/06-v2-data/droid_task_map.py fetch --out <folder>             # the failure metadata, 27 MB
+  uv run stages/06-v2-data/droid_task_map.py fetch --out <folder> --threads 16   # the failure metadata, 27 MB
   uv run stages/06-v2-data/droid_task_map.py build --droid <raw>/droid --meta <folder> --out droid_tasks.csv
 then  pack_v2.py --source droid_fail --task-map droid_tasks.csv  (or DROID_TASK_MAP=... fetch_v2.sh).
 The CSV holds episode_index, task and kind only (no collector or lab ids).
@@ -49,28 +49,44 @@ CAMS = (("ext1_cam_extrinsics", "camera_extrinsics.exterior_1_left"),
 TOL = 1e-5
 
 
-def fetch(out: Path, pause: float = 0.02) -> int:
-    """Every failure episode's metadata JSON, through the public GCS JSON API (resumable)."""
+def fetch(out: Path, pause: float = 0.02, threads: int = 1) -> int:
+    """Every failure episode's metadata JSON, through the public GCS JSON API (resumable). threads:
+    downloads at once (each still pausing `pause` seconds between its files)."""
+    from concurrent.futures import ThreadPoolExecutor
     out.mkdir(parents=True, exist_ok=True)
     api = f"https://storage.googleapis.com/storage/v1/b/{BUCKET}/o"
+
+    def get(name: str) -> int:
+        dest = out / name.split("/")[-1]
+        if dest.exists():
+            return 0
+        url = f"https://storage.googleapis.com/{BUCKET}/{urllib.parse.quote(name)}"
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(url, timeout=60) as r:
+                    data = r.read()
+                break
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(2 * (attempt + 1))
+        tmp = dest.with_name(dest.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+        time.sleep(pause)
+        return 1
+
     token, n = None, 0
-    while True:
-        q = dict(prefix=PREFIX, matchGlob="**/failure/**/metadata_*.json", fields="items(name),nextPageToken",
-                 maxResults="1000", **({"pageToken": token} if token else {}))
-        with urllib.request.urlopen(f"{api}?{urllib.parse.urlencode(q)}", timeout=120) as r:
-            page = json.load(r)
-        for it in page.get("items", []):
-            dest = out / it["name"].split("/")[-1]
-            if dest.exists():
-                continue
-            url = f"https://storage.googleapis.com/{BUCKET}/{urllib.parse.quote(it['name'])}"
-            with urllib.request.urlopen(url, timeout=60) as r:
-                dest.write_bytes(r.read())
-            n += 1
-            time.sleep(pause)
-        token = page.get("nextPageToken")
-        if not token:
-            return n
+    with ThreadPoolExecutor(threads) as pool:
+        while True:
+            q = dict(prefix=PREFIX, matchGlob="**/failure/**/metadata_*.json", fields="items(name),nextPageToken",
+                     maxResults="1000", **({"pageToken": token} if token else {}))
+            with urllib.request.urlopen(f"{api}?{urllib.parse.urlencode(q)}", timeout=120) as r:
+                page = json.load(r)
+            n += sum(pool.map(get, [it["name"] for it in page.get("items", [])]))
+            token = page.get("nextPageToken")
+            if not token:
+                return n
 
 
 def kind_of(task: str) -> str:
@@ -84,21 +100,34 @@ def kind_of(task: str) -> str:
 
 def lerobot_failures(root: Path) -> list[dict]:
     """First-frame rows of the failed episodes in a LeRobot v3.0 DROID folder: episode, collector,
-    extrinsics, length."""
+    extrinsics, length. Only each episode's own first row is read: the one at its meta's
+    dataset_from_index in its meta's data file. lerobot/droid_1.0.1 (at sources.py's revision) also
+    holds 70 data files no episode's meta points to (file-086 ... file-155 of chunk-000), whose rows
+    reuse the episode numbers of other episodes, with other lengths, instructions and success flags."""
+    import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
-    lengths = {}
+    meta = {}
     for p in sorted((root / "meta" / "episodes").glob("*/*.parquet")):
-        t = pq.read_table(p, columns=["episode_index", "length"])
-        lengths.update(zip(t["episode_index"].to_pylist(), t["length"].to_pylist()))
-    rows = []
-    cols = ["episode_index", "frame_index", "is_episode_successful", "collector_id"] + [c for _, c in CAMS]
-    for p in sorted((root / "data").glob("*/*.parquet")):
-        t = pq.read_table(p, columns=cols)
-        t = t.filter(pc.and_(pc.equal(t["frame_index"], 0), pc.equal(t["is_episode_successful"], False)))
+        t = pq.read_table(p, columns=["episode_index", "length", "data/chunk_index", "data/file_index", "dataset_from_index"])
         for r in t.to_pylist():
-            r["length"] = lengths.get(r["episode_index"])
-            rows.append(r)
+            meta[r["episode_index"]] = r
+    files = {}
+    for r in meta.values():
+        files.setdefault((r["data/chunk_index"], r["data/file_index"]), []).append(r)
+    rows = []
+    cols = ["episode_index", "frame_index", "index", "is_episode_successful", "collector_id"] + [c for _, c in CAMS]
+    for (c, f), eps in sorted(files.items()):
+        p = root / "data" / f"chunk-{c:03d}" / f"file-{f:03d}.parquet"
+        t = pq.read_table(p, columns=cols)
+        t = t.filter(pc.is_in(t["index"], pa.array([r["dataset_from_index"] for r in eps], pa.int64())))
+        for r in t.to_pylist():
+            m = meta.get(r["episode_index"])
+            if m is None or r["index"] != m["dataset_from_index"] or r["frame_index"] != 0:
+                continue
+            if r["is_episode_successful"] is False:
+                r["length"] = m["length"]
+                rows.append(r)
     return rows
 
 
@@ -132,13 +161,14 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch")
     f.add_argument("--out", required=True)
+    f.add_argument("--threads", type=int, default=1, help="downloads at once")
     b = sub.add_parser("build")
     b.add_argument("--droid", required=True, help="the lerobot/droid_1.0.1 folder (meta/ and data/ are enough)")
     b.add_argument("--meta", required=True, help="the folder of failure metadata JSONs (fetch)")
     b.add_argument("--out", required=True)
     a = ap.parse_args()
     if a.cmd == "fetch":
-        print(f"fetched {fetch(Path(a.out).expanduser())} metadata files", flush=True)
+        print(f"fetched {fetch(Path(a.out).expanduser(), threads=a.threads)} metadata files", flush=True)
     else:
         st = build(Path(a.droid).expanduser(), Path(a.meta).expanduser(), Path(a.out).expanduser())
         print(json.dumps(dict(st)), flush=True)

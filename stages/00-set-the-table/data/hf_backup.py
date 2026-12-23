@@ -13,6 +13,7 @@ which, and why).
   uv run stages/00-set-the-table/data/hf_backup.py plan                  # what a sync would do
   uv run stages/00-set-the-table/data/hf_backup.py sync                  # every set that exists
   uv run stages/00-set-the-table/data/hf_backup.py sync --sets bridge-frames,bridge-latents
+  uv run stages/00-set-the-table/data/hf_backup.py sync --sets v2-droid --large-gb 10   # commits of 10 GB
   uv run stages/00-set-the-table/data/hf_backup.py verify                # file counts and bytes
   uv run stages/00-set-the-table/data/hf_backup.py coverage              # files no set holds
   uv run stages/00-set-the-table/data/hf_backup.py quota                 # private storage in use
@@ -255,6 +256,134 @@ SETS: list[Set] = [
         [Part("datasets/bridge_objects")], "other",
         "open-π1: Bridge object data (private)", "Object data for Bridge frames.",
         f"See [docs/data.md]({DATA_DOC}).", "Bridge frames: CC BY 4.0.", optional=True),
+]
+
+
+# ---------- v2 robot stores (stages/06-v2-data) ----------
+V2_CODE = f"{GH}/blob/main/stages/06-v2-data"
+V2_EXCLUDE = ["meta/plan.json"]        # the packing plan: box paths, rebuilt by pack_v2.py
+
+
+def v2_store(name: str, licence: str, title: str, what: str, credits: str) -> Set:
+    """A packed v2 store (datasets/v2/<name>), public: its source allows redistribution with credit."""
+    return Set(f"v2-{name.replace('_', '-')}", False, f"its source's licence ({licence}) allows redistribution with credit",
+               [Part(f"datasets/v2/{name}", exclude=V2_EXCLUDE)], licence, f"open-π1: v2 robot store, {title}",
+               what + " Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frames/`), with state and action in "
+               "the shared 7 slots, the JPEG offsets and pixel spread (`data/`), the episode table, layout and "
+               "normalisation statistics (`meta/`) and the per-shard build reports (`reports/`).",
+               f"[`pack_v2.py`]({V2_CODE}/pack_v2.py) with the rules of [`tier1.py`]({V2_CODE}/tier1.py), then "
+               f"[`stats_v2.py`]({V2_CODE}/stats_v2.py).", credits, optional=True)
+
+
+SETS += [
+    v2_store("molmoact_household", "apache-2.0", "MolmoAct Household",
+             "Ai2's MolmoAct Household set (single Franka arm in homes), every episode, the operator's task first and "
+             "Ai2's per-episode annotation as a second phrasing.",
+             "MolmoAct Dataset (Ai2; Lee, Duan, Fang et al., 2025, arXiv 2508.07917), CC BY 4.0, read from the Apache-2.0 "
+             "copy `allenai/MolmoAct2-MolmoAct-Dataset-Household`. Please cite MolmoAct."),
+    v2_store("molmoact_tabletop", "apache-2.0", "MolmoAct Tabletop",
+             "Ai2's MolmoAct Tabletop set (single Franka arm), every episode.",
+             "MolmoAct Dataset (Ai2; Lee, Duan, Fang et al., 2025, arXiv 2508.07917), CC BY 4.0, read from the Apache-2.0 "
+             "copy `allenai/MolmoAct2-MolmoAct-Dataset-Tabletop`. Please cite MolmoAct."),
+    v2_store("fmb", "cc-by-4.0", "FMB multi-stage pick and insert",
+             "The multi-stage clips of FMB (a Franka picks an object and inserts it into a board); the insert-only "
+             "clips are left out.",
+             "FMB (Luo, Xu, Liu, Tan, Lin, Wu, Abbeel, Levine, 2024, arXiv 2401.08553), CC BY 4.0, read from the Open "
+             "X-Embodiment copy `IPEC-COMMUNITY/fmb_dataset_lerobot`. Please cite FMB."),
+    v2_store("hydra", "mit", "Stanford Hydra",
+             "Stanford HYDRA's 570 long kitchen episodes (coffee, dishes, toast) on a Franka.",
+             "HYDRA (Belkhale, Cui, Sadigh, 2023, arXiv 2306.17237), MIT, read from "
+             "`IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`. Please cite HYDRA."),
+    v2_store("armnetbench", "apache-2.0", "ArmnetBench wins (SO-101)",
+             "The episodes of ArmnetBench v0.1 that human evaluators judged successful: teleoperation and successful "
+             "policy rollouts on SO-101 arms.",
+             "ArmnetBench v0.1 (armnet.dev, `armnet/armnetbench_v01_lerobot_so101`), Apache-2.0."),
+    v2_store("armnetbench_fail", "apache-2.0", "ArmnetBench failures (SO-101, value only)",
+             "The ArmnetBench v0.1 policy rollouts that human evaluators judged failed, for the value expert only.",
+             "ArmnetBench v0.1 (armnet.dev, `armnet/armnetbench_v01_lerobot_so101`), Apache-2.0."),
+    v2_store("roboarena_fail", "mit", "RoboArena failures (DROID platform, value only)",
+             "RoboArena policy rollouts that the evaluator scored as failed (binary success 0), for the value expert "
+             "only. Only the instruction, binary and partial success, preference, duration and policy name are kept "
+             "of the session metadata; evaluator names, locations, timestamps and feedback are dropped.",
+             "RoboArena (Atreya, Pertsch et al., 2025, arXiv 2506.18123), snapshot of 17 July 2026 "
+             "(`RoboArena/DataDump_07-17-2026`), MIT. Please cite RoboArena."),
+    Set("v2-so100-relabels", False, "Ai2's annotations are Apache-2.0; the table holds only episode keys and text",
+        [Part("datasets/v2/so100_v1/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"]),
+         Part("datasets/v2/so100_v2/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"])],
+        "apache-2.0", "open-π1: SO-100/101 community episode tables with Ai2's relabels",
+        "The episode tables of our packed community SO-100/101 stores after relabelling (`episodes.parquet`), the "
+        "tables before it (`episodes.orig.parquet`) and the counts (`relabel.json`). Text and episode keys only; "
+        "the frames are not here.",
+        f"[`relabel_so100.py`]({V2_CODE}/relabel_so100.py).",
+        "Instructions from `allenai/MolmoAct2-SO100_101-Dataset` (Apache-2.0); the episodes come from the community "
+        "sets of `HuggingFaceVLA/community_dataset_v1` and `_v2`, each under its own repository's licence "
+        "(apache-2.0 for every set we keep).", optional=True),
+]
+
+
+# The core v2 stores (stages/06-v2-data/README.md), public like the Tier-1 ones: each source allows
+# redistribution with credit (the community sets: every kept set states apache-2.0, so100_manifest.csv).
+# soar_fail never: it states no licence (NOT_BACKED_UP).
+def _core_store(name: str, licence: str, title: str, what: str, credits: str) -> Set:
+    s = v2_store(name, licence, title, what, credits)
+    s.built = (f"Decoded once from the source's videos by [`pack_v2.py`]({V2_CODE}/pack_v2.py) (state and action "
+               f"converted by [`convert.py`]({V2_CODE}/convert.py)), then [`stats_v2.py`]({V2_CODE}/stats_v2.py). "
+               "These are processed frames and tables, not the original recordings.")
+    return s
+
+
+OXE = "Open X-Embodiment (Open X-Embodiment Collaboration, 2023, arXiv 2310.08864)"
+SETS += [
+    _core_store("droid", "cc-by-4.0", "DROID successes (Franka)",
+                "The successful episodes of DROID 1.0.1 that carry an instruction, one external camera "
+                "(`exterior_1_left`).",
+                "DROID (Khazatsky, Pertsch et al., 2024, arXiv 2403.12945), CC BY 4.0, read from `lerobot/droid_1.0.1`. "
+                "Please cite DROID."),
+    _core_store("droid_fail", "cc-by-4.0", "DROID failures (Franka, value only)",
+                "The episodes of DROID 1.0.1 marked unsuccessful, with the instruction the operator typed, one "
+                "external camera (`exterior_1_left`), for the value expert only.",
+                "DROID (Khazatsky, Pertsch et al., 2024, arXiv 2403.12945), CC BY 4.0, read from `lerobot/droid_1.0.1`. "
+                "Please cite DROID."),
+    _core_store("fractal", "cc-by-4.0", "Fractal / RT-1 (Google robot)",
+                "The RT-1 robot data (Fractal), every episode with an instruction, the main camera.",
+                f"RT-1 (Brohan et al., 2022, arXiv 2212.06817), CC BY 4.0, from the {OXE} copy "
+                "`IPEC-COMMUNITY/fractal20220817_data_lerobot`. Please cite RT-1 and Open X-Embodiment."),
+    _core_store("bc_z", "cc-by-4.0", "BC-Z (Google robot)",
+                "The BC-Z robot data, every episode with an instruction, the main camera.",
+                f"BC-Z (Jang et al., 2021, arXiv 2202.02005), CC BY 4.0, from the {OXE} copy `IPEC-COMMUNITY/bc_z_lerobot`. "
+                "Please cite BC-Z and Open X-Embodiment."),
+    _core_store("taco_play", "cc-by-4.0", "TACO Play (Franka)",
+                "The TACO Play robot data, every episode with an instruction, the static camera (`rgb_static`).",
+                f"TACO Play (Rosete-Beas, Mees et al., 2022; Mees, Borja-Diaz, Burgard, 2023), CC BY 4.0, from the {OXE} "
+                "copy `IPEC-COMMUNITY/taco_play_lerobot`. Please cite TACO Play and Open X-Embodiment."),
+    _core_store("so100_v1", "apache-2.0", "SO-100/101 community sets, aggregation v1",
+                "The community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v1` that we keep "
+                "(`stages/06-v2-data/so100_manifest.csv`: every one states apache-2.0), one scene camera per set.",
+                "The LeRobot community uploaders of each set (listed per episode in `meta/episodes.parquet`), each "
+                "under its own repository's apache-2.0 licence, aggregated by `HuggingFaceVLA/community_dataset_v1`."),
+    _core_store("so100_v2", "apache-2.0", "SO-100/101 community sets, aggregation v2",
+                "The community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v2` that we keep "
+                "(`stages/06-v2-data/so100_manifest.csv`: every one states apache-2.0), one scene camera per set.",
+                "The LeRobot community uploaders of each set (listed per episode in `meta/episodes.parquet`), each "
+                "under its own repository's apache-2.0 licence, aggregated by `HuggingFaceVLA/community_dataset_v2`."),
+]
+# A store's optional wrist sidecar (datasets/v2/<name>/wrist/, stages/06-v2-data/droid_wrist.py) goes to a
+# repository of its own, so a run without the wrist view downloads only the external frames.
+for _s in SETS:
+    if _s.name in ("v2-droid", "v2-droid-fail"):
+        _s.parts[0].exclude = _s.parts[0].exclude + ["wrist/*"]
+SETS += [
+    Set(f"v2-{n.replace('_', '-')}-wrist", False, "DROID is CC BY 4.0, which allows redistribution with credit",
+        [Part(f"datasets/v2/{n}/wrist")], "cc-by-4.0", f"open-π1: v2 robot store, {t}, wrist camera sidecar",
+        "The wrist camera (`wrist_left`) of the packed DROID store, row for row: `wrist/shard-XXXX.parquet` has one "
+        "row per row of the store's `data/shard-XXXX.parquet` (episode, row, wrist_offset, wrist_size, wrist_std; "
+        "offset -1 and size 0 where the wrist frame is missing) and `wrist/shard-XXXX.tar` the 256 × 256 JPEG "
+        "frames (quality 90, 4:4:4), the same 5 Hz moments as the external frames.",
+        f"[`droid_wrist.py`]({V2_CODE}/droid_wrist.py) on Modal CPUs, from `lerobot/droid_1.0.1`. These are processed "
+        "frames, not the original recordings. Use it with the external store of the same name.",
+        "DROID (Khazatsky, Pertsch et al., 2024, arXiv 2403.12945), CC BY 4.0, read from `lerobot/droid_1.0.1`. "
+        "Please cite DROID.", optional=True)
+    for n, t in (("droid", "DROID successes"), ("droid_fail", "DROID failures"))
 ]
 BY_NAME = {s.name: s for s in SETS}
 # Files no set holds, on purpose: model weights (on the Hub at pinned revisions), the group-F raw
@@ -575,6 +704,7 @@ def cmd_sync(api, sets, root, args):
             if not s.private and info.private:
                 say("note: the repository is private; the set could be public")
             stage = STAGE_DIR / s.name
+            large = args.large_gb is not None and nb > args.large_gb * 1e9
             if stage.exists():
                 shutil.rmtree(stage)
             stage.mkdir(parents=True)
@@ -588,8 +718,23 @@ def cmd_sync(api, sets, root, args):
             if s.own_card:
                 (stage / "README.md").write_text(c)
             t0 = time.time()
-            api.upload_folder(repo_id=s.repo, repo_type="dataset", folder_path=stage,
-                              commit_message=f"Sync {len(todo)} files")
+            # One commit of everything, or (--large-gb) one commit per batch of about that many GB, one
+            # after the other: a stopped sync then resumes from the batches already on the Hub.
+            batches, cur, cb = [], [], 0
+            for rel in todo:
+                cur.append(rel)
+                cb += loc[rel][0]
+                if large and cb >= args.large_gb * 1e9:
+                    batches.append(cur)
+                    cur, cb = [], 0
+            batches.append(cur + (["README.md"] if s.own_card else []))
+            for i, batch in enumerate(batches):
+                if len(batches) > 1:
+                    say(f"batch {i + 1} of {len(batches)}: {len(batch)} files, "
+                        f"{sum(loc[r][0] for r in batch if r in loc)/1e9:.2f} GB")
+                api.upload_folder(repo_id=s.repo, repo_type="dataset", folder_path=stage,
+                                  allow_patterns=batch if len(batches) > 1 else None,
+                                  commit_message=f"Sync {len(batch)} files" + (f" ({i + 1}/{len(batches)})" if len(batches) > 1 else ""))
             dt = time.time() - t0
             say(f"uploaded {nb/1e9:.2f} GB in {dt/60:.1f} min ({nb/max(dt,1)/1e6:.0f} MB/s)")
             for rel in loc:
@@ -681,6 +826,8 @@ def main():
     ap.add_argument("--rehash", action="store_true", help="send every file; the Hub deduplicates")
     ap.add_argument("--private-limit-gb", type=float, default=float(os.environ.get("OPI_HF_PRIVATE_GB", 100)) * 0.97)
     ap.add_argument("--report", default=None, help="verify: write the JSON report here")
+    ap.add_argument("--large-gb", type=float, default=None,
+                    help="sync: send a bigger set in commits of about this many GB, one after the other (resumable)")
     args = ap.parse_args()
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     from huggingface_hub import HfApi
