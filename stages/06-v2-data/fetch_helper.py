@@ -30,6 +30,10 @@ def includes(name: str) -> list[str]:
         return ["meta/*", "data/*", f"videos/*/{src.camera}/*"]
     if src.kind == "lerobot_v3":
         return ["meta/*", "data/*", f"videos/{src.camera}/*"]
+    if src.kind == "tier1_v2" and not src.raw_from:
+        return ["meta/*", "data/*", f"videos/*/{src.camera}/*"]
+    if src.kind == "tier1_v3" and not src.raw_from:
+        return ["meta/*", "data/*", f"videos/{src.camera}/*"]
     if src.kind == "community":
         out = []
         for r in manifest_rows(name):

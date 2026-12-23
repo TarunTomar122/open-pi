@@ -20,7 +20,7 @@ Output: $OPI_DATA/datasets/v2/<source>/
   meta/info.json             the source's layout, embodiment, rate, masks (finalize)
 Statistics come after, from stats_v2.py.
 
-Episodes kept: every episode with an instruction; for DROID only those marked successful, and for
+Episodes kept: every episode with an instruction (the Tier-1 sets: tier1.py's rules); for DROID only those marked successful, and for
 droid_fail (from the same download) only those marked failed, tagged success False for the value
 expert (docs/pilots/2026-12-21-real-failures.md). soar_fail reads SOAR's RLDS failure split
 (soar.py). DROID's collector and building fields are never read. Split: 2% of episodes go to `val` by a hash of their
@@ -60,6 +60,7 @@ from sources import (ACT_DIM, CHUNK, EMBODIMENTS, IMAGE_SIZE, MODEL_HZ, PAST_SEC
 
 FORMAT = "open-pi v2 frame store 1"
 SHARD_FRAMES = 40_000            # stored frames per shard, about 0.8 GB of JPEG
+TIER1_KINDS = ("tier1_v2", "tier1_v3", "roboarena")      # tier1.py's sources
 VAL_PERCENT = 2
 DROID_TEXT = ["language_instruction", "language_instruction_2", "language_instruction_3"]
 
@@ -110,6 +111,9 @@ def load_task_map(path: str | None) -> dict[int, str]:
     return {int(r["episode_index"]): r["task"] for r in rows if r.get("kind", "free") == "free"}
 
 
+LAST_REPORT: dict = {}           # what tier1.list_units left out and why (kept in plan.json)
+
+
 # droid_task_map.py's kinds: the operator's own text ("free") is used, the rest never is. Any other kind
 # is refused above until the success side of a relabelling exists.
 TASK_KINDS = {"free", "category", "unusable", "none"}
@@ -121,6 +125,13 @@ def list_units(src, raw: Path, max_episodes: int | None, task_map: dict | None =
     for DROID episodes without one; keep_unlabelled: pack a value-only DROID episode with no instruction
     at all (empty text; tests only, since V would learn "no instruction = failure")."""
     task_map = task_map or {}
+    if src.kind in TIER1_KINDS:
+        import tier1
+        units, report = tier1.list_units(src, raw, max_episodes)
+        print(f"{src.name}: {len(units)} episodes to pack; " + json.dumps(report), flush=True)
+        LAST_REPORT.clear()
+        LAST_REPORT.update(report)
+        return _finish_units(src, units)
     if src.kind == "soar_rlds":
         import soar
         units = soar.list_units(src, raw, max_episodes)
@@ -189,7 +200,7 @@ def make_plan(src, raw: Path, out: Path, max_episodes: int | None, task_map: dic
     if path.exists():
         plan = json.load(open(path))
         stale = [u["set"] for s in plan["shards"] for u in s
-                 if u.get("camera", src.camera) != set_camera(src, u["set"])]
+                 if src.kind == "community" and u.get("camera", src.camera) != set_camera(src, u["set"])]
         if stale:
             raise SystemExit(f"{path}: the camera of {len(stale)} episodes (first: {stale[0] or src.name}) differs "
                              "from the manifest's; delete the store and pack again")
@@ -208,7 +219,8 @@ def make_plan(src, raw: Path, out: Path, max_episodes: int | None, task_map: dic
     if cur:
         shards.append(cur)
     plan = dict(format=FORMAT, source=src.name, repo=src.repo, revision=src.revision, max_episodes=max_episodes,
-                task_map=len(task_map or {}), keep_unlabelled=keep_unlabelled, episodes=len(units), shards=shards)
+                task_map=len(task_map or {}), keep_unlabelled=keep_unlabelled, episodes=len(units), shards=shards,
+                report=dict(LAST_REPORT) if src.kind in TIER1_KINDS else {})
     atomic_write_json(path, plan)
     return plan
 
@@ -220,6 +232,9 @@ def pack_episode(job):
     if src.kind == "soar_rlds":
         import soar
         return soar.pack_episode(src, u)
+    if src.kind in TIER1_KINDS:
+        import tier1
+        return tier1.pack_episode(src, u)
     ds = LeRobotSet(u["root"], cameras=(u.get("camera", src.camera),))
     ep, step, L = u["src_episode"], u["step"], u["length"]
     try:
@@ -354,19 +369,24 @@ def finalize(src, out: Path, plan: dict):
                              src_episode=u["src_episode"], length=u["length"],
                              fps=u["fps"], step=u["step"], n_rows=n, shard=k, split=u["split"],
                              stats_key=u["stats_key"], instruction=u["instructions"][0],
-                             instructions=u["instructions"], success=bool(u.get("success", True))))
+                             instructions=u["instructions"], success=bool(u.get("success", True)),
+                             **u.get("extra", {})))
     write_parquet(pa.Table.from_pylist(rows), out / "meta" / "episodes.parquet")
     bad = sum(len(r["bad_episodes"]) for r in reports)
     frames = sum(r["frames"] for r in reports)
     info = dict(format=FORMAT, source=src.name, repo=src.repo, revision=src.revision, licence=src.licence,
                 embodiment=src.embodiment, embodiment_id=EMBODIMENTS[src.embodiment],
-                camera=src.camera if src.kind != "community" else "per set (episodes.parquet)",
+                camera=src.camera if src.kind not in ("community", "roboarena") else "per set or episode (episodes.parquet)",
                 action=src.action, horizon=src.horizon, model_hz=MODEL_HZ, chunk=CHUNK, past_seconds=PAST_SECONDS,
                 image_size=IMAGE_SIZE, jpeg_quality=JPEG_QUALITY, jpeg_subsampling=JPEG_SUBSAMPLING,
                 dim_mask=convert.DIM_MASK[src.embodiment], state_angles=convert.STATE_ANGLES[src.embodiment],
                 gripper_action=convert.GRIPPER_ACTION[src.embodiment], gripper_state=convert.GRIPPER_STATE[src.embodiment],
                 role=src.role, family=src.key_family, stats_from=src.stats_from, redistribute=src.redistribute,
                 attribution=src.attribution, failures=sum(1 for r in rows if not r["success"]),
+                source_fps=sorted({float(r["fps"]) for r in rows}), steps=sorted({int(r["step"]) for r in rows}),
+                hours_native=round(sum(r["length"] / float(r["fps"]) for r in rows) / 3600, 2),
+                hours_grid=round(sum(r["n_rows"] * r["step"] / float(r["fps"]) for r in rows) / 3600, 2),
+                plan_report=plan.get("report", {}),
                 episodes=len(rows), frames=frames, bad_episodes=bad, shards=len(plan["shards"]),
                 jpeg_gb=round(sum(r["jpeg_bytes"] for r in reports) / 1e9, 2),
                 frames_std_below_2=sum(r["frames_std_below_2"] for r in reports),

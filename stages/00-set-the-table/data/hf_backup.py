@@ -256,6 +256,68 @@ SETS: list[Set] = [
         "open-π1: Bridge object data (private)", "Object data for Bridge frames.",
         f"See [docs/data.md]({DATA_DOC}).", "Bridge frames: CC BY 4.0.", optional=True),
 ]
+
+
+# ---------- v2 robot stores (stages/06-v2-data) ----------
+V2_CODE = f"{GH}/blob/main/stages/06-v2-data"
+V2_EXCLUDE = ["meta/plan.json"]        # the packing plan: box paths, rebuilt by pack_v2.py
+
+
+def v2_store(name: str, licence: str, title: str, what: str, credits: str) -> Set:
+    """A packed v2 store (datasets/v2/<name>), public: its source allows redistribution with credit."""
+    return Set(f"v2-{name.replace('_', '-')}", False, f"its source's licence ({licence}) allows redistribution with credit",
+               [Part(f"datasets/v2/{name}", exclude=V2_EXCLUDE)], licence, f"open-π1: v2 robot store, {title}",
+               what + " Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frames/`), with state and action in "
+               "the shared 7 slots, the JPEG offsets and pixel spread (`data/`), the episode table, layout and "
+               "normalisation statistics (`meta/`) and the per-shard build reports (`reports/`).",
+               f"[`pack_v2.py`]({V2_CODE}/pack_v2.py) with the rules of [`tier1.py`]({V2_CODE}/tier1.py), then "
+               f"[`stats_v2.py`]({V2_CODE}/stats_v2.py).", credits, optional=True)
+
+
+SETS += [
+    v2_store("molmoact_household", "apache-2.0", "MolmoAct Household",
+             "Ai2's MolmoAct Household set (single Franka arm in homes), every episode, the operator's task first and "
+             "Ai2's per-episode annotation as a second phrasing.",
+             "MolmoAct Dataset (Ai2; Lee, Duan, Fang et al., 2025, arXiv 2508.07917), CC BY 4.0, read from the Apache-2.0 "
+             "copy `allenai/MolmoAct2-MolmoAct-Dataset-Household`. Please cite MolmoAct."),
+    v2_store("molmoact_tabletop", "apache-2.0", "MolmoAct Tabletop",
+             "Ai2's MolmoAct Tabletop set (single Franka arm), every episode.",
+             "MolmoAct Dataset (Ai2; Lee, Duan, Fang et al., 2025, arXiv 2508.07917), CC BY 4.0, read from the Apache-2.0 "
+             "copy `allenai/MolmoAct2-MolmoAct-Dataset-Tabletop`. Please cite MolmoAct."),
+    v2_store("fmb", "cc-by-4.0", "FMB multi-stage pick and insert",
+             "The multi-stage clips of FMB (a Franka picks an object and inserts it into a board); the insert-only "
+             "clips are left out.",
+             "FMB (Luo, Xu, Liu, Tan, Lin, Wu, Abbeel, Levine, 2024, arXiv 2401.08553), CC BY 4.0, read from the Open "
+             "X-Embodiment copy `IPEC-COMMUNITY/fmb_dataset_lerobot`. Please cite FMB."),
+    v2_store("hydra", "mit", "Stanford Hydra",
+             "Stanford HYDRA's 570 long kitchen episodes (coffee, dishes, toast) on a Franka.",
+             "HYDRA (Belkhale, Cui, Sadigh, 2023, arXiv 2306.17237), MIT, read from "
+             "`IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`. Please cite HYDRA."),
+    v2_store("armnetbench", "apache-2.0", "ArmnetBench wins (SO-101)",
+             "The episodes of ArmnetBench v0.1 that human evaluators judged successful: teleoperation and successful "
+             "policy rollouts on SO-101 arms.",
+             "ArmnetBench v0.1 (armnet.dev, `armnet/armnetbench_v01_lerobot_so101`), Apache-2.0."),
+    v2_store("armnetbench_fail", "apache-2.0", "ArmnetBench failures (SO-101, value only)",
+             "The ArmnetBench v0.1 policy rollouts that human evaluators judged failed, for the value expert only.",
+             "ArmnetBench v0.1 (armnet.dev, `armnet/armnetbench_v01_lerobot_so101`), Apache-2.0."),
+    v2_store("roboarena_fail", "mit", "RoboArena failures (DROID platform, value only)",
+             "RoboArena policy rollouts that the evaluator scored as failed (binary success 0), for the value expert "
+             "only. Only the instruction, binary and partial success, preference, duration and policy name are kept "
+             "of the session metadata; evaluator names, locations, timestamps and feedback are dropped.",
+             "RoboArena (Atreya, Pertsch et al., 2025, arXiv 2506.18123), snapshot of 17 July 2026 "
+             "(`RoboArena/DataDump_07-17-2026`), MIT. Please cite RoboArena."),
+    Set("v2-so100-relabels", False, "Ai2's annotations are Apache-2.0; the table holds only episode keys and text",
+        [Part("datasets/v2/so100_v1/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"]),
+         Part("datasets/v2/so100_v2/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"])],
+        "apache-2.0", "open-π1: SO-100/101 community episode tables with Ai2's relabels",
+        "The episode tables of our packed community SO-100/101 stores after relabelling (`episodes.parquet`), the "
+        "tables before it (`episodes.orig.parquet`) and the counts (`relabel.json`). Text and episode keys only; "
+        "the frames are not here.",
+        f"[`relabel_so100.py`]({V2_CODE}/relabel_so100.py).",
+        "Instructions from `allenai/MolmoAct2-SO100_101-Dataset` (Apache-2.0); the episodes come from the community "
+        "sets of `HuggingFaceVLA/community_dataset_v1` and `_v2`, each under its own repository's licence "
+        "(apache-2.0 for every set we keep).", optional=True),
+]
 BY_NAME = {s.name: s for s in SETS}
 # Files no set holds, on purpose: model weights (on the Hub at pinned revisions), the group-F raw
 # downloads (about 100 GB, more than the private limit allows; on the Hub at pinned revisions), the empty
