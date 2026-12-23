@@ -17,6 +17,9 @@ for x in d["sources"]:
     else:
         para[x["key"]] = 0.0
 
+# tries with a new Ai2 label, per community batch
+relab = {k: int((pd.read_parquet(OUT / f"{k}.parquet")["label_source"] == "molmoact2").sum()) for k in ("so100_v1", "so100_v2")}
+
 # reasoning chains: done / planned (status of the labelling job, 23 Dec 19:20 UTC; Bridge from progress.json)
 REASON = {"bridge": ["done", 14264, None], "droid": ["running", 3134, 5000], "fractal": ["running", 3205, 4000],
           "fmb": ["planned", None, None], "hydra": ["planned", None, None], "molmoact_household": ["planned", None, None],
@@ -38,7 +41,7 @@ for x in d["sources"]:
         "video": "stored" if k == "bridge" else "online",
         "reasoning": REASON.get(k, ["none", None, None]),
         "paraphrases": para.get(k, 0.0),
-        "relabelled": d["so100"]["label_source"].get("molmoact2", 0) if k in ("so100_v1", "so100_v2") else 0,
+        "relabelled": relab.get(k, 0),
         "outcome": "failure" if x["kind"] == "failure" else "success",
         "action": "joint positions" if so else "end-effector steps",
     }

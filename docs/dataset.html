@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1 · the v2 dataset</title>
-<meta name="description" content="What is in the open-π1 v2 training data: robots, tasks, objects, episode lengths, failures and sample frames.">
+<meta name="description" content="What is in the open-π1 v2 training data, and what is missing.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
@@ -13,45 +13,153 @@
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
 <link rel="stylesheet" href="assets/css/run.css?v=3">
 <style>
-.viz { --r1: #257de0; --r2: #f47230; --r3: #00b894; --r4: #f2a600; --grid: #ece9e1; --axis: #8a857b; --t1: #1a1a1a; --t2: #5f5a52; }
-.viz .card { background: #fffefb; border-radius: 12px; padding: 18px 20px 16px; margin-top: 18px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
-.viz .card h3 { font-family: var(--display); font-weight: 500; font-size: 21px; margin: 0 0 2px; }
-.viz .card .sub { color: var(--t2); font-size: 14.5px; margin: 0 0 10px; max-width: 760px; }
-.viz svg { display: block; width: 100%; height: auto; overflow: visible; }
-.viz svg text { font-family: "Source Sans 3", system-ui, sans-serif; fill: var(--t1); font-size: 12.5px; }
-.viz svg text.mut { fill: var(--t2); font-size: 11.5px; }
-.viz .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13.5px; color: var(--t2); margin: 4px 0 6px; }
-.viz .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
-.viz table.dt { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 6px; }
-.viz table.dt th { text-align: right; font-weight: 600; color: var(--t2); font-size: 12.5px; padding: 6px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
-.viz table.dt td { text-align: right; padding: 6px 8px; border-bottom: 1px solid #f3f0ea; font-variant-numeric: tabular-nums; }
-.viz table.dt th:first-child, .viz table.dt td:first-child { text-align: left; }
-.viz table.dt td.l { text-align: left; color: var(--t2); }
-.viz table.dt tr.fail td:first-child { font-style: italic; }
-.viz .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; }
-.viz .tw { overflow-x: auto; }
-.viz details { margin-top: 8px; font-size: 14px; color: var(--t2); }
-.viz details summary { cursor: pointer; }
-.viz .tip { position: fixed; pointer-events: none; background: #1f1d1a; color: #fbf9f4; font-size: 13px; line-height: 1.35; padding: 7px 10px; border-radius: 7px; max-width: 320px; z-index: 50; opacity: 0; transition: opacity .08s; }
-.viz .tip b { font-weight: 600; }
-.viz .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-.viz .grid2 > .card { margin-top: 0; }
-.viz .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.viz .chips span { background: #f4f1ea; border-radius: 999px; padding: 3px 10px; font-size: 13.5px; }
-.viz .chips span em { font-style: normal; color: var(--t2); font-size: 12px; margin-left: 4px; }
-.viz ul.quotes { list-style: none; padding: 0; margin: 8px 0 0; font-size: 14.5px; }
-.viz ul.quotes li { padding: 5px 0; border-bottom: 1px solid #f3f0ea; }
-.viz ul.quotes li .n { float: right; color: var(--t2); font-variant-numeric: tabular-nums; }
-.viz .gal { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; }
-.viz .gal figure { margin: 0; background: #fffefb; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
-.viz .gal img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; background: #ece9df; }
-.viz .gal figcaption { padding: 7px 9px 9px; font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 14.5px; line-height: 1.3; }
-.viz .gal figcaption b { display: block; font-family: var(--monof); font-style: normal; font-weight: 400; font-size: 10px; text-transform: uppercase; letter-spacing: .3px; color: #9a4a1f; margin-bottom: 2px; }
-.viz .galf { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.viz .galf button { font: inherit; font-size: 13.5px; border: 1px solid #ddd8cc; background: #fffefb; border-radius: 999px; padding: 3px 11px; cursor: pointer; }
-.viz .galf button[aria-pressed="true"] { background: #1f1d1a; color: #fbf9f4; border-color: #1f1d1a; }
-.viz .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); vertical-align: -2px; margin-right: 6px; }
-@media (max-width: 900px) { .viz .grid2 { grid-template-columns: 1fr; } .viz .gal { grid-template-columns: repeat(2, 1fr); } }
+#viz { --wx: #257de0; --fr: #f47230; --gr: #00b894; --so: #f2a600; --grid: #e2dfd5; --t1: #1a1a1a; --t2: #5f5a52; --bad: #c0392b; --calm: #bdb7a9; }
+#viz p { text-wrap: pretty; }
+#viz svg { display: block; overflow: visible; }
+#viz svg text { font-family: "Source Sans 3", system-ui, sans-serif; fill: var(--t1); font-size: 14px; }
+#viz svg text.mut { fill: var(--t2); font-size: 12.5px; }
+#viz svg text.b { font-weight: 600; }
+#viz svg text.note { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 17px; }
+#viz [data-rs] { transition: opacity .18s; }
+#viz[data-focus="wx"] [data-rs]:not([data-rs~="wx"]), #viz[data-focus="fr"] [data-rs]:not([data-rs~="fr"]),
+#viz[data-focus="gr"] [data-rs]:not([data-rs~="gr"]), #viz[data-focus="so"] [data-rs]:not([data-rs~="so"]) { opacity: .17; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; flex: none; }
+
+/* hero */
+.figs { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 14px 28px; margin: 34px 0 0; border-top: 1px solid #dcd9cf; border-bottom: 1px solid #dcd9cf; padding: 16px 0 14px; }
+.figs b { display: block; font-family: var(--display); font-weight: 400; font-size: 34px; line-height: 1.15; }
+.figs span { font-size: 15px; color: var(--t2); line-height: 1.35; display: block; }
+.bots { align-items: start; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 30px; }
+.bot { font: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; }
+.bot .mos { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; border-radius: 12px; overflow: hidden; background: #ece9df; }
+.bot .mos img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+.bot .bar { display: block; height: 5px; border-radius: 3px; margin: 10px 0 8px; transform-origin: left; transition: height .15s; }
+.bot:hover .bar { height: 8px; margin-bottom: 5px; }
+.bot b { display: block; font-family: var(--display); font-weight: 400; font-size: 23px; line-height: 1.2; }
+.bot span.t { display: block; font-size: 15.5px; line-height: 1.4; color: #3a3a3a; margin-top: 4px; }
+
+/* robot highlighter */
+.pick { position: sticky; top: 0; z-index: 20; background: #f5f4ef; border-bottom: 1px solid #dcd9cf; margin-top: 34px; }
+.pick .in { max-width: 1040px; margin: 0 auto; padding: 9px 24px; display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; min-height: 34px; }
+.pick .btns { display: flex; gap: 6px; }
+.pick button { font: inherit; font-size: 14.5px; line-height: 1.3; border: 1px solid #d3cfc3; background: #fffefb; border-radius: 999px; padding: 5px 12px; cursor: pointer; display: inline-flex; align-items: center; color: #1a1a1a; white-space: nowrap; }
+.pick button:hover { border-color: #8a857b; }
+.pick button[aria-pressed="true"] { background: #1f1d1a; color: #fbf9f4; border-color: #1f1d1a; }
+#viz button:focus-visible, #viz summary:focus-visible { outline: 2px solid #1f1d1a; outline-offset: 2px; }
+.pick #fact { font-size: 14.5px; color: var(--t2); }
+
+/* findings */
+section.find { padding-top: 92px; scroll-margin-top: 0; }
+section.find h2 { font-size: clamp(27px, 3.5vw, 37px); line-height: 1.17; max-width: 860px; text-wrap: balance; }
+section.find > p { max-width: 700px; margin-top: 14px; }
+.cap { display: block; font-size: 14.5px; line-height: 1.4; color: var(--t2); font-family: "Source Sans 3", sans-serif; }
+.fig { margin-top: 30px; }
+.ft { font-weight: 600; font-size: 16px; line-height: 1.35; margin: 0 0 2px; }
+.two { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 48px; margin-top: 30px; }
+.two > div { min-width: 0; }
+.two .fig, .two .draw { margin-top: 12px; }
+
+/* the test, as four slips of paper */
+.slips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 32px; align-items: stretch; }
+.slip { background: #fffefb; padding: 18px 18px 16px; box-shadow: 0 1px 2px rgba(0,0,0,.07), 0 8px 24px rgba(0,0,0,.05); display: flex; flex-direction: column; min-height: 360px; }
+.slip i { font-family: "Crimson Pro", Georgia, serif; font-size: 21px; line-height: 1.22; min-height: 2.5em; }
+.slip .big { font-family: var(--display); font-size: 48px; line-height: 1; margin: 12px 0 2px; }
+.slip small { font-size: 15px; line-height: 1.4; color: var(--t2); }
+.slip .d { margin-top: 12px; }
+.slip .par { margin-top: 12px; display: grid; gap: 14px; }
+.slip .par div { font-size: 14.5px; line-height: 1.35; color: #3a3a3a; }
+.slip .par b { font-weight: 600; color: #1a1a1a; }
+.slip.zero .big { color: var(--bad); }
+
+/* four ways to say it */
+.say { list-style: none; margin: 14px 0 0; padding: 0; }
+.say li { padding: 13px 0 13px 18px; position: relative; }
+.say li::before { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 5px; border-radius: 3px; background: var(--c); }
+.say q { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 25px; line-height: 1.2; display: block; quotes: "“" "”"; }
+.say span { font-size: 14.5px; color: var(--t2); }
+
+/* waffles */
+.wafs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 30px 24px; margin-top: 20px; }
+.waf b { display: block; font-weight: 600; font-size: 16px; line-height: 1.25; margin-bottom: 7px; }
+.waf .n { font-size: 14.5px; line-height: 1.35; color: var(--t2); margin-top: 7px; display: block; }
+.waf .n strong { color: #1a1a1a; font-weight: 600; }
+.waf svg { width: 100%; height: auto; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14.5px; color: #3a3a3a; margin-top: 18px; }
+
+/* relabel fan */
+.tabs2 { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 26px; }
+.tabs2 button { font: inherit; font-size: 15px; line-height: 1.3; text-align: left; border: 1px solid #d3cfc3; background: none; border-radius: 9px; padding: 6px 12px; cursor: pointer; color: #3a3a3a; }
+.tabs2 button[aria-pressed="true"] { background: #1f1d1a; color: #fbf9f4; border-color: #1f1d1a; }
+.fan { display: grid; grid-template-columns: 250px 130px minmax(0, 1fr); margin-top: 20px; position: relative; }
+.fan .old { align-self: center; font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 25px; line-height: 1.2; }
+.fan .old span { display: block; font-family: "Source Sans 3", sans-serif; font-style: normal; font-size: 14.5px; color: var(--t2); margin-top: 8px; }
+.fan ul { list-style: none; margin: 0; padding: 0; }
+.fan li { height: 38px; display: flex; align-items: center; gap: 10px; font-size: 16.5px; line-height: 1.25; }
+.fan li .c { flex: none; width: 30px; text-align: right; font-size: 13.5px; color: var(--t2); font-variant-numeric: tabular-nums; }
+.fan li.more { color: var(--t2); font-style: italic; }
+.cw { text-decoration: underline 3px; text-underline-offset: 4px; text-decoration-skip-ink: none; }
+
+/* gaps */
+.holes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin-top: 30px; }
+.holes b { display: block; font-family: var(--display); font-weight: 400; font-size: 27px; line-height: 1.2; text-wrap: balance; }
+.holes p { font-size: 16.5px; line-height: 1.5; margin: 6px 0 0; color: #1a1a1a; }
+
+/* set cards and tables */
+.sets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 24px 16px; margin-top: 26px; }
+.sc .ph { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: #e8e5db; }
+.sc .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
+.sc .ph img.on { opacity: 1; }
+.sc .ph .pips { position: absolute; left: 8px; right: 8px; bottom: 7px; display: flex; gap: 4px; }
+.sc .ph .pips i { flex: 1; height: 3px; border-radius: 2px; background: #ffffff70; }
+.sc .ph .pips i.on { background: #fff; }
+.sc .ph em { position: absolute; inset: auto 12px 12px; font-size: 14px; color: var(--t2); line-height: 1.35; }
+.sc b { display: block; font-weight: 600; font-size: 15.5px; line-height: 1.3; margin-top: 9px; }
+.sc .m { display: block; font-size: 14px; line-height: 1.4; color: var(--t2); }
+.sc .q { display: block; font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 15.5px; line-height: 1.25; margin-top: 3px; min-height: 2.5em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.ref { margin-top: 34px; border-top: 1px solid #dcd9cf; }
+.ref details { border-bottom: 1px solid #dcd9cf; }
+.ref summary { cursor: pointer; font-family: var(--display); font-size: 22px; padding: 13px 0; list-style: none; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+.ref summary::-webkit-details-marker { display: none; }
+.ref summary::after { content: "+"; font-size: 24px; color: var(--t2); }
+.ref details[open] summary::after { content: "–"; }
+.ref details > p { font-size: 16.5px; margin: 0 0 12px; max-width: 760px; }
+.ref .tw { overflow-x: auto; padding-bottom: 22px; }
+.ref table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.ref th { text-align: right; font-weight: 600; color: var(--t2); font-size: 13px; padding: 7px 9px; border-bottom: 1px solid #d3cfc3; vertical-align: bottom; }
+.ref td { text-align: right; padding: 7px 9px; border-bottom: 1px solid #e8e5db; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ref .l { text-align: left; } .ref th:first-child, .ref td:first-child { padding-left: 0; }
+.ref td.no { color: #77715f; } .ref tr.fail td:first-child { font-style: italic; }
+
+.tip { position: fixed; pointer-events: none; background: #1f1d1a; color: #fbf9f4; font-size: 14px; line-height: 1.4; padding: 8px 12px; border-radius: 8px; max-width: 300px; z-index: 50; opacity: 0; left: 0; top: 0; transition: opacity .08s; }
+.tip b { display: block; font-weight: 600; }
+.tip span { display: flex; align-items: center; }
+
+@media (max-width: 900px) {
+  .bots, .slips { grid-template-columns: repeat(2, 1fr); }
+  .two { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+  .wafs { grid-template-columns: repeat(4, 1fr); }
+  .sets { grid-template-columns: repeat(3, 1fr); }
+  .slip { min-height: 0; }
+  .fan { grid-template-columns: minmax(0, 1fr); } .fan svg { display: none !important; }
+  .fan .old { padding-bottom: 12px; }
+  .fan ul { border-left: 2px solid var(--so); padding-left: 10px; margin-left: 8px; }
+  .fan li { height: auto; padding: 6px 0; align-items: baseline; font-size: 16px; } .fan li .c { width: 24px; }
+}
+@media (max-width: 640px) {
+  .figs { grid-template-columns: 1fr 1fr; justify-content: stretch; }
+  .figs b { font-size: 28px; }
+  .bots { gap: 22px 14px; } .bot b { font-size: 21px; } .bot span.t { font-size: 14.5px; }
+  .pick .in { padding: 8px 12px; } .pick .btns { gap: 4px; width: 100%; justify-content: space-between; }
+  .pick button { padding: 6px 8px; font-size: 13px; } .pick .dot { width: 8px; height: 8px; margin-right: 5px; } .pick #fact { font-size: 13.5px; line-height: 1.35; }
+  section.find { padding-top: 68px; scroll-margin-top: 24px; }
+  .slips { grid-template-columns: 1fr; gap: 14px; } .slip i { min-height: 0; }
+  .wafs { grid-template-columns: repeat(2, 1fr); gap: 26px 20px; }
+  .say q { font-size: 22px; }
+  .holes { grid-template-columns: 1fr; gap: 26px; }
+  .sets { grid-template-columns: repeat(2, 1fr); }
+  .ref summary { font-size: 20px; }
+}
+@media (prefers-reduced-motion: reduce) { #viz * { transition: none !important; } }
 </style>
 </head>
 <body class="runpage">
@@ -59,20 +167,17 @@
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul id="toc">
-    <li><a href="#overview">Overview</a></li>
-    <li><a href="#robots">The robots</a></li>
-    <li class="s"><a href="#arms">One arm or two</a></li>
-    <li class="s"><a href="#sets">All the sets</a></li>
-    <li class="s"><a href="#layers">What each set carries</a></li>
-    <li><a href="#tasks">What they do</a></li>
-    <li class="s"><a href="#objects">What they touch</a></li>
-    <li class="s"><a href="#phrasing">How tasks are written</a></li>
-    <li><a href="#time">How long it takes</a></li>
-    <li><a href="#failures">Failures</a></li>
-    <li><a href="#community">Community SO-100</a></li>
-    <li><a href="#grounding">Beyond robot episodes</a></li>
-    <li><a href="#frames">Sample frames</a></li>
-    <li><a href="#method">How we counted</a></li>
+    <li><a href="#overview">The four robots</a></li>
+    <li><a href="#repeats">Repeated tasks</a></li>
+    <li><a href="#test">Our four test tasks</a></li>
+    <li><a href="#objects">Shared objects</a></li>
+    <li><a href="#sentences">Shared instructions</a></li>
+    <li><a href="#skills">Skills</a></li>
+    <li><a href="#time">Short plans, long tasks</a></li>
+    <li><a href="#failures">Failed attempts</a></li>
+    <li><a href="#relabel">Better instructions</a></li>
+    <li><a href="#holes">What is missing</a></li>
+    <li><a href="#sets">All the sets</a></li>
   </ul></nav>
 </aside>
 
@@ -84,128 +189,96 @@
   </nav>
   <header id="overview">
     <p class="kicker">Data · v2</p>
-    <h1 class="title">What is in the v2 dataset</h1>
-    <p class="lede" id="lede">The second version of open-π1 trains on many robots, not just one. This page looks inside that data: which robots, what they do, what they touch, how long each try takes and where they fail.</p>
+    <h1 class="title">What our model learns from</h1>
+    <p class="lede">open-π1 is one AI model that controls robot arms. It learns from recordings of four kinds of arm. Each recording shows one robot doing one task, usually with a short instruction like “open the drawer”. This page shows what the model sees a lot, and what is missing.</p>
     <p class="fallback" id="loading">Loading the numbers. This page needs JavaScript; the raw numbers are in <a href="dataset.json">dataset.json</a>.</p>
   </header>
 </div>
 
-<div class="viz" id="viz" hidden>
-  <div class="wide"><div id="tiles" class="dcards c4 tiles"></div></div>
+<div id="viz" hidden>
+  <div class="wrap">
+    <div class="figs" id="figs"></div>
+    <div class="bots" id="bots"></div>
+  </div>
+
+  <div class="pick"><div class="in"><div class="btns" id="pick" role="group" aria-label="Highlight one robot in every chart"></div><span id="fact" aria-live="polite"></span></div></div>
 
   <div class="wrap">
-    <section class="part" id="robots">
-      <h2>The robots</h2>
-      <p id="robots-p"></p>
-      <div class="card"><h3>How much data each robot type has, and how often training sees it</h3>
-        <p class="sub">The share of all recorded hours, next to the share of training draws in the main mix. The mix boosts the WidowX, since the simulator tests run on it, and draws less on the Google robot's very repetitive tasks.</p>
-        <div class="legend"><span><i style="background:#c9c3b6"></i>share of recorded hours</span><span><i style="background:#1f1d1a"></i>share of training draws</span></div>
-        <div id="ch-robots"></div>
-        <div class="tw"><table class="dt" id="tb-robots"></table></div>
+    <section class="find" id="repeats">
+      <h2 id="h-repeats"></h2><p id="p-repeats"></p>
+      <div class="two">
+        <div><p class="ft">Different tasks, as we look at more recordings</p><div class="draw" id="c-discover"></div></div>
+        <div><p class="ft">Left: share of all hours. Right: share of training</p><div class="draw" id="c-slope"></div></div>
       </div>
     </section>
 
-    <section class="part" id="arms">
-      <h2>One arm or two</h2>
-      <p id="arms-p"></p>
-      <div class="card"><div class="tw"><table class="dt" id="tb-arms"></table></div></div>
+    <section class="find" id="test">
+      <h2 id="h-test"></h2><p id="p-test"></p>
+      <div class="slips" id="c-test"></div>
+      <p id="p-test2" style="margin-top:22px"></p>
     </section>
 
-    <section class="part" id="sets">
-      <h2>All the sets</h2>
-      <p>Fifteen sets feed v2. Twelve hold demonstrations; three hold real failed attempts, which only the value and quality heads learn from. Training draws are each set's share of what the main mix samples; the third SO-100 batch is not packed yet, so its share goes to the others for now.</p>
-      <div class="card"><div class="tw"><table class="dt" id="tb-sets"></table></div></div>
+    <section class="find" id="objects">
+      <h2 id="h-objects"></h2><p id="p-objects"></p>
+      <div class="fig" id="c-objects"></div>
+      <span class="cap" id="k-objects" style="margin-top:14px;max-width:760px"></span>
     </section>
 
-    <section class="part" id="layers">
-      <h2>What each set carries</h2>
-      <p id="layers-p"></p>
-      <div class="card"><div class="tw"><table class="dt" id="tb-layers"></table></div>
-        <p class="sub" style="margin-top:10px" id="layers-key"></p></div>
-    </section>
-
-    <section class="part" id="tasks">
-      <h2>What the robots do</h2>
-      <p id="tasks-p"></p>
-      <div class="card"><h3>Skills by robot type</h3>
-        <p class="sub">Each column adds up to 100%: the share of that robot's episodes in each skill. Darker means more. Hover a cell for counts and examples.</p>
-        <div id="ch-skills"></div>
-        <details><summary>Example instructions for each skill</summary><div id="skill-ex"></div></details>
+    <section class="find" id="sentences">
+      <h2 id="h-sentences"></h2><p id="p-sentences"></p>
+      <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))">
+        <div><p class="ft">How many instructions each pair of robots shares</p><div class="draw" id="c-net"></div></div>
+        <div><p class="ft">The same kind of task, four instructions</p><ul class="say" id="c-say"></ul></div>
       </div>
     </section>
 
-    <section class="part" id="objects">
-      <h2>What they touch</h2>
-      <p id="objects-p"></p>
-      <div class="card"><h3>The 25 most common objects</h3>
-        <p class="sub">Episodes whose instruction names the object, demonstrations only.</p>
-        <div id="ch-objects"></div>
-      </div>
-      <div class="grid2" style="margin-top:18px" id="obj-robots"></div>
-      <div class="card"><h3>Colours in the instructions</h3>
-        <p class="sub">How many instructions name each colour. Colour words help the model tell similar objects apart.</p>
-        <div id="ch-colours"></div>
-      </div>
+    <section class="find" id="skills">
+      <h2 id="h-skills"></h2><p id="p-skills"></p>
+      <div class="key" id="k-skills"></div>
+      <div class="wafs" id="c-skills"></div>
     </section>
 
-    <section class="part" id="phrasing">
-      <h2>How tasks are written</h2>
-      <p id="phrasing-p"></p>
-      <div class="card"><h3>Instruction length</h3>
-        <p class="sub">Words per instruction, one panel per robot type, as a share of that robot's episodes.</p>
-        <div id="ch-words"></div>
+    <section class="find" id="time">
+      <h2 id="h-time"></h2><p id="p-time"></p>
+      <div class="fig" id="c-time"></div>
+    </section>
+
+    <section class="find" id="failures">
+      <h2 id="h-fail"></h2><p id="p-fail"></p>
+      <div class="two">
+        <div><p class="ft">How long they last. Grey: normal. Red: failed</p><div class="draw" id="c-fail"></div></div>
+        <div><p class="ft">100 failed attempts, by how much they finished</p><div class="draw" id="c-score"></div></div>
       </div>
-      <div class="grid2" style="margin-top:18px">
-        <div class="card"><h3>The most repeated instructions</h3><p class="sub">Across all demonstrations.</p><ul class="quotes" id="common"></ul></div>
-        <div class="card"><h3>How varied each robot's tasks are</h3><p class="sub">Distinct instructions and how many of them appear only once.</p><div class="tw"><table class="dt" id="tb-rep"></table></div></div>
+      <p id="p-fail2" style="margin-top:26px"></p>
+    </section>
+
+    <section class="find" id="relabel">
+      <h2 id="h-relabel"></h2><p id="p-relabel"></p>
+      <div class="tabs2" id="t-relabel" role="group" aria-label="Pick an old label"></div>
+      <div class="fan" id="c-relabel"></div>
+    </section>
+
+    <section class="find" id="holes">
+      <h2>What is missing</h2>
+      <div class="holes" id="c-holes"></div>
+    </section>
+
+    <section class="find" id="sets">
+      <h2>All fifteen sets</h2>
+      <p>Twelve sets are normal recordings, except that nobody checked whether Bridge’s 8,647 scripted tries worked. Three are failed attempts, and only the parts of the model that judge an attempt learn from those. Move over a picture to see more.</p>
+      <div class="sets" id="c-sets"></div>
+      <div class="ref">
+        <details><summary>Every set in numbers</summary><p>Share of training is how often the model sees a set while it trains. A third batch of SO-100 data is not ready yet, so its share goes to the others for now.</p><div class="tw" id="tb-sets"></div></details>
+        <details><summary>What each set carries</summary><p id="layers-p"></p><div class="tw" id="tb-layers"></div></details>
+        <details><summary>The four arms</summary><div class="tw" id="tb-arms"></div></details>
+        <details><summary>Questions about pictures</summary><p id="ground-p"></p><div class="tw" id="tb-ground"></div></details>
+        <details><summary>The numbers behind the charts</summary><p>First, the number of normal recordings for each skill. Then, how often each robot’s instructions name an object, in every 1,000.</p><div class="tw" id="tb-skills"></div><div class="tw" id="tb-objects"></div></details>
+        <details id="method"><summary>How we counted</summary>
+          <p>We counted from the same tables the model trains on, with one row per recording. Bridge counts all 53,163 recordings, including the ones we keep for testing. A third batch of SO-100 data is not in these numbers yet.</p>
+          <p>Two instructions are different if any word is different. For instructions that two robots share, we ignore “the”, “a” and “an”. The curve of different tasks is the average over random picks, and it only uses recordings with an instruction.</p>
+          <p>We sorted recordings into skills and test tasks by looking for words in the instruction. That is a good guide, not an exact count. In the spoon task, a cloth or a napkin counts as a towel. We picked the 61 objects by hand from the most common ones.</p>
+          <p>One plan is 8 moves, at 5 moves a second. The RT-1 set has 3 moves a second, so there one plan is 5 moves, or 1.7 seconds.</p></details>
       </div>
-    </section>
-
-    <section class="part" id="time">
-      <h2>How long it takes</h2>
-      <p id="time-p"></p>
-      <div class="card"><h3>Episode length</h3>
-        <p class="sub">Seconds per demonstration, in 2-second bins, as a share of that robot's episodes. The last bin holds everything over a minute.</p>
-        <div id="ch-dur"></div>
-      </div>
-    </section>
-
-    <section class="part" id="failures">
-      <h2>Failures</h2>
-      <p id="fail-p"></p>
-      <div class="grid2" style="margin-top:6px">
-        <div class="card"><h3>Which skills fail</h3><p class="sub">Share of failed attempts in each skill, against the share of demonstrations.</p>
-          <div class="legend"><span><i style="background:#c9c3b6"></i>demonstrations</span><span><i style="background:#ec4647"></i>failures</span></div>
-          <div id="ch-failskill"></div></div>
-        <div class="card"><h3>How close RoboArena failures came</h3><p class="sub">Partial-success score a person gave each failed RoboArena run, from 0 (nothing done) to 1.</p><div id="ch-partial"></div></div>
-      </div>
-    </section>
-
-    <section class="part" id="community">
-      <h2>Community SO-100 data</h2>
-      <p id="comm-p"></p>
-      <div class="grid2" style="margin-top:6px">
-        <div class="card"><h3>Labels we could not use as they were</h3><p class="sub">Some original task labels were just dataset names.</p><div class="chips" id="badlabels"></div></div>
-        <div class="card"><h3>Before and after relabelling</h3><p class="sub">Original label, then the new one.</p><ul class="quotes" id="relabels"></ul></div>
-      </div>
-    </section>
-
-    <section class="part" id="grounding">
-      <h2>Beyond robot episodes</h2>
-      <p id="ground-p"></p>
-      <div class="card"><div class="tw"><table class="dt" id="tb-ground"></table></div></div>
-    </section>
-
-    <section class="part" id="frames">
-      <h2>Sample frames</h2>
-      <p>Random episodes, middle frame, at the size the model sees, each with its instruction.</p>
-      <div class="galf" id="galf"></div>
-      <div class="gal" id="gal"></div>
-    </section>
-
-    <section class="part" id="method">
-      <h2>How we counted</h2>
-      <p>The numbers come from the episode tables of the packed stores (one row per episode), on the same files training reads. Hours are episode length over the recording rate. Skills come from keyword rules on the instruction, so they are a rough guide: the first rule that matches wins, in the order fold, pour, wipe, stack, insert, open, close, turn, press, push, then pick and place. Objects are the remaining nouns after we drop verbs, colours and filler words. The third batch of community SO-100 data is not packed yet, so it is left out here. Bridge's numbers count all 53,163 episodes, including the ones held back for testing.</p>
     </section>
   </div>
   <div class="tip" id="tip" role="tooltip"></div>
@@ -217,6 +290,6 @@
 </main>
 </div>
 
-<script src="assets/js/dataset.js?v=1"></script>
+<script src="assets/js/dataset.js?v=6"></script>
 </body>
 </html>

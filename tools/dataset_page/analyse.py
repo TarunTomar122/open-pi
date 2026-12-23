@@ -30,7 +30,7 @@ SKILLS = [
     ("Fold or unfold", r"\b(un)?fold"),
     ("Pour", r"\bpour"),
     ("Wipe or clean", r"\b(wipe|clean|sweep|scrub|brush|dust)"),
-    ("Stack", r"\b(stack|unstack)"),
+    ("Stack", r"\b(stack|unstack)|\b(block|cube|brick|cuboid|cup|bowl)s?\b.* on top of .*\b(block|cube|brick|cuboid|cup|bowl)"),
     ("Insert or plug", r"\b(insert|plug|peg|slot)"),
     ("Open", r"\bopen"),
     ("Close", r"\b(close|shut)"),
@@ -194,14 +194,10 @@ out["failures"] = fail
 # SO-100 community
 so = df[df["source"].isin(["so100_v1", "so100_v2"])]
 ls_ = so["label_source"].fillna("original").value_counts()
-bad = so[(so["label_source"].fillna("original") == "original") & (so["words"] <= 2)]["instruction"].drop_duplicates().head(8).tolist()
-rel = so[so["label_source"].fillna("") != "original"][["instruction_orig", "instruction"]].drop_duplicates("instruction_orig")
-rel = rel[rel["instruction_orig"].str.len() < 40].sample(min(5, len(rel)), random_state=3).values.tolist() if len(rel) else []
 per_set = so.groupby("set").size()
 out["so100"] = {"sets": int(so["set"].nunique()), "contributors": int(so["set"].str.split("/").str[0].nunique()),
                 "episodes": int(len(so)), "label_source": {k: int(v) for k, v in ls_.items()},
-                "median_episodes_per_set": int(per_set.median()), "max_episodes_per_set": int(per_set.max()),
-                "bad_label_examples": bad, "relabel_examples": rel}
+                "median_episodes_per_set": int(per_set.median()), "max_episodes_per_set": int(per_set.max())}
 
 # Bridge scenes
 br = df[df["source"] == "bridge"]

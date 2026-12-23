@@ -212,7 +212,7 @@
      null
     ],
     "paraphrases": 0.428,
-    "relabelled": 6644,
+    "relabelled": 4449,
     "outcome": "success",
     "action": "joint positions"
    }
@@ -243,7 +243,7 @@
      null
     ],
     "paraphrases": 0.172,
-    "relabelled": 6644,
+    "relabelled": 2195,
     "outcome": "success",
     "action": "joint positions"
    }
@@ -544,29 +544,29 @@
    "Fold or unfold": 3212,
    "Pour": 66,
    "Wipe or clean": 1611,
-   "Stack": 11,
-   "Insert or plug": 4,
+   "Stack": 376,
+   "Insert or plug": 3,
    "Open": 1693,
    "Close": 1594,
    "Turn, flip or rotate": 1280,
    "Press or switch": 81,
-   "Push, pull or slide": 5356,
-   "Pick and place": 22019,
-   "Other": 1731
+   "Push, pull or slide": 5351,
+   "Pick and place": 21661,
+   "Other": 1730
   },
   "Franka": {
    "Fold or unfold": 2373,
    "Pour": 2310,
    "Wipe or clean": 2907,
-   "Stack": 1704,
+   "Stack": 2152,
    "Insert or plug": 4964,
-   "Open": 5724,
-   "Close": 5400,
-   "Turn, flip or rotate": 5267,
+   "Open": 5723,
+   "Close": 5397,
+   "Turn, flip or rotate": 5264,
    "Press or switch": 2922,
-   "Push, pull or slide": 11243,
-   "Pick and place": 54704,
-   "Other": 6767
+   "Push, pull or slide": 11230,
+   "Pick and place": 54277,
+   "Other": 6766
   },
   "Google robot": {
    "Fold or unfold": 0,
@@ -586,14 +586,14 @@
    "Fold or unfold": 235,
    "Pour": 227,
    "Wipe or clean": 56,
-   "Stack": 686,
+   "Stack": 874,
    "Insert or plug": 770,
    "Open": 70,
    "Close": 100,
    "Turn, flip or rotate": 557,
    "Press or switch": 48,
    "Push, pull or slide": 1985,
-   "Pick and place": 17533,
+   "Pick and place": 17345,
    "Other": 847
   }
  },
@@ -601,29 +601,29 @@
   "Fold or unfold": 5820,
   "Pour": 2603,
   "Wipe or clean": 10528,
-  "Stack": 3191,
-  "Insert or plug": 5738,
-  "Open": 15294,
-  "Close": 14212,
-  "Turn, flip or rotate": 7104,
+  "Stack": 4192,
+  "Insert or plug": 5737,
+  "Open": 15293,
+  "Close": 14209,
+  "Turn, flip or rotate": 7101,
   "Press or switch": 3051,
-  "Push, pull or slide": 28199,
-  "Pick and place": 189526,
-  "Other": 9345
+  "Push, pull or slide": 28181,
+  "Pick and place": 188553,
+  "Other": 9343
  },
  "skill_unique": {
   "Fold or unfold": 1638,
   "Pour": 1377,
   "Wipe or clean": 2024,
-  "Stack": 1196,
-  "Insert or plug": 202,
-  "Open": 2929,
-  "Close": 1918,
-  "Turn, flip or rotate": 2107,
+  "Stack": 1826,
+  "Insert or plug": 201,
+  "Open": 2928,
+  "Close": 1915,
+  "Turn, flip or rotate": 2104,
   "Press or switch": 1292,
-  "Push, pull or slide": 11175,
-  "Pick and place": 45625,
-  "Other": 2710
+  "Push, pull or slide": 11157,
+  "Pick and place": 45023,
+  "Other": 2708
  },
  "skill_examples": {
   "Fold or unfold": [
@@ -651,16 +651,16 @@
    "place brush in purple bowl"
   ],
   "Stack": [
-   "stack the sticks on top of the other sticks",
-   "put the green stack to the right side of the table",
-   "take the green item off the stack",
-   "stack the right cup in the left cup",
+   "the robot has placed the red block on top of the green block",
+   "put the yellow triangle block on top of the green block",
+   "separate the stacked cups and put them on the bookshelf",
+   "flip over the stack of papers",
    "stack cups on top of each other",
    "stack bowls on top of each other"
   ],
   "Insert or plug": [
+   "pegou o p\u00e3o e colcoou no canto superior esquedo da mesa",
    "take the glass and insert it into the hole",
-   "put the stick from the right and insert in the hole",
    "remove the drain plug from the sink",
    "do any three tasks consecutively. suggested tasks: * peg insertion * peg insertion * peg insertion",
    "grasp circuit board, insert into slot",
@@ -699,26 +699,26 @@
    "press the leftmost button on the keyboard with the robot arm"
   ],
   "Push, pull or slide": [
-   "move the blue cube to the right side",
-   "move yellow toy to the right of green spatula",
+   "move the pan to the bottom right side of the burner",
+   "move banana to upper right corner",
    "use the napkin to push the grains on the table slightly to the left",
    "pick up a yellow block and move it forward",
    "knock blue plastic bottle over",
    "knock pepsi can over"
   ],
   "Pick and place": [
-   "move the metal pan from the back to the front of the table",
-   "put the black object on the bottom left burner",
-   "take the orange out of the bowl and place it on the tray",
-   "place the small rubik's cube inside the wooden box",
+   "remove the yellow cloth from the basket and put it on the floor",
+   "move the silver pot on top of the yellow cloth",
+   "put the white towel inside the black object on the right",
+   "put the packet on the shelf",
    "move paper bowl near orange",
    "move green rice chip bag near orange"
   ],
   "Other": [
-   "po\u00e7i_u\u00e8ytgfb nnpoi_uyhbn uyhgb niuythgbv uythgbv loiuyhgbn ,uyhgbn iuyhgbn iuyjhnb",
-   "mova o morango para dentro do escorredor prata dentro da pia",
-   "separate the pots",
-   "lay down the package on the box",
+   "the clamp is between the boxes",
+   "cierra la gaveta",
+   "use the spoon to stir the contents in the white bowl",
+   "spread the corner of the bed well",
    "play every note",
    "placing cube inside a red bawl"
   ]
@@ -1597,29 +1597,29 @@
    "Fold or unfold": 219,
    "Pour": 180,
    "Wipe or clean": 471,
-   "Stack": 640,
+   "Stack": 664,
    "Insert or plug": 637,
    "Open": 432,
    "Close": 483,
    "Turn, flip or rotate": 697,
    "Press or switch": 171,
    "Push, pull or slide": 730,
-   "Pick and place": 7652,
+   "Pick and place": 7628,
    "Other": 1960
   },
   "demo_skills": {
    "Fold or unfold": 5601,
    "Pour": 2423,
    "Wipe or clean": 10057,
-   "Stack": 2551,
-   "Insert or plug": 5101,
-   "Open": 14862,
-   "Close": 13729,
-   "Turn, flip or rotate": 6407,
+   "Stack": 3528,
+   "Insert or plug": 5100,
+   "Open": 14861,
+   "Close": 13726,
+   "Turn, flip or rotate": 6404,
    "Press or switch": 2880,
-   "Push, pull or slide": 27469,
-   "Pick and place": 181874,
-   "Other": 7385
+   "Push, pull or slide": 27451,
+   "Pick and place": 180925,
+   "Other": 7383
   }
  },
  "so100": {
@@ -1631,39 +1631,7 @@
    "molmoact2": 6644
   },
   "median_episodes_per_set": 32,
-  "max_episodes_per_set": 577,
-  "bad_label_examples": [
-   "pack stuff",
-   "toffee_blue",
-   "toffee_red",
-   "task desc",
-   "play la",
-   "hold_pieces",
-   "push_0094",
-   "push_gg"
-  ],
-  "relabel_examples": [
-   [
-    "connect the cable to the device",
-    "move the keyboard slightly to the left on the table"
-   ],
-   [
-    "open the top drawer of the teabox",
-    "move the robotic arm towards the top drawer of the teabox. grasp the handle and pull it open"
-   ],
-   [
-    "grasp and put it in the bin",
-    "grasp the purple block and place it into the black box"
-   ],
-   [
-    "stack the two cubes",
-    "move the arm to grasp the first red cube, lift it, and place it on top of the second red cube"
-   ],
-   [
-    "pick up the white object from the table",
-    "move the white object into the box using the robotic arm"
-   ]
-  ]
+  "max_episodes_per_set": 577
  },
  "bridge": {
   "scenes": 22,
@@ -2188,5 +2156,1300 @@
    "records": 805065
   }
  ],
- "reasoning_asof": "23 Dec 2026, 19:20 UK"
+ "reasoning_asof": "23 Dec 2026, 19:20 UK",
+ "insights": {
+  "discovery": {
+   "episodes": [
+    0,
+    100,
+    250,
+    500,
+    1000,
+    1500,
+    2000,
+    3000,
+    4000,
+    5000,
+    6000,
+    8000,
+    10000,
+    12000,
+    14000,
+    16000,
+    18000,
+    20000
+   ],
+   "distinct": {
+    "WidowX": [
+     0,
+     93,
+     215,
+     399,
+     730,
+     1037,
+     1331,
+     1901,
+     2455,
+     3000,
+     3538,
+     4598,
+     5639,
+     6665,
+     7678,
+     8678,
+     9669,
+     10650
+    ],
+    "Franka": [
+     0,
+     98,
+     238,
+     457,
+     867,
+     1255,
+     1629,
+     2350,
+     3045,
+     3723,
+     4385,
+     5675,
+     6927,
+     8149,
+     9345,
+     10519,
+     11674,
+     12813
+    ],
+    "Google robot": [
+     0,
+     80,
+     159,
+     247,
+     353,
+     416,
+     458,
+     510,
+     541,
+     562,
+     576,
+     594,
+     607,
+     616,
+     624,
+     630,
+     636,
+     641
+    ],
+    "SO-100/101": [
+     0,
+     77,
+     159,
+     260,
+     404,
+     515,
+     607,
+     763,
+     895,
+     1014,
+     1123,
+     1320,
+     1497,
+     1659,
+     1809,
+     1949,
+     2081,
+     2207
+    ]
+   }
+  },
+  "exam": {
+   "labelled": 38658,
+   "unlabelled": 14505,
+   "scripted": 8647,
+   "teleop": 5858,
+   "tasks": [
+    {
+     "task": "Put the carrot on the plate",
+     "tries": 332,
+     "wordings": 1,
+     "top": [
+      "put carrot on plate"
+     ]
+    },
+    {
+     "task": "Put the spoon on the towel",
+     "tries": 144,
+     "wordings": 117,
+     "top": [
+      "place the spoon on the cloth",
+      "put the blue spoon on the orange cloth",
+      "place the spoon on top of the towel"
+     ]
+    },
+    {
+     "task": "Stack the green block on the yellow block",
+     "tries": 31,
+     "wordings": 18,
+     "top": [
+      "put the green block on top of the yellow block",
+      "put the green cube on top of the yellow cube",
+      "put the green cube on top of the yellow rectangle"
+     ]
+    },
+    {
+     "task": "Put the eggplant in the yellow basket",
+     "tries": 0,
+     "wordings": 0,
+     "top": []
+    }
+   ],
+   "eggplant": 418,
+   "yellow_basket": 27,
+   "google_coke": 569,
+   "google_near": 20259
+  },
+  "objects": {
+   "min_per_1000": 2,
+   "list": [
+    {
+     "w": "drawer",
+     "n": 46101,
+     "rate": [
+      61.9,
+      56.2,
+      302.8,
+      6.0
+     ]
+    },
+    {
+     "w": "bowl",
+     "n": 33215,
+     "rate": [
+      33.9,
+      105.6,
+      169.6,
+      26.0
+     ]
+    },
+    {
+     "w": "cup",
+     "n": 23858,
+     "rate": [
+      24.8,
+      109.9,
+      92.9,
+      39.9
+     ]
+    },
+    {
+     "w": "bag",
+     "n": 19998,
+     "rate": [
+      2.4,
+      21.6,
+      140.6,
+      4.2
+     ]
+    },
+    {
+     "w": "bottle",
+     "n": 19550,
+     "rate": [
+      10.6,
+      44.8,
+      116.9,
+      7.0
+     ]
+    },
+    {
+     "w": "chips",
+     "n": 18093,
+     "rate": [
+      0.1,
+      3.2,
+      140.6,
+      0.0
+     ]
+    },
+    {
+     "w": "sponge",
+     "n": 13414,
+     "rate": [
+      2.5,
+      2.4,
+      103.3,
+      0.7
+     ]
+    },
+    {
+     "w": "pot",
+     "n": 13022,
+     "rate": [
+      225.3,
+      45.3,
+      0.0,
+      3.2
+     ]
+    },
+    {
+     "w": "cloth",
+     "n": 9844,
+     "rate": [
+      198.4,
+      21.9,
+      0.0,
+      5.6
+     ]
+    },
+    {
+     "w": "block",
+     "n": 9712,
+     "rate": [
+      22.9,
+      54.5,
+      0.0,
+      172.7
+     ]
+    },
+    {
+     "w": "box",
+     "n": 8815,
+     "rate": [
+      6.3,
+      50.6,
+      0.0,
+      177.6
+     ]
+    },
+    {
+     "w": "apple",
+     "n": 8733,
+     "rate": [
+      0.9,
+      3.8,
+      65.7,
+      0.9
+     ]
+    },
+    {
+     "w": "rxbar",
+     "n": 8679,
+     "rate": [
+      0.0,
+      0.0,
+      68.6,
+      0.0
+     ]
+    },
+    {
+     "w": "towel",
+     "n": 8485,
+     "rate": [
+      38.6,
+      48.3,
+      18.5,
+      6.5
+     ]
+    },
+    {
+     "w": "eraser",
+     "n": 7237,
+     "rate": [
+      0.1,
+      1.4,
+      55.8,
+      1.7
+     ]
+    },
+    {
+     "w": "plate",
+     "n": 6714,
+     "rate": [
+      44.1,
+      38.1,
+      0.0,
+      67.0
+     ]
+    },
+    {
+     "w": "tray",
+     "n": 6299,
+     "rate": [
+      4.3,
+      19.0,
+      31.1,
+      19.7
+     ]
+    },
+    {
+     "w": "lid",
+     "n": 6239,
+     "rate": [
+      27.4,
+      54.7,
+      0.0,
+      2.8
+     ]
+    },
+    {
+     "w": "bin",
+     "n": 5841,
+     "rate": [
+      0.1,
+      17.5,
+      0.0,
+      194.6
+     ]
+    },
+    {
+     "w": "banana",
+     "n": 5642,
+     "rate": [
+      14.4,
+      3.2,
+      35.6,
+      13.0
+     ]
+    },
+    {
+     "w": "marker",
+     "n": 5555,
+     "rate": [
+      0.0,
+      56.9,
+      0.0,
+      10.7
+     ]
+    },
+    {
+     "w": "board",
+     "n": 5554,
+     "rate": [
+      7.1,
+      53.4,
+      0.0,
+      13.3
+     ]
+    },
+    {
+     "w": "redbull",
+     "n": 5552,
+     "rate": [
+      0.0,
+      0.0,
+      43.9,
+      0.0
+     ]
+    },
+    {
+     "w": "coke",
+     "n": 5512,
+     "rate": [
+      0.0,
+      0.2,
+      43.4,
+      0.0
+     ]
+    },
+    {
+     "w": "pepsi",
+     "n": 5256,
+     "rate": [
+      0.0,
+      0.0,
+      41.5,
+      0.0
+     ]
+    },
+    {
+     "w": "sink",
+     "n": 4942,
+     "rate": [
+      58.5,
+      28.6,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "7up",
+     "n": 4840,
+     "rate": [
+      0.0,
+      0.0,
+      38.2,
+      0.0
+     ]
+    },
+    {
+     "w": "spoon",
+     "n": 4676,
+     "rate": [
+      53.8,
+      27.1,
+      0.0,
+      2.8
+     ]
+    },
+    {
+     "w": "mug",
+     "n": 4586,
+     "rate": [
+      1.2,
+      47.5,
+      0.0,
+      4.7
+     ]
+    },
+    {
+     "w": "pan",
+     "n": 4025,
+     "rate": [
+      84.3,
+      8.2,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "shelf",
+     "n": 3994,
+     "rate": [
+      0.3,
+      15.3,
+      18.2,
+      11.5
+     ]
+    },
+    {
+     "w": "cube",
+     "n": 3598,
+     "rate": [
+      19.8,
+      5.5,
+      0.0,
+      107.5
+     ]
+    },
+    {
+     "w": "stove",
+     "n": 3453,
+     "rate": [
+      50.9,
+      15.9,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "fridge",
+     "n": 3417,
+     "rate": [
+      12.5,
+      1.3,
+      22.2,
+      0.0
+     ]
+    },
+    {
+     "w": "fork",
+     "n": 3168,
+     "rate": [
+      20.6,
+      10.4,
+      10.7,
+      1.8
+     ]
+    },
+    {
+     "w": "lego",
+     "n": 3117,
+     "rate": [
+      0.0,
+      1.1,
+      0.0,
+      139.8
+     ]
+    },
+    {
+     "w": "cabinet",
+     "n": 2982,
+     "rate": [
+      2.5,
+      30.9,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "door",
+     "n": 2957,
+     "rate": [
+      0.2,
+      26.1,
+      4.0,
+      0.0
+     ]
+    },
+    {
+     "w": "container",
+     "n": 2837,
+     "rate": [
+      3.3,
+      25.0,
+      0.0,
+      17.2
+     ]
+    },
+    {
+     "w": "burner",
+     "n": 2571,
+     "rate": [
+      66.4,
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "basket",
+     "n": 2362,
+     "rate": [
+      14.1,
+      17.1,
+      0.0,
+      10.2
+     ]
+    },
+    {
+     "w": "pen",
+     "n": 2235,
+     "rate": [
+      1.2,
+      22.8,
+      0.0,
+      2.8
+     ]
+    },
+    {
+     "w": "button",
+     "n": 2104,
+     "rate": [
+      0.2,
+      21.5,
+      0.0,
+      4.2
+     ]
+    },
+    {
+     "w": "microwave",
+     "n": 1727,
+     "rate": [
+      19.8,
+      10.3,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "carrot",
+     "n": 1500,
+     "rate": [
+      25.9,
+      2.0,
+      0.0,
+      14.7
+     ]
+    },
+    {
+     "w": "tape",
+     "n": 1447,
+     "rate": [
+      0.0,
+      6.9,
+      0.0,
+      37.1
+     ]
+    },
+    {
+     "w": "oven",
+     "n": 1329,
+     "rate": [
+      7.9,
+      10.9,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "knife",
+     "n": 1309,
+     "rate": [
+      20.8,
+      5.2,
+      0.0,
+      0.8
+     ]
+    },
+    {
+     "w": "spatula",
+     "n": 1185,
+     "rate": [
+      22.2,
+      3.5,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "pawn",
+     "n": 1154,
+     "rate": [
+      0.5,
+      0.0,
+      0.0,
+      52.5
+     ]
+    },
+    {
+     "w": "faucet",
+     "n": 1088,
+     "rate": [
+      4.9,
+      9.6,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "chair",
+     "n": 1011,
+     "rate": [
+      0.0,
+      10.8,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "dishwasher",
+     "n": 959,
+     "rate": [
+      0.0,
+      10.3,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "ball",
+     "n": 895,
+     "rate": [
+      4.4,
+      4.4,
+      0.0,
+      14.6
+     ]
+    },
+    {
+     "w": "toaster",
+     "n": 864,
+     "rate": [
+      0.0,
+      9.2,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "duck",
+     "n": 783,
+     "rate": [
+      2.3,
+      1.0,
+      0.0,
+      27.8
+     ]
+    },
+    {
+     "w": "cable",
+     "n": 767,
+     "rate": [
+      0.0,
+      5.4,
+      0.0,
+      12.0
+     ]
+    },
+    {
+     "w": "peach",
+     "n": 755,
+     "rate": [
+      0.0,
+      2.2,
+      0.0,
+      25.5
+     ]
+    },
+    {
+     "w": "broccoli",
+     "n": 632,
+     "rate": [
+      15.6,
+      0.3,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "w": "candle",
+     "n": 537,
+     "rate": [
+      0.0,
+      0.1,
+      0.0,
+      24.2
+     ]
+    },
+    {
+     "w": "eggplant",
+     "n": 430,
+     "rate": [
+      10.8,
+      0.1,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "sentences": {
+   "distinct": 70357,
+   "shared": 210,
+   "per_robot": {
+    "WidowX": 18891,
+    "Franka": 48752,
+    "Google robot": 681,
+    "SO-100/101": 2245
+   },
+   "pairs": [
+    [
+     "WidowX",
+     "Franka",
+     192,
+     [
+      "move box",
+      "move pot",
+      "open lid"
+     ]
+    ],
+    [
+     "WidowX",
+     "Google robot",
+     0,
+     []
+    ],
+    [
+     "WidowX",
+     "SO-100/101",
+     4,
+     [
+      "pick up white object",
+      "put red cube on top of blue cube",
+      "put red cube on top of yellow cube"
+     ]
+    ],
+    [
+     "Franka",
+     "Google robot",
+     9,
+     [
+      "open top drawer",
+      "close top drawer",
+      "open middle drawer"
+     ]
+    ],
+    [
+     "Franka",
+     "SO-100/101",
+     8,
+     [
+      "press button",
+      "open top drawer",
+      "pick up pink block"
+     ]
+    ],
+    [
+     "Google robot",
+     "SO-100/101",
+     1,
+     [
+      "open top drawer"
+     ]
+    ]
+   ],
+   "droid_paraphrased": 0.982,
+   "dialects": {
+    "WidowX": [
+     "put pear in bowl",
+     176
+    ],
+    "Franka": [
+     "put the marker in the bowl",
+     199
+    ],
+    "Google robot": [
+     "place the bottle in the ceramic bowl",
+     1735
+    ],
+    "SO-100/101": [
+     "grasp tape, place in bowl",
+     31
+    ]
+   }
+  },
+  "teachers": [
+   {
+    "skill": "Fold or unfold",
+    "n": [
+     3212,
+     2154,
+     0,
+     235
+    ]
+   },
+   {
+    "skill": "Pour",
+    "n": [
+     66,
+     2130,
+     0,
+     227
+    ]
+   },
+   {
+    "skill": "Wipe or clean",
+    "n": [
+     1611,
+     2436,
+     5954,
+     56
+    ]
+   },
+   {
+    "skill": "Stack",
+    "n": [
+     376,
+     1706,
+     790,
+     656
+    ]
+   },
+   {
+    "skill": "Insert or plug",
+    "n": [
+     3,
+     4703,
+     0,
+     394
+    ]
+   },
+   {
+    "skill": "Open",
+    "n": [
+     1693,
+     5291,
+     7807,
+     70
+    ]
+   },
+   {
+    "skill": "Close",
+    "n": [
+     1594,
+     4914,
+     7118,
+     100
+    ]
+   },
+   {
+    "skill": "Turn, flip or rotate",
+    "n": [
+     1280,
+     4567,
+     0,
+     557
+    ]
+   },
+   {
+    "skill": "Press or switch",
+    "n": [
+     81,
+     2751,
+     0,
+     48
+    ]
+   },
+   {
+    "skill": "Push, pull or slide",
+    "n": [
+     5351,
+     10770,
+     9615,
+     1715
+    ]
+   },
+   {
+    "skill": "Pick and place",
+    "n": [
+     21661,
+     47317,
+     95270,
+     16677
+    ]
+   }
+  ],
+  "horizon": {
+   "chunk_s": 1.6,
+   "all_median": 11.9,
+   "jobs": [
+    [
+     "WidowX",
+     "Normal WidowX recording",
+     7.0
+    ],
+    [
+     "SO-100/101",
+     "Normal SO-100 recording",
+     13.5
+    ],
+    [
+     "Google robot",
+     "Normal Google robot recording",
+     13.7
+    ],
+    [
+     "Franka",
+     "Normal Franka recording",
+     13.6
+    ],
+    [
+     "Franka",
+     "Pouring (Franka)",
+     21.1
+    ],
+    [
+     "Franka",
+     "Making coffee (Franka)",
+     56.8
+    ],
+    [
+     "Franka",
+     "Making toast (Franka)",
+     70.3
+    ]
+   ]
+  },
+  "failing": {
+   "bin_s": 2,
+   "fail": [
+    0.002,
+    0.0094,
+    0.0163,
+    0.0125,
+    0.0179,
+    0.0156,
+    0.0185,
+    0.018,
+    0.0185,
+    0.0171,
+    0.0169,
+    0.0133,
+    0.0162,
+    0.8011,
+    0.0006,
+    0.0013,
+    0.0009,
+    0.0007,
+    0.0006,
+    0.0001,
+    0.0024
+   ],
+   "demo": [
+    0.0011,
+    0.0008,
+    0.0188,
+    0.0753,
+    0.1172,
+    0.1286,
+    0.1194,
+    0.1013,
+    0.0813,
+    0.0661,
+    0.0505,
+    0.0421,
+    0.0348,
+    0.0267,
+    0.0237,
+    0.0206,
+    0.0169,
+    0.0138,
+    0.0119,
+    0.0106,
+    0.0384
+   ],
+   "cap_s": 26.7,
+   "cap_steps": 400,
+   "at_cap": 0.796,
+   "fail_median": 26.7,
+   "demo_median": 14.7,
+   "scores": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.03,
+    0.05,
+    0.05,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.1,
+    0.15,
+    0.15,
+    0.15,
+    0.15,
+    0.2,
+    0.2,
+    0.2,
+    0.2,
+    0.2,
+    0.2,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.3,
+    0.3,
+    0.3,
+    0.3,
+    0.3,
+    0.3,
+    0.3,
+    0.33,
+    0.35,
+    0.4,
+    0.4,
+    0.4,
+    0.45,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.55,
+    0.6,
+    0.6,
+    0.6,
+    0.6,
+    0.66,
+    0.7,
+    0.7,
+    0.75,
+    0.75,
+    0.75,
+    0.75,
+    0.75,
+    0.8,
+    0.8,
+    0.85,
+    0.9,
+    0.9,
+    0.95
+   ],
+   "zero": 0.21,
+   "half": 0.322,
+   "paired_tasks": 8,
+   "paired_longer": 8,
+   "paired_good": 915,
+   "paired_bad": 1532
+  },
+  "relabel": {
+   "tries": 6644,
+   "all": 20667,
+   "old": 72,
+   "new": 2067,
+   "colour_old": 0.462,
+   "colour_new": 0.769,
+   "fans": [
+    {
+     "old": "stack the balls on top of each other",
+     "tries": 193,
+     "new": 64,
+     "top": [
+      [
+       "grasp blue ball, stack on orange, then green",
+       20
+      ],
+      [
+       "grasp blue ball, stack on orange ball",
+       19
+      ],
+      [
+       "grasp the blue ball, place it on the orange ball, then stack the green ball on top",
+       19
+      ],
+      [
+       "grasp orange ball, stack on blue ball",
+       15
+      ],
+      [
+       "grasp orange ball, place on blue ball",
+       15
+      ],
+      [
+       "grasp blue ball, place on orange ball, then stack green ball on top",
+       9
+      ],
+      [
+       "move the orange ball closer to the blue ball, then stack them together",
+       5
+      ],
+      [
+       "grasp blue ball, place on orange ball, then green ball",
+       5
+      ],
+      [
+       "move the orange ball closer to the blue ball",
+       3
+      ]
+     ]
+    },
+    {
+     "old": "grasp a lego block and put it in the bin",
+     "tries": 396,
+     "new": 178,
+     "top": [
+      [
+       "grasp blue block, place in bin",
+       28
+      ],
+      [
+       "grasp red block, place in red bin",
+       19
+      ],
+      [
+       "grasp blue block, place in red bin",
+       12
+      ],
+      [
+       "move arm to grasp blue block",
+       12
+      ],
+      [
+       "move the red block into the red bin using the robot arm",
+       7
+      ],
+      [
+       "grasp red block, place in bin",
+       7
+      ],
+      [
+       "move arm towards blue block, grasp it, and place in bin",
+       7
+      ],
+      [
+       "grasp blue lego block, place in bin",
+       7
+      ],
+      [
+       "grasp pink block, place in bin",
+       7
+      ]
+     ]
+    },
+    {
+     "old": "pick up the cube and place it on the black circle",
+     "tries": 101,
+     "new": 52,
+     "top": [
+      [
+       "move pink cube to center",
+       11
+      ],
+      [
+       "move the pink cube to the center of the white surface",
+       10
+      ],
+      [
+       "move the pink cube closer to the black object on the white surface",
+       5
+      ],
+      [
+       "push the pink block forward",
+       5
+      ],
+      [
+       "move pink cube to black circle",
+       5
+      ],
+      [
+       "move pink cube to black spot",
+       5
+      ],
+      [
+       "move the pink cube to the center of the table",
+       3
+      ],
+      [
+       "move the pink cube closer to the black object",
+       3
+      ],
+      [
+       "move pink cube to black dot",
+       2
+      ]
+     ]
+    }
+   ]
+  }
+ }
 }

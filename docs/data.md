@@ -671,8 +671,8 @@ For contrast, a simulator episode that times out at 60 steps, seen from step 10:
 ### 6.2 Who is left out, and why
 
 - **Episodes without an instruction (14,532, 27%)** stay out of stages 1–4 (decisions.md section 2). The published Bridge results that set the stage-2 pass bar trained on instruction episodes, and an empty-prompt group would add a second, different kind of input for little gain. ECoT's machine-invented task text is never used as an instruction.
-  - The **5,858 teleoperated** ones are not used anywhere in the plan. In stage 5 they have no task to compare speeds within.
-  - The **8,674 scripted** ones are used only if the stage-5 value model needs more variety, after step P11.
+  - The **5,858 teleoperated** ones are not used for actions. Their frames do feed the image questions (section 7, which reads all train episodes). In stage 5 they have no task to compare speeds within.
+  - The **8,674 scripted** ones feed the image questions too. For actions or the value model, they are used only if the stage-5 value model needs more variety, after step P11.
 - **Unmatched episodes** are dropped from everything (section 4.7).
 - **`test_env` (2,523 episodes, 79,675 frames)** never trains anything. It is used for the out-of-distribution action error.
 - **`val` (about 2,027 episodes)** never trains anything.
