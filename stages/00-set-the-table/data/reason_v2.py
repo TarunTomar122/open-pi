@@ -489,19 +489,22 @@ def system_prompt(embodiment: str) -> str:
 
 
 class Frames:
-    """JPEG bytes from a source's frames/shard-*.tar by offset (one open file per shard and thread)."""
+    """JPEG bytes from a source's frames/shard-*.tar by offset. One file per shard, shared by every
+    thread: os.pread reads at an offset without moving a file position, so the threads need no lock to
+    read. (One file per shard and thread ran past the open-file limit: 32 threads x 261 shards.)"""
 
     def __init__(self, folder: Path):
         self.folder = folder
-        self._local = threading.local()
+        self._fds = {}
+        self._lock = threading.Lock()
 
     def jpeg(self, shard: int, offset: int, size: int) -> bytes:
-        fds = getattr(self._local, "fds", None)
-        if fds is None:
-            fds = self._local.fds = {}
-        fd = fds.get(shard)
+        fd = self._fds.get(shard)
         if fd is None:
-            fd = fds[shard] = os.open(self.folder / f"shard-{shard:04d}.tar", os.O_RDONLY)
+            with self._lock:
+                fd = self._fds.get(shard)
+                if fd is None:
+                    fd = self._fds[shard] = os.open(self.folder / f"shard-{shard:04d}.tar", os.O_RDONLY)
         data = os.pread(fd, size, offset)
         if len(data) != size:
             raise IOError(f"short read in shard {shard}")
@@ -523,13 +526,14 @@ def expect_for(krs) -> dict:
 _HOLDS = re.compile(r"\b(?:held|grasped|gripped|carried|clutched)\b|"
                     r"(?:gripper\}?|fingers|jaws|\barm)\W+(?:\w+\W+){0,3}?(?:holds|holding|grips|gripping|carries|carrying|clutches)\b",
                     re.I)
-_NOT_HELD = re.compile(r"\b(?:nothing|no longer|not|never|yet|empty|releas\w*|let go|lets go|dropped|free|without|"
+_NOT_HELD = re.compile(r"\b(?:nothing|no|no longer|not|never|yet|opening|opens|empty|releas\w*|let go|lets go|dropped|free|without|"
                        r"before|until|once|earlier|previously|about to|ready to|will|opened|after (?:clos|grasp)\w*)\b|n't|"
                        r"\bhold(?:s|ing)? (?:still|steady|position)\b", re.I)
 
 
 # On an "open" keyframe the jaws are not closing either: the close the move hint announces comes later.
-_SHUT = re.compile(r"(?:gripper\}?|fingers|jaws)\W+(?:\w+\W+){0,3}?(?:closed|shut|closing|closes)\b|"
+_SHUT = re.compile(r"(?:gripper\}?|fingers|jaws)\s+(?:(?:is|are|has|have|now|still|already|being|stays?|remains?|"
+                   r"begins?|starts?|slowly|fully)\s+)*(?:closed|shut|closing|closes)\b|"
                    r"\bstopped part-way\b|\bclosed \{?gripper\b|\bfirm(?:ly)? (?:hold|grip)\b", re.I)
 
 

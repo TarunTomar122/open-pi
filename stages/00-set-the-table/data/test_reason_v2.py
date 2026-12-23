@@ -110,6 +110,10 @@ def test_plan_parts_and_held_checks():
     assert V.held_claims(shut, V.CLOSING) == [] and V.held_claims("The {gripper} has not closed yet.", "open") == []
     assert V.held_claims("The {oven door} is closed. Close the {gripper} on the {cup}.", "open") == []
     assert V.held_claims("The {gripper} opened again after closing.", "open") == []
+    assert V.held_claims("No object held. The open {gripper} presses the {drawer} shut.", "open") == []
+    assert V.held_claims("The {gripper} is opening while holding the {can}.", "open") == []
+    assert V.held_claims("The {gripper} still carries the {cube}. The jaws are closing.", "open") == [
+        "The {gripper} still carries the {cube}.", "The jaws are closing."]
     # The prompt's example passes every check, with a plan of two steps done in order.
     ex = V.EXAMPLE
     e = dict(task_ids=[t["id"] for t in ex["task_steps"]], motion_ids=[m["id"] for m in ex["motion_steps"]],
