@@ -126,7 +126,9 @@ def load(folder, frames, fast, split, quiet=False):
     keys = _key(t["episode_index"].to_numpy(), t["frame_index"].to_numpy())
     want = _key(frames.ep, frames.frame)
     pos = np.searchsorted(keys, want)
-    found = (pos < len(keys)) & (keys[np.minimum(pos, len(keys) - 1)] == want)
+    found = pos < len(keys)
+    if len(keys):
+        found &= keys[np.minimum(pos, len(keys) - 1)] == want
     if not found.all():
         say(f"{int((~found).sum())} of {len(want)} frames have no precomputed {split} code")
         return None
