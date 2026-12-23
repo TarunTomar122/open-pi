@@ -34,6 +34,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `test_v2_data.py`, `check_contract.py` | the tests, and the check against the model side's own code |
+| `grounding.py`, `modal_grounding.py`, `test_grounding.py` | the stage-2a grounding and spatial image-text pool (RoboPoint, MolmoAct traces, Robo2VLM, GQA, RefSpatial 2D, Localized Narratives on Open Images): converters, the Modal packer that pushes shards to Hugging Face, and the loader; see [GROUNDING.md](GROUNDING.md) |
 
 ## On the box
 
