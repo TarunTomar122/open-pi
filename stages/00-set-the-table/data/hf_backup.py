@@ -60,7 +60,8 @@ STATE_DIR = Path("~/.cache/open-pi-hf-sync").expanduser()
 STAGE_DIR = Path(os.environ.get("OPI_HF_STAGE", "~/open-pi-hf-stage")).expanduser()
 TOKEN_FILE = Path("~/.config/open-pi/hf_token").expanduser()
 USER = os.environ.get("OPI_HF_USER", "tarat122")
-SKIP_ALWAYS = (".cache/*", "*/.cache/*", "*.tmp", "*.incomplete", "*.lock", "*/__pycache__/*")
+# "*.tmp[0-9]*": a shard tar pack_v2.py or pack_wrist.py is still writing (<name>.tmp<pid>).
+SKIP_ALWAYS = (".cache/*", "*/.cache/*", "*.tmp", "*.tmp[0-9]*", "*.incomplete", "*.lock", "*/__pycache__/*")
 
 
 def script(name: str) -> str:
@@ -269,7 +270,9 @@ def v2_store(name: str, licence: str, title: str, what: str, credits: str) -> Se
                [Part(f"datasets/v2/{name}", exclude=V2_EXCLUDE)], licence, f"open-π1: v2 robot store, {title}",
                what + " Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frames/`), with state and action in "
                "the shared 7 slots, the JPEG offsets and pixel spread (`data/`), the episode table, layout and "
-               "normalisation statistics (`meta/`) and the per-shard build reports (`reports/`).",
+               "normalisation statistics (`meta/`), the per-shard build reports (`reports/`) and, once packed, the wrist "
+               "sidecar (`wrist/`: the wrist camera at the same size and quality, one row per data row; [`pack_wrist.py`]"
+               f"({V2_CODE}/pack_wrist.py)).",
                f"[`pack_v2.py`]({V2_CODE}/pack_v2.py) with the rules of [`tier1.py`]({V2_CODE}/tier1.py), then "
                f"[`stats_v2.py`]({V2_CODE}/stats_v2.py).", credits, optional=True)
 
@@ -317,6 +320,32 @@ SETS += [
         "Instructions from `allenai/MolmoAct2-SO100_101-Dataset` (Apache-2.0); the episodes come from the community "
         "sets of `HuggingFaceVLA/community_dataset_v1` and `_v2`, each under its own repository's licence "
         "(apache-2.0 for every set we keep).", optional=True),
+]
+
+
+def v2_wrist(name: str, licence: str, title: str, credits: str) -> Set:
+    """The wrist sidecar alone of a v2 store whose frames sit elsewhere (wrist/, meta/wrist.json and the
+    wrist build reports); the Tier-1 stores above carry their sidecar in their own set."""
+    return Set(f"v2-{name.replace('_', '-')}-wrist", False, f"its source's licence ({licence}) allows redistribution with credit",
+               [Part(f"datasets/v2/{name}", include=["wrist/*", "meta/wrist.json", "reports/wrist-*"])], licence,
+               f"open-π1: v2 wrist sidecar, {title}",
+               "The wrist-camera sidecar of our packed store: `wrist/shard-XXXX.tar` (256 × 256 JPEG at quality 90, "
+               "the main frames' settings) and `wrist/shard-XXXX.parquet` (episode, row, wrist_offset, wrist_size, "
+               "wrist_std; offset -1 where an episode has no wrist frame), one row per row of the store's "
+               "`data/shard-XXXX.parquet`, with the coverage summary (`meta/wrist.json`) and build reports.",
+               f"[`pack_wrist.py`]({V2_CODE}/pack_wrist.py).", credits, optional=True)
+
+
+SETS += [
+    v2_wrist("taco_play", "cc-by-4.0", "Taco Play (rgb_gripper)",
+             "TACO-RL / Taco Play (Rosete-Beas, Mees, Kalweit, Boedecker, Burgard, 2022, arXiv 2210.01911), CC BY 4.0, "
+             "read from `IPEC-COMMUNITY/taco_play_lerobot`. Please cite TACO-RL."),
+    v2_wrist("so100_v1", "apache-2.0", "SO-100/101 community sets v1",
+             "Community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v1`, each under its own repository's "
+             "licence (apache-2.0 for every set we keep); the wrist view only for the sets `so100_wrist.csv` lists."),
+    v2_wrist("so100_v2", "apache-2.0", "SO-100/101 community sets v2",
+             "Community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v2`, each under its own repository's "
+             "licence (apache-2.0 for every set we keep); the wrist view only for the sets `so100_wrist.csv` lists."),
 ]
 BY_NAME = {s.name: s for s in SETS}
 # Files no set holds, on purpose: model weights (on the Hub at pinned revisions), the group-F raw
