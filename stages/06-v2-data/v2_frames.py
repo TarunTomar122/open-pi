@@ -262,6 +262,7 @@ class V2Frames:
             if self.label_drops:
                 print(f"{source} ({split}): {sum(self.label_drops.values())} episodes left out for their instruction "
                       f"({', '.join(f'{k} {v}' for k, v in sorted(self.label_drops.items()))})", flush=True)
+        et, self.trims = self._filter_lists(et, split)
         if len(et) == 0:
             raise ValueError(f"{self.dir}: no {split} episodes")
         eps = et["episode"].to_numpy().tolist()
@@ -278,9 +279,20 @@ class V2Frames:
             t = t.filter(pc.is_in(t["episode"], pa.array(eps)))
             parts.append(t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))))
         t = pa.concat_tables(parts).sort_by([("episode", "ascending"), ("row", "ascending")])
+        shift = np.zeros(len(t), np.int32)
+        if self.trims:
+            # The idle ends filter_v2.py found: rows before trim_start and the last trim_end rows go,
+            # and the rest is numbered from 0, so the trimmed episode is all the loader sees.
+            ep_all, row_all = t["episode"].to_numpy(), t["row"].to_numpy()
+            n_of = dict(zip(*np.unique(ep_all, return_counts=True)))
+            ts = np.array([self.trims.get(int(e), (0, 0))[0] for e in ep_all])
+            te = np.array([self.trims.get(int(e), (0, 0))[1] for e in ep_all])
+            n = np.array([n_of[e] for e in ep_all])
+            t = t.filter(pa.array((row_all >= ts) & (row_all < n - te)))
+            shift = ts[(row_all >= ts) & (row_all < n - te)].astype(np.int32)
         vec = lambda name: t[name].combine_chunks().flatten().to_numpy().reshape(len(t), -1).astype(np.float32)
         self.ep = t["episode"].to_numpy().astype(np.int32)
-        self.frame = t["row"].to_numpy().astype(np.int32)
+        self.frame = t["row"].to_numpy().astype(np.int32) - shift
         self.state, self.action = vec("state"), vec("action")
         self.shard = t["shard"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
@@ -323,22 +335,61 @@ class V2Frames:
             norms = {k: Normaliser(stats, k, turn.get(k, ())) for k in set(stats_key.values())}
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
 
+    def _filter_lists(self, et, split):
+        """filter_v2.py's lists ($OPI_V2_FILTER): the episodes it marks keep=no leave (unless every
+        reason is in $OPI_V2_FILTER_IGNORE), and with $OPI_V2_TRIM the idle ends of the rest are
+        returned as {episode: (trim_start, trim_end)}."""
+        self.filter_drops: dict[str, int] = {}
+        if not self.opts.filter_dir:
+            return et, {}
+        from filter_v2 import read_lists
+        lists = read_lists(self.opts.filter_dir, self.source)
+        if lists is None:
+            print(f"{self.source}: WARNING no filter list in {self.opts.filter_dir}; every episode kept", flush=True)
+            return et, {}
+        ign = self.opts.filter_ignore
+        keep = []
+        for e in et["episode"].to_pylist():
+            r = lists.get(int(e))
+            why = [x for x in (r["reasons"] if r else []) if x not in ign and x.split("_", 1)[0] + "_*" not in ign]
+            for w in why:
+                self.filter_drops[w] = self.filter_drops.get(w, 0) + 1
+            keep.append(not why)
+        n0 = len(et)
+        et = et.filter(pa.array(keep, pa.bool_()))
+        trims = {}
+        if self.opts.trim:
+            trims = {e: (r["trim_start"], r["trim_end"]) for e, r in lists.items()
+                     if r["trim_start"] or r["trim_end"]}
+        print(f"{self.source} ({split}): filter lists keep {len(et):,} of {n0:,} episodes"
+              + (f" ({', '.join(f'{k} {v}' for k, v in sorted(self.filter_drops.items()))})" if self.filter_drops else "")
+              + (f"; idle ends trimmed on {sum(1 for e in et['episode'].to_pylist() if e in trims):,}" if trims else ""),
+              flush=True)
+        return et, trims
+
     def _reference_times(self, all_eps) -> dict:
         """{episode: t_ref}, the typical length in seconds of a successful episode of the same task in
         this source's family (from every split, so train and val agree); a value-only store takes its
-        family's successful episodes when that store is here (droid_fail from droid)."""
-        def lengths(t):
+        family's successful episodes when that store is here (droid_fail from droid). With trims, the
+        trimmed lengths (the family's from its own filter list)."""
+        def lengths(t, trims):
             sec = {}
             for r in t.select([c for c in ("episode", "n_rows", "fps", "step", "instruction", "success")
                                if c in t.column_names]).to_pylist():
-                sec[r["episode"]] = ((r["n_rows"] - 1) / (float(r["fps"]) / int(r["step"])), _task(r["instruction"]),
+                n = r["n_rows"] - sum(trims.get(r["episode"], (0, 0)))
+                sec[r["episode"]] = ((n - 1) / (float(r["fps"]) / int(r["step"])), _task(r["instruction"]),
                                      bool(r.get("success", True)))
             return sec
-        own = lengths(all_eps)
+        own = lengths(all_eps, self.trims)
         ref = {}
         fam = self.dir.parent / self.family / "meta" / "episodes.parquet"
         if self.family != self.source and fam.exists():
-            ref = {("ref", e): v for e, v in lengths(pq.read_table(fam)).items()}
+            fam_trims = {}
+            if self.trims:
+                from filter_v2 import read_lists
+                fl = read_lists(self.opts.filter_dir, self.family) or {}
+                fam_trims = {e: (r["trim_start"], r["trim_end"]) for e, r in fl.items()}
+            ref = {("ref", e): v for e, v in lengths(pq.read_table(fam), fam_trims).items()}
         both = {**{("own", e): v for e, v in own.items()}, **ref}
         t = reference_times({k: v[0] for k, v in both.items()}, {k: v[1] for k, v in both.items()},
                             {k: v[2] for k, v in both.items()}, T_REF_MIN_EPISODES)

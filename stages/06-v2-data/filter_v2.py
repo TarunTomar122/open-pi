@@ -1,0 +1,414 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["numpy==2.5.5", "pyarrow==26.0.1"]
+# ///
+"""Stage-1 filters of the packed v2 stores: per-source keep and drop lists, with the reason for every
+dropped episode, and the idle starts and ends to trim. Nothing in the stores changes; the loader
+reads the lists (OPI_V2_FILTER=<out>, and OPI_V2_TRIM=1 for the trims).
+
+Rules, each one a reason in the lists (an episode can have several):
+  blank_frames        more than 10% of its frames have a pixel spread (std) under 5
+  frozen_video        more than 2 s of identical frames (the same JPEG bytes) while the arm moves
+  no_motion           behaviour-cloning sources: the arm hardly moves (end-effector path under 2 cm;
+                      SO-100: every joint spans under 3 units, degrees or the newer -100 ... 100)
+  gripper_never_moves behaviour-cloning sources, instructions that pick, put, place, stack, grasp,
+                      grab, lift or take: the gripper (command or state) never changes
+  short               under 1.5 s
+  action_spike        an action more than 8 robust SDs from its key's median (SO-100: a jump of the
+                      joint target between rows); robust SD = max(1.4826 MAD, (p99 - p01) / 4.65)
+  label_<rule>        the community sets' instruction rules (sources.label_problem), the default
+                      text "Grasp a lego block and put it in the bin" included (label_template);
+                      other sources: an empty instruction only
+  duplicate           the same states, actions and first and last frames as an earlier episode of a
+                      community set (across so100_v1, _v2 and _v3); the first one is kept
+Trims (computed, not applied; the same rule on successes and failures, so the value expert cannot tell
+an outcome by its idle tail): the rows before the arm first moves and after it last moves, beyond
+--keep-idle seconds (default 1) at each end.
+
+It runs beside a training job: lowest CPU and I/O priority, --workers processes (default 2), one
+shard of one store per job, and it reads JPEG bytes only where two neighbouring frames have the same
+size (frozen video) and the first and last frame of community episodes (duplicates).
+
+  uv run stages/06-v2-data/filter_v2.py --data <datasets/v2> --out <folder> [--workers 2]
+Writes <out>/<source>.csv (one row per episode: keep, reasons, trims and the measures) and
+<out>/summary.json, and prints a table per source.
+"""
+from __future__ import annotations
+
+import os
+
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
+import argparse  # noqa: E402
+import csv  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
+from concurrent.futures import ProcessPoolExecutor  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import numpy as np  # noqa: E402
+import pyarrow.parquet as pq  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from sources import MIN_GRIPPER_SPAN, SOURCES, label_problem  # noqa: E402
+
+FORMAT = "open-pi v2 filter 1"
+BLANK_STD, BLANK_SHARE = 5.0, 0.10
+FROZEN_S = 2.0
+MIN_SECONDS = 1.5
+SPIKE_SD = 8.0
+KEEP_IDLE_S = 1.0
+# Motion thresholds in each embodiment's own units: end-effector robots in metres and radians,
+# SO-100 in joint units (degrees, or the newer -100 ... 100 range, about the same size).
+EEF = dict(path=0.02, still_pos=0.002, still_rot=0.01, still_grip=0.05, grip_span=0.2, move=0.02)
+JOINT = dict(path=3.0, still_joint=0.5, still_grip=1.0, grip_span=MIN_GRIPPER_SPAN, move=3.0)
+GRASP = re.compile(r"\b(pick|picks|picking|put|puts|putting|place|places|placing|stack|stacks|stacking|grasp|"
+                   r"grasps|grab|grabs|lift|lifts|take|takes)\b")
+SAMPLE_PER_SHARD = 4000
+REASONS = ("blank_frames", "frozen_video", "no_motion", "gripper_never_moves", "short", "action_spike", "label",
+           "duplicate")
+SHORT_NAMES = dict(blank_frames="blank", frozen_video="frozen", no_motion="no_motion", gripper_never_moves="no_grip",
+                   short="short", action_spike="spike", label="label", duplicate="duplicate")
+
+
+def low_priority(nice: int = 19):
+    """Lowest CPU priority, and on Linux the idle I/O class, for this process and its workers."""
+    try:
+        os.nice(max(0, nice - os.nice(0)))
+    except OSError:
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            subprocess.run(["ionice", "-c", "3", "-p", str(os.getpid())], check=False, capture_output=True)
+        except OSError:
+            pass
+
+
+def joint_robot(info: dict) -> bool:
+    return info.get("action") == "joint_abs"
+
+
+def spike_values(state, action, joint: bool) -> np.ndarray:
+    """The numbers the spike rule looks at, per row: end-effector deltas as they are; SO-100's change
+    of joint target from the previous row (its absolute targets differ from set to set)."""
+    if joint:
+        a = action[:, :5].astype(np.float64)
+        return np.diff(a, axis=0) if len(a) > 1 else np.zeros((0, 5))
+    return action[:, :6].astype(np.float64)
+
+
+def read_shard(store: Path, shard: int):
+    t = pq.read_table(store / "data" / f"shard-{shard:04d}.parquet")
+    cols = t.column_names
+    ep = t["episode"].to_numpy()
+    row = t["row"].to_numpy()
+    order = np.lexsort((row, ep))
+    vec = lambda name: t[name].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[order]
+    out = dict(ep=ep[order], state=vec("state").astype(np.float64), action=vec("action").astype(np.float64),
+               offset=t["jpeg_offset"].to_numpy()[order], size=t["jpeg_size"].to_numpy()[order],
+               std=t["pixel_std"].to_numpy()[order] if "pixel_std" in cols else None)
+    starts = np.flatnonzero(np.r_[True, out["ep"][1:] != out["ep"][:-1]])
+    out["spans"] = list(zip(out["ep"][starts].tolist(), starts.tolist(), np.r_[starts[1:], len(order)].tolist()))
+    return out
+
+
+# ---------- pass 1: robust statistics of the actions, per statistics key ----------
+def sample_job(job):
+    store, shard, key_of, joint, seed = job
+    low_priority()
+    d = read_shard(Path(store), shard)
+    rng = np.random.default_rng((seed, shard))
+    by: dict[str, list] = {}
+    for e, a, b in d["spans"]:
+        v = spike_values(d["state"][a:b], d["action"][a:b], joint)
+        if len(v):
+            by.setdefault(key_of.get(e, ""), []).append(v)
+    out = {}
+    for k, parts in by.items():
+        v = np.concatenate(parts)
+        if len(v) > SAMPLE_PER_SHARD:
+            v = v[rng.choice(len(v), SAMPLE_PER_SHARD, replace=False)]
+        out[k] = v
+    return out
+
+
+def robust(v: np.ndarray) -> dict:
+    med = np.median(v, 0)
+    mad = np.median(np.abs(v - med), 0)
+    p01, p99 = np.percentile(v, 1, 0), np.percentile(v, 99, 0)
+    sd = np.maximum(np.maximum(1.4826 * mad, (p99 - p01) / 4.65), 1e-6)
+    return dict(median=med.tolist(), sd=sd.tolist(), rows=int(len(v)))
+
+
+# ---------- pass 2: per-episode measures ----------
+def still_rows(state, action, joint: bool) -> np.ndarray:
+    """still[k] for k = 1 .. n-1: True if nothing moved from row k-1 to row k (arm and gripper)."""
+    ds = np.abs(np.diff(state, axis=0))
+    da = np.abs(np.diff(action[:, 6:7], axis=0))[:, 0]
+    if joint:
+        return (ds[:, :5].max(1) < JOINT["still_joint"]) & (ds[:, 6] < JOINT["still_grip"]) & (da < JOINT["still_grip"])
+    pos = np.linalg.norm(np.diff(state[:, :3], axis=0), axis=1)
+    rot = np.abs((np.diff(state[:, 3:6], axis=0) + np.pi) % (2 * np.pi) - np.pi).max(1)
+    return (pos < EEF["still_pos"]) & (rot < EEF["still_rot"]) & (ds[:, 6] < EEF["still_grip"]) & (da < EEF["still_grip"])
+
+
+def idle_ends(still: np.ndarray) -> tuple[int, int]:
+    """Rows of idle at the start (before the first move) and at the end (after the last move)."""
+    if len(still) == 0 or still.all():
+        return len(still), 0
+    lead = int(np.argmin(still))
+    tail = int(np.argmin(still[::-1]))
+    return lead, tail
+
+
+def arm_motion(state, joint: bool) -> float:
+    if joint:
+        return float((state[:, :5].max(0) - state[:, :5].min(0)).max()) if len(state) else 0.0
+    return float(np.linalg.norm(np.diff(state[:, :3], axis=0), axis=1).sum()) if len(state) > 1 else 0.0
+
+
+def frozen_seconds(store: Path, d: dict, a: int, b: int, hz: float, joint: bool, fd) -> float:
+    """The longest run of identical frames (same bytes) during which the arm moves, in seconds."""
+    size, off = d["size"][a:b], d["offset"][a:b]
+    same = np.zeros(b - a, bool)                   # same[k]: frame k equals frame k - 1
+    cand = np.flatnonzero(size[1:] == size[:-1]) + 1
+    for k in cand:
+        same[k] = os.pread(fd, int(size[k]), int(off[k])) == os.pread(fd, int(size[k - 1]), int(off[k - 1]))
+    best, k = 0.0, 1
+    n = b - a
+    while k < n:
+        if not same[k]:
+            k += 1
+            continue
+        j = k
+        while j < n and same[j]:
+            j += 1
+        run = (k - 1, j - 1)                       # rows k-1 ... j-1 show one picture
+        sec = (run[1] - run[0]) / hz
+        th = JOINT["move"] if joint else EEF["move"]
+        if sec > best and arm_motion(d["state"][a + run[0]: a + run[1] + 1], joint) >= th:
+            best = sec
+        k = j
+    return best
+
+
+def episode_job(job):
+    store, shard, meta, stats, joint, community, bc, keep_idle = job
+    low_priority()
+    store = Path(store)
+    d = read_shard(store, shard)
+    fd = os.open(store / "frames" / f"shard-{shard:04d}.tar", os.O_RDONLY)
+    th = JOINT if joint else EEF
+    out = []
+    try:
+        for e, a, b in d["spans"]:
+            m = meta.get(e)
+            if m is None:
+                continue
+            S, A = d["state"][a:b], d["action"][a:b]
+            n, hz = b - a, float(m["hz"])
+            reasons = []
+            blank = float(np.mean(d["std"][a:b] < BLANK_STD)) if d["std"] is not None else 0.0
+            if blank > BLANK_SHARE:
+                reasons.append("blank_frames")
+            frozen = frozen_seconds(store, d, a, b, hz, joint, fd)
+            if frozen > FROZEN_S:
+                reasons.append("frozen_video")
+            motion = arm_motion(S, joint)
+            gspan = float(max(np.ptp(A[:, 6]), np.ptp(S[:, 6]))) if n else 0.0
+            if bc and motion < th["path"]:
+                reasons.append("no_motion")
+            if bc and GRASP.search(m["text"].lower()) and gspan < th["grip_span"]:
+                reasons.append("gripper_never_moves")
+            if n / hz < MIN_SECONDS:
+                reasons.append("short")
+            st = stats.get(m["key"]) or stats.get("")
+            spike = 0.0
+            v = spike_values(S, A, joint)
+            if st is not None and len(v):
+                spike = float((np.abs(v - np.array(st["median"])) / np.array(st["sd"])).max())
+                if spike > SPIKE_SD:
+                    reasons.append("action_spike")
+            p = label_problem(m["text"], m["set"]) if community else ("empty" if not m["text"].strip() else None)
+            if p:
+                reasons.append(f"label_{p}")
+            lead, tail = idle_ends(still_rows(S, A, joint))
+            keep_rows = int(round(keep_idle * hz))
+            ts, te = max(0, lead - keep_rows), max(0, tail - keep_rows)
+            if n - ts - te < 2:
+                ts = te = 0
+            dup = ""
+            if community and n:
+                h = hashlib.sha1(np.ascontiguousarray(S, np.float32).tobytes() + np.ascontiguousarray(A, np.float32).tobytes())
+                for k in (0, n - 1):
+                    h.update(os.pread(fd, int(d["size"][a + k]), int(d["offset"][a + k])))
+                dup = h.hexdigest()
+            out.append(dict(episode=int(e), n_rows=int(n), seconds=round(n / hz, 3), reasons=reasons,
+                            trim_start=ts, trim_end=te, idle_start_s=round(lead / hz, 3), idle_end_s=round(tail / hz, 3),
+                            blank_share=round(blank, 4), frozen_s=round(frozen, 3), motion=round(motion, 4),
+                            gripper_span=round(gspan, 4), max_spike_sd=round(spike, 2), hash=dup))
+    finally:
+        os.close(fd)
+    return out
+
+
+# ---------- one source ----------
+def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: int = 0, log=print) -> list[dict]:
+    info = json.load(open(store / "meta" / "info.json"))
+    name = info["source"]
+    src = SOURCES[name]
+    joint = joint_robot(info)
+    community = src.kind == "community"
+    bc = info.get("role", src.role) == "bc"
+    et = pq.read_table(store / "meta" / "episodes.parquet").to_pylist()
+    shards = sorted({r["shard"] for r in et})
+    key_of = {r["episode"]: r["stats_key"] for r in et}
+    t0 = time.time()
+    pool = ProcessPoolExecutor(workers) if workers > 1 else None
+    run = (lambda f, jobs: list(pool.map(f, jobs))) if pool else (lambda f, jobs: [f(j) for j in jobs])
+    try:
+        parts: dict[str, list] = {}
+        for res in run(sample_job, [(str(store), s, key_of, joint, seed) for s in shards]):
+            for k, v in res.items():
+                parts.setdefault(k, []).append(v)
+                parts.setdefault("", []).append(v)
+        stats = {k: robust(np.concatenate(v)) for k, v in parts.items() if sum(len(x) for x in v) >= 200}
+        if "" not in stats and parts.get(""):
+            stats[""] = robust(np.concatenate(parts[""]))
+        meta_by = {}
+        for r in et:
+            meta_by.setdefault(r["shard"], {})[r["episode"]] = dict(
+                hz=float(r["fps"]) / int(r["step"]), text=r.get("instruction") or "", set=r.get("set") or "",
+                key=r["stats_key"])
+        jobs = [(str(store), s, meta_by[s], stats, joint, community, bc, keep_idle) for s in shards]
+        found = [x for res in run(episode_job, jobs) for x in res]
+    finally:
+        if pool:
+            pool.shutdown()
+    by_ep = {r["episode"]: r for r in et}
+    for x in found:
+        r = by_ep[x["episode"]]
+        x.update(source=name, set=r.get("set") or "", split=r["split"], success=bool(r.get("success", True)))
+    log(f"{name}: {len(found)} episodes checked in {time.time() - t0:.0f} s", flush=True)
+    return found
+
+
+def mark_duplicates(rows: list[dict]):
+    """The second and later episodes with the same hash (community sets, across sources) get the reason
+    duplicate and dup_of naming the kept one: the first with no other reason, in the order source,
+    set, episode."""
+    first: dict[str, str] = {}
+    for x in sorted(rows, key=lambda r: (bool(r["reasons"]), r["source"], r["set"], r["episode"])):
+        x.setdefault("dup_of", "")
+        h = x.get("hash")
+        if not h:
+            continue
+        here = f"{x['source']}/{x['episode']}"
+        if h in first:
+            x["reasons"].append("duplicate")
+            x["dup_of"] = first[h]
+        else:
+            first[h] = here
+
+
+COLUMNS = ("episode", "set", "split", "success", "keep", "reasons", "n_rows", "seconds", "trim_start", "trim_end",
+           "idle_start_s", "idle_end_s", "blank_share", "frozen_s", "motion", "gripper_span", "max_spike_sd", "dup_of")
+
+
+def write_lists(out: Path, name: str, rows: list[dict]):
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = out / f"{name}.csv.tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.DictWriter(f, COLUMNS, extrasaction="ignore")
+        w.writeheader()
+        for x in sorted(rows, key=lambda r: r["episode"]):
+            w.writerow(dict(x, keep="no" if x["reasons"] else "yes", reasons=";".join(x["reasons"])))
+    os.replace(tmp, out / f"{name}.csv")
+
+
+def read_lists(folder, source: str) -> dict[int, dict] | None:
+    """{episode: dict(keep, reasons, trim_start, trim_end)} from <folder>/<source>.csv, or None."""
+    p = Path(folder) / f"{source}.csv"
+    if not p.exists():
+        return None
+    out = {}
+    with open(p, newline="") as f:
+        for r in csv.DictReader(f):
+            out[int(r["episode"])] = dict(keep=r["keep"] == "yes", reasons=[x for x in r["reasons"].split(";") if x],
+                                          trim_start=int(r["trim_start"]), trim_end=int(r["trim_end"]))
+    return out
+
+
+def summarise(rows_by: dict[str, list[dict]]) -> tuple[str, dict]:
+    head = (f"{'source':<11} {'episodes':>8} {'kept':>8} {'dropped':>8} {'rows kept':>9} {'trimmed':>8}  "
+            + " ".join(f"{SHORT_NAMES[r]:>9}" for r in REASONS))
+    lines = [head]
+    summ = {}
+    for name, rows in rows_by.items():
+        n = len(rows)
+        kept = [x for x in rows if not x["reasons"]]
+        rows_all = sum(x["n_rows"] for x in rows) or 1
+        rows_kept = sum(x["n_rows"] for x in kept)
+        trimmed = sum(x["trim_start"] + x["trim_end"] for x in kept)
+        count = {r: 0 for r in REASONS}
+        labels: dict[str, int] = {}
+        for x in rows:
+            for r in x["reasons"]:
+                if r.startswith("label_"):
+                    count["label"] += 1
+                    labels[r] = labels.get(r, 0) + 1
+                else:
+                    count[r] += 1
+        summ[name] = dict(episodes=n, kept=len(kept), dropped=n - len(kept), rows=rows_all, rows_kept=rows_kept,
+                          rows_trimmed_of_kept=trimmed, reasons=count, labels=labels,
+                          idle_start_s_mean=round(float(np.mean([x["idle_start_s"] for x in rows])) if rows else 0, 3),
+                          idle_end_s_mean=round(float(np.mean([x["idle_end_s"] for x in rows])) if rows else 0, 3))
+        lines.append(f"{name:<11} {n:>8,} {len(kept):>8,} {n - len(kept):>8,} {100 * rows_kept / rows_all:>8.1f}% "
+                     f"{100 * trimmed / max(rows_kept, 1):>7.1f}%  " + " ".join(f"{count[r]:>9,}" for r in REASONS))
+    lines.append("(reason columns count episodes, one episode can have several; no_grip: gripper_never_moves, "
+                 "spike: action_spike. trimmed: share of the kept rows the idle trims would cut, applied only "
+                 "with OPI_V2_TRIM=1)")
+    for name, s in summ.items():
+        if s["labels"]:
+            lines.append(f"{name} labels: " + ", ".join(f"{k} {v}" for k, v in sorted(s["labels"].items())))
+    return "\n".join(lines), summ
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--data", required=True, help="the store root, datasets/v2")
+    ap.add_argument("--out", required=True, help="the folder for <source>.csv and summary.json")
+    ap.add_argument("--sources", default=None, help="default: every packed source")
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--nice", type=int, default=19)
+    ap.add_argument("--keep-idle", type=float, default=KEEP_IDLE_S, help="seconds of idle kept at each end")
+    a = ap.parse_args()
+    low_priority(a.nice)
+    root, out = Path(a.data).expanduser(), Path(a.out).expanduser()
+    names = a.sources.split(",") if a.sources else [n for n, s in SOURCES.items() if s.kind != "bridge"]
+    rows_by = {}
+    for name in names:
+        store = root / name
+        if not (store / "meta" / "episodes.parquet").exists():
+            print(f"{name}: not packed here, skipped", flush=True)
+            continue
+        rows_by[name] = run_source(store, a.workers, a.keep_idle)
+    if not rows_by:
+        raise SystemExit("no packed store found")
+    mark_duplicates([x for rows in rows_by.values() for x in rows])
+    for name, rows in rows_by.items():
+        write_lists(out, name, rows)
+    table, summ = summarise(rows_by)
+    (out / "summary.json").write_text(json.dumps(dict(format=FORMAT, keep_idle_s=a.keep_idle, sources=summ), indent=1) + "\n")
+    print(table)
+    print(f"wrote {out}; use it with OPI_V2_FILTER={out} (and OPI_V2_TRIM=1 for the trims)")
+
+
+if __name__ == "__main__":
+    main()

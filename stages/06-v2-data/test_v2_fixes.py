@@ -12,6 +12,10 @@ Run from the repo root:
   calib          the shoulder_lift / elbow_flex check: keep, flip and unsure sets; the CLI's file and
                  summary; the loader turns slot 1 over on flipped sets only, in state and action, and
                  the inverse gives the units back; no file, no change
+  filter         every stage-1 rule on an episode made to break it (blank, frozen, no motion, gripper,
+                 short, spike, label, duplicate across community sources), with 2 worker processes;
+                 the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
+                 told to, and with trims serves the trimmed episode numbered from 0
 """
 from __future__ import annotations
 
@@ -198,6 +202,104 @@ def test_calib():
                   for e in sorted(flipped)]).reshape(-1, 7)
     assert K.corr(S[:, 1], S[:, 2]) > 0.9
 
+
+
+# ---------- task 2: stage-1 filters ----------
+def eef_episode(n, still_start=0, still_end=0, text=TEXT, grip=True, **kw):
+    """An end-effector episode (DROID's layout, 5 Hz grid): x moves 1 cm a row between the still
+    ends; the gripper closes half-way; the action is the next state minus this one."""
+    x = np.r_[np.zeros(still_start), 0.01 * np.arange(1, n - still_start - still_end + 1)]
+    x = np.r_[x, np.full(still_end, x[-1])]
+    g = np.where(np.arange(n) < n // 2, 1.0, 0.0) if grip else np.ones(n)
+    S = np.c_[x, np.zeros((n, 5)), g]
+    A = np.c_[np.r_[np.diff(S[:, :6], axis=0), np.zeros((1, 6))], g]
+    return episode(n, S, A, text=text, robot="franka", fps=15.0, step=3, **kw)
+
+
+def filter_stores() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="opi-filter-"))
+    eps = {}
+    eps["good"] = eef_episode(40)
+    eps["idle"] = eef_episode(40, still_start=10, still_end=12)
+    std = np.full(40, 40.0)
+    std[:6] = 2.0
+    eps["blank"] = eef_episode(40, std=std)
+    fr = [jpeg(60 + (r * 7) % 120, 20, r) for r in range(40)]
+    fr[10:26] = [fr[10]] * 16                               # 15 intervals at 5 Hz: 3 s of one picture
+    eps["frozen"] = eef_episode(40, frames=fr)
+    still = eef_episode(40)
+    still["state"][:, 0] = 0.0
+    still["action"][:, 0] = 0.0
+    eps["still"] = still
+    eps["nogrip"] = eef_episode(40, text="Pick up the red cup.", grip=False)
+    eps["short"] = eef_episode(6)
+    sp = eef_episode(40)
+    sp["action"][20, 1] = 5.0
+    eps["spike"] = sp
+    eps["empty"] = eef_episode(40, text="")
+    make_store(root, "droid", list(eps.values()))
+    names = list(eps)
+    other = lambda seed: [jpeg(50 + (r * 11) % 150, 20, seed + r) for r in range(60)]
+    a = [episode(60, set_name="u/one"),
+         episode(60, set_name="u/tmpl", text="Grasp a lego block and put it in the bin.", frames=other(1000))]
+    make_store(root, "so100_v1", a)
+    b = [episode(60, set_name="w/other", frames=other(2000)), dict(a[0], set="w/copy")]   # a re-upload of u/one
+    make_store(root, "so100_v2", b)
+    return root, names
+
+
+def test_filter():
+    import filter_v2 as Fl
+    from v2_frames import V2Frames
+    root, names = filter_stores()
+    out = root / "lists"
+    argv, sys.argv = sys.argv, ["filter_v2.py", "--data", str(root), "--out", str(out), "--workers", "2"]
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            Fl.main()
+    finally:
+        sys.argv = argv
+    text = buf.getvalue()
+    assert "droid" in text and "so100_v2" in text and "OPI_V2_FILTER" in text, text
+    d = Fl.read_lists(out, "droid")
+    why = {names[e]: r["reasons"] for e, r in d.items()}
+    assert why == {"good": [], "idle": [], "blank": ["blank_frames"], "frozen": ["frozen_video"],
+                   "still": ["no_motion"],
+                   "nogrip": ["gripper_never_moves"], "short": ["short"], "spike": ["action_spike"],
+                   "empty": ["label_empty"]}, why
+    # the idle episode: rows 0-9 at one pose (9 still steps), the last 13 rows at another (12 still
+    # steps); 1 s (5 steps at 5 Hz) of each is kept
+    idle = d[names.index("idle")]
+    assert (idle["trim_start"], idle["trim_end"]) == (9 - 5, 12 - 5), idle
+    assert all(r["trim_start"] == r["trim_end"] == 0 for k, r in d.items() if names[k] == "good")
+    v1, v2 = Fl.read_lists(out, "so100_v1"), Fl.read_lists(out, "so100_v2")
+    assert v1[0]["reasons"] == [] and v1[1]["reasons"] == ["label_template"], v1
+    assert v2[0]["reasons"] == [] and v2[1]["reasons"] == ["duplicate"], v2
+    summ = json.load(open(out / "summary.json"))["sources"]
+    assert summ["droid"]["kept"] == 2 and summ["droid"]["reasons"]["short"] == 1
+    # the loader
+    with redirect_stdout(io.StringIO()):
+        plain = V2Frames("droid", "train", root=root, options=opts())
+        kept = V2Frames("droid", "train", root=root, options=opts(filter_dir=str(out)))
+        trimmed = V2Frames("droid", "train", root=root, options=opts(filter_dir=str(out), trim=True))
+        tm = V2Frames("so100_v1", "train", root=root, labels="off",
+                      options=opts(filter_dir=str(out), filter_ignore=frozenset({"label_template"})))
+        tm2 = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(filter_dir=str(out)))
+    assert len(plain.ep_start) == len(names) and set(kept.ep_start) == {names.index("good"), names.index("idle")}
+    assert kept.filter_drops["short"] == 1 and len(tm.ep_start) == 2 and len(tm2.ep_start) == 1
+    e = names.index("idle")
+    assert trimmed.ep_len[e] == 40 - 4 - 7 and kept.ep_len[e] == 40
+    i = trimmed.ep_start[e]
+    assert trimmed.frame[i] == 0 and np.array_equal(trimmed.state[i], kept.state[kept.ep_start[e] + 4])
+    assert np.array_equal(trimmed.chunk(i + trimmed.ep_len[e] - 1)[1], np.r_[True, np.zeros(7, bool)])
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+    et = pq.read_table(root / "droid" / "meta" / "episodes.parquet")
+    one = et.filter(pc.equal(et["episode"], e))
+    assert trimmed._reference_times(one)[e] == (29 - 1) / 5 and kept._reference_times(one)[e] == (40 - 1) / 5
+    s = trimmed[i]
+    assert s["frame"] == 0 and not s["past_valid"].any()
 
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
