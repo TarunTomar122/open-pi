@@ -911,7 +911,7 @@ v1 trains on Bridge alone. v2 trains on several robots, with permissive licences
 
 | # | Item | Robot | Licence | Size | What it is for | Track |
 |---|---|---|---|---|---|---|
-| R31 | SOAR (autonomous WidowX data in Bridge scenes) | WidowX | **check** | not read | More WidowX data, including failures | planned, v2 |
+| R31 | SOAR (autonomous WidowX data in Bridge scenes), the NumPy release from the authors' server | WidowX | No public data licence (the code is MIT). **We have approval to use it** (23 December 2026); never redistributed, private copies only | 27.2 GB: 31,812 episode folders, 31,164 distinct episodes [measured]; 11,038 packed | **The value expert only, never the action loss:** checked successes and as many failures from the same robot and scene ([pilot](pilots/2026-12-24-soar.md)) | in, v2 |
 | R32 | Fractal (RT-1), from Open X-Embodiment | Google robot | **check** (each Open X-Embodiment subset is checked on its own) | not read | Breadth; the Google-robot SimplerEnv tasks become a trained-robot benchmark | planned, v2 |
 | R33 | DROID | Franka | CC BY 4.0 [paper, arXiv 2403.12945] | about 1.7 TB, about 76,000 episodes | Breadth; co-training gains in and out of distribution (decisions.md, section 14) | planned, v2; maybe a subset, if storage is short |
 | R34 | LeRobot community datasets | SO-100 and SO-101 | per dataset; only those with a stated permissive licence | not read | Breadth; a low-cost arm others can reproduce | planned, v2 |
@@ -939,7 +939,7 @@ The stage-2b image-text mix (P12) stays in v2 unchanged; R39 to R42 add to it.
 
 ### 12c. The mix and the code it needs
 
-- **Weights:** each task-robot pair by n^0.43, where n is its number of samples, as π0 does; a guaranteed share for Bridge and a cap for every source [open]. The run finishes Bridge-heavy, about 80% Bridge and SOAR.
+- **Weights:** each task-robot pair by n^0.43, where n is its number of samples, as π0 does; a guaranteed share for Bridge and a cap for every source [open]. The run finishes Bridge-heavy, about 80% Bridge. SOAR counts among the failure and value draws (12% in all), not here.
 - **Code:** action vectors padded to one width, with a mask; an embodiment tag; fixed camera slots (how many is open: DROID has three cameras); quantile normalisation per dataset (q01 and q99, as P6); chunks that span the same time on every robot, whatever its rate; and a FAST tokenizer that can be swapped per embodiment.
 - **Personal data:** DROID's `collector_id` and `building` fields are dropped on arrival (section 1d), and no frame from DROID or community datasets appears in a figure without a look first (section 9.2).
 

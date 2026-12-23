@@ -271,7 +271,7 @@ BY_NAME = {s.name: s for s in SETS}
 # downloads (about 100 GB, more than the private limit allows; on the Hub at pinned revisions), the empty
 # simulator asset folder, the raw web image-text downloads (dropped on 21 Dec 2026 to free private
 # storage; on the Hub at the pinned revisions in raw/image_text/manifest.json), and download caches.
-NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*"]
+NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar/*", "datasets/v2/soar/*"]  # soar: never redistributed
 
 
 # ---------------------------------------------------------------- helpers

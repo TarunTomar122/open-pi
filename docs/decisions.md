@@ -356,7 +356,7 @@ A test-time switch measures how much the trained model relies on a piece. It doe
 - **A warm-up:** while the value expert is still near its random start, its quantiles are noise, so the policy sees q only after the value loss settles [ours; the step is open].
 - **Leak rules.** V never sees the reasoning text, the FAST tokens or the action chunk. Q sees the action chunk but no reasoning written after it; by default it sees exactly what V sees plus the action [ours]. Both read the input memory, which holds only the past (section 11's checks guarantee that) [ours; open].
 
-**Data.** The robot demonstrations (Bridge, and in v2 the broad mix) count as successes. Simulator practice runs, with successes and failures, come from v1 checkpoints (the licence of the simulator assets they render is open, section 14), on practice tasks only, with the strict practice and test split of section 5 and evaluation.md, section 4.8. The episode-length check of section 4 still runs before any value compute: demonstrations of one task must vary in length enough to carry a signal.
+**Data.** The robot demonstrations (Bridge, and in v2 the broad mix) count as successes. In v2, SOAR adds real WidowX successes and failures in equal numbers, for the value expert only (section 14). Simulator practice runs, with successes and failures, come from v1 checkpoints (the licence of the simulator assets they render is open, section 14), on practice tasks only, with the strict practice and test split of section 5 and evaluation.md, section 4.8. The episode-length check of section 4 still runs before any value compute: demonstrations of one task must vary in length enough to carry a signal.
 
 **π1's own numbers** (π1, figure 17; checked in the report). The "no advantage" model is the same model run at q = 0. Short-horizon tasks: 44.8 against 49.9 successes per hour, and 79% against 83% task progress. It did not go on to the longer-horizon round.
 
@@ -391,23 +391,24 @@ A test-time switch measures how much the trained model relies on a piece. It doe
 
 | Robot | Data |
 |---|---|
-| WidowX | Bridge and SOAR |
+| WidowX | Bridge; SOAR for the value expert only (24 December, below) |
 | Google robot | Fractal (RT-1) |
 | Franka | DROID, about 76,000 episodes and about 1.7 TB |
 | SO-100 and SO-101 | LeRobot community datasets |
 | Optional | Taco Play, BC-Z, Language-Table |
 
 - **Licences.** Only permissive licences. We skip sets under non-commercial or no-derivatives terms: AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS, and the non-commercial parts of RH20T. The code stays Apache-2.0 and the weights stay fully open. A separate research-only model on non-commercial data is only a later option.
-- **Still to check:** the licences of SOAR, Taco Play, SSv2 and each Open X-Embodiment subset. ShareRobot states no licence, so it stays out.
+- **SOAR is in, for the value expert only** (24 Dec 2026). Its data has no public licence, and we now have approval to use it. It is an exception to the permissive-only rule. It never trains the policy, and we never redistribute it: the raw and packed data stay in private storage. It enters in pairs, as many successes as failures in every robot and scene, because a source that only fails teaches "this lab fails" instead of "this attempt fails". The labels come from a vision-language model, so we keep a success only when the gripper shows a grasp, a carry and a release ([pilot](pilots/2026-12-24-soar.md)). It is packed and tested: 5,519 successes and 5,519 failures.
+- **Still to check:** the licences of Taco Play, SSv2 and each Open X-Embodiment subset. ShareRobot states no licence, so it stays out.
 - **The Google robot.** Fractal in training means the Google robot is no longer unseen in v2. Its SimplerEnv tasks become a second benchmark (section 16), and v1 keeps the never-trained-on test. Section 2 rejected Fractal as a way to raise the WidowX score; v2 takes it for breadth, not for that.
 
-**The mix.** We weight each task-robot pair by n^0.43, where n is its number of samples, as π0 does; Bridge has a guaranteed share and every source has a cap [ours for the share and caps; open]. We train on the mix, then finish Bridge-heavy, about 80% Bridge and SOAR.
+**The mix.** We weight each task-robot pair by n^0.43, where n is its number of samples, as π0 does; Bridge has a guaranteed share and every source has a cap [ours for the share and caps; open]. We train on the mix, then finish Bridge-heavy, about 80% Bridge.
 
 **The evidence.** RoboVLMs (arXiv 2412.14058) studied cross-embodiment data for VLAs. Octo reports 43% with Bridge only against 83% with its mix. DROID co-training reports +22% in distribution and +17% out of distribution.
 
 **What the code needs:** padded action vectors with a mask; an embodiment tag; fixed camera slots; per-dataset quantile normalisation; chunks that span the same time on every robot; and a FAST tokenizer that can be swapped per embodiment.
 
-**Image-text in v2** (licences checked on 21 Dec 2026; EgoPlan-IT dropped as CC BY-NC, SSv2 dropped as research-only, SOAR and ShareRobot state no licence): the stage-2b mix stays as it is (section 8), and v2 adds Cosmos-Reason1's Bridge part (CC BY 4.0), RoboVQA (Apache-2.0) and a subset of RefSpatial [check: EgoPlan-IT's licence].
+**Image-text in v2** (licences checked on 21 Dec 2026; EgoPlan-IT dropped as CC BY-NC, SSv2 dropped as research-only, ShareRobot states no licence): the stage-2b mix stays as it is (section 8), and v2 adds Cosmos-Reason1's Bridge part (CC BY 4.0), RoboVQA (Apache-2.0) and a subset of RefSpatial [check: EgoPlan-IT's licence].
 
 **The simulator assets** (decided 21 Dec 2026). The ManiSkill Bridge assets carry conflicting licence statements, and we treat them as non-commercial (data.md, section 9.3). We keep the original assets and train only on the rollouts we record with them: the practice runs for the value expert and the simulator long demos (section 15). The user judged this fine. The rollouts are our own recordings of our own policies, and they include none of the asset files. We never publish or redistribute the mesh or texture files. The model card says that part of the training data is renders of simulator assets whose licence may be non-commercial, and explains why we judge this acceptable.
 

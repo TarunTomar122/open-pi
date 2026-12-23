@@ -1,0 +1,78 @@
+diff --git a/stages/02-base-vla/v2.py b/stages/02-base-vla/v2.py
+index db93cd2..c45e16b 100644
+--- a/stages/02-base-vla/v2.py
++++ b/stages/02-base-vla/v2.py
+@@ -502,7 +502,7 @@ def policy_role(v, s) -> tuple[bool, bool]:
+     it the failure is value only."""
+     if v is None:
+         return True, False
+-    if v.get("wrong_instruction"):
++    if v.get("wrong_instruction") or v.get("value_only"):      # value_only: a source that never trains the policy
+         return False, False
+     ok = bool(v.get("success", True)) and bool(v.get("bc", True))
+     if ok:
+diff --git a/stages/06-v2-data/sources.py b/stages/06-v2-data/sources.py
+index 8c2ad05..cf508de 100644
+--- a/stages/06-v2-data/sources.py
++++ b/stages/06-v2-data/sources.py
+@@ -136,6 +136,19 @@ SOURCES = {s.name: s for s in [
+ # (0.33 s), and a chunk of 5 steps (1.67 s), the nearest to Bridge's 1.6 s.
+ 
+ 
++# SOAR in pairs (tools/soar on main): its checked successes and as many failures from the same robot and
++# scene (match_group). It trains the value expert only: its store's info.json says value_only, so the loader
++# marks every sample and v2.policy_role gives it no policy target, not even at a low quality level.
++SOURCES["soar"] = Source(
++    "soar", "soar_numpy", "https://rail.eecs.berkeley.edu/datasets/soar_release/soar-dataset-numpy.zip",
++    "soar-dataset-numpy.zip 2025-10-10", "no public data licence (code MIT); used with approval, 23 Dec 2026; "
++    "never redistributed", "widowx_bridge", "image_0", 5, 1, 8, "delta_eef", 27.2, role="value", family="soar",
++    stats_from="bridge_v1", redistribute=False, attribution=SOAR_ATTRIBUTION)
++TAGS["soar"] = "widowx"
++if "SPLIT_TAGS" in globals():
++    SPLIT_TAGS["soar"] = "widowx"
++
++
+ def source_step(src: Source, fps: float | None = None) -> int:
+     """Native frames per model step: the source's own, or for a community set from its own rate."""
+     if src.kind == "community" and fps is not None:
+diff --git a/stages/06-v2-data/v2_frames.py b/stages/06-v2-data/v2_frames.py
+index 2784e12..94d9af7 100644
+--- a/stages/06-v2-data/v2_frames.py
++++ b/stages/06-v2-data/v2_frames.py
+@@ -415,6 +415,7 @@ class V2Frames:
+                                    f"set the manifest no longer uses: pack {source} again")
+         self.role = self.info.get("role", SOURCES[source].role)
+         self.family = self.info.get("family", SOURCES[source].key_family)
++        self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
+         all_eps = et
+         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
+         self.label_drops: dict[str, int] = {}
+@@ -442,6 +443,8 @@ class V2Frames:
+         fps, step = col("fps"), col("step")
+         # Stores packed before 21 December have no success column: every episode was a success then.
+         self.success = col("success") if "success" in et.column_names else {e: True for e in eps}
++        # The robot and scene an episode is compared within (soar); every group holds both outcomes.
++        self.match_group = col("match_group") if "match_group" in et.column_names else {}
+ 
+         parts = []
+         wdir = self.dir / WRIST_DIR
+@@ -896,6 +899,10 @@ class V2Source:
+                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
+                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain="real",
+                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
++        if f.match_group:
++            s["value"]["match_group"] = f.match_group[ep]
++        if f.value_only:
++            s["value"]["value_only"] = True
+         if self.latents is not None and self.video == "frames":
+             fut = s.pop("future_images", None)
+             s["video_frames"] = np.concatenate([current[None], fut if fut is not None else f.future_images(i)])
+@@ -907,6 +914,8 @@ class V2Source:
+             s["latents"] = np.zeros((1 + len(s["future_frames"]),) + LATENT_SHAPE[1:], np.float16)
+             s["has_video"] = False
+             s["video_valid"] = s["future_valid"].copy()
++        if f.value_only and "has_video" in s:
++            s["has_video"] = False
+         return s
+ 
+ 
