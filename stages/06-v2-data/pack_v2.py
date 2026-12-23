@@ -257,7 +257,10 @@ def shard_paths(out: Path, k: int):
             out / "reports" / f"shard-{k:04d}.json")
 
 
-def pack_shard(src, out: Path, k: int, units: list[dict], workers: int):
+def pack_shard(src, out: Path, k: int, units: list[dict], workers: int, packer=None):
+    """packer: the worker for one episode, (source name, unit) -> pack_episode's dict (default pack_episode;
+    bridge_ivy.py has its own)."""
+    packer = packer or pack_episode
     tar_path, table_path, report_path = shard_paths(out, k)
     if report_path.exists():
         r = json.load(open(report_path))
@@ -270,7 +273,7 @@ def pack_shard(src, out: Path, k: int, units: list[dict], workers: int):
     bad, short, n_bytes = [], 0, 0
     jobs = [(src.name, u) for u in units]
     pool = ProcessPoolExecutor(workers) if workers > 1 else None
-    results = pool.map(pack_episode, jobs, chunksize=2) if pool else map(pack_episode, jobs)
+    results = pool.map(packer, jobs, chunksize=2) if pool else map(packer, jobs)
     with tarfile.open(tmp, "w", format=tarfile.USTAR_FORMAT) as tar:
         for res in results:
             if "error" in res:
@@ -377,7 +380,7 @@ def parse_ranges(spec: str | None, n: int) -> list[int]:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind != "bridge"])
+    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind not in ("bridge", "bridge_ivy")])
     ap.add_argument("--raw", help="default $OPI_DATA/raw/v2")
     ap.add_argument("--out", help="default $OPI_DATA/datasets/v2")
     ap.add_argument("--workers", type=int, default=3)

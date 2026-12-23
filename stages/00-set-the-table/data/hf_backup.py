@@ -119,6 +119,23 @@ SETS: list[Set] = [
         f"{script('p5_splits.py')} makes the splits, {script('p6_stats.py')} the statistics and "
         f"{script('p7_text.py')} the text embeddings (SigLIP 2 base).",
         f"Derived from {BRIDGE_CREDIT} Please cite BridgeData V2 when you use it."),
+    Set("v2-bridge-ivy", False, "Bridge frames and robot states (CC BY 4.0) with machine-written instructions",
+        [Part("datasets/v2/bridge_ivy", exclude=["meta/plan.json"])], "cc-by-4.0",
+        "open-π1: v2 robot store, Bridge episodes with Ivy's instructions",
+        "Teleoperated BridgeData V2 episodes that carry no instruction of their own, each with one written by a "
+        "vision model: Ivy (Interlatent) with GPT 6.1 Sol (OpenAI), from 10 frames of the episode. Only episodes "
+        "of our Bridge training split are here. In a test on 40 episodes that do have an instruction, 29 of the "
+        "written ones matched it fully, 8 in part and 1 not at all; in the other 2 Bridge's own label looked wrong. "
+        "Object names are often plain (\"green object\"). `meta/episodes.parquet` has the text, the model's own "
+        "confidence and whether it saw the task completed; `episode` is the episode number of the LeRobot copy. "
+        "The frames are 256 × 256 JPEG at quality 90, 5 Hz (`frames/`), the same bytes as in "
+        "`open-pi-bridge-frames`, with state, action and JPEG offsets in `data/` and Bridge's normalisation "
+        "statistics in `meta/stats.json`.",
+        f"[`bridge_ivy.py`]({GH}/blob/main/stages/06-v2-data/bridge_ivy.py), from `open-pi-bridge-frames` and the labels in "
+        "`open-pi-ivy-labels`.",
+        f"Derived from {BRIDGE_CREDIT} Please cite BridgeData V2 when you use it. Instructions: Ivy (Interlatent) with "
+        "GPT 6.1 Sol. They are output of an OpenAI model, so read OpenAI's terms before you train on them.",
+        optional=True),
     Set("bridge-labels", True, "subtask text comes from the steering labels, which state no licence",
         [Part("datasets/bridge_jpeg/labels")], "other",
         "open-π1: Bridge subtask labels (private)",

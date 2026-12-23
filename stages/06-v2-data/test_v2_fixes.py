@@ -28,6 +28,14 @@ Run from the repo root:
                  without one has none; V2Source gives has_wrist and wrist_image (colour jitter of its
                  own seed, no crop) only with wrist=True; the mix names the Tier-1 sets and warns
                  about a packed source without a weight
+  so100 sets     the per-set text check (OPI_V2_SO100_SETS): wrong and unclear sets leave, a loose set is
+                 sampled at every other row with its TD partners intact, the default text stays where
+                 the set's check says it fits (filter lists and strict labels) and nowhere else;
+                 without the option nothing changes; the committed file against the manifest
+  bridge ivy     bridge_ivy.py on a small v1 Bridge store: only unlabelled teleoperated train episodes
+                 with a written instruction; the rows equal BridgeFrames'; Bridge's tag, value key and
+                 statistics; no val split; packing again with more labels; its share of the mixes and
+                 how to switch it off
 """
 from __future__ import annotations
 
@@ -719,6 +727,181 @@ def test_wrist():
     warn = F.mix_warnings({"droid": 1, "fractal": 1}, {"droid": 0.5, "drold": 0.5})
     assert any(w.startswith("fractal is packed") for w in warn) and any(w.startswith("drold in the mix") for w in warn)
     assert F.mix_warnings({"droid": 1}, F.with_failures(F.DEFAULT_MIX)) == []
+
+
+# ---------- 24 Dec: Ivy's labels ----------
+def test_so100_sets():
+    import filter_v2 as Fl
+    import so100_sets as Q
+    from sources import manifest_rows
+    from v2_frames import V2Frames, V2Source
+    root = Path(tempfile.mkdtemp(prefix="opi-sets-"))
+    tmpl = "Grasp a lego block and put it in the bin."
+    names = [("u/good", TEXT), ("u/tmpl_ok", tmpl), ("u/tmpl_loose", tmpl), ("u/loose", TEXT), ("u/wrong", TEXT),
+             ("u/unclear", TEXT), ("u/new", TEXT)]
+    make_store(root, "so100_v1", [episode(41, set_name=n, text=t) for n, t in names])
+    labels = root / "sets.json"
+    verdict = {"u/good": "label_ok", "u/tmpl_ok": "label_ok", "u/tmpl_loose": "label_loose", "u/loose": "label_loose",
+               "u/wrong": "label_wrong", "u/unclear": "unclear"}
+    labels.write_text(json.dumps([dict(set="so100_v1", repo=n, verdict=v, episodes_in_set=1, episodes_checked=1, fits_yes=0,
+                                       fits_partly=0, fits_no=0, fits_unclear=0) for n, v in verdict.items()]))
+    rules = root / "sets.csv"
+    Q.build(labels, rules)
+    lists = root / "lists"
+    base = dict(split="train", success=True, n_rows=41, seconds=8.2, trim_start=0, trim_end=0)
+    Fl.write_lists(lists, "so100_v1", [dict(base, episode=k, set=n, reasons=["label_template"] if t == tmpl else [])
+                                       for k, (n, t) in enumerate(names)])
+
+    def load(labels="drop", **kw):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            f = V2Frames("so100_v1", "train", root=root, labels=labels, options=opts(**kw))
+        return f, {names[e][0] for e in f.ep_start}, buf.getvalue()
+
+    every = {n for n, _ in names}
+    f, got, text = load()                              # without the option: as before, and it says so
+    assert got == every and f.sample_rows is None and "OPI_V2_SO100_SETS=ivy" in text
+    assert load(filter_dir=str(lists))[1] == every - {"u/tmpl_ok", "u/tmpl_loose"}
+    f, got, text = load(so100_sets=str(rules))
+    assert got == every - {"u/wrong", "u/unclear"} and f.set_drops == 2 and "not judged 1" in text, text
+    f, got, text = load(so100_sets=str(rules), filter_dir=str(lists))
+    assert got == {"u/good", "u/tmpl_ok", "u/loose", "u/new"} and f.template_recovered == 1, text
+    assert load(labels="strict", so100_sets=str(rules))[1] == {"u/good", "u/tmpl_ok", "u/loose", "u/new"}
+    # half weight: every other row of the loose set starts a sample; its partner (4 rows on) is one too
+    s = V2Source(f)
+    loose = next(e for e, (n, _) in enumerate(names) if n == "u/loose")
+    per = {e: int((f.ep[s.rows] == e).sum()) for e in f.ep_start}
+    assert per[loose] == 21 and all(n == 41 for e, n in per.items() if e != loose), per
+    for k in range(len(s)):
+        i, p = s.row(k), s.partner(k)
+        assert (p == -1) == (f.frame[i] + 4 >= f.row_len[i]) and (p == -1 or s.row(p) == i + 4)
+    assert s.get(int(np.flatnonzero(f.ep[s.rows] == loose)[3]))["frame"] == 6
+    both, _, _ = load(so100_sets=str(rules), idle=1.0)
+    idle, _, _ = load(idle=1.0)
+    assert (both.frame[both.sample_rows][np.isin(both.ep[both.sample_rows], [loose])] % 2 == 0).all()
+    assert len(both.sample_rows) <= len(idle.sample_rows)
+    # the committed file: every kept set of so100_v1 and _v2, once, with the rule of its verdict
+    import csv
+    rows = list(csv.DictReader(open(Q.FILE, newline="")))
+    n = {v: sum(r["verdict"] == v for r in rows) for v in Q.RULE}
+    assert n == {"label_ok": 319, "label_loose": 48, "label_wrong": 26, "unclear": 10}, n
+    assert all(r["rule"] == Q.RULE[r["verdict"]] for r in rows)
+    keys = [(r["source"], r["set"]) for r in rows]
+    kept = {(r["source"], r["set"]) for r in manifest_rows()}
+    assert len(set(keys)) == len(keys) and set(keys) <= kept
+    assert len(Q.load_rules("ivy", "so100_v1")) + len(Q.load_rules("ivy", "so100_v2")) == len(rows)
+    assert Q.load_rules("ivy", "so100_v3") == {}
+    os.environ["OPI_V2_SO100_SETS"] = "ivy"
+    try:
+        assert LoadOptions.from_env().so100_sets == "ivy"
+    finally:
+        os.environ.pop("OPI_V2_SO100_SETS")
+
+
+def bridge_v1_store(root: Path, eps: list[dict]):
+    """A small v1 Bridge frame store (datasets/bridge_jpeg): one chunk, the episode table, statistics."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    d = root / "datasets" / "bridge_jpeg"
+    for sub in ("meta", "data", "frames"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(3)
+    cols = {c: [] for c in ("episode_index", "frame_index", "observation.state", "action", "jpeg_size", "pixel_std")}
+    names = []
+    with tarfile.open(d / "frames" / "chunk-000.tar", "w", format=tarfile.USTAR_FORMAT) as tar:
+        for e in eps:
+            for j in range(e["length"]):
+                data = jpeg(60 + (7 * j) % 120, 20, 100 * e["episode_index"] + j, size=16)
+                info = tarfile.TarInfo(f"{e['episode_index']:06d}/{j:03d}.jpg")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+                names.append(info.name)
+                st = np.r_[rng.normal(0, 0.1, 6), 0.0, rng.random()]
+                for c, v in (("episode_index", e["episode_index"]), ("frame_index", j), ("observation.state", st),
+                             ("action", np.r_[rng.normal(0, 0.02, 6), float(j % 2)]), ("jpeg_size", len(data)),
+                             ("pixel_std", 40.0)):
+                    cols[c].append(v)
+    with tarfile.open(d / "frames" / "chunk-000.tar") as tar:
+        where = {m.name: m.offset_data for m in tar.getmembers()}
+    vec = lambda X, k: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), k)
+    pq.write_table(pa.table({
+        "episode_index": pa.array(cols["episode_index"], pa.int64()), "frame_index": pa.array(cols["frame_index"], pa.int64()),
+        "observation.state": vec(cols["observation.state"], 8), "action": vec(cols["action"], 7),
+        "jpeg_offset": pa.array([where[n] for n in names], pa.int64()), "jpeg_size": pa.array(cols["jpeg_size"], pa.int32()),
+        "pixel_std": pa.array(cols["pixel_std"], pa.float32())}), d / "data" / "chunk-000.parquet")
+    pq.write_table(pa.Table.from_pylist(eps), d / "meta" / "episode_table.parquet")
+    q = lambda X: dict(p01=np.percentile(X, 1, 0).tolist(), p99=np.percentile(X, 99, 0).tolist())
+    json.dump(dict(state=q(np.stack(cols["observation.state"])), action=q(np.stack(cols["action"]))),
+              open(d / "meta" / "stats.json", "w"))
+
+
+def test_bridge_ivy():
+    import bridge_ivy as B
+    import v2_frames as F
+    from v2_frames import V2Frames, V2Source, build_mix
+    root = Path(tempfile.mkdtemp(prefix="opi-bivy-"))
+    ep = lambda k, split="train", text="", src="bridge_teleop", n=30: dict(
+        episode_index=k, src=src, instruction=text, has_instruction=bool(text), length=n, split=split)
+    bridge_v1_store(root, [ep(0, text="put the pot on the stove"), ep(1), ep(2, n=17), ep(3, "val"), ep(4, "test_env"), ep(5),
+                           ep(6, src="bridge_scripted"), ep(7, n=12)])
+    lab = lambda k, text="Move the green  can to the left.": dict(episode=k, ivy_instruction=text, ivy_completed="yes",
+                                                                 ivy_confidence=0.9, model="m")
+    labels = [lab(0), lab(1), lab(2, "open the drawer"), lab(3), lab(4), lab(5, " "), lab(6), lab(99)]
+    v2 = root / "datasets" / "v2"
+    quiet = io.StringIO()
+    with redirect_stdout(quiet):
+        info = B.build(root, labels, workers=2, n_check=9)
+    assert info["episodes"] == 2 and info["frames"] == 47 and info["role"] == "bc" and info["redistribute"], info
+    assert info["left_out"] == {"has Bridge's own instruction": 1, "Bridge's val split": 1, "Bridge's test_env split": 1,
+                                "no instruction from Ivy": 1, "not teleoperated": 1, "not in Bridge's episode table": 1}
+    assert "47 rows of 2 episodes equal Bridge's" in quiet.getvalue(), quiet.getvalue()
+    assert sorted(p.name for p in v2.iterdir()) == ["bridge_ivy"]             # no side folder left
+    fr = V2Frames("bridge_ivy", "train", root=v2, options=opts())
+    assert sorted(fr.ep_start) == [1, 2] and fr.instructions[1] == ["move the green can to the left"]
+    s = V2Source(fr, wrist=True).get(3, 5)
+    assert s["embodiment"] == "widowx" and s["value"]["key"] == "widowx/demo" and s["value"]["bc"] and s["value"]["success"]
+    assert s["has_wrist"] is False and s["state_dim_mask"].all() and s["fps"] == 5.0 and s["source"] == "bridge_ivy"
+    assert V2Frames("bridge_ivy", "train", root=v2, options=opts(tags="split")).tag[1] == "widowx"
+    st = json.load(open(v2 / "bridge_ivy" / "meta" / "stats.json"))
+    assert st["stats_from"] == "bridge_v1" and st["state_angles"] == []
+    try:
+        V2Frames("bridge_ivy", "val", root=v2, options=opts())
+        raise AssertionError("a val split")
+    except ValueError:
+        pass
+    # more labels later: pack again; the latent statistics stay, and a damaged store is not put in place
+    (v2 / "bridge_ivy" / "meta" / "latent_stats.json").write_text("{}")
+    with redirect_stdout(io.StringIO()):
+        info = B.build(root, labels + [lab(7)], workers=1, n_check=9)
+    assert info["episodes"] == 3 and (v2 / "bridge_ivy" / "meta" / "latent_stats.json").exists()
+    keep, B.pack_episode = B.pack_episode, lambda root, job: dict(episode=job[1]["episode"], error="broken")
+    try:
+        with redirect_stdout(io.StringIO()):
+            B.build(root, labels, workers=1)
+        raise AssertionError("a bad episode was let through")
+    except SystemExit:
+        pass
+    finally:
+        B.pack_episode = keep
+    assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
+    # the mixes: 1/15 of Bridge's share; a mix without it, or a share of 0, gives it no draws
+    for mix, total in ((F.DEFAULT_MIX, 0.30), (F.FINISH_MIX, 0.80)):
+        assert abs(mix["bridge"] + mix["bridge_ivy"] - total) < 1e-9
+        assert abs(mix["bridge_ivy"] - total / 15) < 5e-4
+    make_store(v2, "droid", [eef_episode(40)])
+    old = os.environ.pop("OPI_V2_MIX", None)
+    try:
+        with redirect_stdout(io.StringIO()):
+            m = build_mix("train", root=v2, bridge=False)
+            off = build_mix("train", root=v2, bridge=False, weights={**F.DEFAULT_MIX, "bridge": 0.30, "bridge_ivy": 0})
+            os.environ["OPI_V2_MIX"] = "droid=1"
+            env = build_mix("train", root=v2, bridge=False)
+    finally:
+        os.environ.pop("OPI_V2_MIX", None)
+        if old is not None:
+            os.environ["OPI_V2_MIX"] = old
+    assert abs(m.share["bridge_ivy"] - 0.02 / 0.21) < 0.01 and off.names == env.names == ["droid"], m.share
+    assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}
 
 
 # ---------- smoke_fixes.py ----------

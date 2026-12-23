@@ -23,6 +23,11 @@ stores exactly as before. Only the standard library here.
                                 1); the default keeps the clamped copy, weighted 0 by video_valid
   OPI_V2_FUTURE_IMAGES=1        samples also carry the future frames themselves (future_images);
                                 train.py --video-all 1 gets them as video_frames without it
+  OPI_V2_SO100_SETS=ivy         the per-set text check of the community sets (so100_ivy_sets.csv, or
+                                another such file by its path; so100_sets.py): sets whose text does not
+                                fit the video are left out, loose ones get half the draws, and a set
+                                whose default text ("grasp a lego block ...") fits is no longer dropped
+                                for it. Without it the loader warns on so100_v1 and _v2
 """
 from __future__ import annotations
 
@@ -65,6 +70,7 @@ class LoadOptions:
     video_seconds: tuple = (1.0, 2.0)
     video_past_end: str = "keep"          # keep | drop
     future_images: bool = False
+    so100_sets: str = ""                  # so100_sets.py rules: "ivy" (the file in this folder) or a path
 
     @classmethod
     def from_env(cls) -> "LoadOptions":
@@ -85,7 +91,7 @@ class LoadOptions:
                    trim=_on("OPI_V2_TRIM"), tags=tags, fast_steps=steps, so100_relative=_on("OPI_V2_SO100_RELATIVE"),
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "1,2"), video_past_end=past_end,
-                   future_images=_on("OPI_V2_FUTURE_IMAGES"))
+                   future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=(e("OPI_V2_SO100_SETS") or "").strip())
 
     def dropout_for(self, source: str) -> float:
         return float(self.state_dropout.get(source, self.state_dropout.get("*", 0.0)))

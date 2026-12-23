@@ -159,6 +159,20 @@ if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["sim_practice"] = "widowx"
 
 
+# Bridge's teleoperated train episodes that have no instruction of their own, with one written by a vision
+# model (Ivy, GPT 6.1 Sol; docs/pilots/2026-12-24-ivy-labels.md). bridge_ivy.py packs it from v1's Bridge
+# frame store, so frames, state and action are Bridge's, and so are its statistics. A source of its own, so
+# that a run can leave it out (v2_frames.DEFAULT_MIX). family "demo": Bridge's own value key (widowx/demo).
+IVY_LICENCE = "CC BY 4.0 (BridgeData V2); the instructions were written by GPT 6.1 Sol (OpenAI) through Ivy"
+IVY_ATTRIBUTION = ("BridgeData V2 (Walke et al., 2023), CC BY 4.0, read from IPEC-COMMUNITY/bridge_orig_lerobot; "
+                   "instructions by Ivy (Interlatent) with GPT 6.1 Sol, from open-pi-ivy-labels on the Hub.")
+SOURCES["bridge_ivy"] = Source(
+    "bridge_ivy", "bridge_ivy", SOURCES["bridge"].repo, SOURCES["bridge"].revision, IVY_LICENCE, "widowx_bridge",
+    SOURCES["bridge"].camera, 5, 1, 8, "delta_eef", 0.0, family="demo", stats_from="bridge_v1",
+    attribution=IVY_ATTRIBUTION)
+TAGS["bridge_ivy"] = SPLIT_TAGS["bridge_ivy"] = "widowx"
+
+
 def source_step(src: Source, fps: float | None = None) -> int:
     """Native frames per model step: the source's own, or for a community set from its own rate."""
     if src.kind == "community" and fps is not None:

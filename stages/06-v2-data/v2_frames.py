@@ -100,10 +100,15 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # from DROID, Fractal, BC-Z, Taco Play and SO-100 alike; Bridge keeps 30%. ArmnetBench wins are
 # only ~63k rows of one booth, so they get 1% (not 3%) and DROID takes the 2% back (23 Dec). A source named here that
 # this checkout does not know, or that is not packed, gets no draws and the rest is renormalised.
-DEFAULT_MIX = {"bridge": 0.30, "droid": 0.19, "fractal": 0.13, "bc_z": 0.06, "taco_play": 0.03,
+# bridge_ivy (24 Dec, bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one
+# written by Ivy (GPT 6.1 Sol). It takes 1/15 of Bridge's share in both mixes (30% -> 28 + 2, 80% -> 74.7 +
+# 5.3), about two thirds of Bridge's draws per row (125k rows). TO REVIEW: OpenAI's terms on training with its models' output. To
+# switch it off, give its share back to bridge here (0.30 and 0; 0.80 and 0 when finishing), or name a mix
+# without it in $OPI_V2_MIX.
+DEFAULT_MIX = {"bridge": 0.28, "bridge_ivy": 0.02, "droid": 0.19, "fractal": 0.13, "bc_z": 0.06, "taco_play": 0.03,
                "so100_v1": 0.05, "so100_v2": 0.05, "so100_v3": 0.06,
                "molmoact_household": 0.05, "molmoact_tabletop": 0.025, "fmb": 0.025, "hydra": 0.02, "armnetbench": 0.01}
-FINISH_MIX = {"bridge": 0.80, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "taco_play": 0.01,
+FINISH_MIX = {"bridge": 0.747, "bridge_ivy": 0.053, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "taco_play": 0.01,
               "so100_v1": 0.02, "so100_v2": 0.02, "so100_v3": 0.02,
               "molmoact_household": 0.01, "molmoact_tabletop": 0.005, "fmb": 0.005, "hydra": 0.005, "armnetbench": 0.005}
 # Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md): their share of all robot draws,
@@ -427,9 +432,11 @@ class V2Frames:
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         all_eps = et
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
+        et = self._set_rules(et, split)
         self.label_drops: dict[str, int] = {}
         if SOURCES[source].kind == "community" and label_mode(labels) != "off" and len(et):
             why = [label_dropped(t, st, labels) for t, st in zip(et["instruction"].to_pylist(), et["set"].to_pylist())]
+            why = [None if w == "template" and st in self.sets_text_ok else w for w, st in zip(why, et["set"].to_pylist())]
             for w in why:
                 if w:
                     self.label_drops[w] = self.label_drops.get(w, 0) + 1
@@ -548,9 +555,17 @@ class V2Frames:
                 print(f"{source} ({split}): SO-100 arm targets relative to the state ({sum(k in rel for k in norms)} of "
                       f"{len(norms)} sets with their own statistics)", flush=True)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
+        # Half-weight sets (_set_rules): samples start at every other row of theirs, so they get half the
+        # draws per row; the skipped rows still serve as past frames and targets, and the TD partner (4 rows
+        # on) is a sampled row too.
+        full = None
+        if self.sets_half:
+            half = [e for e, st in col("set").items() if st in self.sets_half]
+            full = ~np.isin(self.ep, np.asarray(half, self.ep.dtype)) | (self.frame % 2 == 0)
+            self.sample_rows = np.flatnonzero(full)
         if self.opts.idle > 0 and self.role == "bc":      # a failure's idle stretch is what V should see
             still = self.still_chunks(self.opts.idle)
-            self.sample_rows = np.flatnonzero(~still)
+            self.sample_rows = np.flatnonzero(~still if full is None else ~still & full)
             print(f"{source} ({split}): {100 * still.mean():.1f}% of rows start a near-still chunk with no gripper "
                   f"change and are not sampled", flush=True)
 
@@ -568,9 +583,13 @@ class V2Frames:
             return et, {}
         ign = self.opts.filter_ignore
         keep = []
-        for e in et["episode"].to_pylist():
+        self.template_recovered = 0
+        for e, st in zip(et["episode"].to_pylist(), et["set"].to_pylist() if self.sets_text_ok else [""] * len(et)):
             r = lists.get(int(e))
             why = [x for x in (r["reasons"] if r else []) if x not in ign and x.split("_", 1)[0] + "_*" not in ign]
+            if why and st in self.sets_text_ok:       # the default text, checked against the video: it stays
+                why = [x for x in why if x != "label_template"]
+                self.template_recovered += not why
             for w in why:
                 self.filter_drops[w] = self.filter_drops.get(w, 0) + 1
             keep.append(not why)
@@ -582,9 +601,36 @@ class V2Frames:
                      if r["trim_start"] or r["trim_end"]}
         print(f"{self.source} ({split}): filter lists keep {len(et):,} of {n0:,} episodes"
               + (f" ({', '.join(f'{k} {v}' for k, v in sorted(self.filter_drops.items()))})" if self.filter_drops else "")
+              + (f"; {self.template_recovered:,} with the default text kept, their sets fit it" if self.template_recovered else "")
               + (f"; idle ends trimmed on {sum(1 for e in et['episode'].to_pylist() if e in trims):,}" if trims else ""),
               flush=True)
         return et, trims
+
+    def _set_rules(self, et, split):
+        """so100_sets.py's per-set rules ($OPI_V2_SO100_SETS) on a community store: every episode of a set
+        marked drop leaves, the sets marked half go to self.sets_half (half the draws per row), and
+        self.sets_text_ok holds the sets whose text was checked against the video, so that the recording
+        tool's default text (label_template) no longer drops them."""
+        self.sets_half, self.sets_text_ok, self.set_drops = frozenset(), frozenset(), 0
+        if SOURCES[self.source].kind != "community":
+            return et
+        from so100_sets import load_rules
+        if not self.opts.so100_sets:
+            if load_rules("ivy", self.source):
+                print(f"{self.source} ({split}): WARNING no per-set text check (set OPI_V2_SO100_SETS=ivy)", flush=True)
+            return et
+        rules = load_rules(self.opts.so100_sets, self.source)
+        names = et["set"].to_pylist()
+        here = set(names)
+        drop = {s for s in here if rules.get(s) == "drop"}
+        self.sets_half = frozenset(s for s in here if rules.get(s) == "half")
+        self.sets_text_ok = frozenset(s for s in here if rules.get(s) == "keep")
+        keep = [s not in drop for s in names]
+        self.set_drops = len(keep) - sum(keep)
+        print(f"{self.source} ({split}): per-set text check leaves out {len(drop)} of {len(here)} sets ({self.set_drops:,} "
+              f"episodes), half weight on {len(self.sets_half)}, not judged {sum(s not in rules for s in here)} "
+              f"({self.opts.so100_sets})", flush=True)
+        return et.filter(pa.array(keep, pa.bool_()))
 
     def _reference_times(self, all_eps) -> dict:
         """{episode: t_ref}, the typical length in seconds of a successful episode of the same task in
