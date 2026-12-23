@@ -1,0 +1,344 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "torch==2.14.1",
+#   "torchvision==0.29.1",
+#   "transformers==4.57.6",
+#   "numpy==2.5.5",
+#   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
+#   "scipy==1.18.1",
+# ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu126"
+# url = "https://download.pytorch.org/whl/cu126"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# ///
+"""Laptop tests of training on several GPUs (multigpu.py, train.py --gpus): two processes on the CPU
+with gloo, the small random models and the made-up data root of smoke_data.py.
+
+Run from the repo root:
+  uv run stages/02-base-vla/test_multigpu.py              # every test
+  uv run stages/02-base-vla/test_multigpu.py -k resume    # only tests whose name holds "resume"
+
+Tests:
+  rank slice     the samplers on 2 and 4 simulated GPUs: each step's draws split into disjoint
+                 slices whose union, in rank order, is the one-GPU step; the same again on a second
+                 pass and from a resumed start; TD pairs stay on one GPU
+  uniform video  every sample running the video tokens (as on several GPUs) leaves the action loss
+                 unchanged and gives samples without latents no video weight
+  gradients      2 processes against 1 on the same batch at the same noise: every gradient of the
+                 image-text loss and of the FAST and flow losses (vision encoder, LM, projector,
+                 action expert) agrees; the output head is still the word table
+  run            train.py --smoke --recipe v2 --gpus 2: step 1's deterministic losses equal the
+                 one-GPU run's; a stop at step 3 and a resume gives the same losses, validation
+                 numbers and final weights as the run without the stop; final.pt has the one-GPU
+                 keys with "ema" and "ema_info" and loads in sim_server.py (raw and --ema); the
+                 sharded checkpoint keeps the self-flow teacher ("ema") apart from the evaluation EMA
+  overfit        train.py --smoke --stage 2b --overfit 4 for 20 steps on 1 and 2 processes: the FAST,
+                 ViT-head and image-text losses are the same at every step and fall, and so does the
+                 total; sim_server.py's Policy acts with the 2-process final.pt (--ema)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import vla as V  # noqa: E402
+import smoke_data  # noqa: E402
+
+DATA = V.REPO / "outputs" / "smoke" / "data"
+OUT = V.REPO / "outputs" / "smoke"
+PAGE = OUT / "run-page"
+LM = "qwen3"
+ENV = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
+
+
+def run(args):
+    cmd = [sys.executable, str(HERE / "train.py")] + [str(a) for a in args]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+    return p.stdout
+
+
+def fresh(*run_ids):
+    for r in run_ids:
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(PAGE / "runs" / r, ignore_errors=True)
+
+
+def metrics(run_id):
+    out = {}
+    for line in open(PAGE / "runs" / run_id / "metrics.jsonl"):
+        r = json.loads(line)
+        out.setdefault(r["step"], {}).update({k: r[k] for k in ("loss", "val") if k in r})
+    return {k: v for k, v in out.items() if v}
+
+
+# ---------- samplers ----------
+def test_rank_slice():
+    import v2 as W
+    from batches import Numbered, RankSlice, ResumableWeighted
+    take = lambda it, n: [next(it) for _ in range(n)]
+    w = np.random.default_rng(0).random(50)
+    per, steps = 16, 6
+    text = lambda start: Numbered(ResumableWeighted(w, 3, start), start)
+    partner = lambda i: i + 1 if i % 3 else -1           # every third sample has no TD partner
+    paired = lambda start: W.PairedNumbered(np.arange(40), 3, partner, start)
+    res = {}
+    for name, make in (("text", text), ("paired", paired)):
+        one = take(iter(make(0)), per * steps)
+        for world in (2, 4):
+            n = per // world
+            its = [iter(RankSlice(make(0), per, r, world)) for r in range(world)]
+            got = [[take(it, n) for it in its] for _ in range(steps)]
+            for s in range(steps):
+                parts = got[s]
+                assert sum(parts, []) == one[s * per:(s + 1) * per], (name, world, s)
+                nums = [k for p in parts for _, k in p]
+                assert len(set(nums)) == len(nums), (name, world, s)
+            again = [iter(RankSlice(make(0), per, r, world)) for r in range(world)]
+            assert [[take(it, n) for it in again] for _ in range(steps)] == got, (name, world)
+            for r in range(world):      # a resume at step 3 continues each rank's stream
+                it = iter(RankSlice(make(3 * per), per, r, world))
+                assert [take(it, n) for _ in range(steps - 3)] == [got[s][r] for s in range(3, steps)], (name, world, r)
+            if name == "paired":        # each rank's slice holds whole pairs: (sample, partner)
+                for s in range(steps):
+                    for part in got[s]:
+                        for (i, k), (j, k2) in zip(part[::2], part[1::2]):
+                            assert k % 2 == 0 and k2 == k + 1 and (partner(i) < 0 or j == partner(i)), (part,)
+        res[name] = per * steps
+    try:
+        RankSlice(text(0), 6, 0, 4)
+        raise AssertionError("a step that does not split over the GPUs was accepted")
+    except ValueError:
+        pass
+    return dict(draws_checked=res, worlds=[2, 4])
+
+
+def test_uniform_video():
+    import v2 as W
+    import test_v2 as T
+    from common import Paths
+    from latents import LatentCache
+    vid = V.video_settings(dict(video=True))
+    m = V.build(LM, "2b", weights="random", tiny=True, seed=0, video=vid, v2=T.S_ALL).eval()
+    src = T.source()
+    src.latents = LatentCache(paths=Paths(DATA))
+    cached = np.isin(src.f.ep, src.latents.episodes("train"))
+    p = T.prompter()
+    b = W.collate([W.v2_example(p, src.get(int(i)), T.S_ALL, None)
+                   for i in list(np.flatnonzero(~cached)[[0, 5]]) + list(np.flatnonzero(cached)[[0, 5]])])
+    tr = W.Trainer(m, T.S_ALL)
+    out = {}
+    for uni in (False, True):
+        m.uniform_video = uni
+        with torch.no_grad():
+            out[uni] = tr.robot_loss(b, torch.Generator().manual_seed(1), step=0, video_gen=torch.Generator().manual_seed(7))
+    for k in ("flow_sum", "fast_sum", "reason_sum", "value_sum", "vit_sum"):
+        assert torch.equal(torch.as_tensor(out[False][k]), torch.as_tensor(out[True][k])), k
+    assert out[True]["video_n"] == out[False]["video_n"] == 2 * V.N_PER_FRAME * len(V.VIDEO_OFFSETS)
+    return dict(video_n=out[True]["video_n"], video_sum=[round(float(out[u]["video_sum"]), 4) for u in (False, True)])
+
+
+# ---------- gradients on two processes ----------
+def worker_gradients():
+    """Run under torch.distributed.run with 2 processes (test_gradients starts it)."""
+    import torch.nn.functional as F
+    import multigpu as MG
+    import test_stage2 as T2
+    from batches import RobotSamples, TextSamples, collate
+    from imagetext_loader import ImageTextRecords
+    from loader import BridgeFrames
+    dist = MG.Dist().start("cpu", 10)
+    p = T2.prompter(LM)
+    tds = TextSamples(ImageTextRecords("train", root=DATA), p, 160, seed=0)
+    tb = collate([tds[(i, i)] for i in range(4)])
+    rb = collate([RobotSamples(BridgeFrames("train", root=DATA), p, T2.fast())[(i * 7, i)] for i in range(4)])
+    g = torch.Generator().manual_seed(5)
+    noise, tau = torch.randn(4, V.CHUNK, V.ACT_DIM, generator=g), torch.rand(4, generator=g)
+    n_text, n_fast = float((tb["text_tgt"] >= 0).sum()), float((rb["fast_tgt"] >= 0).sum())
+    n_flow = float(rb["action_mask"].float().sum())
+
+    def loss(m, rows):
+        pick = lambda b: {k: (v[rows] if torch.is_tensor(v) and v.dim() and v.shape[0] == 4 else v) for k, v in b.items()}
+        t, r = pick(tb), pick(rb)
+        out = m.text_loss(t)["text_sum"] / n_text
+        feats = m.vision_features(r["image"])
+        h, kv = m.lm(m.lm_inputs(r, img=m.projector(feats)), r["attn"], r["pos"], capture=True)
+        sel = r["fast_tgt"] >= 0
+        out = out + F.cross_entropy(m.fast_head(h[sel]).float(), r["fast_tgt"][sel], reduction="sum") / n_fast
+        ctx = m.expert.context(kv, r["pos"], r["read_mask"], m.lm.rope)
+        return out + m.flow_terms(ctx, r, None, tau=tau[rows], noise=noise[rows])["flow_sum"] / n_flow
+
+    ref = V.build(LM, "2b", weights="random", tiny=True, seed=0).train()
+    ref.lm.word_table.requires_grad_(False)
+    loss(ref, slice(0, 4)).backward()
+    sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True)
+    sh = MG.Shards(sk, None, None, dist, "fp32")
+    sh.load_full(sk, ref.state_dict() if dist.main else None)
+    sk.train()
+    hf = sk.lm.hf
+    tied = hf.lm_head.weight is hf.model.embed_tokens.weight
+    sk.lm.word_table.requires_grad_(False)
+    loss(sk, slice(2 * dist.rank, 2 * dist.rank + 2)).backward()
+    opt = MG.optimizer({"all": [q for q in sk.parameters() if q.requires_grad]})
+    for grp in opt.param_groups:
+        grp["lr"] = 1.0
+    sh.finish_grads(opt)
+    got = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
+    if dist.main:
+        want = {k: q.grad for k, q in ref.named_parameters() if q.grad is not None}
+        worst = max((float((got[k] - want[k]).abs().max() / (want[k].abs().max() + 1e-12)), k) for k in want)
+        print(json.dumps(dict(same_keys=set(got) == set(want), tied=tied, n=len(want), worst=worst,
+                              parts=sorted({k.split(".")[0] for k in want}),
+                              sharded=sum(MG.is_sharded(q) for q in sk.parameters()),
+                              replicated=len(sh.replicated))), flush=True)
+    dist.close()
+
+
+def test_gradients():
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "gradients"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    assert r["same_keys"] and r["tied"], r
+    assert r["worst"][0] < 1e-5, r
+    assert {"vision", "projector", "lm", "expert", "fast_head"} <= set(r["parts"]), r
+    return r
+
+
+# ---------- training runs ----------
+def test_run_and_resume():
+    import sim_server as SS
+    ids = ("mg-one", "mg-straight", "mg-resumed")
+    fresh(*ids)
+    base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "6", "--quality-start", "2",
+            "--val-every", "3"]
+    t0 = time.time()
+    run(base + ["--run-id", ids[0]])
+    t1 = time.time()
+    run(base + ["--run-id", ids[1], "--gpus", "2"])
+    t2 = time.time()
+    run(base + ["--run-id", ids[2], "--gpus", "2", "--stop-at", "3"])
+    shards = sorted(p.name for p in (OUT / ids[2] / "ckpt" / "sharded").iterdir())
+    assert shards == ["meta.pt", "rank000.pt", "rank001.pt"], shards
+    r0 = torch.load(OUT / ids[2] / "ckpt" / "sharded" / "rank000.pt", weights_only=False)
+    r1 = torch.load(OUT / ids[2] / "ckpt" / "sharded" / "rank001.pt", weights_only=False)
+    # the self-flow teacher ("ema", as in latest.pt) and the evaluation EMA ("eval_ema") are kept apart
+    assert {"ema", "eval_ema", "model", "opt", "v2", "gen", "vgen"} <= set(r0), sorted(r0)
+    assert all(k.startswith(("expert.", "video.")) for k in r0["ema"]), list(r0["ema"])[:3]
+    assert "shadow" in r0["eval_ema"] and not any(k.startswith("lm.hf.model.embed") for k in r0["eval_ema"]["shadow"])
+    assert len(r1["model"]) < len(r0["model"])       # the word table is in rank 0's file only
+    del r0, r1
+    out = run(base + ["--run-id", ids[2], "--gpus", "2"])
+    assert "resumed from step 3 (2 GPUs)" in out, out[-2000:]
+    one, a, b = metrics(ids[0]), metrics(ids[1]), metrics(ids[2])
+    for s in range(1, 7):
+        assert a[s] == b[s], (s, a[s], b[s])
+    # step 1: the terms that draw no noise equal the one-GPU run's (each GPU draws its own flow noise)
+    for k in ("fast", "vit", "reason", "value", "text"):
+        assert abs(one[1]["loss"][k] - a[1]["loss"][k]) <= 2e-4, (k, one[1]["loss"], a[1]["loss"])
+    for k in ("text", "fast", "reason", "value"):
+        assert abs(one[3]["val"][k] - a[3]["val"][k]) <= 2e-3, (k, one[3]["val"], a[3]["val"])
+    f1 = torch.load(OUT / ids[0] / "final.pt", weights_only=False)
+    fa = torch.load(OUT / ids[1] / "final.pt", weights_only=False)
+    fb = torch.load(OUT / ids[2] / "final.pt", weights_only=False)
+    assert set(fa) == set(f1) and {"ema", "ema_info"} <= set(fa), (sorted(fa), sorted(f1))
+    assert set(fa["model"]) == set(f1["model"]) and set(fa["ema"]) == set(f1["ema"])
+    assert all(fa["model"][k].shape == f1["model"][k].shape and fa["model"][k].dtype == f1["model"][k].dtype
+               for k in f1["model"])
+    assert all(torch.equal(fa["model"][k], fb["model"][k]) for k in fa["model"])
+    assert all(torch.equal(fa["ema"][k], fb["ema"][k]) for k in fa["ema"])
+    assert fa["ema_info"] == f1["ema_info"], (fa["ema_info"], f1["ema_info"])
+    for ema in (False, True):
+        m, info = SS.load_model(argparse.Namespace(random=None, ckpt=str(OUT / ids[1] / "final.pt"), ema=ema, tiny=False))
+        want = fa["ema"] if ema else fa["model"]
+        sd = m.state_dict()
+        assert all(torch.equal(sd[k], want[k].to(sd[k].dtype)) for k in want), ema
+    return dict(seconds_one=round(t1 - t0, 1), seconds_two=round(t2 - t1, 1), step1_one=one[1]["loss"],
+                step1_two=a[1]["loss"], step6_two=a[6]["loss"], ema_info=fa["ema_info"])
+
+
+def test_overfit():
+    """20 steps on 4 fixed samples, 1 process and 2. The terms the flow noise never reaches (FAST, the
+    ViT head and image-text; knowledge insulation keeps the expert's gradient out of the backbone)
+    equal the one-GPU run's at every step and fall, and so does the total. The flow loss on 4 samples
+    is dominated by each step's fresh noise and times for this short a run, on one GPU too: reported,
+    not checked."""
+    import sim_server as SS
+    ids = ("mg-overfit-one", "mg-overfit")
+    fresh(*ids)
+    base = ["--smoke", "--stage", "2b", "--lm", LM, "--init", "none", "--overfit", "4", "--steps", "20", "--lr-new", "1e-3"]
+    run(base + ["--run-id", ids[0]])
+    run(base + ["--run-id", ids[1], "--gpus", "2"])
+    one, m = metrics(ids[0]), metrics(ids[1])
+    keys = ("fast", "vit", "text")
+    for s in range(1, 21):
+        for k in keys:
+            assert abs(one[s]["loss"][k] - m[s]["loss"][k]) <= 1e-3, (s, k, one[s]["loss"], m[s]["loss"])
+    total = lambda s: sum(m[s]["loss"][k] for k in ("flow", "fast", "vit")) + 0.1 * m[s]["loss"]["text"]
+    mean = lambda f, steps: float(np.mean([f(s) for s in steps]))
+    first, last = range(1, 6), range(16, 21)
+    trend = {k: (round(mean(lambda s: m[s]["loss"][k], first), 4), round(mean(lambda s: m[s]["loss"][k], last), 4))
+             for k in ("flow",) + keys}
+    trend["total"] = (round(mean(total, first), 4), round(mean(total, last), 4))
+    for k in keys + ("total",):
+        assert trend[k][1] < trend[k][0], (k, trend)
+    stats = DATA / "datasets" / "bridge_jpeg" / "meta" / "stats.json"
+    pol = SS.Policy(argparse.Namespace(random=None, ckpt=str(OUT / ids[1] / "final.pt"), ema=True, tiny=False, device="cpu",
+                                       precision="fp32", flow_steps=3, stats=str(stats), data_root=None,
+                                       center_crop=1.0))
+    from loader import BridgeFrames
+    s = BridgeFrames("val", root=DATA, normalise=False)[0]
+    out = pol.act(s["image"], s["state"], s["instruction"], np.zeros((V.CHUNK, V.ACT_DIM), np.float32))
+    assert np.isfinite(out["chunk_raw"]).all() and out["chunk_raw"].shape == (V.CHUNK, V.ACT_DIM)
+    return dict(first_and_last_5_steps=trend)
+
+
+TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_run_and_resume, test_overfit]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("-k", default=None, help="only tests whose name contains this")
+    ap.add_argument("--worker", default=None, help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    if args.worker:
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        return {"gradients": worker_gradients}[args.worker]()
+    smoke_data.make_root(DATA)
+    tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
+    report, ok = {}, True
+    for t in tests:
+        t0 = time.time()
+        try:
+            res = t()
+            report[t.__name__] = dict(pass_=True, seconds=round(time.time() - t0, 1), **(res or {}))
+        except AssertionError as e:
+            ok = False
+            report[t.__name__] = dict(pass_=False, error=repr(e)[:1500])
+        print(t.__name__, json.dumps(report[t.__name__], default=str), flush=True)
+    print("PASS" if ok else "FAIL")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
