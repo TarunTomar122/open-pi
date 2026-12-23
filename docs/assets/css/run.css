@@ -108,3 +108,21 @@
   .dc.excard { padding: 12px; gap: 8px 14px; }
   .runpage dl.meta#facts { grid-template-columns: 110px minmax(0, 1fr); }
 }
+
+/* comparison tab (run.html?view=compare) */
+#compare .cmpstep { margin-top: 40px; }
+.cmpscore { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; max-width: 640px; }
+.cmpverdict { margin-top: 16px; font-size: 17px; color: #1a1a1a; }
+.cmptable { width: 100%; max-width: 780px; border-collapse: collapse; margin-top: 18px; font-size: 15.5px; background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
+.cmptable th { font-family: var(--monof); font-weight: 400; font-size: 11.5px; text-transform: uppercase; letter-spacing: .3px; color: #6f6846; text-align: right; padding: 12px 14px 8px; }
+.cmptable th:first-child, .cmptable td.tl { text-align: left; }
+.cmptable td { padding: 8px 14px; border-top: 1px solid #efece4; text-align: right; color: #8a8478; font-variant-numeric: tabular-nums; }
+.cmptable td.tl { color: #1a1a1a; }
+.cmptable td.up { color: #1a1a1a; font-weight: 600; }
+.cmptable.cmpheld th:first-child { text-transform: none; font-size: 12px; }
+.cmpclip { margin: 24px 0 0; }
+.cmpclip video { width: 100%; max-width: 1040px; display: block; border-radius: 12px; background: #f4f2ec; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
+.cmpclip figcaption { font-size: 15px; color: #3a3a3a; margin-top: 8px; max-width: 780px; }
+@media (max-width: 640px) { .cmptable { font-size: 14px; } .cmptable th, .cmptable td { padding: 7px 8px; } }
+#compare section.part { padding-top: 36px; margin-top: 0; }
+.cmpclip figcaption { font-family: "Source Sans 3", sans-serif; }

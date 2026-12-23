@@ -14,6 +14,7 @@
   var bases = q.get("src") === "remote" ? [REMOTE]
     : (q.has("local") ? [LOCAL] : [REMOTE]);
   var state = { base: null, id: q.get("id"), cp: null, data: null };
+  var VIEW = q.get("view") === "compare" ? "compare" : "run";
 
   function $(sel, root) { return (root || document).querySelector(sel); }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -491,8 +492,8 @@
       if (found.length < 2) return;
       box.textContent = "";
       found.forEach(function (r) {
-        var on = r.id === state.id;
-        var u = new URLSearchParams(location.search); u.set("id", r.id);
+        var on = VIEW === "run" && r.id === state.id;
+        var u = new URLSearchParams(location.search); u.set("id", r.id); u.delete("view");
         var a = el("a", "rtab" + (on ? " on" : ""), r.name);
         a.href = "run.html?" + u.toString();
         a.setAttribute("role", "tab");
@@ -500,11 +501,105 @@
         a.appendChild(el("span", null, r.sub));
         box.appendChild(a);
       });
+      var c = el("a", "rtab" + (VIEW === "compare" ? " on" : ""), "Comparison");
+      c.href = "run.html?view=compare";
+      c.setAttribute("role", "tab");
+      c.setAttribute("aria-selected", VIEW === "compare" ? "true" : "false");
+      c.appendChild(el("span", null, "side by side"));
+      box.appendChild(c);
       box.hidden = false;
     }).catch(function () {});
   }
 
+  // ---------- comparison: the two runs at the same checkpoints, tested the same way (docs/compare.json) ----------
+  function renderCompare(c) {
+    var A = c.a, B = c.b, body = $("#cmp-body"); body.innerHTML = "";
+    document.title = "open-π1 · " + A.name + " and " + B.name + " compared";
+    $("#title").textContent = A.name + " and " + B.name + ", side by side";
+    $("#lede").textContent = c.setup;
+    var toc = $("#toc"); toc.innerHTML = "";
+    function tocItem(href, text, sub) { var li = el("li", sub ? "s" : null); var a = el("a", null, text); a.href = href; li.appendChild(a); toc.appendChild(li); }
+    tocItem("#overview", "Overview");
+    var cps = (c.checkpoints || []).slice().sort(function (x, y) { return y.step - x.step; });
+    cps.forEach(function (cp) { tocItem("#cmp-" + cp.step, "Step " + num(cp.step), true); });
+    tocItem("#cmp-how", "How to read it");
+
+    function sum(cp, k) { return cp.tasks.reduce(function (s, t) { return s + t[k].wins; }, 0); }
+    function fmt(v, f) { return f === "pct" ? pct(v) : Number(v).toFixed(+f || 2); }
+    cps.forEach(function (cp) {
+      var sec = el("section", "part cmpstep"); sec.id = "cmp-" + cp.step;
+      sec.appendChild(el("p", "kicker", "Step " + num(cp.step)));
+      var all = cp.tasks.length * cp.episodes, wa = sum(cp, "a"), wb = sum(cp, "b");
+      sec.appendChild(el("h2", null, "SimplerEnv test at " + num(cp.step) + " steps"));
+      var sc = el("div", "cmpscore");
+      [[A, wa], [B, wb]].forEach(function (p) {
+        var d = el("div", "dc tile"), ct = el("div", "ct");
+        ct.appendChild(el("span", "cg", p[0].name + " · " + p[0].sub));
+        ct.appendChild(el("b", "big", pct(p[1] / all)));
+        ct.appendChild(el("span", "cm", p[1] + " of " + all + " tries"));
+        d.appendChild(ct); sc.appendChild(d);
+      });
+      sec.appendChild(sc);
+      if (cp.verdict) sec.appendChild(el("p", "cmpverdict", cp.verdict));
+
+      var tb = el("table", "cmptable"), th = el("thead"), hr = el("tr");
+      ["", A.name + " wins", B.name + " wins", A.name + " grasped", B.name + " grasped"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+      th.appendChild(hr); tb.appendChild(th);
+      var tbody = el("tbody");
+      function who(x, y, low) { return x === y ? "" : ((low ? x < y : x > y) ? "a" : "b"); }
+      cp.tasks.forEach(function (t) {
+        var tr = el("tr"); tr.appendChild(el("td", "tl", t.task));
+        [[t.a.wins + " of " + cp.episodes, t.b.wins + " of " + cp.episodes, who(t.a.wins, t.b.wins)],
+         [pct(t.a.grasp), pct(t.b.grasp), who(Math.round(t.a.grasp * 24), Math.round(t.b.grasp * 24))]].forEach(function (c2) {
+          [0, 1].forEach(function (i) { var td = el("td", null, c2[i]); if (c2[2] === "ab"[i]) td.className = "up"; tr.appendChild(td); });
+        });
+        tbody.appendChild(tr);
+      });
+      tb.appendChild(tbody);
+      sec.appendChild(tb);
+      if (cp.heldout && cp.heldout.length) {
+        var hb = el("table", "cmptable cmpheld"), hh = el("thead"), hhr = el("tr");
+        ["Held-out Bridge episodes", A.name, B.name].forEach(function (h) { hhr.appendChild(el("th", null, h)); });
+        hh.appendChild(hhr); hb.appendChild(hh);
+        var hbody = el("tbody");
+        cp.heldout.forEach(function (h) {
+          var low = /lower is better/.test(h.label), w = who(+fmt(h.a, h.fmt === "pct" ? 3 : h.fmt), +fmt(h.b, h.fmt === "pct" ? 3 : h.fmt), low);
+          var tr = el("tr"); tr.appendChild(el("td", "tl", h.label));
+          [fmt(h.a, h.fmt), fmt(h.b, h.fmt)].forEach(function (v, i) { var td = el("td", null, v); if (w === "ab"[i]) td.className = "up"; tr.appendChild(td); });
+          hbody.appendChild(tr);
+        });
+        hb.appendChild(hbody); sec.appendChild(hb);
+      }
+      sec.appendChild(el("p", "rfoot", "Darker numbers are the better of the two. Grasped: the share of tries in which the gripper ever held the object."));
+      if (cp.clip) {
+        var fig = el("figure", "cmpclip"), v = el("video");
+        v.src = cp.clip.src; if (cp.clip.poster) v.poster = cp.clip.poster;
+        v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.setAttribute("playsinline", ""); v.controls = true; v.preload = "metadata";
+        fig.appendChild(v);
+        fig.appendChild(el("figcaption", null, cp.clip.caption));
+        sec.appendChild(fig);
+      }
+      body.appendChild(sec);
+    });
+    var how = el("section", "part"); how.id = "cmp-how";
+    how.appendChild(el("p", "kicker", "How to read it"));
+    how.appendChild(el("h2", null, "What counts as a real difference"));
+    how.appendChild(el("p", null, c.noise));
+    if (c.next) how.appendChild(el("p", null, c.next));
+    body.appendChild(how);
+    $("#loading").hidden = true;
+    $("#compare").hidden = false;
+    onScroll();
+  }
+
   onScroll();
+  if (VIEW === "compare") {
+    findBase(0).then(renderSwitch, function () {});
+    getJSON("compare.json").then(renderCompare).catch(function () {
+      $("#loading").innerHTML = '<div class="empty">The comparison is not published yet.</div>';
+    });
+  } else {
   findBase(0).then(function () { renderSwitch(); return load(); }).then(renderAll).catch(showNone);
   setInterval(function () { if (state.base) load().then(renderAll).catch(function () {}); }, REFRESH_MIN * 60 * 1000);
+  }
 })();
