@@ -92,7 +92,7 @@ The totals stay 12% and 4%. The first line is the plan already written in that f
 **Two choices to confirm.**
 
 - *Wins train the policy only at a low quality level*, like the failures. That is how v2 treats every `role="value"` source. Setting `role` to `bc` in the store's `info.json` would make them demonstrations instead. We did not, because many are clumsy or scripted.
-- *Licence.* The pictures show ManiSkill objects, which we treat as non-commercial (CC BY-NC 4.0). That is why the dataset is private. Whether v2's public weights may train on them is still to be decided.
+- *Licence.* The pictures show ManiSkill objects, which we treat as non-commercial (CC BY-NC 4.0). That is why the dataset is private. Decided 23 Dec: the public v2 weights do not train on them (sim_practice is 0% in the v2 mix). The set is kept for research-only runs, where its wins still train the policy only at low quality.
 
 ## 6. Cost
 
