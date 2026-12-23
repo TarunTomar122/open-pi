@@ -255,6 +255,26 @@ SETS: list[Set] = [
         "Text: Apache-2.0. Bridge references and instructions: CC BY 4.0. Points: ECoT (MIT). The card "
         "(README.md, written by reason_public.py) has the full credits.",
         optional=True, base="derived/reason_public", own_card=False, repo_name="open-pi-bridge-reasoning"),
+    Set("reasoning-v2", False, "our reasoning text (Apache-2.0) on DROID and Fractal episodes (CC BY 4.0)",
+        [Part("derived/reason-v2", include=[
+            "status-off.json", "*/chains.parquet", "*/chains.json", "*/keyframes.parquet",
+            "*/label-off/reasoning.parquet", "*/label-off/replies.jsonl", "*/label-off/quality.json",
+            "*/label-off/status.json", "*/label-off/expect.json"],
+            exclude=["code/*", "pilot*/*", "gripcheck/*", "*.log", "*.pid"])], "apache-2.0",
+        "open-π1: reasoning labels on the v2 robot sets",
+        "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID and "
+        "Fractal episodes of run v2, written by Qwen 3.5 397B without coordinate hints: per source the chosen "
+        "chains, the keyframes with their gripper and motion hints, the checked replies and `reasoning.parquet` "
+        "(one row per keyframe), with `quality.json`. Frames are referenced by their place in the v2 packed store.",
+        f"{script('reason_v2.py')} (docs/reasoning.md, section 7).",
+        "Text: Apache-2.0 (written by Qwen 3.5 397B, Apache-2.0). Instructions: DROID (Khazatsky et al., 2024) "
+        "and Fractal / RT-1 (Brohan et al., 2022, through Open X-Embodiment), both CC BY 4.0.", optional=True),
+    Set("reasoning-v2-runs", True, "labelling logs and pilots, kept private (raw attempts, error texts)",
+        [Part("derived/reason-v2", exclude=["code/*", "gripcheck/*", "*.log", "*.pid"])], "other",
+        "open-π1: reasoning v2 runs (private)",
+        "Everything of `derived/reason-v2`: every attempt, the pilot runs and their contact sheets.",
+        f"{script('reason_v2.py')}.",
+        "As `reasoning-v2`; private because the raw attempts keep endpoint error texts.", optional=True),
     Set("sim", True, "renders of simulator assets treated as non-commercial",
         [Part("datasets/sim_rollouts"), Part("datasets/sim_value_holdout")], "other",
         "open-π1: simulator rollouts (private)",

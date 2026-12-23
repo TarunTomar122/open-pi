@@ -109,6 +109,7 @@ def test_plan_parts_and_held_checks():
     assert V.held_claims(shut, "open") == [shut.split(". ")[0] + ".", "Jaws are shut, a firm hold."]
     assert V.held_claims(shut, V.CLOSING) == [] and V.held_claims("The {gripper} has not closed yet.", "open") == []
     assert V.held_claims("The {oven door} is closed. Close the {gripper} on the {cup}.", "open") == []
+    assert V.held_claims("The {gripper} opened again after closing.", "open") == []
     # The prompt's example passes every check, with a plan of two steps done in order.
     ex = V.EXAMPLE
     e = dict(task_ids=[t["id"] for t in ex["task_steps"]], motion_ids=[m["id"] for m in ex["motion_steps"]],
@@ -162,6 +163,7 @@ def test_chains_label_inputs_and_build(tmp_path):
     assert sum(c["type"] == "image_url" for c in content) == len(one)
     assert "Other phrasings" in content[0]["text"] and "Franka" in msgs[0]["content"]
     assert content[-1]["text"].startswith("Task-step ids, in order: e1f00, e1f08")
+    assert "- gripper: open (nothing held in this frame)" in content[1]["text"]
 
     # A valid reply for every chain, then build: rows in v2.load_reasoning's layout, bare names.
     with open(run.dir / "attempts.jsonl", "w") as f:

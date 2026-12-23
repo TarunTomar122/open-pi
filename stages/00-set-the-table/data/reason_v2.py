@@ -524,7 +524,7 @@ _HOLDS = re.compile(r"\b(?:held|grasped|gripped|carried|clutched)\b|"
                     r"(?:gripper\}?|fingers|jaws|\barm)\W+(?:\w+\W+){0,3}?(?:holds|holding|grips|gripping|carries|carrying|clutches)\b",
                     re.I)
 _NOT_HELD = re.compile(r"\b(?:nothing|no longer|not|never|yet|empty|releas\w*|let go|lets go|dropped|free|without|"
-                       r"before|until|once|earlier|previously|about to|ready to|will)\b|n't|"
+                       r"before|until|once|earlier|previously|about to|ready to|will|opened|after (?:clos|grasp)\w*)\b|n't|"
                        r"\bhold(?:s|ing)? (?:still|steady|position)\b", re.I)
 
 
@@ -582,6 +582,14 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
     return fixes, rf.validate(reply, expect) + v2_errors(reply, expect)
 
 
+OPEN_NOTE = " (nothing held in this frame)"   # pilot 7: fewer replies that narrate the coming close
+
+
+def grip_line(gripper: str) -> str:
+    """The gripper hint as the request shows it: an "open" keyframe says that nothing is held."""
+    return gripper + OPEN_NOTE if gripper == "open" else gripper
+
+
 def build_messages(cid: str, krs, frames: Frames, system: str):
     krs = sorted(krs, key=lambda r: r["frame"])
     r0 = krs[0]
@@ -599,7 +607,7 @@ def build_messages(cid: str, krs, frames: Frames, system: str):
         mv = r["moves"]
         move = " / then ".join(mv) if mv else "end"
         text = (f"{r['step_id']} | frame {r['frame']}, {r['frame'] / rate:.1f} s | {kind}\n"
-                f"- gripper: {r['gripper']}\n- move (robot frame), over the next second: {move}")
+                f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}")
         content.append({"type": "text", "text": text})
         data = base64.standard_b64encode(frames.jpeg(r["shard"], r["image_offset"], r["image_size"])).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})

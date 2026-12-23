@@ -104,6 +104,15 @@ So on Fractal the hint said "closed" up to 1.3 s early. But the contradictions i
 - **The cost is the repair turn.** DROID's first replies narrate the coming close on 11 of 15 chains. The repair fixes nearly all of them, but tokens per chain double on DROID. The 3 loose-regex rows are "Carry the ring over the holder and drop it on" (the next subtask, one keyframe early), "Lift the apple once held" and "hold steady".
 - **`done` ticks the steps off in order** when each part finishes (droid-73731: pick at 4.8 s, place at 6.4 s, the second toy at 12.8 s).
 
+**Pilot 7** added "(nothing held in this frame)" to the gripper line of every `open` keyframe in the request, on the same 30 chains.
+- **Valid:** 30 of 30 (pilot 6: 27).
+- **First replies that fail, DROID:** 6 of 15 (pilot 6: 11). Fractal: 7 of 15 (pilot 6: 5), all repaired.
+- **Plans:** 12 of 12 multi-part instructions get 2 or more steps. Single-part tasks get one step, except "stack the lunchboxes" (two bowls, two steps).
+- **Open-but-holds rows:** 0. The looser regex flags 8 rows, none a claim that the gripper holds something ("Close the gripper to hold it", "the white cup holds the marker", "hold position").
+- **Tokens in / out per chain:** DROID 11.1k / 3.3k (pilot 6: 14.2k / 4.1k), Fractal 11.0k / 3.2k (9.8k / 3.0k).
+
+We kept the note for the full run. We also stopped the check from flagging "opened again after closing".
+
 ## Time and tokens for the full run
 
 | | Chains | Tokens in | Tokens out |
@@ -124,4 +133,4 @@ All under `derived/reason-v2/` of the data root:
 
 ## Next
 
-The review of pilot 6. With pilot 6's repair rate, the full run's tokens are about 1.5 to 2 times the table above. Then the full run of 5,000 DROID and 4,000 Fractal chains, its sync to Hugging Face, and the 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed.
+The full run of 5,000 DROID and 4,000 Fractal chains, started after pilot 7 with its prompt. With pilot 7's repair rate, its tokens are about 1.6 times the table above. Then its sync to Hugging Face (`hf_backup.py sync --sets reasoning-v2,reasoning-v2-runs`), and the 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed.
