@@ -58,6 +58,7 @@ import pyarrow.parquet as pq
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from convert import GRIPPER_ACTION, GRIPPER_STATE, wrap  # noqa: E402
+from load_options import LoadOptions  # noqa: E402
 from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
                      label_mode, manifest_rows, set_camera)
 
@@ -129,9 +130,12 @@ class ShardStore:
 class Normaliser:
     """One statistics entry of stats.json (stats_v2.py). A class, not closures, so it can be sent to
     DataLoader workers. A community set whose gripper value falls as the jaws open
-    (sources.gripper_low_open) has its scaled gripper turned over, so 1 = open on every set."""
+    (sources.gripper_low_open) has its scaled gripper turned over, so 1 = open on every set.
+    turn: slots whose scaled value is turned over (-x), in state and action: shoulder_lift on the
+    community sets so100_calib.py marks "flip". After scaling to -1 ... 1 a sign change is exactly
+    the scaling of the negated value with the negated range, so no statistics change."""
 
-    def __init__(self, stats: dict, key: str):
+    def __init__(self, stats: dict, key: str, turn=()):
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
         f = lambda d, q: np.array(e[d][q], np.float32)
         self.a_lo, self.a_hi = f("action", "p01"), f("action", "p99")
@@ -140,6 +144,7 @@ class Normaliser:
         self.angles = list(stats["state_angles"])
         self.grip_a, self.grip_s = stats["gripper_action"], stats["gripper_state"]
         self.flip = gripper_low_open(key)
+        self.turn = [int(k) for k in turn]
 
     @staticmethod
     def _scale(x, lo, hi):
@@ -160,6 +165,8 @@ class Normaliser:
             s[..., 6] = self._unit(s[..., 6], self.s_lo[6], self.s_hi[6])
             if self.flip:
                 s[..., 6] = 1 - s[..., 6]
+        for k in self.turn:
+            s[..., k] = -s[..., k]
         return s
 
     def action(self, a):
@@ -169,12 +176,16 @@ class Normaliser:
             a[..., 6] = self._unit(a[..., 6], self.a_lo[6], self.a_hi[6])
             if self.flip:
                 a[..., 6] = 1 - a[..., 6]
+        for k in self.turn:
+            a[..., k] = -a[..., k]
         return a
 
     def action_inverse(self, a):
         """From the model's range back to the units of convert.py, as a policy output goes to the
         robot."""
         a = np.array(a, np.float32, copy=True)
+        for k in self.turn:
+            a[..., k] = -a[..., k]
         a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi[:6] - self.a_lo[:6]) + self.a_lo[:6]
         g = np.clip(a[..., 6], 0, 1)
         if self.grip_a == "minmax" and self.flip:
@@ -203,11 +214,15 @@ class V2Frames:
              episode's start come from the end of its predecessor
     labels:  community sets only: "off", "drop" or "strict" (sources.label_mode; default
              $OPI_V2_LABELS, else "drop"): episodes whose instruction is unusable are left out
+    options: load_options.LoadOptions (default: from the environment, every fix off)
     """
 
     def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
-                 chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=FUTURE_SECONDS,
-                 prev: dict[int, int] | None = None, labels: str | None = None):
+                 chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=None,
+                 prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None):
+        self.opts = options if options is not None else LoadOptions.from_env()
+        if future_seconds is None:
+            future_seconds = self.opts.video_seconds
         self.dir = Path(root if root is not None else store_root()) / source
         self.info = json.load(open(self.dir / "meta" / "info.json"))
         emb = self.info["embodiment"]
@@ -298,7 +313,14 @@ class V2Frames:
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
-            norms = {k: Normaliser(stats, k) for k in set(stats_key.values())}
+            turn = {}
+            if self.opts.calib and SOURCES[source].kind == "community":
+                from so100_calib import load_flips
+                turn = load_flips(self.opts.calib)
+                n = sum(1 for k in set(stats_key.values()) if k in turn)
+                print(f"{source} ({split}): shoulder_lift turned over on {n} of {len(set(stats_key.values()))} sets "
+                      f"({self.opts.calib})", flush=True)
+            norms = {k: Normaliser(stats, k, turn.get(k, ())) for k in set(stats_key.values())}
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
 
     def _reference_times(self, all_eps) -> dict:
