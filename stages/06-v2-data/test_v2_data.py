@@ -420,6 +420,117 @@ def test_fast_hook():
     assert RobotFast(fm, "franka").encode(np.zeros((8, 7))) == [0] * 5
 
 
+class FakeSource(FakeBridge):
+    """A FakeBridge with the frames attributes (f.ep, f.frame) that ReasonView reads."""
+
+    def __init__(self, n_eps=5, length=12, tag="x"):
+        super().__init__(n_eps, length)
+        self.tag = tag
+        self.f = type("F", (), {"ep": self.ep, "frame": self.fr})()
+
+    def get(self, i, draw=None):
+        return dict(super().get(i, draw), embodiment=self.tag, reason=None)
+
+
+def fake_labels(episodes, length, every=4, task_every=8):
+    rows = []
+    for e in episodes:
+        sub = None
+        for fr in range(0, length, every):
+            task = fr % task_every == 0
+            sub = f"step {fr}" if task else sub
+            rows.append(dict(episode_index=e, frame=fr, is_task=task, memory_in=f"<memory>{fr}</memory>" if task else None,
+                             effort="high" if task else None, think=f"think {fr}" if task else None,
+                             subtask=sub if task else None, memory_out=f"<memory>out {fr}</memory>" if task else None,
+                             motion=f"motion {fr}", latest_subtask=sub))
+    return rows
+
+
+def test_reasoning_mix():
+    """The per-robot reasoning shares (35% WidowX, 35% Franka of which 25 DROID and 10 FMB/MolmoAct,
+    20% Google robot, 10% SO-100/101): reason_weights with every source, with some missing (a missing
+    source's share stays with its robot, a missing robot's goes to the rest), with_reasoning (the
+    failure sources keep their shares), ReasonView (labelled rows only, partners inside the view,
+    reason roles as v2.reason_at) and the draws of a V2Mix holding the views."""
+    import v2_frames as F
+    rw = F.reason_weights(F.REASON_MIX)
+    assert all(abs(rw[k] - v) < 1e-12 for k, v in F.REASON_MIX.items()) and abs(sum(rw.values()) - 1) < 1e-12
+    robot = {}
+    for s, v in rw.items():
+        robot[F.REASON_ROBOT[s]] = robot.get(F.REASON_ROBOT[s], 0) + v
+    assert {k: round(v, 6) for k, v in robot.items()} == {"widowx": 0.35, "franka": 0.35, "google_robot": 0.2,
+                                                           "so100/so101": 0.1}
+    assert abs(rw["droid"] - 0.25) < 1e-12 and abs(rw["fmb"] + rw["molmoact"] - 0.10) < 1e-12
+    # Today's labels: Bridge, DROID and Fractal. Franka keeps its 35 (all DROID); SO-100/101's 10 is spread.
+    rw = F.reason_weights(["bridge", "droid", "fractal", "so100_v1"])
+    assert set(rw) == {"bridge", "droid", "fractal"}
+    assert abs(rw["bridge"] - 0.35 / 0.9) < 1e-12 and abs(rw["droid"] - 0.35 / 0.9) < 1e-12
+    assert abs(rw["fractal"] - 0.2 / 0.9) < 1e-12
+    rw = F.reason_weights(["droid", "fmb"])
+    assert abs(rw["droid"] - 0.25 / 0.30) < 1e-12 and abs(rw["fmb"] - 0.05 / 0.30) < 1e-12
+    assert F.reason_weights(["so100_v1"]) == {}
+
+    os.environ.pop("OPI_V2_REASON_SHARE", None)
+    os.environ.pop("OPI_V2_FAILURES", None)
+    base = F.with_failures(F.DEFAULT_MIX)
+    w = F.with_reasoning(base, ["bridge", "droid", "fractal"])
+    assert abs(sum(w.values()) - 1) < 1e-9 and w["droid_fail"] == base["droid_fail"] == 0.06
+    views = {k: v for k, v in w.items() if k.endswith("+reason")}
+    assert abs(sum(views.values()) - F.REASON_SHARE) < 1e-12
+    assert abs(views["bridge+reason"] / views["fractal+reason"] - 0.35 / 0.20) < 1e-9
+    assert abs(w["bridge"] / w["droid"] - base["bridge"] / base["droid"]) < 1e-9
+    assert F.with_reasoning(base, ["so100_v1"]) == base
+    os.environ["OPI_V2_REASON_SHARE"] = "0.4"
+    try:
+        assert abs(sum(v for k, v in F.with_reasoning(base, ["droid"]).items() if k.endswith("+reason")) - 0.4) < 1e-12
+    finally:
+        os.environ.pop("OPI_V2_REASON_SHARE")
+
+    # ReasonView: episodes 1 and 3 of 5 are labelled.
+    src = FakeSource(5, 12, "widowx")
+    view = F.ReasonView(src, fake_labels([1, 3], 12))
+    assert len(view) == 24 and set(src.ep[view.rows].tolist()) == {1, 3}
+    for i in range(len(view)):
+        p = view.partner(i)
+        row = view.rows[i]
+        if src.fr[row] + 4 < 12:
+            assert src.ep[view.rows[p]] == src.ep[row] and src.fr[view.rows[p]] == src.fr[row] + 4
+        else:
+            assert p == -1
+    s = view.get(0)
+    assert s["reason"]["role"] == "task" and s["reason"]["think"] == "think 0" and s["episode"] == 1
+    assert view.get(4)["reason"]["role"] == "motion" and view.get(4)["reason"]["latest_subtask"] == "step 0"
+    c = view.get(5)["reason"]
+    assert c["role"] == "context" and c["memory_in"] == "<memory>out 0</memory>" and c["motion"] == "motion 4"
+    assert src.get(int(view.rows[0]))["reason"] is None          # the plain source stays unlabelled
+    try:                                                         # the model side's reason_at, when torch is here
+        sys.path.insert(0, str(HERE.parent / "02-base-vla"))
+        import v2 as W
+        idx = F.reason_index(fake_labels([1], 12))
+        for j in range(12):
+            assert F.reason_at(idx[1], j) == W.reason_at(W.index_reasoning(fake_labels([1], 12))[1], j)
+    except ImportError:
+        pass
+
+    # A V2Mix with the views: the reasoning draws split 35 / 35 / 20 (no SO-100/101 labels yet).
+    names = {"bridge": "widowx", "droid": "franka", "fractal": "google_robot"}
+    sources = {}
+    for k, (n, tag) in enumerate(names.items()):
+        sources[n] = FakeSource(10 + 5 * k, 12, tag)
+        sources[n + "+reason"] = F.ReasonView(sources[n], fake_labels(range(2 + k), 12))
+    w = F.with_reasoning({n: F.DEFAULT_MIX[n] for n in names}, list(names), share=0.3)
+    mix = F.V2Mix(sources, w)
+    got = {}
+    for i in range(len(mix)):
+        s = mix.get(i)
+        if s["reason"] is not None:
+            got[s["embodiment"]] = got.get(s["embodiment"], 0) + 1
+    tot = sum(got.values())
+    assert abs(tot / len(mix) - 0.3) < 0.01, tot / len(mix)
+    for tag, want in (("widowx", 0.35 / 0.9), ("franka", 0.35 / 0.9), ("google_robot", 0.2 / 0.9)):
+        assert abs(got[tag] / tot - want) < 0.01, (tag, got[tag] / tot, want)
+
+
 def test_weights():
     from v2_frames import mix_weights
     w = mix_weights({"a": 1e6, "b": 1e4})
