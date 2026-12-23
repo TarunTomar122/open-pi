@@ -7,7 +7,7 @@ We labelled 50 DROID and 50 Fractal episodes three times while fixing the prompt
 - **Episodes.** The first 50 of each source's labelling order: DROID a uniform draw of 4 to 40 s episodes, Fractal round-robin over its instructions. Every chain is one episode. A chain has 21 keyframes on average: about 11 task steps and the rest motion steps.
 - **Labeller.** `Qwen/Qwen3.5-397B-A17B-FP8`, thinking off, the same endpoint as the Bridge run, at 40 to 50 requests at once.
 - **Hints.**
-  - the gripper command;
+  - the gripper command (pilots 1 to 3; from pilot 4, the gripper as the frame shows it);
   - on DROID, whether the jaws stopped part-way;
   - the arm's motion over the next second in words, from the robot's own readings.
 
@@ -61,6 +61,49 @@ We read 10 chains of each run on the contact sheets (5 per source): every task k
   - On such frames the text follows the prompt's prior, which is now "demonstrations mostly succeed".
 - **Points.** Without a detector, objects are bare names. That is how 24% of Bridge's mentions already appear.
 
+## Pilots 4 to 6: a real plan, and the gripper as the frame shows it
+
+A review of pilot 3 found two faults.
+- **The plan never split.** All 99 replies had a one-step plan, the instruction copied, though 25 instructions have several parts ("move the hanger to the right, then cover the hanger with the blanket").
+- **Gripper contradictions.** In 42 of 2,099 rows the gripper hint was "open" but "think" said the gripper held something (droid-44470 e1f16: "the closed gripper holds the pen").
+
+**Is the hint wrong?** The hint was the command in force. The command leads the frames.
+- We compared the command at row t with the measured jaw opening at rows t − 2 to t + 3. Agreement rises from 0.71 to 0.94 on Fractal and from 0.85 to 0.955 on DROID.
+- After a close command, Fractal's jaws shut a median of 4 rows (1.3 s) later and DROID's 2 rows (0.4 s) later.
+- Frame strips around close commands (Fractal episodes 7199 and 6971, DROID 3366 and 3504) show the fingers closing when the measured opening falls, not when the command changes.
+
+So on Fractal the hint said "closed" up to 1.3 s early. But the contradictions in the review were the other way round: the hint said "open", correctly, and the text said "holds". They came from the labeller narrating the close that the move hint announces ("down / close gripper") and that it can see in later keyframes.
+
+**Fixes.**
+- **The gripper hint is the gripper in this frame:** `open`, `closing` (told to close, jaws still open), `closed` (with the DROID part-way note) or `opening` (told to open, jaws not open yet). It comes from the command and the measured opening. Fractal's measured opening reads fully shut on a held can, so only DROID gets the part-way note.
+- **The prompt says "think" describes the current frame and agrees with the gripper hint.** On an `open` or `closing` keyframe the gripper holds nothing yet, even when the move hint says "close gripper".
+- **New check, open-but-holds.** It rejects a "think" sentence that says something is held, grasped or carried on an `open` or `closing` keyframe ("held", "grasped", or "holds" and "carries" with the gripper as subject). On an `open` keyframe it also rejects a sentence saying the jaws are closing, closed, shut or stopped part-way. Sentences that deny it ("holds nothing", "not yet") pass.
+- **The plan has 1 to 5 steps, one per part of the task.** The check counts the instruction's parts over all its phrasings (an action verb after "and", "then", "after that" or a semicolon) and rejects a one-step plan for two or more parts. For a single-part task, it rejects a "pick up X" step followed by a step on the same X. It also rejects plan steps that say "it" instead of the object, and `done` flags out of order (a step is done only after every earlier step).
+- **The worked example has a two-step plan** for "pick up the marker and put it in the cup".
+
+**Pilot 6** (final code) labelled the same 30 pilot-3 chains, 15 per source. They were chosen to cover both faults: the chains the review named, the multi-part instructions, and single-part controls. Pilots 4 and 5 were steps on the way (the first open-but-holds check also caught "the counter holds a bag"; the model split single-part pick-and-place tasks).
+
+| Same 30 chains | Pilot 3 | Pilot 6 |
+|---|---|---|
+| Valid chains, DROID / Fractal | 15 / 14 | 13 / 14 |
+| Valid on the first try, DROID / Fractal | 13 / 14 | 4 / 10 |
+| Plan steps, DROID (1 / 2 / 3) | 15 / 0 / 0 | 6 / 6 / 1 |
+| Plan steps, Fractal (1 / 2) | 14 / 0 | 9 / 5 |
+| Multi-part instructions with a plan of 2 or more steps | 0 of 12 | 12 of 12 |
+| Single-part instructions with a one-step plan | 17 of 17 | 15 of 15 |
+| Task rows with `done` out of order | n/a | 0 |
+| Open-but-holds task rows (the new check, on the new hint) | 23 | 0 of 187 |
+| Rows a looser regex flags ("holds", "held", "carry" on an open row) | 22 | 3, none a claim that the gripper holds |
+| Tokens in / out per chain, DROID | 6.7k / 2.1k | 14.2k / 4.1k |
+| Tokens in / out per chain, Fractal | 6.4k / 2.1k | 9.8k / 3.0k |
+
+- **The three failures.**
+  - droid-52818, "stack the lunchboxes": the repair merged two plan steps but wrote "it". The merge message now asks for a step that names the object.
+  - droid-47009: the open fingers push the bin lid open, and the text says they "hold" it.
+  - fractal-18737: "the fingers are closing to grasp it" on an `open` keyframe.
+- **The cost is the repair turn.** DROID's first replies narrate the coming close on 11 of 15 chains. The repair fixes nearly all of them, but tokens per chain double on DROID. The 3 loose-regex rows are "Carry the ring over the holder and drop it on" (the next subtask, one keyframe early), "Lift the apple once held" and "hold steady".
+- **`done` ticks the steps off in order** when each part finishes (droid-73731: pick at 4.8 s, place at 6.4 s, the second toy at 12.8 s).
+
 ## Time and tokens for the full run
 
 | | Chains | Tokens in | Tokens out |
@@ -74,11 +117,11 @@ At 40 to 48 requests at once and about 100 to 120 s per reply, that is about 6 t
 ## Files
 
 All under `derived/reason-v2/` of the data root:
-- **Contact sheets.** `pilot3/contact_sheet.jpg` holds all 10 chains, and `pilot3/sheets/<chain>.jpg` holds one chain each. `pilot/` and `pilot2/` keep the earlier runs.
+- **Contact sheets.** `pilot3/contact_sheet.jpg` holds all 10 chains, and `pilot3/sheets/<chain>.jpg` holds one chain each. `pilot/` and `pilot2/` keep the earlier runs. `pilot6/` holds all 27 valid chains of pilot 6 (`pilot4/`, `pilot5/` the steps before).
 - **Every chain's reply and filled text, and the failed one:** `pilot3/chains.json`.
 - **Per source:** `<source>/label-pilot3/` holds `attempts.jsonl`, `replies.jsonl`, `reasoning.parquet`, `quality.json` and `status.json`.
-- **Keyframes:** `droid/keyframes-pilot2.parquet` keeps the DROID keyframes with the old jaw hint.
+- **Keyframes:** `droid/keyframes-pilot2.parquet` keeps the DROID keyframes with the old jaw hint, and `<source>/keyframes-pilot3.parquet` those with the command-only gripper hint.
 
 ## Next
 
-The user reviews the pilot chains. Then the full run of 5,000 DROID and 4,000 Fractal chains, its sync to Hugging Face, and the 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed.
+The review of pilot 6. With pilot 6's repair rate, the full run's tokens are about 1.5 to 2 times the table above. Then the full run of 5,000 DROID and 4,000 Fractal chains, its sync to Hugging Face, and the 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed.

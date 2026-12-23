@@ -84,11 +84,56 @@ def test_words_and_gripper():
     assert V.eef_words(np.array([0.05, -0.025, -0.03, 0, 0, 0.3]), 1, 0) == ["forward", "right", "down",
                                                                              "rotate counterclockwise", "close gripper"]
     assert V.eef_words(np.array([0.005, 0, 0, 0, 0, 0]), 0, 1) == ["open gripper"]
-    s = np.array([[0, 0, 0, 0, 0, 0, o] for o in (1, 1, 0.9, 0.4, 0.4)], float)
-    a = np.array([[0, 0, 0, 0, 0, 0, c] for c in (1, 0, 0, 0, 0)], float)
-    assert V.gripper_text(s, a, 0, True) == "open"
-    assert V.gripper_text(s, a, 3, True).startswith("closed, jaws stopped part-way")
-    assert V.gripper_text(s, a, 3, False) == "closed"
+    s = np.array([[0, 0, 0, 0, 0, 0, o] for o in (1, 1, 0.9, 0.4, 0.4, 0.4, 0.4, 0.4, 1)], float)
+    a = np.array([[0, 0, 0, 0, 0, 0, c] for c in (1, 0, 0, 0, 0, 0, 1, 1, 1)], float)
+    assert V.gripper_text(s, a, 0, 3.0, True) == "open"
+    assert V.gripper_text(s, a, 2, 3.0, True) == V.CLOSING          # told to close, the jaws not yet shut
+    assert V.gripper_text(s, a, 3, 3.0, True).startswith("closed, jaws stopped part-way")
+    assert V.gripper_text(s, a, 3, 3.0, False) == "closed"
+    assert V.gripper_text(s, a, 7, 3.0, False) == V.OPENING          # told to open, the jaws still shut
+    assert V.gripper_text(s, a, 8, 3.0, True) == "open" and V.gripper_command(a, 7) == "open"
+    assert V.holds_nothing("open") and V.holds_nothing(V.CLOSING) and not V.holds_nothing(V.OPENING)
+
+
+def test_plan_parts_and_held_checks():
+    assert V.instruction_parts("put the marker in the cup") == 1
+    assert V.instruction_parts("move the blue and white bottle to the sink") == 1
+    assert V.instruction_parts("pick blue chip bag from bottom drawer and place on counter") == 2
+    assert V.instruction_parts("open then close the oven door") == 2
+    assert V.instruction_parts("pick up the toy and put it on the plate, then move the other toy") == 3
+    assert V.held_claims("The {gripper} holds the {pen}. It is near the {cup}.") == ["The {gripper} holds the {pen}."]
+    assert V.held_claims("The open {gripper} holds nothing. It is not yet grasped; hold still.") == []
+    assert V.held_claims("The {bowl} holds the soup. The {cup} is held up.") == ["The {cup} is held up."]
+    assert V.held_claims("The open {gripper} still firmly holds the {lid} edge.") == ["The open {gripper} still firmly holds the {lid} edge."]
+    shut = "The {gripper} is closing on the {ring}. Jaws are shut, a firm hold."
+    assert V.held_claims(shut, "open") == [shut.split(". ")[0] + ".", "Jaws are shut, a firm hold."]
+    assert V.held_claims(shut, V.CLOSING) == [] and V.held_claims("The {gripper} has not closed yet.", "open") == []
+    assert V.held_claims("The {oven door} is closed. Close the {gripper} on the {cup}.", "open") == []
+    # The prompt's example passes every check, with a plan of two steps done in order.
+    ex = V.EXAMPLE
+    e = dict(task_ids=[t["id"] for t in ex["task_steps"]], motion_ids=[m["id"] for m in ex["motion_steps"]],
+             episodes=1, names=[], plan_range=[1, 5], ordered=True, parts=2, open_rows={"e1f00": "open", "e1f08": "open"})
+    y = json.loads(json.dumps(ex))
+    assert V.check(y, e) == ([], [])
+    # A multi-part task with one plan step, steps done out of order, "it" in a step, and a held claim on an open row.
+    y["plan"] = ["pick up the marker and put it in the cup"]
+    for t in y["task_steps"]:
+        t["memory"]["done"] = t["memory"]["done"][1:]
+    errs = V.check(y, e)[1]
+    assert any("one step per part" in x for x in errs) and any("instead of 'it'" in x for x in errs)
+    y = json.loads(json.dumps(ex))
+    y["task_steps"][1]["memory"]["done"] = [False, True]
+    y["task_steps"][1]["think"] = "The {gripper} holds the {marker}."
+    errs = V.check(y, e)[1]
+    assert any("done in order" in x for x in errs) and any("e1f08 think: the gripper hint here is 'open'" in x for x in errs)
+    # A single-part task keeps its pick-up inside the one step; two objects may still be two steps.
+    y = json.loads(json.dumps(ex))
+    one = dict(e, parts=1)
+    assert any("merge them" in x for x in V.check(y, one)[1])
+    y["plan"] = ["close the left door", "close the right door"]
+    assert not any("merge them" in x for x in V.check(y, one)[1])
+    # Bridge's expect (no plan_range) keeps one plan step per episode.
+    assert any("one step per episode" in x for x in rf.validate(json.loads(json.dumps(ex)), dict(e, plan_range=None)))
 
 
 def test_chains_label_inputs_and_build(tmp_path):
@@ -123,7 +168,7 @@ def test_chains_label_inputs_and_build(tmp_path):
         for c in run.chains:
             e = run.expects[c]
             y = fake_reply(e["task_ids"], e["motion_ids"])
-            assert rf.validate(y, e) == []
+            assert V.check(y, e)[1] == []
             f.write(json.dumps(dict(chain_id=c, try_=0, type="reply", raw="{}", reply=y, errors=[], usage=dict(
                 prompt_tokens=1000, completion_tokens=200), seconds=1.0, finish_reason="stop") | {"try": 0}) + "\n")
     run.f.close()

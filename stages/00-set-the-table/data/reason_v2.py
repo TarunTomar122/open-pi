@@ -14,8 +14,9 @@ builds everything from the packed store itself, datasets/v2/<source>/:
 
 What the labeller gets per keyframe (no detector, no ECoT, no steering labels):
   - the 256 x 256 frame of the main camera;
-  - the gripper: open or closed (the command in force), and on robots whose measured jaw opening is
-    reliable (DROID), whether the jaws stopped part-way, which usually means they hold something;
+  - the gripper in this frame: open, closing, closed or opening, from the command in force and the
+    measured jaw opening (the command leads the frames by up to 1.3 s), and on robots whose measured
+    opening is reliable for it (DROID), whether the jaws stopped part-way (they hold something);
   - the arm's motion over the next 0.8 s in the robot's own frame, as words (forward, left, up,
     rotate, tilt, close gripper), from the measured end-effector pose (joint robots: joint words).
 
@@ -23,9 +24,10 @@ Coordinates: the chains here are HINT-FREE. There is no GPU for a detector and a
 not fit the two-core limit (about 270,000 keyframes), so the labeller's {name} mentions stay bare
 names, and every row says hints = "none". The text is otherwise the same format as Bridge's.
 
-Chains: the v2 sets have no recording-session table, so every chain is one episode (chain_len 1, a
-plan of one step). The memory still carries the plan flag and the object states across the
-episode's task steps.
+Chains: the v2 sets have no recording-session table, so every chain is one episode (chain_len 1).
+The plan has one step for a single-part task and two to five for a task with several parts
+("pick up the marker and put it in the cup", "open the drawer, then ..."), ticked off in order; the
+memory carries the plan flags and the object states across the episode's task steps.
 
 Cadence, in seconds as on Bridge: a motion step every round(0.8 s x rate) rows and a task step every
 two motion steps, plus the last row if it is at least 0.6 s after the previous task step. DROID
@@ -113,7 +115,7 @@ DEFAULT_SELECT = dict(n=1000, min_s=3.0, max_s=60.0, by="instruction")
 # What the labeller is told about each robot (by meta/info.json's embodiment). moves: how the arm's
 # motion is put into words ("eef": x, y, z, roll, pitch, yaw in the robot's base frame; "joint":
 # SO-100 / SO-101 joint readings). jaws: the measured gripper opening is reliable enough to say that
-# the jaws stopped part-way (DROID: 0 = shut, 1 = open; Fractal's measured state lags the command).
+# the jaws stopped part-way (DROID: 0 = shut, 1 = open; Fractal reads fully shut on a held can too).
 PROFILES = {
     "franka_droid": dict(
         robot="a Franka Panda arm with a two-finger gripper (the DROID dataset)",
@@ -237,21 +239,64 @@ def moves_ahead(state: np.ndarray, action: np.ndarray, r: int, rate: float, kind
     return out
 
 
-def gripper_text(state: np.ndarray, action: np.ndarray, r: int, jaws: bool) -> str:
-    """The gripper command in force at row r ("open" / "closed") and, where the measured opening is
-    trusted, whether the jaws stopped part-way (they hold something). Nothing is said when they shut:
-    an empty grip and a thin or soft object (a handle, a chips bag, a cloth) both shut them, and the
-    pilot's "holding nothing" note made the labeller call real grasps failed."""
-    cmd = action[max(r - 1, 0), 6] if r > 0 else action[0, 6]
-    s = "open" if cmd >= 0.5 else "closed"
-    if jaws:
-        o = float(state[r, 6])
-        held = r >= 2 and (action[max(r - 2, 0):r, 6] < 0.5).all()
-        if cmd < 0.5 and held and 0.08 <= o <= 0.9:
-            s += ", jaws stopped part-way (probably holding something)"
-        elif cmd >= 0.5 and o < 0.6:
-            s += ", jaws still opening"
+OPEN_JAWS = 0.8        # measured opening (1 = open) at or above which the jaws count as open
+SHUT_JAWS = 0.6        # below this, with the command open, the jaws have not opened yet
+RECENT_S = 1.5         # a close command this recent may not have reached the jaws yet
+CLOSING = "closing (commanded to close; the jaws are still open in this frame)"
+OPENING = "opening (commanded to open; the jaws are not open yet in this frame)"
+PART_WAY = ", jaws stopped part-way (probably holding something)"
+
+
+def gripper_command(action: np.ndarray, r: int) -> str:
+    """The command in force at row r: "open" or "closed"."""
+    return "open" if action[max(r - 1, 0), 6] >= 0.5 else "closed"
+
+
+def gripper_text(state: np.ndarray, action: np.ndarray, r: int, rate: float, jaws: bool) -> str:
+    """The gripper as this frame shows it, from the command in force and the measured jaw opening
+    (slot 6 of the state, 1 = open, on every v2 set). The command leads the frames: after a close
+    command Fractal's jaws shut about four rows (1.3 s) later and DROID's about two (0.4 s), and the
+    measured opening tracks the images. So:
+      "open"     commanded open and the jaws open: the gripper holds nothing;
+      CLOSING    commanded closed within the last RECENT_S, the jaws still open in this frame;
+      "closed"   commanded closed, the jaws closed or closing on something; on robots whose measured
+                 opening is reliable for it (jaws=True, DROID) PART_WAY is added when they stopped
+                 part-way (they hold something);
+      OPENING    commanded open, the jaws not open yet: it is letting go.
+    Nothing is said when the jaws shut fully: an empty grip and a thin or soft object (a handle, a
+    chips bag, a cloth) both shut them, and the pilot's "holding nothing" note made the labeller call
+    real grasps failed."""
+    cmd = action[max(r - 1, 0), 6]
+    o = float(state[r, 6])
+    if cmd >= 0.5:
+        return OPENING if o < SHUT_JAWS else "open"
+    recent = action[max(r - 1 - max(1, round(RECENT_S * rate)), 0):max(r - 1, 0), 6]
+    if o >= OPEN_JAWS and (recent >= 0.5).any():
+        return CLOSING
+    s = "closed"
+    held = r >= 2 and (action[max(r - 2, 0):r, 6] < 0.5).all()
+    if jaws and held and 0.08 <= o <= 0.9:
+        s += PART_WAY
     return s
+
+
+def holds_nothing(gripper: str) -> bool:
+    """The gripper field says the jaws are open in this frame, so nothing can be held."""
+    return gripper == "open" or gripper == CLOSING
+
+
+# The instruction's parts: an action verb after "and", "then", "after that", ... or a semicolon.
+VERBS = ("pick|put|place|move|take|remove|open|close|shut|push|pull|turn|rotate|pour|cover|uncover|fold|unfold|"
+         "wipe|stack|unstack|insert|drop|lift|slide|flip|hang|press|set|knock|grab|bring|return|throw|toss|plug|"
+         "unplug|transfer|empty|fill|clean|sweep|hand|carry|store|scoop|stir|release|position|drag|straighten|"
+         "arrange|reposition|tidy|sort|stand|lay|load|unload|swap|switch|twist|spread|hold|use|go|get")
+_PART = re.compile(rf"(?:,\s*|\s+)(?:and\s+then|and|then|after\s+that|next|finally)\s+(?:then\s+)?(?:{VERBS})\b|;", re.I)
+
+
+def instruction_parts(text: str) -> int:
+    """How many actions in sequence the instruction names (1 for "put the cup in the sink", 2 for
+    "pick up the cup and put it in the sink" or "move the hanger, then cover it")."""
+    return 1 + len(_PART.findall(str(text or "")))
 
 
 # ---------------------------------------------------------------- picking episodes
@@ -324,7 +369,7 @@ def cmd_chains(args):
                     frame=int(r), step_id=sid(r), is_task=r in tset, length=int(len(idx)), rate=float(rate),
                     instruction=e["instruction"], instructions=list(e.get("instructions") or [e["instruction"]]),
                     shard=int(shard), image_offset=int(off[idx[r]]), image_size=int(size[idx[r]]),
-                    gripper=gripper_text(S, A, r, prof["jaws"]),
+                    gripper=gripper_text(S, A, r, rate, prof["jaws"]), gripper_cmd=gripper_command(A, r),
                     moves=moves_ahead(S, A, r, rate, prof["moves"]), hints=HINTS))
         if n_done % 20 == 0:
             print(f"   shard {n_done + 1}/{len(by_shard)}, {len(rows):,} keyframes, {time.time() - t0:.0f} s", flush=True)
@@ -348,7 +393,7 @@ def cmd_chains(args):
 
 RULES = """You write reasoning labels for a robot dataset that teaches a small vision-language-action model to think before it acts.
 
-THE DATA. {robot}, {scene}; {camera}. You get the keyframes of one episode with its instruction (some episodes have several phrasings of the same instruction, written by different people). Each keyframe comes with hints computed from the robot's own joint readings: whether the gripper is commanded open or closed{jaws}, and how the arm moves over the next second. There are no object positions in the hints. Trust the images first, then the hints. Instructions can be wrong or vague.
+THE DATA. {robot}, {scene}; {camera}. You get the keyframes of one episode with its instruction (some episodes have several phrasings of the same instruction, written by different people). Each keyframe comes with hints computed from the robot's own joint readings: the gripper as this frame shows it (open, closing, closed or opening){jaws}, and how the arm moves over the next second. There are no object positions in the hints. Trust the images first, then the hints. Instructions can be wrong or vague.
 
 THE FORMAT copies pi-1 (Physical Intelligence, 2026), section 3.5, "Multi-level embodied reasoning". In its words:
 - Memory: "a plan section, in which the model keeps track of open and completed subtasks", and "a textual object memory, which lists task-relevant objects and summaries of their task-relevant state (e.g., fridge: both doors closed)". The model is conditioned "on the last inference's memory outputs" and trained "to predict an updated memory and plan, discarding any information that is no longer task relevant".
@@ -360,20 +405,20 @@ Our robot has one arm and one gripper; ignore any base or torso.
 RULES FOR ALL TEXT
 1. Never write a number or a coordinate anywhere, not even as a digit. Refer to an object only as {{name}}, with braces, using a name from your "objects" list, and to the gripper as {{gripper}}. Use braces in "think" and "motion" for every object you mention. Never use braces in "subtask", "memory" or "chain_task".
 2. "objects": the task-relevant objects of the episode, lower case, 1 to 4 words each, each name once: the objects the instruction acts on and the places they go, plus any object the robot touches or must avoid. Name only objects you can see in the frames, with a short plain name a person would use ("red cup", "top drawer", "blue towel"). Never invent an object the frames do not show. Never list the robot, the arm, the gripper, the table, the counter, the floor or a wall.
-3. Write each step as the robot at that moment: use what the frames up to that keyframe show and that keyframe's hints. Never mention what happens later, except that a motion step's goal and gripper motion describe the next one to two seconds, which the move hints give you.
+3. Write each step as the robot at that moment: use what the frames up to that keyframe show and that keyframe's hints. "think" describes the current frame. Never mention what happens later, except that a motion step's goal and gripper motion describe the next one to two seconds, which the move hints give you.
 4. Places: in "think", say where things are in the image (left, right, top, bottom, near the camera, far from it) or relative to other objects. Motion directions: in "motion", describe the gripper's motion with the words of the "move" hints, which are exact and computed from the robot's joint readings in the robot's own frame{frame}. The camera may show these mirrored or turned; copy the hint's direction words, not what the image seems to show. When the hint says "stop", the arm holds still.
-5. Gripper: a closed gripper holds an object only when the frame shows the object between the fingers or lifted with them. When the hint says the jaws stopped part-way, the gripper probably holds something. A closed gripper without that note may be empty, may pinch something thin or soft (a handle, a bag, a cloth, a cable) or may push with closed fingers: look at the frame. A closed, empty gripper is often used on purpose to push or press (drawers, doors, buttons, switches, lids).
+5. Gripper: the gripper hint says what this frame shows. "open": the jaws are open and hold nothing. "closing": the robot was just told to close, but the jaws are still open in this frame, so they hold nothing yet. "closed": the jaws are shut or shutting on something. "opening": the robot was just told to open and is letting go. "think" must agree with the hint: on an "open" or "closing" keyframe never write that the gripper holds, grasps or carries an object, even when the move hint says "close gripper" (that close comes after this frame); say the fingers are around, above or beside it. A closed gripper holds an object only when the frame shows the object between the fingers or lifted with them. When the hint says the jaws stopped part-way, the gripper probably holds something. A closed gripper without that note may be empty, may pinch something thin or soft (a handle, a bag, a cloth, a cable) or may push with closed fingers: look at the frame. A closed, empty gripper is often used on purpose to push or press (drawers, doors, buttons, switches, lids).
 6. These episodes are demonstrations that the people who recorded them marked successful, so most steps work. The operator may adjust the gripper or grasp again; call a step failed only when the frames clearly show it (the object did not move, slipped or fell), never from the gripper hint alone. Never search for or "locate" an object that is in view. Never write a question: state the most likely reading of the frames.
 7. Plain words, short sentences, present tense, no filler. Write every field in English. Write a name that holds digits in words ("seven up can", not the digit).
-8. Every subtask uses the plan step's own object or verb words ("press the switch to turn on the light", not "touch the switch", for "turn on the light").
+8. Every subtask uses the first open plan step's own object or verb words ("press the switch to turn on the light", not "touch the switch", for "turn on the light").
 
 TASK STEPS (one per task-step id)
 - "effort": "high" at the episode's first step, when the subtask changes, and after anything unexpected (a missed grasp, a slip, an object knocked over). Otherwise "low".
 - "think": with high effort, two to four sentences, at most 70 words: (a) where the task-relevant objects are and what the gripper holds; (b) whether the last subtask worked, citing what the image shows ("the {{cup}} sits between the fingers, clear of the {{shelf}}"); (c) the preconditions of the next subtask (within reach, gripper free or holding the right object); (d) the choice. With low effort, one sentence of at most 20 words that confirms the ongoing subtask goes on ("{{gripper}} still carries the {{cup}} toward the {{sink}}; keep going.").
-- "subtask": a short command, lower case, at most 12 words ("grasp the cup on the shelf"). It carries out the open plan step: the step itself or a finer piece of it (reach, grasp, lift, carry, place, release, push, pull, open, close, fold, wipe, turn). It must share an object or verb with the plan step. Write exactly "done" only once the plan step is done, and keep it done: once the step is marked done, every later subtask is "done".
+- "subtask": a short command, lower case, at most 12 words ("grasp the cup on the shelf"). It carries out the first open plan step: the step itself or a finer piece of it (reach, grasp, lift, carry, place, release, push, pull, open, close, fold, wipe, turn). It must share an object or verb with that step. Write exactly "done" only once every plan step is done, and keep it done: after that, every later subtask is "done".
 - "memory": the memory after this step's check. The subtask is the command the robot carries out next.
   - "event": one sentence of at most 20 words on what happened since the previous task step ("Picked up the cup from the shelf."). At the first step, say what the scene shows at the start.
-  - "done": one true or false for the plan step. Mark it true only when the image shows its goal reached, and never set it back to false. If the task visibly fails, leave it false.
+  - "done": one true or false per plan step, in plan order. The steps are done in order: mark a step true only when the image shows its goal reached and every earlier step is already true, and never set a step back to false. If a step visibly fails, leave it false.
   - "objects": at most 6 lines, one per task-relevant object, each state at most 10 words: where it is, held or not, open or closed, folded or flat. Use only names from the "objects" list, never the gripper. Drop an object once it no longer matters.
 
 MOTION STEPS (one per motion-step id)
@@ -382,42 +427,43 @@ MOTION STEPS (one per motion-step id)
 THE EPISODE
 - "instruction_matches_video": false if the instruction plainly describes something the video does not show (another object, another place, or a question rather than a task).
 - "task_done_at_end": true if the last keyframe shows the instruction's goal reached.
-- "plan": exactly one step: the instruction as a clean command, at most 15 words, plain and correctly spelled, in English, no numbers. If the instruction does not match the video, describe what the robot does instead.
-- "chain_task": the same command (at most 60 words).
+- "plan": the task's steps in order, each a short clean command of at most 15 words, plain and correctly spelled, in English, no numbers, that names its object (never "it", "them" or "there"). Give one step per part of the task. Two to five steps when it has more than one part: several actions in sequence ("pick up the marker and put it in the cup" -> "pick up the marker", "put the marker in the cup"; "move the hanger to the right, then cover the hanger with the blanket" -> "move the hanger to the right", "cover the hanger with the blanket"; "open the bin and drop the can into it" -> two steps), or several objects handled one after another (two cups put in the sink one by one -> one step per cup). Exactly one step for a truly single-step task, one action on one object ("put the marker in the cup", "open the top drawer", "knock the can over", "move the orange near the sponge"): its reach, grasp, lift, carry and release are subtasks, not plan steps, so never add a "pick up" step before it. If the instruction does not match the video, plan what the robot does instead.
+- "chain_task": the whole task as one command, the steps joined by "then" when there are several (at most 60 words).
 
-EXAMPLE (the shape only, not its content)
+EXAMPLE (the shape only, not its content) for the instruction "pick up the marker and put it in the cup", which names two actions and so gets two plan steps; "put the marker in the cup" would get the single step "put the marker in the cup"
 {example}
 
 THE REPLY is the JSON object only (no code fence, no text before or after it), written compactly on one line without indentation, with exactly the task-step ids and motion-step ids listed at the end of the request, in that order. It follows this JSON schema:
 """
 
 EXAMPLE = {
-    "chain_task": "put the marker in the cup", "plan": ["put the marker in the cup"], "objects": ["marker", "cup"],
+    "chain_task": "pick up the marker, then put the marker in the cup",
+    "plan": ["pick up the marker", "put the marker in the cup"], "objects": ["marker", "cup"],
     "episodes": [{"episode": 1, "instruction_matches_video": True, "task_done_at_end": True}],
     "task_steps": [
         {"id": "e1f00", "effort": "high",
          "think": "The {marker} lies on the table in front of the robot and the {cup} stands to its right. The open {gripper} holds nothing, and the {marker} is within reach. Reach for the {marker} first.",
          "subtask": "reach for the marker",
-         "memory": {"event": "A marker lies on the table and a cup stands to its right.", "done": [False],
+         "memory": {"event": "A marker lies on the table and a cup stands to its right.", "done": [False, False],
                     "objects": [{"name": "marker", "state": "on the table"}, {"name": "cup", "state": "upright, empty"}]}},
         {"id": "e1f08", "effort": "high",
-         "think": "The open {gripper} is just above the {marker}, so the reach worked. The fingers are free and on both sides of it. Grasp it now.",
+         "think": "The open {gripper} is just above the {marker}, so the reach worked. The fingers are empty and on both sides of it. Grasp it now.",
          "subtask": "grasp the marker",
-         "memory": {"event": "Reached the marker.", "done": [False],
-                    "objects": [{"name": "marker", "state": "on the table, under the gripper"}, {"name": "cup", "state": "upright, empty"}]}},
+         "memory": {"event": "Reached the marker.", "done": [False, False],
+                    "objects": [{"name": "marker", "state": "on the table, between the open fingers"}, {"name": "cup", "state": "upright, empty"}]}},
         {"id": "e1f16", "effort": "high",
-         "think": "The {marker} is between the closed fingers and lifted off the table, so the grasp worked. The {cup} is still upright and empty. Carry the {marker} over the {cup} and drop it in.",
+         "think": "The {marker} is between the closed fingers and lifted off the table, so the pick-up is done. The {cup} is still upright and empty. Carry the {marker} over the {cup} and drop it in.",
          "subtask": "put the marker in the cup",
-         "memory": {"event": "Picked up the marker.", "done": [False],
+         "memory": {"event": "Picked up the marker.", "done": [True, False],
                     "objects": [{"name": "marker", "state": "held above the table"}, {"name": "cup", "state": "upright, empty"}]}},
         {"id": "e1f24", "effort": "low", "think": "The {gripper} still carries the {marker} toward the {cup}; keep going.",
          "subtask": "put the marker in the cup",
-         "memory": {"event": "Carried the marker toward the cup.", "done": [False],
+         "memory": {"event": "Carried the marker toward the cup.", "done": [True, False],
                     "objects": [{"name": "marker", "state": "held near the cup"}, {"name": "cup", "state": "upright, empty"}]}},
         {"id": "e1f30", "effort": "high",
          "think": "The {marker} stands inside the {cup} and the open {gripper} is above it, so the task is done.",
          "subtask": "done",
-         "memory": {"event": "Put the marker in the cup.", "done": [True],
+         "memory": {"event": "Put the marker in the cup.", "done": [True, True],
                     "objects": [{"name": "marker", "state": "in the cup"}, {"name": "cup", "state": "holds the marker"}]}}],
     "motion_steps": [
         {"id": "e1f00", "motion": "The {marker} lies on the table; the open {gripper} is high above it, no contact. Goal: bring the fingers to the marker. Move forward and down."},
@@ -436,7 +482,7 @@ def system_prompt(embodiment: str) -> str:
     p = profile_for(embodiment)
     frame = (" (forward is away from the robot's base, left is the robot's left, up is away from the table)"
              if p["moves"] == "eef" else " (joint names with + or - for the direction of each joint)")
-    jaws = " and how far the jaws are open" if p["jaws"] else ""
+    jaws = (", and whether the jaws stopped part-way on something" if p["jaws"] else "")
     text = RULES.format(robot=p["robot"][0].upper() + p["robot"][1:], scene=p["scene"], camera=p["camera"],
                         frame=frame, jaws=jaws, example=json.dumps(EXAMPLE, separators=(",", ":")))
     return text + json.dumps(rf.REPLY_SCHEMA, separators=(",", ":"))
@@ -463,9 +509,77 @@ class Frames:
 
 
 def expect_for(krs) -> dict:
+    """What a reply must have (reason_format.validate), and what check() needs: the instruction's parts and
+    the task steps whose gripper hint says the jaws are open."""
     krs = sorted(krs, key=lambda r: r["frame"])
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
-                episodes=1, names=[])
+                episodes=1, names=[], plan_range=[1, 5], ordered=True,
+                parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
+                open_rows={r["step_id"]: r["gripper"] for r in krs if r["is_task"] and holds_nothing(r["gripper"])})
+
+
+# "held" / "grasped" (said of an object) always count; "holds" / "carries" only with the gripper as the
+# subject ("the bowl holds the soup" is no claim about the gripper).
+_HOLDS = re.compile(r"\b(?:held|grasped|gripped|carried|clutched)\b|"
+                    r"(?:gripper\}?|fingers|jaws|\barm)\W+(?:\w+\W+){0,3}?(?:holds|holding|grips|gripping|carries|carrying|clutches)\b",
+                    re.I)
+_NOT_HELD = re.compile(r"\b(?:nothing|no longer|not|never|yet|empty|releas\w*|let go|lets go|dropped|free|without|"
+                       r"before|until|once|earlier|previously|about to|ready to|will)\b|n't|"
+                       r"\bhold(?:s|ing)? (?:still|steady|position)\b", re.I)
+
+
+# On an "open" keyframe the jaws are not closing either: the close the move hint announces comes later.
+_SHUT = re.compile(r"(?:gripper\}?|fingers|jaws)\W+(?:\w+\W+){0,3}?(?:closed|shut|closing|closes)\b|"
+                   r"\bstopped part-way\b|\bclosed \{?gripper\b|\bfirm(?:ly)? (?:hold|grip)\b", re.I)
+
+
+def held_claims(text: str, gripper: str = "closing") -> list[str]:
+    """The sentences of a text that say something is held (and do not deny it), and on an "open" keyframe
+    also those that say the jaws are closing, closed or shut."""
+    pats = (_HOLDS, _SHUT) if gripper == "open" else (_HOLDS,)
+    return [x.strip() for x in re.split(r"(?<=[.;!?])\s+", text or "")
+            if any(p.search(x) for p in pats) and not _NOT_HELD.search(x)]
+
+
+_PICK = re.compile(r"(?:pick(?:\s+up)?|grasp|grab|take|lift|get|reach(?:\s+for)?)\b", re.I)
+
+
+def v2_errors(reply: dict, expect: dict) -> list[str]:
+    """Run v2's checks on top of reason_format.validate: a task with several parts gets a plan of several
+    steps that name their objects, a single-part task does not split a pick-up from the place, and "think" never says the gripper holds something on a keyframe
+    whose jaws are open."""
+    err = []
+    plan = reply.get("plan") or []
+    parts = expect.get("parts", 1)
+    if parts >= 2 and len(plan) < 2:
+        err.append(f"plan: the instruction names {parts} actions in sequence, so the plan needs one step per part "
+                   f"(two to five steps), in order")
+    if parts == 1:          # a single-part task: picking an object up to put it somewhere is not a step of its own
+        for a, b in zip(plan, plan[1:]):
+            m = _PICK.match(str(a).strip())
+            obj = rf.content_words(str(a).strip()[m.end():]) if m else set()
+            if obj and obj <= rf.content_words(str(b)):
+                err.append(f"plan steps {a!r} and {b!r}: the instruction is a single action, so picking the object up "
+                           f"is part of the next step (its grasp is a subtask); merge them into one step that names the object "
+                           f"(\"put the bowl on the stack\", not \"pick up the bowl and place it on the stack\")")
+    for t in plan:
+        if re.search(r"\b(?:it|them|there)\b", str(t), re.I):
+            err.append(f"plan step {t!r}: name the object instead of 'it', 'them' or 'there'")
+    for st in reply.get("task_steps", []):
+        g = (expect.get("open_rows") or {}).get(st.get("id"))
+        claims = held_claims(st.get("think", ""), g) if g else []
+        if claims:
+            err.append(f"{st.get('id')} think: the gripper hint here is {g.split(' (')[0]!r}, so the jaws are open in "
+                       f"this frame and hold nothing; describe this frame (the fingers around, above or beside the "
+                       f"object) and never say the gripper holds, grasps or carries anything"
+                       + (" or that it is closing or closed" if g == "open" else "") + f": {claims[0][:120]!r}")
+    return err
+
+
+def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
+    """(fixes, errors) of a parsed reply: reason_format's slip fixes and checks, then v2_errors."""
+    fixes = rf.normalise(reply, later_episodes=False)
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect)
 
 
 def build_messages(cid: str, krs, frames: Frames, system: str):
@@ -595,7 +709,7 @@ def usage_of(a) -> tuple[int, int]:
 class SourceRun:
     """One source's run folder: its chains, the attempts so far and its counters."""
 
-    def __init__(self, root: Path, source: str, run: str, max_chains: int | None):
+    def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None):
         self.source, self.dir = source, out_root(root) / source / f"label-{run}"
         self.dir.mkdir(parents=True, exist_ok=True)
         kf = pq.read_table(out_root(root) / source / "keyframes.parquet").to_pylist()
@@ -603,6 +717,8 @@ class SourceRun:
         for r in kf:
             self.by_chain[r["chain_id"]].append(r)
         self.chains = sorted(self.by_chain, key=lambda c: self.by_chain[c][0]["order"])
+        if ids:
+            self.chains = [c for c in self.chains if c in ids]
         if max_chains:
             self.chains = self.chains[:max_chains]
         self.embodiment = kf[0]["embodiment"]
@@ -613,8 +729,8 @@ class SourceRun:
         atomic_write_json(self.dir / "expect.json", self.expects)
         for a in self.attempts:                 # check stored replies again under the current rules
             if a["type"] == "reply" and a.get("reply") and a["chain_id"] in self.expects:
-                a["fixes"] = (a.get("fixes") or []) + rf.normalise(a["reply"])
-                errs = rf.validate(a["reply"], self.expects[a["chain_id"]])
+                fixes, errs = check(a["reply"], self.expects[a["chain_id"]])
+                a["fixes"] = (a.get("fixes") or []) + fixes
                 if a.get("finish_reason") not in ("stop", None):
                     errs = [f"finish reason {a.get('finish_reason')}"] + errs
                 a["errors"] = errs
@@ -649,7 +765,8 @@ class SourceRun:
 
 def cmd_label(args):
     sources = [s for s in args.sources.split(",") if s]
-    runs = {s: SourceRun(args.root, s, args.run, args.max_chains) for s in sources}
+    ids = {c for c in (args.ids or "").split(",") if c} or None
+    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids) for s in sources}
     top = out_root(args.root)
     if (top / f"STOP-{args.run}").exists():
         print(f"{top / f'STOP-{args.run}'} exists: not labelling.")
@@ -723,8 +840,7 @@ def cmd_label(args):
             reply, errors, fixes = None, [], []
             try:
                 reply = parse_reply(text)
-                fixes = rf.normalise(reply)
-                errors = rf.validate(reply, expect)
+                fixes, errors = check(reply, expect)
             except (ValueError, json.JSONDecodeError, AttributeError, TypeError) as e:
                 errors = [f"not valid JSON: {type(e).__name__}: {str(e)[:120]}"]
             if ch.get("finish_reason") not in ("stop", None):
@@ -848,9 +964,10 @@ def build_rows(root: Path, source: str, run: str):
             row = dict(chain_id=cid, source=source, robot=r["robot"], embodiment=r["embodiment"], chain_len=1, position=0,
                        episode_index=r["episode_index"], split=r["split"], frame=r["frame"], rate=r["rate"],
                        step_id=r["step_id"], is_task=r["is_task"], instruction=r["instruction"],
-                       chain_task=y["chain_task"], objects=y["objects"],
+                       chain_task=y["chain_task"], plan=list(y["plan"]), objects=y["objects"],
                        instruction_matches_video=bool(e1["instruction_matches_video"]),
-                       task_done_at_end=bool(e1["task_done_at_end"]), gripper=r["gripper"], moves=r["moves"],
+                       task_done_at_end=bool(e1["task_done_at_end"]), gripper=r["gripper"],
+                       gripper_cmd=r.get("gripper_cmd"), moves=r["moves"],
                        image_shard=r["shard"], image_offset=r["image_offset"], image_size=r["image_size"],
                        hints=HINTS, model=rep.get("model"), mode=rep.get("mode"), round=rep["round"],
                        raw_reply=rep["raw"] if first else None)
@@ -890,8 +1007,18 @@ def quality(rows, replies, attempts) -> dict:
             if g:
                 q["motion: rows where the gripper closes or opens"] += 1
                 q["motion: says so"] += bool(g & got)
+    for r in rows:
+        if r["is_task"] and held_claims(r["think_raw"], r["gripper"]):
+            q["think says held: rows with the gripper hint open or closing"] += holds_nothing(r["gripper"])
+            q["think says held: rows with the gripper command open"] += r.get("gripper_cmd") == "open"
     chains = {r["chain_id"]: r for r in rows}
-    out = dict(chains=len(chains), rows=len(rows), task_steps=sum(r["is_task"] for r in rows),
+    plans = collections.Counter(len(r["plan"]) for r in chains.values())
+    multi = [r for r in chains.values() if instruction_parts(r["instruction"]) >= 2]
+    out = dict(plan_steps={str(k): plans[k] for k in sorted(plans)},
+               multi_part_instructions=len(multi),
+               multi_part_plan_steps=dict(collections.Counter(str(len(r["plan"])) for r in multi)),
+               task_rows_open_or_closing=sum(r["is_task"] and holds_nothing(r["gripper"]) for r in rows),
+               chains=len(chains), rows=len(rows), task_steps=sum(r["is_task"] for r in rows),
                instruction_mismatch=sum(not r["instruction_matches_video"] for r in chains.values()),
                task_done_at_end=sum(r["task_done_at_end"] for r in chains.values()),
                mean_objects=round(float(np.mean([len(r["objects"]) for r in chains.values()])), 2) if chains else 0,
@@ -972,6 +1099,7 @@ def chain_page(rows, frames: Frames, max_cols=6):
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     head = (f"{r0['chain_id']}  ({r0['robot']}, {len(rows)} keyframes, {r0['rate']:g} rows/s)\n"
             f"instruction: {r0['instruction']}\nchain task: {r0['chain_task']}   objects: {', '.join(r0['objects'])}\n"
+            f"plan: " + " | ".join(f"{k + 1}. {t}" for k, t in enumerate(r0.get("plan") or [])) + "\n"
             f"instruction matches video: {r0['instruction_matches_video']}   done at end: {r0['task_done_at_end']}")
     head_lines = _wrap_text(probe, head, fb, max_cols * W - 10)
     cells = []
@@ -1050,6 +1178,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--run", default="off", help="the run folder label-<run>")
     ap.add_argument("--max-chains", type=int, default=None, help="label: only the first N chains of each source")
+    ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")
     ap.add_argument("--workers", type=int, default=WORKERS)
     ap.add_argument("--min-workers", type=int, default=MIN_WORKERS, help="label: the count to drop to on rate limits")
     ap.add_argument("--chains", type=int, default=5, help="sheet: chains per source")
