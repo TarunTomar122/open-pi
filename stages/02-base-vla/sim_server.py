@@ -114,10 +114,18 @@ def load_model(args):
     V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
     which = "raw"
     if getattr(args, "ema", False):
-        if "ema" not in ck:
-            raise SystemExit(f"{args.ckpt} holds no EMA weights (train.py --eval-ema writes them into final.pt)")
-        V.apply_ema(vla, ck["ema"])
-        which = f"EMA ({ck.get('ema_info', {}).get('decay', '?')})"
+        # The evaluation EMA lives in two places: final.pt has it as "ema" with "ema_info"; a resumable
+        # ckpt/latest.pt has it as "eval_ema" (shadow, decay, ...), and there "ema" is the stage-3
+        # Self-Flow teacher, which has the same parameter names and must never be served by mistake.
+        if isinstance(ck.get("eval_ema"), dict) and "shadow" in ck["eval_ema"]:
+            V.apply_ema(vla, ck["eval_ema"]["shadow"])
+            which = f"EMA ({ck['eval_ema'].get('decay', '?')})"
+        elif "ema" in ck and "ema_info" in ck:
+            V.apply_ema(vla, ck["ema"])
+            which = f"EMA ({ck['ema_info'].get('decay', '?')})"
+        else:
+            raise SystemExit(f"{args.ckpt} holds no evaluation EMA (train.py --eval-ema writes it into final.pt; "
+                             "an \"ema\" without \"ema_info\" is the Self-Flow teacher, not served)")
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name == "ckpt" else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
