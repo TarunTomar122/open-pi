@@ -73,6 +73,7 @@ def _code_ignore(p: Path) -> bool:
 
 
 VENV_HUB = "/opt/venv/hub/bin/python"
+HF_USER = "tarat122"                         # hf_backup.USER: the owner of the run repository
 UV_CACHE = "/opt/uv-cache"                   # the policy server's environment, built into the image
 STATS_FETCH = ("from huggingface_hub import hf_hub_download; "
                "hf_hub_download('tarat122/open-pi-bridge-frames', 'datasets/bridge_jpeg/meta/stats.json', "
@@ -359,6 +360,13 @@ def pull_page(env: dict, run_id: str, dest: Path, state: str | None = None):
     subprocess.run(args, cwd=REPO, env=env, check=True)
 
 
+@app.function(image=image, volumes={SIM: sim_vol}, secrets=secrets, cpu=2, memory=4096, timeout=900)
+def page_pull(run_id: str):
+    """CPU: the run page folder alone into page/<run id>/."""
+    pull_page(hub_env(), run_id, Path(SIM) / "page" / run_id)
+    sim_vol.commit()
+
+
 RENDERERS = {"cpu": "Mesa lavapipe (Vulkan on the CPU, through vk_strip_layer.c); the policy on the GPU",
              "nvidia": "the NVIDIA Vulkan driver"}
 
@@ -397,10 +405,15 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
         log_lines.append(line)
     rc = proc.wait()
     # The renderer is part of the record: the cluster's numbers come from the NVIDIA driver.
-    for f in list(out_root.glob("sim/*/results.json")) + list((page_root / "runs" / run_id).glob("sim-eval-*.json")):
-        d = json.loads(f.read_text())
-        d["renderer"] = RENDERERS[renderer]
-        f.write_text(json.dumps(d, indent=1) + "\n")
+    new = list(out_root.glob("sim/*/results.json"))
+    tags = {f.parent.name for f in new}
+    for f in new + [page_root / "runs" / run_id / f"sim-eval-{t}.json" for t in tags]:
+        try:
+            d = json.loads(f.read_text())
+            d["renderer"] = RENDERERS[renderer]
+            f.write_text(json.dumps(d, indent=1) + "\n")
+        except (OSError, ValueError) as e:
+            say(f"could not note the renderer in {f.name}: {type(e).__name__}")
     dest = Path(SIM) / "evals" / label
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
@@ -516,9 +529,9 @@ sys.exit(2 if hits else 0)
 
 
 @app.function(image=image, volumes={SIM: sim_vol}, secrets=secrets, cpu=2, memory=8192, timeout=1800)
-def publish_remote(label: str, run_id: str) -> str:
+def publish_remote(label: str, run_id: str, dry_run: bool = False) -> str:
     """CPU: merge evals/<label>/ into a fresh pull of the run page, leak-scan the cleaned text files,
-    then push out/sim/<tag>/ and the run page with hf_runs.py push."""
+    then push out/sim/<tag>/ and the run page with hf_runs.py push (dry_run: everything but the push)."""
     env = hub_env()
     src = Path(SIM) / "evals" / label
     res = sorted((src / "out" / run_id).glob("sim/*/results.json"))
@@ -537,6 +550,13 @@ def publish_remote(label: str, run_id: str) -> str:
     print(report, flush=True)
     if r.returncode:
         raise RuntimeError("the leak scan matched or failed; nothing was pushed\n" + report)
+    st = json.loads(Path(env["OPI_PUSH_STATE"]).read_text()).get(f"{HF_USER}/open-pi-runs", {})
+    files = {f"{run_id}/out/{q.relative_to(out).as_posix()}" for q in out.rglob("*") if q.is_file()}
+    files |= {f"{run_id}/run-page/{q.relative_to(page).as_posix()}" for q in page.rglob("*") if q.is_file()
+              and st.get(f"{run_id}/run-page/{q.relative_to(page).as_posix()}") != [q.stat().st_size, q.stat().st_mtime_ns]}
+    report += f"to push: {len(files)} files: " + ", ".join(sorted(f for f in files if not f.endswith(".npz")))[:1500] + "\n"
+    if dry_run:
+        return report + "dry run: nothing pushed"
     hf_runs(env, "push", "--run-id", run_id, "--out", str(out), "--page", str(page))
     return report + f"pushed {run_id}/out/sim/{tag}/ and the run page"
 
@@ -544,14 +564,21 @@ def publish_remote(label: str, run_id: str) -> str:
 # ---------------------------------------------------------------- on the laptop
 
 @app.local_entrypoint()
-def smoke(episodes: int = 2, renderer: str = "cpu"):
-    """Random weights, the carrot task, a few episodes: preflight, the server and the client."""
+def smoke(episodes: int = 2, renderer: str = "cpu", page_run: str = ""):
+    """Random weights, the carrot task, a few episodes: preflight, the server and the client. With
+    --page-run RUN, the client also writes into a copy of RUN's run page, and the publish step runs
+    as a dry run (merge and leak scan, no push)."""
     if renderer == "nvidia":
         prep.remote()
-    res = run_eval.remote("random:qwen3", "s2-sim-random", f"smoke-random-{renderer}",
-                          ["--tasks", "widowx_carrot_on_plate", "--episodes", str(episodes), "--no-page",
-                           "--videos", "none"], renderer=renderer)
+    if page_run:
+        page_pull.remote(page_run)
+    label = f"smoke-random-{renderer}" + ("-page" if page_run else "")
+    res = run_eval.remote("random:qwen3", page_run or "s2-sim-random", label,
+                          ["--tasks", "widowx_carrot_on_plate", "--episodes", str(episodes), "--videos", "none"]
+                          + ([] if page_run else ["--no-page"]), renderer=renderer, page=bool(page_run))
     print(json.dumps(res, indent=1))
+    if page_run and res["exit"] == 0:
+        print(publish_remote.remote(label, page_run, dry_run=True))
 
 
 @app.local_entrypoint()
