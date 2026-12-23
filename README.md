@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://taruntomar122.github.io/open-pi/"><img src="docs/assets/hero.png" alt="open-π1: can I build a small version of π1 all by myself?" width="100%"></a>
+  <a href="https://taruntomar122.github.io/open-pi/"><img src="docs/assets/hero.png" alt="open-π1: building an open version of π1 all by myself" width="100%"></a>
 </p>
 
 # open-π1
