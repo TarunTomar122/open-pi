@@ -36,6 +36,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable and off by default (below) |
 | `so100_calib.py` | per community set, whether shoulder_lift counts the other way (LeRobot's newer calibration): a verdict file for `OPI_V2_SO100_CALIB` |
 | `filter_v2.py` | stage-1 filters: per-source keep and drop lists with reasons, and idle-end trims, for `OPI_V2_FILTER` and `OPI_V2_TRIM` |
+| `frame_importance.py` | FrameSkip's per-frame scores (action change, visual-action coherence, progress, gripper) in one CPU pass, written to each store's `meta/frame_importance.parquet` for `train.py --frame-importance` (stage 2's V2.md, section 5d); `--estimate N` times the pass for N rows |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
 | `test_v2_data.py`, `test_v2_fixes.py`, `check_contract.py` | the tests (the second: the load-time fixes, on synthetic stores), and the check against the model side's own code |
 
