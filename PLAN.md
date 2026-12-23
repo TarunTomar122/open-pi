@@ -302,7 +302,7 @@ Each has a default, so that work is never blocked.
 | Choice | Default |
 |---|---|
 | Licence for the code | Apache-2.0, the same as LeRobot, which this builds on |
-| Add a second robot dataset | No in v1, which keeps the Google Robot unseen. Yes in v2: Bridge, SOAR, Fractal, DROID and SO-100/101 community data, permissive licences only |
+| Add a second robot dataset | No in v1, which keeps the Google Robot unseen. Yes in v2: Bridge, Fractal, DROID and SO-100/101 community data, permissive licences only, plus SOAR for the value expert only (used with approval, not redistributed) |
 | When to start the ablations | Switch-off tests on every v2 checkpoint; separately trained runs once v2 works |
 | Finish on a real arm | Decide after stage 5 |
 | Test on the unseen Google Robot in stage 6 | Yes for v1 models, as a curiosity; for v2 it is a second benchmark |

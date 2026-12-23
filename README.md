@@ -35,7 +35,7 @@ Most robot models start from a vision-language model someone else trained. π1 s
 
 ## The data
 
-Run v1 trains on [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) (about 53,000 clips of a small arm doing kitchen-toy tasks), about 3.5M image questions, and future video frames. Run v2 keeps all of that and adds SOAR, Fractal, DROID, LeRobot SO-100 clips, our own reasoning chains and practice runs from the simulator. We test in [SimplerEnv](https://github.com/simpler-env/SimplerEnv), a simulator copy of the same robot and table, so no real robot is needed.
+Run v1 trains on [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) (about 53,000 clips of a small arm doing kitchen-toy tasks), about 3.5M image questions, and future video frames. Run v2 keeps all of that and adds SOAR (failures and successes, for the value expert only), Fractal, DROID, LeRobot SO-100 clips, our own reasoning chains and practice runs from the simulator. We test in [SimplerEnv](https://github.com/simpler-env/SimplerEnv), a simulator copy of the same robot and table, so no real robot is needed.
 
 ![Four clips from the training data](docs/assets/bridge-clips.gif)
 

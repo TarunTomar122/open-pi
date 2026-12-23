@@ -781,7 +781,7 @@ The π1 column follows the π1 technical report.
 | Value model | A separate value expert trained with the policy; V and Q with a distributional TD loss | The same, at about 0.15B [open], reading the LM's keys and values under KI, trained in the joint run | Same design (decisions.md, section 12). |
 | Where the advantage enters | A continuous quantile q in the model's context; q → 1 at test, q = 0 is behaviour cloning | One quality token in the LM's context, after the input memory, learned from the start through the FAST and reasoning losses | Same; placed so the value expert never reads it. |
 | Training schedule | One joint run with every part from the start, then fine-tuning | v1: plain 2b and 2b plus video from the stage-2a checkpoint, maybe a light reasoning run. v2: one joint run from the same checkpoint with every piece (decisions.md, section 10) | No bolt-ons, as in π1; v1 first, to learn the recipe at low cost. |
-| Robot data | Many robots, plus human video | v1: Bridge only. v2: Bridge, SOAR, Fractal, DROID, SO-100/101 community data and simulator long demos, permissive licences only (decisions.md, sections 14 and 15) | Licences and budget. |
+| Robot data | Many robots, plus human video | v1: Bridge only. v2: Bridge, Fractal, DROID, SO-100/101 community data and simulator long demos, permissive licences only, plus SOAR for the value expert only (used with approval, not redistributed) (decisions.md, sections 14 and 15) | Licences and budget. |
 | Evaluation | Real robots, many tasks | SimplerEnv and its ManiSkill 3 copy, one seed | No robot. |
 
 ---
