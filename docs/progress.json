@@ -543,7 +543,7 @@
               "title": "Rollouts · practice in the simulator",
               "when": "day 7",
               "from": "The best v1 model, 2b or 3.",
-              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, as training data for v2's value expert. The practice tasks are still to write: the simulator has only the four WidowX test tasks so far.",
+              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, as training data for v2's value expert. We are collecting about 2,400 tries on 8 practice tasks, never the test ones, half wins and half fails.",
               "specs": [
                 [
                   "policy",
@@ -565,7 +565,7 @@
               "pass": "enough wins and fails on each task to train a value head on",
               "text": "The best v1 model plays our practice scenes in the simulator. Every win and every fail becomes training data for the value model."
             },
-            "status": "todo",
+            "status": "now",
             "name": "Practice runs in the simulator"
           }
         ],
@@ -824,15 +824,15 @@
       },
       {
         "name": "New robot sets",
-        "status": "now",
-        "note": "all six are packed and filtered: Stanford Hydra (9.5 h), FMB (26 h), MolmoAct Tabletop (7 h) and Household (18 h), ArmnetBench (3.5 h of wins, 11 h of failures) and RoboArena (64 h of failures for the value expert); all public on Hugging Face but MolmoAct Household, which follows its wrist views; 6,644 SO-100 episodes now carry Ai2's checked task text",
-        "progress": 0.9
+        "status": "ready",
+        "note": "all six are packed, filtered and public on Hugging Face: Stanford Hydra (9.5 h), FMB (26 h), MolmoAct Tabletop (7 h) and Household (18 h), ArmnetBench (3.5 h of wins, 11 h of failures) and RoboArena (64 h of failures for the value expert). 6,644 SO-100 episodes carry Ai2's checked task text. SOAR is in too, for the value expert only: 5,519 WidowX successes paired with 5,519 failures, used with approval and never shared",
+        "progress": 1.0
       },
       {
         "name": "Wrist-camera views",
-        "status": "now",
-        "progress": 0.6,
-        "note": "optional second camera for the robots that have one; the model and loader are built and tested, DROID's wrist views (6.6M frames) and 3,186 newly packed DROID failures are done and public, the rest are packing"
+        "status": "ready",
+        "progress": 1.0,
+        "note": "optional second camera for the robots that have one. Done and public for DROID, Hydra, FMB, MolmoAct, ArmnetBench, RoboArena, Taco Play and about 40% of SO-100 frames. Fractal and BC-Z have no wrist camera"
       },
       {
         "name": "Video check with Ivy",
