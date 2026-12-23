@@ -427,6 +427,12 @@ def test_value_math():
     t = W.project(p, torch.tensor([-0.1, -0.1]))
     e = (t * W.atoms()).sum(-1)
     assert torch.allclose(e, torch.tensor([-0.4, -1.0]), atol=1e-6), e        # clipped at -1
+    with torch.autocast("cpu", dtype=torch.bfloat16):      # as under a GPU's bf16 autocast: float32 targets
+        assert torch.equal(W.project(p, torch.tensor([-0.1, -0.1])), t)
+        b = dict(v_has=torch.ones(2, dtype=torch.bool), v_return=torch.tensor([-0.5, -0.2]),
+                 v_next=torch.tensor([1, -1]), v_reward=torch.tensor([-0.016, -0.016]))
+        lg = torch.randn(2, W.N_BINS, dtype=torch.bfloat16)
+        assert torch.isfinite(W.value_loss(b, lg, lg, lg)["value_sum"])
     assert abs(W.scaled_return(10, 31, True, 5, 50, 25) - (-4 / 50)) < 1e-9
     assert abs(W.scaled_return(0, 100, False, 5, 50, 25) - (-(99 / 5 + 25) / 50)) < 1e-9
     assert W.scaled_return(0, 1000, False, 5, 50, 25) == -1.0 and W.scaled_return(30, 160, True, 5) > -1.0

@@ -242,9 +242,12 @@ def two_hot(x, n=N_BINS):
 
 def project(probs, shift, n=N_BINS):
     """The distribution of shift + Z (Z ~ probs over the bins), clipped to [-1, 0] and put back
-    onto the bins (C51's projection). probs [B, n], shift [B]."""
+    onto the bins (C51's projection). probs [B, n], shift [B]. Always in float32: under a GPU's
+    bfloat16 autocast the einsum would otherwise run in bfloat16 and the result could not go into
+    value_loss's float32 targets (the first v2 run on GPUs stopped there, 23 Dec)."""
     z = atoms(probs.device, n)[None] + shift[:, None].float()
-    return torch.einsum("bi,bij->bj", probs.float(), two_hot(z, n))
+    with torch.autocast(probs.device.type, enabled=False):
+        return torch.einsum("bi,bij->bj", probs.float(), two_hot(z, n))
 
 
 def expectation(logits):
