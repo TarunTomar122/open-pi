@@ -577,6 +577,35 @@ def test_video_targets():
     return dict(end_valid=r_end["video_valid"].tolist())
 
 
+def test_validate_per_source():
+    """v2.validate splits its numbers by the samples' source: every source of the held-out batches
+    gets its sample count, flow, FAST, chunk error and value, and the per-source chunk error and
+    value, weighted by their counts, give back the overall numbers."""
+    import contextlib
+    src = source(outcomes={0: False}, fps=5)
+    p = prompter()
+    m = build(S_ALL).eval()
+    raws = []
+    for k, i in enumerate((8, 30, 48, 70, 90, 110)):
+        r = src.get(i)
+        r["source"] = "alpha" if k % 3 else "beta"
+        raws.append(r)
+    loader = [W.collate([W.v2_example(p, r, S_ALL, None) for r in raws[:3]]),
+              W.collate([W.v2_example(p, r, S_ALL, None) for r in raws[3:]])]
+    assert loader[0]["source"] == ["beta", "alpha", "alpha"]
+    res = W.validate(m, S_ALL, loader, [], p, "cpu", contextlib.nullcontext(), sample_steps=2, copycat=False)
+    ps = res["per_source"]
+    assert set(ps) == {"alpha", "beta"} and ps["alpha"]["samples"] == 4 and ps["beta"]["samples"] == 2
+    for k in ("flow", "fast", "chunk_mse", "value"):
+        assert all(ps[n][k] is not None and np.isfinite(ps[n][k]) for n in ps), (k, ps)
+    n_steps = {n: sum(float(r["action_mask"].sum()) for r in raws if r["source"] == n) for n in ps}
+    mse = sum(ps[n]["chunk_mse"] * n_steps[n] for n in ps) / sum(n_steps.values())
+    assert abs(mse - res["chunk_mse"]) < 1e-4, (mse, res["chunk_mse"])
+    val = sum(ps[n]["value"] * ps[n]["samples"] for n in ps) / 6
+    assert abs(val - res["value"]) < 1e-4, (val, res["value"])
+    return {n: {k: v for k, v in x.items() if k in ("samples", "flow", "chunk_mse")} for n, x in ps.items()}
+
+
 def test_fast_refit_steps():
     """A robot whose chunks cover fewer steps (Fractal's 5 of 8 with OPI_V2_FAST_STEPS=valid) shares
     the refit: tokenizers.json records its steps and MultiFast decodes it at that length."""
@@ -935,7 +964,7 @@ def test_counts():
 
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]

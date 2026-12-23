@@ -566,7 +566,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
               action_mask=np.asarray(raw["action_mask"], bool) & policy,     # no flow or ViT loss off-policy
               action_dim_mask=_pad(raw.get("action_dim_mask", np.ones(np.asarray(raw["actions"]).shape[-1], bool)), D),
               prev_action=_pad(raw.get("prev_action", np.zeros(np.asarray(raw["actions"]).shape[-1], np.float32)), D),
-              embodiment=raw.get("embodiment", "widowx"), index=raw.get("index", 0), pad_id=p.pad_id)
+              embodiment=raw.get("embodiment", "widowx"), index=raw.get("index", 0), pad_id=p.pad_id,
+              source=str(raw.get("source") or raw.get("embodiment", "widowx")))
     v = raw.get("value")
     if v is not None:
         if "fps" not in raw:
@@ -652,6 +653,7 @@ def collate(samples):
     out["v_orig_success"] = torch.tensor([bool(s.get("v_orig_success", s["v_success"])) for s in samples])
     out["v_epid"] = torch.tensor([s["v_ep"] for s in samples], dtype=torch.long)
     out["embodiment"] = [s["embodiment"] for s in samples]
+    out["source"] = [s.get("source", s["embodiment"]) for s in samples]
     out["reason_mode"] = [s["reason_mode"] for s in samples]
     if all("video_valid" in s for s in samples):
         out["video_valid"] = torch.from_numpy(np.stack([s["video_valid"] for s in samples]))
@@ -1495,19 +1497,49 @@ def make_source(a, split, frames_cls, fast, codes, augment, latents, text=None):
     return getattr(importlib.import_module(mod), fn)(split=split, args=a, fast=fast, augment=augment, latents=latents)
 
 
+def _per_source_terms(vla, b, h, ctx, seed):
+    """Per sample: the FAST cross-entropy sum and count (from the LM pass h), and the flow error sum
+    and count over valid steps, from one more action pass with its own noise (seed), so the
+    validation's other numbers keep their draws."""
+    Bn = b["ids"].shape[0]
+    dev = h.device
+    fast_sum, fast_n = torch.zeros(Bn, device=dev), torch.zeros(Bn, device=dev)
+    sel = b["fast_tgt"] >= 0
+    if bool(sel.any()):
+        ce = F.cross_entropy(vla.fast_head(h[sel]).float(), b["fast_tgt"][sel], reduction="none")
+        rows = sel.nonzero()[:, 0]
+        fast_sum.index_add_(0, rows, ce)
+        fast_n.index_add_(0, rows, torch.ones_like(ce))
+    g = torch.Generator().manual_seed(seed)
+    actions, mask = b["actions"], b["action_mask"].float()
+    tau = V.S1.sample_tau(Bn, g).to(actions.device)
+    noise = torch.randn(actions.shape, generator=g).to(actions.device)
+    t = tau[:, None, None]
+    v = vla.action_velocity(ctx, t * noise + (1 - t) * actions, tau, b)
+    err = V.dim_mean((v.float() - (noise - actions)) ** 2, b)
+    return fast_sum, fast_n, (err * mask).sum(1), mask.sum(1)
+
+
 @torch.no_grad()
 def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True):
     """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
     chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
-    value checks of architecture.md, section 9.7; and (with history) the copycat check."""
+    value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
+    the same flow, FAST, chunk error and value split by the samples' source (the v2 loader's source
+    name, else the robot tag), with its sample count; its flow uses its own noise draws."""
     vla.eval()
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
                mse=0.0, base=0.0, n=0.0)
+    per: dict[str, dict] = {}
     vs, fr, ln, ok, hz, dm, ky, ep = [], [], [], [], [], [], [], []
     for bi, b in enumerate(loader):
         b = B.to_device(b, device)
         g = torch.Generator().manual_seed(10_000 + bi)
         Bn = b["ids"].shape[0]
+        names = b.get("source") or b["embodiment"]
+        for nm in names:
+            per.setdefault(nm, {k: 0.0 for k in ("samples", "flow", "flow_n", "fast", "fast_n", "mse", "base", "n",
+                                                 "value", "value_n")})
         with amp:
             feats, img = image_tokens(vla, b, False)
             emb = lm_inputs(vla, b, img)
@@ -1516,6 +1548,11 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                 o = value_loss(b, vl, ql, None)
                 acc["value"] += float(o["value_sum"])
                 acc["value_n"] += o["value_n"]
+                for nm in set(names):
+                    w = torch.tensor([x == nm for x in names], dtype=torch.float32)
+                    o_s = value_loss(b, vl, ql, None, weight=w)
+                    per[nm]["value"] += float(o_s["value_sum"])
+                    per[nm]["value_n"] += o_s["value_n"]
                 has = b["v_has"].bool()
                 vs += expectation(vl)[has].cpu().tolist()
                 fr += b["v_frame"][has].cpu().tolist()
@@ -1533,6 +1570,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
             ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
             noise = torch.randn(b["actions"].shape, generator=g).to(device)
             pred = V.S1.sample_actions(V._Velocity(vla, b), ctx, noise, steps=sample_steps).float()
+            ps = _per_source_terms(vla, b, h, ctx, 20_000 + bi)
         acc["flow"] += float(o["flow_sum"])
         acc["flow_n"] += o["flow_n"]
         acc["fast"] += float(o["fast_sum"])
@@ -1545,8 +1583,19 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
         acc["mse"] += float((V.dim_mean((pred - true) ** 2, b) * m).sum())
         acc["base"] += float((V.dim_mean(true ** 2, b) * m).sum())
         acc["n"] += float(m.sum())
+        rows = dict(mse=(V.dim_mean((pred - true) ** 2, b) * m).sum(1), base=(V.dim_mean(true ** 2, b) * m).sum(1),
+                    n=m.sum(1), fast=ps[0], fast_n=ps[1], flow=ps[2], flow_n=ps[3])
+        for j, nm in enumerate(names):
+            per[nm]["samples"] += 1
+            for k, x in rows.items():
+                per[nm][k] += float(x[j])
     out = dict(flow=acc["flow"] / max(acc["flow_n"], 1), fast=acc["fast"] / max(acc["fast_n"], 1),
                chunk_mse=acc["mse"] / max(acc["n"], 1), zero_action_mse=acc["base"] / max(acc["n"], 1))
+    r5 = lambda a, n: round(a / n, 5) if n else None
+    out["per_source"] = {nm: dict(samples=int(p["samples"]), flow=r5(p["flow"], p["flow_n"]), fast=r5(p["fast"], p["fast_n"]),
+                                  chunk_mse=r5(p["mse"], p["n"]), zero_action_mse=r5(p["base"], p["n"]),
+                                  value=r5(p["value"], p["value_n"]))
+                         for nm, p in sorted(per.items())}
     if acc["reason_n"]:
         out.update(reason=acc["reason"] / acc["reason_n"], reason_acc=acc["reason_ok"] / acc["reason_n"])
     if acc["value_n"]:

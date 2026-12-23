@@ -1288,6 +1288,8 @@ def main(argv=None):
                            if k not in ("flow", "fast", "reason", "value")})
             print(f"[val {at}] v2: " + " | ".join(f"{k} {v:.4f}" for k, v in res.items() if isinstance(v, float))
                   + (f" | copycat {res['copycat']}" if "copycat" in res else ""), flush=True)
+            for name, ps in res.get("per_source", {}).items():
+                print(f"[val {at}] v2 {name}: " + " | ".join(f"{k} {v}" for k, v in ps.items() if v is not None), flush=True)
         elif a.stage == "2b":
             res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx,
                                       vit_text=a.vit_head_text)
