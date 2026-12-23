@@ -609,8 +609,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.16,
-            "status_note": "the cluster reached step 5,000 before its maintenance; we copied its step 4,889 checkpoint out and are finishing the last 111 steps on a Modal H100, then the official SimplerEnv test at 5,000, then on to 30,000",
+            "progress": 0.17,
+            "status_note": "reached step 5,000 (the last 111 steps on a Modal H100, about twice the cluster's speed); it predicts the next frame 2.8 times better than copying it and keeps 2a's skills (picture questions 60%, boxes 76%); the official SimplerEnv test at 5,000 is running now, then on to 30,000",
             "name": "3 · imagine the future (video)"
           }
         ]
