@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-22",
+  "updated": "2026-12-23",
   "current": 2,
-  "next": "v1: 2a passed its gate, and 2b is training to 5,000 steps on an 80 GB card, about a day. Then comes the first simulator score. Meanwhile the reasoning labels are being written.",
+  "next": "v1: 2b reached 5,000 steps and got its first official SimplerEnv score, 8% on the 4 WidowX tasks. It now trains on toward 30,000, with step 10,000 due on 23 December. Stage 3 trains alongside it.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -215,9 +215,9 @@
         {
           "name": "Train 2b on Qwen3 for 5,000 steps.",
           "weight": 3,
-          "status": "doing",
-          "note": "Running since 04:52 on 22 December, about a day to step 5,000. We try the model on practice tasks in the simulator at steps 1,000 and 2,000 on a separate GPU, so training never pauses. We dropped the second language model (Granite) to spend our GPU time on one run. Step 4,000 reached around 18:40.",
-          "progress": 0.9
+          "status": "done",
+          "date": "2026-12-22",
+          "note": "Reached step 5,000 at 22:11 on 22 December. Official SimplerEnv score (4 WidowX tasks, 24 layouts each, EMA weights): spoon 25%, carrot 8%, stack 0%, eggplant 0%, mean 8%. It grasps the right object in 17 to 38% of tries. Training continues toward 30,000."
         },
         {
           "name": "Try tricks that raised SimplerEnv scores in published work, such as re-planning after every step.",
@@ -528,7 +528,7 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "first simulator score at step 5,000: 7% success on 8 practice tasks, and it grabs the right object in about a third of tries; training on toward 30,000",
+            "status_note": "official SimplerEnv score at step 5,000: 8% (spoon 25%, carrot 8%, stack and eggplant 0%); training on toward 30,000",
             "progress": 0.2,
             "name": "2b · learn to act"
           },
