@@ -335,7 +335,7 @@ class Encoder:
         if not (src / "config.json").exists():
             raise SystemExit(f"no VAE in {src}; run p8_latents.py --fetch first (it needs network)")
         self.device = device
-        self.dtype = {"float16": torch.float16, "float32": torch.float32}[
+        self.dtype = {"float16": torch.float16, "float32": torch.float32, "bfloat16": torch.bfloat16}[
             dtype if dtype != "auto" else ("float32" if device == "cpu" else "float16")]
         self.src = src
         self.fast = fast

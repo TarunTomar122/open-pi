@@ -49,10 +49,17 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             (clamped to the last row)
   future_valid      bool [F]                False for a target past the episode's end
   future_seconds    float32 [F]             1, 2 (OPI_V2_VIDEO_SECONDS, e.g. 0.8, 1.6)
-  future_images     uint8 [F, 256, 256, 3]  only with OPI_V2_FUTURE_IMAGES: the target frames, for a
-                                            model side that encodes video targets online
-  latents, has_video, video_valid           only when a latent cache is passed: zeros and False here
-                                            (latents exist for Bridge only); video_valid = future_valid
+  future_images     uint8 [F, 256, 256, 3]  only with OPI_V2_FUTURE_IMAGES: the target frames
+  video_frames, has_video, video_valid      in a run with video (a latent cache is passed) and
+                    uint8 [1 + F, 256, 256, 3], bool, bool [F]
+                                            video "frames" (train.py --video-all 1, the v2 recipe):
+                                            the current frame and the target frames, not augmented,
+                                            which the model side encodes with the Wan VAE on the GPU
+                                            (stages/02-base-vla/video_encoder.py); has_video True
+                                            (False with OPI_V2_VIDEO_PAST_END=drop when a target is
+                                            past the end); video_valid = future_valid
+  latents, has_video, video_valid           video "zeros" (the earlier behaviour, --video-all 0):
+                                            zeros and False (latents exist for Bridge only)
   source, episode, frame, index             bookkeeping
 The load-time options (load_options.py, all off by default) change some of these without a repack.
 """
@@ -623,10 +630,14 @@ class V2Frames:
             future_frames=np.minimum(r + self.future_rows[ep], L - 1),
             future_valid=r + self.future_rows[ep] <= L - 1,          # False: past the end, a clamped copy
             future_seconds=self.future_seconds.copy(),
-            **({"future_images": np.stack([self.image(int(self.row_start[i]) + int(f))
-                                           for f in np.minimum(r + self.future_rows[ep], L - 1)])}
-               if self.opts.future_images else {}),
+            **({"future_images": self.future_images(i)} if self.opts.future_images else {}),
         )
+
+    def future_images(self, i: int) -> np.ndarray:
+        """The video target frames of sample i, future_seconds later (clamped to the last row):
+        uint8 [F, H, W, 3], as stored (not augmented)."""
+        L, r, ep = int(self.row_len[i]), int(self.frame[i]), int(self.ep[i])
+        return np.stack([self.image(int(self.row_start[i]) + int(f)) for f in np.minimum(r + self.future_rows[ep], L - 1)])
 
 
 def is_multi(fast) -> bool:
@@ -658,13 +669,22 @@ class RobotFast:
 class V2Source:
     """A V2Frames in the sample format of V2.md, section 2. augment: a batches.ImageAug or None (one
     draw for the current and the past frames; draw=None means no augmentation). latents: pass the
-    run's latent cache when the run has video, so that every sample carries latents (zeros here).
+    run's latent cache when the run has video, so that every sample carries its video targets:
+    with video="frames" (train.py --video-all 1) as video_frames, the current frame and the target
+    frames as stored, never augmented, for the model side's encoder (V2.md, section 5c); with
+    video="zeros" (the earlier behaviour) as zero latents with has_video False. past_end="drop"
+    ($OPI_V2_VIDEO_PAST_END) gives a sample whose target falls past the episode's end no video, as
+    BridgeV2Source does; "keep" trains it with the clamped frame weighted 0 (video_valid False).
     fast: the refit tokenizer (fast_refit.MultiFast) once it exists; codes are None without it.
     Sample k is frame row k, or with OPI_V2_IDLE row frames.sample_rows[k] (near-still chunks left out;
     their rows still serve as past frames, and a partner that falls on one is -1)."""
 
-    def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None):
+    def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None, video: str = "zeros",
+                 past_end: str = "keep"):
+        if video not in ("zeros", "frames"):
+            raise ValueError(f"video={video!r}: use zeros or frames")
         self.f, self.augment, self.latents = frames, augment, latents
+        self.video, self.past_end = video, past_end
         self.fast = fast if is_multi(fast) else None
         self.rows = frames.sample_rows
         if self.rows is not None:
@@ -707,6 +727,7 @@ class V2Source:
     def get(self, k: int, draw=None) -> dict:
         f, i = self.f, self.row(k)
         s = f[(i, draw) if draw is not None else i]
+        current = s["image"]                  # the video context frame is the stored one, never augmented
         if self.augment is not None and draw is not None:
             stack = self.augment(np.concatenate([s["past_images"], s["image"][None]]), draw)
             s["past_images"], s["image"] = stack[:-1], stack[-1]
@@ -718,7 +739,12 @@ class V2Source:
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain="real",
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
-        if self.latents is not None:          # no latents outside Bridge yet: zeros, has_video False
+        if self.latents is not None and self.video == "frames":
+            fut = s.pop("future_images", None)
+            s["video_frames"] = np.concatenate([current[None], fut if fut is not None else f.future_images(i)])
+            s["video_valid"] = s["future_valid"].copy()
+            s["has_video"] = bool(s["video_valid"].all()) or self.past_end != "drop"
+        elif self.latents is not None:        # the earlier behaviour: zeros, has_video False
             s["latents"] = np.zeros((1 + len(s["future_frames"]),) + LATENT_SHAPE[1:], np.float16)
             s["has_video"] = False
             s["video_valid"] = s["future_valid"].copy()
@@ -880,7 +906,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     the model side's BridgeV2Source (its frames, reasoning and latents, as with --v2-data bridge).
     fast: v1's Bridge tokenizer gives codes on Bridge only; the refit tokenizer (fast_refit.MultiFast,
     fitted on chunks() below) gives codes on every robot it knows. $OPI_V2_MIX overrides the weights,
-    $OPI_V2_SOURCES limits the sources."""
+    $OPI_V2_SOURCES limits the sources. In a run with video (latents given), Bridge's targets come
+    from the latent cache and, with args.video_all (train.py --video-all 1), every other source's as
+    frames for the model side's encoder; without it they have no video, as before."""
     root = Path(root) if root is not None else store_root(args)
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
@@ -908,7 +936,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                 fr = V2Frames(name, split, root=root, options=opts)
             except ValueError:                        # no episodes in this split (small test stores)
                 continue
-            sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast)
+            sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast,
+                                     video="frames" if getattr(args, "video_all", 0) else "zeros",
+                                     past_end=opts.video_past_end)
     w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
     mix = V2Mix(sources, w)
     if opts.describe():

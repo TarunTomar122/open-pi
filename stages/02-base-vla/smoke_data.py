@@ -187,6 +187,36 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
     return root
 
 
+V2_VERSION = 1
+V2_DATA = Path(__file__).resolve().parents[1] / "06-v2-data"     # the v2 loader (v2_frames.py) and its test stores
+
+
+def make_v2_root(root) -> Path:
+    """Small packed v2 stores (pack_v2.py's layout) under root/datasets/v2, for run-v2 smoke runs with
+    --v2-data v2_frames:source (with stages/06-v2-data on PYTHONPATH): DROID (15 Hz, a 5 Hz grid), Fractal
+    (3 Hz) and one SO-100 set (30 Hz, a 5 Hz grid), 4 training and 1 validation episode each, 30 rows of
+    distinct 256 x 256 frames, two instructions per source, with their statistics. Written once per root,
+    with the stage-06 tests' store writer."""
+    import sys
+    root = Path(root)
+    out = root / "datasets" / "v2"
+    stamp = out / "smoke_v2.json"
+    if stamp.exists() and json.loads(stamp.read_text()) == dict(version=V2_VERSION):
+        return root
+    sys.path.insert(0, str(V2_DATA))
+    import test_v2_fixes as TF
+    big = lambda n, seed: [TF.jpeg(40 + (seed * 37 + r * 11) % 170, 25, seed * 100 + r, size=256) for r in range(n)]
+    texts = ["Pick up the red block.", "Put the cup on the plate."]
+    TF.make_store(out, "droid", [TF.eef_episode(30, frames=big(30, k), text=texts[k % 2], split="val" if k == 4 else "train")
+                                 for k in range(5)])
+    TF.make_store(out, "fractal", [TF.eef_episode(30, robot="google_robot", fps=3.0, step=1, frames=big(30, 10 + k),
+                                                  text=texts[k % 2], split="val" if k == 4 else "train") for k in range(5)])
+    TF.make_store(out, "so100_v1", [TF.episode(30, set_name="smoke/one", frames=big(30, 20 + k), text=texts[k % 2],
+                                               split="val" if k == 4 else "train") for k in range(5)])
+    stamp.write_text(json.dumps(dict(version=V2_VERSION)))
+    return root
+
+
 if __name__ == "__main__":
     import sys
     print(make_root(sys.argv[1] if len(sys.argv) > 1 else "outputs/smoke/data"))

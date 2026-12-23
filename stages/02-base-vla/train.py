@@ -8,11 +8,15 @@
 #   "pyarrow==26.0.1",
 #   "pillow==13.0.0",
 #   "scipy==1.18.1",
+#   "diffusers==0.39.0",
 # ]
 #
 # # On Linux, take torch and torchvision from the PyTorch CUDA 12.6 index. The plain PyPI wheels
 # # of this torch version are built for CUDA 13, which needs a newer NVIDIA driver than many
 # # shared machines have. On a Mac the plain PyPI wheels are used. scipy is for the FAST tokenizer.
+# # diffusers is for run v2's video encoder (video_encoder.py, the Wan 2.1 VAE as P8 runs it): P8
+# # pins 0.43.0, whose huggingface_hub cannot sit beside transformers 4.57; 0.39.0 can, and gives
+# # the same latents bit for bit (test_video_encoder.py; V2.md, section 5c). It adds packages only.
 # [[tool.uv.index]]
 # name = "pytorch-cu126"
 # url = "https://download.pytorch.org/whl/cu126"
@@ -831,6 +835,20 @@ def parse_args(argv=None):
     vg.add_argument("--val-video-samples", type=int, default=1024, help="held-out frames with latents for the video checks")
     vg.add_argument("--video-debug-from", default=None,
                     help="a short debug run: start every non-video part from this stage-2b checkpoint (not the comparison run)")
+    vg.add_argument("--video-all", type=int, default=None,
+                    help="run v2 with a v2 loader: 1 = every robot source gets video targets, Bridge's from the latent "
+                         "cache, the others' as frames encoded by the frozen Wan VAE on each GPU in the step (V2.md, "
+                         "section 5c); 0 = Bridge only (default 1 with --recipe v2, else 0)")
+    vg.add_argument("--video-encoder", default="auto", choices=["auto", "wan", "tiny"],
+                    help="the encoder of those frames: wan (P8's; weights from p8_latents.py --fetch) or a tiny fixed "
+                         "stand-in; auto = tiny with --smoke, else wan")
+    vg.add_argument("--video-encoder-dtype", default="auto", choices=["auto", "float16", "bfloat16", "float32"],
+                    help="auto: float16 on a GPU, as P8 made the Bridge cache; float32 on the CPU")
+    vg.add_argument("--video-encode-chunk", type=int, default=8,
+                    help="frames per encoder call; bounds its working memory (about 0.4 GB a frame in float16)")
+    vg.add_argument("--latent-check-frames", type=int, default=64,
+                    help="at start, encode this many frames per source and compare their latent statistics with the "
+                         "training ones (0 = off)")
     wg = ap.add_argument_group("run v2 (stage 2b; all off in v1; --recipe v2 turns them on)")
     wg.add_argument("--history", type=int, default=None, help="past frames, 1 s apart (0 = current frame only; at most 5)")
     wg.add_argument("--history-tokens", type=int, default=None, help="image tokens per past frame: 64, 16 or 4")
@@ -921,6 +939,10 @@ def parse_args(argv=None):
                 setattr(a, k, v)
         if a.pad_mask is None:
             a.pad_mask = 1
+        if a.video_all is None:
+            a.video_all = 1
+    if a.video_all is None:
+        a.video_all = 0
     if a.quality_start is None:      # recipe v2 sets 3000 (V2.md, section 5); 1000 outside it
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
@@ -1031,6 +1053,10 @@ def check_resume_args(a, was_args):
                                "projector": "merge"}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
+    if a.video and a.v2_data != "bridge" and int(was_args.get("video_all") or 0) != int(a.video_all or 0):
+        # which robot samples carry video (before 23 Dec: Bridge only)
+        sys.exit(f"the checkpoint was made with video_all={was_args.get('video_all') or 0}, not {a.video_all}; "
+                 "use a new --run-id")
 
 
 def train(a, dist):
@@ -1141,6 +1167,13 @@ def train(a, dist):
         if v2s is not None:        # run v2: the value expert's slow copy, the advantage buffer and the quality draws
             import v2 as W
             v2t = W.Trainer(vla, v2s, seed=a.seed, quality_start=a.quality_start, ema_decay=a.value_ema).to(device)
+    venc = None
+    if a.video and v2s is not None and a.video_all and a.v2_data != "bridge":
+        # every v2 loader source but Bridge brings its video targets as frames; a frozen encoder outside
+        # the model makes their latents on this GPU (V2.md, section 5c)
+        import video_encoder as VE
+        venc = VE.VideoEncoder(a.video_encoder if a.video_encoder != "auto" else ("tiny" if a.tiny else "wan"), device,
+                               paths=paths, dtype=a.video_encoder_dtype, chunk=a.video_encode_chunk)
     step, ema_state = 0, None
     if resume and dist.on:
         meta, ck, first = MG.load(shard_dir, dist)
@@ -1270,6 +1303,17 @@ def train(a, dist):
                                 batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers)
         v2_val_raws = [vsrc.get(i) for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
         train_frames = getattr(src, "f", tf_)
+        if venc is not None:
+            on = [n for n, s_ in zip(getattr(src, "names", []), getattr(src, "sets", [])) if getattr(s_, "video", "") == "frames"]
+            print(f"video targets: Bridge from the latent cache; {', '.join(on) or 'no other source'} as frames, encoded in "
+                  f"each step by {venc.describe()}, outside the model (no gradient, no optimiser state, not sharded); "
+                  f"normalised with the training statistics, as Bridge's", flush=True)
+            if a.latent_check_frames > 0 and on and dist.main:
+                sets = {n: s_ for n, s_ in zip(src.names, src.sets) if n in on}
+                lines, warns = VE.latent_check(venc, sets, vla.video.lat_mean.float().cpu().numpy(),
+                                               vla.video.lat_std.float().cpu().numpy(), n=a.latent_check_frames, seed=a.seed)
+                print("\n".join(lines) + "".join(f"\nWARNING {w}" for w in warns), flush=True)
+                venc.frames, venc.seconds = 0, 0.0
         print(f"v2: {len(src):,} robot training samples from {a.v2_data}; history {a.history} x {a.history_tokens} tokens "
               f"(vision graph on past frames: {'yes' if a.history_grad else 'no'}); reasoning "
               f"{'on' if a.reasoning else 'off'} (weight {a.reason_weight:g}); value expert {'on' if a.value else 'off'} "
@@ -1610,6 +1654,8 @@ def train(a, dist):
                     ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
                 for b in rb:
                     b = to_device(b, device)
+                    if venc is not None:     # the latents of the frame-borne video targets (no graph)
+                        b = W.encode_video(b, venc)
                     with amp:
                         if v2t is not None:
                             o = v2t.robot_loss(b, gen, step, train_vision=vision_on, vit=use_vit,
@@ -1780,6 +1826,10 @@ def train(a, dist):
                     # the video loss by the action noise level tau_a, in bins 0-0.25, ..., 0.75-1 (None: no sample)
                     extra["video_by_action_noise"] = [round(float(s_ / n_), 5) if n_ else None for s_, n_ in zip(*vbins)]
                     vbins[:] = 0
+                if venc is not None:     # the encoder's share of the step (it runs before each forward pass)
+                    extra.update(video_encode_s=round(venc.seconds / agg["n"], 4),
+                                 video_encoded_frames=round(venc.frames / agg["n"], 1), video_fallbacks=venc.fallbacks)
+                    venc.frames, venc.seconds = 0, 0.0
                 if device == "cuda":
                     extra["peak_gib"] = round(torch.cuda.max_memory_allocated() / 2**30, 1)
                 print(f"step {step:6d} | " + " | ".join(f"{k} {v:.4f}" for k, v in loss_row.items())
@@ -1789,6 +1839,8 @@ def train(a, dist):
                       f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s"
                       + (f" | FAST acc {extra['fast_acc']:.3f}, dropped {extra['fast_dropped']:.3f}" if "fast_acc" in extra else "")
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
+                      + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
+                         if "video_encode_s" in extra else "")
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)
                 log.log(step, loss=loss_row, lr=lrs["lm"], **extra)
                 t_log = time.time()

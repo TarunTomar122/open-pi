@@ -500,7 +500,7 @@ def wrong_instruction(raw: dict, other: str) -> dict:
              episode=f"{v['episode']}/wrong/{task_text(other)}", task=task_text(raw["instruction"]))
     out = dict(raw, instruction=other, reason=None, codes=None, value=v)
     if "has_video" in raw:
-        out["has_video"] = False
+        out["has_video"] = False           # frame-borne targets are then not encoded either (v2_example)
     return out
 
 
@@ -621,9 +621,20 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         ex.update(v_has=False, v_return=0.0, v_reward=0.0, v_step=0, v_fps=1.0, v_ep=-1, v_frame=-1, v_len=0,
                   v_success=False, v_key="", v_domain="", v_task="", v_neg=False, v_fail_q=False,
                   v_orig_success=False)
-    if "latents" in raw:
-        ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
-        nf = np.asarray(raw["latents"]).shape[0] - 1
+    if "latents" in raw or "video_frames" in raw:
+        if "latents" in raw:
+            ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
+            nf = np.asarray(raw["latents"]).shape[0] - 1
+        else:
+            # video targets as frames (a v2 loader source without a latent cache, V2.md section 5c): the
+            # current frame and the target frames, encoded on the GPU in the training step
+            # (encode_video); until then the latents are zeros
+            vf = np.asarray(raw["video_frames"])
+            nf = len(vf) - 1
+            ex.update(latents=np.zeros((nf + 1, V.LAT_C, V.LAT_SIDE, V.LAT_SIDE), np.float16),
+                      has_video=bool(raw["has_video"]))
+            if ex["has_video"]:            # a sample without video is never encoded
+                ex["video_frames"] = vf
         if s.get("pad_mask"):
             # which video targets fall inside the episode (False: past its end, a clamped copy of the
             # last frame); vla.video_loss weights each frame's tokens by it
@@ -698,7 +709,32 @@ def collate(samples):
         out["video_offsets"] = torch.from_numpy(np.stack(
             [s["video_offsets"] if "video_offsets" in s else
              np.asarray(V.VIDEO_OFFSETS[:len(s["latents"]) - 1], np.int64) for s in samples]))
+    rows = [i for i, s in enumerate(samples) if "video_frames" in s]
+    if rows:       # frames for encode_video: [n, 1 + F, H, W, 3] uint8 and their rows in the batch
+        out["video_frames"] = torch.from_numpy(np.stack([samples[i]["video_frames"] for i in rows]))
+        out["video_rows"] = torch.tensor(rows, dtype=torch.long)
     return out
+
+
+def encode_video(b, encoder):
+    """The latents of the samples whose video targets came as frames (collate's video_frames and
+    video_rows), by the frozen encoder (video_encoder.VideoEncoder), written over their zero
+    placeholders; returns the batch without the frame keys. A batch without frames comes back
+    as it is. train.py calls it on each robot micro-batch once it is on the device, before the
+    forward pass; no graph is made (the encoder is frozen and outside the model)."""
+    if "video_frames" not in b:
+        return b
+    b = dict(b)
+    frames, rows = b.pop("video_frames"), b.pop("video_rows")
+    n, k = frames.shape[:2]
+    z = encoder(frames.reshape(n * k, *frames.shape[2:]))
+    lat = b["latents"]
+    if tuple(z.shape[1:]) != tuple(lat.shape[2:]) or lat.shape[1] != k:
+        raise ValueError(f"encoded latents {tuple(z.shape)} do not fit the batch's {tuple(lat.shape)}")
+    lat = lat.clone()
+    lat[rows.to(lat.device)] = z.view(n, k, *z.shape[1:]).to(lat.device, lat.dtype)
+    b["latents"] = lat
+    return b
 
 
 def video_offsets(seconds, fps) -> np.ndarray:
@@ -715,6 +751,8 @@ def head(b, n):
     keep = int(b["past_count"][:n].sum())
     out = {}
     for k, v in b.items():
+        if k in ("video_frames", "video_rows"):      # the check runs no video: nothing to encode
+            continue
         if k in ("past_images", "past_seconds"):
             out[k] = v[:keep]
         elif torch.is_tensor(v) and v.dim() and v.shape[0] == Bn:
@@ -1089,6 +1127,8 @@ def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teache
         out["reason_sum"], out["reason_correct"] = h.sum() * 0, 0
     ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope, insulate=insulate)
     use_video = vla.use_video(b, video_gen)
+    if use_video and "video_frames" in b:
+        raise RuntimeError("this batch's video targets are still frames: run v2.encode_video on it first")
     out.update(vla.flow_terms(ctx, b, generator, video_gen if use_video else None, teacher=teacher, kv=kv))
     out["vit_sum"] = vla.vit_terms(feats, b, vla.vit_text(b) if vit_text else None) if vit else h.sum() * 0
     out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()

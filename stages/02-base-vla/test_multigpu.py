@@ -40,6 +40,10 @@ Tests:
                  numbers and final weights as the run without the stop; final.pt has the one-GPU
                  keys with "ema" and "ema_info" and loads in sim_server.py (raw and --ema); the
                  sharded checkpoint keeps the self-flow teacher ("ema") apart from the evaluation EMA
+  video, all     train.py --smoke --recipe v2 with the v2 loader (Bridge from the latent cache, DROID,
+                 Fractal and SO-100 as frames each process encodes with the frozen stand-in) on 1 and
+                 2 processes: the terms that draw no noise and the share of samples with video agree at
+                 every step; every process holds the whole encoder, outside the shards
   overfit        train.py --smoke --stage 2b --overfit 4 for 20 steps on 1 and 2 processes: the FAST,
                  ViT-head and image-text losses are the same at every step and fall, and so does the
                  total; sim_server.py's Policy acts with the 2-process final.pt (--ema)
@@ -277,6 +281,31 @@ def test_run_and_resume():
                 step1_two=a[1]["loss"], step6_two=a[6]["loss"], ema_info=fa["ema_info"])
 
 
+def test_video_all():
+    """The v2 loader's video targets on 2 processes against 1: each process encodes its own slice's
+    frames (no collective inside the encoder), the counts of video tokens are summed over the step,
+    and the terms the noise never reaches agree."""
+    import test_v2 as T
+    ids = ("mg-vall-one", "mg-vall-two")
+    fresh(*ids)
+    base = ["--steps", "4", "--val-every", "2"]
+    out1 = T._v2_loader_run(base, ids[0])
+    out2 = T._v2_loader_run(base, ids[1], gpus=2)
+    assert "as frames, encoded in each step" in out1 and "as frames, encoded in each step" in out2
+    rows = lambda r: [json.loads(x) for x in open(PAGE / "runs" / r / "metrics.jsonl") if "video_share" in x]
+    one, two = rows(ids[0]), rows(ids[1])
+    assert [r["video_share"] for r in one] == [r["video_share"] for r in two], ([r["video_share"] for r in one],
+                                                                             [r["video_share"] for r in two])
+    for r1, r2 in zip(one, two):
+        for k in ("fast", "vit", "value", "text"):
+            assert abs(r1["loss"][k] - r2["loss"][k]) <= 2e-4, (r1["step"], k, r1["loss"], r2["loss"])
+    assert any("video" in r["loss"] for r in two)
+    m1, m2 = metrics(ids[0]), metrics(ids[1])
+    for k in ("text", "fast", "value"):
+        assert abs(m1[2]["val"][k] - m2[2]["val"][k]) <= 2e-3, (k, m1[2]["val"], m2[2]["val"])
+    return dict(video_share=[r["video_share"] for r in two], step4_one=one[-1]["loss"], step4_two=two[-1]["loss"])
+
+
 def test_overfit():
     """20 steps on 4 fixed samples, 1 process and 2. The terms the flow noise never reaches (FAST, the
     ViT head and image-text; knowledge insulation keeps the expert's gradient out of the backbone)
@@ -313,7 +342,7 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_run_and_resume, test_overfit]
+TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_run_and_resume, test_video_all, test_overfit]
 
 
 def main():

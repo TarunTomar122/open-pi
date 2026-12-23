@@ -84,7 +84,9 @@ Fixes that change what the stores serve without packing them again (`load_option
 | `OPI_V2_SO100_RELATIVE=1` | SO-100 arm targets as target minus the chunk's first state (gripper absolute), scaled with statistics computed at load time |
 | `OPI_V2_STATE_DROPOUT=p` | in training draws the state is zeroed and its mask cleared with probability p (or `so100_v1=0.2,...` per source) |
 | `OPI_V2_IDLE=1` | behaviour-cloning sources: samples whose chunk is near still and whose gripper does not change are not drawn |
-| `OPI_V2_VIDEO_SECONDS=0.8,1.6`, `OPI_V2_VIDEO_PAST_END=drop`, `OPI_V2_FUTURE_IMAGES=1` | video targets in seconds (default 1, 2), no Bridge video on a target past the episode's end, and the target frames themselves for online encoding |
+| `OPI_V2_VIDEO_SECONDS=0.8,1.6`, `OPI_V2_VIDEO_PAST_END=drop`, `OPI_V2_FUTURE_IMAGES=1` | video targets in seconds (default 1, 2), no video on a sample whose target falls past the episode's end (Bridge and, with `--video-all 1`, every source), and the target frames themselves |
+
+In a run with video, train.py's `--video-all 1` (on under `--recipe v2`) makes every source here carry its video targets as frames (`video_frames`: the current frame and the targets, not augmented), which the model side encodes with the frozen Wan VAE on each GPU in the step (stages/02-base-vla/V2.md, section 5c); Bridge keeps its latent cache. `--video-all 0` gives the earlier zeros with `has_video` False.
 
 The order on the box: `so100_calib.py` and `filter_v2.py` (both read the stores only), then set the variables, `smoke_fixes.py`, `fast_refit.py --chunks v2_frames:chunks` once with the same variables, and train with `--fast-dir`:
 

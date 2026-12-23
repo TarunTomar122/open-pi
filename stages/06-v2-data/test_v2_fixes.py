@@ -546,8 +546,53 @@ def test_video():
     assert "future_images" not in d0[i0]
     fe = next(iter(f1.ep_start))
     assert f1[f1.ep_start[fe]]["future_frames"].tolist() == [2, 5]       # 0.8 s and 1.6 s at 3 Hz
-    g = V2Source(d1, latents=object()).get(L - 6)
+    g = V2Source(d1, latents=object()).get(L - 6)            # video="zeros": the earlier behaviour
     assert g["latents"].shape == (3, 16, 32, 32) and not g["has_video"] and g["video_valid"].tolist() == [True, False]
+    assert "video_frames" not in g
+
+
+def test_video_frames():
+    """V2Source(video="frames") (train.py --video-all 1): every sample of a run with video carries the
+    current frame and the target frames as stored, never augmented, for the model side's encoder;
+    the targets at future_seconds at the source's own rate (DROID's 5 Hz grid: rows +5 and +10, or +4
+    and +8 for 0.8 and 1.6 s; Fractal at 3 Hz: +3 and +6, or +2 and +5); a target past the episode's
+    end is a clamped copy with video_valid False, and past_end="drop" gives that sample no video; no
+    latents are made here, and without a latent cache (a run without video) nothing changes."""
+    from v2_frames import V2Frames, V2Source
+    root = steps_store()
+
+    class Flip:                                   # an augmentation that changes every frame
+        def __call__(self, stack, draw):
+            return np.ascontiguousarray(255 - stack)
+
+    want = {("droid", (1.0, 2.0)): [5, 10], ("droid", (0.8, 1.6)): [4, 8],
+            ("fractal", (1.0, 2.0)): [3, 6], ("fractal", (0.8, 1.6)): [2, 5]}
+    for (name, sec), rows in want.items():
+        with redirect_stdout(io.StringIO()):
+            fr = V2Frames(name, "train", root=root, options=opts(video_seconds=sec))
+        src = V2Source(fr, augment=Flip(), latents=object(), video="frames")
+        e = next(iter(fr.ep_start))
+        i0, L = fr.ep_start[e], fr.ep_len[e]
+        s = src.get(i0 + 1, draw=3)
+        assert s["fps"] == (3.0 if name == "fractal" else 5.0) and (s["future_frames"] - 1).tolist() == rows, (name, sec)
+        assert s["has_video"] and s["video_valid"].all() and "latents" not in s and "future_images" not in s
+        assert s["video_frames"].shape == (3, 8, 8, 3) and s["video_frames"].dtype == np.uint8
+        assert np.array_equal(s["video_frames"][0], fr.image(i0 + 1))          # stored, while the model's frame is flipped
+        assert np.array_equal(s["image"], 255 - fr.image(i0 + 1))
+        for k, r in enumerate(rows):
+            assert np.array_equal(s["video_frames"][1 + k], fr.image(i0 + 1 + r))
+        np.testing.assert_allclose(s["future_seconds"], sec)
+        late = src.get(i0 + L - rows[1] + (rows[1] - rows[0]) // 2)            # the first target inside, the second past
+        assert late["video_valid"].tolist() == [True, False] and late["has_video"]
+        assert np.array_equal(late["video_frames"][2], fr.image(i0 + L - 1))    # a clamped copy of the last frame
+        drop = V2Source(fr, latents=object(), video="frames", past_end="drop")
+        assert not drop.get(i0 + L - 1)["has_video"] and drop.get(i0 + 1)["has_video"]
+        assert "video_frames" not in V2Source(fr, video="frames").get(i0 + 1)  # no latent cache: a run without video
+    try:
+        V2Source(fr, latents=object(), video="online")
+        raise AssertionError("an unknown video mode was taken")
+    except ValueError:
+        pass
 
 
 # ---------- smoke_fixes.py ----------

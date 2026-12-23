@@ -46,6 +46,11 @@ Tests:
   multi-robot     padded numbers never reach the loss or the robot's own numbers; a batch mixing a
                   7-number and a 6-number robot; the embodiment tag in the prompt
   v2 run          train.py --smoke --recipe v2 trains, and a stop and resume gives the same losses
+  video, all      every robot source gets video targets: Bridge from the latent cache, the v2 loader's
+                  other sources as frames that a frozen encoder (a tiny stand-in here) turns into latents
+                  in the step; their offsets at each source's rate; targets past the end weigh 0; no
+                  video for negatives; the encoder is no part of the model; train.py with the v2 loader
+                  trains, logs the encoder, and resumes bit for bit
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
 from __future__ import annotations
@@ -1093,6 +1098,177 @@ def test_v2_run_and_resume():
     return dict(one_run_seconds=round(secs, 1), step6=a[6]["loss"], val6=a[6].get("val"))
 
 
+# ---------- video targets on every robot source (V2.md, section 5c) ----------
+def _v2_loader_mix(video_all=1, split="train", seconds=None):
+    """v2_frames.build_mix over the smoke root: Bridge (BridgeV2Source with the latent cache) and the
+    small DROID, Fractal and SO-100 stores of smoke_data.make_v2_root."""
+    import contextlib
+    import io
+    from common import Paths
+    from latents import LatentCache
+    smoke_data.make_v2_root(DATA)
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import v2_frames as F
+    env = {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off"}
+    if seconds:
+        env["OPI_V2_VIDEO_SECONDS"] = ",".join(str(x) for x in seconds)
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        args = argparse.Namespace(data_root=str(DATA), video_all=video_all, reasoning=0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            from batches import ImageAug
+            return F.build_mix(split, args, fast=None, augment=ImageAug(seed=0), latents=LatentCache(paths=Paths(DATA)))
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
+
+
+def _first_rows(mix, name, want):
+    """Pool indices of source `name` whose sample satisfies want(sample)."""
+    k = mix.names.index(name)
+    out = []
+    for i in range(int(mix.offsets[k]), int(mix.offsets[k + 1])):
+        r = mix.get(i)
+        if want(r):
+            out.append(i)
+    return out
+
+
+def test_video_all_sources():
+    """With --video-all every robot source carries video targets: Bridge's latents from the cache, and
+    DROID's, Fractal's and SO-100's as frames (the current frame and the targets, never augmented)
+    that v2.encode_video turns into latents with the frozen encoder, in place of zero placeholders;
+    the targets sit at their seconds at each source's rate (5 Hz: steps 5 and 10, or 4 and 8 for 0.8
+    and 1.6 s; Fractal at 3 Hz: 3 and 6, or 2 and 5); a target past the episode's end weighs 0
+    (video_valid) and drop gives that sample no video; a wrong-instruction negative has no video and
+    nothing to encode; the loss counts video tokens of every source; the encoder is no part of the
+    model (no parameter of it in VLA, no graph to it); and a batch still holding frames is refused."""
+    import video_encoder as VE
+    mix = _v2_loader_mix()
+    assert set(mix.names) == {"bridge", "droid", "fractal", "so100_v1"}, mix.names
+    p = prompter()
+    rate = {"droid": 5.0, "fractal": 3.0, "so100_v1": 5.0}
+    offsets = {}
+    for name in rate:
+        src = mix.sets[mix.names.index(name)]
+        assert src.video == "frames"
+        mid = _first_rows(mix, name, lambda r: r["video_valid"].all())[0]
+        end = _first_rows(mix, name, lambda r: not r["video_valid"].all())[0]
+        r, re = mix.get(mid, draw=7), mix.get(end)
+        assert r["fps"] == rate[name] and r["has_video"] and re["has_video"] and "latents" not in r
+        assert r["video_frames"].shape == (3, 256, 256, 3) and r["video_frames"].dtype == np.uint8
+        f, i = src.f, src.row(mix.locate(mid)[1])
+        assert np.array_equal(r["video_frames"][0], f.image(i))              # the stored frame, not the augmented one
+        assert not np.array_equal(r["image"], f.image(i))                   # (draw 7 augments the model's frame)
+        assert np.array_equal(r["video_frames"][1:], f.future_images(i))
+        assert r["future_frames"].tolist() == [int(f.frame[i]) + int(round(x * rate[name])) for x in (1, 2)]
+        ex, ee = W.v2_example(p, r, S_ALL, None), W.v2_example(p, re, S_ALL, None)
+        offsets[name] = ex["video_offsets"].tolist()
+        assert ex["latents"].shape == (3, 16, 32, 32) and not ex["latents"].any() and "video_frames" in ex
+        assert ee["video_valid"].tolist() != [True, True] and ee["has_video"]
+        neg = W.wrong_instruction(r, "put the cup in the sink")
+        en = W.v2_example(p, neg, S_ALL, None)
+        assert not en["has_video"] and "video_frames" not in en and en["latents"].shape == (3, 16, 32, 32)
+        drop = W.v2_example(p, dict(re, has_video=bool(re["video_valid"].all())), S_ALL, None)
+        assert not drop["has_video"] and "video_frames" not in drop
+    assert offsets == {"droid": [5, 10], "fractal": [3, 6], "so100_v1": [5, 10]}, offsets
+    # 0.8 and 1.6 s: 4 and 8 steps at 5 Hz, 2 and 5 at 3 Hz (frames and positions alike)
+    mix8 = _v2_loader_mix(seconds=(0.8, 1.6))
+    for name, want in (("droid", [4, 8]), ("fractal", [2, 5])):
+        r = mix8.get(_first_rows(mix8, name, lambda r: r["video_valid"].all())[0])
+        assert W.v2_example(p, r, S_ALL, None)["video_offsets"].tolist() == want
+        assert (r["future_frames"] - r["frame"]).tolist() == want
+    # a batch of every source; Bridge from the cache (an episode in it), the rest encoded
+    cached = mix.sets[mix.names.index("bridge")].latents
+    bri = _first_rows(mix, "bridge", lambda r: r["has_video"] and r["video_valid"].all())[0]
+    picks = [bri] + [_first_rows(mix, n, lambda r: r["video_valid"].all())[0] for n in rate] + \
+            [_first_rows(mix, "fractal", lambda r: not r["video_valid"].all())[0]]
+    raws = [mix.get(i) for i in picks]
+    raws.append(W.wrong_instruction(mix.get(picks[1]), "put the cup in the sink"))
+    b = W.collate([W.v2_example(p, r, S_ALL, None) for r in raws])
+    assert b["video_rows"].tolist() == [1, 2, 3, 4] and b["video_frames"].shape == (4, 3, 256, 256, 3)
+    assert b["has_video"].tolist() == [True] * 5 + [False]
+    enc = VE.VideoEncoder("tiny", "cpu", chunk=5)
+    with torch.no_grad():
+        ref = enc(b["video_frames"].reshape(12, 256, 256, 3)).view(4, 3, 16, 32, 32)
+    be = W.encode_video(b, enc)
+    assert "video_frames" not in be and "video_rows" not in be and be["latents"].dtype == torch.float16
+    assert torch.equal(be["latents"][1:5], ref) and be["latents"][1:5].abs().sum() > 0
+    assert torch.equal(be["latents"][0], b["latents"][0]) and be["latents"][0].abs().sum() > 0      # Bridge: the cache
+    assert torch.equal(be["latents"][0], torch.from_numpy(cached.frames(int(raws[0]["value"]["episode"].split("/")[1]),
+                                                                        [raws[0]["value"]["frame"], *[raws[0]["value"]["frame"] + k for k in (5, 10)]])))
+    assert not be["latents"][5].any() and not b["latents"][1:].any()          # negatives stay zero; b is not changed
+    assert W.encode_video(be, enc) is be                                      # nothing left to encode
+    assert enc.frames == 24 and VE.VideoEncoder("tiny", "cpu", chunk=1)(b["video_frames"][0]).equal(ref[0])
+    # the loss: video tokens of every source that has them, frames past the end weighing 0
+    torch.manual_seed(0)
+    m = V.build(LM, "2b", weights="random", tiny=True, seed=0, video=V.video_settings(dict(video=True)), v2=S_ALL).eval()
+    with torch.no_grad():
+        o = W.Trainer(m, S_ALL).robot_loss(be, torch.Generator().manual_seed(1), step=0,
+                                           video_gen=torch.Generator().manual_seed(3))
+    N = V.N_PER_FRAME
+    assert o["video_n"] == V.video_tokens(be) == (2 * 4 + 1) * N, o["video_n"]
+    try:
+        with torch.no_grad():
+            W.Trainer(m, S_ALL).robot_loss(b, torch.Generator().manual_seed(1), step=0, video_gen=torch.Generator().manual_seed(3))
+        raise AssertionError("a batch with frames still to encode was trained")
+    except RuntimeError as e:
+        assert "encode_video" in str(e)
+    # frozen and apart from the model: no parameter, no buffer, no state-dict key of it in VLA, no graph
+    own = {id(t) for t in list(m.parameters()) + list(m.buffers())}
+    assert not any(id(t) in own for t in list(enc.net.parameters()) + list(enc.net.buffers()))
+    assert not any(k.startswith(("net.", "encoder")) for k in m.state_dict())
+    assert enc.n_params() > 0 and not any(t.requires_grad for t in enc.net.parameters())
+    assert be["latents"].grad_fn is None and not be["latents"].requires_grad
+    # video_all 0: the earlier behaviour (zeros, no video outside Bridge)
+    old = _v2_loader_mix(video_all=0)
+    r0 = old.get(_first_rows(old, "droid", lambda r: True)[0])
+    assert not r0["has_video"] and not r0["latents"].any() and "video_frames" not in r0
+    return dict(offsets=offsets, video_n=o["video_n"])
+
+
+def _v2_loader_run(extra, run_id, gpus=1):
+    env = {**ENV, "PYTHONPATH": os.pathsep.join(filter(None, [str(smoke_data.V2_DATA), ENV.get("PYTHONPATH")])),
+           "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off"}
+    cmd = [sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
+           "--quality-start", "2", "--v2-data", "v2_frames:source", "--run-id", run_id] + \
+          (["--gpus", str(gpus)] if gpus > 1 else []) + [str(x) for x in extra]
+    p = subprocess.run(cmd, cwd=V.REPO, env=env, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+    return p.stdout
+
+
+def test_video_all_run():
+    """train.py --smoke --recipe v2 with the v2 loader (Bridge plus small DROID, Fractal and SO-100
+    stores): every source's video targets, the encoder logged per step with its frames, the start-up
+    latent check per source, a video loss; a stop at step 3 and a resume give the same losses and
+    validation numbers (the encoding is deterministic and carries no state)."""
+    smoke_data.make_v2_root(DATA)
+    ids = ("v2all-straight", "v2all-resumed")
+    page = OUT / "run-page"
+    for r in ids:
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(page / "runs" / r, ignore_errors=True)
+    base = ["--steps", "6", "--val-every", "3"]
+    out = _v2_loader_run(base, ids[0])
+    _v2_loader_run(base + ["--stop-at", "3"], ids[1])
+    out2 = _v2_loader_run(base, ids[1])
+    assert "resumed from step 3" in out2
+    assert "video targets: Bridge from the latent cache; " in out and "as frames, encoded in each step by a fixed tiny" in out
+    for name in ("droid", "fractal", "so100_v1"):
+        assert f"latents {name} (" in out, name
+    a, b = metrics(page, ids[0]), metrics(page, ids[1])
+    for s_ in range(1, 7):
+        assert a[s_] == b[s_], (s_, a[s_], b[s_])
+    rows = [json.loads(x) for x in open(page / "runs" / ids[0] / "metrics.jsonl")]
+    enc = [r for r in rows if "video_encode_s" in r]
+    assert len(enc) == 6 and sum(r["video_encoded_frames"] for r in enc) > 0 and all(r["video_fallbacks"] == 0 for r in enc)
+    assert any("video" in r.get("loss", {}) for r in rows)
+    return dict(step6=a[6]["loss"], frames_per_step=[r["video_encoded_frames"] for r in enc],
+                video_share=[r.get("video_share") for r in enc])
+
+
 # ---------- sizes ----------
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
@@ -1113,7 +1289,8 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]
+         test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_video_all_run,
+         test_v1_unchanged]
 
 
 def main():

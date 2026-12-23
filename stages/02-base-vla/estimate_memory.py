@@ -39,6 +39,9 @@ An estimate, not a measurement: the 8 x H100 pilot (V2.md) measures both. What i
               is counted the same way; the larger of the two is the peak (they never coexist).
   FLOPs       8 N T for a part trained with recomputation (6 N T without), 2 N T for a pass without a
               graph, plus attention's 4 T^2 H per layer and pass.
+  video encoder (--video-all 1, run v2): the frozen Wan VAE whole on every GPU in float16; its working
+              memory per chunk of frames, which lives before each forward pass and so within the
+              activations' room; its forward FLOPs for 3 frames of each encoded sample.
 """
 from __future__ import annotations
 
@@ -52,6 +55,15 @@ import vla as V  # noqa: E402
 
 GB = 1e9
 H100_BF16 = 989e12          # dense bfloat16 peak of an H100 SXM, FLOP/s
+# The frozen Wan 2.1 VAE that encodes the video targets of every robot but Bridge in the step (V2.md,
+# section 5c; video_encoder.py): its numbers (encoder and decoder; diffusers' encode path counts the
+# decoder's layers, so both stay loaded), FLOPs per 256 x 256 frame on P8's 2D path (torch's FLOP
+# counter on the CPU; data.md's 153), and working memory per frame in float16 (half the float32 peak
+# measured on the CPU, an upper bound).
+WAN_PARAMS, WAN_FLOP_PER_FRAME, WAN_GB_PER_FRAME = 126_892_531, 152.5e9, 0.42
+# Share of robot samples whose targets are encoded: every source but Bridge (30% of the mix x 0.88
+# after the failure sources), less the 15% wrong-instruction negatives, which carry no video.
+VIDEO_ENCODE_SHARE = (1 - 0.30 * 0.88) * 0.85
 
 
 def sizes(vla, teacher_video=True):
@@ -80,13 +92,16 @@ def sizes(vla, teacher_video=True):
     return out
 
 
-def state_bytes(sz, gpus, reshard_after_forward=False, video=True, value=True):
-    """Bytes per GPU of weights, gradients, Adam moments, frozen copies and gathered weights."""
+def state_bytes(sz, gpus, reshard_after_forward=False, video=True, value=True, video_encoder=False):
+    """Bytes per GPU of weights, gradients, Adam moments, frozen copies and gathered weights.
+    video_encoder: the frozen Wan VAE, whole on every GPU in float16 (no gradient, no Adam state)."""
     s = sz["sharded"]
     d = dict(master=4 * s / gpus, grads=4 * s / gpus, adam=8 * s / gpus,
              replicated=16 * sz["replicated"], word_table=4 * sz["table"],
              teacher=4 * sz["teacher"] / gpus if video else 0.0, value_copy=4 * sz["value"] / gpus if value else 0.0,
              gathered_bf16=2 * (2 * sz["largest_unit"] if reshard_after_forward else s))
+    if video_encoder:
+        d["video_encoder"] = 2 * WAN_PARAMS
     return d
 
 
@@ -135,11 +150,17 @@ def report(sz, a):
     t_lm = 2 + img + hist + a.prompt + 1 + (1 if a.value else 0) + a.reasoning * a.reasoning_share + a.fast
     t_text = a.text_tokens or (2 + img + 200)
     t_vp = 2 + img + hist + a.prompt + 1 + 45          # the value prefix: images, prompt, state, input memory
-    st = state_bytes(sz, a.gpus, a.reshard_after_forward, a.video, a.value)
+    venc = a.video and a.video_all
+    st = state_bytes(sz, a.gpus, a.reshard_after_forward, a.video, a.value, video_encoder=venc)
     robot, text = activation_bytes(sh, a.micro_batch, t_lm, t_text, a.text_micro_batch or a.micro_batch,
                                    not a.no_checkpointing, t_exp=200 if a.video else 8)
     fr, ft = flops_per_sample(sh, t_lm, t_text, t_vp, min(a.history, 4.0), not a.no_checkpointing, a.video, a.value)
-    peak = sum(st.values()) + max(sum(robot.values()), sum(text.values())) + a.overhead * GB
+    # the encoder: the current frame and 2 targets per encoded sample, a forward pass only; its working
+    # set lives before each forward pass, when the activations are freed, so it counts against them
+    enc_flop = 3 * WAN_FLOP_PER_FRAME * VIDEO_ENCODE_SHARE if venc else 0.0
+    enc_work = a.video_encode_chunk * WAN_GB_PER_FRAME * GB if venc else 0.0
+    fr += enc_flop
+    peak = sum(st.values()) + max(sum(robot.values()), sum(text.values()), enc_work) + a.overhead * GB
     print(f"== {a.lm}, {a.gpus} GPUs, micro-batch {a.micro_batch} (robot) / {a.text_micro_batch or a.micro_batch} "
           f"(image-text), recomputation {'off' if a.no_checkpointing else 'on'}, gathered weights kept "
           f"{'per unit' if a.reshard_after_forward else 'through the backward pass'}")
@@ -152,15 +173,19 @@ def report(sz, a):
         print(f"  {k:<16} {v / GB:7.2f}")
     print(f"  {'robot activ.':<16} {sum(robot.values()) / GB:7.2f}  (" + ", ".join(f"{k} {v / GB:.2f}" for k, v in robot.items()) + ")")
     print(f"  {'text activ.':<16} {sum(text.values()) / GB:7.2f}  (" + ", ".join(f"{k} {v / GB:.2f}" for k, v in text.items()) + ")")
+    if venc:
+        print(f"  {'encoder work':<16} {enc_work / GB:7.2f}  (chunks of {a.video_encode_chunk} frames, before each "
+              f"forward pass: within the activations' room, not added)")
     print(f"  {'other':<16} {a.overhead:7.2f}  (CUDA context, allocator slack, communication buffers)")
     print(f"  {'peak':<16} {peak / GB:7.2f}  of 80")
     step = a.batch * (fr + ft / a.text_every)
     sec = step / (a.gpus * a.peak_tflops * 1e12 * a.mfu)
-    print(f"FLOPs: robot sample {fr / 1e12:.1f} TFLOP, image-text sample {ft / 1e12:.1f} TFLOP; step of {a.batch} + "
-          f"{a.batch // a.text_every}: {step / 1e15:.2f} PFLOP")
+    print(f"FLOPs: robot sample {fr / 1e12:.1f} TFLOP (the video encoder {enc_flop / 1e12:.2f} of it), image-text sample "
+          f"{ft / 1e12:.1f} TFLOP; step of {a.batch} + {a.batch // a.text_every}: {step / 1e15:.2f} PFLOP")
     print(f"at {a.mfu:.0%} of {a.peak_tflops:.0f} TFLOP/s per GPU: {sec:.2f} s per step, {a.batch / sec:.0f} robot samples/s "
           f"(and as many image-text samples), {a.batch / sec * 3600 * 24 / 1e6:.2f}M robot samples a day")
-    return dict(peak_gb=peak / GB, robot_tflop=fr / 1e12, text_tflop=ft / 1e12, step_s=sec, robot_per_s=a.batch / sec)
+    return dict(peak_gb=peak / GB, robot_tflop=fr / 1e12, text_tflop=ft / 1e12, step_s=sec, robot_per_s=a.batch / sec,
+                encoder_tflop=enc_flop / 1e12, encoder_work_gb=enc_work / GB)
 
 
 def build_meta(a):
@@ -177,7 +202,8 @@ def dry_run(a):
     vla = V.build_from_args(vars(a), meta=True)
     sz = sizes(vla, teacher_video=a.video)
     gpus = max(1, a.gpus)
-    st = state_bytes(sz, gpus, a.reshard_after_forward, bool(a.video and a.self_flow_weight > 0), bool(a.value))
+    st = state_bytes(sz, gpus, a.reshard_after_forward, bool(a.video and a.self_flow_weight > 0), bool(a.value),
+                     video_encoder=bool(a.video and getattr(a, "video_all", 0) and getattr(a, "v2_data", "bridge") != "bridge"))
     print(f"== {a.lm} stage {a.stage}, {gpus} GPU(s), the model on the meta device")
     print(f"parameters: total {V.count_parts(vla)['total'] / 1e9:.3f}B; sharded {sz['sharded'] / 1e9:.3f}B, replicated "
           f"{sz['replicated'] / 1e6:.1f}M, word table {sz['table'] / 1e6:.1f}M; largest unit {sz['largest_unit'] / 1e6:.1f}M")
@@ -205,6 +231,8 @@ def main(argv=None):
     ap.add_argument("--reasoning-share", type=float, default=1.0, help="share of robot samples with reasoning text")
     ap.add_argument("--text-tokens", type=int, default=0, help="tokens of an image-text sample (default image + 202)")
     ap.add_argument("--no-video", dest="video", action="store_false")
+    ap.add_argument("--video-all", type=int, default=1, help="1: the Wan VAE encodes every robot but Bridge in the step")
+    ap.add_argument("--video-encode-chunk", type=int, default=8, help="frames per encoder call")
     ap.add_argument("--no-value", dest="value", action="store_false")
     ap.add_argument("--no-checkpointing", action="store_true")
     ap.add_argument("--reshard-after-forward", action="store_true")

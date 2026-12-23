@@ -18,10 +18,11 @@ stores exactly as before. Only the standard library here.
                                 and whose gripper does not change (a number scales the arm thresholds)
   OPI_V2_VIDEO_SECONDS=0.8,1.6  the video targets' offsets in seconds (default 1, 2: frames t + 5
                                 and t + 10 at 5 Hz, as the Bridge latent cache has them)
-  OPI_V2_VIDEO_PAST_END=drop    a Bridge sample whose video target falls past the episode's end
-                                gets has_video False (the default keeps the clamped copy)
-  OPI_V2_FUTURE_IMAGES=1        samples also carry the future frames themselves (future_images),
-                                for a model side that encodes video targets online
+  OPI_V2_VIDEO_PAST_END=drop    a sample whose video target falls past the episode's end gets
+                                has_video False (Bridge, and every source with train.py --video-all
+                                1); the default keeps the clamped copy, weighted 0 by video_valid
+  OPI_V2_FUTURE_IMAGES=1        samples also carry the future frames themselves (future_images);
+                                train.py --video-all 1 gets them as video_frames without it
 """
 from __future__ import annotations
 
