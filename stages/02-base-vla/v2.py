@@ -502,7 +502,7 @@ def policy_role(v, s) -> tuple[bool, bool]:
     it the failure is value only."""
     if v is None:
         return True, False
-    if v.get("wrong_instruction"):
+    if v.get("wrong_instruction") or v.get("value_only"):      # value_only: a source that never trains the policy
         return False, False
     ok = bool(v.get("success", True)) and bool(v.get("bc", True))
     if ok:

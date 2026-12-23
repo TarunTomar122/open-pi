@@ -136,6 +136,19 @@ SOURCES = {s.name: s for s in [
 # (0.33 s), and a chunk of 5 steps (1.67 s), the nearest to Bridge's 1.6 s.
 
 
+# SOAR in pairs (tools/soar on main): its checked successes and as many failures from the same robot and
+# scene (match_group). It trains the value expert only: its store's info.json says value_only, so the loader
+# marks every sample and v2.policy_role gives it no policy target, not even at a low quality level.
+SOURCES["soar"] = Source(
+    "soar", "soar_numpy", "https://rail.eecs.berkeley.edu/datasets/soar_release/soar-dataset-numpy.zip",
+    "soar-dataset-numpy.zip 2025-10-10", "no public data licence (code MIT); used with approval, 23 Dec 2026; "
+    "never redistributed", "widowx_bridge", "image_0", 5, 1, 8, "delta_eef", 27.2, role="value", family="soar",
+    stats_from="bridge_v1", redistribute=False, attribution=SOAR_ATTRIBUTION)
+TAGS["soar"] = "widowx"
+if "SPLIT_TAGS" in globals():
+    SPLIT_TAGS["soar"] = "widowx"
+
+
 def source_step(src: Source, fps: float | None = None) -> int:
     """Native frames per model step: the source's own, or for a community set from its own rate."""
     if src.kind == "community" and fps is not None:

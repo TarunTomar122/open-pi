@@ -111,10 +111,11 @@ FINISH_MIX = {"bridge": 0.80, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "t
 # $OPI_V2_FAILURES=off, or a share of 0 in $OPI_V2_MIX.
 # 24 Dec: the Tier-1 failures join at the same 12% in all: RoboArena's (ranked with droid; check auroc
 # with and without it before it trains V for real, README) and ArmnetBench's (ranked with armnetbench).
-# SOAR has no stated data licence, so it stays out of the mix (0%; 23 Dec); its 5% went to the
-# other failure sources, each still ranked within its own match group.
-FAILURE_MIX = {"droid_fail": 0.075, "roboarena_fail": 0.03, "armnetbench_fail": 0.015}
-FAILURE_MIX_FINISH = {"droid_fail": 0.025, "roboarena_fail": 0.01, "armnetbench_fail": 0.005}
+# SOAR is in from 23 Dec (used with approval, never redistributed), value only and in success/failure pairs
+# by match group (tools/soar on main). When sim_practice lands, the plan is droid_fail 4.5%, soar 3.5%,
+# sim_practice 2%, roboarena_fail 1%, armnetbench_fail 1%; until then its 2% stays with the real sources.
+FAILURE_MIX = {"droid_fail": 0.055, "soar": 0.035, "roboarena_fail": 0.015, "armnetbench_fail": 0.015}
+FAILURE_MIX_FINISH = {"droid_fail": 0.018, "soar": 0.012, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
@@ -415,6 +416,7 @@ class V2Frames:
                                    f"set the manifest no longer uses: pack {source} again")
         self.role = self.info.get("role", SOURCES[source].role)
         self.family = self.info.get("family", SOURCES[source].key_family)
+        self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
         all_eps = et
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         self.label_drops: dict[str, int] = {}
@@ -442,6 +444,8 @@ class V2Frames:
         fps, step = col("fps"), col("step")
         # Stores packed before 21 December have no success column: every episode was a success then.
         self.success = col("success") if "success" in et.column_names else {e: True for e in eps}
+        # The robot and scene an episode is compared within (soar); every group holds both outcomes.
+        self.match_group = col("match_group") if "match_group" in et.column_names else {}
 
         parts = []
         wdir = self.dir / WRIST_DIR
@@ -896,6 +900,10 @@ class V2Source:
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain="real",
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
+        if f.match_group:
+            s["value"]["match_group"] = f.match_group[ep]
+        if f.value_only:
+            s["value"]["value_only"] = True
         if self.latents is not None and self.video == "frames":
             fut = s.pop("future_images", None)
             s["video_frames"] = np.concatenate([current[None], fut if fut is not None else f.future_images(i)])
@@ -907,6 +915,8 @@ class V2Source:
             s["latents"] = np.zeros((1 + len(s["future_frames"]),) + LATENT_SHAPE[1:], np.float16)
             s["has_video"] = False
             s["video_valid"] = s["future_valid"].copy()
+        if f.value_only and "has_video" in s:
+            s["has_video"] = False
         return s
 
 
