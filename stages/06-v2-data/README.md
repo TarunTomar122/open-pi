@@ -43,6 +43,9 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `tier1.py` | the Tier-1 sets' rules: which episodes pack, their instructions (F1, F2, M2) and conversions; pack_v2.py calls it |
 | `roboarena.py` | RoboArena's failures: the stripped index (R1), safe unpickling of its NPZ (R2), resumable fetch, packing |
 | `relabel_so100.py` | Ai2's relabels of the community sets (`allenai/MolmoAct2-SO100_101-Dataset`): fetch, spot check, and apply to the stores' episode tables |
+| `fetch_wrist.py` | the raw wrist-camera streams (`raw/v2/<set>/wrist/`, never deleted) of the Tier-1 sets, Taco Play and the community sets `so100_wrist.csv` marks `wrist`; `list` writes what wrist data the other sources hold and how big |
+| `pack_wrist.py` | the wrist sidecar of a packed store (below) and its check; `--sheet 50` draws 50 random (external, wrist) pairs for the eye check |
+| `so100_wrist.csv` | per community set and camera, the wrist audit's verdict (`view`: wrist or scene); `fetch_wrist.py` and `pack_wrist.py` use the `wrist` rows only |
 | `filter_v2.py` | stage-1 filters: per-source keep and drop lists with reasons, and idle-end trims, for `OPI_V2_FILTER` and `OPI_V2_TRIM` |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
 | `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, both on synthetic data), and the check against the model side's own code |
@@ -114,6 +117,10 @@ Added on 23 December (`tier1.py`, `roboarena.py`; licences in `sources.py`, read
 - **SO-100/101 relabels** (`relabel_so100.py`): Ai2's per-episode instructions replace the community sets' own wherever a set's annotation lists exactly its episodes and the relabel is usable; the original stays as a second phrasing when it is usable too, and in `instruction_orig`. Run `filter_v2.py` on `so100_v1` and `so100_v2` again afterwards: the `label_*` drops shrink.
 
 New sources get no draws until the mix names them (`OPI_V2_MIX`, or `DEFAULT_MIX` and `FAILURE_MIX` in `v2_frames.py`).
+
+## Wrist sidecars
+
+`pack_wrist.py --source <name>` adds `wrist/shard-XXXX.tar` and `wrist/shard-XXXX.parquet` next to a store, one pair per data shard with the same number. The parquet has one row per row of `data/shard-XXXX.parquet`, in its order, keyed by its own `episode` and `row`: `wrist_offset` (int64, a byte offset into the tar), `wrist_size` (int32) and `wrist_std` (float32, the pixel spread of the 256 × 256 frame before JPEG, as `pixel_std`; under 5 counts as blank). A row without a wrist frame has offset −1, size 0 and std 0; no row is ever left out. The JPEGs are made exactly as the main frames (`pack_v2.encode_frames`: 256 × 256, quality 90, 4:4:4), and the loader joins them with `v2_frames.join_wrist` (branch v2-wrist). Cameras: MolmoAct `wrist`, FMB `image_wrist_1`, Hydra `wrist_image`, ArmnetBench `wrist`, RoboArena the wrist video, Taco Play `rgb_gripper` (84 × 84, so soft at 256), and the community sets only where `so100_wrist.csv` says `wrist`. DROID's sidecar is built elsewhere. Build reports go to `reports/wrist-shard-XXXX.json`, the coverage to `meta/wrist.json`, so `wrist/` holds only the tar and parquet files. `hf_backup.py` uploads a store's sidecar with the store, and Taco Play's and the community sets' alone (`v2-<name>-wrist`).
 
 ## Rules for the sets above
 
