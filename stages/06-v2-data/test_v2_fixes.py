@@ -708,6 +708,8 @@ def test_wrist():
     miss = src.get(i0 + 3, draw=9)
     assert miss["has_wrist"] is False and "wrist_image" not in miss
     assert V2Source(fx, wrist=True).get(0)["has_wrist"] is False
+    assert F.WRIST_DENY_SET.search("Chojins/chess_game_000_white") and F.WRIST_DENY_SET.search("bensprenger/chess_game_001_blue_stereo")
+    assert not F.WRIST_DENY_SET.search("bensprenger/left_arm_yellow_brick_in_box_v0")
     # 4. the mix: the Tier-1 sets are named; a packed source without a weight, or a typo, is reported
     tier1 = ("molmoact_household", "molmoact_tabletop", "fmb", "hydra", "armnetbench")
     assert all(F.DEFAULT_MIX[k] > 0 and F.FINISH_MIX[k] > 0 for k in tier1)

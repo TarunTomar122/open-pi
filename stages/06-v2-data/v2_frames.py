@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -132,6 +133,9 @@ IDLE_POS, IDLE_ROT, IDLE_JOINT, IDLE_GRIP = 0.005, 0.03, 2.0, 0.05
 WRIST_DIR = "wrist"
 WRIST_COLUMNS = ("episode", "row", "wrist_offset", "wrist_size", "wrist_std")
 WRIST_BLANK_STD = 5.0
+# Community sets whose "wrist" camera films the whole board from beside the arm, not the gripper (the
+# Chojins and bensprenger chess games, Tier-1 eye check 23 Dec): their wrist views are ignored at load time.
+WRIST_DENY_SET = re.compile(r"/chess_game_")
 WRIST_AUG_SEED = 1_000_003       # stages/02-base-vla/v2.WRIST_AUG_SEED: the wrist view's own colour draw
 
 
@@ -485,6 +489,10 @@ class V2Frames:
         self.wrist_size = t["wrist_size"].to_numpy()
         wstd = t["wrist_std"].to_numpy(zero_copy_only=False)
         self.wrist_ok = (self.wrist_offset >= 0) & (self.wrist_size > 0) & ~(wstd < WRIST_BLANK_STD)
+        if "set" in et.column_names:
+            deny = [e for e, st in zip(et["episode"].to_pylist(), et["set"].to_pylist()) if WRIST_DENY_SET.search(st or "")]
+            if deny:
+                self.wrist_ok &= ~np.isin(self.ep, np.asarray(deny, dtype=self.ep.dtype))
         self.wrist_store = ShardStore(wdir) if wdir.is_dir() else None
         if self.wrist_store is not None and self.wrist_missing:
             print(f"{source} ({split}): WARNING the wrist sidecar does not list {self.wrist_missing:,} data rows "
