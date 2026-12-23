@@ -44,6 +44,16 @@
   .st.on span { color: var(--ink); }
   .st.on span b { font-weight: 600; font-style: normal; color: var(--hl); }
   .track::after { content: ""; position: absolute; left: 7.14%; width: 28.57%; top: 17px; border-top: 2px solid var(--accent-light); }
+  .right { display: flex; flex-direction: column; gap: 22px; }
+  .mosaic { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .mosaic figure { margin: 0; position: relative; border-radius: 10px; overflow: hidden; aspect-ratio: 1.12; box-shadow: 0 10px 30px rgba(74,70,64,.10); }
+  .mosaic img { display: block; width: 100%; height: 100%; object-fit: fill; }
+  .mosaic figcaption { position: absolute; left: 10px; bottom: 9px; font-family: "Cormorant Garamond", serif; font-style: italic; font-size: 21px; color: #fff; background: rgba(30,26,22,.42); padding: 1px 10px 3px; border-radius: 6px; }
+  .spec { margin-top: auto; }
+  .spec .line { display: flex; align-items: center; gap: 14px; font-family: "Cormorant Garamond", serif; font-size: 34px; font-weight: 500; }
+  .spec .line span { color: var(--c); }
+  .spec .line em { font-style: normal; color: var(--accent-light); font-size: 26px; }
+  .spec .sub { font-size: 21px; font-style: italic; color: var(--muted); margin-top: 6px; line-height: 1.35; }
 </style>
 </head>
 <body>
@@ -62,39 +72,20 @@
   </div>
 
   <div class="right">
-    <div>
-      <div class="cap">It learns from real robot clips</div>
-      <div class="frames">
-        <img src="../bridge/carrot.jpg" alt=""><img src="../bridge/burner.jpg" alt=""><img src="../bridge/dog.jpg" alt=""><img src="../bridge/oven.jpg" alt="">
-      </div>
+    <div class="mosaic">
+      <figure><img src="../bridge/carrot.jpg" alt=""><figcaption>WidowX</figcaption></figure>
+      <figure><img src="../robots/droid_0001790.jpg" alt=""><figcaption>Franka</figcaption></figure>
+      <figure><img src="../robots/fractal_0003743.jpg" alt=""><figcaption>Google robot</figcaption></figure>
+      <figure><img src="../robots/so100_v1_0002237.jpg" alt=""><figcaption>SO-100</figcaption></figure>
+      <figure><img src="../bridge/oven.jpg" alt=""><figcaption>WidowX</figcaption></figure>
+      <figure><img src="../robots/droid_0001770.jpg" alt=""><figcaption>Franka</figcaption></figure>
+      <figure><img src="../robots/bc_z_0002310.jpg" alt=""><figcaption>Google robot</figcaption></figure>
+      <figure><img src="../robots/so100_v2_0001845.jpg" alt=""><figcaption>SO-101</figcaption></figure>
+      <figure><img src="../robots/fractal_0003758.jpg" alt=""><figcaption>Google robot</figcaption></figure>
     </div>
-    <div>
-      <div class="cap">The model</div>
-      <div class="flow">
-        <div class="node" style="--c:var(--eyes)"><div class="r">vision encoder</div><div class="w">SigLIP 2 turns each frame into 256 tokens</div></div>
-        <div class="arrow">→</div>
-        <div class="node" style="--c:var(--brain)"><div class="r">language model</div><div class="w">text-only Qwen3-4B learns to read those tokens</div></div>
-        <div class="arrow">→</div>
-        <div class="node" style="--c:var(--hands)"><div class="r">action expert</div><div class="w">flow matching outputs the next 8 actions for any robot</div></div>
-      </div>
-      <div class="chips">
-        <div class="chip" style="--c:var(--imagine)"><div class="r">stage 3 · video</div><div class="w">predicts frames 0.8 s and 1.6 s ahead</div></div>
-        <div class="chip" style="--c:var(--voice)"><div class="r">stage 4 · reasoning</div><div class="w">plans, checks and describes each move</div></div>
-        <div class="chip" style="--c:var(--judge)"><div class="r">stage 5 · value expert</div><div class="w">learns which actions are good</div></div>
-      </div>
-      <div class="twin">The dashed parts train together with the base model, from one checkpoint, as in π1.</div>
-    </div>
-    <div>
-      <div class="cap">The stages</div>
-      <div class="track">
-        <div class="st done"><i>0</i><span>setup</span></div>
-        <div class="st done"><i>1</i><span>flow matching</span></div>
-        <div class="st on"><i>2</i><span>base VLA<br><b>next</b></span></div>
-        <div class="st"><i>3</i><span>video prediction</span></div>
-        <div class="st"><i>4</i><span>reasoning</span></div>
-        <div class="st"><i>5</i><span>value expert</span></div>
-        <div class="st"><i>6</i><span>final eval</span></div>
-      </div>
+    <div class="spec">
+      <div class="line"><span style="--c:var(--eyes)">SigLIP 2</span><em>→</em><span style="--c:var(--brain)">Qwen3-4B</span><em>→</em><span style="--c:var(--hands)">action expert</span></div>
+      <div class="sub">one model for many robots, trained with video prediction, reasoning and a value expert in the same run, as in π1</div>
     </div>
   </div>
 </div>
