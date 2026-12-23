@@ -73,7 +73,8 @@ DATA = V.REPO / "outputs" / "smoke" / "data"
 OUT = V.REPO / "outputs" / "smoke"
 LM = "qwen3"
 ENV = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
-S_ALL = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
+S_ALL = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
+                                  pad_mask=1))
 _CACHE = {}
 
 
@@ -577,6 +578,146 @@ def test_video_targets():
     return dict(end_valid=r_end["video_valid"].tolist())
 
 
+def _video_model_and_rows():
+    """A tiny model with video parts and cached Bridge samples: one whose targets are all inside its
+    episode, one whose t + 10 falls past the end."""
+    from common import Paths
+    from latents import LatentCache
+    torch.manual_seed(0)
+    m = V.build(LM, "2b", weights="random", tiny=True, seed=0, video=V.video_settings(dict(video=True)), v2=S_ALL).eval()
+    with torch.no_grad():        # video_out starts at zero, which would hide where the frames sit
+        m.video.video_out.weight.normal_(0, 0.02, generator=torch.Generator().manual_seed(9))
+    src = source(fps=5)
+    src.latents = LatentCache(paths=Paths(DATA))
+    f = src.f
+    cached = np.flatnonzero(np.isin(f.ep, src.latents.episodes("train")))
+    end = [int(i) for i in cached if int(f.frame[i]) + 10 > int(f.row_len[i]) - 1][0]
+    mid = [int(i) for i in cached if int(f.frame[i]) + 10 <= int(f.row_len[i]) - 1][0]
+    return m, src.get(mid), src.get(end)
+
+
+def _video_terms(m, b, seed=3):
+    """The video pass's terms and its video token positions, with fixed draws."""
+    with torch.no_grad():
+        o = W.Trainer(m, S_ALL).robot_loss(b, torch.Generator().manual_seed(1), step=0,
+                                           video_gen=torch.Generator().manual_seed(seed), teacher=None)
+        vd = m.video_draws(b, torch.Generator().manual_seed(seed))
+        pos = m.video_inputs(b, vd, torch.zeros(len(b["index"])))["pos"]
+    return o, pos
+
+
+def test_video_offsets():
+    """Video targets sit at their own seconds on the action time axis: a sample with future_seconds
+    and fps gets round(seconds x fps) steps (4 and 8 for 0.8 and 1.6 s at 5 Hz, 3 and 6 for 1 and 2 s
+    at 3 Hz) as the frames' positions; without future_seconds the batch has no video_offsets and the
+    frames sit at V.VIDEO_OFFSETS, and 1 and 2 s at 5 Hz give the same terms bit for bit."""
+    assert W.video_offsets([0.8, 1.6], 5).tolist() == [4, 8] and W.video_offsets([1, 2], 3).tolist() == [3, 6]
+    assert W.video_offsets([1, 2], 5).tolist() == list(V.VIDEO_OFFSETS)
+    m, r, _ = _video_model_and_rows()
+    p = prompter()
+    mk = lambda raws: W.collate([W.v2_example(p, x, S_ALL, None) for x in raws])
+    b_old = mk([r, r])
+    assert "video_offsets" not in b_old
+    b_same = mk([dict(r, future_seconds=np.array([1.0, 2.0], np.float32), fps=5.0)] * 2)
+    b_new = mk([dict(r, future_seconds=np.array([0.8, 1.6], np.float32), fps=5.0),
+                dict(r, future_seconds=np.array([1.0, 2.0], np.float32), fps=3.0)])
+    assert b_new["video_offsets"].tolist() == [[4, 8], [3, 6]]
+    assert mk([r, dict(r, future_seconds=np.array([0.8, 1.6], np.float32), fps=5.0)])["video_offsets"].tolist() \
+        == [list(V.VIDEO_OFFSETS), [4, 8]]
+    o_old, pos_old = _video_terms(m, b_old)
+    o_same, pos_same = _video_terms(m, b_same)
+    o_new, pos_new = _video_terms(m, b_new)
+    a0 = b_old["act_pos"][:, :1]
+    N = V.N_PER_FRAME
+    want = lambda offs: torch.cat([a0.expand(-1, N)] + [(a0 + o).expand(-1, N) for o in offs], 1)
+    assert torch.equal(pos_old[0], want(V.VIDEO_OFFSETS)[0]) and torch.equal(pos_same, pos_old)
+    assert torch.equal(pos_new[0], want((4, 8))[0]) and torch.equal(pos_new[1], want((3, 6))[1])
+    for k in ("video_sum", "video_n", "flow_sum"):
+        assert torch.equal(torch.as_tensor(o_old[k]), torch.as_tensor(o_same[k])), k
+    assert not torch.equal(o_old["video_sum"], o_new["video_sum"])
+    assert torch.equal(o_old["flow_sum"], o_new["flow_sum"])         # the action rows never see the video rows
+    return dict(offsets=b_new["video_offsets"].tolist())
+
+
+def test_video_valid_weights():
+    """vla.video_loss weights each predicted frame's tokens by video_valid: a target past the
+    episode's end adds nothing to video_sum, video_n, the noise-level bins or the self-flow term, and
+    train.py's count (V.video_tokens) agrees with video_n. With every target valid the terms equal
+    those without video_valid (v1, or pad_mask 0) bit for bit."""
+    m, r_mid, r_end = _video_model_and_rows()
+    assert r_end["video_valid"].tolist() == [True, False]
+    p = prompter()
+    b = W.collate([W.v2_example(p, x, S_ALL, None) for x in (r_mid, r_end)])
+    assert b["video_valid"].tolist() == [[True, True], [True, False]]
+    N, F = V.N_PER_FRAME, len(V.VIDEO_OFFSETS)
+    o, _ = _video_terms(m, b)
+    assert o["video_n"] == 3 * N == V.video_tokens(b) and float(o["video_bin_n"].sum()) == 3 * N
+    # the same draws with every target valid, and without video_valid
+    b_all = dict(b, video_valid=torch.ones_like(b["video_valid"]))
+    b_none = {k: v for k, v in b.items() if k != "video_valid"}
+    o_all, o_none = _video_terms(m, b_all)[0], _video_terms(m, b_none)[0]
+    assert o_all["video_n"] == o_none["video_n"] == 4 * N == V.video_tokens(b_none) == V.video_tokens(b_all)
+    for k in ("video_sum", "video_bin_sum", "video_bin_n"):
+        assert torch.equal(o_all[k], o_none[k]), k
+    # by hand: the masked sum is the full sum less the second sample's second frame
+    with torch.no_grad():
+        vd = m.video_draws(b_none, torch.Generator().manual_seed(3))
+        vd_w = dict(vd, valid=b["video_valid"].float())
+        h = torch.randn(2, N * (1 + F), m.expert.width, generator=torch.Generator().manual_seed(4))
+        tau = torch.tensor([0.3, 0.6])
+        full = m.video_loss(dict(video_h=h), vd, tau)
+        part = m.video_loss(dict(video_h=h), vd_w, tau)
+        per_tok = ((full["video_pred"] - V.patchify(vd["noise"] - vd["x"])) ** 2).mean(-1)
+    assert abs(float(part["video_sum"]) - float(full["video_sum"] - per_tok[1, N:].sum())) < 1e-3
+    assert part["video_n"] == 3 * N and full["video_n"] == 4 * N
+    with torch.no_grad():         # self-flow over the same tokens
+        teacher = V.EmaTeacher(m)
+        o_sf = W.Trainer(m, S_ALL).robot_loss(b, torch.Generator().manual_seed(1), step=0,
+                                              video_gen=torch.Generator().manual_seed(3), teacher=teacher)
+        o_sf_all = W.Trainer(m, S_ALL).robot_loss(b_all, torch.Generator().manual_seed(1), step=0,
+                                                  video_gen=torch.Generator().manual_seed(3), teacher=teacher)
+    assert float(o_sf["selfflow_sum"]) < float(o_sf_all["selfflow_sum"])
+    return dict(video_n=o["video_n"], video_n_all=o_all["video_n"])
+
+
+def test_pad_mask_attention():
+    """Padded action steps (action_mask False: past the episode's end, or past a robot's horizon) are
+    no attention key: with pad_mask the valid steps' velocity and the value expert's Q do not change
+    when the padded steps' numbers do (an off-policy sample's steps count too: action_valid is the
+    data's mask, not the policy's); without action_valid (pad_mask 0) they do, as before."""
+    src = source(outcomes={0: False}, fps=5)
+    p = prompter()
+    m = wake(build())
+    r = src.get(8)
+    r["action_mask"] = np.arange(V.CHUNK) < 5          # Fractal's 5 of 8 steps
+    b = W.collate([W.v2_example(p, r, S_ALL, None), W.v2_example(p, dict(r, value=dict(r["value"], bc=False)), S_ALL, None)])
+    assert b["action_valid"].tolist() == [[True] * 5 + [False] * 3] * 2
+    s0 = dict(S_ALL, pad_mask=0)
+    b0 = W.collate([W.v2_example(p, r, s0, None)] * 2)
+    assert "action_valid" not in b0
+    g = torch.Generator().manual_seed(2)
+    x = torch.randn(b["actions"].shape, generator=g)
+    x2 = x.clone()
+    x2[:, 5:] += 3.0
+    tau = torch.tensor([0.4, 0.7])
+    out = {}
+    with torch.no_grad():
+        for name, bb in (("mask", b), ("none", b0)):
+            feats, img = W.image_tokens(m, bb, False)
+            emb = W.lm_inputs(m, bb, img)
+            _, ql, _, _ = W.value_pass(m, bb, emb)
+            _, ql2, _, _ = W.value_pass(m, dict(bb, actions=torch.where(torch.arange(V.CHUNK)[None, :, None] >= 5,
+                                                                         bb["actions"] + 3.0, bb["actions"])), emb)
+            emb = W.lm_inputs(m, bb, img, torch.zeros(2))
+            _, kv = m.lm(emb, bb["attn"], bb["pos"], capture=True)
+            ctx = m.expert.context(kv, bb["pos"], bb["read_mask"], m.lm.rope)
+            v, v2 = m.action_velocity(ctx, x, tau, bb), m.action_velocity(ctx, x2, tau, bb)
+            out[name] = (float((v[:, :5] - v2[:, :5]).abs().max()), float((ql - ql2).abs().max()))
+    assert out["mask"][0] < 1e-6 and out["mask"][1] < 1e-6, out
+    assert out["none"][0] > 1e-6 and out["none"][1] > 1e-4, out
+    return dict(change_valid_steps=out)
+
+
 def test_validate_per_source():
     """v2.validate splits its numbers by the samples' source: every source of the held-out batches
     gets its sample count, flow, FAST, chunk error and value, and the per-source chunk error and
@@ -870,7 +1011,7 @@ def test_v2_old_behaviour():
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
-               "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc"]
+               "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -968,7 +1109,8 @@ def test_counts():
 
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets, test_validate_per_source,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
+         test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_v1_unchanged]

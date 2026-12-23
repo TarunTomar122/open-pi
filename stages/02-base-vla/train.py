@@ -873,6 +873,9 @@ def parse_args(argv=None):
     wg.add_argument("--quality-start", type=int, default=None,
                     help="q stays 0 before this step (value warm-up; default 3000 with --recipe v2, else 1000)")
     wg.add_argument("--act-dim", type=int, default=None, help="shared action and state size (7 = Bridge, v1)")
+    wg.add_argument("--pad-mask", type=int, default=None,
+                    help="1: padded action steps are no attention key (action and value experts) and video "
+                         "targets past the episode's end weigh 0 (default 1 with --recipe v2, else 0)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
     ap.add_argument("--smoke", action="store_true",
@@ -916,6 +919,8 @@ def parse_args(argv=None):
         for k, v in W.STAGE5_V2.items():
             if getattr(a, k) is None:
                 setattr(a, k, v)
+        if a.pad_mask is None:
+            a.pad_mask = 1
     if a.quality_start is None:      # recipe v2 sets 3000 (V2.md, section 5); 1000 outside it
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
@@ -1594,7 +1599,7 @@ def train(a, dist):
                 n_flow = count(rb, "action_mask", lambda t: t.float())
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
                 use_vit = a.vit_action_loss_weight > 0
-                n_vid = count(rb, "has_video", lambda t: t.float()) * V.N_PER_FRAME * len(V.VIDEO_OFFSETS) if a.video else 0
+                n_vid = float(sum(V.video_tokens(b) for b in rb)) if a.video else 0     # frames past the end do not count
                 if v2t is not None:
                     n_reason = count(rb, "reason_tgt", lambda t: t >= 0)
                     n_value = count(rb, "v_has", lambda t: t.float())

@@ -354,8 +354,12 @@ class ActionExpert(nn.Module):
             out.append((k, v))
         return dict(kv=out, rope=(cos, sin), read_mask=read_mask)
 
-    def forward(self, ctx, x_tau, tau, state, act_pos, rope, video=None):
+    def forward(self, ctx, x_tau, tau, state, act_pos, rope, video=None, act_keys=None):
         """Velocity [B, chunk, 7] for noisy chunks x_tau at times tau [B].
+
+        act_keys [B, chunk] (v2's action_valid; None in v1): False marks a padded step (past the
+        episode's end, or past a robot's horizon). No token looks at a padded action token, so what
+        the padding holds never changes the other rows; the padded rows still look at the rest.
 
         video (stage 3): a dict from VideoParts.tokens(): the video tokens, their positions and
         their adaptive-RMSNorm conditioning. They go after the action tokens. Action tokens never
@@ -380,7 +384,11 @@ class ActionExpert(nn.Module):
         # the action tokens and every video token.
         own = torch.ones(T, T, dtype=torch.bool, device=x.device)
         own[:A, A:] = False
-        mask = torch.cat([rm[:, None, None, :].expand(B, 1, T, rm.shape[1]), own.expand(B, 1, T, T)], dim=-1)
+        own = own.expand(B, 1, T, T)
+        if act_keys is not None:
+            cols = torch.cat([act_keys.to(x.device, torch.bool), act_keys.new_ones(B, T - A, dtype=torch.bool)], 1)
+            own = own & cols[:, None, None, :]
+        mask = torch.cat([rm[:, None, None, :].expand(B, 1, T, rm.shape[1]), own], dim=-1)
         keep, feats = (video or {}).get("keep", ()), {}
         stop = (video or {}).get("stop_after", len(self.layers))
         for i, (layer, (k, v)) in enumerate(zip(self.layers, ctx["kv"])):
@@ -406,7 +414,9 @@ class ActionExpert(nn.Module):
 LAT_C, LAT_SIDE, LAT_PATCH = 16, 32, 4              # Wan 2.1 latent of one 256 x 256 frame: 16 x 32 x 32
 N_PER_FRAME = (LAT_SIDE // LAT_PATCH) ** 2          # 64 tokens per frame, an 8 x 8 grid of 4 x 4 patches
 PATCH_DIM = LAT_C * LAT_PATCH ** 2                  # 256 numbers per token
-VIDEO_OFFSETS = (5, 10)                             # the predicted frames: t + 5 and t + 10 (1 and 2 s)
+VIDEO_OFFSETS = (5, 10)                             # the predicted frames: t + 5 and t + 10 (1 and 2 s at 5 Hz)
+# A v2 sample with future_seconds carries its own (batch key video_offsets, v2.v2_example): the
+# seconds at its source's rate, e.g. 4 and 8 steps for 0.8 and 1.6 s at 5 Hz, 3 and 6 for 1 and 2 s at 3 Hz.
 # Segments of the expert's sequence, each with its own time for the adaptive RMSNorm.
 SEG_ACTION, SEG_CONTEXT, SEG_T, SEG_S = 0, 1, 2, 3
 
@@ -480,11 +490,12 @@ class VideoParts(nn.Module):
         sh = (1,) * (z.dim() - 3) + (LAT_C, 1, 1)
         return (z.float() - self.lat_mean.view(sh)) / self.lat_std.view(sh)
 
-    def tokens(self, z_ctx, z_noisy, tau_seg, seg, act_pos, keep=(), stop_after=None):
+    def tokens(self, z_ctx, z_noisy, tau_seg, seg, act_pos, keep=(), stop_after=None, offsets=None):
         """The video part of the expert's sequence.
         z_ctx [B, 16, 32, 32] the clean current frame (or None); z_noisy [B, F, 16, 32, 32];
         tau_seg [B, 4] the time of each segment; seg [B, rows] the segment of each modulated row
-        (the action rows first if action_adarms, then the video rows); act_pos [B, chunk]."""
+        (the action rows first if action_adarms, then the video rows); act_pos [B, chunk];
+        offsets [B, F] each target frame's steps after now (None: VIDEO_OFFSETS for every sample)."""
         B = act_pos.shape[0]
         p = act_pos[:, :1]                     # = p + 1, the position of action 0
         xs, pos = [], []
@@ -494,7 +505,11 @@ class VideoParts(nn.Module):
         if z_noisy is not None:
             Fr = z_noisy.shape[1]
             xs.append(self.video_in(patchify(z_noisy)) + self.spatial.repeat(Fr, 1))
-            pos += [(p + o).expand(B, N_PER_FRAME) for o in VIDEO_OFFSETS[:Fr]]
+            if offsets is None:
+                pos += [(p + o).expand(B, N_PER_FRAME) for o in VIDEO_OFFSETS[:Fr]]
+            else:
+                off = offsets.to(p.device, p.dtype)
+                pos += [(p + off[:, k:k + 1]).expand(B, N_PER_FRAME) for k in range(Fr)]
         x = torch.cat(xs, 1) if xs else act_pos.new_zeros(B, 0, self.width, dtype=torch.float32)
         pos = torch.cat(pos, 1) if pos else act_pos[:, :0]
         temb = S1.time_embedding(tau_seg.reshape(-1), self.width).to(self.time_proj[0].weight.dtype)
@@ -814,8 +829,9 @@ class VLA(nn.Module):
         so they never reach the robot's own numbers."""
         x_tau = mask_dims(x_tau, b)
         if self.video is not None and self.video.action_adarms:
-            return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b))[0]
-        return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope)
+            return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b),
+                               act_keys=b.get("action_valid"))[0]
+        return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, act_keys=b.get("action_valid"))
 
     def video_pass(self, ctx, x_tau, tau, b, video_gen, teacher=None, kv=None):
         """One expert pass over the action and video tokens of samples that all have latents.
@@ -823,7 +839,8 @@ class VLA(nn.Module):
         x_tau = mask_dims(x_tau, b)
         vd = self.video_draws(b, video_gen, dual=teacher is not None)
         vid = self.video_inputs(b, vd, tau, keep=(self.video.student_layer,) if teacher is not None else ())
-        v, extra = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid)
+        v, extra = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid,
+                               act_keys=b.get("action_valid"))
         vl = self.video_loss(extra, vd, tau)
         vl.pop("video_pred")
         if teacher is not None:
@@ -856,8 +873,10 @@ class VLA(nn.Module):
         tau_tok = torch.where(second, s[:, None], t[:, None])                     # [B, tokens]
         tau_px = unpatchify(tau_tok[:, :, None].expand(-1, -1, PATCH_DIM), Fr)    # each token's time on its patch
         x_noisy = tau_px * noise + (1 - tau_px) * x
+        vv = b.get("video_valid")       # [B, F]: False for a target past the episode's end (v2); None: all count
         return dict(ctx=z[:, 0] if self.video.context else None, x=x, noise=noise, t=t, s=s, second=second,
-                    x_noisy=x_noisy, has=b["has_video"].to(dev).float())
+                    x_noisy=x_noisy, has=b["has_video"].to(dev).float(),
+                    valid=None if vv is None else vv.to(dev).float())
 
     def video_inputs(self, b, vd, tau_a, keep=(), stop_after=None, x_noisy=None, second=None, t=None, parts=None):
         parts = parts if parts is not None else self.video
@@ -870,23 +889,36 @@ class VLA(nn.Module):
             rows.append(torch.full((B, N_PER_FRAME), SEG_CONTEXT, dtype=torch.long, device=tau_a.device))
         rows.append(torch.where(second, SEG_S, SEG_T).long())
         return parts.tokens(vd["ctx"], vd["x_noisy"] if x_noisy is None else x_noisy, tau_seg, torch.cat(rows, 1),
-                            b["act_pos"], keep=keep, stop_after=stop_after)
+                            b["act_pos"], keep=keep, stop_after=stop_after, offsets=b.get("video_offsets"))
 
     def video_target_rows(self, h, vd):
         """The rows of the predicted frames (not the clean context frame)."""
         return h[:, N_PER_FRAME:] if vd["ctx"] is not None else h
+
+    @staticmethod
+    def video_token_weight(vd):
+        """[B, tokens] 1 for a predicted frame's token that counts, 0 past the episode's end (v2's
+        video_valid); None when every frame counts (v1)."""
+        return None if vd.get("valid") is None else vd["valid"].repeat_interleave(N_PER_FRAME, 1)
 
     def video_loss(self, extra, vd, tau_a, edges=(0.25, 0.5, 0.75)):
         pred = self.video.video_out(self.video_target_rows(extra["video_h"], vd)).float()   # [B, tokens, 256]
         target = patchify(vd["noise"] - vd["x"])
         per_tok = ((pred - target) ** 2).mean(-1)                                           # [B, tokens]
         has = vd["has"]
-        tok = per_tok.shape[1]
-        out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=float(has.sum()) * tok)
+        w = self.video_token_weight(vd)
+        if w is None:
+            tok = per_tok.shape[1]
+            n_tok = has * tok
+            out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=float(has.sum()) * tok)
+        else:
+            per_tok = per_tok * w
+            n_tok = has * w.sum(1)
+            out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=float(n_tok.sum()))
         bins = torch.bucketize(tau_a.float(), torch.tensor(edges, device=tau_a.device))
         per_sample = per_tok.detach().sum(1) * has
         out["video_bin_sum"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, per_sample)
-        out["video_bin_n"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, has * tok)
+        out["video_bin_n"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, n_tok)
         out["video_pred"] = pred
         return out
 
@@ -903,11 +935,13 @@ class VLA(nn.Module):
             t_ctx = teacher.expert.context(kv, b["pos"], b["read_mask"], self.lm.rope, insulate=True)
             vid = self.video_inputs(b, vd, tau_a, keep=(teacher.video.teacher_layer,), stop_after=teacher.video.teacher_layer,
                                     x_noisy=x_clean, second=torch.zeros_like(vd["second"]), t=tmin, parts=teacher.video)
-            _, ex_t = teacher.expert(t_ctx, x_tau, tau_a, b["state"], b["act_pos"], self.lm.rope, video=vid)
+            _, ex_t = teacher.expert(t_ctx, x_tau, tau_a, b["state"], b["act_pos"], self.lm.rope, video=vid,
+                                     act_keys=b.get("action_valid"))
             target = self.video_target_rows(ex_t["feats"][teacher.video.teacher_layer], vd).float()
         student = self.video.rep_head(self.video_target_rows(extra["feats"][self.video.student_layer], vd)).float()
         cos = F.cosine_similarity(student, target, dim=-1)                                  # [B, tokens]
-        return ((1 - cos).sum(1) * vd["has"]).sum()
+        w = self.video_token_weight(vd)
+        return ((1 - cos if w is None else (1 - cos) * w).sum(1) * vd["has"]).sum()
 
     @torch.no_grad()
     def video_eval(self, b, gen):
@@ -930,7 +964,7 @@ class VLA(nn.Module):
             t = ta[:, None, None]
             x_tau = t * noise + (1 - t) * actions
             _, extra = self.expert(ctx, x_tau, ta, b["state"], b["act_pos"], self.lm.rope,
-                                   video=self.video_inputs(b, vd, ta))
+                                   video=self.video_inputs(b, vd, ta), act_keys=b.get("action_valid"))
             o = self.video_loss(extra, vd, ta)
             out[name] = o["video_sum"]
             if name == "video":
@@ -938,10 +972,13 @@ class VLA(nn.Module):
                 tv = vd["t"][:, None, None, None, None]
                 x_hat = vd["x_noisy"] - tv * unpatchify(o["video_pred"], vd["x"].shape[1])
                 has = vd["has"][:, None]
+                if vd.get("valid") is not None:     # frames past the episode's end do not count
+                    has = has * vd["valid"]
                 out["x0_sum"] = (((x_hat - vd["x"]) ** 2).flatten(2).mean(-1) * has).sum()
                 z_now = self.video.normalise(b["latents"])[:, :1]
                 out["copy_sum"] = (((z_now - vd["x"]) ** 2).flatten(2).mean(-1) * has).sum()
-                out["frames_n"] = float(vd["has"].sum()) * vd["x"].shape[1]
+                out["frames_n"] = (float(vd["has"].sum()) * vd["x"].shape[1] if vd.get("valid") is None
+                                   else float(has.sum()))
         return out
 
     # -- run time
@@ -973,7 +1010,18 @@ class _Velocity:
 
 
 KIND_TEXT, KIND_IMAGE, KIND_STATE, KIND_FAST, KIND_PAD = 0, 1, 2, 3, 4
-_ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask", "action_dim_mask")
+_ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask", "action_dim_mask",
+             "action_valid", "video_valid", "video_offsets")
+
+
+def video_tokens(b) -> float:
+    """The predicted frames' tokens that count in a robot batch: v1 every frame of a sample with
+    video (VIDEO_OFFSETS of them); v2 with video_valid only the frames inside the episode."""
+    has = b["has_video"].float()
+    vv = b.get("video_valid")
+    if vv is None:
+        return float(has.sum().item()) * N_PER_FRAME * len(VIDEO_OFFSETS)
+    return float((has[:, None] * vv.float()).sum().item()) * N_PER_FRAME
 
 
 def mask_dims(x, b):

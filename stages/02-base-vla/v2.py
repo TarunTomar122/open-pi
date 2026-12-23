@@ -75,6 +75,10 @@ def settings_from_args(a) -> dict | None:
                 value_width=int(a.get("value_width") or 512), value_mlp=int(a.get("value_mlp") or 1536),
                 value_step=float(a.get("value_step") or VALUE_STEP_S), value_scale=float(a.get("value_scale") or VALUE_SCALE_S),
                 fail_penalty=float(a.get("fail_penalty") or FAIL_PENALTY_S),
+                # pad_mask (train.py --pad-mask; 1 with --recipe v2, 0 when missing as in older runs):
+                # padded action steps are no attention key (action and value experts) and video
+                # targets past the episode's end weigh 0 (batch keys action_valid, video_valid)
+                pad_mask=int(a.get("pad_mask") or 0),
                 act_dim=act, state_dim=act, **stage5_settings(a))
 
 
@@ -132,9 +136,11 @@ class ValueExpert(nn.Module):
     def context(self, kv, positions, read_mask, rope):
         return V.ActionExpert.context(self, kv, positions, read_mask, rope, insulate=True)
 
-    def forward(self, ctx, actions, vlen, rope, dim_mask=None):
+    def forward(self, ctx, actions, vlen, rope, dim_mask=None, step_mask=None):
         """V and Q logits [B, bins] each. actions [B, chunk, act_dim], the data's clean chunk;
-        vlen [B], the length of each row's value prefix (its last position is vlen - 1)."""
+        vlen [B], the length of each row's value prefix (its last position is vlen - 1); step_mask
+        [B, chunk] (the batch's action_valid): no token looks at a padded step's action token (past
+        the episode's end or a robot's horizon), so Q reads the real steps only. None: every step."""
         Bn, C = actions.shape[:2]
         a = actions if dim_mask is None else actions * dim_mask[:, None].to(actions.dtype)
         x = torch.cat([self.v_tok.expand(Bn, 1, -1), self.action_in(a.to(self.v_tok.dtype)),
@@ -146,8 +152,13 @@ class ValueExpert(nn.Module):
         own[0, 0] = True                       # V: itself only
         own[1:C + 1, 1:C + 1] = True           # actions: each other
         own[C + 1, 1:] = True                  # Q: the actions and itself
+        own = own.expand(Bn, 1, T, T)
+        if step_mask is not None:
+            sm = step_mask.to(x.device, torch.bool)
+            cols = torch.cat([sm.new_ones(Bn, 1), sm, sm.new_ones(Bn, 1)], 1)
+            own = own & cols[:, None, None, :]
         rm = ctx["read_mask"]
-        mask = torch.cat([rm[:, None, None, :].expand(Bn, 1, T, rm.shape[1]), own.expand(Bn, 1, T, T)], dim=-1)
+        mask = torch.cat([rm[:, None, None, :].expand(Bn, 1, T, rm.shape[1]), own], dim=-1)
         for layer, (k, v) in zip(self.layers, ctx["kv"]):
             x = layer(x, k, v, cos, sin, mask, None, ctx.get("rope"))
         h = self.norm(x)
@@ -579,6 +590,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
               state=_pad(raw["state"], D), state_dim_mask=_pad(raw.get("state_dim_mask", np.ones(len(raw["state"]), bool)), D),
               actions=_pad(raw["actions"], D),
               action_mask=np.asarray(raw["action_mask"], bool) & policy,     # no flow or ViT loss off-policy
+
               action_dim_mask=_pad(raw.get("action_dim_mask", np.ones(np.asarray(raw["actions"]).shape[-1], bool)), D),
               prev_action=_pad(raw.get("prev_action", np.zeros(np.asarray(raw["actions"]).shape[-1], np.float32)), D),
               embodiment=raw.get("embodiment", "widowx"), index=raw.get("index", 0), pad_id=p.pad_id,
@@ -611,10 +623,18 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
                   v_orig_success=False)
     if "latents" in raw:
         ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
-        # which video targets fall inside the episode (False: past its end, a clamped copy of the last
-        # frame). Nothing reads it yet: vla.video_loss would weight its per-frame tokens by it.
         nf = np.asarray(raw["latents"]).shape[0] - 1
-        ex["video_valid"] = np.asarray(raw.get("video_valid", np.ones(nf, bool)), bool)
+        if s.get("pad_mask"):
+            # which video targets fall inside the episode (False: past its end, a clamped copy of the
+            # last frame); vla.video_loss weights each frame's tokens by it
+            ex["video_valid"] = np.asarray(raw.get("video_valid", np.ones(nf, bool)), bool)
+        if raw.get("future_seconds") is not None:
+            # the targets' places on the action time axis: their seconds at the sample's own rate
+            # (4 and 8 steps for 0.8 and 1.6 s at 5 Hz); without future_seconds, V.VIDEO_OFFSETS
+            ex["video_offsets"] = video_offsets(raw["future_seconds"], raw["fps"])
+            assert len(ex["video_offsets"]) == nf, (ex["video_offsets"], nf)
+    if s.get("pad_mask"):      # the real steps, on- or off-policy (action_mask is also 0 off-policy)
+        ex["action_valid"] = np.asarray(raw["action_mask"], bool)
     if "text_emb" in raw:      # the ViT head's instruction embedding (train.py --vit-head-text), optional
         ex.update(text_emb=np.asarray(raw["text_emb"], np.float32), has_text=bool(raw["has_text"]))
     return ex
@@ -670,9 +690,20 @@ def collate(samples):
     out["embodiment"] = [s["embodiment"] for s in samples]
     out["source"] = [s.get("source", s["embodiment"]) for s in samples]
     out["reason_mode"] = [s["reason_mode"] for s in samples]
+    if all("action_valid" in s for s in samples):
+        out["action_valid"] = torch.from_numpy(np.stack([s["action_valid"] for s in samples]))
     if all("video_valid" in s for s in samples):
         out["video_valid"] = torch.from_numpy(np.stack([s["video_valid"] for s in samples]))
+    if any("video_offsets" in s for s in samples):     # a sample without its own takes V.VIDEO_OFFSETS
+        out["video_offsets"] = torch.from_numpy(np.stack(
+            [s["video_offsets"] if "video_offsets" in s else
+             np.asarray(V.VIDEO_OFFSETS[:len(s["latents"]) - 1], np.int64) for s in samples]))
     return out
+
+
+def video_offsets(seconds, fps) -> np.ndarray:
+    """Video targets future_seconds ahead, in action steps at the sample's rate fps (at least 1)."""
+    return np.maximum(np.round(np.asarray(seconds, np.float64) * float(fps)), 1).astype(np.int64)
 
 
 def head(b, n):
@@ -1010,12 +1041,13 @@ def value_pass(vla, b, emb, ema=None):
         _, kv = vla.lm(emb[:, :Lv].detach(), b["attn"][:, :Lv] * rm, b["pos"][:, :Lv], capture=True)
     dm = b.get("action_dim_mask")
     ctx = vla.v2.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
-    vl, ql = vla.v2.value(ctx, b["actions"], b["vlen"], vla.lm.rope, dm)
+    sm = b.get("action_valid")
+    vl, ql = vla.v2.value(ctx, b["actions"], b["vlen"], vla.lm.rope, dm, sm)
     ev = eq = None
     if ema is not None:
         with torch.no_grad():
             ectx = ema.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
-            ev, eq = ema.value(ectx, b["actions"], b["vlen"], vla.lm.rope, dm)
+            ev, eq = ema.value(ectx, b["actions"], b["vlen"], vla.lm.rope, dm, sm)
     return vl, ql, ev, eq
 
 
@@ -1211,6 +1243,8 @@ def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, g
     D = int(s.get("act_dim", V.ACT_DIM))
     raw = dict(raw, codes=None)
     raw.setdefault("actions", np.zeros((V.CHUNK, D), np.float32))      # not read: only fills the batch layout
+    # with pad_mask the steps outside this are hidden from attention, as in training: give a robot
+    # with a shorter horizon (Fractal: 5 of 8) its own mask
     raw.setdefault("action_mask", np.ones(V.CHUNK, bool))
     r = raw.get("reason") or dict(role="task", memory_in=None)
     text = ""
