@@ -492,7 +492,7 @@ def test_options():
     base = dict(ensemble="adaptive", ensemble_gripper="newest")
     b = "step015000-quick-ema-adaptive-gnewest"
     cases = [(dict(), None, ""), (dict(noise="episode"), None, "-nepisode"), (dict(noise="zero"), None, "-nzero"),
-             (dict(gripper_hysteresis=[0.4, 0.6]), None, "-gh0.4-0.6"), (dict(), {"center_crop": 0.9}, "-crop0.9"),
+             (dict(gripper_hysteresis=[0.4, 0.6]), None, "-gh0.4-0.6"), (dict(), {"center_crop": 0.9}, "-crop0.9"), (dict(), {"best_of": 8}, "-bo8"),
              (dict(max_steps=120), None, "-steps120"),
              (dict(noise="zero", gripper_hysteresis=[0.3, 0.7], max_steps=90), {"center_crop": 0.8},
               "-nzero-gh0.3-0.7-crop0.8-steps90")]
@@ -500,7 +500,7 @@ def test_options():
     check(tags == [b + s for _, _, s in cases], f"options: tags ({tags})")
     check(len(set(tags)) == len(tags), "options: one tag per setting")
     _, o, words = tag({"center_crop": 0.9}, noise="episode", gripper_hysteresis=(0.4, 0.6), max_steps=120)
-    check(o == dict(noise="episode", gripper_hysteresis=[0.4, 0.6], center_crop=0.9, max_steps=120), f"options: results keys ({o})")
+    check(o == dict(noise="episode", gripper_hysteresis=[0.4, 0.6], center_crop=0.9, max_steps=120, best_of=1), f"options: results keys ({o})")
     check(json.loads(json.dumps(o)) == o, "options: the keys survive JSON")
     check(all(w in words for w in ("episode noise", "gripper hysteresis 0.4/0.6", "centre crop 0.9", "120 steps", "not the official")),
           f"options: the log line ({words})")

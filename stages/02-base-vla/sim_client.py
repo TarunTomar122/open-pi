@@ -321,7 +321,7 @@ def check_ensemble(args):
 NOISE_RULES = {"fresh": "torch.randn from a generator seeded by sha256(task|layout|seed|call)",
                "episode": "one draw per episode, reused on every call: torch.randn seeded by sha256(task|layout|seed|0)",
                "zero": "all zeros on every call"}
-OPTION_DEFAULTS = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None}   # as sim_eval's
+OPTION_DEFAULTS = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None, "best_of": 1}   # as sim_eval's
 
 
 def check_options(args) -> E.Hysteresis | None:
@@ -344,7 +344,7 @@ def option_record(args, info: dict) -> dict:
     if not 0 < crop <= 1:
         sys.exit(f"the server's --center-crop {crop:g} is not a share of the frame (0 to 1)")
     return dict(noise=args.noise, gripper_hysteresis=list(args.gripper_hysteresis) if args.gripper_hysteresis else None,
-                center_crop=crop, max_steps=args.max_steps)
+                center_crop=crop, max_steps=args.max_steps, best_of=int(info.get("best_of") or 1))
 
 
 def option_texts(opts: dict) -> tuple[str, str]:
@@ -363,6 +363,9 @@ def option_texts(opts: dict) -> tuple[str, str]:
     if opts["max_steps"]:
         tag += f"-steps{opts['max_steps']}"
         words.append(f"{opts['max_steps']} steps on every task (not the official limit)")
+    if opts.get("best_of", 1) > 1:
+        tag += f"-bo{opts['best_of']}"
+        words.append(f"best of {opts['best_of']} chunks by the value expert")
     return tag, "".join(f", {w}" for w in words)
 
 

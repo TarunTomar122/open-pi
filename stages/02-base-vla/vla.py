@@ -508,11 +508,11 @@ class VLA(nn.Module):
     and the action expert."""
 
     def __init__(self, vision, projector, lm, expert_mlp=None, expert_width=EXPERT_WIDTH,
-                 expert_heads=EXPERT_HEADS, action_parts=False, video=None):
+                 expert_heads=EXPERT_HEADS, action_parts=False, video=None, value=None):
         super().__init__()
         self.vision, self.projector, self.lm = vision, projector, lm
         self.action_parts = action_parts
-        self.video = None
+        self.video = self.value = None
         if action_parts:
             H = lm.width
             self.state_lm = nn.Linear(STATE_DIM, H)
@@ -527,6 +527,11 @@ class VLA(nn.Module):
                 with torch.random.fork_rng(devices=[]):
                     torch.manual_seed(1234)
                     self.video = VideoParts(expert_width, lm.n_layers, **video)
+            if value is not None:      # stage 4's value expert (stage4.py), from its own seed too
+                import stage4
+                with torch.random.fork_rng(devices=[]):
+                    torch.manual_seed(4321)
+                    self.value = stage4.build_value(lm, value)
 
     # -- parameter groups
     def parts(self) -> dict:
@@ -543,6 +548,8 @@ class VLA(nn.Module):
                      vit_head=list(self.vit_head.parameters()))
         if self.video is not None:
             d["video"] = list(self.video.parameters())
+        if self.value is not None:
+            d["value"] = list(self.value.parameters())
         n_all = sum(1 for _ in self.parameters())
         assert sum(len(v) for v in d.values()) == n_all, "a parameter is in no group, or in two"
         return d
@@ -635,6 +642,10 @@ class VLA(nn.Module):
         tgt = b["fast_tgt"][sel]
         out["fast_sum"] = F.cross_entropy(logits, tgt, reduction="sum") if out["fast_n"] else h.sum() * 0
         out["fast_correct"] = int((logits.argmax(-1) == tgt).sum())
+        if "reason_tgt" in b:      # stage 4: the written reasoning text, as the image-text answers
+            rsel = b["reason_tgt"] >= 0
+            out["reason_n"] = int(rsel.sum())
+            out["reason_sum"], out["reason_correct"] = word_ce(self.lm, h[rsel], b["reason_tgt"][rsel])
         ctx = self.expert.context(kv, b["pos"], b["read_mask"], self.lm.rope, insulate=insulate)
         use_video = self.video is not None and "latents" in b and video_gen is not None
         out.update(self.flow_terms(ctx, b, generator, video_gen if use_video else None,
@@ -905,10 +916,11 @@ def configs(lm_key, tiny=False):
     return lm, vision
 
 
-def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None):
+def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, value=None):
     """weights: "hub" (pretrained LM and vision encoder, strictly checked), or "random".
     meta=True builds shapes only (to count parameters without memory or downloads).
-    video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan)."""
+    video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan).
+    value: None, or the value expert's settings (value_settings; stage 4 of the plan)."""
     from transformers import AutoModelForCausalLM, SiglipVisionModel
     if lm_key not in LMS:
         raise ValueError(f"unknown --lm {lm_key}; choose from {', '.join(LMS)}")
@@ -942,7 +954,8 @@ def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=No
         else:
             ew, eh, emlp = EXPERT_WIDTH, EXPERT_HEADS, LMS[lm_key]["expert_mlp"]
         vla = VLA(vision, projector, lm, expert_mlp=emlp, expert_width=ew, expert_heads=eh,
-                  action_parts=stage == "2b", video=video if stage == "2b" else None)
+                  action_parts=stage == "2b", video=video if stage == "2b" else None,
+                  value=value if stage == "2b" else None)
     if meta:
         return vla
     if tiny:
@@ -1010,6 +1023,12 @@ def video_settings(a):
         return None
     return dict(context=not a.get("no_video_context", False), action_adarms=bool(a.get("action_adarms", False)),
                 shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1))
+
+
+def value_settings(a):
+    """The value expert's settings of build() from a run's settings, or None for a run without one."""
+    a = a if isinstance(a, dict) else vars(a)
+    return dict(width=a.get("value_width", 512), mlp=a.get("value_mlp", 1536)) if a.get("value") else None
 
 
 def compile_layers(vla, dynamic=True):

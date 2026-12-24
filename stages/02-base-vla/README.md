@@ -265,6 +265,19 @@ The run page adds the losses `video` and `selfflow`, `grad_norm_video_parts` (th
 
 We also ran plain 2b with the new code and with the code before this change, 8 steps from the same seed: every logged loss and every final weight came out bit-identical, so a plain 2b run is untouched.
 
+## Stage 4: reasoning and the value expert (`--reasoning`, `--value`)
+
+Stage 4 continues a Stage 3 run under a new run id. `--branch-from CKPT` loads the whole Stage 3 checkpoint: the weights, the optimiser, the evaluation average, the video teacher, the random state and the step. The optimiser states and the averages are matched by parameter name. Before the first step the trainer compares the new model with a plain Stage 3 model on the same batch, with reasoning off, and stops unless the predicted chunks agree. `stage4.py` holds the new parts.
+
+- **Reasoning** (`--reasoning DIR`): Bridge frames with a plan, a memory and a subtask learn to write that text before the action. The loader trims plans and memories to the current episode and drops redacted rows. The text is left out of half the labelled samples and cut short in a quarter. At test time reasoning stays off unless asked for.
+- **Value expert** (`--value`, `--value-soar DIR`): a separate expert reads the language model with the gradient stopped. It predicts V, the value of the state and instruction, and Q, the value of a state and an action chunk. It trains on Bridge, on wrong instructions, on swapped actions and on SOAR's successes and failures. It changes no other weight.
+- **Best of N** (`--best-of N` in the simulator): draw N chunks and keep the one with the highest Q. `value_gates.py` holds the four checks to pass before N goes above 1.
+- **Several GPUs** (`ranks.py`): the micro-batches of a step are dealt out to the GPUs and the gradients are added, so the batch, the data order and the noise are those of one GPU. Only the first GPU writes files. A checkpoint moves freely between one GPU and two.
+
+`uv run test_stage4.py` checks all of this on small models on a laptop.
+
+SOAR has a non-commercial licence, so a run that uses it stays private. Its folder gets a `PRIVATE` marker, and `box/hf_runs.py` refuses to push a marked folder to a public repository.
+
 ## What we measured on a laptop
 
 `smoke_test.py` runs every check below on small random models of the same classes (Qwen3 with 3 layers and Granite with 4 attention layers, width 64; a SigLIP vision encoder with 2 layers, width 32; an action expert of width 32 with one layer per language-model layer; a ViT action head of width 32) and the real tokenizers. `smoke_data.py` writes a made-up data root in the real formats, which the real loaders read unchanged: 28 Bridge-like episodes, 184 image-text records in the five groups (the spatial group split over SAT, VSR and CLEVR) and two extra D7 shards of 20 records each, with drawn pictures of one coloured square and answers that are true for the picture. The real FAST code fits its tokenizer on those episodes. In `--smoke` the warm-ups are short: the language model starts at step 2 and, in 2b, the vision encoder at step 3. Everything ran on the CPU in 32-bit floats, in about 4 minutes for both language models.

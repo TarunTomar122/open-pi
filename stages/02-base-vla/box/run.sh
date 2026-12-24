@@ -382,7 +382,7 @@ cmd_eval() {   # $1 a checkpoint: 2b:N, video:N or a path; $2 optional --full; m
         --ema) ema=(--ema) ;;
         --probe) kind=probe; extra+=(--suite practice --probe) ;;
         --practice) kind=practice; extra+=(--suite practice) ;;
-        --noise*|--gripper-hysteresis*|--center-crop*|--max-steps*)   # this folder and key name only the plain settings
+        --noise*|--gripper-hysteresis*|--center-crop*|--best-of*|--max-steps*)   # this folder and key name only the plain settings
             end_with failed "{\"reason\": \"${1%%=*} would land in the plain eval's folder; run sim_eval.sh directly\"}" ;;
         *) extra+=("$1") ;;
     esac; shift; done

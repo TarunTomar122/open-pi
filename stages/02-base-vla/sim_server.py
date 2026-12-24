@@ -51,6 +51,9 @@ The whole frame is used by default, also for a model trained with random crops (
 evaluation keeps the full frame. --center-crop 0.9 (the share of the area kept) exists for
 comparisons only.
 
+The policy never sees reasoning text here: a stage-4 model runs with reasoning off. --best-of N draws N
+chunks and sends the one its value expert scores highest.
+
 --ema evaluates the EMA weights that train.py --eval-ema saves in final.pt (and in the bf16
 eval-step copies) instead of the raw weights. Whether raw or EMA weights go forward is chosen on
 practice layouts only, before any test score (docs/evaluation.md).
@@ -110,7 +113,8 @@ def load_model(args):
         raise SystemExit(f"{args.ckpt} is a stage-{a['stage']} checkpoint, which has no action expert")
     # Built as gate.load_checkpoint_model does, with the video parts of a stage-3 run (not used at
     # run time, but the weights load strictly); kept on the CPU until the precision is chosen.
-    vla = V.build(a["lm"], "2b", weights="random", tiny=a["tiny"], video=getattr(V, "video_settings", video_settings)(a))
+    vla = V.build(a["lm"], "2b", weights="random", tiny=a["tiny"], video=getattr(V, "video_settings", video_settings)(a),
+                  value=V.value_settings(a))
     V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
     which = "raw"
     if getattr(args, "ema", False):
@@ -129,7 +133,7 @@ def load_model(args):
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name == "ckpt" else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
-                     video=bool(a.get("video")), weights=which)
+                     video=bool(a.get("video")), value=bool(a.get("value")), weights=which)
 
 
 class Policy:
@@ -161,6 +165,10 @@ class Policy:
                          load_seconds=round(time.time() - t0, 1))
         self.crop = args.center_crop
         self.info["center_crop"] = self.crop
+        self.best_of = int(getattr(args, "best_of", 1) or 1)
+        if self.best_of > 1 and self.vla.value is None:
+            raise SystemExit("--best-of needs a checkpoint with a value expert (train.py --value)")
+        self.info["best_of"] = self.best_of
         self.calls = self.nonfinite_calls = 0
 
     @torch.no_grad()
@@ -179,7 +187,11 @@ class Policy:
         b = to_device(collate([ex]), self.device)
         x0 = torch.from_numpy(np.asarray(noise, np.float32))[None].to(self.device)
         with self.amp:
-            chunk = self.vla.sample_actions(b, x0, steps=self.flow_steps)
+            if self.best_of > 1:
+                import stage4 as S4
+                chunk, _, _ = S4.best_of(self.vla, b, S4.extra_noise(x0, self.best_of).to(self.device), self.flow_steps)
+            else:
+                chunk = self.vla.sample_actions(b, x0, steps=self.flow_steps)
         norm_chunk = chunk[0].float().cpu().numpy()
         bad = int((~np.isfinite(norm_chunk)).sum())
         if bad:   # an overflow (float16): send the middle of the range rather than NaN, and count it
@@ -281,6 +293,9 @@ def main():
     ap.add_argument("--flow-steps", type=int, default=10)
     ap.add_argument("--center-crop", type=float, default=1.0,
                     help="share of the frame's area to keep around the middle, resized back (default 1: the whole frame)")
+    ap.add_argument("--best-of", type=int, default=1,
+                    help="draw this many chunks a call and send the one the value expert scores highest (stage4.best_of); "
+                         "the client's noise is the first, so 1 is the plain policy")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--self-test", action="store_true", help="time a few calls on a made-up frame and exit")
     args = ap.parse_args()

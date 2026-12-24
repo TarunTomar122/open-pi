@@ -6,6 +6,7 @@ this file has the commands.
   modal run --detach stages/02-base-vla/modal/app.py::run --run-id s3-qwen3-1
   modal run stages/02-base-vla/modal/app.py::stop --run-id s3-qwen3-1
   modal run stages/02-base-vla/modal/app.py::hf_status --run-id s3-qwen3-1
+  OPI_APP=open-pi-s4 modal run stages/02-base-vla/modal/app.py::data4       # CPU: the stage-4 data -> volume
 
 The training command is the cluster's stage-3 job (opi-s3-slice.sbatch) with its arguments
 unchanged; only the folders differ and a time budget is worked out from the deadline. The trainer
@@ -24,6 +25,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -57,12 +59,17 @@ MICRO_BATCH = 64
 S3_ARGS = ["--stage", "2b", "--lm", "qwen3", "--micro-batch", str(MICRO_BATCH), "--init", INIT,
            "--fast-scale", "10", "--video", "--ckpt-every-min", "30", "--keep-weights-at", "1000", "2000"]
 
+# Stage 4 (stage4.py): its private data, in a folder of its own on the opi-data volume.
+STAGE4 = f"{DATA}/stage4"
+STAGE4_REPOS = dict(soar="tarat122/open-pi-soar-private", reasoning="tarat122/open-pi-bridge-reasoning")
+PRIVATE_MAX_GB = "0.5"                       # a private run pushes only files up to this size; the volume keeps the rest
+
 TIMEOUT_S = 24 * 3600                        # Modal's longest
 END_MARGIN_MIN = 35                          # kept free at the end: the last checkpoint and push
 PUSH_CHECK_S = 120                           # how often to look for a new checkpoint
 PUSH_EVERY_MIN = 30                          # small files go up at least this often
 
-app = modal.App("open-pi-s3")
+app = modal.App(os.environ.get("OPI_APP", "open-pi-s3"))      # stage 4: OPI_APP=open-pi-s4
 data_vol = modal.Volume.from_name("opi-data", create_if_missing=True, version=2)
 runs_vol = modal.Volume.from_name("opi-runs", create_if_missing=True, version=2)
 control = modal.Dict.from_name("opi-control", create_if_missing=True)
@@ -171,6 +178,62 @@ def prepare(restore: bool = True, verify: bool = True):
     say(f"ready in {(time.time() - t0) / 60:.0f} min\n{du}")
 
 
+@app.function(image=image, volumes={DATA: data_vol}, secrets=secrets, cpu=4, memory=8192, timeout=3 * 3600)
+def stage4_data() -> str:
+    """CPU only. SOAR (private) and the reasoning labels from Hugging Face to the opi-data volume."""
+    env = container_env()
+    code = """
+import os, sys
+from huggingface_hub import HfApi, snapshot_download
+api = HfApi(token=os.environ["HF_TOKEN"])
+for kv in sys.argv[2:]:
+    name, repo = kv.split("=")
+    dest = f"{sys.argv[1]}/{name}"
+    snapshot_download(repo, repo_type="dataset", local_dir=dest, token=os.environ["HF_TOKEN"], max_workers=8)
+    files = [e for e in api.list_repo_tree(repo, repo_type="dataset", recursive=True) if hasattr(e, "size")]
+    bad = [e.path for e in files if not os.path.exists(f"{dest}/{e.path}") or os.path.getsize(f"{dest}/{e.path}") != e.size]
+    print(name, len(files), "files", round(sum(e.size for e in files) / 1e9, 2), "GB; wrong or missing:", bad, flush=True)
+    if bad: sys.exit(1)
+"""
+    r = subprocess.run([VENV_HUB, "-c", code, STAGE4, *[f"{k}={v}" for k, v in STAGE4_REPOS.items()]],
+                       capture_output=True, text=True, env=env)
+    data_vol.commit()
+    return r.stdout + (r.stderr[-1500:] if r.returncode else "")
+
+
+# What a stage-4 run reads at random all the time: from the local disk, since the volume is too slow
+# for two GPUs (24 Dec 2026: 52 robot samples/s per 3 workers from the volume).
+LOCAL_SETS = ("datasets/bridge_jpeg", "datasets/bridge_latents")
+
+
+def local_data() -> tuple[str, str]:
+    """Copy LOCAL_SETS and SOAR to the local disk; every other set of the data root is a link to the volume.
+    Returns the local data root and the local SOAR folder."""
+    from concurrent.futures import ThreadPoolExecutor
+    root, soar = Path(WORK) / "data", Path(WORK) / "soar"
+    jobs = [(Path(OPI_DATA) / s, root / s) for s in LOCAL_SETS] + [(Path(STAGE4) / "soar", soar)]
+    for top in Path(OPI_DATA).iterdir():
+        if top.name == "datasets":
+            (root / "datasets").mkdir(parents=True, exist_ok=True)
+            for d in top.iterdir():
+                if f"datasets/{d.name}" not in LOCAL_SETS:
+                    (root / "datasets" / d.name).symlink_to(d)
+        else:
+            root.mkdir(parents=True, exist_ok=True)
+            (root / top.name).symlink_to(top)
+    files = [(f, dst / f.relative_to(src)) for src, dst in jobs for f in src.rglob("*") if f.is_file()]
+    t0 = time.time()
+
+    def copy(ft):
+        ft[1].parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(*ft)
+        return ft[1].stat().st_size
+    with ThreadPoolExecutor(24) as ex:
+        n = sum(ex.map(copy, sorted(files, key=lambda ft: -ft[0].stat().st_size)))
+    say(f"copied {n / 1e9:.0f} GB of training data to the local disk in {time.time() - t0:.0f} s")
+    return str(root), str(soar)
+
+
 def mirror(run_id: str, out: Path, page: Path):
     """Copy the run folder to the opi-runs volume (only what changed), then commit."""
     dst = Path(RUNS) / run_id
@@ -209,11 +272,17 @@ class Lease:
 @app.function(image=image, gpu="H100", volumes={DATA: data_vol, RUNS: runs_vol}, secrets=secrets,
               cpu=8, memory=49152, ephemeral_disk=512 * 1024, timeout=TIMEOUT_S, single_use_containers=True)
 def train(run_id: str, deadline: float, fresh: bool = False, extra: list[str] | None = None,
-          final_push: bool = True) -> dict:
+          final_push: bool = True, private: bool = False, branch_from: str = "", gpus: int = 1) -> dict:
     """Resume run_id from Hugging Face, train until the deadline (Unix time) less END_MARGIN_MIN,
-    pushing every new checkpoint, then save, push and return a summary."""
+    pushing every new checkpoint, then save, push and return a summary.
+    private (stage 4 with the value expert): the opi-runs volume keeps the checkpoints, and only small
+    files go to a private repository; hf_runs.py refuses a public one. branch_from: another run's full
+    checkpoint on the opi-runs volume, which starts run_id when it has no checkpoint yet. gpus: how
+    many GPUs train.py runs on (ranks.py)."""
     t0 = time.time()
     env = container_env()
+    if private:
+        env.update(OPI_RUNS_PRIVATE="1", OPI_PUSH_MAX_FILE_GB=PRIVATE_MAX_GB)
     out, page_root = Path(WORK) / "runs" / run_id, Path(WORK) / "page"
     page = page_root / "runs" / run_id
     # The log's name, like the run id, must not contain the container's host name ("modal"):
@@ -233,43 +302,70 @@ def train(run_id: str, deadline: float, fresh: bool = False, extra: list[str] | 
     control.pop(f"stop/{run_id}", None)
 
     # ---- the checkpoint: Hugging Face first, the volume copy if the Hub has none
-    hf_runs(env, "pull", "--run-id", run_id, "--out", str(out), "--page", str(page))
+    if not private:
+        hf_runs(env, "pull", "--run-id", run_id, "--out", str(out), "--page", str(page))
     ckpt = out / "ckpt" / "latest.pt"
     vol_ckpt = Path(RUNS) / run_id / "out" / "ckpt" / "latest.pt"
     if not ckpt.exists() and vol_ckpt.exists():
-        say("the Hub has no checkpoint for this run; restoring the volume copy")
+        say("restoring the volume copy" if private else "the Hub has no checkpoint for this run; restoring the volume copy")
         subprocess.run(["rsync", "-a", f"{Path(RUNS) / run_id / 'out'}/", f"{out}/"], check=True)
         if (Path(RUNS) / run_id / "run-page").exists():
             subprocess.run(["rsync", "-a", f"{Path(RUNS) / run_id / 'run-page'}/", f"{page}/"], check=True)
-    if not ckpt.exists() and not fresh:
+    branch, extra = [], list(extra or [])
+    if private and f"{STAGE4}/soar" in extra:
+        copying = threading.Thread(target=lambda: found.update(zip(("root", "soar"), local_data())))
+        found: dict = {}
+        copying.start()
+    else:
+        copying = None
+    if not ckpt.exists() and branch_from:
+        src, local = Path(RUNS) / branch_from, Path(WORK) / "branch.pt"
+        if not src.exists():
+            lease.drop()
+            raise RuntimeError(f"no {branch_from} on the opi-runs volume")
+        subprocess.run(["cp", str(src), str(local)], check=True)      # the source is only read
+        branch = ["--branch-from", str(local)]
+        say(f"a new run from {branch_from} ({local.stat().st_size / 1e9:.1f} GB, {(time.time() - t0) / 60:.1f} min in)")
+    if not ckpt.exists() and not fresh and not branch:
         lease.drop()
         raise RuntimeError(f"no checkpoint for {run_id} on the Hub or the volume; refusing to start it from "
                            "scratch (pass --fresh for a new run)")
     if ckpt.exists():
         say(f"resuming from {ckpt.stat().st_size / 1e9:.1f} GB checkpoint ({(time.time() - t0) / 60:.1f} min in)")
-    else:
+    elif not branch:
         say("no checkpoint: a fresh run from the stage-2a weights")
     if not Path(INIT).exists():
         raise RuntimeError("the stage-2a init is missing from the opi-data volume; run prepare first")
 
+    if copying:
+        copying.join()
+        if len(found) < 2:
+            lease.drop()
+            raise RuntimeError("the copy of the training data to the local disk failed")
+        env["OPI_DATA"] = found["root"]
+        extra[extra.index(f"{STAGE4}/soar")] = found["soar"]
     hours = (deadline - END_MARGIN_MIN * 60 - time.time()) / 3600
     hours = min(hours, (TIMEOUT_S - END_MARGIN_MIN * 60 - (time.time() - t0)) / 3600)
     if hours < 0.02:
         lease.drop()
         return dict(run_id=run_id, status="past the deadline; nothing to do")
     cmd = [VENV_TRAIN, TRAIN, *S3_ARGS, "--run-id", run_id, "--max-hours", f"{hours:.3f}",
-           "--out", str(out), "--page-out", str(page_root), "--no-publish", *(extra or [])]
+           "--out", str(out), "--page-out", str(page_root), "--no-publish", *(["--gpus", str(gpus)] if gpus > 1 else []), *branch, *(extra or [])]
     tenv = dict(env, HF_HUB_OFFLINE="1", OPI_SET_CURRENT="0", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
     say(f"train for at most {hours:.2f} h: " + " ".join(cmd[1:]))
     proc = subprocess.Popen(cmd, cwd=REPO, env=tenv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             bufsize=1)
 
-    def forward(signum, _frame):      # Modal stopping the container: ask the trainer to save
-        say(f"got signal {signum}; asking the trainer to save and stop")
+    def ask_to_stop():      # by file and by signal: either is enough
+        (out / "STOP").touch()
         try:
             proc.send_signal(signal.SIGUSR1)
         except ProcessLookupError:
             pass
+
+    def forward(signum, _frame):      # Modal stopping the container: ask the trainer to save
+        say(f"got signal {signum}; asking the trainer to save and stop")
+        ask_to_stop()
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
 
@@ -298,9 +394,13 @@ def train(run_id: str, deadline: float, fresh: bool = False, extra: list[str] | 
             lease.beat()
             if not stop_sent and control.get(f"stop/{run_id}"):
                 say("stop requested: the trainer saves a checkpoint and stops")
-                proc.send_signal(signal.SIGUSR1)
+                ask_to_stop()
                 stop_sent = True
             m = ckpt.stat().st_mtime_ns if ckpt.exists() else 0
+            if private and m != last_mtime:      # the volume is the checkpoint's only copy: it comes first
+                say("backup: copying to the opi-runs volume")
+                mirror(run_id, out, page)
+                last_mtime = m
             if m != last_mtime or time.time() - last_push > PUSH_EVERY_MIN * 60:
                 say("backup: pushing to Hugging Face")
                 if hf_runs(env, *push_args, check=False) == 0:
@@ -321,11 +421,11 @@ def train(run_id: str, deadline: float, fresh: bool = False, extra: list[str] | 
     finished = (out / "results.json").exists()
     pushed = False
     if final_push:
-        big = ["--big"] if finished else []
+        big = ["--big"] if finished and not private else []
         pushed = hf_runs(env, *push_args, *big, check=False) == 0 or hf_runs(env, *push_args, *big, check=False) == 0
         if not pushed:
             say("FINAL PUSH FAILED: the volume copy is the newest; push it with app.py::push_volume (CPU)")
-    if not pushed:       # with the Hub up to date, the GPU does not wait for a second copy
+    if private or not pushed:       # with the Hub up to date, the GPU does not wait for a second copy
         mirror(run_id, out, page)
     lease.drop()
     rate = [float(m.group(1)) for s in steps if (m := re.search(r"([\d.]+) samples/s", s))]
@@ -406,12 +506,15 @@ def _deadline(hours: float, stop_by: str) -> float:
 
 @app.local_entrypoint()
 def run(run_id: str = "s3-qwen3-1", hours: float = 24.0, stop_by: str = "", fresh: bool = False,
-        extra: str = ""):
-    """Train run_id on one H100 until --stop-by (or for --hours), then hand back through the Hub."""
+        extra: str = "", private: bool = False, branch_from: str = "", gpus: int = 0):
+    """Train run_id on one H100 until --stop-by (or for --hours), then hand back through the Hub.
+    --gpus N asks for exactly N H100s (0: one, as before); --private and --branch-from: see train()."""
     deadline = _deadline(hours, stop_by)
     print(f"run {run_id} until {dt.datetime.fromtimestamp(deadline, dt.timezone.utc):%Y-%m-%d %H:%M} UTC "
           f"(the trainer stops {END_MARGIN_MIN} min earlier to save and push)")
-    res = train.remote(run_id, deadline, fresh=fresh, extra=extra.split() if extra else None)
+    fn = train.with_options(gpu=f"H100!:{gpus}", cpu=8.0 * gpus, memory=49152 * gpus) if gpus else train
+    res = fn.remote(run_id, deadline, fresh=fresh, extra=extra.split() if extra else None, private=private,
+                    branch_from=branch_from, gpus=max(1, gpus))
     print(json.dumps(res, indent=1))
 
 
@@ -428,11 +531,17 @@ def smoke(minutes: float = 2.0, run_id: str = "s3-cloud-smoke", resume_minutes: 
 
 
 @app.local_entrypoint()
+def data4():
+    """The stage-4 data to the opi-data volume (CPU)."""
+    print(stage4_data.remote())
+
+
+@app.local_entrypoint()
 def stop(run_id: str = "s3-qwen3-1"):
     """Ask a running trainer to save a checkpoint, push it and stop (within about 2 minutes plus a
     step, the save and the upload)."""
     control[f"stop/{run_id}"] = True
-    print(f"stop requested for {run_id}; follow it with: modal app logs open-pi-s3")
+    print(f"stop requested for {run_id}; follow it with: modal app logs {app.name}")
 
 
 @app.local_entrypoint()

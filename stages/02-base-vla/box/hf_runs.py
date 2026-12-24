@@ -29,6 +29,9 @@ final.pt, gate-baseline.json, gate-*.json, results.json),  <run id>/run-page/...
 <run id>/logs/... . After a large file is replaced, the history is squashed so old copies do not
 pile up. OPI_RUNS_CAP_GB (default 500) caps the repository's size.
 
+OPI_RUNS_PRIVATE=1 uses a private repository (open-pi-runs-private) instead, and stops if it is public.
+A run folder that holds a file named PRIVATE goes nowhere else. OPI_PUSH_MAX_FILE_GB leaves out larger files.
+
 The run repository is public, so nothing private may go up. The uploaded copy of each file is
 cleaned; the file on the machine is left as it is:
   text files (logs, JSON, the run page, ...): every match of the leak patterns (tools/
@@ -65,9 +68,11 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "stages" / "00-set-the-table" / "data"))
 import hf_backup as HB  # noqa: E402  (SETS: which dataset repository holds which paths)
 
-RUNS_REPO = os.environ.get("OPI_RUNS_REPO", f"{HB.USER}/open-pi-runs")
+PRIVATE_RUNS = os.environ.get("OPI_RUNS_PRIVATE", "0") == "1"      # a run that must stay private (stage 4 with --value)
+RUNS_REPO = os.environ.get("OPI_RUNS_REPO", f"{HB.USER}/open-pi-runs" + ("-private" if PRIVATE_RUNS else ""))
 STATE = Path(os.environ.get("OPI_PUSH_STATE", "~/.cache/open-pi-runs-push.json")).expanduser()
 BIG = 1 << 30                                  # files above this trigger a history squash when replaced
+MAX_FILE = float(os.environ.get("OPI_PUSH_MAX_FILE_GB", "inf")) * 1e9     # larger files are not pushed
 SKIP = ("*.tmp*", "*/final-step*.pt", "final-step*.pt")
 
 
@@ -334,7 +339,13 @@ def cmd_restore(a):
 # ---------- runs ----------
 
 def ensure_repo(hf):
-    """The run repository is public (we release the weights anyway)."""
+    """The run repository is public (we release the weights anyway). With OPI_RUNS_PRIVATE=1 it is a
+    private one, which is checked and never changed: a public repository stops the command."""
+    if PRIVATE_RUNS:
+        hf.create_repo(RUNS_REPO, repo_type="model", private=True, exist_ok=True)
+        if hf.model_info(RUNS_REPO).private is not True:
+            sys.exit(f"hf_runs: refused: {RUNS_REPO} is public and this run is private")
+        return
     hf.create_repo(RUNS_REPO, repo_type="model", private=False, exist_ok=True)
     if hf.model_info(RUNS_REPO).private:
         hf.update_repo_settings(RUNS_REPO, private=False, repo_type="model")
@@ -343,7 +354,7 @@ def ensure_repo(hf):
 
 def cmd_ensure_repo(a):
     ensure_repo(api())
-    say(f"{RUNS_REPO} is public and ready")
+    say(f"{RUNS_REPO} is {'private' if PRIVATE_RUNS else 'public'} and ready")
 
 
 def cmd_pull(a):
@@ -443,12 +454,15 @@ def fit_cap(hf, stats: dict, remote: dict) -> list[str]:
 
 
 def cmd_push(a):
+    if (Path(a.out) / "PRIVATE").exists() and not PRIVATE_RUNS:
+        sys.exit("hf_runs: refused: this run is marked PRIVATE, and the repository is public (set OPI_RUNS_PRIVATE=1)")
     STATE.parent.mkdir(parents=True, exist_ok=True)
     lock = open(STATE.with_suffix(".lock"), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)       # one push at a time (the periodic backup and the final one)
     state_all = json.loads(STATE.read_text()) if STATE.exists() else {}
     state = state_all.setdefault(RUNS_REPO, {})
     files: dict[str, Path] = {}
+    left_out: list[str] = []
     for top, d in (("out", Path(a.out)), ("run-page", Path(a.page))):
         if not d.exists():
             continue
@@ -460,11 +474,16 @@ def cmd_push(a):
             # all the gate needs.
             if top == "out" and (rel == "baseline.pt" or (rel == "final.pt" and not a.big)):
                 continue
+            if p.stat().st_size > MAX_FILE:
+                left_out.append(rel)
+                continue
             files[f"{a.run_id}/{top}/{rel}"] = p
     for f in a.log or []:
         p = Path(f)
         if p.is_file():
             files[f"{a.run_id}/logs/{a.log_prefix}{p.name}"] = p
+    if left_out:
+        say(f"push: over OPI_PUSH_MAX_FILE_GB, not sent: {', '.join(left_out)}")
     todo = changed(files, state)
     if not todo:
         say("push: nothing new")

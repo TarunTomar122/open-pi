@@ -387,7 +387,7 @@ def fit_gif(frames, rec, meta, path: Path, widths, max_bytes):
 # ---------- Run page ----------
 ENSEMBLE_KEYS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau", "gripper_rule")
 # Stage 2's other inference-only options and their defaults; a line without one ran the default.
-OPTION_DEFAULTS = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None}
+OPTION_DEFAULTS = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None, "best_of": 1}
 
 
 def set_options(d: dict) -> dict:

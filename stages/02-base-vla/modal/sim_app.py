@@ -53,6 +53,7 @@ PC_HOME = "/opt/openpizero"                  # the simulator environment, in the
 STATS_ROOT = "/opt/opi-data"                 # only datasets/bridge_jpeg/meta/stats.json, in the image
 DATA = "/data"                               # the opi-data volume: the pinned LM and vision configs
 HF_HOME = f"{DATA}/hf-home"
+RUNS = "/runs"                               # the opi-runs volume (app.py), for fetch_volume only
 SIM = "/sim"                                 # the opi-sim volume (above)
 WORK = "/opi"                                # local disk
 LIBDIR = "/usr/lib/x86_64-linux-gnu"
@@ -67,6 +68,7 @@ VARIANT_STAGGER_S = 60
 app = modal.App("open-pi-sim")
 data_vol = modal.Volume.from_name("opi-data", version=2)
 sim_vol = modal.Volume.from_name("opi-sim", create_if_missing=True, version=2)
+runs_vol = modal.Volume.from_name("opi-runs", version=2)
 secrets = [modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")]
 
 
@@ -331,6 +333,23 @@ def fetch(path: str, page: bool = True, force: bool = False) -> dict:
     return dict(path=str(dest), size_gb=round(dest.stat().st_size / 1e9, 2), **info)
 
 
+@app.function(image=image, volumes={SIM: sim_vol, RUNS: runs_vol}, cpu=4, memory=8192, timeout=3600)
+def fetch_volume(path: str) -> dict:
+    """CPU: a checkpoint of a run whose weights stay on the opi-runs volume (app.py run --private), for
+    example s4-qwen3-1/out/weights-step022000.pt, into ckpt/<run id>/. The run's copy is only read."""
+    run_id, src = path.split("/")[0], Path(RUNS) / path
+    dest = Path(SIM) / "ckpt" / run_id / src.name
+    if not src.exists():
+        raise RuntimeError(f"no {path} on the opi-runs volume")
+    if not dest.exists() or dest.stat().st_size != src.stat().st_size or src.name == "latest.pt":
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        shutil.copyfile(src, part)
+        os.replace(part, dest)
+        sim_vol.commit()
+    return dict(path=str(dest), size_gb=round(dest.stat().st_size / 1e9, 2), **ckpt_info(dest))
+
+
 PULL_PAGE = r"""
 import json, os, shutil, sys
 from pathlib import Path
@@ -463,7 +482,7 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
                          successes={t: v["successes"] for t, v in r["tasks"].items()},
                          ensemble=r.get("ensemble", "none"), query_every=r.get("query_every"), alpha=r.get("alpha"),
                          gripper_rule=r.get("gripper_rule"),
-                         **{k: r.get(k) for k in ("noise", "gripper_hysteresis", "center_crop", "max_steps")},
+                         **{k: r.get(k) for k in ("noise", "gripper_hysteresis", "center_crop", "max_steps", "best_of")},
                          sim_minutes=round(r["wall_seconds"] / 60, 1), weights=r.get("weights"),
                          precision=r["server"]["precision"], step=r["checkpoint"]["step"], timing=r.get("timing"),
                          results=str(f.relative_to(SIM))))
@@ -480,7 +499,7 @@ from pathlib import Path
 mine, fresh, tag = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 step = int(tag[4:10])
 ENS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau", "gripper_rule")   # as sim_eval.same_ensemble
-OPT = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None}   # as sim_eval.OPTION_DEFAULTS
+OPT = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None, "best_of": 1}   # as sim_eval.OPTION_DEFAULTS
 def set_options(d):
     return {k: d[k] for k, v in OPT.items() if d.get(k, v) != v}
 def same_ensemble(a, b):
@@ -640,18 +659,23 @@ def smoke(episodes: int = 2, renderer: str = "cpu", page_run: str = "", variants
 
 @app.local_entrypoint()
 def evaluate(ckpt: str, ema: bool = False, publish: bool = False, label: str = "", extra: str = "",
-             renderer: str = "cpu", step: int = -1, force: bool = False, variants: str = "", minutes: int = 0):
+             renderer: str = "cpu", step: int = -1, force: bool = False, variants: str = "", minutes: int = 0, from_volume: bool = False):
     """The official test (4 tasks x 24 layouts x seed 0) of a checkpoint in the run repository,
     e.g. --ckpt s3-qwen3-1/out/final.pt --ema. --publish puts the results in the run folder on the
     Hub; without it they stay in the volume (evals/<label>/). --extra: more client arguments.
     --variants "A;B": two client configurations side by side in one container, each with --extra
     plus its own arguments, e.g. --variants "--ensemble adaptive;--ensemble vote" (no --publish).
-    --minutes: a stricter time limit for the GPU container than EVAL_TIMEOUT_S."""
+    An empty one is the plain policy: --variants ";--best-of 8".
+    --minutes: a stricter time limit for the GPU container than EVAL_TIMEOUT_S.
+    --from-volume: the checkpoint is on the opi-runs volume, as those of a private run (stage 4); its
+    results stay in the opi-sim volume, so no --publish."""
+    if from_volume and publish:
+        raise SystemExit("--from-volume is for private runs: no --publish")
     run_id = ckpt.split("/")[0]
     label = label or re.sub(r"[^a-z0-9-]+", "-", f"{run_id}-{Path(ckpt).stem}-{'ema' if ema else 'raw'}-l40s".lower())
     if renderer == "nvidia":
         prep.remote()
-    got = fetch.remote(ckpt, page=publish, force=force)
+    got = fetch_volume.remote(ckpt) if from_volume else fetch.remote(ckpt, page=publish, force=force)
     print(json.dumps(got))
     if step >= 0 and got["step"] != step:
         raise SystemExit(f"{ckpt} is at step {got['step']}, not {step}; nothing evaluated")

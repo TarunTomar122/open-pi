@@ -379,7 +379,7 @@ def load_checkpoint_model(path, device, tiny=None):
     ck = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     a = ck["args"]
     vla = V.build(a["lm"], a["stage"], weights="random", tiny=a["tiny"] if tiny is None else tiny,
-                  video=V.video_settings(a))     # a stage-3 (--video) checkpoint also holds the video parts
+                  value=V.value_settings(a), video=V.video_settings(a))     # a stage-3 (--video) checkpoint also holds the video parts
     V.load_weights(vla, ck["model"])       # an older 2b checkpoint lacks the ViT head's instruction parts
     return vla.to(device), ck
 

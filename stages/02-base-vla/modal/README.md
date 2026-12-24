@@ -97,6 +97,16 @@ The job sees the request within 2 minutes. The trainer finishes its step, saves 
 
 If the run reaches its 5,000 steps on Modal, `final.pt` and `results.json` are on the Hub, and a cluster job exits at once unless it gets a larger `--steps`.
 
+## Stage 4
+
+```bash
+modal run stages/02-base-vla/modal/app.py::data4          # once: SOAR and the reasoning labels, on CPUs
+OPI_APP=open-pi-s4 modal run --detach stages/02-base-vla/modal/app.py::run --run-id s4-qwen3-1 --gpus 2 --private \
+    --branch-from s3-qwen3-1/keep/latest-step-0NNNNN.pt --extra "<training arguments>"
+```
+
+`--branch-from` is a path on the runs volume and is only read. Leave it out to resume. `--private` keeps the run in the private repository, with the checkpoints on the runs volume. The job copies the frames, the latents and SOAR to the local disk first, because random reads from the volume are too slow for two GPUs. To score a checkpoint from the volume, add `--from-volume` to `sim_app.py::evaluate`.
+
 ## Cost
 
 One H100 with 8 CPUs and 48 GiB costs about $5 an hour at Modal's rates ($4.29 for the GPU). The 23-hour window is therefore about $115. Staging the data on CPUs cost under $0.25.

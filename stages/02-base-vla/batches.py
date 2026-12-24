@@ -60,11 +60,21 @@ class Prompter:
         return self.ids(f" {a}\n")
 
 
-def robot_example(p: Prompter, instruction: str, codes: list[int] | None) -> dict:
+def robot_example(p: Prompter, instruction: str, codes: list[int] | None, text=None) -> dict:
+    """text (stage 4, train.py --reasoning): None, or [(token ids, written?)] that go after the state
+    token; the LM learns the written ones (reason_tgt), and the action expert reads them all."""
     ids, kind = p.image_head()
     task = p.ids(f"Task: {instruction}\n")[:TASK_CAP]
     ids += task + [p.pad_id]
     kind += [KIND_TEXT] * len(task) + [KIND_STATE]
+    reason_tgt = [-100] * len(ids)
+    for toks, written in text or ():
+        if written and toks:             # position start + j - 1 predicts token j
+            reason_tgt[-1:] = list(toks) + [-100]
+        else:
+            reason_tgt += [-100] * len(toks)
+        ids += toks
+        kind += [KIND_TEXT] * len(toks)
     prefix_len = len(ids)
     fast_code = [-1] * len(ids)
     fast_tgt = [-100] * len(ids)
@@ -78,8 +88,11 @@ def robot_example(p: Prompter, instruction: str, codes: list[int] | None) -> dic
         fast_code += list(codes)
         fast_tgt[prefix_len - 1] = codes[0] if n else FAST_END
         fast_tgt += list(codes[1:]) + [FAST_END] if n else []
-    return dict(ids=ids, kind=kind, fast_code=fast_code, fast_tgt=fast_tgt, prefix_len=prefix_len,
+    out = dict(ids=ids, kind=kind, fast_code=fast_code, fast_tgt=fast_tgt, prefix_len=prefix_len,
                 fast_dropped=bool(dropped), n_codes=-1 if codes is None else len(codes))
+    if text is not None:
+        out["reason_tgt"] = reason_tgt + [-100] * (len(ids) - len(reason_tgt))
+    return out
 
 
 def text_example(p: Prompter, turns, max_len: int, rng: np.random.Generator | None) -> dict:
@@ -139,6 +152,8 @@ def collate(samples):
         out["state"] = torch.from_numpy(np.stack([s["state"] for s in samples]))
         out["actions"] = torch.from_numpy(np.stack([s["actions"] for s in samples]))
         out["action_mask"] = torch.from_numpy(np.stack([s["action_mask"] for s in samples]))
+    if "reason_tgt" in samples[0]:    # stage 4
+        out["reason_tgt"] = torch.tensor(pad_to([s["reason_tgt"] for s in samples], L, -100), dtype=torch.long)
     if "text_emb" in samples[0]:      # the ViT head's instruction embedding (train.py --vit-head-text)
         out["text_emb"] = torch.from_numpy(np.stack([s["text_emb"] for s in samples]))
         out["has_text"] = torch.tensor([bool(s["has_text"]) for s in samples])
@@ -260,10 +275,13 @@ class RobotSamples(Dataset):
     gives each frame's row). Every example then carries text_emb [768] and has_text; a frame whose
     instruction has no row gets zeros and has_text False (the head's null vector). With
     text_dropout > 0, a numbered draw (training) also loses its text with that probability, drawn
-    from (text_seed, draw number), so a resumed run drops the same ones."""
+    from (text_seed, draw number), so a resumed run drops the same ones.
+    reasoning (stage 4, train.py --reasoning): a stage4.Reasoning; a labelled frame's text then goes
+    after the state token, and every example carries reason_tgt."""
 
     def __init__(self, frames, prompter: Prompter, fast=None, latents=None, codes=None, augment=None, text=None,
-                 text_dropout=0.0, text_seed=0):
+                 text_dropout=0.0, text_seed=0, reasoning=None):
+        self.reasoning = reasoning
         self.frames, self.p, self.fast, self.latents = frames, prompter, fast, latents
         self.codes, self.augment = codes, augment
         self.text, self.text_dropout, self.text_seed = text, float(text_dropout), int(text_seed)
@@ -282,7 +300,8 @@ class RobotSamples(Dataset):
             codes = self.codes[i]
         else:
             codes = self.fast.encode(s["actions"])
-        ex = robot_example(self.p, s["instruction"], codes)
+        text = self.reasoning.draw(self.p, s["episode"], s["frame"], draw) if self.reasoning is not None else None
+        ex = robot_example(self.p, s["instruction"], codes, text)
         image = s["image"]
         if self.augment is not None:
             image = self.augment(image, i if draw is None else draw)
