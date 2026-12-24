@@ -442,7 +442,7 @@ def main(argv=None):
     from sources import SOURCES
     from v2_frames import store_root
     root = Path(a.root) if a.root else store_root()
-    names = list(SOURCES) if a.sources == "all" else a.sources.split(",")
+    names = [n for n, s in SOURCES.items() if s.role != "video_only"] if a.sources == "all" else a.sources.split(",")
     done = {}
     for name in names:
         t0 = time.time()

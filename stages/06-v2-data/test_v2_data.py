@@ -646,6 +646,11 @@ def test_mix_drift():
     m = mix([n for n in every if not n.startswith("yam")])
     _, bad = m.drift()
     assert len(bad) == 2 and bad[0].startswith("fineart gets 10.4") and "1.90x" in bad[0] and bad[1].startswith("agibot"), bad
+    # ssv2 not packed: egodex has the whole 10%, 2.5 times its share, in both phases
+    m = mix([n for n in every if n != "ssv2"])
+    for phase in (m, m.cooldown()):
+        _, bad = phase.drift()
+        assert len(bad) == 1 and bad[0].startswith("egodex gets") and "2.50x" in bad[0], bad
     # two groups gone: every group at 1.43 times, no source above 1.5
     m = mix([n for n in every if F.group_of(n) not in ("Bimanual", "Human video")])
     _, bad = m.drift()

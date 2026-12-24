@@ -62,6 +62,8 @@ Tests:
   serving v2      sim_server.py on a v2 checkpoint: the training sample and v2.act's chunk; Best-of-N;
                   guidance; the reasoning cadence; sim_client's frame buffer over HTTP; v1 refuses
                   the v2 flags
+  human video     role video_only rows (stage 06): a video loss and no action or value loss, alone and in a
+                  batch with robot rows; train.py with them in the mix
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
 from __future__ import annotations
@@ -2410,6 +2412,104 @@ def test_serve_wrist():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---------- human video (stages/06-v2-data, role video_only) ----------
+def _with_human(fn):
+    """fn() with a small egodex store (human video) beside the smoke stores; it is removed afterwards."""
+    smoke_data.make_v2_root(DATA)
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_human_video as TH
+    import test_v2_fixes as TF
+    v2 = DATA / "datasets" / "v2"
+    pic = lambda k, r: TF.jpeg(40 + (k * 37 + r * 11) % 170, 25, 5000 + k * 100 + r, size=256)
+    zero = np.zeros((30, 7), np.float32)
+    shutil.rmtree(v2 / "egodex", ignore_errors=True)
+    try:
+        TH.human_store(v2, "egodex", [TF.episode(30, zero, zero, set_name="fold", text="fold the towel", robot="human_hand",
+                                                 frames=[pic(k, r) for r in range(30)], split="val" if k == 4 else "train")
+                                      for k in range(5)])
+        return fn()
+    finally:
+        shutil.rmtree(v2 / "egodex", ignore_errors=True)
+
+
+def test_human_video():
+    """Human video rows (role video_only) in a batch with robot rows: a batch of them alone has a video loss
+    and no action, FAST, ViT-head or value loss; its gradient reaches the video parts and the action expert
+    the video tokens run through, and nothing of the value expert or the language model; added to a robot batch they change none of the robot's action and value terms; whatever the
+    empty chunk holds, the video tokens do not see it; targets 0.6 and 1.2 s ahead, the robots' at 1 and 2 s."""
+    import video_encoder as VE
+
+    def go():
+        old = os.environ.get("OPI_V2_MIX")
+        os.environ["OPI_V2_MIX"] = "bridge=30,droid=30,fractal=10,so100_v1=20,egodex=10"
+        try:
+            mix = _v2_loader_mix()
+        finally:
+            os.environ.pop("OPI_V2_MIX") if old is None else os.environ.__setitem__("OPI_V2_MIX", old)
+        assert "egodex" in mix.names
+        p, enc = prompter(), VE.VideoEncoder("tiny", "cpu", chunk=5)
+        rows = lambda name, n: [mix.get(i) for i in _first_rows(mix, name, lambda r: r["video_valid"].all())[:n]]
+        human, robot = rows("egodex", 2), rows("droid", 2)
+        ex = [W.v2_example(p, r, S_ALL, None) for r in human + robot]
+        assert [e["video_offsets"].tolist() for e in ex] == [[3, 6]] * 2 + [[5, 10]] * 2
+        text = p.tok.decode([t for t in ex[0]["ids"] if t != p.pad_id])
+        assert "fold the towel" in text.lower() and "human hand" in text, text
+        torch.manual_seed(0)
+        m = wake(V.build(LM, "2b", weights="random", tiny=True, seed=0, video=V.video_settings(dict(video=True)), v2=S_ALL)).eval()
+        with torch.no_grad():
+            m.video.video_out.weight.normal_(0, 0.02, generator=torch.Generator().manual_seed(9))
+        make = lambda rs: W.encode_video(W.collate([W.v2_example(p, r, S_ALL, None) for r in rs]), enc)
+        loss = lambda b: W.Trainer(m, S_ALL).robot_loss(b, torch.Generator().manual_seed(1), step=0,
+                                                        video_gen=torch.Generator().manual_seed(3), teacher=None)
+        bh = make(human)
+        assert not bh["action_mask"].any() and not bh["v_has"].any() and bh["has_video"].all()
+        o = loss(bh)
+        zero = [k for k in ("flow_n", "fast_n", "vit_n", "value_n", "reason_n") if k in o]
+        assert "flow_n" in zero and "value_n" in zero and all(float(o[k]) == 0 for k in zero), {k: float(o[k]) for k in zero}
+        assert float(o["video_n"]) == 2 * 2 * V.N_PER_FRAME and float(o["video_sum"].detach()) > 0, sorted(o)
+        m.zero_grad()
+        o["loss"].backward() if "loss" in o else o["video_sum"].backward()
+        g = grads(m)
+        assert g["video"] > 0 and not any(g[k] for k in ("value", "vit_head", "fast", "quality", "state", "lm")), g
+        # the same numbers in the empty chunk or not: the video tokens cannot read it
+        full = [dict(r, actions=np.full_like(r["actions"], 0.7)) for r in human]
+        with torch.no_grad():
+            a, b_ = loss(bh), loss(make(full))
+        assert float(a["video_sum"]) == float(b_["video_sum"])
+        # a mixed batch: every term finite, and the policy and value counts are the robots' alone
+        with torch.no_grad():
+            both, alone = loss(make(robot + human)), loss(make(robot))
+        for k in ("flow_n", "fast_n", "value_n"):
+            assert float(both[k]) == float(alone[k]), (k, float(both[k]), float(alone[k]))
+        assert float(both["flow_n"]) > 0 and float(both["value_n"]) > 0
+        assert float(both["video_n"]) == float(alone["video_n"]) + float(o["video_n"])
+        one = {k: float(v) for k, v in both.items() if k.endswith(("_sum", "_n")) and np.size(v) == 1}
+        assert np.isfinite(list(one.values())).all(), one
+        res = W.validate(m, S_ALL, [make(robot + human)], human + robot, p, "cpu", __import__("contextlib").nullcontext(),
+                         sample_steps=2, copycat=False)
+        return dict(terms={k: round(float(v), 3) for k, v in one.items() if k.endswith("_n")}, grads=g, val=sorted(res))
+    return _with_human(go)
+
+
+def test_human_video_run():
+    """train.py --recipe v2 with human video in the mix (OPI_V2_MIX): it trains, validates and logs a video
+    loss; its latents are checked at the start as every source's."""
+    import source_latent_stats as SLS
+
+    def go():
+        rid = "v2-human"
+        shutil.rmtree(OUT / rid, ignore_errors=True)
+        shutil.rmtree(OUT / "run-page" / "runs" / rid, ignore_errors=True)
+        out = _v2_loader_run(["--steps", "6", "--val-every", "3"], rid,
+                             OPI_V2_MIX="bridge=20,droid=20,fractal=10,so100_v1=10,egodex=40")
+        assert "latents egodex (" in out and "FAST coverage egodex" in out, out[-3000:]
+        met = metrics(OUT / "run-page", rid)
+        assert np.isfinite(met[6]["loss"]["video"]) and np.isfinite(met[6]["loss"]["flow"])
+        return dict(step6=met[6]["loss"])
+    assert SLS
+    return _with_human(go)
+
+
 # ---------- sizes ----------
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
@@ -2435,7 +2535,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
-         test_wrist_off_identical, test_wrist_loader_run,
+         test_wrist_off_identical, test_wrist_loader_run, test_human_video, test_human_video_run,
          test_v1_unchanged]
 
 

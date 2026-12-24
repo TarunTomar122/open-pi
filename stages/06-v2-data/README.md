@@ -18,6 +18,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `hydra` | Franka (`franka`; split `franka_hydra`) | `IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`, camera `image` | MIT | 1.9 GB | see "Tier-1 sets" |
 | `armnetbench`, `armnetbench_fail` | SO-101 (`so101`) | `armnet/armnetbench_v01_lerobot_so101`, camera `front`: wins, and failures (value only) | Apache-2.0 | 17.4 GB | see "Tier-1 sets" |
 | `roboarena_fail` | Franka on DROID's platform (`franka`; split `franka_droid`), value only | `RoboArena/DataDump_07-17-2026`, binary_success 0, left exterior camera (else right) | MIT | about 6 GB | see "Tier-1 sets" |
+| `egodex` | human hands, video only (`human_hand`) | Apple's archives (`apple/ml-egodex`), a slice of about 150 h over all 118 task folders | CC BY-NC-ND 4.0: private use only, never uploaded | read in place, 335 GB | 34 GB |
+| `ssv2` | human hands, video only (`human_hand`) | Something-Something v2, from Qualcomm's site after a login and a signed licence | Qualcomm research licence: internal non-profit research, never redistributed | 19.4 GB | not packed: waits for the download (see "Human video") |
 
 The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../../docs/pilots/2026-12-21-real-failures.md)) feed the value expert and low-quality policy steps only: they are never positive demonstrations, never shape the FAST tokenizer, and borrow their statistics (`droid_fail` from `droid`, `soar_fail` from v1's Bridge) so V cannot tell a failure by its scaling. DROID's failures carry almost no instruction, so `droid_task_map.py` recovers the task the operator typed from DROID's raw metadata; only free text becomes an instruction. SOAR has no stated data licence: we record its attribution (`sources.SOAR_ATTRIBUTION`) and never redistribute it (`redistribute=False`; the HF backup skips it).
 
@@ -52,9 +54,10 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
 | `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
+| `human_video.py`, `human_modal.py` | human video (below): which EgoDex and Something-Something v2 clips are packed, their instructions and the packing worker; the second runs EgoDex on Modal CPU containers |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, both on synthetic data), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video, all three on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -160,6 +163,26 @@ Added on 23 December (`tier1.py`, `roboarena.py`; licences in `sources.py`, read
 
 New sources get no draws until the mix names them (`OPI_V2_MIX`, or `MIX_GROUPS` in `v2_frames.py`).
 
+## Human video
+
+Two sources of people using their hands, role `video_only` (`human_video.py`). They train the video loss, with the instruction as text context, and nothing else. A sample has zero state and actions, every mask of them False, no FAST codes, no value entry and no TD partner. No filter list, idle rule, normalisation, FAST refit or FrameSkip reads them. Their video targets are 0.6 and 1.2 s ahead (`sources.HUMAN_SECONDS`; the robots keep `OPI_V2_VIDEO_SECONDS`), since hands move faster than robots, and only rows whose targets lie inside the clip are drawn. They need `--video-all 1` and `--pad-mask 1` (both on under `--recipe v2`): without the second the video tokens would read the empty action chunk, so `build_mix` leaves them out and says so. Clips are packed like every store: 5 Hz, 256 x 256, JPEG quality 90. They have latent statistics of their own like every other source (`source_latent_stats.py`).
+
+**Neither store may be uploaded or passed on**, packed or raw (`redistribute=False`; `hf_backup.py` leaves both out).
+
+- **`egodex`** (EgoDex, Apple, CC BY-NC-ND 4.0; packed 24 December). Head-worn camera, tabletop tasks in one kind of booth. The archives hold about 836 hours in 118 task folders. We took every folder, clips of 2 to 60 s, at most 1.27 h per folder and 8 h of `basic_pick_place`, the one with the most objects. The files are read out of Apple's archives by ranged requests, so nothing is stored in between. `test.zip` is not in it.
+  - *The store*: 63,653 clips, 149.3 h, 2,686,803 frames, 33.9 GB, 118 tasks. 1,030 picked clips were shorter than 2 s once decoded, and 8 failed to download.
+  - *Known wrong text*: 793 clips (1.8 h) are left out at load time (`sources.HUMAN_BAD_TEXT`). 487 say "description unavailable". In the other 306 the source's text names another task than the video shows (toy tools filed under `dry_hands` and `insert_remove_airpods`): 40 of 40 looked at were wrong, and 16 of 16 with the folders' other wordings were right. What the loader serves: 147.5 h (144.5 train, 2.9 val), 2,788 train instructions.
+  - *Label noise left*: on a sheet of 40 random samples 3 texts were plainly wrong, 2 of them of the kind now left out. Expect a few per cent.
+- **`ssv2`** (Something-Something v2, Qualcomm). **Not packed.** The download needs an account and a licence accepted by the person who downloads it, and there is no official copy on the Hub. Read the licence first (28 July 2022): it allows internal non-profit research only, limits combining the data with other parties' data and what may be done with results, and asks for the data to be deleted when it ends. After the download, unpack it and run:
+
+  ```
+  uv run stages/06-v2-data/human_video.py ssv2 --videos <folder of webm> --labels <train.json> --out $OPI_DATA/datasets/v2 --workers 8
+  ```
+
+  39 of the 174 templates are left out: pretending, failing or trying, showing something to the camera, and camera motion. The packer is tested on made-up clips only. While `ssv2` is missing, its share of the mix goes to `egodex` (`v2_frames.regroup`), which then has 2.5 times its own share, so train.py refuses to start without `--allow-mix-drift`.
+
+`human_modal.py` holds the commands that made `egodex` (plan, shards, finish, latents).
+
 ## Wrist sidecars
 
 `pack_wrist.py --source <name>` adds `wrist/shard-XXXX.tar` and `wrist/shard-XXXX.parquet` next to a store, one pair per data shard with the same number. The parquet has one row per row of `data/shard-XXXX.parquet`, in its order, keyed by its own `episode` and `row`: `wrist_offset` (int64, a byte offset into the tar), `wrist_size` (int32) and `wrist_std` (float32, the pixel spread of the 256 × 256 frame before JPEG, as `pixel_std`; under 5 counts as blank). A row without a wrist frame has offset −1, size 0 and std 0; no row is ever left out. The JPEGs are made exactly as the main frames (`pack_v2.encode_frames`: 256 × 256, quality 90, 4:4:4), and the loader joins them with `v2_frames.join_wrist` (branch v2-wrist). Cameras: MolmoAct `wrist`, FMB `image_wrist_1`, Hydra `wrist_image`, ArmnetBench `wrist`, RoboArena the wrist video, Taco Play `rgb_gripper` (84 × 84, so soft at 256), and the community sets only where `so100_wrist.csv` says `wrist`. DROID's sidecar is built elsewhere. Build reports go to `reports/wrist-shard-XXXX.json`, the coverage to `meta/wrist.json`, so `wrist/` holds only the tar and parquet files. `hf_backup.py` uploads a store's sidecar with the store, and Taco Play's and the community sets' alone (`v2-<name>-wrist`).
@@ -185,6 +208,7 @@ BC-Z needs nothing: its delta actions track the state change (median correlation
 uv run stages/06-v2-data/sample_fetch.py --out <folder>                       # about 0.8 GB
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/test_v2_data.py
 uv run stages/06-v2-data/test_v2_fixes.py                                     # synthetic stores only
+uv run stages/06-v2-data/test_human_video.py                                  # synthetic clips only
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer
 ```
