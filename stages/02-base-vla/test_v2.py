@@ -1316,7 +1316,7 @@ def test_video_all_sources():
         assert np.array_equal(r["video_frames"][0], f.image(i))              # the stored frame, not the augmented one
         assert not np.array_equal(r["image"], f.image(i))                   # (draw 7 augments the model's frame)
         assert np.array_equal(r["video_frames"][1:], f.future_images(i))
-        assert r["future_frames"].tolist() == [int(f.frame[i]) + int(round(x * rate[name])) for x in (1, 2)]
+        assert r["future_frames"].tolist() == [int(f.frame[i]) + int(round(x * rate[name])) for x in (0.8, 1.6)]
         ex, ee = W.v2_example(p, r, S_ALL, None), W.v2_example(p, re, S_ALL, None)
         offsets[name] = ex["video_offsets"].tolist()
         assert ex["latents"].shape == (3, 16, 32, 32) and not ex["latents"].any() and "video_frames" in ex
@@ -1326,7 +1326,7 @@ def test_video_all_sources():
         assert not en["has_video"] and "video_frames" not in en and en["latents"].shape == (3, 16, 32, 32)
         drop = W.v2_example(p, dict(re, has_video=bool(re["video_valid"].all())), S_ALL, None)
         assert not drop["has_video"] and "video_frames" not in drop
-    assert offsets == {"droid": [5, 10], "fractal": [3, 6], "so100_v1": [5, 10]}, offsets
+    assert offsets == {"droid": [4, 8], "fractal": [2, 5], "so100_v1": [4, 8]}, offsets   # 0.8 and 1.6 s at 5 and 3 Hz
     # 0.8 and 1.6 s: 4 and 8 steps at 5 Hz, 2 and 5 at 3 Hz (frames and positions alike)
     mix8 = _v2_loader_mix(seconds=(0.8, 1.6))
     for name, want in (("droid", [4, 8]), ("fractal", [2, 5])):
@@ -1351,7 +1351,7 @@ def test_video_all_sources():
     assert torch.equal(be["latents"][1:5], ref) and be["latents"][1:5].abs().sum() > 0
     assert torch.equal(be["latents"][0], b["latents"][0]) and be["latents"][0].abs().sum() > 0      # Bridge: the cache
     assert torch.equal(be["latents"][0], torch.from_numpy(cached.frames(int(raws[0]["value"]["episode"].split("/")[1]),
-                                                                        [raws[0]["value"]["frame"], *[raws[0]["value"]["frame"] + k for k in (5, 10)]])))
+                                                                        [raws[0]["value"]["frame"], *[raws[0]["value"]["frame"] + k for k in (4, 8)]])))
     assert not be["latents"][5].any() and not b["latents"][1:].any()          # negatives stay zero; b is not changed
     assert W.encode_video(be, enc) is be                                      # nothing left to encode
     assert enc.frames == 24 and VE.VideoEncoder("tiny", "cpu", chunk=1)(b["video_frames"][0]).equal(ref[0])
@@ -2197,7 +2197,7 @@ def test_wrist_off_identical():
         subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
-        out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1"]      # the image-text stream of that code
+        out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0"]      # that code's image-text stream, and its padding (--pack rounds differently)
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
@@ -2723,7 +2723,7 @@ def test_human_video():
     """Human video rows (role video_only) in a batch with robot rows: a batch of them alone has a video loss
     and no action, FAST, ViT-head or value loss; its gradient reaches the video parts and the action expert
     the video tokens run through, and nothing of the value expert or the language model; added to a robot batch they change none of the robot's action and value terms; whatever the
-    empty chunk holds, the video tokens do not see it; targets 0.6 and 1.2 s ahead, the robots' at 1 and 2 s."""
+    empty chunk holds, the video tokens do not see it; targets 0.6 and 1.2 s ahead, the robots' at 0.8 and 1.6 s (the default since 24 Dec)."""
     import video_encoder as VE
 
     def go():
@@ -2738,7 +2738,7 @@ def test_human_video():
         rows = lambda name, n: [mix.get(i) for i in _first_rows(mix, name, lambda r: r["video_valid"].all())[:n]]
         human, robot = rows("egodex", 2), rows("droid", 2)
         ex = [W.v2_example(p, r, S_ALL, None) for r in human + robot]
-        assert [e["video_offsets"].tolist() for e in ex] == [[3, 6]] * 2 + [[5, 10]] * 2
+        assert [e["video_offsets"].tolist() for e in ex] == [[3, 6]] * 2 + [[4, 8]] * 2
         text = p.tok.decode([t for t in ex[0]["ids"] if t != p.pad_id])
         assert "fold the towel" in text.lower() and "human hand" in text, text
         torch.manual_seed(0)
@@ -3400,6 +3400,174 @@ def test_packed_lm():
     return dict(tokens=f"{real.numel()} -> {f.T}", worst_loss=worst, worst_grad=diff)
 
 
+# ---------- the video tokens read the true actions, and no text (--video-clean-actions, --video-blind-text) ----------
+def clean_model(p, q):
+    m = latent_model()
+    m.video.clean_p, m.video.blind_p = p, q
+    return m
+
+
+@torch.no_grad()
+def test_clean_action_mask():
+    p, raws = prompter(), latent_rows()
+    b = W.collate([W.v2_example(p, r, S_LAT, None) for r in raws])
+    B, N = 3, V.N_PER_FRAME
+    g = torch.Generator().manual_seed(1)
+    x, tau = torch.randn(b["actions"].shape, generator=g), torch.tensor([0.3, 0.6, 0.9])
+    off, on = clean_model(0, 0), clean_model(1.0, 1.0)
+    T, F_ = torch.ones(B, dtype=torch.bool), torch.zeros(B, dtype=torch.bool)
+
+    def run(m, x=x, ctx=None, bb=b, copy=None, clean=F_, blind=F_, seed=3):
+        ctx = ctx if ctx is not None else _ctx(m, b)[0]
+        vd = off.video_draws(bb, torch.Generator().manual_seed(seed), dual=True)
+        if copy != "none":
+            t2 = torch.where(clean, torch.zeros_like(tau), tau)
+            vd["copy"] = dict(x=V.mask_dims(torch.where(clean[:, None, None], bb["actions"], x), bb), tau=t2, blind=blind)
+        v, ex = m.expert(ctx, V.mask_dims(x, bb), tau, bb["state"], bb["act_pos"], m.lm.rope,
+                         video=m.video_inputs(bb, vd, tau, keep=(1,)), act_keys=bb["action_valid"])
+        return v, ex["video_h"], ex["feats"][1]
+    # 1. nothing clean, nothing blind: the copy is the action rows again, so the model is the one of before
+    v0, h0, _ = run(off, copy="none")
+    v1, h1, _ = run(off)
+    same = max(float((v1 - v0).abs().max()), float((h1 - h0).abs().max()))
+    assert same < 1e-5, same
+    # 2. the policy's velocity never sees the copy: bit-identical whatever is clean, blind or in the copy
+    va, ha, _ = run(on)
+    b9 = dict(b, actions=b["actions"] + 1)
+    for kw in (dict(clean=T), dict(clean=T, blind=T), dict(clean=T, blind=T, bb=b9)):
+        assert torch.equal(run(on, **kw)[0], va), kw.keys()
+    # 3. clean rows: the video follows the true actions and ignores the policy's noisy ones
+    _, hc, fc = run(on, clean=T)
+    _, hn, fn = run(on, clean=T, x=x + 1)
+    assert torch.equal(hc, hn) and torch.equal(fc, fn)
+    _, hd, _ = run(on, clean=T, bb=b9)
+    assert torch.equal(hd[:, :N], hc[:, :N]) and all(not torch.equal(hd[r, N:], hc[r, N:]) for r in range(B))
+    # 4. blind rows: every key and value after the last picture token replaced: the video does not move
+    img = on.picture_mask(b)
+    ctx, _ = _ctx(on, b)
+    ctx2 = dict(ctx, kv=[tuple(torch.where(img[:, :, None, None], t, torch.randn_like(t)) for t in kv) for kv in ctx["kv"]])
+    blind = torch.tensor([True, False, True])
+    _, h1, _ = run(on, ctx=ctx, clean=T, blind=blind)
+    v2, h2, _ = run(on, ctx=ctx2, clean=T, blind=blind)
+    assert torch.equal(h1[0], h2[0]) and torch.equal(h1[2], h2[2]) and not torch.equal(h1[1, N:], h2[1, N:])
+    assert torch.equal(h1[1, :N], h2[1, :N]) and not torch.equal(v2, va)        # the clean frame reads no text at all
+    # the pictures come first and the LM is causal: another instruction leaves their keys and values alone
+    ids = torch.where(img | (b["kind"] != V.KIND_TEXT), b["ids"], (b["ids"] + 17) % 1000)
+    (_, k1), (_, k2) = _ctx(on, b), _ctx(on, dict(b, ids=ids))
+    assert all(torch.equal(s[img], t[img]) for q1, q2 in zip(k1, k2) for s, t in zip(q1, q2))
+    # 5. a padded step of the true chunk reaches nothing
+    pad = ~b["action_valid"]
+    bp = dict(b, actions=torch.where(pad[..., None], b["actions"] + 5, b["actions"]))
+    assert bool(pad.any()) and torch.equal(run(on, clean=T, bb=bp)[1], hc)
+    # 6. run time gives the training pass's actions
+    alone = on.action_velocity(_ctx(on, b)[0], x, tau, b)
+    assert float((alone - va).abs().max()) < 1e-5
+    return dict(copy_vs_before=same)
+
+
+def test_clean_action_loss():
+    p, raws = prompter(), latent_rows()
+    b = W.collate([W.v2_example(p, r, S_LAT, None) for r in raws])
+    def go(m, bb=b, teacher=True):
+        t = V.EmaTeacher(m) if teacher else None
+        return W.Trainer(m, S_LAT).robot_loss(bb, torch.Generator().manual_seed(1), 0, video_gen=torch.Generator().manual_seed(3),
+                                              teacher=t)
+    # the flow, FAST and value terms keep every sample and every bit; only the video terms move
+    a, c = go(clean_model(0.0, 1e-9)), go(clean_model(1.0, 1.0))
+    for k in ("flow_sum", "flow_n", "fast_sum", "value_sum"):
+        assert float(a[k]) == float(c[k]), k
+    assert float(a["video_sum"]) != float(c["video_sum"]) and float(a["video_n"]) == float(c["video_n"])
+    assert float(c["video_bin_n"][1:].sum()) == 0            # clean samples are logged at tau 0
+    # the video and self-flow losses reach action_in, never the LM; the flow loss is not in them
+    m = clean_model(1.0, 1.0)
+    o = go(m)
+    (o["video_sum"] + o["selfflow_sum"]).backward()
+    g = grads(m)
+    assert float(m.expert.action_in.weight.grad.abs().sum()) > 0 and not any(g[k] for k in ("lm", "vision", "projector", "value")), g
+    # a sample without any real action (human video) is never clean nor blind
+    h = dict(b, action_valid=torch.zeros_like(b["action_valid"]), action_mask=torch.zeros_like(b["action_mask"]))
+    d = m.video_draws(h, torch.Generator().manual_seed(3))
+    assert not d["clean"].any() and not d["blind"].any()
+    with torch.no_grad():
+        assert float(go(m, h)["video_sum"]) == float(go(m, dict(h, actions=h["actions"] + 3))["video_sum"])
+    # the shares
+    big = {k: (v[:1].expand(4000, *v.shape[1:]) if torch.is_tensor(v) else v) for k, v in b.items()}
+    big["latents"] = torch.zeros(4000, 3, 16, 32, 32)
+    s = clean_model(0.5, 0.5).video_draws(big, torch.Generator().manual_seed(0))
+    share = float(s["clean"].float().mean()), float(s["blind"].float().mean())
+    assert abs(share[0] - .5) < .03 and abs(share[1] - .25) < .03 and not (s["blind"] & ~s["clean"]).any(), share
+    return dict(shares=share)
+
+
+def test_packed_video():
+    """--pack with the video tokens' own copy of the actions (--video-clean-actions, --video-blind-text) and the ViT
+    head's text embeddings: every loss, count and gradient of the padded run up to rounding, whether every sample runs
+    the video tokens (as on several GPUs) or only those with latents, recomputed and compiled (--fuse) too. The compiled
+    layers then serve the passes without the copy: validation of the video and the actions alone."""
+    import fast_lm as FL
+    p, raws = prompter(), latent_rows() * 2
+    g = np.random.default_rng(4)
+    modes, ex = ("full", "none", "subtask", "none", "full", "subtask"), []
+    for k, r in enumerate(raws):
+        r = dict(r, text_emb=g.normal(0, 1, 768).astype(np.float32), has_text=k != 1)
+        ex.append(W.v2_example(p, r, S_LAT, None, mode=modes[k]))
+    b = W.collate(ex)
+    n = b["attn"].sum(1)
+    assert len(set(n.tolist())) > 2 and "text_emb" in b and b["has_text"].tolist() == [k != 1 for k in range(6)]
+    seed = 2
+    d = clean_model(0.5, 0.5).video_draws(b, torch.Generator().manual_seed(seed), dual=True)
+    kinds = set(zip(d["clean"].tolist(), d["blind"].tolist()))
+    assert kinds == {(False, False), (True, False), (True, True)}, kinds       # noisy, clean, clean without text
+    worst, diff, evals = 0.0, 0.0, {}
+
+    def go(uniform, how):
+        m = clean_model(0.5, 0.5)
+        m.uniform_video = uniform
+        if how == "compiled":
+            FL.turn_on_compile()
+        if how in ("recomputed", "compiled"):
+            m.train()
+            V.enable_checkpointing(m)
+            m.expert.checkpoint = True
+        bb = dict(b, **(V.host_parts(b) if how != "padded" else {}))
+        copies, tokens = [], m.video.tokens
+        m.video.tokens = lambda *a, **k: (copies.append(k.get("copy")), tokens(*a, **k))[1]
+        o = W.Trainer(m, S_LAT, quality_start=0).robot_loss(bb, torch.Generator().manual_seed(1), 5, video_gen=torch.Generator().manual_seed(seed),
+                                                            teacher=V.EmaTeacher(m), vit_text=True)
+        del m.video.tokens
+        assert any(c is not None and bool(c["blind"].any()) for c in copies)
+        sum(o[k] for k in ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum")).backward()
+        grad = {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}
+        if uniform and how in ("padded", "compiled"):       # the same layers without the copy, in the shapes of validation
+            with torch.no_grad():
+                sub = V._rows(b, b["has_video"].nonzero().squeeze(1))
+                ctx, _ = _ctx(m, b)
+                evals[how] = [m.expert(V._ctx_rows(ctx, b["has_video"].nonzero().squeeze(1)), sub["actions"], torch.full((4,), .5), sub["state"],
+                                       sub["act_pos"], m.lm.rope, act_keys=sub["action_valid"],
+                                       video=m.video_inputs(sub, m.video_draws(sub, torch.Generator().manual_seed(7)), torch.full((4,), .5)))[1]["video_h"],
+                              m.action_velocity(ctx, b["actions"], torch.full((6,), .5), b)]
+        return V.numbers(o), grad
+
+    try:
+        for uniform in (True, False):
+            o0, g0 = go(uniform, "padded")
+            assert o0["video_n"] and o0["selfflow_sum"] and o0["fast_n"] and o0["reason_n"]
+            top = max(float(x.abs().max()) for x in g0.values())
+            for how in ("packed", "recomputed", "compiled"):
+                o1, g1 = go(uniform, how)
+                assert set(o0) - {"h_state"} == set(o1) - {"h_state"} and set(g0) == set(g1)
+                for k in o0:
+                    x, y = (np.atleast_1d(np.asarray(o[k], np.float64)) for o in (o0, o1))
+                    worst = max(worst, float((np.abs(x - y) / np.maximum(np.abs(x), 1e-3)).max()))
+                diff = max(diff, *(float((g1[k] - g0[k]).abs().max()) / top for k in g0))
+        assert FL.expert_layer in FL.COMPILED and any(k[0][4] == 16 for k in FL.COMPILED[FL.expert_layer])       # 8 actions + 8 copies come first
+        served = max(float((x - y).abs().max()) for x, y in zip(evals["padded"], evals["compiled"]))
+    finally:
+        FL.COMPILED.clear()
+    assert worst < 1e-4 and diff < 1e-5 and served < 1e-4, (worst, diff, served)
+    return dict(worst_loss=worst, worst_grad=diff, without_copy=served)
+
+
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
@@ -3413,6 +3581,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
+         test_clean_action_mask, test_clean_action_loss, test_packed_video,
          test_v1_unchanged]
 
 

@@ -733,7 +733,8 @@ def validate_video(vla, loader_, device, amp):
     n, nf = max(acc.get("video_n", 0), 1), max(acc.get("frames_n", 0), 1)
     return dict(video=acc["video"] / n, video_clean_actions=acc["video_clean_actions"] / n,
                 video_noise_actions=acc["video_noise_actions"] / n, x0_mse=acc["x0_sum"] / nf,
-                copy_current_mse=acc["copy_sum"] / nf, frames=int(nf))
+                copy_current_mse=acc["copy_sum"] / nf, frames=int(nf),
+                **{"video_" + k: acc[k] / max(acc["moving_n"], 1) for k in ("moving_clean", "moving_noise", "moving_other")})
 
 
 def latent_stats(cache, n, seed):
@@ -955,6 +956,11 @@ def parse_args(argv=None):
     wg.add_argument("--action-latent", type=int, default=None, choices=[0, 1],
                     help="1: the action tokens read the clean latent of the current frame, never a noisy or future one "
                          "(V2.md, section 5g; default 1 with --recipe v2 and video on every robot, else 0)")
+    wg.add_argument("--video-clean-actions", type=float, default=None,
+                    help="share of video samples whose video tokens read the true actions instead of the noisy ones "
+                         "(default 0.5 with --action-latent 1, else 0)")
+    wg.add_argument("--video-blind-text", type=float, default=None,
+                    help="share of those whose video tokens see neither the instruction nor any text (default 0.5, same)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
     ug = ap.add_argument_group("run v2's upgrades of 24 Dec (V2.md, section 5d; each off outside --recipe v2, "
@@ -1077,6 +1083,9 @@ def parse_args(argv=None):
     if a.action_latent and not can:
         ap.error("--action-latent 1 needs a run-v2 stage 2b with --video, its clean current-frame tokens (no "
                  "--no-video-context) and, with a v2 loader, --video-all 1")
+    for k in ("video_clean_actions", "video_blind_text"):
+        if getattr(a, k) is None:
+            setattr(a, k, 0.5 if a.action_latent else 0.0)
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
         ap.error("the v2 flags belong to stage 2b")
     if a.pack is None:
@@ -1280,14 +1289,16 @@ def vit_text_report(*mixes, smoke=False) -> str:
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
-              "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent"):
+              "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
+              "video_clean_actions", "video_blind_text"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
         # Nor (before 24 Dec) an expert width: it had the default one; nor action_latent: it was off.
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
-                               "action_negatives": 0.0, "frame_importance": False, "action_latent": 0}.get(k, getattr(a, k)))
+                               "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
+                               "video_clean_actions": 0.0, "video_blind_text": 0.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     if float(was_args.get("cooldown_frac") or 0.0) != float(a.cooldown_frac):
@@ -1750,11 +1761,17 @@ def train(a, dist):
                  f"model at step {a.freeze_steps}; then their learning rates rise. Image-text examples come in on {every} "
                  f"at a loss weight of {a.text_weight:g}.{vit} The learning-rate chart shows the language model's rate.")
         if a.video:
+            ahead = (1, 2)
+            if a.v2_data != "bridge" and hasattr(src, "quality_problems"):      # the v2 loader's own targets
+                from load_options import LoadOptions
+                ahead = LoadOptions.from_env().video_seconds
             notes += (" Video prediction (π1, section 3.3): in the same pass the action expert also predicts the Wan 2.1 "
-                      "latents of the frames 1 and 2 seconds ahead, by flow matching, at a loss weight of "
+                      f"latents of the frames {' and '.join(f'{x:g}' for x in ahead)} seconds ahead, by flow matching, at a loss weight of "
                       f"{a.video_weight:g}. Video tokens see the action tokens, never the other way round, so the robot "
                       + ("runs without them; the actions read only the clean latent of the current frame. "
-                         if a.action_latent else "runs without them. ") + "Everything else is the plain stage-2b run, step for step.")
+                         if a.action_latent else "runs without them. ")
+                      + (f"On {a.video_clean_actions:.0%} of the samples the video tokens read the true actions, not the noisy ones. "
+                         if a.video_clean_actions else "") + "Everything else is the plain stage-2b run, step for step.")
     if a.overfit:
         data_text = f"{a.overfit} fixed examples (an overfitting check)"
     log = MG.Quiet() if not dist.main else RunLogger(page_out, a.run_id, a.steps, publish=not a.no_publish, publish_every_hours=a.publish_every_min / 60, info={

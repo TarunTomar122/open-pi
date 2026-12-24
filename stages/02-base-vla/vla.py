@@ -416,29 +416,45 @@ class ActionExpert(nn.Module):
         B, A = x.shape[:2]
         rm = ctx["read_mask"]
         pos = act_pos
+        cp = (video or {}).get("copy")       # the actions as the video tokens see them (--video-clean-actions)
+        if cp is not None:
+            t2 = S1.time_embedding(cp["tau"], self.width).to(a.dtype)[:, None].expand(-1, A, -1)
+            x2 = self.action_time(torch.cat([self.action_in(cp["x"]), t2], dim=-1)) + self.state_in(state)[:, None]
+            x, pos = torch.cat([x, x2], dim=1), torch.cat([act_pos, act_pos], dim=1)
+        V0 = x.shape[1]                      # the first video row: A, or 2A with the copy
         if video is not None:
             x = torch.cat([x, video["x"].to(x.dtype)], dim=1)
-            pos = torch.cat([act_pos, video["pos"]], dim=1)
+            pos = torch.cat([pos, video["pos"]], dim=1)
         cos, sin = rope(x, pos)
         T = x.shape[1]
         # True = may look. Action tokens see the LM prefix (never FAST tokens or padding) and
         # every action token (bidirectional), never a video token (but the clean ones, below). Video
         # tokens see the prefix, the action tokens and every video token.
         own = torch.ones(T, T, dtype=torch.bool, device=x.device)
-        own[:A, A:] = False
+        own[:V0, V0:] = False
+        if cp is not None:                   # the two action streams never meet; the video reads the copy only
+            own[:A, A:V0] = own[A:, :A] = False
         C = (video or {}).get("n_clean", 0)
         if C:
-            own[:A, A:A + C] = True          # actions -> the clean current frame
-            own[A:A + C, :A] = False         # the clean frame -> neither the actions
-            own[A:A + C, A + C:] = False     # nor a noisy frame (no two-step route to the actions)
+            own[:V0, V0:V0 + C] = True       # actions (and their copy) -> the clean current frame
+            own[V0:V0 + C, :V0] = False      # the clean frame -> neither the actions
+            own[V0:V0 + C, V0 + C:] = False  # nor a noisy frame (no two-step route to the actions)
         own = own.expand(B, 1, T, T)
         if C and video.get("clean_ok") is not None:      # a sample without a latent: its zeros stay hidden
             own = own.clone()
-            own[:, :, :A, A:A + C] &= video["clean_ok"].to(own.device, torch.bool)[:, None, None, None]
+            own[:, :, :V0, V0:V0 + C] &= video["clean_ok"].to(own.device, torch.bool)[:, None, None, None]
         if act_keys is not None:
-            cols = torch.cat([act_keys.to(x.device, torch.bool), act_keys.new_ones(B, T - A, dtype=torch.bool)], 1)
+            ak = act_keys.to(x.device, torch.bool)
+            cols = torch.cat([ak] * (V0 // A) + [ak.new_ones(B, T - V0)], 1)
             own = own & cols[:, None, None, :]
-        mask = torch.cat([rm[:, None, None, :].expand(B, 1, T, rm.shape[1]), own], dim=-1)
+        pre = rm[:, None, None, :].expand(B, 1, T, rm.shape[1])
+        img = (video or {}).get("img")       # [B, L] the prefix up to its last picture token: no word, no state
+        if img is not None:
+            pre = pre.clone()
+            pre[:, :, V0:V0 + C] &= img[:, None, None]       # the clean frame never reads the task (C = 0: no row)
+            if cp is not None:                                # blind samples: nor do the copy and the video
+                pre[:, :, A:] &= (img | ~cp["blind"][:, None])[:, None, None]
+        mask = torch.cat([pre, own], dim=-1)
         keep, feats = (video or {}).get("keep", ()), {}
         stop = (video or {}).get("stop_after", len(self.layers))
         for i, (layer, (k, v)) in enumerate(zip(self.layers, ctx["kv"])):
@@ -454,13 +470,13 @@ class ActionExpert(nn.Module):
             else:
                 x = layer(x, k, v, cos, sin, mask, mod, lr)
             if i + 1 in keep:
-                feats[i + 1] = x[:, A:]
+                feats[i + 1] = x[:, V0:]
         if video is None:
             return self.action_out(self.norm(x))
         if stop < len(self.layers):
             return None, dict(feats=feats)
         h = video["mod"](len(self.layers))(self.norm(x), 0)
-        return self.action_out(h[:, :A]), dict(video_h=h[:, A:], feats=feats)
+        return self.action_out(h[:, :A]), dict(video_h=h[:, V0:], feats=feats)
 
 
 # ---------- Video prediction in the action expert (stage 3; pi-1, section 3.3) ----------
@@ -515,8 +531,11 @@ class VideoParts(nn.Module):
     """
 
     def __init__(self, width, n_layers, context=True, action_adarms=False, shift=3.0, mask_ratio=0.1,
-                 action_latent=False):
+                 action_latent=False, clean_p=0.0, blind_p=0.0):
         super().__init__()
+        if clean_p and action_adarms:
+            raise ValueError("--video-clean-actions with --action-adarms is not built")
+        self.clean_p, self.blind_p = float(clean_p), float(blind_p)
         if action_latent and not context:
             raise ValueError("action_latent needs the clean current-frame tokens (not --no-video-context)")
         self.action_latent = bool(action_latent)      # the action tokens read the clean tokens (V2.md, section 5g)
@@ -547,7 +566,8 @@ class VideoParts(nn.Module):
         sh = (1,) * (z.dim() - 3) + (LAT_C, 1, 1)
         return (z.float() - self.lat_mean.view(sh)) / self.lat_std.view(sh)
 
-    def tokens(self, z_ctx, z_noisy, tau_seg, seg, act_pos, keep=(), stop_after=None, offsets=None, clean_ok=None):
+    def tokens(self, z_ctx, z_noisy, tau_seg, seg, act_pos, keep=(), stop_after=None, offsets=None, clean_ok=None,
+               copy=None, img=None):
         """The video part of the expert's sequence.
         z_ctx [B, 16, 32, 32] the clean current frame (or None); z_noisy [B, F, 16, 32, 32];
         tau_seg [B, 4] the time of each segment; seg [B, rows] the segment of each modulated row
@@ -573,7 +593,7 @@ class VideoParts(nn.Module):
         temb = S1.time_embedding(tau_seg.reshape(-1), self.width).to(self.time_proj[0].weight.dtype)
         base = self.time_proj(temb).view(B, tau_seg.shape[1], 6, self.width)
         A = act_pos.shape[1]
-        start = 0 if self.action_adarms else A
+        start = 0 if self.action_adarms else A * (1 if copy is None else 2)
         idx = seg[:, :, None, None].expand(-1, -1, 2, self.width)
 
         def mod(i):
@@ -591,7 +611,7 @@ class VideoParts(nn.Module):
                 apply.parts = (lay, off, idx, start)       # the same as tensors, for fast_lm.expert_layer
             return apply
 
-        out = dict(x=x, pos=pos, mod=mod, keep=tuple(keep))
+        out = dict(x=x, pos=pos, mod=mod, keep=tuple(keep), copy=copy, img=img)
         if self.action_latent and z_ctx is not None:
             out.update(n_clean=N_PER_FRAME, clean_ok=clean_ok)
         if stop_after is not None:
@@ -910,10 +930,15 @@ class VLA(nn.Module):
         Returns the action velocity and the video terms (and the self-flow term with a teacher)."""
         x_tau = mask_dims(x_tau, b)
         vd = self.video_draws(b, video_gen, dual=teacher is not None)
+        tau_v = tau
+        if self.video.clean_p > 0:           # the video tokens' own copy of the actions: clean, or as noisy as the policy's
+            tau_v = torch.where(vd["clean"], torch.zeros_like(tau), tau)
+            vd["copy"] = dict(x=mask_dims(torch.where(vd["clean"][:, None, None], b["actions"].to(x_tau.dtype), x_tau), b),
+                              tau=tau_v, blind=vd["blind"])
         vid = self.video_inputs(b, vd, tau, keep=(self.video.student_layer,) if teacher is not None else ())
         v, extra = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid,
                                act_keys=b.get("action_valid"))
-        vl = self.video_loss(extra, vd, tau)
+        vl = self.video_loss(extra, vd, tau_v)
         vl.pop("video_pred")
         if teacher is not None:
             vl["selfflow_sum"] = self.self_flow(teacher, kv, b, vd, tau, x_tau, extra)
@@ -939,7 +964,16 @@ class VLA(nn.Module):
         rows = [torch.full((B, A), SEG_ACTION, dtype=torch.long, device=tau.device)] if self.video.action_adarms else []
         rows.append(torch.full((B, N_PER_FRAME), SEG_CONTEXT, dtype=torch.long, device=tau.device))
         tau_seg = torch.stack([tau, tau.new_zeros(B), tau, tau], 1)       # the last two segments have no row
-        return self.video.tokens(z, None, tau_seg, torch.cat(rows, 1), b["act_pos"], clean_ok=self.clean_ok(b))
+        return self.video.tokens(z, None, tau_seg, torch.cat(rows, 1), b["act_pos"], clean_ok=self.clean_ok(b),
+                                 img=self.picture_mask(b))
+
+    def picture_mask(self, b):
+        """[B, L] the prefix up to the last picture token (causal, so its keys and values hold no word of the
+        task and no state); None unless --video-blind-text."""
+        if not self.video.blind_p:
+            return None
+        is_img = (b["kind"] == KIND_IMAGE).long()
+        return is_img.flip(1).cummax(1).values.flip(1).bool() & b["read_mask"].bool()
 
     # -- stage 3: the video part of the expert's pass
     def action_mods(self, tau, b):
@@ -968,7 +1002,13 @@ class VLA(nn.Module):
         tau_px = unpatchify(tau_tok[:, :, None].expand(-1, -1, PATCH_DIM), Fr)    # each token's time on its patch
         x_noisy = tau_px * noise + (1 - tau_px) * x
         vv = b.get("video_valid")       # [B, F]: False for a target past the episode's end (v2); None: all count
-        return dict(ctx=z[:, 0] if self.video.context else None, x=x, noise=noise, t=t, s=s, second=second,
+        cb = {}
+        if self.video.clean_p > 0:           # last, so clean_p = 0 leaves every other draw as it was
+            u = up(torch.rand(2, B, generator=gen), dev)
+            real = b["action_valid"].any(1).to(dev) if "action_valid" in b else torch.ones(B, dtype=torch.bool, device=dev)
+            clean = (u[0] < self.video.clean_p) & real       # human video has no action: it keeps its text
+            cb = dict(clean=clean, blind=clean & (u[1] < self.video.blind_p))
+        return dict(cb, ctx=z[:, 0] if self.video.context else None, x=x, noise=noise, t=t, s=s, second=second,
                     x_noisy=x_noisy, has=b["has_video"].to(dev).float(),
                     valid=None if vv is None else vv.to(dev).float(), **({"host": True} if "host" in b else {}))
 
@@ -984,7 +1024,8 @@ class VLA(nn.Module):
         rows.append(torch.where(second, SEG_S, SEG_T).long())
         return parts.tokens(vd["ctx"], vd["x_noisy"] if x_noisy is None else x_noisy, tau_seg, torch.cat(rows, 1),
                             b["act_pos"], keep=keep, stop_after=stop_after, offsets=b.get("video_offsets"),
-                            clean_ok=self.clean_ok(b) if parts.action_latent else None)
+                            clean_ok=self.clean_ok(b) if parts.action_latent else None,
+                            copy=vd.get("copy"), img=self.picture_mask(b))
 
     def video_target_rows(self, h, vd):
         """The rows of the predicted frames (not the clean context frame)."""
@@ -1074,6 +1115,21 @@ class VLA(nn.Module):
                 out["copy_sum"] = (((z_now - vd["x"]) ** 2).flatten(2).mean(-1) * has).sum()
                 out["frames_n"] = (float(vd["has"].sum()) * vd["x"].shape[1] if vd.get("valid") is None
                                    else float(has.sum()))
+        # The sharp check: nearly pure video noise (0.95), only the fifth of the tokens that change most, and
+        # a third arm with another sample's true actions (one robot per batch: the Bridge validation frames)
+        hi = self.video_draws(b, gen, tau_t=torch.full((B,), 0.95, device=actions.device))
+        change = (patchify(hi["x"]) - patchify(self.video.normalise(b["latents"])[:, :1]).repeat(1, hi["x"].shape[1], 1)).pow(2).mean(-1)
+        w = (change >= change.quantile(0.8, dim=1, keepdim=True)).float() * hi["has"][:, None]
+        tw = self.video_token_weight(hi)
+        w = w if tw is None else w * tw
+        zero = torch.zeros_like(tau)
+        for name, x_a, ta in (("clean", actions, zero), ("noise", noise, zero + 1), ("other", actions.roll(1, 0), zero)):
+            _, extra = self.expert(ctx, x_a, ta, b["state"], b["act_pos"], self.lm.rope,
+                                   video=self.video_inputs(b, hi, ta), act_keys=b.get("action_valid"))
+            pred = self.video.video_out(self.video_target_rows(extra["video_h"], hi)).float()
+            err = (pred - patchify(hi["noise"] - hi["x"])).pow(2).mean(-1)
+            out["moving_" + name] = (err * w).sum()
+        out["moving_n"] = float(w.sum())
         return out
 
     # -- run time
@@ -1166,7 +1222,7 @@ def chosen(h, b, name):
 
 
 KIND_TEXT, KIND_IMAGE, KIND_STATE, KIND_FAST, KIND_PAD = 0, 1, 2, 3, 4
-_ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask", "action_dim_mask",
+_ROW_KEYS = ("kind", "state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask", "action_dim_mask",
              "action_valid", "video_valid", "video_offsets", "has_clean")
 
 
@@ -1407,6 +1463,7 @@ def video_settings(a):
         return None
     return dict(context=not a.get("no_video_context", False), action_adarms=bool(a.get("action_adarms", False)),
                 shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1),
+                clean_p=a.get("video_clean_actions") or 0.0, blind_p=a.get("video_blind_text") or 0.0,
                 action_latent=bool(a.get("action_latent")))      # missing (before 24 Dec): the actions read no latent
 
 

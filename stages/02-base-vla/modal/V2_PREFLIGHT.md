@@ -118,6 +118,15 @@ Python loops over samples are left in the perturbed-action negatives (2 to 3 ms)
 
 The losses, the draws and the gradients do not change beyond rounding. `test_v2.py::test_packed_lm` compares every loss, count and gradient of a mixed batch between the old path, the new one, the new one with recomputation and the compiled one. `test_v2_old_behaviour` still matches the old code bit for bit with `--pack 0`. `test_multigpu.py` passes with the experts as one unit.
 
+### Merged since the measurements
+
+`v2-preflight` now also holds two changes that the runs above did not have:
+
+- **Text embeddings for every source** (`stages/06-v2-data/text_embed.py`), and the image-text loss weight of 0.3.
+- **Clean actions for the video tokens** (`--video-clean-actions 0.5`, `--video-blind-text 0.5`; [V2.md](../V2.md), section 5h), with video targets 0.8 and 1.6 s ahead.
+
+Both work with `--pack` and `--fuse`: `test_v2.py::test_packed_video` gets the same losses, counts and gradients with and without them. The action expert now has 208 tokens per sample instead of 200, so the speeds and the memory above should change little, but they were not measured again.
+
 ### Tried and not used
 
 - **No recomputation in the action expert**: 14 GiB more, and the 2-GPU run came to the edge of its 80 GB. Keeping the activations of 10 LM layers as well ran out of memory.
@@ -129,7 +138,7 @@ A crash on one GPU used to hang the whole job, because closing the process group
 
 - `--recipe v2` turns all of this on. `--pack 0` is the old path.
 - The loader has to give about 101 robot samples a second now (256 per 2.54 s). It gave 640 with 24 workers from local disk, and the slowest GPU waited 0.05 s a step.
-- The stored mix cache and read pack were made again for this code and for `--steps 300`.
+- The stored mix cache and read pack were made for the code before the merge above. The loader has changed since (text embeddings, other target frames), so both must be made again before the next run.
 - Not measured: the speed over hours, and compiled versions for rare batch shapes that 300 steps did not meet.
 
 ## Serving on 1 x H100
