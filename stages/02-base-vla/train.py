@@ -228,10 +228,11 @@ DEFAULTS = {
 # the same shares per robot with fewer failures and more reasoning and wrist views (V2.md, section 5e).
 # One image-text example for every 4 robot samples (--text-ratio 0.25: a batch on every 4th step) from the mix
 # with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
+# Its loss weighs 0.3 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/4 of v1's.
 # The quality token stays at q = 0 until step 3,000, so the value expert has 3,000 steps to settle
 # before q means anything (the LM reaches its full rate at step 500).
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
-                  "2b": dict(DEFAULTS["pi1"]["2b"], text_ratio=0.25, text_every=None, mix="2b-v2", history=5,
+                  "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.25, text_every=None, mix="2b-v2", history=5,
                              history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
@@ -861,7 +862,7 @@ def parse_args(argv=None):
     ap.add_argument("--fetch", action="store_true", help="download the pinned weights and tokenizer (and the FAST code), "
                     "then stop; for a login node with internet before jobs on nodes without it")
     ap.add_argument("--high-text-weight", action="store_true",
-                    help="2b: image-text loss weight 0.3 instead of 0.1, for when the gate scores drop by more than 5 points")
+                    help="2b: image-text loss weight 0.3 instead of 0.1 (--recipe v2 has 0.3 already), for when the gate scores drop by more than 5 points")
     ap.add_argument("--seed", type=int, default=0)
     vg = ap.add_argument_group("video prediction (stage 2b with --video; stage 3 of the plan)")
     vg.add_argument("--video", action="store_true", help="2b: also predict future Wan 2.1 latents in the action expert")
@@ -1246,14 +1247,25 @@ def cooldown_start(a) -> int | None:
     return int(round(a.steps * (1 - a.cooldown_frac))) if a.cooldown_frac > 0 and a.steps and not a.overfit else None
 
 
-def vit_text_report(*mixes) -> str:
+def vit_text_report(*mixes, smoke=False) -> str:
     """For --vit-head-text: which sources of the robot mixes give the ViT head their instruction's cached embedding, and
-    their share of the draws. SystemExit if Bridge is in a mix without its embeddings: the loader dropped them."""
+    their share of the draws. SystemExit if a source that has instructions came without its embeddings, or (a v2 store)
+    without a row for one of its texts: the loader dropped them. --smoke only warns about missing rows, in the loader."""
+    def texts(name, s):      # the instructions of a source; Bridge always has some
+        f = getattr(s, "f", None)
+        if hasattr(f, "instructions"):
+            from v2_frames import shown_texts
+            return shown_texts(f.instructions.values(), getattr(f, "paraphrases", None))
+        return ["(Bridge's)"] if name.split("+")[0] == "bridge" else []
     lines = []
     for mix in mixes:
         names, sets = getattr(mix, "names", ["bridge"]), getattr(mix, "sets", [mix])
         has = [n for n, s in zip(names, sets) if getattr(getattr(s, "base", s), "text", None) is not None]
-        lost = [n for n in names if n.split("+")[0] == "bridge" and n not in has]
+        lost = [n for n, s in zip(names, sets) if n not in has and texts(n, s)]
+        for n, s in zip(names, sets):
+            row = getattr(getattr(s, "base", s), "text_row", None)
+            if n in has and row is not None and not smoke and any(t not in row for t in texts(n, s)):
+                lost.append(n)
         if lost:
             raise SystemExit(f"--vit-head-text: {', '.join(lost)} came from the loader without the cached instruction embeddings "
                              "(meta/text_siglip2_base.npy), so the ViT head would train on its null vector there. Hand them to "
@@ -1261,7 +1273,7 @@ def vit_text_report(*mixes) -> str:
         share = getattr(mix, "share", {"bridge": 1.0})
         rest = [n for n in names if n not in has]
         lines.append(f"cached embeddings on {', '.join(has) or 'no source'} ({100 * sum(share[n] for n in has):.1f}% of the draws)"
-                     + (f", the null vector on the {len(rest)} other sources, which have none" if rest else ""))
+                     + (f"; the null vector on {', '.join(rest)}, which have no instruction" if rest else ""))
     return "ViT head instruction: " + lines[0]
 
 
@@ -1527,14 +1539,15 @@ def train(a, dist):
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
         tf_ = BridgeFrames("train", root=a.data_root)
         train_codes = FC.load_checked(codes_dir, tf_, fast, "train", seed=a.seed) if codes_dir and a.v2_data == "bridge" else None
-        # The ViT head's instruction (--vit-head-text): Bridge frames get the cached SigLIP 2 text
-        # embedding as in v1, here or in the v2 loader (v2_frames.build_mix); a missing cache stops the run.
-        # The other sources have no such cache: their samples get the head's null vector (v2.collate).
+        # The ViT head's instruction (--vit-head-text): every sample gets the cached SigLIP 2 text embedding
+        # of its instruction, Bridge's here or in the v2 loader, the others' in the loader (v2_frames.build_mix).
+        # A cache that is missing or lacks an instruction stops the run. Only a source without any instruction
+        # gets the head's null vector (v2.collate).
         text_table = require_text_table(tf_, a.smoke) if a.vit_head_text and a.v2_data == "bridge" else None
         src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, cache, text=text_table)
         vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, cache, text=text_table)
         if a.vit_head_text:
-            print(vit_text_report(src, vsrc) + f"; text dropout {a.vit_text_dropout:g} in training", flush=True)
+            print(vit_text_report(src, vsrc, smoke=a.smoke) + f"; text dropout {a.vit_text_dropout:g} in training", flush=True)
         if hasattr(src, "quality_problems"):
             # The v2 loader's quality filters must all be on (load_options.py): stop here if one is off or
             # its file is missing. OPI_V2_RESEARCH_UNFILTERED=1 (research only) prints a loud warning instead.

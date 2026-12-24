@@ -70,6 +70,10 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             past the end); video_valid = future_valid
   latents, has_video, video_valid           video "zeros" (the earlier behaviour, --video-all 0):
                                             zeros and False (latents exist for Bridge only)
+  text_emb, has_text  float32 [768], bool   only with V2Source(text=...) (train.py --vit-head-text): the cached
+                                            SigLIP 2 embedding of the instruction as shown (this phrasing or
+                                            paraphrase), from the store's meta/text_siglip2_base.npy; zeros and
+                                            False without an instruction or under --vit-text-dropout
   source, episode, frame, index             bookkeeping
 Human video (role video_only: egodex, epic_kitchens, holoassist; human_video.py) keeps the format and trains the video loss
 only: state, actions and prev_action are zeros, every mask of them False, codes and value None, reason
@@ -474,6 +478,50 @@ def load_paraphrases(source: str) -> dict[str, list[str]]:
         print(f"{source}: WARNING no paraphrases at {path}: every draw keeps the original instruction", flush=True)
         return {}
     return {k: [t for t in v if t.strip()] for k, v in json.loads(path.read_text()).items() if v}
+
+
+# The ViT head's instruction embeddings of a store (text_embed.py): the same two files as Bridge's stage-0 cache
+# (p7_text.py), <store>/meta/text_siglip2_base.npy (float32 [rows, 768]) and .parquet (row, instruction).
+TEXT_TABLE = "text_siglip2_base"
+
+
+def shown_texts(instructions, paraphrases=None) -> list[str]:
+    """Every text a draw can show, sorted: all phrasings of these episodes (a list of lists) and the paraphrases
+    of each. Blank ones are left out: they have no embedding and take the ViT head's null vector."""
+    texts = {t for ts in instructions for t in ts or () if t and t.strip()}
+    return sorted(texts | {p for t in texts for p in (paraphrases or {}).get(t, ())})
+
+
+def require_text_rows(frames, smoke: bool = False):
+    """The cached instruction embeddings of a V2Frames for a run whose ViT head reads the instruction
+    (--vit-head-text): (float32 [n, 768], {text: row}) over the texts its draws can show, or None when it has no
+    instruction at all. SystemExit when the store has instructions but no table, or a text has no row (smoke: a
+    missing row only warns): the head would train on its null vector there and nothing would say so."""
+    texts = shown_texts(frames.instructions.values(), frames.paraphrases)
+    if not texts:
+        return None
+    npy, pqf = (frames.dir / "meta" / f"{TEXT_TABLE}.{x}" for x in ("npy", "parquet"))
+    fix = (f"Copy {TEXT_TABLE}.npy and .parquet there, or build them with stages/06-v2-data/text_embed.py --sources "
+           f"{frames.source}, or train without them (--no-vit-head-text)")
+    if not npy.exists() or not pqf.exists():
+        raise SystemExit(f"--vit-head-text: {frames.source} needs its cached instruction embeddings and {npy.parent} does not "
+                         f"have them ({TEXT_TABLE}.npy and .parquet). {fix}")
+    table, t = np.load(npy, mmap_mode="r"), pq.read_table(pqf, columns=["row", "instruction"])
+    if table.ndim != 2 or table.shape[1] != 768 or len(table) != len(t):
+        raise SystemExit(f"--vit-head-text: {npy} is {table.shape} for {len(t)} instructions, not one row of 768 each. {fix}")
+    row = dict(zip(t["instruction"].to_pylist(), t["row"].to_pylist()))
+    have = [x for x in texts if 0 <= row.get(x, -1) < len(table)]
+    if len(have) < len(texts):
+        none = sorted(set(texts) - set(have))
+        msg = (f"--vit-head-text: {len(none):,} of {frames.source}'s {len(texts):,} instructions have no cached embedding in "
+               f"{npy.parent}, e.g. {none[0]!r}")
+        if not smoke:
+            raise SystemExit(f"{msg}. {fix}")
+        print(f"WARNING {msg}; their samples get the null vector (--smoke)", flush=True)
+    emb = np.array(table[[row[x] for x in have]], np.float32).reshape(-1, 768)      # only the rows this split shows
+    if not np.isfinite(emb).all():
+        raise SystemExit(f"--vit-head-text: {npy} holds numbers that are not finite. {fix}")
+    return emb, {x: k for k, x in enumerate(have)}
 
 
 class V2Frames:
@@ -1176,14 +1224,19 @@ class V2Source:
     their rows still serve as past frames, and a partner that falls on one is -1).
     wrist (train.py --wrist 1): every sample says has_wrist, and a row with a wrist view gives
     wrist_image, the current wrist frame only, with colour jitter of its own draw and no crop
-    (wrist_aug); without it the samples are as before and no wrist frame is read."""
+    (wrist_aug); without it the samples are as before and no wrist frame is read.
+    text (train.py --vit-head-text): require_text_rows(frames); every sample then carries text_emb and
+    has_text, with the per-draw dropout of BridgeV2Source (text_dropout, text_seed)."""
 
     def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None, video: str = "zeros",
-                 past_end: str = "keep", latent_stats: bool = False, wrist: bool = False):
+                 past_end: str = "keep", latent_stats: bool = False, wrist: bool = False, text=None,
+                 text_dropout: float = 0.0, text_seed: int = 0):
         if video not in ("zeros", "frames"):
             raise ValueError(f"video={video!r}: use zeros or frames")
         self.f, self.augment, self.latents = frames, augment, latents
         self.video, self.past_end = video, past_end
+        self.text, self.text_row = text if text is not None else (None, {})
+        self.text_dropout, self.text_seed = float(text_dropout), int(text_seed)
         self.wrist = bool(wrist)
         self.wrist_augment = wrist_aug(augment) if self.wrist else None
         if self.wrist and frames.wrist_store is not None and frames.wrist_ok.any():
@@ -1294,6 +1347,12 @@ class V2Source:
             s["video_valid"] = s["future_valid"].copy()
         if f.no_video and "has_video" in s:
             s["has_video"] = False
+        if self.text is not None:
+            t = self.text_row.get(s["instruction"], -1)
+            has = t >= 0
+            if has and self.text_dropout > 0 and draw is not None:
+                has = bool(np.random.default_rng((self.text_seed, 5151, draw)).random() >= self.text_dropout)
+            s.update(text_emb=self.text[t] if has else np.zeros(self.text.shape[1], np.float32), has_text=has)
         return s
 
 
@@ -1816,8 +1875,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     as REASON_MIX says, each out of its source's own share (with_reasoning); the plain sources then carry no
     reasoning. An $OPI_V2_MIX that names a "+reason" view is used as given.
 
-    With args.vit_head_text, Bridge's samples carry the cached embedding of their instruction for the ViT head
-    (batches.require_text_table: a missing cache stops the run). The other sources have no such cache.
+    With args.vit_head_text, every source's samples carry the cached embedding of their instruction for the ViT head
+    (Bridge: batches.require_text_table; the others: require_text_rows). A source that has instructions and lacks the
+    cache, or a row of it, stops the run; one without any instruction gives none (the head's null vector).
 
     A weighted source that is not here (no store, or no loader for it in this checkout) is left out with a loud
     warning, and its share goes to its own group first (regroup)."""
@@ -1871,7 +1931,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                 fr = V2Frames(name, split, root=root, options=opts)
             except ValueError:                        # no episodes in this split (small test stores)
                 continue
+            text = require_text_rows(fr, getattr(args, "smoke", False)) if getattr(args, "vit_head_text", False) else None
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast,
+                                     text=text, text_seed=getattr(args, "seed", 0),
+                                     text_dropout=getattr(args, "vit_text_dropout", 0.0) if split == "train" else 0.0,
                                      video="frames" if getattr(args, "video_all", 0) else "zeros",
                                      past_end=opts.video_past_end,
                                      latent_stats=getattr(args, "latent_stats", "bridge") == "per_source",
