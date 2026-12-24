@@ -358,8 +358,14 @@
         cell.appendChild(plot); row.appendChild(cell);
         var tr = (ex.true || []).map(function (r, k) { return [k + 1, r[j]]; });
         var pr = (ex.pred || []).map(function (r, k) { return [k + 1, r[j]]; });
+        // A minimum y range per kind of motion, so a tiny gap is not blown up to fill the chart:
+        // gripper 0 to 1, positions ±0.04 m, angles ±0.15 rad. Larger values still widen it.
+        var ys = tr.concat(pr).map(function (p) { return p[1]; }).filter(isFinite);
+        var span = name === "gripper" ? [0, 1] : /^(x|y|z)$/.test(name) ? [-0.04, 0.04] : /^(roll|pitch|yaw)$/.test(name) ? [-0.15, 0.15] : null;
+        var yr = span && ys.length ? { yMin: Math.min(span[0], Math.min.apply(null, ys)), yMax: Math.max(span[1], Math.max.apply(null, ys)) } : {};
         drawers.push(function () {
           OpiChart.line(plot, {
+            yMin: yr.yMin, yMax: yr.yMax,
             height: 92, ml: 40, minW: 100, xMin: 1, xMax: 8, xTicks: [1, 8], xFmt: String, xName: "action step", xTipFmt: String, zero: false,
             label: name + ": recorded and predicted", series: [
               { name: "recorded", points: tr, color: C.truth, width: 1.5, dots: 2 },
