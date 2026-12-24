@@ -28,6 +28,9 @@ stores exactly as before. Only the standard library here.
                                 fit the video are left out, loose ones get half the draws, and a set
                                 whose default text ("grasp a lego block ...") fits is no longer dropped
                                 for it. Without it the loader warns on so100_v1 and _v2
+  OPI_V2_UNLABELLED=<0 ... 1>   the share of the rows drawn from episodes the store marks has_subtasks =
+                                false (yam_abc: nobody marked their mistakes); 0 leaves them out, the
+                                default 1 uses them all
 """
 from __future__ import annotations
 
@@ -71,6 +74,7 @@ class LoadOptions:
     video_past_end: str = "keep"          # keep | drop
     future_images: bool = False
     so100_sets: str = ""                  # so100_sets.py rules: "ivy" (the file in this folder) or a path
+    unlabelled: float = 1.0               # share of rows drawn of episodes without subtask labels (has_subtasks)
 
     @classmethod
     def from_env(cls) -> "LoadOptions":
@@ -84,6 +88,9 @@ class LoadOptions:
             raise ValueError(f"OPI_V2_FAST_STEPS={steps!r}: use chunk or valid")
         if past_end not in ("keep", "drop"):
             raise ValueError(f"OPI_V2_VIDEO_PAST_END={past_end!r}: use keep or drop")
+        unlabelled = float(e("OPI_V2_UNLABELLED") or 1)
+        if not 0 <= unlabelled <= 1:
+            raise ValueError(f"OPI_V2_UNLABELLED={unlabelled}: use a number from 0 to 1")
         idle = (e("OPI_V2_IDLE") or "").strip().lower()
         idle_v = 0.0 if idle in ("", "0", "off", "no") else (1.0 if idle in ("on", "yes", "true") else float(idle))
         return cls(calib=(e("OPI_V2_SO100_CALIB") or "").strip(), filter_dir=(e("OPI_V2_FILTER") or "").strip(),
@@ -91,7 +98,8 @@ class LoadOptions:
                    trim=_on("OPI_V2_TRIM"), tags=tags, fast_steps=steps, so100_relative=_on("OPI_V2_SO100_RELATIVE"),
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "1,2"), video_past_end=past_end,
-                   future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=(e("OPI_V2_SO100_SETS") or "").strip())
+                   future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=(e("OPI_V2_SO100_SETS") or "").strip(),
+                   unlabelled=unlabelled)
 
     def dropout_for(self, source: str) -> float:
         return float(self.state_dropout.get(source, self.state_dropout.get("*", 0.0)))

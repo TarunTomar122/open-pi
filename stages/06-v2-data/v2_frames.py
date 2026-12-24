@@ -586,6 +586,12 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(full)
             print(f"{source} ({split}): {100 * cut.mean():.1f}% of rows start a chunk that touches a segment marked as a "
                   "mistake and are not sampled", flush=True)
+        less = self._unlabelled(et)
+        if less is not None:
+            full = less if full is None else full & less
+            self.sample_rows = np.flatnonzero(full)
+            print(f"{source} ({split}): {100 * (1 - less.mean()):.1f}% of rows not sampled: episodes without subtask labels "
+                  f"count {self.opts.unlabelled:g}", flush=True)
         if self.opts.idle > 0 and self.role == "bc":      # a failure's idle stretch is what V should see
             still = self.still_chunks(self.opts.idle)
             self.sample_rows = np.flatnonzero(~still if full is None else ~still & full)
@@ -607,6 +613,21 @@ class V2Frames:
                 for a, b in zip(r[::2], r[1::2]):
                     cut[s: s + len(row)] |= (row > a - self.horizon) & (row < b)
         return cut if cut.any() else None
+
+    def _unlabelled(self, et):
+        """bool per row, or None (OPI_V2_UNLABELLED=1, or a store without has_subtasks): the rows to keep when
+        episodes without subtask labels count less. Of each such episode every fourth row, from each of the
+        four starts, stays or leaves together, so a kept row keeps its TD partner (VALUE_N = 4 rows on)."""
+        x = self.opts.unlabelled
+        if x >= 1 or "has_subtasks" not in et.column_names:
+            return None
+        keep = np.ones(len(self.ep), bool)
+        for e, src, has in zip(*(et[c].to_pylist() for c in ("episode", "src_episode", "has_subtasks"))):
+            if has is False:
+                s = self.ep_start[e]
+                row = self.stored_row[s: s + self.ep_len[e]]
+                keep[s: s + len(row)] = (np.random.default_rng((20261224, int(src))).random(VALUE_N) < x)[row % VALUE_N]
+        return keep
 
     def _filter_lists(self, et, split):
         """filter_v2.py's lists ($OPI_V2_FILTER): the episodes it marks keep=no leave (unless every
