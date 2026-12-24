@@ -33,6 +33,14 @@ sim_eval.actions_to_simpler thresholds it) or closed; the majority wins and a ti
 newest candidate. The same rule for both methods. (CogACT averages the 0 ... 1 opening with the
 weights above and thresholds the mean at 0.5; at alpha = 0.1 that is almost this vote.)
 
+Hysteresis (sim_client.py --gripper-hysteresis LO HI, off by default; with or without an ensemble):
+the gripper number is an opening, 0 closed ... 1 open, in the dataset, the policy's output and the
+simulator's state alike. Without hysteresis every step thresholds it at 0.5, so a value that hovers
+there opens and closes the gripper again and again. With it the gripper closes only below LO, opens
+only above HI and otherwise keeps its last state. The value it reads is the executed prediction's
+opening (no ensemble), the newest candidate's opening (gripper "newest"), or the share of the
+candidates that vote open (gripper "vote"). An episode starts from the opening the simulator reports.
+
 There is no "first action of each new chunk, unblended" mode: that is open-loop 1-step
 replanning, the known-bad baseline. The ensembler needs at least 2 candidates per step to blend
 (horizon >= 2 and query_every <= 4 for 8-action chunks).
@@ -76,7 +84,8 @@ def cosine_to_newest(arm: np.ndarray) -> np.ndarray:
 def blend(cands: np.ndarray, method: str, alpha: float | None = None, tau: float | None = None,
           gripper: str = "vote"):
     """One action [7] from the candidates [n, 7] for one step (oldest first, newest last), and
-    what was done: the arm weights over the candidates and, for vote, whether M won."""
+    what was done: the arm weights over the candidates, the opening the gripper decision reads
+    (gripper_value, for Hysteresis) and, for vote, whether M won."""
     cands = np.asarray(cands, np.float64)
     n = len(cands)
     cos = cosine_to_newest(cands[:, ARM])
@@ -96,12 +105,38 @@ def blend(cands: np.ndarray, method: str, alpha: float | None = None, tau: float
     opens = cands[:, 6] > 0.5
     k = int(opens.sum())
     out[6] = 1.0 if 2 * k > n else 0.0 if 2 * k < n else float(opens[-1])
+    info["gripper_value"] = k / n
     if gripper == "newest":      # no lag: a close or release acts on the step the newest chunk asks for it
         out[6] = float(opens[-1])
+        info["gripper_value"] = float(cands[-1, 6])
     elif gripper != "vote":
         raise ValueError(gripper)
     info["weights"] = w
     return out, info
+
+
+@dataclass
+class Hysteresis:
+    """The gripper's state over one episode: closes below lo, opens above hi, else stays as it is."""
+    lo: float
+    hi: float
+    open: bool = True
+
+    def __post_init__(self):
+        if not 0 < self.lo <= self.hi < 1:
+            raise ValueError(f"gripper hysteresis {self.lo:g} {self.hi:g}: needs 0 < LO <= HI < 1 (0 closed, 1 open)")
+
+    def reset(self, opening: float):
+        """Start from the measured opening (0 closed ... 1 open)."""
+        self.open = bool(opening > 0.5)
+
+    def step(self, value: float) -> float:
+        """The opening to execute for this step, 1.0 open or 0.0 closed."""
+        if value < self.lo:
+            self.open = False
+        elif value > self.hi:
+            self.open = True
+        return float(self.open)
 
 
 @dataclass

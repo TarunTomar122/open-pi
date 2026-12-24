@@ -10,7 +10,9 @@
 #   bash stages/02-base-vla/sim_eval.sh --ema CKPT                       # the EMA weights of train.py --eval-ema
 #   bash stages/02-base-vla/sim_eval.sh CKPT --suite practice --probe     # the stage-2b grasp probe (72 episodes)
 #   bash stages/02-base-vla/sim_eval.sh CKPT --suite practice --layouts 24 --seed 0   # practice dev layouts 1000-1023
+#   bash stages/02-base-vla/sim_eval.sh CKPT --center-crop 0.9            # the policy sees the middle 90% of the frame
 #
+# --center-crop goes to the server, wherever it stands after CKPT; every other argument to the client.
 # CKPT is a stage-2b (or stage-3) final.pt or ckpt/latest.pt, or random:<lm> for random weights.
 # --setup readies a fresh Linux machine with an NVIDIA GPU and internet (a cloud box or a Colab
 # runtime): it installs uv if missing, the Vulkan loader if missing (apt, as root), the simulator
@@ -28,6 +30,13 @@ while [ "${1:-}" = "--setup" ] || [ "${1:-}" = "--ema" ]; do
   shift
 done
 CKPT="${1:?usage: bash stages/02-base-vla/sim_eval.sh [--setup] [--ema] CKPT|random:LM [sim_client.py arguments]}"; shift
+CROP=(); REST=()
+while [ $# -gt 0 ]; do case "$1" in
+  --center-crop) CROP=(--center-crop "${2:?--center-crop needs a share of the area, e.g. 0.9}"); shift 2 ;;
+  --center-crop=*) CROP=(--center-crop "${1#*=}"); shift ;;
+  *) REST+=("$1"); shift ;;
+esac; done
+set -- ${REST[@]+"${REST[@]}"}
 export OPI_DATA="${OPI_DATA:-$HOME/open-pi-data}"
 PC=stages/00-set-the-table/pipeline-check
 STATS="$OPI_DATA/datasets/bridge_jpeg/meta/stats.json"
@@ -70,8 +79,9 @@ if [[ " $* " == *" --suite practice "* ]] && [ ! -f "$OPI_YCB_DIR/.sha256-ok" ];
 fi
 case "$CKPT" in
   random:*) SERVER_ARGS=(--random "${CKPT#random:}") ;;
-  *) [ -f "$CKPT" ] || { echo "checkpoint not found: $CKPT"; exit 2; }; SERVER_ARGS=(--ckpt "$CKPT" "${EMA[@]}") ;;
+  *) [ -f "$CKPT" ] || { echo "checkpoint not found: $CKPT"; exit 2; }; SERVER_ARGS=(--ckpt "$CKPT" ${EMA[@]+"${EMA[@]}"}) ;;
 esac
+SERVER_ARGS+=(${CROP[@]+"${CROP[@]}"})
 ID="${SLURM_JOB_ID:-$$}"
 PORT="${OPI_SIM_PORT:-$((20000 + ID % 20000))}"
 LOGS="outputs/stage2/sim-logs"; mkdir -p "$LOGS"

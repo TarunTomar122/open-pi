@@ -386,7 +386,8 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
     sim_eval.sh (its own policy server, port and simulator) with client_args + the variant's
     arguments, e.g. [["--ensemble", "adaptive"], ["--ensemble", "vote"]]. Each server holds 13.4 GiB
     of the L40S's 44.4, so two fit; the simulator draws on the CPU, and the two runs share the card.
-    Each variant needs its own output tag (a different --ensemble or suite gives one)."""
+    Each variant needs its own output tag (a different --ensemble, suite or inference option gives
+    one). sim_eval.sh hands a variant's --center-crop to its own server."""
     t0 = time.time()
     variants = variants or [[]]
     if len(variants) > MAX_VARIANTS or (page and len(variants) > 1):
@@ -461,6 +462,8 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
                          tasks={t: v["success"] for t, v in r["tasks"].items()},
                          successes={t: v["successes"] for t, v in r["tasks"].items()},
                          ensemble=r.get("ensemble", "none"), query_every=r.get("query_every"), alpha=r.get("alpha"),
+                         gripper_rule=r.get("gripper_rule"),
+                         **{k: r.get(k) for k in ("noise", "gripper_hysteresis", "center_crop", "max_steps")},
                          sim_minutes=round(r["wall_seconds"] / 60, 1), weights=r.get("weights"),
                          precision=r["server"]["precision"], step=r["checkpoint"]["step"], timing=r.get("timing"),
                          results=str(f.relative_to(SIM))))
@@ -477,13 +480,19 @@ from pathlib import Path
 mine, fresh, tag = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 step = int(tag[4:10])
 ENS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau", "gripper_rule")   # as sim_eval.same_ensemble
+OPT = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None}   # as sim_eval.OPTION_DEFAULTS
+def set_options(d):
+    return {k: d[k] for k, v in OPT.items() if d.get(k, v) != v}
 def same_ensemble(a, b):
+    if set_options(a) != set_options(b):
+        return False
     if a.get("ensemble", "none") == "none" and b.get("ensemble", "none") == "none":
         return True
     return all(a.get(k) == b.get(k) for k in ENS)
 summ = json.loads((mine / f"sim-eval-{tag}.json").read_text())
 mine_ens = {k: summ.get(k) for k in ENS} if summ.get("ensemble", "none") != "none" else {}
-# The clips (not those of an ensemble run, as sim_eval.update_run_page) and the summary of this eval.
+mine_ens.update(set_options(summ))
+# The clips (not those of a run with an ensemble or another option, as sim_eval.update_run_page) and the summary of this eval.
 shutil.copy2(mine / f"sim-eval-{tag}.json", fresh / f"sim-eval-{tag}.json")
 rollouts = []
 if not mine_ens:
@@ -651,6 +660,8 @@ def evaluate(ckpt: str, ema: bool = False, publish: bool = False, label: str = "
     path = got["path"]
     args = extra.split() if extra else []     # the client's defaults otherwise, as on the cluster
     vs = [v.split() for v in variants.split(";")] if variants else None
+    if publish and any(a.split("=")[0] == "--max-steps" for a in args):
+        raise SystemExit("--max-steps is not the official protocol: its results stay off the run page, so no --publish")
     if vs and publish:
         raise SystemExit("--variants runs stay in the volume: run the chosen setting alone with --publish")
     fn = run_eval.with_options(timeout=minutes * 60) if minutes else run_eval

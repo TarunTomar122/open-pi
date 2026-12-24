@@ -24,7 +24,13 @@ simulator side, so stage 1 and stage 2 are scored the same way:
            (consecutive_grasp), and whether the right or a wrong object moved (moved_correct_obj,
            moved_wrong_obj), each as "ever" and at the last step; their shares per task go in the
            summary (results.json "grasp")
-  noise    keyed on (task, layout, seed, call), the same for every model (sim_eval.noise_for)
+  noise    keyed on (task, layout, seed, call), the same for every model (sim_eval.noise_for).
+           --noise episode: the draw of call 0 on every call of the episode; --noise zero: all zeros
+  options  inference-only, all off by default, each in the output tag, results.json and the run
+           page's eval line: --noise; --gripper-hysteresis LO HI (ensemble.Hysteresis: 0 closed,
+           1 open); a centre crop, which is the server's (sim_server.py --center-crop, or
+           sim_eval.sh CKPT --center-crop 0.9; read here from the server's /info); --max-steps N,
+           another protocol than the official 60/120 steps, so it never goes on the run page
   suites   --suite test (default): the four WidowX test tasks above. --suite practice: our own
            practice tasks (practice_tasks.py, built by practice_envs.py in the same scene, robot,
            camera and control mode, with other objects), on practice layouts only: ids 1000 to
@@ -152,10 +158,37 @@ def grasp_summary(episodes, tasks):
     return out
 
 
+def start_noise(mode: str, task: str, state_id: int, seed: int, call: int) -> np.ndarray:
+    """The flow's starting noise [8, 7] for one call (--noise). episode is call 0's fresh draw."""
+    if mode == "zero":
+        return np.zeros((8, 7), np.float32)
+    if mode not in NOISE_RULES:
+        raise ValueError(mode)
+    return S.noise_for(task, state_id, seed, 0 if mode == "episode" else call)[0].numpy()
+
+
+def set_step_limit(env, n: int):
+    """Give an environment another step limit (--max-steps): gymnasium's TimeLimit wrapper is the only
+    thing that ends these episodes. The registered spec stays as it is."""
+    w, found = env, False
+    while w is not None:
+        d = getattr(w, "__dict__", {})
+        if "_max_episode_steps" in d:
+            w._max_episode_steps, found = n, True
+        if "_cached_spec" in d:      # built from the old limit if something has read it
+            w._cached_spec = None
+        w = d.get("env")
+    if not found and isinstance(env.spec, SimpleNamespace):     # the drawn stand-in
+        env.spec.max_episode_steps, found = n, True
+    if not found or env.spec.max_episode_steps != n:
+        sys.exit(f"--max-steps {n}: found no step limit to change on this environment")
+
+
 def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, ens: E.Ensembler | None = None,
-                query_every: int = 1):
+                query_every: int = 1, noise: str = "fresh", hyst: E.Hysteresis | None = None):
     """sim_eval.run_episode with the policy behind the server; the instruction goes as text. With
-    an ensembler: a call every query_every steps, and each step's action blended from the chunks."""
+    an ensembler: a call every query_every steps, and each step's action blended from the chunks.
+    noise: --noise. hyst: --gripper-hysteresis, applied to every executed step."""
     obs, _ = env.reset(options={"obj_init_options": {"episode_id": state_id}})
     instruction = normalise_instruction(env.get_language_instruction())
     limit = env.spec.max_episode_steps
@@ -164,14 +197,16 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, ens:
     t_policy, done, terminated, info, state0_norm = 0.0, False, False, {}, None
     seen = {}
     s0, n0 = policy.server_seconds, policy.nonfinite
-    blended, query_steps, n_cands, newest_won = [], [], [], []
+    blended, query_steps, n_cands, newest_won, grip_values = [], [], [], [], []
     if ens is not None:
         ens.reset()
+    if hyst is not None:
+        hyst.reset(S.sim_state_raw(obs["agent"]["eef_pos"])[6])
     while not done:
         raw_state = S.sim_state_raw(obs["agent"]["eef_pos"])
         t0 = time.time()
         _, raw_chunk, state_n = policy.act(S.resize_frame(frames[-1]), raw_state, instruction,
-                                           S.noise_for(task, state_id, seed, call)[0].numpy())
+                                           start_noise(noise, task, state_id, seed, call))
         t_policy += time.time() - t0
         state0_norm = state_n if state0_norm is None else state0_norm
         states.append(raw_state)
@@ -183,9 +218,16 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, ens:
         else:          # the next query_every steps, each blended when it comes (lazily, below)
             ens.add(step, raw_chunk)
             env_actions = range(query_every)
-        for a in env_actions:
-            if ens is not None:
+        for i, a in enumerate(env_actions):
+            if ens is None:
+                if hyst is not None:
+                    grip_values.append(float(raw_chunk[i][6]))
+                    a[6] = 2.0 * hyst.step(grip_values[-1]) - 1.0
+            else:
                 raw_a, how = ens.act(step)
+                if hyst is not None:
+                    grip_values.append(how["gripper_value"])
+                    raw_a[6] = hyst.step(grip_values[-1])
                 blended.append(raw_a)
                 n_cands.append(how["n"])
                 if "newest_set_won" in how:
@@ -215,6 +257,8 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, ens:
                grasp={k: dict(ever=v, final=bool(info.get(k))) for k, v in seen.items()})
     traj = dict(states_raw=np.stack(states), chunks_raw=np.stack(chunks), sim_actions=np.stack(sim_actions),
                 query_steps=np.array(query_steps))
+    if hyst is not None:
+        traj["gripper_values"] = np.array(grip_values)     # what the hysteresis read at each step
     if ens is not None:
         traj["blended_raw"] = np.stack(blended)
         rec["ensemble"] = dict(method=ens.method, mean_candidates=round(float(np.mean(n_cands)), 3))
@@ -272,6 +316,63 @@ def check_ensemble(args):
     args.act_steps = None
     return E.Ensembler(args.ensemble, args.ensemble_horizon, alpha=args.alpha, tau=args.vote_tau,
                        gripper=getattr(args, "ensemble_gripper", "vote"))
+
+
+NOISE_RULES = {"fresh": "torch.randn from a generator seeded by sha256(task|layout|seed|call)",
+               "episode": "one draw per episode, reused on every call: torch.randn seeded by sha256(task|layout|seed|0)",
+               "zero": "all zeros on every call"}
+OPTION_DEFAULTS = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None}   # as sim_eval's
+
+
+def check_options(args) -> E.Hysteresis | None:
+    """Refuse inference options that make no sense; the gripper hysteresis, or None."""
+    if args.noise == "zero" and len(args.seeds) > 1:
+        sys.exit("--noise zero makes every seed the same run: use one seed (and not --full)")
+    if args.max_steps is not None and args.max_steps < 1:
+        sys.exit("--max-steps needs at least 1 step")
+    if args.gripper_hysteresis is None:
+        return None
+    try:
+        return E.Hysteresis(*args.gripper_hysteresis)
+    except ValueError as e:
+        sys.exit(str(e))
+
+
+def option_record(args, info: dict) -> dict:
+    """The inference options for results.json. The crop is what the server says it does."""
+    crop = float(info.get("center_crop") or 1.0)
+    if not 0 < crop <= 1:
+        sys.exit(f"the server's --center-crop {crop:g} is not a share of the frame (0 to 1)")
+    return dict(noise=args.noise, gripper_hysteresis=list(args.gripper_hysteresis) if args.gripper_hysteresis else None,
+                center_crop=crop, max_steps=args.max_steps)
+
+
+def option_texts(opts: dict) -> tuple[str, str]:
+    """(the tag's suffix, the log line's words) for the options that are not at their default."""
+    tag, words = "", []
+    if opts["noise"] != "fresh":
+        tag += f"-n{opts['noise']}"
+        words.append(f"{opts['noise']} noise")
+    if opts["gripper_hysteresis"]:
+        lo, hi = opts["gripper_hysteresis"]
+        tag += f"-gh{lo:g}-{hi:g}"
+        words.append(f"gripper hysteresis {lo:g}/{hi:g}")
+    if opts["center_crop"] != 1:
+        tag += f"-crop{opts['center_crop']:g}"
+        words.append(f"centre crop {opts['center_crop']:g}")
+    if opts["max_steps"]:
+        tag += f"-steps{opts['max_steps']}"
+        words.append(f"{opts['max_steps']} steps on every task (not the official limit)")
+    return tag, "".join(f", {w}" for w in words)
+
+
+def eval_tag(args, step: int, kind: str, ema: bool, opts: dict, wins: bool = False) -> str:
+    """The output folder's name: every setting that changes the result has its own part."""
+    tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + ("-dry-run" if args.dry_run else "")
+    if args.ensemble != "none":   # its own folder and its own run page line, next to the chunked one
+        tag += f"-{args.ensemble}" + (f"-q{args.query_every}" if args.query_every != 1 else "")
+        tag += "-gnewest" if getattr(args, "ensemble_gripper", "vote") == "newest" else ""
+    return tag + option_texts(opts)[0] + ("-wins" if wins else "")
 
 
 def check_suite(args):
@@ -352,12 +453,21 @@ def main():
     ap.add_argument("--ensemble-gripper", default="vote", choices=("vote", "newest"),
                     help="with an ensemble, the gripper: a majority vote of the candidates (default) or the newest one's")
     ap.add_argument("--vote-tau", type=float, default=None, help="vote: the cosine threshold of the majority (default 0.5)")
+    ap.add_argument("--noise", default="fresh", choices=list(NOISE_RULES),
+                    help="the flow's starting noise: a fresh draw every call (default), one draw per episode reused on "
+                         "every call, or zeros")
+    ap.add_argument("--gripper-hysteresis", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                    help="close the gripper only below LO and open it only above HI (0 closed, 1 open), else keep its "
+                         "last state, e.g. 0.4 0.6 (default off: open above 0.5)")
+    ap.add_argument("--max-steps", type=int, default=None,
+                    help="another step limit for every task, e.g. 120 (default: the simulator's, 60 and 120 for the "
+                         "eggplant). Not the official protocol: tagged -stepsN and kept off the run page")
     ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
                     help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
     ap.add_argument("--max-gif-kb", type=int, default=S.SHARE_GIF_BYTES // 1000)
     ap.add_argument("--dry-run", action="store_true", help="stage 1's drawn stand-in instead of the simulator")
     args = ap.parse_args()
-    wins = None
+    wins = prev = None
     if args.replay_wins:       # the earlier run's successes per task, replayed with its exact noise
         prev = json.loads(args.replay_wins.read_text())
         wins = {}
@@ -372,12 +482,18 @@ def main():
         args.state_start, args.states = min(min(v) for v in wins.values()), 1
     check_suite(args)
     ens = check_ensemble(args)
+    hyst = check_options(args)
     import cv2
     cv2.setNumThreads(1)
 
     t_start = time.time()
     policy = RemotePolicy(args.server, args.wait)
     info = policy.info
+    opts = option_record(args, info)
+    if wins:
+        was = {k: prev.get(k, v) for k, v in OPTION_DEFAULTS.items()}
+        if was != opts:
+            sys.exit(f"--replay-wins: that run used {was}, this one {opts}; the tries would not be the same")
     args.run_id = args.run_id or info.get("run_id") or "s2-sim-random"
     if not S.RUN_ID_RE.match(args.run_id):
         sys.exit(f"bad run id {args.run_id!r}: pass --run-id (lowercase letters, digits and dashes)")
@@ -394,12 +510,7 @@ def main():
     kind = "full" if args.full else "quick"
     if args.suite == "practice":
         kind = "probe" if args.probe else f"practice-{P.split_of(args.state_start)}"
-    tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + ("-dry-run" if args.dry_run else "")
-    if ens is not None:   # its own folder and its own run page line, next to the chunked one
-        tag += f"-{args.ensemble}" + (f"-q{args.query_every}" if args.query_every != 1 else "")
-        tag += "-gnewest" if getattr(args, "ensemble_gripper", "vote") == "newest" else ""
-    if wins:
-        tag += "-wins"
+    tag = eval_tag(args, step, kind, ema, opts, bool(wins))
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
     out.mkdir(parents=True, exist_ok=True)
     states = list(range(args.state_start, args.state_start + args.states))
@@ -411,7 +522,7 @@ def main():
     meta = f"open-π1 · stage 2 · ckpt {ck} · layout {{sid}}" + (" · stand-in" if args.dry_run else "")
     print(f"== stage-2 sim eval | run {args.run_id} | {info['ckpt']} step {step} | server {info['device']} "
           f"{info['precision']}, warm call {info.get('warm_call_ms')} ms | {len(args.tasks)} tasks x {len(states)} "
-          f"layouts x seeds {args.seeds} | {ensemble_label(args)} | {info['flow_steps']} flow steps | {sim_name} | "
+          f"layouts x seeds {args.seeds} | {ensemble_label(args)}{option_texts(opts)[1]} | {info['flow_steps']} flow steps | {sim_name} | "
           f"out {out}", flush=True)
 
     episodes, clips, task_meta, best = [], [], {}, {}
@@ -419,6 +530,8 @@ def main():
         args.clip = "best" if args.probe else "first"
     for task in args.tasks:
         env = make_env(task)
+        if args.max_steps:
+            set_step_limit(env, args.max_steps)
         uw = env.unwrapped
         task_meta[task] = dict(step_limit=env.spec.max_episode_steps, control_mode=getattr(uw, "control_mode", None),
                                control_freq=getattr(uw, "control_freq", getattr(uw, "_control_freq", None)),
@@ -426,7 +539,8 @@ def main():
         for seed in args.seeds:
             for sid in (wins[task] if wins else states):
                 t0 = time.time()
-                rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps, ens, args.query_every)
+                rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps, ens, args.query_every,
+                                                args.noise, hyst)
                 rec["suite"] = args.suite
                 if args.suite == "practice":
                     rec["task_class"], rec["split"] = P.REGISTRY[task]["cls"], P.split_of(sid)
@@ -474,6 +588,13 @@ def main():
     summary["weights"] = info.get("weights", "raw")
     summary["grasp"] = grasp_summary(episodes, args.tasks)
     summary.update(ensemble_record(args, episodes))
+    summary.update(opts)
+    summary["protocol"]["noise"] = NOISE_RULES[args.noise]
+    if opts["center_crop"] != 1:
+        summary["protocol"]["image"] += f"; then the middle {opts['center_crop']:g} of the area, resized back (the server)"
+    if hyst is not None:
+        summary["protocol"]["action"] += (f"; with hysteresis: closes below {hyst.lo:g}, opens above {hyst.hi:g}, else "
+                                          "keeps its last state")
     if ens is not None:
         summary["protocol"]["executed_per_chunk"] = None
         summary["protocol"]["blending"] = (
@@ -481,7 +602,7 @@ def main():
             f"action blended from the newest {args.ensemble_horizon} chunks that cover it ("
             + (f"weights exp({args.alpha} x cosine to the newest), CogACT" if args.ensemble == "adaptive" else
                f"mean of the majority split at cosine {args.vote_tau} to the newest, VOTE")
-            + f"); gripper: {E.GRIPPER_RULE}")
+            + f"); gripper: {summary['gripper_rule']}")
     summary["suite"] = args.suite
     if wins:
         summary["replay_of"] = args.replay_wins.parent.name
@@ -493,6 +614,9 @@ def main():
             summary["protocol"]["sim"] += "; open-π1 practice tasks (practice_envs.py), flat-table scene of the test tasks"
         summary["task_classes"] = {t: P.REGISTRY[t]["cls"] for t in args.tasks}
         summary["probe"] = bool(args.probe)
+    if args.max_steps:
+        summary["protocol_name"] += f"-steps{args.max_steps}"
+        summary["protocol"]["step_limit"] = f"{args.max_steps} on every task (--max-steps), not the registered limits"
     if summary["nonfinite_calls"]:
         print(f"warning: {summary['nonfinite_calls']} policy calls gave infinite or missing numbers (replaced)", flush=True)
     secs = np.array([e["seconds"] for e in episodes]) if episodes else np.zeros(1)
@@ -515,6 +639,9 @@ def main():
     if args.no_page or args.suite == "practice":
         if args.suite == "practice":
             print("practice results stay off the run page", flush=True)
+        return
+    if args.max_steps:
+        print("--max-steps is not the official protocol: its results stay off the run page", flush=True)
         return
     run_dir = Path(args.page_out or REPO / "outputs" / "run-page") / "runs" / args.run_id
     if not (run_dir / "run.json").exists():

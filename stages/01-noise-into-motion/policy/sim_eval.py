@@ -386,10 +386,19 @@ def fit_gif(frames, rec, meta, path: Path, widths, max_bytes):
 
 # ---------- Run page ----------
 ENSEMBLE_KEYS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau", "gripper_rule")
+# Stage 2's other inference-only options and their defaults; a line without one ran the default.
+OPTION_DEFAULTS = {"noise": "fresh", "gripper_hysteresis": None, "center_crop": 1.0, "max_steps": None}
+
+
+def set_options(d: dict) -> dict:
+    """The inference options of a summary or an eval line that are not at their default."""
+    return {k: d[k] for k, v in OPTION_DEFAULTS.items() if d.get(k, v) != v}
 
 
 def same_ensemble(a: dict, b: dict) -> bool:
-    """Whether two eval lines ran the same test-time ensemble (a line without one ran none)."""
+    """Whether two eval lines ran the same test-time ensemble and the same inference options."""
+    if set_options(a) != set_options(b):
+        return False
     if a.get("ensemble", "none") == "none" and b.get("ensemble", "none") == "none":
         return True
     return all(a.get(k) == b.get(k) for k in ENSEMBLE_KEYS)
@@ -420,8 +429,9 @@ def update_run_page(run_dir: Path, step: int, summary: dict, clips: list, tag: s
     """Copy the clips and the summary into the run folder (tools/RUN_FORMAT.md): the GIFs into
     samples/stepNNNNNN/ with entries under that checkpoint's "rollouts", the summary as
     sim-eval-<tag>.json, and one "eval" line in metrics.jsonl. A run with a test-time ensemble
-    (stage 2's --ensemble) adds its summary and its own line, and leaves the step's clips alone."""
-    if summary.get("ensemble", "none") == "none":
+    or another inference option (stage 2's --ensemble, --noise, ...) adds its summary and its own
+    line, and leaves the step's clips alone."""
+    if summary.get("ensemble", "none") == "none" and not set_options(summary):
         add_clips(run_dir, step, clips)
     _write_json(run_dir / f"sim-eval-{tag}.json", summary)
 
@@ -431,6 +441,7 @@ def update_run_page(run_dir: Path, step: int, summary: dict, clips: list, tag: s
                      "sim": summary["sim"], "protocol": summary["protocol_name"]}}
     if summary.get("ensemble", "none") != "none":     # stage 2's sim_client.py --ensemble: test-time blending
         line["eval"].update({k: summary.get(k) for k in ENSEMBLE_KEYS})
+    line["eval"].update(set_options(summary))
     mf = run_dir / "metrics.jsonl"
     keep = []
     if mf.exists():
