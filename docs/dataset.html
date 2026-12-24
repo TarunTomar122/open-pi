@@ -4,292 +4,207 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1 · the v2 dataset</title>
-<meta name="description" content="What is in the open-π1 v2 training data, and what is missing.">
+<meta name="description" content="1,290 hours of robot recordings for open-π1 v2. Please check them before we train.">
+<meta property="og:title" content="The open-π1 v2 dataset">
+<meta property="og:description" content="1,290 hours of robot recordings for open-π1 v2. Please check them before we train.">
+<meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/dataset/card.jpg">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="The open-π1 v2 dataset">
+<meta name="twitter:description" content="1,290 hours of robot recordings for open-π1 v2. Please check them before we train.">
+<meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/dataset/card.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
 <link rel="stylesheet" href="assets/css/run.css?v=3">
 <style>
-#viz { --wx: #257de0; --fr: #f47230; --gr: #00b894; --so: #f2a600; --grid: #e2dfd5; --t1: #1a1a1a; --t2: #5f5a52; --bad: #c0392b; --calm: #bdb7a9; }
-#viz p { text-wrap: pretty; }
-#viz svg { display: block; overflow: visible; }
-#viz svg text { font-family: "Source Sans 3", system-ui, sans-serif; fill: var(--t1); font-size: 14px; }
-#viz svg text.mut { fill: var(--t2); font-size: 12.5px; }
-#viz svg text.b { font-weight: 600; }
-#viz svg text.note { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 17px; }
-#viz [data-rs] { transition: opacity .18s; }
-#viz[data-focus="wx"] [data-rs]:not([data-rs~="wx"]), #viz[data-focus="fr"] [data-rs]:not([data-rs~="fr"]),
-#viz[data-focus="gr"] [data-rs]:not([data-rs~="gr"]), #viz[data-focus="so"] [data-rs]:not([data-rs~="so"]) { opacity: .17; }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; flex: none; }
+.wx { --c: #257de0; } .fr { --c: #f47230; } .gr { --c: #00b894; } .so { --c: #f2a600; }
+.runpage main .wrap { max-width: 940px; }
+header { padding-top: 44px; }
+main section { padding-top: 60px; }
+main section > p { max-width: 680px; margin-top: 10px; }
+.small { font-size: 15px; line-height: 1.45; color: #5f5a52; }
+table { width: 100%; border-collapse: collapse; margin-top: 26px; font-size: 16.5px; line-height: 1.4; }
+th { text-align: left; font-weight: 600; font-size: 14px; color: #5f5a52; padding: 6px 16px 6px 0; border-bottom: 1px solid #cfcabd; vertical-align: bottom; }
+td { padding: 10px 16px 10px 0; border-bottom: 1px solid #e4e1d7; vertical-align: top; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th:last-child, td:last-child { padding-right: 0; }
+#sets td:first-child { font-weight: 600; width: 190px; }
+#sets tr.g td { border-bottom: 1px solid #cfcabd; padding-top: 28px; padding-bottom: 6px; font-family: var(--display); font-weight: 400; font-size: 23px; width: auto; }
+#sets tr.g td:first-child::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--c); margin-right: 9px; }
+#sets tr.g td.n { font-size: 19px; }
+#sets tr.sum td { border-bottom: 0; font-weight: 600; padding-top: 14px; }
 
-/* hero */
-.figs { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 14px 28px; margin: 34px 0 0; border-top: 1px solid #dcd9cf; border-bottom: 1px solid #dcd9cf; padding: 16px 0 14px; }
-.figs b { display: block; font-family: var(--display); font-weight: 400; font-size: 34px; line-height: 1.15; }
-.figs span { font-size: 15px; color: var(--t2); line-height: 1.35; display: block; }
-.bots { align-items: start; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 30px; }
-.bot { font: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; }
-.bot .mos { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; border-radius: 12px; overflow: hidden; background: #ece9df; }
-.bot .mos img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
-.bot .bar { display: block; height: 5px; border-radius: 3px; margin: 10px 0 8px; transform-origin: left; transition: height .15s; }
-.bot:hover .bar { height: 8px; margin-bottom: 5px; }
-.bot b { display: block; font-family: var(--display); font-weight: 400; font-size: 23px; line-height: 1.2; }
-.bot span.t { display: block; font-size: 15.5px; line-height: 1.4; color: #3a3a3a; margin-top: 4px; }
+.chain { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin: 26px 0 0; padding: 0; list-style: none; }
+.chain img, .fut img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; }
+.chain img { border-radius: 10px; }
+.chain h3 { font-size: 14px; font-weight: 600; color: #5f5a52; margin: 12px 0 1px; }
+.chain p { font-size: 15.5px; line-height: 1.42; margin: 0; }
+.chain .cmd { font-weight: 600; }
+.chain ul { list-style: none; margin: 2px 0 0; padding: 0; font-size: 15px; line-height: 1.35; }
+.chain ul li { padding: 2px 0 2px 21px; position: relative; color: #77715f; }
+.chain ul li::before { content: ""; position: absolute; left: 0; top: 6px; width: 11px; height: 11px; border: 1.5px solid #a39d8d; border-radius: 3px; }
+.chain ul li.x { color: #000; }
+.chain ul li.x::before { background: #3f7d3a; border-color: #3f7d3a; }
+.chain ul li.x::after { content: ""; position: absolute; left: 4.5px; top: 7.5px; width: 3px; height: 6px; border: solid #fff; border-width: 0 1.6px 1.6px 0; transform: rotate(42deg); }
 
-/* robot highlighter */
-.pick { position: sticky; top: 0; z-index: 20; background: #f5f4ef; border-bottom: 1px solid #dcd9cf; margin-top: 34px; }
-.pick .in { max-width: 1040px; margin: 0 auto; padding: 9px 24px; display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; min-height: 34px; }
-.pick .btns { display: flex; gap: 6px; }
-.pick button { font: inherit; font-size: 14.5px; line-height: 1.3; border: 1px solid #d3cfc3; background: #fffefb; border-radius: 999px; padding: 5px 12px; cursor: pointer; display: inline-flex; align-items: center; color: #1a1a1a; white-space: nowrap; }
-.pick button:hover { border-color: #8a857b; }
-.pick button[aria-pressed="true"] { background: #1f1d1a; color: #fbf9f4; border-color: #1f1d1a; }
-#viz button:focus-visible, #viz summary:focus-visible { outline: 2px solid #1f1d1a; outline-offset: 2px; }
-.pick #fact { font-size: 14.5px; color: var(--t2); }
+.futs { display: grid; grid-template-columns: 1fr 1fr; gap: 30px 28px; margin-top: 26px; }
+.fut { margin: 0; }
+.fut div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; border-radius: 10px; overflow: hidden; }
+.fut ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; list-style: none; margin: 6px 0 0; padding: 0; font-size: 14px; color: #5f5a52; line-height: 1.3; }
+.fut figcaption { font-family: "Source Sans 3", sans-serif; font-size: 15.5px; line-height: 1.4; color: #000; margin: 0 0 8px; text-align: left; }
+.fut figcaption::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); margin-right: 7px; }
 
-/* findings */
-section.find { padding-top: 92px; scroll-margin-top: 0; }
-section.find h2 { font-size: clamp(27px, 3.5vw, 37px); line-height: 1.17; max-width: 860px; text-wrap: balance; }
-section.find > p { max-width: 700px; margin-top: 14px; }
-.cap { display: block; font-size: 14.5px; line-height: 1.4; color: var(--t2); font-family: "Source Sans 3", sans-serif; }
-.fig { margin-top: 30px; }
-.ft { font-weight: 600; font-size: 16px; line-height: 1.35; margin: 0 0 2px; }
-.two { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 48px; margin-top: 30px; }
-.two > div { min-width: 0; }
-.two .fig, .two .draw { margin-top: 12px; }
+.hb { display: block; height: 9px; border-radius: 0 3px 3px 0; background: #a39d8d; margin-top: 6px; min-width: 2px; }
+.hb i { display: block; height: 100%; background: #d9d4c7; border-radius: 0 3px 3px 0; margin-left: auto; }
+#cmp td.h { width: 300px; } #cmp td.h small { font-size: 14px; color: #5f5a52; display: block; line-height: 1.35; margin-top: 4px; }
+#cmp td b { font-weight: 600; } #cmp td.sz { white-space: nowrap; }
+#cmp tr.us td { background: #fffefb; } #cmp tr.us .hb { background: #1f1d1a; }
+#cmp tr.us td:first-child { box-shadow: -12px 0 0 #fffefb; } #cmp tr.us td:last-child { box-shadow: 12px 0 0 #fffefb; }
 
-/* the test, as four slips of paper */
-.slips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 32px; align-items: stretch; }
-.slip { background: #fffefb; padding: 18px 18px 16px; box-shadow: 0 1px 2px rgba(0,0,0,.07), 0 8px 24px rgba(0,0,0,.05); display: flex; flex-direction: column; min-height: 360px; }
-.slip i { font-family: "Crimson Pro", Georgia, serif; font-size: 21px; line-height: 1.22; min-height: 2.5em; }
-.slip .big { font-family: var(--display); font-size: 48px; line-height: 1; margin: 12px 0 2px; }
-.slip small { font-size: 15px; line-height: 1.4; color: var(--t2); }
-.slip .d { margin-top: 12px; }
-.slip .par { margin-top: 12px; display: grid; gap: 14px; }
-.slip .par div { font-size: 14.5px; line-height: 1.35; color: #3a3a3a; }
-.slip .par b { font-weight: 600; color: #1a1a1a; }
-.slip.zero .big { color: var(--bad); }
+.find { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 30px 44px; }
+.find h3 { font-family: var(--display); font-weight: 400; font-size: 24px; line-height: 1.22; margin: 0 0 5px; text-wrap: balance; }
+.find p { font-size: 17px; line-height: 1.5; margin: 0; }
+.ask { margin: 14px 0 0 20px; padding: 0; max-width: 660px; } .ask li { padding: 3px 0; }
+.btn { display: inline-block; margin-top: 22px; background: #1f1d1a; color: #fbf9f4; text-decoration: none; border-radius: 8px; padding: 11px 20px; font-weight: 600; font-size: 17px; }
+.btn:hover { background: #000; color: #fff; } .btn:focus-visible { outline: 2px solid #1f1d1a; outline-offset: 3px; }
 
-/* four ways to say it */
-.say { list-style: none; margin: 14px 0 0; padding: 0; }
-.say li { padding: 13px 0 13px 18px; position: relative; }
-.say li::before { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 5px; border-radius: 3px; background: var(--c); }
-.say q { font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 25px; line-height: 1.2; display: block; quotes: "“" "”"; }
-.say span { font-size: 14.5px; color: var(--t2); }
-
-/* waffles */
-.wafs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 30px 24px; margin-top: 20px; }
-.waf b { display: block; font-weight: 600; font-size: 16px; line-height: 1.25; margin-bottom: 7px; }
-.waf .n { font-size: 14.5px; line-height: 1.35; color: var(--t2); margin-top: 7px; display: block; }
-.waf .n strong { color: #1a1a1a; font-weight: 600; }
-.waf svg { width: 100%; height: auto; }
-.key { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14.5px; color: #3a3a3a; margin-top: 18px; }
-
-/* relabel fan */
-.tabs2 { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 26px; }
-.tabs2 button { font: inherit; font-size: 15px; line-height: 1.3; text-align: left; border: 1px solid #d3cfc3; background: none; border-radius: 9px; padding: 6px 12px; cursor: pointer; color: #3a3a3a; }
-.tabs2 button[aria-pressed="true"] { background: #1f1d1a; color: #fbf9f4; border-color: #1f1d1a; }
-.fan { display: grid; grid-template-columns: 250px 130px minmax(0, 1fr); margin-top: 20px; position: relative; }
-.fan .old { align-self: center; font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 25px; line-height: 1.2; }
-.fan .old span { display: block; font-family: "Source Sans 3", sans-serif; font-style: normal; font-size: 14.5px; color: var(--t2); margin-top: 8px; }
-.fan ul { list-style: none; margin: 0; padding: 0; }
-.fan li { height: 38px; display: flex; align-items: center; gap: 10px; font-size: 16.5px; line-height: 1.25; }
-.fan li .c { flex: none; width: 30px; text-align: right; font-size: 13.5px; color: var(--t2); font-variant-numeric: tabular-nums; }
-.fan li.more { color: var(--t2); font-style: italic; }
-.cw { text-decoration: underline 3px; text-underline-offset: 4px; text-decoration-skip-ink: none; }
-
-/* gaps */
-.holes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin-top: 30px; }
-.holes b { display: block; font-family: var(--display); font-weight: 400; font-size: 27px; line-height: 1.2; text-wrap: balance; }
-.holes p { font-size: 16.5px; line-height: 1.5; margin: 6px 0 0; color: #1a1a1a; }
-
-/* set cards and tables */
-.sets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 24px 16px; margin-top: 26px; }
-.sc .ph { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: #e8e5db; }
-.sc .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
-.sc .ph img.on { opacity: 1; }
-.sc .ph .pips { position: absolute; left: 8px; right: 8px; bottom: 7px; display: flex; gap: 4px; }
-.sc .ph .pips i { flex: 1; height: 3px; border-radius: 2px; background: #ffffff70; }
-.sc .ph .pips i.on { background: #fff; }
-.sc .ph em { position: absolute; inset: auto 12px 12px; font-size: 14px; color: var(--t2); line-height: 1.35; }
-.sc b { display: block; font-weight: 600; font-size: 15.5px; line-height: 1.3; margin-top: 9px; }
-.sc .m { display: block; font-size: 14px; line-height: 1.4; color: var(--t2); }
-.sc .q { display: block; font-family: "Crimson Pro", Georgia, serif; font-style: italic; font-size: 15.5px; line-height: 1.25; margin-top: 3px; min-height: 2.5em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.ref { margin-top: 34px; border-top: 1px solid #dcd9cf; }
-.ref details { border-bottom: 1px solid #dcd9cf; }
-.ref summary { cursor: pointer; font-family: var(--display); font-size: 22px; padding: 13px 0; list-style: none; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
-.ref summary::-webkit-details-marker { display: none; }
-.ref summary::after { content: "+"; font-size: 24px; color: var(--t2); }
-.ref details[open] summary::after { content: "–"; }
-.ref details > p { font-size: 16.5px; margin: 0 0 12px; max-width: 760px; }
-.ref .tw { overflow-x: auto; padding-bottom: 22px; }
-.ref table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
-.ref th { text-align: right; font-weight: 600; color: var(--t2); font-size: 13px; padding: 7px 9px; border-bottom: 1px solid #d3cfc3; vertical-align: bottom; }
-.ref td { text-align: right; padding: 7px 9px; border-bottom: 1px solid #e8e5db; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ref .l { text-align: left; } .ref th:first-child, .ref td:first-child { padding-left: 0; }
-.ref td.no { color: #77715f; } .ref tr.fail td:first-child { font-style: italic; }
-
-.tip { position: fixed; pointer-events: none; background: #1f1d1a; color: #fbf9f4; font-size: 14px; line-height: 1.4; padding: 8px 12px; border-radius: 8px; max-width: 300px; z-index: 50; opacity: 0; left: 0; top: 0; transition: opacity .08s; }
-.tip b { display: block; font-weight: 600; }
-.tip span { display: flex; align-items: center; }
-
-@media (max-width: 900px) {
-  .bots, .slips { grid-template-columns: repeat(2, 1fr); }
-  .two { grid-template-columns: minmax(0, 1fr); gap: 40px; }
-  .wafs { grid-template-columns: repeat(4, 1fr); }
-  .sets { grid-template-columns: repeat(3, 1fr); }
-  .slip { min-height: 0; }
-  .fan { grid-template-columns: minmax(0, 1fr); } .fan svg { display: none !important; }
-  .fan .old { padding-bottom: 12px; }
-  .fan ul { border-left: 2px solid var(--so); padding-left: 10px; margin-left: 8px; }
-  .fan li { height: auto; padding: 6px 0; align-items: baseline; font-size: 16px; } .fan li .c { width: 24px; }
+@media (max-width: 760px) {
+  main section { padding-top: 48px; }
+  .chain { grid-template-columns: 1fr; gap: 26px; }
+  .chain li.s { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 0 16px; }
+  .chain li.s img { grid-row: 1 / span 9; align-self: start; }
+  .chain li.s > :not(img) { grid-column: 2; }
+  .chain li.s h3:first-of-type { margin-top: 0; }
+  .futs, .find { grid-template-columns: 1fr; }
+  table, tbody { display: block; } thead { display: none; }
+  tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; padding: 11px 0; border-bottom: 1px solid #e4e1d7; }
+  td, #sets td:first-child, #cmp td.h { border: 0; padding: 0; width: auto; }
+  #sets td:nth-child(2) { grid-column: 1; grid-row: 2; } #sets td.h { grid-column: 2; grid-row: 1; }
+  #sets td.r, #sets td.t { display: none; }
+  #sets tr.g { padding: 26px 0 6px; border-color: #cfcabd; } #sets tr.g td { padding: 0; border: 0; }
+  #sets tr.g td:nth-child(2) { grid-row: 1; grid-column: 2; }
+  #sets tr.sum { border: 0; }
+  #cmp td.h, #cmp td.o { grid-column: 1 / -1; margin-top: 5px; } #cmp td.o { font-size: 15.5px; } #cmp td.o::before { content: "Can you get the data? "; color: #5f5a52; }
+  #cmp tr.us { background: #fffefb; margin: 0 -10px; padding: 11px 10px; } #cmp tr.us td { box-shadow: none !important; }
 }
-@media (max-width: 640px) {
-  .figs { grid-template-columns: 1fr 1fr; justify-content: stretch; }
-  .figs b { font-size: 28px; }
-  .bots { gap: 22px 14px; } .bot b { font-size: 21px; } .bot span.t { font-size: 14.5px; }
-  .pick .in { padding: 8px 12px; } .pick .btns { gap: 4px; width: 100%; justify-content: space-between; }
-  .pick button { padding: 6px 8px; font-size: 13px; } .pick .dot { width: 8px; height: 8px; margin-right: 5px; } .pick #fact { font-size: 13.5px; line-height: 1.35; }
-  section.find { padding-top: 68px; scroll-margin-top: 24px; }
-  .slips { grid-template-columns: 1fr; gap: 14px; } .slip i { min-height: 0; }
-  .wafs { grid-template-columns: repeat(2, 1fr); gap: 26px 20px; }
-  .say q { font-size: 22px; }
-  .holes { grid-template-columns: 1fr; gap: 26px; }
-  .sets { grid-template-columns: repeat(2, 1fr); }
-  .ref summary { font-size: 20px; }
-}
-@media (prefers-reduced-motion: reduce) { #viz * { transition: none !important; } }
 </style>
 </head>
 <body class="runpage">
-
-<div class="page">
-<aside class="side">
-  <nav class="toc" aria-label="On this page"><ul id="toc">
-    <li><a href="#overview">The four robots</a></li>
-    <li><a href="#repeats">Repeated tasks</a></li>
-    <li><a href="#test">Our four test tasks</a></li>
-    <li><a href="#objects">Shared objects</a></li>
-    <li><a href="#sentences">Shared instructions</a></li>
-    <li><a href="#skills">Skills</a></li>
-    <li><a href="#time">Short plans, long tasks</a></li>
-    <li><a href="#failures">Failed attempts</a></li>
-    <li><a href="#relabel">Better instructions</a></li>
-    <li><a href="#holes">What is missing</a></li>
-    <li><a href="#sets">All the sets</a></li>
-  </ul></nav>
-</aside>
-
 <main>
 <div class="wrap">
   <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
     <span class="links"><a href="run.html">live run</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
-  <header id="overview">
-    <p class="kicker">Data · v2</p>
-    <h1 class="title">What our model learns from</h1>
-    <p class="lede">open-π1 is one AI model that controls robot arms. It learns from recordings of four kinds of arm. Each recording shows one robot doing one task, usually with a short instruction like “open the drawer”. This page shows what the model sees a lot, and what is missing.</p>
-    <p class="fallback" id="loading">Loading the numbers. This page needs JavaScript; the raw numbers are in <a href="dataset.json">dataset.json</a>.</p>
+  <header>
+    <h1 class="title">Please check our v2 dataset</h1>
+    <p class="lede">open-π1 is a small open robot model. Version 2 will learn from about 1,290 hours of robot recordings, and training has not started yet. This is everything we plan to use. <a href="#check">Tell us what looks wrong</a>.</p>
   </header>
-</div>
 
-<div id="viz" hidden>
-  <div class="wrap">
-    <div class="figs" id="figs"></div>
-    <div class="bots" id="bots"></div>
-  </div>
+  <section id="sets" style="padding-top:34px">
+    <table>
+      <thead><tr><th>Dataset</th><th>What it has</th><th class="n">Recordings</th><th class="n">Hours</th><th class="n">Share of<br>training</th></tr></thead>
+      <tbody>
+        <tr class="g wx"><td colspan="3">WidowX</td><td class="n" colspan="2">168 hours</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">Bridge V2</a></td><td>Moving, folding and opening things in toy kitchens and on tables</td><td class="n r">53,163</td><td class="n h">105 h</td><td class="n t">28.1%</td></tr>
+        <tr><td>SOAR</td><td>Tasks the arm tried on its own, half done right and half failed. We may use it but not share it</td><td class="n r">11,038</td><td class="n h">63 h</td><td class="n t">3.5%</td></tr>
+        <tr class="g fr"><td colspan="3">Franka</td><td class="n" colspan="2">514 hours</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid">DROID</a></td><td>Everyday tasks in homes, offices and labs. 3,186 of them are failures</td><td class="n r">77,868</td><td class="n h">384 h</td><td class="n t">23.3%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-roboarena-fail">RoboArena</a></td><td>Failed attempts by 21 other robot models</td><td class="n r">9,554</td><td class="n h">65 h</td><td class="n t">1.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fmb">FMB</a></td><td>Picking up shapes and fitting them into a board</td><td class="n r">4,563</td><td class="n h">27 h</td><td class="n t">2.3%</td></tr>
+        <tr><td>MolmoAct <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-household">home</a>, <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-tabletop">table</a></td><td>Household chores and simple tabletop tasks</td><td class="n r">10,488</td><td class="n h">25 h</td><td class="n t">7.0%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-hydra">Stanford HYDRA</a></td><td>Three long tasks: make coffee, make toast, stack dishes</td><td class="n r">570</td><td class="n h">10 h</td><td class="n t">1.9%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play">TACO Play</a></td><td>Blocks and a drawer on one desk</td><td class="n r">3,242</td><td class="n h">4 h</td><td class="n t">2.8%</td></tr>
+        <tr class="g gr"><td colspan="3">Google robot</td><td class="n" colspan="2">503 hours</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fractal">RT-1</a></td><td>Cans, snacks, fruit and drawers in office kitchens</td><td class="n r">87,204</td><td class="n h">351 h</td><td class="n t">12.2%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z">BC-Z</a></td><td>104 tabletop tasks, each repeated many times</td><td class="n r">39,350</td><td class="n h">152 h</td><td class="n t">5.6%</td></tr>
+        <tr class="g so"><td colspan="3">SO-100 and SO-101</td><td class="n" colspan="2">104 hours</td></tr>
+        <tr><td>SO-100 community <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v1">1</a>, <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v2">2</a></td><td>403 small sets from 115 contributors</td><td class="n r">20,667</td><td class="n h">89 h</td><td class="n t">9.4%</td></tr>
+        <tr><td>ArmNetBench <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench">right</a>, <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench-fail">wrong</a></td><td>The same 8 tasks done right (915 times) and done wrong (1,532 times)</td><td class="n r">2,447</td><td class="n h">15 h</td><td class="n t">2.4%</td></tr>
+        <tr class="sum"><td colspan="2">Total</td><td class="n r">320,154</td><td class="n h">1,289 h</td><td class="n t">100%</td></tr>
+      </tbody>
+    </table>
+    <p class="small">Share of training is how often the model sees a set, which we choose by hand. The failures and all of SOAR teach the model to judge how well an attempt is going, not what to copy. Hours are before we drop frozen, still or wrongly labelled recordings. A third SO-100 batch may join if it is ready in time.</p>
+  </section>
 
-  <div class="pick"><div class="in"><div class="btns" id="pick" role="group" aria-label="Highlight one robot in every chart"></div><span id="fact" aria-live="polite"></span></div></div>
+  <section id="reasoning">
+    <h2>A reasoning chain</h2>
+    <p>The model also learns to write down what it sees, what to do next, and which steps are done. Another AI model, Qwen 3.5 397B, wrote this text for 33,970 recordings from Bridge, DROID and RT-1. Here are four moments from one chain, word for word. The chain joins four Bridge recordings made one after another.</p>
+    <ol class="chain">
+      <li class="s"><img src="assets/dataset/chain-1.jpg" alt="The arm lifts a yellow corn above a wooden table with a blue towel, a silver pot and a green spatula" width="256" height="256">
+        <h3>What it sees</h3><p>The gripper (656, 379) holds the yellow corn and moves left toward the blue towel (456, 617). The corn is lifted clear of the table.</p>
+        <h3>What to do now</h3><p class="cmd">move corn toward towel</p>
+        <h3>The plan</h3><ul><li>place corn in between spatula and towel</li><li>put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul></li>
+      <li class="s"><img src="assets/dataset/chain-2.jpg" alt="The arm holds the silver pot above the blue towel" width="256" height="256" loading="lazy">
+        <h3>What it sees</h3><p>The gripper (523, 641) holds the silver pot (442, 552) above the blue towel, ready to release. The pot is positioned correctly.</p>
+        <h3>What to do now</h3><p class="cmd">place the silver pot on the blue towel</p>
+        <h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li>put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul></li>
+      <li class="s"><img src="assets/dataset/chain-3.jpg" alt="The arm holds the green spatula at the lower right corner of the table" width="256" height="256" loading="lazy">
+        <h3>What it sees</h3><p>The gripper (758, 555) holds the green spatula over the lower right corner, ready to release. The position is correct.</p>
+        <h3>What to do now</h3><p class="cmd">position spatula in lower right corner</p>
+        <h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li class="x">put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul></li>
+      <li class="s"><img src="assets/dataset/chain-4.jpg" alt="The corn rests in the silver pot and the arm has moved away" width="256" height="256" loading="lazy">
+        <h3>What it sees</h3><p>The yellow vegetable rests inside the silver pot (455, 611). The gripper (410, 473) is open and retracted. All steps are complete.</p>
+        <h3>What to do now</h3><p class="cmd">done</p>
+        <h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li class="x">put vessel on the blue cloth</li><li class="x">move green spatula to lower right corner</li><li class="x">place the yellow vegetable in the silver pot</li></ul></li>
+    </ol>
+    <p class="small">The numbers in brackets are places in the picture, from 0 to 1,000 across and down. Read all the text: <a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Bridge</a>, <a href="https://huggingface.co/datasets/tarat122/open-pi-reasoning-v2">DROID and RT-1</a>.</p>
+  </section>
 
-  <div class="wrap">
-    <section class="find" id="repeats">
-      <h2 id="h-repeats"></h2><p id="p-repeats"></p>
-      <div class="two">
-        <div><p class="ft">Different tasks, as we look at more recordings</p><div class="draw" id="c-discover"></div></div>
-        <div><p class="ft">Left: share of all hours. Right: share of training</p><div class="draw" id="c-slope"></div></div>
-      </div>
-    </section>
+  <section id="future">
+    <h2>Future frames</h2>
+    <p>While it learns to move, the model also learns to predict what the camera will see 1 and 2 seconds later. These are the real later frames from our recordings, the answers it trains on. They are not predictions.</p>
+    <div class="futs">
+      <figure class="fut wx"><figcaption>WidowX: put the corn in the pot</figcaption><div><img src="assets/dataset/future-widowx-0.jpg" alt="WidowX arm near the corn" loading="lazy"><img src="assets/dataset/future-widowx-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-widowx-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
+      <figure class="fut fr"><figcaption>Franka: put three cloves of garlic in the bowl</figcaption><div><img src="assets/dataset/future-franka-0.jpg" alt="Franka arm over a kitchen counter" loading="lazy"><img src="assets/dataset/future-franka-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-franka-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
+      <figure class="fut gr"><figcaption>Google robot: move the apple near the snack bar</figcaption><div><img src="assets/dataset/future-google-0.jpg" alt="Google robot holding an apple" loading="lazy"><img src="assets/dataset/future-google-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-google-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
+      <figure class="fut so"><figcaption>SO-100: drop the lemon into the red bowl</figcaption><div><img src="assets/dataset/future-so100-0.jpg" alt="SO-100 arm gripping a lemon" loading="lazy"><img src="assets/dataset/future-so100-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-so100-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
+    </div>
+  </section>
 
-    <section class="find" id="test">
-      <h2 id="h-test"></h2><p id="p-test"></p>
-      <div class="slips" id="c-test"></div>
-      <p id="p-test2" style="margin-top:22px"></p>
-    </section>
+  <section id="compare">
+    <h2>Next to open models of a similar size</h2>
+    <p>We have about as many hours as MolmoAct2 and about an eighth of what π0 used. All five models below have public weights.</p>
+    <table id="cmp">
+      <thead><tr><th>Model</th><th>Size</th><th>Robot data</th><th>Can you get the data?</th></tr></thead>
+      <tbody>
+        <tr class="us"><td><b>open-π1 v2</b></td><td class="sz">5.4B</td><td class="h">1,290 hours<span class="hb" style="width:12.9%"></span></td><td class="o">Yes, all but SOAR</td></tr>
+        <tr><td><a href="https://arxiv.org/abs/2605.02881">MolmoAct2</a></td><td class="sz">5.4B</td><td class="h">about 1,230 hours in its 3 main sets<span class="hb" style="width:12.3%"></span><small>720 of them with two arms. It also uses 4 public sets</small></td><td class="o">Yes</td></tr>
+        <tr><td><a href="https://arxiv.org/abs/2607.01586">VLAFlow</a></td><td class="sz">about 5.3B</td><td class="h">5,018 hours<span class="hb" style="width:50.2%"><i style="width:70%"></i></span><small>3,512 of them (light) are edited copies that show another robot</small></td><td class="o">Yes, it uses public sets</td></tr>
+        <tr><td><a href="https://arxiv.org/abs/2410.24164">π0</a></td><td class="sz">3.3B</td><td class="h">about 10,000 hours, plus public sets<span class="hb" style="width:100%"></span></td><td class="o">No, only the public sets</td></tr>
+        <tr><td><a href="https://arxiv.org/abs/2406.09246">OpenVLA</a></td><td class="sz">7B</td><td class="h">970,000 recordings<small>The paper gives no hours. We have 320,000 recordings</small></td><td class="o">Yes, it uses public sets</td></tr>
+        <tr><td><a href="https://arxiv.org/abs/2501.15830">SpatialVLA</a></td><td class="sz">3.5B</td><td class="h">1.1 million recordings<small>The paper gives no hours</small></td><td class="o">Yes, it uses public sets</td></tr>
+      </tbody>
+    </table>
+    <p class="small">Size is the number of parameters, in billions. We took the numbers from each paper. Two are our own count: MolmoAct2’s hours (720 + 184 + 329, the last from its frame count at 15 frames a second) and the sizes of MolmoAct2 and VLAFlow (from their weights). Many of these models share the same public sets, such as Bridge, RT-1 and DROID.</p>
+  </section>
 
-    <section class="find" id="objects">
-      <h2 id="h-objects"></h2><p id="p-objects"></p>
-      <div class="fig" id="c-objects"></div>
-      <span class="cap" id="k-objects" style="margin-top:14px;max-width:760px"></span>
-    </section>
+  <section id="found">
+    <h2>What we found in our data</h2>
+    <ul class="find">
+      <li><h3>Many hours, few tasks</h3><p>The Google robot has 39% of our hours but only 681 different instructions. Franka has about 52,000. So we show the model less Google robot data: 18% of training.</p></li>
+      <li><h3>One test task has no example</h3><p>We test on four WidowX tasks. Bridge has 332 recordings of putting a carrot on a plate, 144 of a spoon on a towel, 31 of a green block on a yellow one, and none of an eggplant in a yellow basket.</p></li>
+      <li><h3>Some labels are wrong</h3><p>An AI model checked a sample for us. In 26 of the 403 SO-100 sets the instruction did not match the video, so we drop them. It also looked at 1,000 of DROID’s “successes” and said 7% were not finished. Those are still in.</p></li>
+      <li><h3>Some WidowX recordings were never checked</h3><p>In 8,647 Bridge recordings a script moved the arm, and nobody noted if it worked. We only use still pictures from them. All our labelled WidowX failures come from SOAR.</p></li>
+    </ul>
+  </section>
 
-    <section class="find" id="sentences">
-      <h2 id="h-sentences"></h2><p id="p-sentences"></p>
-      <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))">
-        <div><p class="ft">How many instructions each pair of robots shares</p><div class="draw" id="c-net"></div></div>
-        <div><p class="ft">The same kind of task, four instructions</p><ul class="say" id="c-say"></ul></div>
-      </div>
-    </section>
+  <section id="check">
+    <h2>What we would like you to check</h2>
+    <ul class="ask">
+      <li>Do the instructions match the videos?</li>
+      <li>Is the reasoning text true for its picture? It sometimes says the gripper holds an object too early or too late.</li>
+      <li>Would you change how much of training each set gets?</li>
+      <li>Is there an open dataset we should add, or one we should remove?</li>
+    </ul>
+    <a class="btn" href="https://github.com/TarunTomar122/open-pi/issues/new?title=v2%20dataset%3A%20">Tell us on GitHub</a>
+  </section>
 
-    <section class="find" id="skills">
-      <h2 id="h-skills"></h2><p id="p-skills"></p>
-      <div class="key" id="k-skills"></div>
-      <div class="wafs" id="c-skills"></div>
-    </section>
-
-    <section class="find" id="time">
-      <h2 id="h-time"></h2><p id="p-time"></p>
-      <div class="fig" id="c-time"></div>
-    </section>
-
-    <section class="find" id="failures">
-      <h2 id="h-fail"></h2><p id="p-fail"></p>
-      <div class="two">
-        <div><p class="ft">How long they last. Grey: normal. Red: failed</p><div class="draw" id="c-fail"></div></div>
-        <div><p class="ft">100 failed attempts, by how much they finished</p><div class="draw" id="c-score"></div></div>
-      </div>
-      <p id="p-fail2" style="margin-top:26px"></p>
-    </section>
-
-    <section class="find" id="relabel">
-      <h2 id="h-relabel"></h2><p id="p-relabel"></p>
-      <div class="tabs2" id="t-relabel" role="group" aria-label="Pick an old label"></div>
-      <div class="fan" id="c-relabel"></div>
-    </section>
-
-    <section class="find" id="holes">
-      <h2>What is missing</h2>
-      <div class="holes" id="c-holes"></div>
-    </section>
-
-    <section class="find" id="sets">
-      <h2>All fifteen sets</h2>
-      <p>Twelve sets are normal recordings, except that nobody checked whether Bridge’s 8,647 scripted tries worked. Three are failed attempts, and only the parts of the model that judge an attempt learn from those. Move over a picture to see more.</p>
-      <div class="sets" id="c-sets"></div>
-      <div class="ref">
-        <details><summary>Every set in numbers</summary><p>Share of training is how often the model sees a set while it trains. A third batch of SO-100 data is not ready yet, so its share goes to the others for now.</p><div class="tw" id="tb-sets"></div></details>
-        <details><summary>What each set carries</summary><p id="layers-p"></p><div class="tw" id="tb-layers"></div></details>
-        <details><summary>The four arms</summary><div class="tw" id="tb-arms"></div></details>
-        <details><summary>Questions about pictures</summary><p id="ground-p"></p><div class="tw" id="tb-ground"></div></details>
-        <details><summary>The numbers behind the charts</summary><p>First, the number of normal recordings for each skill. Then, how often each robot’s instructions name an object, in every 1,000.</p><div class="tw" id="tb-skills"></div><div class="tw" id="tb-objects"></div></details>
-        <details id="method"><summary>How we counted</summary>
-          <p>We counted from the same tables the model trains on, with one row per recording. Bridge counts all 53,163 recordings, including the ones we keep for testing. A third batch of SO-100 data is not in these numbers yet.</p>
-          <p>Two instructions are different if any word is different. For instructions that two robots share, we ignore “the”, “a” and “an”. The curve of different tasks is the average over random picks, and it only uses recordings with an instruction.</p>
-          <p>We sorted recordings into skills and test tasks by looking for words in the instruction. That is a good guide, not an exact count. In the spoon task, a cloth or a napkin counts as a towel. We picked the 61 objects by hand from the most common ones.</p>
-          <p>One plan is 8 moves, at 5 moves a second. The RT-1 set has 3 moves a second, so there one plan is 5 moves, or 1.7 seconds.</p></details>
-      </div>
-    </section>
-  </div>
-  <div class="tip" id="tip" role="tooltip"></div>
-</div>
-
-<div class="wrap">
-  <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. The numbers on this page are in <a href="dataset.json">dataset.json</a>. <a href="index.html">Back to the open-π1 page</a>.</footer>
+  <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. The numbers on this page are in <a href="dataset.json">dataset.json</a>, and <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">data.md</a> has the details. <a href="index.html">Back to the open-π1 page</a>.</footer>
 </div>
 </main>
-</div>
-
-<script src="assets/js/dataset.js?v=6"></script>
 </body>
 </html>

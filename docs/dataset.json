@@ -60,7 +60,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.2809
   },
   {
    "key": "droid",
@@ -91,7 +92,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.1779
   },
   {
    "key": "fractal",
@@ -122,7 +124,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.1217
   },
   {
    "key": "bc_z",
@@ -153,7 +156,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.0562
   },
   {
    "key": "taco_play",
@@ -184,7 +188,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.0281
   },
   {
    "key": "so100_v1",
@@ -215,7 +220,8 @@
     "relabelled": 4449,
     "outcome": "success",
     "action": "joint positions"
-   }
+   },
+   "training_share": 0.0468
   },
   {
    "key": "so100_v2",
@@ -246,7 +252,8 @@
     "relabelled": 2195,
     "outcome": "success",
     "action": "joint positions"
-   }
+   },
+   "training_share": 0.0468
   },
   {
    "key": "molmoact_household",
@@ -277,7 +284,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.0468
   },
   {
    "key": "molmoact_tabletop",
@@ -308,7 +316,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.0234
   },
   {
    "key": "fmb",
@@ -339,7 +348,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.0234
   },
   {
    "key": "hydra",
@@ -370,7 +380,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.0187
   },
   {
    "key": "armnetbench",
@@ -401,7 +412,8 @@
     "relabelled": 0,
     "outcome": "success",
     "action": "joint positions"
-   }
+   },
+   "training_share": 0.0094
   },
   {
    "key": "droid_fail",
@@ -409,7 +421,7 @@
    "robot": "Franka",
    "arm": "Franka Panda",
    "kind": "failure",
-   "mix": 0.075,
+   "mix": 0.055,
    "episodes": 3186,
    "hours": 17.2,
    "median_s": 13.5,
@@ -432,7 +444,8 @@
     "relabelled": 0,
     "outcome": "failure",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.055
   },
   {
    "key": "roboarena_fail",
@@ -440,7 +453,7 @@
    "robot": "Franka",
    "arm": "Franka Panda",
    "kind": "failure",
-   "mix": 0.03,
+   "mix": 0.015,
    "episodes": 9554,
    "hours": 64.6,
    "median_s": 26.7,
@@ -463,7 +476,8 @@
     "relabelled": 0,
     "outcome": "failure",
     "action": "end-effector steps"
-   }
+   },
+   "training_share": 0.015
   },
   {
    "key": "armnetbench_fail",
@@ -494,7 +508,21 @@
     "relabelled": 0,
     "outcome": "failure",
     "action": "joint positions"
-   }
+   },
+   "training_share": 0.015
+  },
+  {
+   "key": "soar",
+   "name": "SOAR",
+   "robot": "WidowX",
+   "arm": "WidowX 250",
+   "kind": "pairs",
+   "episodes": 11038,
+   "failures": 5519,
+   "hours": 62.7,
+   "licence": "used with approval, not shared",
+   "mix": 0.035,
+   "training_share": 0.035
   }
  ],
  "robot_types": [
@@ -659,7 +687,7 @@
    "stack bowls on top of each other"
   ],
   "Insert or plug": [
-   "pegou o p\u00e3o e colcoou no canto superior esquedo da mesa",
+   "pegou o pão e colcoou no canto superior esquedo da mesa",
    "take the glass and insert it into the hole",
    "remove the drain plug from the sink",
    "do any three tasks consecutively. suggested tasks: * peg insertion * peg insertion * peg insertion",
@@ -3450,6 +3478,28 @@
      ]
     }
    ]
+  }
+ },
+ "totals_with_soar": {
+  "episodes": 320154,
+  "hours": 1289.2,
+  "failures": 19791
+ },
+ "reasoning": {
+  "bridge": {
+   "chains": 14264,
+   "episodes": 25209,
+   "keyframes": 235580
+  },
+  "droid": {
+   "chains": 4815,
+   "episodes": 4815,
+   "keyframes": 101566
+  },
+  "fractal": {
+   "chains": 3946,
+   "episodes": 3946,
+   "keyframes": 82832
   }
  }
 }

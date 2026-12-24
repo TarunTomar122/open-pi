@@ -6,4 +6,6 @@
 
 Update the reasoning counts and wrist states at the top of `extras.py` before a rerun.
 
-`insights.py` holds the numbers behind each finding on the page (the `insights` key). The page text reads its numbers from there; the headlines are written by hand in `docs/assets/js/dataset.js`, so check that each one still holds after a rerun.
+4. `python soar.py <repo>/docs` last: it adds SOAR, the reasoning counts, each set's share of training and the totals with SOAR (`totals_with_soar`).
+
+The page is plain HTML with its numbers typed in, so after a rerun compare them with `docs/dataset.json` by hand. The example frames (`chain-*.jpg`, `future-*.jpg`) come from the public stores on Hugging Face: chain c016732 of `open-pi-bridge-reasoning`, Bridge episode 17019, DROID 272, RT-1 300 and SO-100 batch 1 458.
