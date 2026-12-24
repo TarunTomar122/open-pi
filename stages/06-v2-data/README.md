@@ -167,7 +167,7 @@ New sources get no draws until the mix names them (`OPI_V2_MIX`, or `MIX_GROUPS`
 
 ## Human video
 
-People using their hands, role `video_only` (`human_video.py`). The mix gives them 10%: `egodex` 4, `epic_kitchens` (EPIC-KITCHENS-100) 4 and `holoassist` 2. The last two are being packed on their own branch and are skipped until then. They train the video loss, with the instruction as text context, and nothing else. A sample has zero state and actions, every mask of them False, no FAST codes, no value entry and no TD partner. No filter list, idle rule, normalisation, FAST refit or FrameSkip reads them. Their video targets are 0.6 and 1.2 s ahead (`sources.HUMAN_SECONDS`; the robots keep `OPI_V2_VIDEO_SECONDS`), since hands move faster than robots, and only rows whose targets lie inside the clip are drawn. They need `--video-all 1` and `--pad-mask 1` (both on under `--recipe v2`): without the second the video tokens would read the empty action chunk, so `build_mix` leaves them out and says so. Clips are packed like every store: 5 Hz, 256 x 256, JPEG quality 90. They have latent statistics of their own like every other source (`source_latent_stats.py`).
+People using their hands, role `video_only` (`human_video.py`). The mix gives them 10%: `egodex` 5, `epic_kitchens` (EPIC-KITCHENS-100, only about 62 h) 3 and `holoassist` 2. The last two are being packed on their own branch and are skipped until then. They train the video loss, with the instruction as text context, and nothing else. A sample has zero state and actions, every mask of them False, no FAST codes, no value entry and no TD partner. No filter list, idle rule, normalisation, FAST refit or FrameSkip reads them. Their video targets are 0.6 and 1.2 s ahead (`sources.HUMAN_SECONDS`; the robots keep `OPI_V2_VIDEO_SECONDS`), since hands move faster than robots, and only rows whose targets lie inside the clip are drawn. They need `--video-all 1` and `--pad-mask 1` (both on under `--recipe v2`): without the second the video tokens would read the empty action chunk, so `build_mix` leaves them out and says so. Clips are packed like every store: 5 Hz, 256 x 256, JPEG quality 90. They have latent statistics of their own like every other source (`source_latent_stats.py`).
 
 **No human-video store is uploaded or passed on**, packed or raw (`redistribute=False`; `hf_backup.py` leaves them out).
 
@@ -181,7 +181,7 @@ People using their hands, role `video_only` (`human_video.py`). The mix gives th
   uv run stages/06-v2-data/human_video.py ssv2 --videos <folder of webm> --labels <train.json> --out $OPI_DATA/datasets/v2 --workers 8
   ```
 
-  39 of the 174 templates are left out: pretending, failing or trying, showing something to the camera, and camera motion. While `epic_kitchens` and `holoassist` are missing, their share of the mix goes to `egodex` (`v2_frames.regroup`), which then has 2.5 times its own share, so train.py refuses to start without `--allow-mix-drift`.
+  39 of the 174 templates are left out: pretending, failing or trying, showing something to the camera, and camera motion. While `epic_kitchens` and `holoassist` are missing, their share of the mix goes to `egodex` (`v2_frames.regroup`), which then has twice its own share, so train.py refuses to start without `--allow-mix-drift`.
 
 `human_modal.py` holds the commands that made `egodex` (plan, shards, finish, latents).
 

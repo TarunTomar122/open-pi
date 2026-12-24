@@ -647,12 +647,12 @@ def test_mix_drift():
     _, bad = m.drift()
     assert len(bad) == 2 and bad[0].startswith("fineart gets 10.4") and "1.90x" in bad[0] and bad[1].startswith("agibot"), bad
     # human video without holoassist: 1.25 times its share for the other two, within the limit; without epic_kitchens too,
-    # egodex has the whole 10%, 2.5 times its share, in both phases
+    # egodex has the whole 10%, twice its share, in both phases
     assert "ssv2" not in every and mix([n for n in every if n != "holoassist"]).drift()[1] == []
     m = mix([n for n in every if n not in ("epic_kitchens", "holoassist")])
     for phase in (m, m.cooldown()):
         _, bad = phase.drift()
-        assert len(bad) == 1 and bad[0].startswith("egodex gets") and "2.50x" in bad[0], bad
+        assert len(bad) == 1 and bad[0].startswith("egodex gets") and "2.00x" in bad[0], bad
     # two groups gone: every group at 1.43 times, no source above 1.5
     m = mix([n for n in every if F.group_of(n) not in ("Bimanual", "Human video")])
     _, bad = m.drift()

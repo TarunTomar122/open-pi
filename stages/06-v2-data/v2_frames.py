@@ -126,7 +126,7 @@ MIX_GROUPS = {
     "WidowX": {"bridge": 0.085, "bridge_ivy": 0.015},                                           # 10
     "SO-100/101": {"so100_v1": 0.03, "so100_v2": 0.03, "so100_v3": 0.055, "armnetbench": 0.005},     # 12
     "Bimanual": {"yam_abc": 0.075, "fineart": 0.055, "agibot": 0.05, "yam_molmoact": 0.02},     # 20
-    HUMAN: {"egodex": 0.04, "epic_kitchens": 0.04, "holoassist": 0.02},                         # 10
+    HUMAN: {"egodex": 0.05, "epic_kitchens": 0.03, "holoassist": 0.02},                         # 10
     VALUE_POOL: {"droid_fail": 0.04, "soar": 0.035, "roboarena_paired": 0.015, "robocolosseum_franka": 0.01,
                  "robocolosseum_yam": 0.01, "armnetbench_fail": 0.01,                           # 12
                  "roboarena_fail": 0.0, "sim_practice": 0.0},
