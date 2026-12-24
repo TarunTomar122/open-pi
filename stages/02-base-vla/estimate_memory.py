@@ -83,7 +83,7 @@ def sizes(vla, teacher_video=True):
     params = list(vla.parameters())
     out = dict(sharded=n(p for p in params if id(p) in sh_ids), table=table.numel(),
                replicated=n(p for p in params if id(p) not in sh_ids and p is not table))
-    units = [m for part, layers in sharded_parts for m in layers]
+    units = [m for part, layers in sharded_parts for m in (layers or [part])]
     out["largest_unit"] = max(n(m.parameters()) for m in units)
     out["teacher"] = n(vla.expert.parameters()) + (n(vla.video.parameters()) if vla.video is not None and teacher_video else 0) \
         if vla.action_parts else 0

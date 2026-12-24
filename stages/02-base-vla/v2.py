@@ -836,10 +836,8 @@ def encode_video(b, encoder, stats=None):
         import video_encoder as VE
         own = own.to(z.device).float()
         ok = torch.isfinite(own).all(-1).all(-1).repeat_interleave(k)        # per encoded frame
-        if bool(ok.any()):
-            per = own.repeat_interleave(k, 0)
-            z = z.clone()
-            z[ok] = VE.map_latents(z[ok], per[ok, 0], per[ok, 1], stats[0], stats[1])
+        per = own.repeat_interleave(k, 0)
+        z = torch.where(ok[:, None, None, None], VE.map_latents(z, per[:, 0], per[:, 1], stats[0], stats[1]).to(z.dtype), z)
     lat = b["latents"]
     if tuple(z.shape[1:]) != tuple(lat.shape[2:]) or lat.shape[1] != k:
         raise ValueError(f"encoded latents {tuple(z.shape)} do not fit the batch's {tuple(lat.shape)}")
@@ -1311,9 +1309,10 @@ def image_tokens(vla, b, train_vision=True):
     on some GPUs only would hang FSDP). Without a wrist row this is the call of before, bit for bit."""
     parts = vla.v2
     Bn = b["image"].shape[0]
-    wr = b["has_wrist"].nonzero().flatten().tolist() if "has_wrist" in b else []
+    c = V.on_cpu(b)
+    wr = c["has_wrist"].nonzero().flatten().tolist() if "has_wrist" in b else []
     if wr:
-        views = torch.cat([b["image"], b["wrist_image"][torch.tensor(wr, device=b["wrist_image"].device)]])
+        views = torch.cat([b["image"], b["wrist_image"][V.up(torch.tensor(wr), b["wrist_image"].device)]])
         f_all = vla.vision_features(views, train_vision)
         t_all = vla.projector(f_all)
         feats, cur = f_all[:Bn], t_all[:Bn]          # the ViT head and the video parts read the external view only
@@ -1323,7 +1322,7 @@ def image_tokens(vla, b, train_vision=True):
         cur = vla.projector(feats)
         wrist = {}
     view = lambda i: [cur[i], wrist[i]] if i in wrist else [cur[i]]      # slot order: external, wrist
-    counts = b["past_count"].tolist()
+    counts = c["past_count"].tolist()
     if sum(counts):
         grad = train_vision and parts.s.get("history_grad", False)
         ctx = contextlib.nullcontext() if grad else torch.no_grad()
@@ -1345,9 +1344,14 @@ def lm_inputs(vla, b, img, q=None):
     quality token put in at their slots."""
     emb = vla.lm.embed(b["ids"])
     kind = b["kind"]
-    m = kind == V.KIND_IMAGE
-    assert int(m.sum()) == img.shape[0], f"{int(m.sum())} image slots for {img.shape[0]} image tokens"
-    emb = emb.masked_scatter(m[..., None], img.to(emb.dtype))
+    if "image_at" in b:
+        at = b["image_at"]
+        assert len(at) == img.shape[0], f"{len(at)} image slots for {img.shape[0]} image tokens"
+        emb = emb.flatten(0, 1).index_copy(0, at, img.to(emb.dtype)).view_as(emb)
+    else:
+        m = kind == V.KIND_IMAGE
+        assert int(m.sum()) == img.shape[0], f"{int(m.sum())} image slots for {img.shape[0]} image tokens"
+        emb = emb.masked_scatter(m[..., None], img.to(emb.dtype))
     k3 = kind[..., None]
     emb = torch.where(k3 == V.KIND_STATE, vla.state_lm(b["state"].to(emb.dtype)).to(emb.dtype)[:, None], emb)
     if "fast_code" in b:
@@ -1360,7 +1364,7 @@ def lm_inputs(vla, b, img, q=None):
 def with_quality(vla, emb, kind, q):
     if vla.v2.quality is None:
         return emb
-    qe = vla.v2.quality_embed(q.to(emb.device).float()).to(emb.dtype)
+    qe = vla.v2.quality_embed(V.up(q, emb.device).float()).to(emb.dtype)
     return torch.where((kind == KIND_QUALITY)[..., None], qe[:, None], emb)
 
 
@@ -1384,16 +1388,17 @@ def value_pass(vla, b, emb, ema=None, neg=None):
     neg (perturbed-action negatives, --action-negatives): dict(idx [m], actions [m, chunk, D]): rows idx
     once more with these actions, in the same value-expert call (every GPU makes one call per
     micro-batch, whatever m is); their Q logits come back as neg["q"]. No slow-copy pass for them."""
-    Lv = int(b["vlen"].max())
+    Lv = int(V.on_cpu(b)["vlen"].max())
     rm = b["vread_mask"][:, :Lv]
     with torch.no_grad():
-        _, kv = vla.lm(emb[:, :Lv].detach(), b["attn"][:, :Lv] * rm, b["pos"][:, :Lv], capture=True)
+        _, kv = vla.lm(emb[:, :Lv].detach(), b["attn"][:, :Lv] * rm, b["pos"][:, :Lv], capture=True,
+                       lengths=b.get("vlengths"))
     dm = b.get("action_dim_mask")
     ctx = vla.v2.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
     sm = b.get("action_valid")
     if neg is not None and len(neg["idx"]):
-        Bn, idx = b["actions"].shape[0], neg["idx"]
-        acts = torch.cat([b["actions"], neg["actions"].to(b["actions"].device, b["actions"].dtype)])
+        Bn, idx = b["actions"].shape[0], V.up(neg["idx"], b["actions"].device)      # copied once, not once per tensor
+        acts = torch.cat([b["actions"], V.up(neg["actions"], b["actions"].device).to(b["actions"].dtype)])
         vl, ql = vla.v2.value(_rows(ctx, idx, Bn), acts, _rows(b["vlen"], idx, Bn), vla.lm.rope,
                               _rows(dm, idx, Bn), _rows(sm, idx, Bn))
         neg["q"] = ql[Bn:]
@@ -1526,42 +1531,42 @@ def value_loss(b, vl, ql, ev, weight=None, neg=None):
     weight (OutcomeBalance) when weights are given."""
     has = b["v_has"].to(vl.device).float()
     if weight is not None:
-        has = has * torch.as_tensor(weight, dtype=torch.float32, device=vl.device)
+        has = has * V.up(torch.as_tensor(weight, dtype=torch.float32), vl.device)
     tgt = two_hot(b["v_return"].to(vl.device))
-    nxt = b["v_next"].to(vl.device)
+    nxt = V.on_cpu(b)["v_next"].cpu()
     if ev is not None and bool((nxt >= 0).any()):
         i = (nxt >= 0).nonzero().squeeze(1)
-        tgt[i] = project(ev[nxt[i]].softmax(-1), b["v_reward"].to(vl.device)[i])
+        i, j = V.up(i, vl.device), V.up(nxt[i], vl.device)
+        tgt[i] = project(ev[j].softmax(-1), b["v_reward"].to(vl.device)[i])
     ce = lambda lg: -(tgt * lg.float().log_softmax(-1)).sum(-1)
-    out = dict(value_sum=((ce(vl) + ce(ql)) * has).sum(), value_n=float(has.sum()),
-               td_share=float(((nxt >= 0).float() * has).sum()) / max(float(has.sum()), 1.0))
+    out = dict(value_sum=((ce(vl) + ce(ql)) * has).sum(), value_n=V.number(has.sum(), b),
+               td_share=V.number((V.up((nxt >= 0).float(), vl.device) * has).sum() / has.sum().clamp(min=1.0), b))
     if neg is not None and "q" in neg and len(neg["idx"]):
         # perturbed-action negatives: Q only, towards the return the state would have had the episode
         # failed (v_fail_return), as a point mass: no TD target (the perturbed chunk has no next state)
-        idx = neg["idx"].to(vl.device)
+        idx = V.up(neg["idx"], vl.device)
         fr = b.get("v_fail_return")
         fr = torch.full((len(idx),), -1.0, device=vl.device) if fr is None else fr.to(vl.device)[idx]
         qn = neg["q"].float()
         out["value_sum"] = out["value_sum"] + (-(two_hot(fr) * qn.log_softmax(-1)).sum(-1)).sum()
         out["neg_n"] = float(len(idx))
-        out["neg_gap_sum"] = float((expectation(ql.detach()[idx]) - expectation(qn.detach())).sum())
+        out["neg_gap_sum"] = V.number((expectation(ql.detach()[idx]) - expectation(qn.detach())).sum(), b)
     return out
 
 
 def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True, vit_text=False):
     """FAST, reasoning text, flow (and video) and ViT terms, as vla.robot_loss, on a v2 batch.
     vit_text: the ViT head reads the batch's instruction embeddings (null vector without them)."""
-    h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
-    sel = b["fast_tgt"] >= 0
-    out = dict(fast_n=int(sel.sum()))
-    logits = vla.fast_head(h[sel]).float()
-    tgt = b["fast_tgt"][sel]
+    h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True, lengths=b.get("lengths"))
+    hs, tgt, n = V.chosen(h, b, "fast")
+    out = dict(fast_n=n)
+    logits = vla.fast_head(hs).float()
     out["fast_sum"] = F.cross_entropy(logits, tgt, reduction="sum") if out["fast_n"] else h.sum() * 0
-    out["fast_correct"] = int((logits.argmax(-1) == tgt).sum())
-    rsel = b["reason_tgt"] >= 0
-    out["reason_n"] = int(rsel.sum())
+    out["fast_correct"] = V.number((logits.argmax(-1) == tgt).sum(), b)
+    hs, tgt, out["reason_n"] = V.chosen(h, b, "reason")
     if out["reason_n"]:
-        out["reason_sum"], out["reason_correct"] = V.word_ce(vla.lm, h[rsel], b["reason_tgt"][rsel])
+        out["reason_sum"], ok = V.word_ce(vla.lm, hs, tgt)
+        out["reason_correct"] = V.number(ok, b)
     else:
         out["reason_sum"], out["reason_correct"] = h.sum() * 0, 0
     ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope, insulate=insulate)
@@ -1570,7 +1575,8 @@ def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teache
         raise RuntimeError("this batch's video targets are still frames: run v2.encode_video on it first")
     out.update(vla.flow_terms(ctx, b, generator, video_gen if use_video else None, teacher=teacher, kv=kv))
     out["vit_sum"] = vla.vit_terms(feats, b, vla.vit_text(b) if vit_text else None) if vit else h.sum() * 0
-    out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()
+    if "host" not in b:
+        out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()
     return out
 
 
@@ -1607,26 +1613,27 @@ class Trainer:
 
     def robot_loss(self, b, generator, step, train_vision=True, vit=True, video_gen=None, teacher=None, q=None,
                    vit_text=False):
-        vla = self.vla
+        vla, c = self.vla, V.on_cpu(b)
         feats, img = image_tokens(vla, b, train_vision)
         emb = lm_inputs(vla, b, img)
         out = {}
         Bn = b["ids"].shape[0]
         if vla.v2.value is not None:
-            pert = negatives(b, self.s.get("action_noise", NEG_STD)) if self.s.get("action_negatives", 0.0) > 0 else None
+            pert = negatives(c, self.s.get("action_noise", NEG_STD)) if self.s.get("action_negatives", 0.0) > 0 else None
             vl, ql, ev, eq = value_pass(vla, b, emb, self.ema, pert)
-            has = b["v_has"].cpu().numpy().astype(bool)
-            neg = b["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
+            has = c["v_has"].cpu().numpy().astype(bool)
+            neg = c["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
             w = None
             if self.balance.active():
                 dom = b.get("v_domain", [""] * Bn)
-                upd = (list(dom), b["v_success"].tolist(), (has & ~neg).tolist())
+                upd = (list(dom), c["v_success"].tolist(), (has & ~neg).tolist())
                 for d_, s_, g_ in (self.gather(upd) if self.gather else [upd]):
                     self.balance.update(d_, s_, g_)
-                w = self.balance.weights(dom, b["v_orig_success"].tolist() if "v_orig_success" in b else
-                                         b["v_success"].tolist(), has.tolist())
+                w = self.balance.weights(dom, c["v_orig_success"].tolist() if "v_orig_success" in b else
+                                         c["v_success"].tolist(), has.tolist())
             out.update(value_loss(b, vl, ql, ev, w, pert))
-            adv = (expectation(eq) - expectation(ev)).cpu().numpy()
+            e_v = expectation(ev)
+            adv, e_v = torch.stack([expectation(eq) - e_v, e_v]).cpu().numpy()       # the one wait: q needs the advantages
             push = has & ~neg                  # negatives' advantages say nothing about their actions
             r = np.zeros(Bn, np.float32)
             keys = [k for k, h_ in zip(b["v_key"], push) if h_]
@@ -1641,14 +1648,13 @@ class Trainer:
                 for k_, a_, t_ in self.gather((keys, adv[push].tolist(), tasks)):
                     if k_:
                         self.buffer.push(k_, np.asarray(a_, np.float32), t_)
-            out.update(adv_sum=float(adv[has].sum()), adv_sq=float((adv[has] ** 2).sum()), v_mean_sum=float(
-                expectation(ev)[torch.as_tensor(has, device=ev.device)].sum()))
+            out.update(adv_sum=float(adv[has].sum()), adv_sq=float((adv[has] ** 2).sum()), v_mean_sum=float(e_v[has].sum()))
             if q is None:
                 if vla.v2.quality is not None and step >= self.quality_start:
-                    q = draw_quality(r, b["v_has"] & ~torch.as_tensor(neg), self.qgen, self.p_zero)
+                    q = draw_quality(r, c["v_has"].cpu() & ~torch.as_tensor(neg), self.qgen, self.p_zero)
                 else:
                     q = torch.zeros(Bn)
-                fq = b["v_fail_q"].cpu().bool() if "v_fail_q" in b else torch.zeros(Bn, dtype=torch.bool)
+                fq = c["v_fail_q"].cpu().bool() if "v_fail_q" in b else torch.zeros(Bn, dtype=torch.bool)
                 if vla.v2.quality is not None and bool(fq.any()):
                     # failures train the policy only at a low quality level: q in (0, fail_q_max]
                     u = 1.0 - torch.rand(Bn, generator=self.qgen)
@@ -1658,7 +1664,7 @@ class Trainer:
             emb = with_quality(vla, emb, b["kind"], q)
             out["q_sum"] = float(q.sum())
         out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher, vit_text=vit_text))
-        out.pop("h_state")
+        out.pop("h_state", None)
         return out
 
     def policy_loss(self, b, generator, train_vision=True, vit=True, vit_text=False):
@@ -1668,7 +1674,7 @@ class Trainer:
         feats, img = image_tokens(vla, b, train_vision)
         q = torch.zeros(b["ids"].shape[0]) if vla.v2.quality is not None else None
         out = policy_terms(vla, b, lm_inputs(vla, b, img, q), feats, generator, vit, vit_text=vit_text)
-        out.pop("h_state")
+        out.pop("h_state", None)
         return out
 
     def after_step(self, step):

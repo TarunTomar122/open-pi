@@ -18,9 +18,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 
 import modal
@@ -44,20 +47,46 @@ def say(*x):
     print(time.strftime("%H:%M:%S"), "preflight:", *x, flush=True)
 
 
-def sh(cmd, e, log: Path, timeout: float) -> tuple[int, str]:
-    """Run cmd from the repository root with a hard stop after `timeout` seconds; every line stamped in the log."""
+def sweep(mark: str):
+    """Ends every process that carries this mark in its environment. A train.py that stops on an error leaves helpers of
+    the compiler behind; they hold the output open, and a container that waits for its end sits idle with its GPUs."""
+    for d in Path("/proc").iterdir():
+        try:
+            if d.name.isdigit() and int(d.name) != os.getpid() and mark.encode() in (d / "environ").read_bytes():
+                os.kill(int(d.name), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+
+def sh(cmd, e, log: Path, timeout: float, stop: str = "") -> tuple[int, str]:
+    """Run cmd from the repository root with a hard stop after `timeout` seconds; every line stamped in the log.
+    stop: end it as soon as a line holds this text (exit code 0)."""
     say("$ " + " ".join(cmd).replace(REPO + "/", ""))
-    t0, lines = time.time(), []
+    t0, lines, hit = time.time(), [], threading.Event()
+    mark = f"OPI_SH_MARK={uuid.uuid4().hex}"
     log.parent.mkdir(parents=True, exist_ok=True)
-    p = subprocess.Popen(["timeout", "--signal=TERM", "--kill-after=60", str(int(timeout)), *cmd], cwd=REPO, env=e,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    with open(log, "a") as f:
-        for line in p.stdout:
-            line = f"[{time.time() - t0:7.1f}] {line}"
-            print(line, end="", flush=True)
-            f.write(line)
-            lines.append(line)
-    rc = p.wait()
+    p = subprocess.Popen(["timeout", "--signal=TERM", "--kill-after=60", str(int(timeout)), *cmd], cwd=REPO,
+                         env=dict(e, **dict([mark.split("=")])), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+    def read():
+        with open(log, "a") as f:
+            for line in p.stdout:
+                line = f"[{time.time() - t0:7.1f}] {line}"
+                print(line, end="", flush=True)
+                f.write(line)
+                f.flush()
+                lines.append(line)
+                if stop and stop in line:
+                    hit.set()
+    r = threading.Thread(target=read, daemon=True)
+    r.start()
+    while p.poll() is None and not hit.is_set():
+        time.sleep(0.5)
+    if not hit.is_set():
+        r.join(5)
+    sweep(mark)
+    rc = 0 if hit.is_set() else p.wait()
+    r.join(20)
     say(f"exit {rc} after {time.time() - t0:.0f} s")
     return rc, "".join(lines)
 
@@ -86,7 +115,7 @@ def keep(tag: str):
 
 # ---------------------------------------------------------------- CPU: the loader
 @app.function(image=image, volumes=vols, cpu=32.0, memory=131072, timeout=50 * 60, single_use_containers=True)
-def loader_remote(workers: str, batches: int, local: bool) -> str:
+def loader_remote(workers: str, batches: int, local: bool, tokens: bool) -> str:
     """local: with the reads that pack listed on the local disk; otherwise straight from the volume."""
     e = dict(Gt.view(), OPI_V2_MIX_CACHE=CACHE)
     if local:                      # the mix first: building it reads pictures that no draw does
@@ -96,7 +125,7 @@ def loader_remote(workers: str, batches: int, local: bool) -> str:
         if rc or plant(e, log)[0]:
             return out[-3000:]
     rc, out = sh([VENV, "stages/02-base-vla/modal/v2_loader_bench.py", "--workers", *workers.split(","), "--batches", str(batches),
-                  *(["--from-start"] if local else []), "--", *recipe("--run-id", "v2-preflight-loader")], e, Path(WORK) / "log" / f"loader{'-local' if local else ''}.log", 45 * 60)
+                  *(["--from-start"] if local else []), *(["--lengths", f"{WORK}/log/lengths.npz"] if tokens else []), "--", *recipe("--run-id", "v2-preflight-loader")], e, Path(WORK) / "log" / f"loader{'-local' if local else ''}.log", 45 * 60)
     keep("loader")
     return "\n".join(x for x in out.splitlines() if "BENCH" in x) + (out[-3000:] if rc else "")
 
@@ -201,21 +230,28 @@ def one_remote(steps: int, workers: int, ema_device: str, bench: bool) -> str:
 @app.function(image=image, gpu="H100!:8", volumes=vols, cpu=64.0, memory=409600, ephemeral_disk=700 * 1024, timeout=58 * 60,
               single_use_containers=True)
 def eight_remote(steps: int, stop_at: int, workers: int, budget_min: float) -> str:
-    """8 x H100: the recipe to `stop_at` (past the unfreezing at step 200), a sharded save, then the same command again:
-    the resume, the cool-down's mix and final.pt. The evaluation EMA is held on the GPUs before the stop and on the CPU
-    after it, to time both ("H100!": Modal may otherwise move an "H100" job to another GPU type)."""
-    t0 = time.time()
+    """8 x H100 ("H100!": Modal may otherwise move an "H100" job to another GPU type): eight_run after its set-up."""
+    return eight_run(gpu_env(), time.time(), steps, stop_at, workers, budget_min)
+
+
+def eight_run(e: dict, t0: float, steps: int, stop_at: int, workers: int, budget_min: float) -> str:
+    """The recipe to `stop_at` (past the unfreezing at step 200) with a step profile near the end (step_profile.py), a
+    sharded save, then the same command again: the resume, the cool-down's mix and final.pt."""
     left = lambda: budget_min * 60 - (time.time() - t0)
-    e = gpu_env()
-    cmd = lambda *x: train_cmd("v2-preflight-eight", "--gpus", "8", "--steps", str(steps), "--workers", str(workers), *x)
+    cmd = lambda *x: train_cmd("v2-preflight-eight", "--gpus", "8", "--steps", str(steps), "--workers", str(workers),
+                               "--eval-ema-device", "model", *x)
     try:
         with Watch():
-            rc, out = sh(cmd("--stop-at", str(stop_at), "--eval-ema-device", "model"), e, Path(WORK) / "log" / "eight.log", left() - 60)
+            rc, out = sh(cmd("--stop-at", str(stop_at), "--profile-from", str(stop_at - 28), "--profile-steps", "20"), e,
+                         Path(WORK) / "log" / "eight.log", left() - 60)
+            f = Path(WORK) / "runs" / "v2-preflight-eight" / "profile.json"
+            if f.exists():
+                shutil.copy(f, Path(WORK) / "log" / "eight-profile.json")
             ck = Path(WORK) / "runs" / "v2-preflight-eight" / "ckpt" / "sharded"
             say("shards: " + ", ".join(f"{p.name} {p.stat().st_size / 1e9:.1f} GB" for p in sorted(ck.glob("*.pt"))))
             keep("eight")
             if rc == 0 and left() > 7 * 60:
-                rc, o = sh(cmd("--eval-ema-device", "cpu"), e, Path(WORK) / "log" / "eight-resumed.log", left() - 60)
+                rc, o = sh(cmd(), e, Path(WORK) / "log" / "eight-resumed.log", left() - 60)
                 out += o
                 f = Path(WORK) / "runs" / "v2-preflight-eight" / "final.pt"
                 if rc == 0 and f.exists() and left() > 180:
@@ -239,7 +275,7 @@ def serve_remote() -> str:
 
 
 @app.local_entrypoint()
-def pack(steps: int = 260):
+def pack(steps: int = 300):
     print(pack_remote.remote(steps))
 
 
@@ -254,7 +290,7 @@ def one(steps: int = 6, workers: int = 8, ema_device: str = "cpu", bench: bool =
 
 
 @app.local_entrypoint()
-def eight(steps: int = 260, stop_at: int = 215, workers: int = 4, budget_min: float = 50.0):
+def eight(steps: int = 300, stop_at: int = 250, workers: int = 4, budget_min: float = 50.0):
     print(eight_remote.remote(steps, stop_at, workers, budget_min))
 
 
@@ -264,5 +300,5 @@ def latency():
 
 
 @app.local_entrypoint()
-def loader(workers: str = "24,48,96", batches: int = 60, local: bool = False):
-    print(loader_remote.remote(workers, batches, local))
+def loader(workers: str = "24,48,96", batches: int = 60, local: bool = False, tokens: bool = False):
+    print(loader_remote.remote(workers, batches, local, tokens))

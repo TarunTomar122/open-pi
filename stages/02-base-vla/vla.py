@@ -78,6 +78,7 @@ for p in (REPO / "stages" / "01-noise-into-motion" / "policy", REPO / "stages" /
         sys.path.insert(1, str(p))
 from common import REVISIONS  # noqa: E402
 from pilot import MergeProjector  # noqa: E402
+import fast_lm as FL  # noqa: E402
 import model as S1  # noqa: E402  (stage-1 policy: sample_tau, time_embedding, sample_actions)
 
 IMAGE_SIDE = 256
@@ -221,6 +222,9 @@ class LanguageModel(nn.Module):
         self.head_dim = getattr(c, "head_dim", None) or c.hidden_size // c.num_attention_heads
         self.logits_scaling = float(getattr(c, "logits_scaling", 1.0))   # Granite divides its logits by 8
         self._capture = False
+        self.flat = FL.supported(hf)        # Qwen3: forward(lengths=...) runs without padding
+        if self.flat:
+            FL.attach(hf)
         self._read = []          # per layer, the two modules whose outputs are the keys and the values
         for i, layer in enumerate(hf.model.layers):
             attn = layer.self_attn
@@ -249,9 +253,15 @@ class LanguageModel(nn.Module):
     def embed(self, ids):
         return self.hf.model.embed_tokens(ids)
 
-    def forward(self, embeds, attention_mask, position_ids, capture=False):
+    def forward(self, embeds, attention_mask, position_ids, capture=False, lengths=None):
         """Returns the last layer's output after the final norm, and (if capture) a list of
-        (keys, values) per layer. Granite multiplies embeds by its embedding multiplier inside."""
+        (keys, values) per layer. Granite multiplies embeds by its embedding multiplier inside.
+        lengths: the real tokens of each right-padded row, as numbers: the LM then computes those only
+        (fast_lm.py) and gives them back in the padded layout, with zeros at the padding."""
+        if lengths is not None and self.flat:
+            f, L = FL.Flat(lengths, embeds.device), embeds.shape[1]
+            h, kv = self.hf.model(inputs_embeds=f.take(embeds), flat=f)
+            return f.pad(h, L), [[f.pad(k, L), f.pad(v, L)] for k, v in kv] if capture else None
         for pair in self._read:
             for m in pair:
                 m._opi_out = None
@@ -317,13 +327,20 @@ class ExpertLayer(nn.Module):
         k = rotate(self.read_k_norm(k_lm).transpose(1, 2), cos, sin)
         return k, self.read_v_norm(v_lm).transpose(1, 2)
 
-    def forward(self, x, k_lm, v_lm, cos, sin, mask, mod=None, lm_rope=None):
+    @staticmethod
+    def compiled(mod, lm_rope):
+        """Whether forward takes the compiled path (train.py --fuse), which recomputes itself when asked to."""
+        return FL.expert_layer in FL.COMPILED and lm_rope is not None and (mod is None or hasattr(mod, "parts"))
+
+    def forward(self, x, k_lm, v_lm, cos, sin, mask, mod=None, lm_rope=None, recompute=False):
         """mod: None (plain stage 2b), or a callable mod(h, which) that applies the adaptive
         RMSNorm scale and shift to the rows it covers (which: 0 = attention norm, 1 = MLP norm).
         lm_rope: (cos, sin) at the LM's positions when k_lm, v_lm are the LM's raw keys and values
         [B, L, kv, D] (ActionExpert.context); they are read (normalised, keys rotated) here, inside
         the layer's own forward, so a sharded layer (train.py's FSDP path) holds its weights while
         it reads. None: k_lm, v_lm were read already ([B, kv, L, D])."""
+        if self.compiled(mod, lm_rope):
+            return FL.run_expert(self, x, k_lm, v_lm, cos, sin, mask, lm_rope, None if mod is None else mod.parts, recompute)
         if lm_rope is not None:
             k_lm, v_lm = self.read(k_lm, v_lm, *lm_rope)
         B, T, _ = x.shape
@@ -429,7 +446,10 @@ class ActionExpert(nn.Module):
                 break
             mod = video["mod"](i) if video is not None else None
             lr = ctx.get("rope")
-            if self.checkpoint and torch.is_grad_enabled():
+            again = self.checkpoint and torch.is_grad_enabled()
+            if again and layer.compiled(mod, lr):
+                x = layer(x, k, v, cos, sin, mask, mod, lr, recompute=True)
+            elif again:
                 x = torch.utils.checkpoint.checkpoint(layer, x, k, v, cos, sin, mask, mod, lr, use_reentrant=False)
             else:
                 x = layer(x, k, v, cos, sin, mask, mod, lr)
@@ -567,6 +587,8 @@ class VideoParts(nn.Module):
                 m = torch.gather(lay[:, :, j:j + 2] + off[j:j + 2], 1, idx).to(h.dtype)     # [B, rows, 2, width]
                 hm = h[:, start:] * (1 + m[:, :, 0]) + m[:, :, 1]
                 return torch.cat([h[:, :start], hm], 1) if start else hm
+            if i < self.n_layers:
+                apply.parts = (lay, off, idx, start)       # the same as tensors, for fast_lm.expert_layer
             return apply
 
         out = dict(x=x, pos=pos, mod=mod, keep=tuple(keep))
@@ -770,10 +792,10 @@ class VLA(nn.Module):
     #    so the result does not depend on how a batch is split into micro-batches.
     def text_loss(self, b, train_vision=True):
         emb = self.lm_inputs(b, train_vision)
-        h, _ = self.lm(emb, b["attn"], b["pos"])
-        sel = b["text_tgt"] >= 0
-        s, correct = word_ce(self.lm, h[sel], b["text_tgt"][sel])
-        return dict(text_sum=s, text_n=int(sel.sum()), text_correct=correct)
+        h, _ = self.lm(emb, b["attn"], b["pos"], lengths=b.get("lengths"))
+        hs, tgt, n = chosen(h, b, "text")
+        s, correct = word_ce(self.lm, hs, tgt)
+        return dict(text_sum=s, text_n=n, text_correct=number(correct, b))
 
     def vit_text(self, b, null=False):
         """The ViT head's text inputs for a batch: (embeddings, has_text). A batch without them
@@ -838,9 +860,9 @@ class VLA(nn.Module):
         actions, mask = b["actions"], b["action_mask"].float()
         B = actions.shape[0]
         if noise is None:
-            noise = torch.randn(actions.shape, generator=generator).to(actions.device)
+            noise = up(torch.randn(actions.shape, generator=generator), actions.device)
         if tau is None:
-            tau = S1.sample_tau(B, generator).to(actions.device)
+            tau = up(S1.sample_tau(B, generator), actions.device)
         t = tau[:, None, None]
         x_tau = t * noise + (1 - t) * actions
         # Only the samples with latents (has_video) run the video tokens and the teacher; the others
@@ -849,7 +871,7 @@ class VLA(nn.Module):
         if video_gen is not None and self.uniform_video:
             v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
             err = dim_mean((v.float() - (noise - actions)) ** 2, b)
-            out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+            out = dict(flow_sum=(err * mask).sum(), flow_n=number(mask.sum(), b))
             out.update(vl)
             return out
         if video_gen is None or not bool(has.any()):
@@ -935,11 +957,11 @@ class VLA(nn.Module):
         x = z[:, 1:]
         B, Fr = x.shape[:2]
         dev = x.device
-        noise = torch.randn(x.shape, generator=gen).to(dev)
-        t = sample_video_tau(B, gen, self.video.shift).to(dev) if tau_t is None else tau_t
-        s = sample_video_tau(B, gen, self.video.shift).to(dev)
+        noise = up(torch.randn(x.shape, generator=gen), dev)
+        t = up(sample_video_tau(B, gen, self.video.shift), dev) if tau_t is None else tau_t
+        s = up(sample_video_tau(B, gen, self.video.shift), dev)
         n_tok = Fr * N_PER_FRAME
-        second = (torch.rand(B, n_tok, generator=gen) < self.video.mask_ratio).to(dev)
+        second = up(torch.rand(B, n_tok, generator=gen) < self.video.mask_ratio, dev)
         if not dual:
             second = torch.zeros_like(second)
         tau_tok = torch.where(second, s[:, None], t[:, None])                     # [B, tokens]
@@ -948,7 +970,7 @@ class VLA(nn.Module):
         vv = b.get("video_valid")       # [B, F]: False for a target past the episode's end (v2); None: all count
         return dict(ctx=z[:, 0] if self.video.context else None, x=x, noise=noise, t=t, s=s, second=second,
                     x_noisy=x_noisy, has=b["has_video"].to(dev).float(),
-                    valid=None if vv is None else vv.to(dev).float())
+                    valid=None if vv is None else vv.to(dev).float(), **({"host": True} if "host" in b else {}))
 
     def video_inputs(self, b, vd, tau_a, keep=(), stop_after=None, x_noisy=None, second=None, t=None, parts=None):
         parts = parts if parts is not None else self.video
@@ -983,12 +1005,12 @@ class VLA(nn.Module):
         if w is None:
             tok = per_tok.shape[1]
             n_tok = has * tok
-            out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=float(has.sum()) * tok)
+            out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=number(has.sum(), vd) * tok)
         else:
             per_tok = per_tok * w
             n_tok = has * w.sum(1)
-            out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=float(n_tok.sum()))
-        bins = torch.bucketize(tau_a.float(), torch.tensor(edges, device=tau_a.device))
+            out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=number(n_tok.sum(), vd))
+        bins = torch.bucketize(tau_a.float(), up(torch.tensor(edges), tau_a.device))
         per_sample = per_tok.detach().sum(1) * has
         out["video_bin_sum"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, per_sample)
         out["video_bin_n"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, n_tok)
@@ -1082,6 +1104,67 @@ class _Velocity:
         return self.vla.action_velocity(ctx, x, tau, self.b)
 
 
+# ---------- Fewer waits for the GPU ----------
+# Reading a number from the GPU (int(), .item(), a mask as an index) makes the CPU wait until the GPU has done all it was
+# given, and the GPU then waits for the CPU. train.py --pack hands over what the CPU already knows: b["host"], the small
+# tensors of the batch as they are on the CPU, and <name>_at, the places of the chosen tokens in [B * L]. A batch without
+# them (validation, checks, run time, v1) takes the paths of before.
+def host_parts(b):
+    """The extra keys of a robot or image-text batch that is still on the CPU."""
+    out = dict(host={k: v for k, v in b.items() if torch.is_tensor(v) and v.dim() <= 1})
+    out["host"].update({k: b[k] for k in ("actions", "action_dim_mask", "action_valid") if k in b})
+    out["lengths"] = b["attn"].sum(1).tolist()
+    if "vlen" in b:
+        out["vlengths"] = b["vlen"].tolist()
+    masks = {f"{k}_at": b[f"{k}_tgt"] >= 0 for k in ("fast", "reason", "text") if f"{k}_tgt" in b}
+    if "past_count" in b:
+        masks["image_at"] = b["kind"] == KIND_IMAGE
+    pin = torch.cuda.is_available()
+    for k, m in masks.items():
+        at = m.flatten().nonzero().squeeze(1)
+        out[k] = at.pin_memory() if pin else at
+    return out
+
+
+def on_cpu(b):
+    """The batch with its small tensors from the CPU copy, if it brought one."""
+    return {**b, **b["host"]} if "host" in b else b
+
+
+def number(t, b):
+    """A sum or count for the logs: a number, or, in a batch with a CPU copy, still a GPU tensor (numbers() reads all
+    of a step's at once)."""
+    return t.detach() if "host" in b else t.item()
+
+
+def numbers(out):
+    """Every tensor of a loss dict as numbers (a list for a vector), in one read from the GPU."""
+    ks = [k for k, v in out.items() if torch.is_tensor(v)]
+    got = torch.cat([out[k].detach().double().reshape(-1) for k in ks]).tolist() if ks else []
+    res, i = dict(out), 0
+    for k in ks:
+        n = out[k].numel()
+        res[k] = got[i] if out[k].dim() == 0 else got[i:i + n]
+        i += n
+    return res
+
+
+def up(t, device):
+    """A small CPU tensor to the GPU without waiting for the copy."""
+    if torch.device(device).type != "cuda" or t.device.type != "cpu":
+        return t.to(device)
+    return t.pin_memory().to(device, non_blocking=True)
+
+
+def chosen(h, b, name):
+    """(h and the targets at the positions that have one, how many): name fast, reason or text."""
+    tgt, at = b[f"{name}_tgt"], b.get(f"{name}_at")
+    if at is None:
+        sel = tgt >= 0
+        return h[sel], tgt[sel], int(sel.sum())
+    return FL.Take.apply(h.flatten(0, 1), at), tgt.flatten()[at], len(at)
+
+
 KIND_TEXT, KIND_IMAGE, KIND_STATE, KIND_FAST, KIND_PAD = 0, 1, 2, 3, 4
 _ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask", "action_dim_mask",
              "action_valid", "video_valid", "video_offsets", "has_clean")
@@ -1133,15 +1216,15 @@ def _ce_piece(lm, h, tgt):
 
 def word_ce(lm, h, tgt, piece=2048):
     """Summed cross-entropy over the word vocabulary at the selected positions, and the number of
-    correct top-1 guesses. Done in pieces of 2,048 positions, each recomputed in the backward pass,
+    correct top-1 guesses (a tensor). Done in pieces of 2,048 positions, each recomputed in the backward pass,
     so a batch of long captions never holds all its 152k-wide logits at once."""
     from torch.utils.checkpoint import checkpoint
-    total, correct = h.sum() * 0, 0
+    total, correct = h.sum() * 0, torch.zeros((), device=h.device)
     for i in range(0, h.shape[0], piece):
         hi, ti = h[i:i + piece], tgt[i:i + piece]
         out = checkpoint(_ce_piece, lm, hi, ti, use_reentrant=False) if torch.is_grad_enabled() else _ce_piece(lm, hi, ti)
         total = total + out[0]
-        correct += int(out[1].item())
+        correct = correct + out[1].detach()
     return total, correct
 
 

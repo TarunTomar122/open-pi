@@ -45,6 +45,31 @@ def bench(name, loader, batches, size):
     return r
 
 
+def lengths(robot, text, batches, out):
+    """The token counts of the run's own micro-batches, for the padding share: one row a sample in out (.npz)."""
+    rows, trows = [], []
+    for k, b in enumerate(robot):
+        if k == batches:
+            break
+        n, L = b["attn"].sum(1), b["ids"].shape[1]
+        for i in range(len(n)):
+            rows.append((k, L, int(n[i]), int(b["vlen"][i]), int(b["prefix_len"][i]), int(b["past_count"][i]), int(b["has_wrist"][i])
+                         if "has_wrist" in b else 0, {"none": 0, "subtask": 1, "full": 2}[b["reason_mode"][i]]))
+    for k, b in enumerate(text):
+        if k == batches // 4:
+            break
+        n = b["attn"].sum(1)
+        trows += [(k, b["ids"].shape[1], int(x)) for x in n]
+    r, t = np.array(rows), np.array(trows)
+    np.savez(out, robot=r, text=t)
+    share = lambda x: float(x[:, 2].sum() / x[:, 1].sum())
+    print("BENCH " + json.dumps(dict(what="tokens", micro_batches=batches, robot_mean=round(float(r[:, 2].mean()), 1),
+                                     robot_padded_to=round(float(r[:, 1].mean()), 1), robot_real_share=round(share(r), 4),
+                                     value_prefix_real_share=round(float(r[:, 3].sum() / sum(r[r[:, 0] == k, 3].max() * (r[:, 0] == k).sum()
+                                                                                              for k in range(batches))), 4),
+                                     text_mean=round(float(t[:, 2].mean()), 1), text_real_share=round(share(t), 4))), flush=True)
+
+
 def main():
     cut = sys.argv.index("--")
     ap = argparse.ArgumentParser()
@@ -52,6 +77,7 @@ def main():
     ap.add_argument("--batches", type=int, default=40)
     ap.add_argument("--from-start", action="store_true", help="the run's own first draws (v2_stage_reads.py holds only those)")
     ap.add_argument("--build-only", action="store_true", help="stop once both mixes are built (and in OPI_V2_MIX_CACHE)")
+    ap.add_argument("--lengths", default="", help="also write the token counts of the first --batches x 8 micro-batches here (.npz)")
     b = ap.parse_args(sys.argv[1:cut])
     a = T.parse_args(sys.argv[cut + 1:])
     torch.manual_seed(a.seed)
@@ -76,6 +102,14 @@ def main():
     print(f"BENCH start {time.time() - t0:.0f} s, {rss():.1f} GB, highest {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.1f} GB; "
           f"{len(src):,} draws in the pool", flush=True)
     kw = dict(drop_last=True, prefetch_factor=2)
+    if b.lengths:
+        w = max(b.workers)
+        text = T.TextSamples(recs, prompter, a.text_max_len, seed=a.seed, shuffle_turns=True)
+        lengths(torch.utils.data.DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch,
+                                            sampler=W.PairedNumbered(pool, a.seed, src.partner, 0), collate_fn=W.collate, num_workers=w, **kw),
+                torch.utils.data.DataLoader(text, batch_size=a.micro_batch, sampler=T.Numbered(
+                    T.ResumableWeighted(T.mix_weights(recs, a.mix), a.seed, 0), 0), collate_fn=T.collate, num_workers=w, **kw),
+                b.batches * 8, b.lengths)
     at = 0 if b.from_start else 10**7
     for w in b.workers:
         at += 0 if b.from_start else 10**6        # draws no other measurement has read

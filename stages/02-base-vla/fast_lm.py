@@ -1,0 +1,250 @@
+"""The training step's fast paths (V2_PREFLIGHT.md, part 2b): the same functions as transformers' Qwen3 layers and vla's
+expert layers, computed without padding and written as plain functions of tensors, so that torch.compile can fuse
+their many small steps (norms, rotations, gates, dtype casts), which took as long as the matrix products.
+
+LM layer. The real tokens of a micro-batch run end to end as one list [T, width]: no padding in the norms, the matrix
+products and the residual stream. Only the attention itself puts queries, keys and values back into the right-padded
+layout [B, L]. There the plain causal mask is enough: padding stands after a sequence's last token, and no token looks
+ahead. A plain causal mask is what the FlashAttention kernel takes; with a padding mask, PyTorch uses a slower one.
+Parameters, their names, FSDP's units and gradient checkpointing stay transformers' own: attach() only gives the model
+and its layers a second way through forward, taken when a Flat is handed over. Every other call is as before.
+"""
+from __future__ import annotations
+
+import functools
+import types
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
+
+
+# ---------- rows of different lengths as one list of tokens ----------
+class Flat:
+    """The real tokens of a right-padded batch [B, L] as one list of T tokens. lengths: numbers, not a GPU tensor."""
+
+    def __init__(self, lengths, device):
+        n = np.asarray(lengths, np.int64)
+        self.B, self.L, self.T = len(n), int(n.max()), int(n.sum())
+        at = np.concatenate([i * self.L + np.arange(k) for i, k in enumerate(n)])
+        pos = np.concatenate([np.arange(k) for k in n])
+        put = lambda x: (torch.from_numpy(x).pin_memory() if torch.device(device).type == "cuda" else
+                         torch.from_numpy(x)).to(device, non_blocking=True)
+        self.at, self.pos = put(at), put(pos)            # each token's place in the padded batch, and in its sequence
+        self.room = torch.empty((), device=device).expand(self.B, self.L)       # only its size matters
+
+    def take(self, x):
+        """[B, L or more, ...] -> [T, ...]"""
+        return Take.apply(x[:, :self.L].flatten(0, 1), self.at)
+
+    def pad(self, x, L=None):
+        """[T, ...] -> [B, L, ...] with zeros at the padding (L: at least the longest sequence)."""
+        out = Put.apply(x, self.at, self.B * self.L).unflatten(0, (self.B, self.L))
+        if L is not None and L > self.L:
+            out = torch.cat([out, out.new_zeros(self.B, L - self.L, *x.shape[1:])], 1)
+        return out
+
+
+class Take(torch.autograd.Function):
+    """x[at] for places that are all different: the backward pass writes instead of adding (index_add is slow)."""
+
+    @staticmethod
+    def forward(ctx, x, at):
+        ctx.save_for_backward(at)
+        ctx.n = x.shape[0]
+        return x.index_select(0, at)
+
+    @staticmethod
+    def backward(ctx, g):
+        at, = ctx.saved_tensors
+        return g.new_zeros((ctx.n, *g.shape[1:])).index_copy(0, at, g), None
+
+
+class Put(torch.autograd.Function):
+    """The other way round: a zero tensor of n rows with x at the places `at`."""
+
+    @staticmethod
+    def forward(ctx, x, at, n):
+        ctx.save_for_backward(at)
+        return x.new_zeros((n, *x.shape[1:])).index_copy(0, at, x)
+
+    @staticmethod
+    def backward(ctx, g):
+        at, = ctx.saved_tensors
+        return g.index_select(0, at), None, None
+
+
+# ---------- the LM layer ----------
+def rms(x, w, eps):
+    """Qwen3RMSNorm: in float32, back to x's dtype, times the weight."""
+    h = x.float()
+    return w * (h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + eps)).to(x.dtype)
+
+
+def turn(x, cos, sin):
+    a, b = x.chunk(2, -1)
+    return x * cos + torch.cat((-b, a), -1) * sin
+
+
+def lm_layer(x, cos, sin, at, room, w, shape):
+    """One Qwen3 layer on T tokens [T, width]. room: any tensor [B, L], for the padded layout's size; w: the layer's eleven
+    weights; shape: (eps, heads, kv heads, head size, the matrix products' dtype). Returns the residual stream and the
+    keys (after their norm, before the rotation) and values that the experts read, [T, kv heads, dim]."""
+    (B, L), (eps, heads, kv_heads, dim, dt) = room.shape, shape
+    n1, wq, wk, wv, qn, kn, wo, n2, wg, wu, wd = w
+    h = rms(x, n1, eps).to(dt)
+    q = rms(F.linear(h, wq.to(dt)).unflatten(-1, (heads, dim)), qn, eps)
+    k = rms(F.linear(h, wk.to(dt)).unflatten(-1, (kv_heads, dim)), kn, eps)
+    v = F.linear(h, wv.to(dt)).unflatten(-1, (kv_heads, dim))
+    grid = lambda t: Put.apply(t.to(dt), at, B * L).unflatten(0, (B, L)).transpose(1, 2)
+    a = F.scaled_dot_product_attention(grid(turn(q, cos, sin)), grid(turn(k, cos, sin)), grid(v), is_causal=True,
+                                       enable_gqa=heads != kv_heads)
+    a = Take.apply(a.transpose(1, 2).flatten(2).flatten(0, 1), at)
+    x = x + F.linear(a, wo.to(dt))
+    h = rms(x, n2, eps).to(dt)
+    return x + F.linear(F.silu(F.linear(h, wg.to(dt))) * F.linear(h, wu.to(dt)), wd.to(dt)), k, v
+
+
+def layer_weights(m):
+    s, p = m.self_attn, m.mlp
+    return (m.input_layernorm.weight, s.q_proj.weight, s.k_proj.weight, s.v_proj.weight, s.q_norm.weight, s.k_norm.weight,
+            s.o_proj.weight, m.post_attention_layernorm.weight, p.gate_proj.weight, p.up_proj.weight, p.down_proj.weight)
+
+
+def mult_dtype(x):
+    """The dtype matrix products run in: autocast's, or the input's own."""
+    return torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+
+
+COMPILED = {}
+
+
+def own_name(g, name):
+    return types.FunctionType(g.__code__.replace(co_name=name, co_qualname=name), g.__globals__, name, None, g.__closure__)
+
+
+def call(f, args, shape, sizes, recompute=False):
+    """f(*args, shape), through torch.compile once turn_on_compile() asked for it. sizes: (tensor, its dimensions that
+    change from batch to batch); every other size, and shape, is a constant of the compiled function.
+    recompute (compiled only): keep the inputs alone and compute the rest again in the backward pass. The checkpoint
+    stands inside the compiled function, so one compiled pair of passes belongs together. Around it, the second pass
+    can pick another compiled version than the first (another batch's), and torch stops with a CheckpointError."""
+    if f not in COMPILED:
+        return f(*args, shape)
+    key = (shape, recompute)
+    if key not in COMPILED[f]:
+        g = lambda *a: f(*a, shape)
+        # A name of its own: Dynamo remembers a function's numbers by its name and place in the file, and a number that
+        # differed between two shapes (the experts' head counts) would become a variable, which the attention refuses.
+        h = (lambda *a: checkpoint(g, *a, use_reentrant=False)) if recompute else g
+        h = own_name(h, f"{f.__name__}_{sum(map(len, COMPILED.values()))}")
+        COMPILED[f][key] = torch.compile(h, fullgraph=True)       # an error instead of a silent return to the slow path
+    for t, dims in sizes:
+        torch._dynamo.maybe_mark_dynamic(t, dims)
+    return COMPILED[f][key](*args)
+
+
+def turn_on_compile():
+    """Compile the two layer functions, each at its first use (about a minute in all; torch keeps the result in
+    TORCHINDUCTOR_CACHE_DIR, and a later start that finds it there takes seconds)."""
+    cfg = torch._dynamo.config
+    for name in ("recompile_limit", "cache_size_limit"):       # with and without gradients, each dtype, each part
+        if hasattr(cfg, name):
+            setattr(cfg, name, max(getattr(cfg, name), 64))
+    for f in (lm_layer, expert_layer):
+        COMPILED.setdefault(f, {})
+
+
+def supported(hf) -> bool:
+    c = hf.config
+    return (type(hf.model).__name__ == "Qwen3Model" and not c.attention_bias and c.hidden_act == "silu"
+            and set(getattr(c, "layer_types", None) or ["full_attention"]) == {"full_attention"} and not c.attention_dropout)
+
+
+def attach(hf):
+    """Gives a transformers Qwen3 model the flat path: hf.model(inputs_embeds=[T, width], flat=Flat) returns the last
+    output after the final norm and every layer's (keys, values), each [T, ...]."""
+    c = hf.config
+    heads, kv_heads = c.num_attention_heads, c.num_key_value_heads
+    dim = getattr(c, "head_dim", None) or c.hidden_size // heads
+
+    def layer_forward(m, old, x, *a, flat=None, rope=None, recompute=False, **k):
+        if flat is None:
+            return old(x, *a, **k)
+        dt = mult_dtype(x)
+        with torch.autocast(x.device.type, enabled=False):
+            return call(lm_layer, (x, *rope, flat.at, flat.room, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
+                        [(t, 0) for t in (x, *rope, flat.at)] + [(flat.room, 1)], recompute)
+
+    def model_forward(m, old, *a, inputs_embeds=None, flat=None, **k):
+        if flat is None:
+            return old(*a, inputs_embeds=inputs_embeds, **k)
+        x = inputs_embeds
+        cos, sin = m.rotary_emb(x, flat.pos[None])
+        rope, kv = (cos[0][:, None], sin[0][:, None]), []
+        for layer in m.layers:
+            ck = bool(COMPILED) and layer.training and torch.is_grad_enabled() and getattr(layer, "gradient_checkpointing", False)
+            if ck:           # transformers' own checkpoint around the layer steps aside for the one in call()
+                layer.gradient_checkpointing = False
+            try:
+                x, key, val = layer(x, flat=flat, rope=rope, recompute=ck)
+            finally:
+                if ck:
+                    layer.gradient_checkpointing = True
+            kv.append((key, val))
+        return m.norm(x), kv
+
+    for layer in hf.model.layers:
+        layer.forward = functools.partial(layer_forward, layer, layer.forward)
+    hf.model.forward = functools.partial(model_forward, hf.model, hf.model.forward)
+
+
+# ---------- the experts' layer (vla.ExpertLayer) ----------
+def modulate(h, mod, start: int, j: int):
+    """VideoParts' adaptive norm on the rows from `start` on: j = 0 the attention norm's scale and shift, 2 the MLP norm's."""
+    lay, off, idx = mod
+    m = torch.gather(lay[:, :, j:j + 2] + off[j:j + 2], 1, idx).to(h.dtype)
+    hm = h[:, start:] * (1 + m[:, :, 0]) + m[:, :, 1]
+    return torch.cat([h[:, :start], hm], 1) if start else hm
+
+
+def expert_layer(x, k_lm, v_lm, cos, sin, mask, rope, mod, w, shape):
+    """vla.ExpertLayer.forward as a function of its thirteen weights, step for step (under the caller's autocast)."""
+    (eps, heads, kv_heads, dim), start = shape[:4], shape[4]
+    n1, n2, wq, wk, wv, wo, qn, kn, rk, rv, wg, wu, wd = w
+    norm = lambda t, g: F.rms_norm(t, (t.shape[-1],), g, eps)
+
+    def rotate(t, c, s):
+        return turn(t, c[:, None].to(t.dtype), s[:, None].to(t.dtype))
+    k_lm, v_lm = rotate(norm(k_lm, rk).transpose(1, 2), *rope), norm(v_lm, rv).transpose(1, 2)
+    h = norm(x, n1)
+    if mod is not None:
+        h = modulate(h, mod, start, 0)
+    v = F.linear(h, wv).unflatten(-1, (kv_heads, dim)).transpose(1, 2)
+    dt = v.dtype
+    q = rotate(norm(F.linear(h, wq).unflatten(-1, (heads, dim)), qn).transpose(1, 2), cos, sin).to(dt)
+    k = rotate(norm(F.linear(h, wk).unflatten(-1, (kv_heads, dim)), kn).transpose(1, 2), cos, sin).to(dt)
+    a = F.scaled_dot_product_attention(q, torch.cat([k_lm.to(dt), k], 2), torch.cat([v_lm.to(dt), v], 2), attn_mask=mask,
+                                       enable_gqa=heads != kv_heads)
+    x = x + F.linear(a.transpose(1, 2).flatten(2), wo)
+    h = norm(x, n2)
+    if mod is not None:
+        h = modulate(h, mod, start, 2)
+    return x + F.linear(F.silu(F.linear(h, wg)) * F.linear(h, wu), wd)
+
+
+def expert_weights(m):
+    return tuple(p.weight for p in (m.attn_norm, m.mlp_norm, m.q, m.k, m.v, m.o, m.q_norm, m.k_norm, m.read_k_norm,
+                                    m.read_v_norm, m.gate, m.up, m.down))
+
+
+def run_expert(m, x, k_lm, v_lm, cos, sin, mask, rope, mod, recompute=False):
+    """m: a vla.ExpertLayer; mod: None, or VideoParts' (scales and shifts per segment, the layer's offsets, each row's
+    segment, the first row they apply to)."""
+    start = 0 if mod is None else mod[3]
+    sizes = [(x, 0), (k_lm, (0, 1)), (v_lm, (0, 1)), (cos, 0), (sin, 0), (mask, (0, 3)), (rope[0], (0, 1)), (rope[1], (0, 1))]
+    if mod is not None:
+        sizes += [(mod[0], 0), (mod[2], 0)]
+    return call(expert_layer, (x, k_lm, v_lm, cos, sin, mask, tuple(rope), None if mod is None else mod[:3], expert_weights(m)),
+                (1e-6, m.heads, m.kv_heads, m.head_dim, start), sizes, recompute)

@@ -3,10 +3,10 @@
   uv run stages/02-base-vla/train.py --gpus 8 ...     # starts 8 copies through torch.distributed.run
 
 What each GPU holds:
-  sharded     every LM decoder layer, every SigLIP encoder layer, every action-expert layer and every
-              value-expert layer is its own unit, and the rest of each of those four parts (the LM's
-              final norm, SigLIP's embeddings, the experts' input and output layers) is a fifth: each
-              GPU keeps 1/N of their float32 weights, gradients and Adam moments. A unit's weights
+  sharded     every LM decoder layer and every SigLIP encoder layer is its own unit, and so is the rest
+              of those two parts (the LM's final norm, SigLIP's embeddings). The action expert and the
+              value expert are one unit each: they are small, and gathering 36 little layers one by one
+              kept the CPU busy while the GPU waited (V2_PREFLIGHT.md, part 2b). Each GPU keeps 1/N of their float32 weights, gradients and Adam moments. A unit's weights
               are gathered in bfloat16 just before it runs and stay gathered until its backward pass
               (--reshard-after-forward frees them after the forward pass instead: less memory, one
               more gather). The self-flow teacher's expert and the value expert's slow copy are
@@ -33,6 +33,7 @@ import contextlib
 import os
 import shutil
 import sys
+import traceback
 from datetime import timedelta
 from pathlib import Path
 
@@ -69,6 +70,7 @@ class Dist:
         self.local_rank = int(os.environ.get("LOCAL_RANK", "0"))
         self.on, self.main = self.world > 1, self.rank == 0
         self.dev = torch.device("cpu")
+        self.talk = None          # the group for numbers and objects from the CPU
 
     def start(self, device, timeout_min):
         """nccl on GPUs, gloo on the CPU (the laptop test). The timeout covers GPU 0's validation and
@@ -82,20 +84,31 @@ class Dist:
             self.dev = torch.device("cuda", self.local_rank)
         kw = dict(device_id=self.dev) if device == "cuda" else {}
         tdist.init_process_group("nccl" if device == "cuda" else "gloo", timeout=timedelta(minutes=timeout_min), **kw)
+        if device == "cuda":      # gloo, so that a few numbers from the CPU never wait for the GPU's queue
+            os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo")      # one machine (relaunch)
+            self.talk = tdist.new_group(backend="gloo", timeout=timedelta(minutes=timeout_min))
         if not self.main:      # one log: the others print nothing (errors still go to stderr)
             sys.stdout = open(os.devnull, "w")
         return self
 
     def close(self):
-        if self.on and tdist.is_initialized():
+        """The end of the job. After an error the group is left alone: destroying it waits for the other GPUs, which
+        wait for this one, and the error itself would never be printed."""
+        err = sys.exc_info()[1]
+        if err is not None and not isinstance(err, SystemExit):
+            traceback.print_exception(err)
+            sys.stderr.flush()
+            if self.on:
+                os._exit(1)          # torch.distributed.run then ends the others
+        elif self.on and tdist.is_initialized():
             tdist.destroy_process_group()
 
     def _reduce(self, xs, op):
         xs = [float(x) for x in xs]
         if not self.on or not xs:
             return xs
-        t = torch.tensor(xs, dtype=torch.float64, device=self.dev)
-        tdist.all_reduce(t, op=op)
+        t = torch.tensor(xs, dtype=torch.float64)
+        tdist.all_reduce(t, op=op, group=self.talk)
         return t.tolist()
 
     def sum(self, xs):
@@ -109,7 +122,7 @@ class Dist:
         if not self.on:
             return [obj]
         out = [None] * self.world
-        tdist.all_gather_object(out, obj)
+        tdist.all_gather_object(out, obj, group=self.talk)
         return out
 
     def broadcast(self, obj):
@@ -134,12 +147,12 @@ class Quiet:
 
 # ---------- Sharding ----------
 def parts_of(vla):
-    """(part, its layers) for each sharded part of the model, in a fixed order."""
+    """(part, those of its layers that are units of their own) for each sharded part of the model, in a fixed order."""
     out = [(vla.vision, list(vla.vision.vision_model.encoder.layers)), (vla.lm.hf.model, list(vla.lm.hf.model.layers))]
     if vla.action_parts:
-        out.append((vla.expert, list(vla.expert.layers)))
+        out.append((vla.expert, []))
     if vla.v2 is not None and vla.v2.value is not None:
-        out.append((vla.v2.value, list(vla.v2.value.layers)))
+        out.append((vla.v2.value, []))
     return out
 
 
@@ -182,9 +195,9 @@ class Shards:
         for part, layers in parts_of(vla):
             shard(part, layers, reshard_after_forward, True, {vla.lm.word_table} if part is vla.lm.hf.model else None)
         if teacher is not None:          # used once per step, without a graph: freed right after
-            shard(teacher.expert, list(teacher.expert.layers), True, False)
+            shard(teacher.expert, [], True, False)
         if value_ema is not None:
-            shard(value_ema.value, list(value_ema.value.layers), True, False)
+            shard(value_ema.value, [], True, False)
         for m in self.units:      # gradients summed over the ranks: the losses are divided by the step's counts
             m.set_gradient_divide_factor(1.0)
             m.set_force_sum_reduction_for_comms(True)       # a plain sum, which gloo (the laptop test) also has
