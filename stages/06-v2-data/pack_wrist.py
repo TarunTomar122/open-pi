@@ -62,6 +62,7 @@ WRIST_KEY = {
     "roboarena_fail": "video_wrist",
     "so100_v1": "so100_wrist.csv",
     "so100_v2": "so100_wrist.csv",
+    "so100_v3": "so100_wrist.csv",
 }
 
 
@@ -257,6 +258,29 @@ def sheet(store: Path, n: int, out: Path, seed: int = 0):
     print(f"sheet of {len(pick)} pairs (external | wrist) from {len({p[5] for p in pick})} episodes: {out}", flush=True)
 
 
+def summarise(source: str, store: Path) -> dict:
+    """Check every sidecar against its data shard and write meta/wrist.json, the coverage of the whole store."""
+    shards = sorted(int(p.stem[-4:]) for p in (store / "data").glob("shard-*.parquet"))
+    reps = [json.loads((store / "reports" / f"wrist-shard-{k:04d}.json").read_text()) for k in shards]
+    check(store, shards)
+    rows, withw = sum(r["rows"] for r in reps), sum(r["with_wrist"] for r in reps)
+    why: dict[str, int] = {}
+    for r in reps:
+        for k, v in r["missing_why"].items():
+            why[k] = why.get(k, 0) + v
+    info = dict(format=FORMAT, source=source, camera=WRIST_KEY[source], image_size=IMAGE_SIZE, jpeg_quality=90,
+                jpeg_subsampling="4:4:4", shards=len(shards), rows=rows, rows_with_wrist=withw,
+                coverage=round(withw / max(rows, 1), 4), episodes=sum(r["episodes"] for r in reps),
+                episodes_with_wrist=sum(r["episodes_with_wrist"] for r in reps), episodes_missing_why=why,
+                gb=round(sum(r["tar_bytes"] for r in reps) / 1e9, 2))
+    if SOURCES[source].kind == "community":
+        info["sets_with_wrist"] = len(so100_wrist(source))
+    atomic_write_json(store / "meta" / "wrist.json", info)
+    print(f"{source} wrist: {withw:,}/{rows:,} rows ({100 * info['coverage']:.1f}%), {info['episodes_with_wrist']:,}/"
+          f"{info['episodes']:,} episodes, {info['gb']} GB; missing {why}", flush=True)
+    return info
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--source", required=True, choices=sorted(WRIST_KEY))
@@ -277,23 +301,9 @@ def main():
         return
     jobs = episode_jobs(a.source, store, raw)
     shards = sorted(int(p.stem[-4:]) for p in (store / "data").glob("shard-*.parquet"))
-    reps = [pack_shard(a.source, store, k, jobs, a.workers) for k in shards]
-    check(store, shards)
-    rows, withw = sum(r["rows"] for r in reps), sum(r["with_wrist"] for r in reps)
-    why: dict[str, int] = {}
-    for r in reps:
-        for k, v in r["missing_why"].items():
-            why[k] = why.get(k, 0) + v
-    info = dict(format=FORMAT, source=a.source, camera=WRIST_KEY[a.source], image_size=IMAGE_SIZE, jpeg_quality=90,
-                jpeg_subsampling="4:4:4", shards=len(shards), rows=rows, rows_with_wrist=withw,
-                coverage=round(withw / max(rows, 1), 4), episodes=sum(r["episodes"] for r in reps),
-                episodes_with_wrist=sum(r["episodes_with_wrist"] for r in reps), episodes_missing_why=why,
-                gb=round(sum(r["tar_bytes"] for r in reps) / 1e9, 2))
-    if SOURCES[a.source].kind == "community":
-        info["sets_with_wrist"] = len(so100_wrist(a.source))
-    atomic_write_json(store / "meta" / "wrist.json", info)
-    print(f"{a.source} wrist: {withw:,}/{rows:,} rows ({100 * info['coverage']:.1f}%), {info['episodes_with_wrist']:,}/"
-          f"{info['episodes']:,} episodes, {info['gb']} GB; missing {why}", flush=True)
+    for k in shards:
+        pack_shard(a.source, store, k, jobs, a.workers)
+    summarise(a.source, store)
 
 
 if __name__ == "__main__":
