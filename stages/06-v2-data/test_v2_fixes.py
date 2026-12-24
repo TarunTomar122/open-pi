@@ -16,6 +16,8 @@ Run from the repo root:
                  short, spike, label, duplicate across community sources), with 2 worker processes;
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
                  told to, and with trims serves the trimmed episode numbered from 0
+  reason rows    reasoning text stays on its own picture with trims, idle chunks and half-weight sets; the
+                 views pass the FAST report; chains of another packing are left out
   filters on     every quality filter is on by default, and a mix with one off or without its file is
                  refused (check_quality) unless OPI_V2_RESEARCH_UNFILTERED=1
   frame importance  FrameSkip's scores (frame_importance.py): the four signals on a made-up episode,
@@ -908,6 +910,87 @@ def test_so100_sets():
         assert LoadOptions.from_env().so100_sets == "ivy"
     finally:
         os.environ.pop("OPI_V2_SO100_SETS")
+
+
+# ---------- reasoning labels under trims, idle chunks and half-weight sets ----------
+def reason_rows(eps: dict, every=4, task_every=8, text=TEXT):
+    """Label rows for {episode: rows as packed}: a keyframe every `every` stored rows that names its own row."""
+    out = []
+    for e, n in eps.items():
+        for fr in range(0, n, every):
+            task = fr % task_every == 0
+            out.append(dict(episode_index=e, frame=fr, is_task=task, memory_in="<memory>\n</memory>" if task else None,
+                            effort="low" if task else None, think=f"think {e}/{fr}" if task else None,
+                            subtask=f"step {e}/{fr}" if task else None, memory_out=f"mem {e}/{fr}" if task else None,
+                            motion=f"motion {e}/{fr}", latest_subtask=f"step {e}/{fr - fr % task_every}", instruction=text))
+    return out
+
+
+def test_reason_rows():
+    """Reasoning text stays on its own picture with OPI_V2_TRIM and OPI_V2_IDLE both on, and on a half-weight
+    set: every sample of the view carries the text of the last keyframe at or before its row AS PACKED, and
+    a keyframe's own text only when the picture is that very row's. The picture is the witness: each stored
+    frame's grey value is its row number."""
+    import filter_v2
+    from v2_frames import V2Frames, V2Mix, V2Source, ReasonView
+    tmp = Path(tempfile.mkdtemp(prefix="opi-reason-"))
+    grey = lambda n: [jpeg(20 + 3 * r) for r in range(n)]
+    # droid: 1 episode still for 14 rows then moving, 1 still at both ends and in the middle, 1 moving throughout
+    mid = eef_episode(60, still_start=11, still_end=13)
+    for k in ("state", "action"):
+        mid[k][24:36] = mid[k][24] if k == "state" else 0
+        mid[k][24:36, 6] = mid[k][24, 6]
+    eps = [eef_episode(50, still_start=14), mid, eef_episode(48)]
+    for e in eps:
+        e["frames"] = grey(len(e["state"]))
+    root = make_store(tmp, "droid", eps)
+    with redirect_stdout(io.StringIO()):
+        filter_v2.write_lists(tmp / "f", "droid", filter_v2.run_source(root / "droid", 1))
+        half = tmp / "half.csv"
+        half.write_text("source,set,verdict,rule\nso100_v1,u/loose,label_loose,half\n")
+        long = [episode(44, set_name="u/loose", frames=grey(44)) for _ in range(2)]
+        make_store(tmp, "so100_v1", long)
+        cases = [("droid", V2Frames("droid", "train", root=root, options=opts(filter_dir=str(tmp / "f"), trim=True, idle=1.0,
+                                                                              filter_ignore=frozenset({"gripper_never_moves",
+                                                                                                       "no_motion", "action_spike"})))),
+                 ("so100_v1", V2Frames("so100_v1", "train", root=root, labels="off", options=opts(so100_sets=str(half))))]
+    assert cases[0][1].trims and (cases[0][1].stored_row != cases[0][1].frame).any(), "no trim in the test"
+    for name, fr in cases:
+        src = V2Source(fr)
+        assert fr.sample_rows is not None and len(fr.sample_rows) < len(fr), "no unsampled row in the test"
+        labels = reason_rows({int(e): int(fr.stored_row[fr.ep == e].max()) + 1 for e in fr.ep_start})
+        view = ReasonView(src, labels)
+        assert len(view) == len(src) and view.info["wrong_text"] == 0
+        kinds = set()
+        for i in range(len(view)):
+            s = view.get(i, 7)
+            shown = int(round((float(s["image"].mean()) - 20) / 3))                # the row the picture is
+            row = int(view.frame_rows[i])
+            assert shown == int(fr.stored_row[row]), (name, i, shown, int(fr.stored_row[row]))
+            e, r = s["episode"], s["reason"]
+            assert r["motion"] == f"motion {e}/{shown - shown % 4}", (name, shown, r)
+            assert (r["role"] == "context") == (shown % 4 != 0), (name, shown, r["role"])
+            assert r["latest_subtask"] == f"step {e}/{shown - shown % 8}"
+            kinds.add(r["role"])
+            p = view.partner(i)
+            if p >= 0:
+                q = view.get(p)
+                assert q["episode"] == e and int(round((float(q["image"].mean()) - 20) / 3)) == shown + 4
+            assert src.get(int(view.rows[i]))["reason"] is None
+        assert "context" in kinds and "task" in kinds, kinds
+    # FAST: a mix with views passes the start-up report, each view with its base's tags and codes
+    fast = FakeMulti(("franka", "so100"))
+    with redirect_stdout(io.StringIO()):
+        src = V2Source(cases[0][1], fast=fast)
+    view = ReasonView(src, reason_rows({0: 50, 1: 60}))
+    mix = V2Mix({"droid": src, "droid+reason": view}, {"droid": 0.7, "droid+reason": 0.3})
+    lines, problems = mix.fast_report(fast)
+    assert not problems and any("droid+reason" in x and "franka" in x and "100.0%" in x for x in lines), (lines, problems)
+    snap, info = mix.frame_importance(0.2)
+    assert not info["droid+reason"]["pruned"]
+    # labels made for another packing: the chain's instruction is not the episode's
+    view = ReasonView(src, reason_rows({0: 50}) + reason_rows({1: 60}, text="Open the drawer."))
+    assert view.info["wrong_text"] == 1 and set(cases[0][1].ep[view.frame_rows].tolist()) == {0}
 
 
 def bridge_v1_store(root: Path, eps: list[dict]):

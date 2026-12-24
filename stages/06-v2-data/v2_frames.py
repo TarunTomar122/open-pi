@@ -898,6 +898,16 @@ class RobotFast:
         return self.fast.encode(np.asarray(chunk), self.robot)
 
 
+def coverage(f, episodes, codes_at, size: int, n: int = 64, seed: int = 0) -> dict:
+    """fast_coverage of a V2Source or a ReasonView: the tags of `episodes`, and over n of the `size` samples
+    the share whose codes (codes_at) the model trains on, with their mean number."""
+    rows = np.random.default_rng((seed, 77)).integers(0, size, min(n, size))
+    got = [codes_at(int(i)) for i in rows]
+    ok = [c for c in got if c is not None and len(c) <= FAST_MAX]
+    return dict(tags=sorted({f.tag[int(e)] for e in episodes}), bc=f.role == "bc", share=len(ok) / max(len(got), 1),
+                n=len(got), codes_mean=float(np.mean([len(c) for c in ok])) if ok else 0.0)
+
+
 class V2Source:
     """A V2Frames in the sample format of V2.md, section 2. augment: a batches.ImageAug or None (one
     draw for the current and the past frames; draw=None means no augmentation). latents: pass the
@@ -988,13 +998,7 @@ class V2Source:
     def fast_coverage(self, n: int = 64, seed: int = 0) -> dict:
         """Tags of this source and, over n rows drawn at random, the share whose chunk gets FAST codes
         the model trains on (codes not None and at most FAST_MAX), and the mean number of codes."""
-        f = self.f
-        tags = sorted({f.tag[int(e)] for e in f.ep_start})
-        rows = np.random.default_rng((seed, 77)).integers(0, len(self), min(n, len(self)))
-        got = [self.codes_at(int(i)) for i in rows]
-        ok = [c for c in got if c is not None and len(c) <= FAST_MAX]
-        return dict(tags=tags, bc=f.role == "bc", share=len(ok) / max(len(got), 1), n=len(got),
-                    codes_mean=float(np.mean([len(c) for c in ok])) if ok else 0.0)
+        return coverage(self.f, self.f.ep_start, self.codes_at, len(self), n, seed)
 
     def get(self, k: int, draw=None) -> dict:
         f, i = self.f, self.row(k)
@@ -1110,7 +1114,7 @@ class V2Mix:
             lines.append("FAST: v1's Bridge tokenizer (not a fast_refit.py folder): only Bridge gets codes")
         for name, src in zip(self.names, self.sets):
             share = f"{100 * self.share[name]:.1f}% of draws"
-            if hasattr(src, "fast_coverage"):
+            if hasattr(getattr(src, "base", src), "fast_coverage"):       # a ReasonView: as its base
                 c = src.fast_coverage(n) if src.fast is not None else dict(tags=sorted({src.f.tag[int(e)] for e in src.f.ep_start}),
                                                                          bc=src.f.role == "bc", share=0.0, n=0, codes_mean=0.0)
                 unknown = [t for t in c["tags"] if not multi or t not in fast.manifest.get("robots", {})]
@@ -1276,26 +1280,68 @@ REASON_COLUMNS = ["episode_index", "frame", "is_task", "memory_in", "effort", "t
 
 
 def load_reasoning(path) -> list[dict]:
-    return pq.read_table(path, columns=REASON_COLUMNS).to_pylist()
+    cols = REASON_COLUMNS + (["instruction"] if "instruction" in pq.read_schema(path).names else [])
+    return pq.read_table(path, columns=cols).to_pylist()
 
 
 class ReasonView:
-    """The rows of a source (V2Source, or the model side's BridgeV2Source) that have reasoning labels,
+    """The samples of a source (V2Source, or the model side's BridgeV2Source) that have reasoning labels,
     as a source of their own for V2Mix: get() is the base sample with `reason` set from the labels,
-    partner() maps the base partner into the view (-1 if that row has no labels). Rows count from an
-    episode's first keyframe; frame = the grid row, as reason_v2.py and P13 write it."""
+    partner() maps the base partner into the view (-1 if that sample has no labels). Samples count from
+    an episode's first keyframe.
+
+    Three row numbers are in play, and mixing them up puts a text on the wrong picture without an error:
+    the labels name the row as packed (V2Frames.stored_row, not the row after OPI_V2_TRIM); self.rows
+    holds sample numbers of the base (its get, partner and other_instruction take those, not frame rows:
+    with OPI_V2_IDLE or half-weight sets sample k is frame row base.row(k)); frame_rows holds the frame
+    rows of the view's samples. A keyframe that is trimmed off or not sampled gives no sample of its own;
+    the rows after it carry it as context, as always."""
 
     def __init__(self, base, reasoning):
         self.base = base
         self.index = reason_index(reasoning)
         f = base.f
-        ep, fr = np.asarray(f.ep), np.asarray(f.frame)
+        # Labels made for another packing of the store name other episodes: a chain whose own instruction is
+        # not one of its episode's is left out.
+        texts = getattr(f, "instructions", {})
+        wrong = [e for e, rs in self.index.items() if e in texts and rs[0][1].get("instruction") is not None
+                 and _task(rs[0][1]["instruction"]) not in {_task(t) for t in texts[e]}]
+        for e in wrong:
+            del self.index[e]
+        sampled = getattr(base, "rows", None)                        # sample number -> frame row (None: the same)
+        frame_rows = np.arange(len(f.ep)) if sampled is None else np.asarray(sampled)
+        stored = getattr(f, "stored_row", None)
+        self.stored = np.asarray(f.frame if stored is None else stored)      # frame row -> the row as packed
+        ep, fr = np.asarray(f.ep)[frame_rows], self.stored[frame_rows]
         first = {e: rs[0][0] for e, rs in self.index.items()}
-        start = np.array([first.get(int(e), 1 << 30) for e in ep])
+        start = np.array([first.get(int(e), 1 << 30) for e in ep], np.int64)
         self.rows = np.flatnonzero(fr >= start).astype(np.int64)
+        self.frame_rows = frame_rows[self.rows]
+        here = set(np.unique(np.asarray(f.ep)).tolist())
+        marks = {(e, j) for e, rs in self.index.items() if e in here for j, _ in rs}
+        got = set(zip(ep[self.rows].tolist(), fr[self.rows].tolist()))
+        self.info = dict(episodes=len(set(ep[self.rows].tolist())), labelled=len(self.index), wrong_text=len(wrong),
+                         keyframes=len(marks),
+                         keyframes_sampled=len(marks & got))
+
+    @property
+    def f(self):
+        return self.base.f
+
+    @property
+    def fast(self):
+        return getattr(self.base, "fast", None)
 
     def __len__(self):
         return len(self.rows)
+
+    def fast_coverage(self, n: int = 64, seed: int = 0) -> dict:
+        """V2Source.fast_coverage over the view's own samples (fast_report reads a view of Bridge as Bridge)."""
+        return coverage(self.f, sorted(set(np.asarray(self.f.ep)[self.frame_rows].tolist())),
+                        lambda i: self.base.codes_at(int(self.rows[i])), len(self), n, seed)
+
+    def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
+        return None, dict(pruned=False, why="reasoning samples")
 
     def other_instruction(self, i: int, draw: int = 0):
         fn = getattr(self.base, "other_instruction", None)
@@ -1309,10 +1355,9 @@ class ReasonView:
         return k if k < len(self.rows) and self.rows[k] == p else -1
 
     def get(self, i: int, draw=None) -> dict:
-        row = int(self.rows[i])
-        s = self.base.get(row, draw)
-        f = self.base.f
-        s["reason"] = reason_at(self.index.get(int(f.ep[row])), int(f.frame[row]))
+        s = self.base.get(int(self.rows[i]), draw)
+        row = int(self.frame_rows[i])
+        s["reason"] = reason_at(self.index.get(int(self.f.ep[row])), int(self.stored[row]))
         return s
 
 
@@ -1370,6 +1415,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                                              reasoning=None, latents=latents, video_past_end=opts.video_past_end)
         if use_reason and getattr(args, "reasoning_parquet", None):
             labels["bridge"] = load_reasoning(args.reasoning_parquet)
+        elif use_reason:
+            print(f"v2 reasoning ({split}): WARNING no labels for bridge (--reasoning-parquet)", flush=True)
     rdir = reason_dir(args)
     for name, src in SOURCES.items():
         if src.kind == "bridge" or (only is not None and name not in only):
@@ -1387,8 +1434,17 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             lab = rdir / name / "label-off" / "reasoning.parquet"
             if use_reason and lab.exists():
                 labels[name] = load_reasoning(lab)
+            elif use_reason and name in REASON_MIX:
+                print(f"v2 reasoning ({split}): WARNING no labels for {name} at {lab}", flush=True)
     for name, rows in labels.items():
         view = ReasonView(sources[name], rows)
+        c = view.info
+        print(f"v2 reasoning ({split}): {name}: {c['episodes']:,} of {c['labelled']:,} labelled episodes in this split, "
+              f"{len(view):,} samples; {c['keyframes_sampled']:,} of {c['keyframes']:,} keyframes sampled (the rest are in "
+              "idle rows)", flush=True)
+        if c["wrong_text"]:
+            print(f"v2 reasoning ({split}): WARNING {name}: {c['wrong_text']:,} chains left out: their instruction is not "
+                  "their episode's (labels made for another packing of the store?)", flush=True)
         if len(view):
             sources[name + REASON_SUFFIX] = view
     w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
@@ -1404,7 +1460,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                                                     for n in mix.names) + f"; pool {len(mix):,}", flush=True)
     if getattr(args, "wrist", 0):
         print(f"v2 wrist views ({split}): " + ", ".join(
-            f"{n} {100 * s.f.wrist_share(s.rows):.1f}% of rows" if isinstance(s, V2Source) else f"{n} none"
+            f"{n} {100 * wrist_share_of(s):.1f}% of rows" if hasattr(s.f, "wrist_share") else f"{n} none"
             for n, s in zip(mix.names, mix.sets))
               + f"; {100 * wrist_draw_share(mix):.1f}% of draws before dropout", flush=True)
     return mix
@@ -1420,9 +1476,15 @@ def mix_warnings(sources: dict, weights: dict[str, float]) -> list[str]:
     return out
 
 
+def wrist_share_of(s) -> float:
+    """The share of a source's samples (V2Source or ReasonView) with a usable wrist view; 0 for Bridge."""
+    fn = getattr(s.f, "wrist_share", None)
+    return fn(s.frame_rows if isinstance(s, ReasonView) else s.rows) if fn is not None else 0.0
+
+
 def wrist_draw_share(mix: V2Mix) -> float:
     """The share of the mix's draws that come with a wrist view (each source's share times its rows')."""
-    return float(sum(mix.share[n] * s.f.wrist_share(s.rows) for n, s in zip(mix.names, mix.sets) if isinstance(s, V2Source)))
+    return float(sum(mix.share[n] * wrist_share_of(s) for n, s in zip(mix.names, mix.sets)))
 
 
 def source(split, args=None, fast=None, augment=None, latents=None):
