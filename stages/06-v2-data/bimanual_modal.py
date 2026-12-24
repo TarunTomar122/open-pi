@@ -90,7 +90,7 @@ def _get(repo: str, revision: str, name: str, start: int = 0):
 
 
 class Parts(io.RawIOBase):
-    """The byte stream of an archive cut into parts, read in order; a broken connection resumes where it stopped."""
+    """The bytes of files read one after the other; a broken connection resumes where it stopped."""
 
     def __init__(self, repo, revision, parts):
         self.repo, self.revision, self.parts = repo, revision, list(parts)      # [(name, size)]
@@ -129,6 +129,16 @@ class Parts(io.RawIOBase):
         return n
 
 
+def _members(streams: list, task: str):
+    """(tar, member, its path under the task's folder) of a task's archives, in order. A large task comes in parts,
+    each a whole tar.gz of its own, so each is opened by itself."""
+    for s in streams:
+        with tarfile.open(fileobj=io.BufferedReader(s, 1 << 22), mode="r|gz", bufsize=1 << 22) as tar:
+            for m in tar:
+                if m.isfile():
+                    yield tar, m, m.name.split(f"/{task}/", 1)[-1]
+
+
 def _archives() -> dict[str, list]:
     """{task id: [(file, size), ...]} of the AgiBot copy, one tar.gz per task, the large ones in parts."""
     from huggingface_hub import HfApi
@@ -153,19 +163,16 @@ def index_task(task: str, parts: list) -> dict:
     out = Path(WORK) / "agibot" / "index" / f"{task}.parquet"
     if out.exists():
         return dict(task=task, skipped=True)
-    t0, stream = time.time(), Parts(bimanual.AGIBOT_REPO, bimanual.AGIBOT_REVISION, parts)
+    t0, stream = time.time(), Parts(bimanual.AGIBOT_REPO, bimanual.AGIBOT_REVISION, parts[:1])
     tables, meta = [], {}
-    with tarfile.open(fileobj=io.BufferedReader(stream, 1 << 22), mode="r|gz") as tar:
-        for m in tar:
-            if "/videos/" in m.name:
-                break
-            if m.isfile():
-                data = tar.extractfile(m).read()
-                name = m.name.split(f"/{task}/", 1)[1]
-                if name.startswith("data/"):
-                    tables.append(pq.read_table(io.BytesIO(data), columns=bimanual.AGIBOT_INDEX_COLUMNS))
-                else:
-                    meta[name] = data
+    for tar, m, name in _members([stream], task):
+        if name.startswith("videos/"):
+            break
+        data = tar.extractfile(m).read()
+        if name.startswith("data/"):
+            tables.append(pq.read_table(io.BytesIO(data), columns=bimanual.AGIBOT_INDEX_COLUMNS))
+        else:
+            meta[name] = data
     rows, summary = bimanual.agibot_index(task, tables, meta)
     out.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pylist(rows), out, compression="zstd")
@@ -375,6 +382,7 @@ def agibot_task(task: str, parts: list, ks: list[int]) -> list[dict]:
     _code()
     import bimanual as B
     import pyarrow as pa
+    import pyarrow.compute as pc
     import pyarrow.parquet as pq
     ks = [k for k in ks if not _done("agibot", k)]
     if not ks:
@@ -383,29 +391,29 @@ def agibot_task(task: str, parts: list, ks: list[int]) -> list[dict]:
     units = [u for k in ks for u in plan[k]]
     want = {u["video"] for u in units} | {v for u in units for v, _ in u["wrist"]}
     t0, root = time.time(), f"{RAW}/agibot-{task}"
-    stream, tables, left = Parts(B.AGIBOT_REPO, B.AGIBOT_REVISION, parts), [], set(want)
+    streams, tables, left = [Parts(B.AGIBOT_REPO, B.AGIBOT_REVISION, [p]) for p in parts], [], set(want)
     eps = pa.array(sorted({u["src_episode"] for u in units}))
-    with tarfile.open(fileobj=io.BufferedReader(stream, 1 << 22), mode="r|gz", bufsize=1 << 22) as tar:
-        for m in tar:
-            name = m.name.split(f"/{task}/", 1)[-1]
-            if m.isfile() and name.startswith("data/"):
-                import pyarrow.compute as pc
-                t = pq.read_table(io.BytesIO(tar.extractfile(m).read()), columns=["episode_index", "frame_index", *B.COLUMNS["agibot"]])
-                tables.append(t.filter(pc.is_in(t["episode_index"], eps)))
-            elif name in left:
-                Path(root, name).parent.mkdir(parents=True, exist_ok=True)
-                with open(Path(root, name), "wb") as f:
-                    shutil.copyfileobj(tar.extractfile(m), f, 1 << 22)
-                left.discard(name)
-            if not left and tables:
-                break
+    for tar, m, name in _members(streams, task):
+        if name.startswith("data/"):
+            t = pq.read_table(io.BytesIO(tar.extractfile(m).read()), columns=["episode_index", "frame_index", *B.COLUMNS["agibot"]])
+            tables.append(t.filter(pc.is_in(t["episode_index"], eps)))
+        elif name in left:
+            Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+            with open(Path(root, name), "wb") as f:
+                shutil.copyfileobj(tar.extractfile(m), f, 1 << 22)
+            left.discard(name)
+        if not left:
+            break
+    read = sum(x.total for x in streams)
+    if left or not tables:                            # never pack a task with holes
+        raise RuntimeError(f"task {task}: {len(left)} of {len(want)} videos not in the archive, e.g. {sorted(left)[:2]}")
     Path(root, "tables").mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.concat_tables(tables), f"{root}/tables/{task}.parquet")
     dl = round(time.time() - t0)
-    print(f"task {task}: {stream.total / 1e9:.1f} GB read in {dl} s, {len(want)} videos kept, {len(left)} missing", flush=True)
+    print(f"task {task}: {read / 1e9:.1f} GB read in {dl} s, {len(want)} videos kept", flush=True)
     out = [dict(_pack("agibot", k, plan[k], root), task=task) for k in ks]
     shutil.rmtree(root, ignore_errors=True)
-    out[0].update(download_gb=round(stream.total / 1e9, 1), download_s=dl)
+    out[0].update(download_gb=round(read / 1e9, 1), download_s=dl)
     return out
 
 
@@ -484,6 +492,51 @@ def finish_remote(source: str) -> dict:
                 blank=info["frames_std_below_2"], short=info["short_videos"], train_rows=len(fr), idle=round(float(still.mean()), 4), inside=st["inside_share"],
                 wrist={k: wrist[k] for k in ("coverage", "near_blank_rows", "gb", "episodes_missing_why")},
                 state={p: st["keys"][source]["state"][p] for p in ("p01", "p99")}, relative=st["relative"]["keys"][source])
+
+
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=2.0, memory=8192, timeout=6 * 3600)
+def upload_remote(source: str, repo: str, readme: str, batch_gb: float = 20.0) -> dict:
+    """A store whose licence allows it to a public dataset repository, in commits of about batch_gb; a rerun sends
+    what is missing. Never agibot: non-commercial, share alike, and larger than the private quota."""
+    _code()
+    from huggingface_hub import HfApi, create_repo
+    from sources import SOURCES
+    if not SOURCES[source].redistribute:
+        raise SystemExit(f"{source} is never redistributed; it stays on the volume")
+    api = HfApi()
+    repo = f"{api.whoami()['name']}/{repo}"
+    stage = Path(WORK) / source / "stage"
+    (stage / "README.md").write_text(readme)
+    size = {p.relative_to(stage).as_posix(): p.stat().st_size for p in stage.rglob("*")
+            if p.is_file() and ".tmp" not in p.name and p.name != "plan.json"}
+    create_repo(repo, repo_type="dataset", private=False, exist_ok=True)
+
+    def missing():
+        have = {e.path: e.size for e in api.list_repo_tree(repo, repo_type="dataset", recursive=True) if hasattr(e, "size")}
+        return [f for f in sorted(size) if have.get(f) != size[f]]
+    batches, cur, n = [], ["README.md"], 0
+    for f in missing():
+        if f == "README.md":
+            continue
+        cur.append(f)
+        n += size[f]
+        if n >= batch_gb * 1e9:
+            batches.append(cur)
+            cur, n = [], 0
+    if cur:
+        batches.append(cur)
+    for i, b in enumerate(batches):
+        api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=stage, allow_patterns=b,
+                          commit_message=f"Sync {len(b)} files ({i + 1}/{len(batches)})")
+        print(f"batch {i + 1} of {len(batches)}: {len(b)} files", flush=True)
+    left = missing()
+    return dict(repo=repo, files=len(size), missing=left[:5], n_missing=len(left), gb=round(sum(size.values()) / 1e9, 2),
+                private=api.repo_info(repo, repo_type="dataset").private)
+
+
+@app.local_entrypoint()
+def upload(source: str, readme: str):
+    print(json.dumps(upload_remote.remote(source, "open-pi-v2-" + source, open(readme).read()), indent=1))
 
 
 @app.local_entrypoint()
