@@ -271,6 +271,10 @@ SOURCES["egodex"] = Source(
     "egodex", "human_video", "https://ml-site.cdn-apple.com/datasets/egodex", "part1-5 and extra, 2025", EGODEX_LICENCE,
     "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
     attribution=EGODEX_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+# EgoDex instructions that say nothing or name another task than the video (checked by eye at the source, 24 Dec):
+# "description unavailable" (487 clips of our slice), and two wordings whose clips all show a toy screwdriver, hammer
+# or saw, in the folders dry_hands and insert_remove_airpods (306 clips; 40 of 40 looked at). Their other wordings fit.
+HUMAN_BAD_TEXT = re.compile(r"^description unavailable|^dry hands (?:with|using a) towel|\bairpods (?:from|into) ears", re.I)
 for _n in ("ssv2", "egodex"):
     TAGS[_n] = SPLIT_TAGS[_n] = "human_hand"
 

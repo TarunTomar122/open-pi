@@ -11,7 +11,7 @@ Run from the repo root:
   role         a video_only sample has no action, no mask, no codes, no value and no TD partner; its targets are
                0.6 and 1.2 s ahead whatever the run's are, and lie inside the clip; the robots keep the run's
   exempt       a still clip with no motion stays: no filter list, idle rule, statistics, FrameSkip or
-               FAST refit reads the source; the filter and score commands skip it by default
+               FAST refit reads the source, and only clips with a known wrong text leave; the filter and score commands skip it by default
   mix          human video needs --video-all 1 and --pad-mask 1; its weight goes to the others when it is
                absent; the cool-down holds it at 3%; it is no failure
   zip          an archive (plain and zip64 fields, stored and deflated) read by ranged requests over HTTP,
@@ -117,6 +117,12 @@ def test_exempt():
         lists.mkdir()
         f = F.V2Frames("egodex", "train", root=root, options=LoadOptions(filter_dir=str(lists), trim=True, idle=0.02))
         assert sorted(f.ep_start) == [0, 1] and len(f.sample_rows) == 20 and f.filter_drops == {} and not f.quality_problems
+        bad = ["description unavailable", "dry hands using a towel", "remove airpods from ears while sitting"]
+        fine = ["dry hands using a blue cloth", "remove the airpod without tip from the ear"]
+        human_store(root / "texts", eps=[clip(20, t) for t in bad + fine])
+        g = F.V2Frames("egodex", "train", root=root / "texts", options=LoadOptions())
+        assert sorted(g.ep_start) == [3, 4] and g.filter_drops == {"wrong_text": 3}
+        assert not any(H.egodex_text(dict(llm_description=t)) for t in bad) and all(H.egodex_text(dict(llm_description=t)) for t in fine)
         st = json.load(open(store / "meta" / "stats.json"))
         assert st["role"] == "video_only" and st["keys"] == {} and not f.norm_of
         rows, info = F.V2Source(f, latents=object(), video="frames").importance_map(0.2)

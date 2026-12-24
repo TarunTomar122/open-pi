@@ -22,13 +22,13 @@ ssv2    Something-Something v2 as Qualcomm distributes it (its archive unpacked,
 from __future__ import annotations
 
 import argparse
+import http.client
 import io
 import json
 import re
 import struct
 import sys
 import time
-import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -39,7 +39,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 from common import normalise_instruction  # noqa: E402
-from sources import ACT_DIM, IMAGE_SIZE, MODEL_HZ, SOURCES, STATE_DIM  # noqa: E402
+from sources import ACT_DIM, HUMAN_BAD_TEXT, IMAGE_SIZE, MODEL_HZ, SOURCES, STATE_DIM  # noqa: E402
 
 EGODEX_ARCHIVES = ("part1", "part2", "part3", "part4", "part5", "extra")
 EGODEX_FPS = 30
@@ -60,7 +60,7 @@ def fetch(url: str, first: int, last: int, tries: int = 6) -> bytes:
             if len(data) == last - first + 1:
                 return data
             raise IOError(f"{len(data)} of {last - first + 1} bytes")
-        except (OSError, urllib.error.URLError) as e:
+        except (OSError, http.client.HTTPException) as e:      # a URLError is an OSError
             if k == tries - 1:
                 raise IOError(f"{url.rsplit('/', 1)[-1]} {first}-{last}: {type(e).__name__} {e}") from e
             time.sleep(2 ** k)
@@ -156,14 +156,14 @@ SLIPS = {"stake": "stack", "unstake": "unstack"}       # the annotators' spellin
 
 def egodex_text(attrs) -> str:
     """The clip's instruction from its annotation file: llm_description, or llm_description2 on a reversible
-    task recorded in that direction (which_llm_description). "" when there is none, or when the task is
-    reversible and the file does not say which way it goes."""
+    task recorded in that direction (which_llm_description). "" when there is none, when the task is
+    reversible and the file does not say which way it goes, or when it is known to be wrong (sources.HUMAN_BAD_TEXT)."""
     get = lambda k: (lambda v: "" if v in ("None", "none") else v)(str(attrs.get(k, "") or "").strip())
     one, two, which = get("llm_description"), get("llm_description2"), get("which_llm_description")
     if two and which not in ("1", "2"):
         return ""
     text = normalise_instruction(two if two and which == "2" else one)
-    return re.sub(r"\b(un)?stake\b", lambda m: SLIPS[m.group()], text)
+    return "" if HUMAN_BAD_TEXT.search(text) else re.sub(r"\b(un)?stake\b", lambda m: SLIPS[m.group()], text)
 
 
 def egodex_plan(clips: list[dict], shard_rows: int) -> list[list[dict]]:

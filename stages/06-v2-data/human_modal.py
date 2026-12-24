@@ -46,7 +46,8 @@ if modal.is_local():
                     .env({"OPI_DATA": f"{DATA}/open-pi-data", "HF_HUB_OFFLINE": "1"})
                     .add_local_dir(HERE, CODE, ignore=_skip)
                     .add_local_dir(HERE.parent / "02-base-vla", "/opt/opi/stages/02-base-vla", ignore=_skip)
-                    .add_local_dir(HERE.parent / "00-set-the-table" / "data", "/opt/opi/stages/00-set-the-table/data", ignore=_skip))
+                    .add_local_dir(HERE.parent / "01-noise-into-motion" / "policy", "/opt/opi/stages/01-noise-into-motion/policy", ignore=_skip)
+                    .add_local_dir(HERE.parent / "00-set-the-table", "/opt/opi/stages/00-set-the-table", ignore=_skip))
 else:
     latent_image = image
 

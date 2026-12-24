@@ -73,7 +73,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
 Human video (role video_only: ssv2, egodex; human_video.py) keeps the format and trains the video loss
 only: state, actions and prev_action are zeros, every mask of them False, codes and value None, reason
 None; its targets are 0.6 and 1.2 s ahead (sources.HUMAN_SECONDS) and always inside the clip. No filter
-list, idle rule, statistics, FAST refit or FrameSkip touches it. It needs --pad-mask 1 and --video-all 1.
+list, idle rule, statistics, FAST refit or FrameSkip touches it; clips whose text is known to be wrong
+(sources.HUMAN_BAD_TEXT) are left out. It needs --pad-mask 1 and --video-all 1.
 The load-time options (load_options.py; the quality filters are on by default) change some of these
 without a repack.
 """
@@ -95,7 +96,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from convert import GRIPPER_ACTION, GRIPPER_STATE, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
+from sources import (CHUNK, EMBODIMENTS, HUMAN_BAD_TEXT, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
                      label_mode, manifest_rows, set_camera, tag_of)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -707,7 +708,14 @@ class V2Frames:
         reason is in $OPI_V2_FILTER_IGNORE), and with $OPI_V2_TRIM the idle ends of the rest are
         returned as {episode: (trim_start, trim_end)}."""
         self.filter_drops: dict[str, int] = {}
-        if not self.opts.filter_dir or self.video_only:      # the rules read robot motion
+        if self.video_only:                           # the rules read robot motion; only known wrong texts leave
+            keep = [not HUMAN_BAD_TEXT.search(t or "") for t in et["instruction"].to_pylist()]
+            if not all(keep):
+                self.filter_drops["wrong_text"] = len(keep) - sum(keep)
+                print(f"{self.source}: {len(keep) - sum(keep):,} of {len(keep):,} clips left out for their instruction "
+                      "(sources.HUMAN_BAD_TEXT)", flush=True)
+            return et.filter(pa.array(keep, pa.bool_())), {}
+        if not self.opts.filter_dir:
             return et, {}
         from filter_v2 import read_lists
         lists = read_lists(self.opts.filter_dir, self.source)
