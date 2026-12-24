@@ -164,6 +164,18 @@ SETS: list[Set] = [
         "Real-world Deployment', arXiv 2605.02881), Apache-2.0, read from `allenai/MolmoAct2-BimanualYAM-Dataset`. "
         "Changes: a selection of episodes, 5 Hz, resized frames, new units. Please cite MolmoAct2.",
         optional=True),
+    Set("v2-fineart", False, "its source is CC BY 4.0", [Part("datasets/v2/fineart", exclude=["meta/plan.json"])], "cc-by-4.0",
+        "open-π1: v2 robot store, two ALOHA arms, FineART",
+        "About @FH hours of FineART (two Trossen ALOHA arms), the camera from above and both wrist cameras: @FE episodes of @FT tasks, "
+        "at most 4 hours of each. " + YAM_LAYOUT + " `meta/episodes.parquet` keeps the annotators' subtasks (`subtask_rows`, "
+        "`subtasks`) and each episode's own rate (`fps`: some run at 90 Hz). We left out 496 of the source's 40,543 "
+        "episodes: their rows cover only the first third of their video, so pictures and joints do not match. The first "
+        "picture of nearly every source video is black; the next one stands for it.",
+        f"[`bimanual.py`]({GH}/blob/main/stages/06-v2-data/bimanual.py) and "
+        f"[`bimanual_modal.py`]({GH}/blob/main/stages/06-v2-data/bimanual_modal.py).",
+        "FineART (Scale AI and Hugging Face LeRobot; Choghari et al., 2026, arXiv 2609.36416), CC BY 4.0, read from "
+        "`lerobot/FineART`. Changes: a selection of episodes, 5 Hz, resized frames, new units, "
+        "repaired task names. Please cite FineART.", optional=True),
     Set("bridge-labels", True, "subtask text comes from the steering labels, which state no licence",
         [Part("datasets/bridge_jpeg/labels")], "other",
         "open-π1: Bridge subtask labels (private)",
@@ -308,7 +320,8 @@ BY_NAME = {s.name: s for s in SETS}
 # storage; on the Hub at the pinned revisions in raw/image_text/manifest.json), and download caches.
 # SOAR's data has no stated licence: we never redistribute it, raw or packed (stages/06-v2-data/sources.py,
 # redistribute=False). A future set for datasets/v2 must exclude soar_fail/* too.
-NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*"]  # soar: never redistributed
+NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*",
+                 "datasets/v2/agibot/*"]  # soar, agibot: never redistributed (agibot: non-commercial, and larger than the private quota)
 
 
 # ---------------------------------------------------------------- helpers

@@ -13,6 +13,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `so100_v1`, `_v2`, `_v3` | SO-100 / SO-101 (`so100`, `so101`) | `HuggingFaceVLA/community_dataset_v1`, `_v2`, `_v3`, the sets of `so100_manifest.csv` marked `keep` | apache-2.0 per set | 58.5, 60.6, 226.5 GB | about 11, 13, 35 GB |
 | `yam_abc` | two YAM arms (`yam`) | `lerobot/abc_130k_v3_train`, top camera, about 55 h of the episodes with subtask labels | Apache-2.0 | 212 GB and the wrist videos (on Modal) | 15.9 GB, wrist @WA |
 | `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist @WM |
+| `fineart` | two ALOHA arms (`aloha`) | `lerobot/FineART`, camera from above, at most 4 h of each task | CC BY 4.0 | @FD (on Modal) | @FG GB, wrist @FW GB |
+| `agibot` | two AgiBot G1 arms (`agibot`) | `OpenWAM/AgiBotWorld-Beta`, head camera, about 350 h over 192 tasks | CC BY-NC-SA 4.0: non-commercial, private, never redistributed | @AD (on Modal) | @AG GB, wrist @AW GB |
 | `droid_fail` | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 
@@ -43,8 +45,9 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
 | `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
+| `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_yam.py`, `check_contract.py` | the tests (the second: the load-time fixes, on synthetic stores; the third: two arms, and one-arm robots unchanged), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_yam.py`, `test_bimanual.py`, `check_contract.py` | the tests (the second: the load-time fixes, on synthetic stores; the third: two arms, and one-arm robots unchanged; the fourth: FineART and AgiBot), and the check against the model side's own code |
 
 ## On the box
 
@@ -96,6 +99,28 @@ A FAST tokenizer fitted on these two alone gives 25.6 (`yam_abc`) and 21.9 (`yam
 
 `yam_modal.py` packs them on Modal CPU containers (its header has the commands). The FAST tokenizer must be refitted with them in the mix.
 
+## Two arms (FineART and AgiBot)
+
+Both stores have the layout of the YAM ones: 14 numbers, the left arm first, grippers in slots 6 and 13 (0 ... 100, 100 = open), arm targets served relative to the chunk's first state, and both wrist cameras in one picture. In both sources the recorded action at a frame is the measured state of the next frame (checked on every row), so nothing is shifted again: the target of a 5 Hz row is the state at the next one.
+
+`fineart`: six joints and a gripper per arm, in degrees.
+
+- The slot the source names `gripper` is the sixth joint, the wrist's roll (-180 to 180 degrees). The gripper is `gripper_finger` (0 to 0.04 m).
+- 597 of the 40,543 episodes run at 90 Hz, rows and video, although the dataset's info says 30 for all. `fps` and `step` in `episodes.parquet` are the episode's own.
+- 496 episodes pair a whole 30 fps video with only the first third of its 90 Hz rows, so pictures and joints drift apart. They are left out. While packing, every episode's picture motion is compared with its joint motion, and one that fits a 90 Hz reading much better is refused (@FR).
+- The first picture of nearly every video is black (up to three at 90 fps); the next one stands for it.
+- The annotators' subtasks are kept as `subtask_rows` and `subtasks`, as in `yam_abc`. Misspelt and doubled task names are repaired (`FINEART_TASKS`).
+- The source's card mentions success and quality notes, but its files hold none, so every episode counts as a demonstration.
+
+`agibot`: this robot has seven joints per arm, which do not fit 14 numbers, so the store holds each hand's pose in the robot's base frame: x, y, z in centimetres, roll, pitch, yaw in degrees, then the gripper.
+
+- Relative rotations are computed as rotations, never as differences of angles (`convert.ROTATIONS`): the loader serves the transpose of the state's rotation times the target's, as roll, pitch, yaw. Code that turns predictions back into poses must use `convert.absolute_target`.
+- The raw gripper value grows as the jaws close; the store turns it over. The gripper target is the measured state, as for the arms.
+- An episode is one annotated step of a demonstration with its own instruction (median 7.4 s).
+- Left out: 19 tasks with dexterous hands, which have no gripper (67 h: 475, 536, 549, 554, 577, 578, 595, 608, 620, 622, 660, 679, 705, 710, 727, 730, 731, 749, 753); clips in which the base drives (110 h); clips with a jump of the pose (20 h); clips under two seconds (6 h).
+
+Share of train rows that `OPI_V2_IDLE=1` leaves out as near-still: `fineart` @FI, `agibot` @AI. The FAST tokenizer must be refitted with both in the mix. `agibot` stays on the Modal volume (`open-pi-data/derived/bimanual/agibot/stage`): it is larger than the private quota on the Hub.
+
 ## Training with it
 
 ```
@@ -138,6 +163,7 @@ uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir
 uv run stages/06-v2-data/sample_fetch.py --out <folder>                       # about 0.8 GB
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/test_v2_data.py
 uv run stages/06-v2-data/test_v2_fixes.py                                     # synthetic stores only
+uv run stages/06-v2-data/test_bimanual.py                                     # FineART and AgiBot, made-up data
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer
 ```
