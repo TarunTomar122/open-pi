@@ -2249,6 +2249,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
     off and swapped, and the instruction swapped."""
     vla.eval()
+    acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
+    raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
                mse=0.0, base=0.0, n=0.0)
     per: dict[str, dict] = {}

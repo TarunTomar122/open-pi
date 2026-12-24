@@ -37,6 +37,7 @@ EMBODIMENTS = {
     "franka_molmoact": 6,   # Franka (MolmoAct Household 15 Hz, Tabletop 20 Hz), deltas of the measured pose
     "franka_fmb": 7,        # Franka (FMB), deltas of the measured pose, 10 Hz
     "franka_hydra": 8,      # Franka (Stanford Hydra), deltas of the measured pose, 10 Hz
+    "human_hand": 20,       # human hands on video (role video_only): no state, no action
 }
 
 # The robot tag the model writes into its prompt ("Robot: <tag>", stages/02-base-vla/V2.md). Statistics
@@ -85,7 +86,8 @@ class Source:
     # demonstrations. family: the source key the value expert and the advantage ranks use (droid_fail
     # ranks with droid). raw_from: another source's raw download (droid_fail reads droid's).
     # stats_from: whose normalisation it uses, so V cannot tell a failure by its scaling ("bridge_v1":
-    # v1's Bridge statistics). redistribute False: never upload the raw or packed data anywhere.
+    # v1's Bridge statistics). role "video_only": human video, which trains the video loss and nothing
+    # else (human_video.py). redistribute False: never upload the raw or packed data anywhere.
     role: str = "bc"
     family: str = ""
     raw_from: str = ""
@@ -96,6 +98,9 @@ class Source:
     # up to 40% of the value weight), "sim" (50%), "soar_paired" (SOAR's half wins, half failures: 50%, on its
     # own, since the weight that lifts the rare failures of "real" would turn its wins down).
     domain: str = "real"
+    # The video targets' offsets in seconds when they are this source's own (human hands move faster than
+    # robots); empty: the run's (OPI_V2_VIDEO_SECONDS). As many targets as the run has.
+    future_seconds: tuple = ()
 
     @property
     def key_family(self) -> str:
@@ -244,6 +249,30 @@ SOURCES["bridge_ivy"] = Source(
     SOURCES["bridge"].camera, 5, 1, 8, "delta_eef", 0.0, family="demo", stats_from="bridge_v1",
     attribution=IVY_ATTRIBUTION)
 TAGS["bridge_ivy"] = SPLIT_TAGS["bridge_ivy"] = "widowx"
+
+
+# Human video (human_video.py): no robot, no action, no value; its rows train the video loss only, with the
+# instruction as text context. Packed at 5 Hz, video targets 0.6 and 1.2 s ahead. Both licences are for
+# non-commercial research and forbid passing the data on, so neither store ever goes to a public repository.
+HUMAN_SECONDS = (0.6, 1.2)
+SSV2_LICENCE = "Qualcomm Data License Agreement - Research Use (28 Jul 2022): internal non-profit research, no redistribution"
+SSV2_ATTRIBUTION = ("Something-Something v2 (Goyal et al., 'The \"something something\" video database for learning and "
+                    "evaluating visual common sense', arXiv 1706.04261; Mahdisoltani et al., arXiv 1804.09235), Qualcomm "
+                    "Technologies. Never redistributed.")
+EGODEX_LICENCE = "CC BY-NC-ND 4.0 (Apple)"
+EGODEX_ATTRIBUTION = ("EgoDex (Hoque, Huang, Yoon, Sivapurapu, Zhang, 'EgoDex: Learning Dexterous Manipulation from Large-Scale "
+                      "Egocentric Video', arXiv 2505.11709), Apple, CC BY-NC-ND 4.0, read from the archives of apple/ml-egodex. "
+                      "The packed copy is adapted material: private use only.")
+SOURCES["ssv2"] = Source(
+    "ssv2", "human_video", "https://www.qualcomm.com/developer/software/something-something-v-2-dataset", "v2", SSV2_LICENCE,
+    "human_hand", "video", 5, 1, 8, "none", 19.4, role="video_only", redistribute=False, attribution=SSV2_ATTRIBUTION,
+    future_seconds=HUMAN_SECONDS)
+SOURCES["egodex"] = Source(
+    "egodex", "human_video", "https://ml-site.cdn-apple.com/datasets/egodex", "part1-5 and extra, 2025", EGODEX_LICENCE,
+    "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
+    attribution=EGODEX_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+for _n in ("ssv2", "egodex"):
+    TAGS[_n] = SPLIT_TAGS[_n] = "human_hand"
 
 
 def source_step(src: Source, fps: float | None = None) -> int:

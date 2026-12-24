@@ -70,6 +70,10 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   latents, has_video, video_valid           video "zeros" (the earlier behaviour, --video-all 0):
                                             zeros and False (latents exist for Bridge only)
   source, episode, frame, index             bookkeeping
+Human video (role video_only: ssv2, egodex; human_video.py) keeps the format and trains the video loss
+only: state, actions and prev_action are zeros, every mask of them False, codes and value None, reason
+None; its targets are 0.6 and 1.2 s ahead (sources.HUMAN_SECONDS) and always inside the clip. No filter
+list, idle rule, statistics, FAST refit or FrameSkip touches it. It needs --pad-mask 1 and --video-all 1.
 The load-time options (load_options.py; the quality filters are on by default) change some of these
 without a repack.
 """
@@ -94,6 +98,7 @@ from load_options import LoadOptions  # noqa: E402
 from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
                      label_mode, manifest_rows, set_camera, tag_of)
 
+VIDEO_ONLY = "video_only"        # sources.Source.role of human video
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
 FUTURE_SECONDS = (1, 2)
 LATENT_SHAPE = (3, 16, 32, 32)
@@ -451,8 +456,11 @@ class V2Frames:
         root = Path(root if root is not None else store_root())
         self.opts = (options if options is not None else LoadOptions.from_env()).resolved(root)
         self.quality_problems: list[str] = []         # filters that could not run here (train.py refuses to start)
-        if future_seconds is None:
-            future_seconds = self.opts.video_seconds
+        if future_seconds is None:                    # human video has its own (sources.HUMAN_SECONDS)
+            future_seconds = SOURCES[source].future_seconds or self.opts.video_seconds
+            if len(future_seconds) != len(self.opts.video_seconds):
+                raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
+                                   "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
         self.dir = root / source
         self.info = json.load(open(self.dir / "meta" / "info.json"))
         emb = self.info["embodiment"]
@@ -479,6 +487,7 @@ class V2Frames:
                 raise RuntimeError(f"{self.dir}: {len(stale)} sets (first: {stale[0]}) were packed from a camera or a "
                                    f"set the manifest no longer uses: pack {source} again")
         self.role = self.info.get("role", SOURCES[source].role)
+        self.video_only = self.role == VIDEO_ONLY      # human video: the video loss and nothing else
         self.family = self.info.get("family", SOURCES[source].key_family)
         self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
         self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, soar_paired
@@ -602,7 +611,7 @@ class V2Frames:
                   f"draw takes one with probability {PARAPHRASE_P:g}", flush=True)
         self.sample_rows = None                       # the rows samples come from (None: every row)
         self.norm_of = {}
-        if normalise:
+        if normalise and not self.video_only:
             stats = json.load(open(self.dir / "meta" / "stats.json"))
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
@@ -631,6 +640,11 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(~still if full is None else ~still & full)
             print(f"{source} ({split}): {100 * still.mean():.1f}% of rows start a near-still chunk with no gripper "
                   f"change and are not sampled", flush=True)
+        if self.video_only:                           # only rows whose video targets all lie inside the clip
+            ahead = np.array([self.future_rows[int(e)].max() for e in self.ep[starts]])
+            self.sample_rows = np.flatnonzero(self.frame + np.repeat(ahead, lengths) < self.row_len)
+            if not len(self.sample_rows):
+                raise ValueError(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
 
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
@@ -693,7 +707,7 @@ class V2Frames:
         reason is in $OPI_V2_FILTER_IGNORE), and with $OPI_V2_TRIM the idle ends of the rest are
         returned as {episode: (trim_start, trim_end)}."""
         self.filter_drops: dict[str, int] = {}
-        if not self.opts.filter_dir:
+        if not self.opts.filter_dir or self.video_only:      # the rules read robot motion
             return et, {}
         from filter_v2 import read_lists
         lists = read_lists(self.opts.filter_dir, self.source)
@@ -895,7 +909,7 @@ class V2Frames:
         """The action chunk of sample i (normalised if the frames are) and its step mask."""
         s, L, r = int(self.row_start[i]), int(self.row_len[i]), int(self.frame[i])
         idx = np.arange(r, r + self.chunk_len)
-        mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon)
+        mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon) & (not self.video_only)
         actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]
         return np.asarray(self.norm_action(i, actions), np.float32), mask
 
@@ -1098,6 +1112,8 @@ class V2Source:
 
     def partner(self, k: int) -> int:
         f, i = self.f, self.row(k)
+        if f.video_only:                              # no value, so no TD pair: another random draw instead
+            return -1
         p = i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
         return int(self.pos_of[p]) if p >= 0 and self.rows is not None else p
 
@@ -1110,7 +1126,7 @@ class V2Source:
         import frame_importance as FI
         f = self.f
         if f.role != "bc" and f.source not in PRUNED_FAILURES:
-            return None, dict(pruned=False, why="value only")
+            return None, dict(pruned=False, why="video only" if f.video_only else "value only")
         keep, missing = f.importance_keep(ratio)
         if keep is None:
             return None, dict(pruned=False, why=f"no {FI.FILE}")
@@ -1154,6 +1170,8 @@ class V2Source:
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain=f.domain,
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
+        if f.video_only:                              # no FAST codes, no value entry (action_mask is all False)
+            s.update(codes=None, value=None)
         if f.match_group:
             s["value"]["match_group"] = f.match_group[ep]
         if f.value_only:
@@ -1281,6 +1299,9 @@ class V2Mix:
             if hasattr(getattr(src, "base", src), "fast_coverage"):       # a ReasonView: as its base
                 c = src.fast_coverage(n) if src.fast is not None else dict(tags=sorted({src.f.tag[int(e)] for e in src.f.ep_start}),
                                                                          bc=src.f.role == "bc", share=0.0, n=0, codes_mean=0.0)
+                if src.f.role == VIDEO_ONLY:
+                    lines.append(f"FAST coverage {name} ({share}, video only): no actions, no codes")
+                    continue
                 unknown = [t for t in c["tags"] if not multi or t not in fast.manifest.get("robots", {})]
                 lines.append(f"FAST coverage {name} ({share}, {'bc' if c['bc'] else 'value only'}): tags "
                              f"{', '.join(c['tags'])}; {100 * c['share']:.1f}% of {c['n']} sampled chunks get codes"
@@ -1637,6 +1658,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     A weighted source that is not here (no store, or no loader for it in this checkout) is left out with a loud
     warning, and its share goes to its own group first (regroup)."""
     root = Path(root) if root is not None else store_root(args)
+    video_on = latents is not None and bool(getattr(args, "video_all", 0))
+    if video_on and getattr(args, "pad_mask", 1) == 0:
+        video_on = False                              # without it the video tokens would read the empty chunk's noise
+        print(f"v2 robot mix ({split}): WARNING --pad-mask 0: human video needs --pad-mask 1 and is left out", flush=True)
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
     use_reason = bool(getattr(args, "reasoning", 0))
@@ -1664,6 +1689,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     rdir = reason_dir(args)
     for name, src in SOURCES.items():
         if src.kind == "bridge" or (only is not None and name not in only):
+            continue
+        if src.role == VIDEO_ONLY and not video_on:   # it would train nothing in a run without video targets
             continue
         if (root / name / "meta" / "stats.json").exists():
             try:
@@ -1701,7 +1728,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         if v > 0 and n not in sources and (only is None or s in only) and (bridge or s != "bridge"):
             absent[n] = ("no loader for it in this checkout" if s not in SOURCES else
                          "no store" if not (root / s / "meta" / "stats.json").exists() else
-                         "no labels" if s != n else f"no {split} samples")
+                         "no labels" if s != n else
+                         "human video needs --video-all 1 and --pad-mask 1" if group_of(s) == HUMAN and not video_on else
+                         f"no {split} samples")
     named, table = table, regroup(table, sources)
     if absent:
         bar, tot = "!" * 100, sum(named.values())

@@ -53,6 +53,9 @@ GRIPPER_ACTION = {"widowx_bridge": "none", "google_fractal": "none", "google_bcz
 GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bcz": "minmax",
                  "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax",
                  "franka_molmoact": "minmax", "franka_fmb": "minmax", "franka_hydra": "minmax"}
+# Human video (role video_only): no state and no action at all.
+DIM_MASK["human_hand"], STATE_ANGLES["human_hand"] = [False] * 7, []
+GRIPPER_ACTION["human_hand"] = GRIPPER_STATE["human_hand"] = "none"
 # SO-100 / SO-101: a larger value means wider jaws on almost every set; the sets of
 # sources.GRIPPER_LOW_OPEN_OWNERS are turned over by the loader after scaling (v2_frames.Normaliser),
 # and a set whose gripper does not move takes the range of its robot type (stats_v2).
