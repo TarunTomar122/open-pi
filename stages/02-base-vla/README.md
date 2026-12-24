@@ -269,14 +269,14 @@ We also ran plain 2b with the new code and with the code before this change, 8 s
 
 Stage 4 continues a Stage 3 run under a new run id. `--branch-from CKPT` loads the whole Stage 3 checkpoint: the weights, the optimiser, the evaluation average, the video teacher, the random state and the step. The optimiser states and the averages are matched by parameter name. Before the first step the trainer compares the new model with a plain Stage 3 model on the same batch, with reasoning off, and stops unless the predicted chunks agree. `stage4.py` holds the new parts.
 
-- **Reasoning** (`--reasoning DIR`): Bridge frames with a plan, a memory and a subtask learn to write that text before the action. The loader trims plans and memories to the current episode and drops redacted rows. The text is left out of half the labelled samples and cut short in a quarter. At test time reasoning stays off unless asked for.
+- **Reasoning** (`--reasoning DIR`): Bridge frames with a plan, a memory and a subtask learn to write that text before the action. The loader trims plans and memories to the current episode and drops redacted rows. Half the labelled samples keep the full text, a quarter keep only the subtask, and a quarter have no text. At test time reasoning stays off unless asked for.
 - **Value expert** (`--value`, `--value-soar DIR`): a separate expert reads the language model with the gradient stopped. It predicts V, the value of the state and instruction, and Q, the value of a state and an action chunk. It trains on Bridge, on wrong instructions, on swapped actions and on SOAR's successes and failures. It changes no other weight.
 - **Best of N** (`--best-of N` in the simulator): draw N chunks and keep the one with the highest Q. `value_gates.py` holds the four checks to pass before N goes above 1.
 - **Several GPUs** (`ranks.py`): the micro-batches of a step are dealt out to the GPUs and the gradients are added, so the batch, the data order and the noise are those of one GPU. Only the first GPU writes files. A checkpoint moves freely between one GPU and two.
 
 `uv run test_stage4.py` checks all of this on small models on a laptop.
 
-SOAR has a non-commercial licence, so a run that uses it stays private. Its folder gets a `PRIVATE` marker, and `box/hf_runs.py` refuses to push a marked folder to a public repository.
+SOAR states no data licence and we use it with the authors' approval, so a run that uses it stays private. Its folder gets a `PRIVATE` marker, and `box/hf_runs.py` refuses to push a marked folder to a public repository.
 
 ## What we measured on a laptop
 
