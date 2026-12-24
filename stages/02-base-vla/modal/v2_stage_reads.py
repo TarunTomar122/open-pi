@@ -9,6 +9,10 @@ that holds the stores. A read that was not listed gives zeros, which are not a J
 
   python v2_stage_reads.py pack --out <folder> --steps 260 -- <train.py arguments>     # with OPI_V2_MIX_CACHE set
   python v2_stage_reads.py plant --pack <folder> --root <data root of links> --disk <local folder>
+
+A long run reads too much for one machine (4,000 steps: about 160 GB in millions of spans). `list` writes the reads down in
+--parts parts, each with its own files; `copy --part k`, on a machine each, makes part k a pack of its own under
+<out>/part-<k>; `plant` puts one pack or all the parts in place.
 """
 from __future__ import annotations
 
@@ -167,6 +171,35 @@ def pack(out: Path, everything, root: Path, threads: int):
     print(f"PACK done in {time.time() - t0:.0f} s", flush=True)
 
 
+def split(everything, parts: int) -> list:
+    """The reads in `parts` lists with about as many reads each, every file whole in one of them."""
+    by = {}
+    for r in everything:
+        by.setdefault(r[0], []).append(r)
+    out = [[] for _ in range(parts)]
+    for n in sorted(by, key=lambda n: (-len(by[n]), n)):
+        min(out, key=len).extend(by[n])
+    return [x for x in out if x]
+
+
+def write_lists(out: Path, everything, parts: int) -> int:
+    out.mkdir(parents=True, exist_ok=True)
+    lists = split(everything, parts)
+    for k, rows in enumerate(lists):
+        names = sorted({r[0] for r in rows})
+        fid = {n: i for i, n in enumerate(names)}
+        np.savez(out / f"list-{k:03d}.npz", names=np.array(names), f=np.array([fid[r[0]] for r in rows], np.int32),
+                 off=np.array([r[1] for r in rows], np.int64), size=np.array([r[2] for r in rows], np.int64))
+    print(f"PACK {len(everything):,} reads, {sum(r[2] for r in everything) / 1e9:.1f} GB, in {len(lists)} parts", flush=True)
+    return len(lists)
+
+
+def read_list(f: Path) -> list:
+    z = np.load(f)
+    names = z["names"].tolist()
+    return [(names[i], o, s) for i, o, s in zip(z["f"].tolist(), z["off"].tolist(), z["size"].tolist())]
+
+
 # ---------- the local copies ----------
 def own(folder: Path, root: Path):
     """Make every folder from root down to `folder` a real one: a link becomes a folder of links to its entries."""
@@ -195,7 +228,18 @@ def _plant(args):
 
 
 def plant(folder: Path, root: Path, disk: Path, workers: int = 32):
+    """The pack in `folder`, or every part-* pack in it."""
     t0 = time.time()
+    parts = sorted(folder.glob("part-*")) or [folder]
+    jobs = [j for p in parts for j in plant_jobs(p, root, disk)]
+    jobs.sort(key=lambda j: -len(j[2]))
+    with ProcessPoolExecutor(workers) as pool:
+        done = sum(pool.map(_plant, jobs))
+    print(f"PLANT {done / 1e9:.1f} GB into {len(jobs)} files from {len(parts)} packs in {time.time() - t0:.0f} s", flush=True)
+
+
+def plant_jobs(folder: Path, root: Path, disk: Path) -> list:
+    """Empty local files in place of the store files' links, and what _plant has to write into each."""
     files = json.loads((folder / "files.json").read_text())
     z = np.load(folder / "index.npz")
     f, off, size = z["f"], z["off"], z["size"]
@@ -213,28 +257,32 @@ def plant(folder: Path, root: Path, disk: Path, workers: int = 32):
         here.symlink_to(dst)
         a, b = cut[k], cut[k + 1]
         jobs.append((str(folder / "data.bin"), str(dst), off[a:b], size[a:b], at[a:b]))
-    jobs.sort(key=lambda j: -len(j[2]))
-    with ProcessPoolExecutor(workers) as pool:
-        done = sum(pool.map(_plant, jobs))
-    print(f"PLANT {done / 1e9:.1f} GB into {len(files)} files in {time.time() - t0:.0f} s", flush=True)
+    return jobs
 
 
 def main():
     cut = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["pack", "plant"])
+    ap.add_argument("what", choices=["pack", "plant", "list", "copy"])
     ap.add_argument("--out", type=Path)
     ap.add_argument("--steps", type=int, default=260)
     ap.add_argument("--threads", type=int, default=512)
     ap.add_argument("--pack", type=Path)
     ap.add_argument("--root", type=Path)
     ap.add_argument("--disk", type=Path)
+    ap.add_argument("--parts", type=int, default=16)
+    ap.add_argument("--part", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=32)
     a = ap.parse_args(sys.argv[1:cut])
     if a.what == "plant":
-        return plant(a.pack, a.root, a.disk)
+        return plant(a.pack, a.root, a.disk, a.workers)
+    if a.what == "copy":
+        return pack(a.out / f"part-{a.part:03d}", read_list(a.out / f"list-{a.part:03d}.npz"), a.root, a.threads)
     import torch
     torch.set_num_threads(1)
     got = reads([*sys.argv[cut + 1:], "--steps", str(a.steps)], a.steps)
+    if a.what == "list":
+        return write_lists(a.out, got, a.parts)
     pack(a.out, got, Path(sys.argv[sys.argv.index("--data-root") + 1]), a.threads)
 
 

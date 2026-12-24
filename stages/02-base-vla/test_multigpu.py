@@ -533,8 +533,30 @@ def test_run_and_resume():
         want = fa["ema"] if ema else fa["model"]
         sd = m.state_dict()
         assert all(torch.equal(sd[k], want[k].to(sd[k].dtype)) for k in want), ema
-    return dict(seconds_one=round(t1 - t0, 1), seconds_two=round(t2 - t1, 1), step1_one=one[1]["loss"],
+    checked = _check_final(OUT / ids[1])
+    return dict(check_final=checked, seconds_one=round(t1 - t0, 1), seconds_two=round(t2 - t1, 1), step1_one=one[1]["loss"],
                 step1_two=a[1]["loss"], step6_two=a[6]["loss"], ema_info=fa["ema_info"])
+
+
+def _check_final(run):
+    """check_final.py passes a good final.pt (against the shards, a copy, the model) and names what is wrong with a bad one."""
+    import check_final as C
+    import tempfile
+    good = C.check(run / "final.pt", run / "ckpt" / "sharded", build=True)
+    assert not good["problems"] and len(good["checks"]) == 3 and good["ema_equal_to_model"] < good["tensors"]["ema"], good["problems"][:5]
+    ck = torch.load(run / "final.pt", weights_only=False)
+    big = max((k for k in ck["ema"] if "expert" in k), key=lambda k: ck["ema"][k].numel())
+    def nan(c): c["model"][big].view(-1)[-1] = float("nan")
+    def swap(c): c["ema"][big] = c["ema"][big].flip(0)
+    def lose(c): del c["model"][big]
+    with tempfile.TemporaryDirectory() as tmp:
+        for what, needs in ((nan, "not finite"), (swap, "not what the GPUs held"), (lose, "only in the shards")):
+            c = dict(ck, model={k: v.clone() for k, v in ck["model"].items()}, ema={k: v.clone() for k, v in ck["ema"].items()})
+            what(c)
+            torch.save(c, Path(tmp) / "bad.pt")
+            r = C.check(Path(tmp) / "bad.pt", run / "ckpt" / "sharded", against=good)
+            assert any(needs in x and big in x for x in r["problems"]) and any("differs from the checked" in x for x in r["problems"]), (what, r["problems"][:5])
+    return {k: good[k] for k in ("tensors", "zero", "ema_equal_to_model")}
 
 
 def test_video_all():
@@ -546,7 +568,11 @@ def test_video_all():
     fresh(*ids)
     base = ["--steps", "4", "--val-every", "2"]
     out1 = T._v2_loader_run(base, ids[0])
-    out2 = T._v2_loader_run(base, ids[1], gpus=2)
+    out2 = T._v2_loader_run(base + ["--source-losses", "2"], ids[1], gpus=2)
+    by = [json.loads(x)["by_source"] for x in open(PAGE / "runs" / ids[1] / "metrics.jsonl") if "by_source" in x]
+    assert len(by) == 2 and out2.count("[source 4]") == len(by[1]) > 1, by           # every GPU's samples, once
+    batch = json.loads((PAGE / "runs" / ids[1] / "run.json").read_text())["batch_size"]
+    assert all(sum(d["n"] for d in x.values()) == 2 * batch for x in by), (batch, by)
     assert "as frames, encoded in each step" in out1 and "as frames, encoded in each step" in out2
     rows = lambda r: [json.loads(x) for x in open(PAGE / "runs" / r / "metrics.jsonl") if "video_share" in x]
     one, two = rows(ids[0]), rows(ids[1])

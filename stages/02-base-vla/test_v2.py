@@ -3614,6 +3614,90 @@ def test_packed_video():
     return dict(worst_loss=worst, worst_grad=diff, without_copy=served)
 
 
+def test_source_losses():
+    """--source-losses: the per-sample sums add up to the terms, padded or packed, with every sample or only some running
+    the video tokens; asking for them changes no loss, draw or gradient; the means by source over several GPUs."""
+    import train as T
+    g, modes, ex = np.random.default_rng(4), ("full", "none", "subtask", "none", "full", "subtask"), []
+    for k, r in enumerate(latent_rows() * 2):
+        ex.append(W.v2_example(prompter(), dict(r, text_emb=g.normal(0, 1, 768).astype(np.float32), has_text=True), S_LAT, None, mode=modes[k]))
+    b = W.collate(ex)
+    names, worst = ["x", "y", "x", "z", "y", "x"], 0.0
+    for uniform in (True, False):
+        for packed in (False, True):
+            got = []
+            for rows in (None, {}):
+                m = clean_model(0.5, 0.5)
+                m.uniform_video = uniform
+                bb = dict(b, **(V.host_parts(b) if packed else {}), **({} if rows is None else dict(rows=rows)))
+                o = W.Trainer(m, S_LAT, quality_start=0).robot_loss(bb, torch.Generator().manual_seed(1), 5, video_gen=torch.Generator().manual_seed(2),
+                                                                    teacher=V.EmaTeacher(m), vit_text=True)
+                sum(o[k] for k in ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum")).backward()
+                got.append((V.numbers(o), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}, rows))
+            (o0, g0, _), (o1, g1, rows) = got
+            assert {k: v for k, v in o0.items() if k != "h_state"} == {k: v for k, v in o1.items() if k != "h_state"}
+            assert g0.keys() == g1.keys() and all(torch.equal(g0[k], g1[k]) for k in g0)
+            assert set(rows) == {"flow", "fast", "vit", "value", "video"}
+            for k, r in rows.items():
+                want = (o1[f"{k}_sum"], o1["flow_n" if k == "vit" else f"{k}_n"])
+                assert r.shape == (2, 6) and not r.requires_grad
+                worst = max(worst, *(abs(float(x) - w) / max(abs(w), 1e-3) for x, w in zip(r.sum(1), want)))
+            parts = []
+            for at in ([0, 1, 2], [3, 4, 5]):             # two GPUs' halves
+                parts.append({})
+                part = {f"rows_{k}": r[:, at].double().flatten().tolist() for k, r in rows.items()}
+                T.add_rows(parts[-1], [names[i] for i in at], part)
+                assert not part
+            means = T.source_means(parts)
+            assert {k: d["n"] for k, d in means.items()} == {"x": 3, "y": 2, "z": 1}
+            x = rows["flow"][:, [0, 2, 5]].sum(1)
+            assert abs(means["x"]["flow"] - float(x[0] / x[1])) < 1e-4
+            assert all((k in means["z"]) == (float(rows[k][1, 3]) > 0) for k in rows)
+    assert worst < 1e-5, worst
+    return dict(worst=worst)
+
+
+def test_stage_reads_parts():
+    """modal/v2_stage_reads.py: a list of reads split in parts, each packed on its own, then planted: every listed byte is in
+    the local copies, which are of full size, and nothing else is; the store files stay as they were."""
+    sys.path.append(str(HERE / "modal"))
+    import v2_stage_reads as R
+    g, tmp = np.random.default_rng(0), Path(tempfile.mkdtemp(prefix="opi-reads-")).resolve()
+    try:
+        store, root, reads = tmp / "store", tmp / "root", set()
+        for d in range(3):
+            (store / f"s{d}" / "frames").mkdir(parents=True)
+            for k in range(4):
+                data = g.integers(1, 256, int(g.integers(3000, 300_000)), np.uint8).tobytes()
+                (store / f"s{d}" / "frames" / f"shard-{k}.tar").write_bytes(data)
+                for _ in range(30 * (k + 1)):
+                    at = int(g.integers(0, len(data) - 100))
+                    reads.add((str(root / f"s{d}" / "frames" / f"shard-{k}.tar"), at, int(g.integers(1, 100))))
+        root.mkdir()
+        for d in range(3):
+            (root / f"s{d}").symlink_to(store / f"s{d}")
+        n = R.write_lists(tmp / "pack", reads, 5)
+        lists = [R.read_list(tmp / "pack" / f"list-{k:03d}.npz") for k in range(n)]
+        assert n == 5 and sum(map(len, lists)) == len(reads) and set().union(*lists) == reads
+        assert sum(len({r[0] for r in x}) for x in lists) == 12          # no file in two parts
+        for k in range(n):
+            R.pack(tmp / "pack" / f"part-{k:03d}", lists[k], root, 4)
+        R.plant(tmp / "pack", root, tmp / "disk", 2)
+        for d in range(3):
+            for k in range(4):
+                rel = f"s{d}/frames/shard-{k}.tar"
+                full, here = (store / rel).read_bytes(), (root / rel).read_bytes()
+                on = np.zeros(len(full), bool)
+                for f, at, size in reads:
+                    if f == str(root / rel):
+                        on[at:at + size] = True
+                assert len(here) == len(full) and (root / rel).resolve().is_relative_to(tmp / "disk")
+                assert np.array_equal(np.frombuffer(here, np.uint8), np.where(on, np.frombuffer(full, np.uint8), 0))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        Path("/tmp/data.bin").unlink(missing_ok=True)
+
+
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
@@ -3627,7 +3711,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
-         test_clean_action_mask, test_clean_action_loss, test_packed_video,
+         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
          test_v1_unchanged]
 
 

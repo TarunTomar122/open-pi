@@ -874,6 +874,7 @@ class VLA(nn.Module):
         (embeddings, has_text) pair of vit_text."""
         pred = (self.vit_head(feats) if text is None else self.vit_head(feats, *text)).float()
         err = dim_mean((pred - b["actions"].float()).abs(), b)
+        keep_rows(b, "vit", (err * b["action_mask"].float()).sum(1), b["action_mask"].float().sum(1))
         return (err * b["action_mask"].float()).sum()
 
     def flow_terms(self, ctx, b, generator, video_gen=None, teacher=None, kv=None, tau=None, noise=None):
@@ -892,12 +893,16 @@ class VLA(nn.Module):
             v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
             err = dim_mean((v.float() - (noise - actions)) ** 2, b)
             out = dict(flow_sum=(err * mask).sum(), flow_n=number(mask.sum(), b))
+            keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
+            keep_rows(b, "video", *vl.pop("video_rows"))
             out.update(vl)
             return out
         if video_gen is None or not bool(has.any()):
             v = self.action_velocity(ctx, x_tau, tau, b)
             err = dim_mean((v.float() - (noise - actions)) ** 2, b)
+            keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
             return dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+        iv = None
         if bool(has.all()):
             v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
         else:
@@ -908,6 +913,8 @@ class VLA(nn.Module):
             v = torch.cat([v_p, v_v.to(v_p.dtype)])[torch.argsort(torch.cat([ip, iv]))]
         err = dim_mean((v.float() - (noise - actions)) ** 2, b)
         out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+        keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
+        keep_rows(b, "video", *vl.pop("video_rows"), at=iv)
         out.update(vl)
         return out
 
@@ -1055,6 +1062,7 @@ class VLA(nn.Module):
         per_sample = per_tok.detach().sum(1) * has
         out["video_bin_sum"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, per_sample)
         out["video_bin_n"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, n_tok)
+        out["video_rows"] = (per_sample, n_tok)
         out["video_pred"] = pred
         return out
 
@@ -1185,6 +1193,17 @@ def host_parts(b):
 def on_cpu(b):
     """The batch with its small tensors from the CPU copy, if it brought one."""
     return {**b, **b["host"]} if "host" in b else b
+
+
+def keep_rows(b, name, total, n, at=None):
+    """For the losses by source (train.py --source-losses): each sample's loss sum and count of one term, detached, in
+    b["rows"][name] as [2, B], when the caller put a dict there. at: the samples they belong to (None: all, in order)."""
+    if "rows" not in b:
+        return
+    r = torch.stack([total.detach().float(), n.detach().float()])
+    if at is not None:
+        r = r.new_zeros(2, b["ids"].shape[0]).index_copy(1, at, r)
+    b["rows"][name] = r
 
 
 def number(t, b):

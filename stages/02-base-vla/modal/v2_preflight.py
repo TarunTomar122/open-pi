@@ -9,6 +9,11 @@ V2_PREFLIGHT.md next to this file has the results.
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::eight    # 8 x H100: the measurements
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::latency  # 1 x H100: the serving benchmark on that run's weights
 
+The stability run (V2_STABILITY.md), three hours of the whole recipe; the same --steps for both:
+
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::prepare --steps 3800     # CPU: the mix cache and the read pack, on several machines
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::long --steps 3800        # 8 x H100, then final.pt checked there and again on a CPU machine
+
 The data volume is mounted read-only. Run them in this order.
 pack's --steps must match eight's --steps: the cool-down starts at 88% of --steps, and its reads are only on the
 local disk if pack listed them.
@@ -58,9 +63,10 @@ def sweep(mark: str):
             pass
 
 
-def sh(cmd, e, log: Path, timeout: float, stop: str = "") -> tuple[int, str]:
+def sh(cmd, e, log: Path, timeout: float, stop: str = "", watch=None) -> tuple[int, str]:
     """Run cmd from the repository root with a hard stop after `timeout` seconds; every line stamped in the log.
-    stop: end it as soon as a line holds this text (exit code 0)."""
+    stop: end it as soon as a line holds this text (exit code 0). watch: called with every line, and with None twice a
+    second; a text it gives back ends the command (exit code 99) and goes into the log."""
     say("$ " + " ".join(cmd).replace(REPO + "/", ""))
     t0, lines, hit = time.time(), [], threading.Event()
     mark = f"OPI_SH_MARK={uuid.uuid4().hex}"
@@ -78,10 +84,23 @@ def sh(cmd, e, log: Path, timeout: float, stop: str = "") -> tuple[int, str]:
                 lines.append(line)
                 if stop and stop in line:
                     hit.set()
+                if watch is not None and not why:
+                    why.extend(x for x in [watch(line)] if x)
+    why = []
     r = threading.Thread(target=read, daemon=True)
     r.start()
-    while p.poll() is None and not hit.is_set():
+    while p.poll() is None and not hit.is_set() and not why:
         time.sleep(0.5)
+        if watch is not None:
+            why.extend(x for x in [watch(None)] if x)
+    if why:
+        say("WATCH ended the command: " + why[0])
+        with open(log, "a") as f:
+            f.write(f"[{time.time() - t0:7.1f}] WATCH ended the command: {why[0]}\n")
+        sweep(mark)
+        p.wait()
+        r.join(20)
+        return 99, "".join(lines) + why[0]
     if not hit.is_set():
         r.join(5)
     sweep(mark)
@@ -144,8 +163,8 @@ def pack_remote(steps: int) -> str:
     return "\n".join(x for x in out.splitlines() if "PACK" in x or "PLANT" in x) + (out[-3000:] if rc else "")
 
 
-def plant(e: dict, log: Path):
-    return sh([VENV, STAGE, "plant", "--pack", PACK, "--root", Gt.ROOT, "--disk", f"{WORK}/disk"], e, log, 600)
+def plant(e: dict, log: Path, folder: str = PACK, workers: int = 32):
+    return sh([VENV, STAGE, "plant", "--pack", folder, "--root", Gt.ROOT, "--disk", f"{WORK}/disk", "--workers", str(workers)], e, log, 1200)
 
 
 # ---------------------------------------------------------------- GPUs
@@ -162,16 +181,16 @@ class Watch:
         self.p.terminate()
 
 
-def gpu_env(local: bool = True) -> dict:
+def gpu_env(local: bool = True, cache: str = CACHE, reads: str = PACK, workers: int = 32) -> dict:
     """The data root, with the mix's start-up cache and (local) the run's own reads on the local disk."""
     t0 = time.time()
     e = dict(Gt.view(), OPI_V2_MIX_CACHE=f"{WORK}/mix-cache", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
-    subprocess.run(["cp", "-r", CACHE, f"{WORK}/mix-cache"], check=True)
+    subprocess.run(["cp", "-r", cache, f"{WORK}/mix-cache"], check=True)
     say(f"copied the mix cache in {time.time() - t0:.0f} s; {os.cpu_count()} CPUs; " + subprocess.run(
         "nvidia-smi --query-gpu=name --format=csv,noheader | uniq -c; free -g | sed -n 2p; df -h /opi | tail -1", shell=True,
         capture_output=True, text=True).stdout.replace("\n", "; "))
     if local:
-        rc, _ = plant(e, Path(WORK) / "log" / "plant.log")
+        rc, _ = plant(e, Path(WORK) / "log" / "plant.log", reads, workers)
         if rc:
             raise RuntimeError("the local copies failed")
     return e
@@ -187,25 +206,28 @@ def serve(e: dict, ckpt: str, minutes: float):
                f"{WORK}/log/latency.json"], e, Path(WORK) / "log" / "serve.log", minutes * 60)
 
 
-@app.function(image=image, gpu="L4:2", volumes=vols, cpu=16.0, memory=131072, timeout=25 * 60, single_use_containers=True)
-def tiny_remote(ema_device: str) -> str:
-    """2 x L4: the tiny model on the full stores with the start-up cache, two processes, stopped and resumed."""
+@app.function(image=image, gpu="L4:2", volumes=vols, cpu=16.0, memory=131072, timeout=50 * 60, single_use_containers=True)
+def tiny_remote(ema_device: str, cache: str = CACHE) -> str:
+    """2 x L4: the tiny model on the full stores with the start-up cache, two processes, stopped and resumed; then
+    check_final.py on its final.pt."""
     import re
-    e = gpu_env(local=False)
+    e = gpu_env(local=False, cache=cache)
     version = int(re.search(r"^VERSION = (\d+)", Path(f"{REPO}/stages/02-base-vla/smoke_data.py").read_text(), re.M)[1])
     (Path(Gt.ROOT) / "smoke.json").write_text(json.dumps(dict(version=version, n_train_eps=24, n_val_eps=4, ep_len=16,
                                                               n_records=160, n_heldout=24, seed=0)))
     args = ["--smoke", "--gpus", "2", "--device", "cuda", "--batch", "32", "--micro-batch", "16", "--video-encoder", "wan", "--steps", "10",
-            "--workers", "6", "--latent-check-frames", "0", "--eval-ema-device", ema_device]
+            "--workers", "6", "--latent-check-frames", "0", "--eval-ema-device", ema_device, "--source-losses", "5"]
     out = ""
     with Watch():
         for extra in (["--stop-at", "6"], []):
             cmd = train_cmd("v2-preflight-tiny", *args, *extra)
             cmd[cmd.index("qwen3-4b")] = "qwen3"
-            rc, o = sh(cmd, e, Path(WORK) / "log" / "tiny.log", 11 * 60)
+            rc, o = sh(cmd, e, Path(WORK) / "log" / "tiny.log", 22 * 60)
             out += o[-5000:]
             if rc:
                 break
+        else:
+            out += check_final(e, Path(WORK) / "runs" / "v2-preflight-tiny", Path(WORK) / "log" / "tiny.log")[1]
     keep("tiny")
     return out
 
@@ -264,6 +286,125 @@ def eight_run(e: dict, t0: float, steps: int, stop_at: int, workers: int, budget
         keep("eight")
 
 
+# ---------------------------------------------------------------- the stability run
+LONG = f"{RUNS}/v2-preflight/long"              # its mix cache, reads, logs and final.pt
+CHECK = "stages/02-base-vla/check_final.py"
+
+
+def long_recipe(steps: int, *extra: str) -> list[str]:
+    """The launch flags of the long run: the recipe, saves every hour, the evaluation EMA on the GPUs and the losses by source."""
+    return recipe("--run-id", "v2-stability", "--steps", str(steps), "--ckpt-every-min", "60", "--eval-ema-device", "model",
+                  "--source-losses", "50", *extra)
+
+
+def check_final(e: dict, run: Path, log: Path, threads: int = 16):
+    return sh([VENV, CHECK, "--final", str(run / "final.pt"), "--sharded", str(run / "ckpt" / "sharded"), "--report",
+               f"{WORK}/log/final-check.json", "--threads", str(threads)], e, log, 20 * 60)
+
+
+class Trouble:
+    """What ends the long run early: no line for `stall` seconds once it trains (`start` before that), or losses that are not
+    finite for `bad` steps in a row. A step that is not finite is always noted."""
+
+    def __init__(self, stall=900.0, start=1500.0, bad=20):
+        import re
+        self.stall, self.start, self.bad = stall, start, bad
+        self.last, self.training, self.run, self.steps = time.time(), False, 0, []
+        self.step, self.nan = re.compile(r"\] step +(\d+) \|"), re.compile(r"(?<![a-z])(nan|inf)(?![a-z])", re.I)
+
+    def __call__(self, line):
+        if line is None:
+            quiet = time.time() - self.last
+            return f"no output for {quiet:.0f} s" if quiet > (self.stall if self.training else self.start) else None
+        self.last = time.time()
+        m = self.step.search(line)
+        if m:
+            self.training = True
+            self.run = self.run + 1 if self.nan.search(line) else 0
+            if self.run:
+                self.steps.append(int(m[1]))
+            if self.run >= self.bad:
+                return f"{self.run} steps in a row with a loss that is not finite, up to step {m[1]}"
+        return None
+
+
+@app.function(image=image, volumes=vols, cpu=32.0, memory=196608, timeout=90 * 60, single_use_containers=True)
+def list_remote(steps: int, parts: int) -> int:
+    """The long run's mix cache, and the list of what it reads, in parts."""
+    e = dict(Gt.view(), OPI_V2_MIX_CACHE=f"{LONG}/mix-cache")
+    shutil.rmtree(f"{LONG}/reads", ignore_errors=True)
+    rc, out = sh([VENV, STAGE, "list", "--out", f"{LONG}/reads", "--parts", str(parts), "--steps", str(steps), "--", *long_recipe(steps)],
+                 e, Path(WORK) / "log" / "list.log", 85 * 60)
+    keep("long")
+    if rc:
+        raise RuntimeError(out[-3000:])
+    return len(list(Path(f"{LONG}/reads").glob("list-*.npz")))
+
+
+@app.function(image=image, volumes=vols, cpu=8.0, memory=32768, ephemeral_disk=512 * 1024, timeout=60 * 60, retries=1, single_use_containers=True)
+def copy_remote(part: int) -> str:
+    e = Gt.view()
+    runs_vol.reload()
+    rc, out = sh([VENV, STAGE, "copy", "--out", f"{LONG}/reads", "--part", str(part), "--root", Gt.ROOT], e,
+                 Path(WORK) / "log" / f"copy-{part:03d}.log", 55 * 60)
+    if rc:
+        raise RuntimeError(out[-3000:])
+    runs_vol.commit()
+    return out.strip().splitlines()[-1]
+
+
+@app.function(image=image, gpu="H100!:8", volumes=vols, cpu=64.0, memory=409600, ephemeral_disk=900 * 1024, timeout=235 * 60,
+              retries=0, single_use_containers=True, max_containers=1)
+def long_remote(steps: int, workers: int, tag: str) -> dict:
+    """The run, watched (Trouble), then check_final.py on its final.pt and a copy on the volume. One start for each tag: Modal
+    may start a function again when it moves it, and that would pay for the hours twice."""
+    t0, mark = time.time(), Path(LONG) / f"started-{tag}"
+    runs_vol.reload()
+    if mark.exists():
+        return dict(ok=False, why=f"{mark.name} exists: this run was started before")
+    mark.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
+    runs_vol.commit()
+    log, run = Path(WORK) / "log" / "long.log", Path(WORK) / "runs" / "v2-stability"
+    trouble, done = Trouble(), threading.Event()
+
+    def saver():
+        while not done.wait(300):
+            try:
+                keep("long")
+            except Exception as x:              # noqa: BLE001 (the log's copy must never stop the run)
+                say(f"the logs were not copied: {x}")
+    r = dict(ok=False)
+    try:
+        e = gpu_env(cache=f"{LONG}/mix-cache", reads=f"{LONG}/reads", workers=64)
+        threading.Thread(target=saver, daemon=True).start()
+        with Watch():
+            cmd = [VENV, TRAIN, *long_recipe(steps, "--gpus", "8", "--workers", str(workers), "--log-every", "1", "--out", str(run),
+                                             "--page-out", f"{WORK}/page")]
+            rc, _ = sh(cmd, e, log, 210 * 60, watch=trouble)
+        r.update(exit=rc, not_finite_steps=trouble.steps[:200], train_minutes=round((time.time() - t0) / 60, 1))
+        if rc == 0 and (run / "final.pt").exists():
+            rc, out = check_final(e, run, log, 64)
+            r.update(ok=rc == 0, check=[x[10:] for x in out.splitlines() if "FINAL" in x])
+            shutil.copy(run / "final.pt", f"{LONG}/final.pt")
+        return r
+    finally:
+        done.set()
+        r["gpu_hours"] = round((time.time() - t0) / 450, 2)
+        say(json.dumps(r))
+        keep("long")
+
+
+@app.function(image=image, volumes=vols, cpu=16.0, memory=131072, timeout=40 * 60, single_use_containers=True)
+def recheck_remote() -> str:
+    """The volume's copy of final.pt, from the start on another machine: the same digests, and into a new model."""
+    e = Gt.view()
+    runs_vol.reload()
+    rc, out = sh([VENV, CHECK, "--final", f"{LONG}/final.pt", "--against", f"{LONG}/final-check.json", "--build", "--report",
+                  f"{WORK}/log/final-recheck.json"], e, Path(WORK) / "log" / "recheck.log", 35 * 60)
+    keep("long")
+    return "\n".join(x for x in out.splitlines() if "FINAL" in x) + (f"\nexit {rc}\n{out[-3000:]}" if rc else "")
+
+
 @app.function(image=image, gpu="H100!", volumes=vols, cpu=8.0, memory=131072, timeout=15 * 60, single_use_containers=True)
 def serve_remote() -> str:
     """1 x H100: the serving benchmark on the 8-GPU run's final.pt."""
@@ -280,8 +421,29 @@ def pack(steps: int = 300):
 
 
 @app.local_entrypoint()
-def tiny(ema_device: str = "cpu"):
-    print(tiny_remote.remote(ema_device))
+def prepare(steps: int = 3800, parts: int = 24):
+    n = list_remote.remote(steps, parts)
+    for line in copy_remote.map(range(n), order_outputs=False):
+        print(line, flush=True)
+    print(f"prepared {n} parts", flush=True)
+
+
+@app.local_entrypoint()
+def long(tag: str, steps: int = 3800, workers: int = 4):
+    r = long_remote.remote(steps, workers, tag)
+    print(json.dumps(r, indent=1), flush=True)
+    if r["ok"]:
+        print(recheck_remote.remote(), flush=True)
+
+
+@app.local_entrypoint()
+def recheck():
+    print(recheck_remote.remote())
+
+
+@app.local_entrypoint()
+def tiny(ema_device: str = "cpu", long_cache: bool = False):
+    print(tiny_remote.remote(ema_device, f"{LONG}/mix-cache" if long_cache else CACHE))
 
 
 @app.local_entrypoint()

@@ -1549,6 +1549,10 @@ def value_loss(b, vl, ql, ev, weight=None, neg=None):
         i, j = V.up(i, vl.device), V.up(nxt[i], vl.device)
         tgt[i] = project(ev[j].softmax(-1), b["v_reward"].to(vl.device)[i])
     ce = lambda lg: -(tgt * lg.float().log_softmax(-1)).sum(-1)
+    if "rows" in b:                    # by source, without the outcome weights: the plain loss of each sample
+        with torch.no_grad():
+            on = b["v_has"].to(vl.device).float()
+            V.keep_rows(b, "value", (ce(vl) + ce(ql)) * on, on)
     out = dict(value_sum=((ce(vl) + ce(ql)) * has).sum(), value_n=V.number(has.sum(), b),
                td_share=V.number((V.up((nxt >= 0).float(), vl.device) * has).sum() / has.sum().clamp(min=1.0), b))
     if neg is not None and "q" in neg and len(neg["idx"]):
@@ -1573,6 +1577,11 @@ def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teache
     logits = vla.fast_head(hs).float()
     out["fast_sum"] = F.cross_entropy(logits, tgt, reduction="sum") if out["fast_n"] else h.sum() * 0
     out["fast_correct"] = V.number((logits.argmax(-1) == tgt).sum(), b)
+    if "rows" in b:                    # each FAST token's loss, added up per sample
+        at = b["fast_at"] if "fast_at" in b else (b["fast_tgt"] >= 0).flatten().nonzero().squeeze(1)
+        ce = F.cross_entropy(logits.detach(), tgt, reduction="none")
+        add = lambda x: x.new_zeros(len(b["ids"])).index_add_(0, at // b["fast_tgt"].shape[1], x)
+        V.keep_rows(b, "fast", add(ce), add(torch.ones_like(ce)))
     hs, tgt, out["reason_n"] = V.chosen(h, b, "reason")
     if out["reason_n"]:
         out["reason_sum"], ok = V.word_ce(vla.lm, hs, tgt)

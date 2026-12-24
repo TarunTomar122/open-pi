@@ -840,6 +840,9 @@ def parse_args(argv=None):
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
     ap.add_argument("--log-every", type=int, default=25)
+    ap.add_argument("--source-losses", type=int, default=0,
+                    help="2b with v2 parts: every n steps, print and log the training losses of each robot source (flow, fast, vit, "
+                         "value, video: means over its samples since the last time; value without the outcome weights). 0: never")
     ap.add_argument("--val-every", type=int, default=500)
     ap.add_argument("--val-samples", type=int, default=2048, help="2b: validation frames; 2a: held-out records")
     ap.add_argument("--val-batch", type=int, default=64)
@@ -1250,6 +1253,29 @@ def text_records(a, root):
     return ImageTextRecords("train", root=root, d7_glob=a.d7_glob or None)
 
 
+def add_rows(acc, sources, o):
+    """One micro-batch into the losses by source: acc[source] = {"n": samples, term: [sum, count]}, from the per-sample
+    sums in o ("rows_<term>": 2 x B numbers, vla.keep_rows). They leave o."""
+    for s in sources:
+        acc.setdefault(s, {"n": 0})["n"] += 1
+    for k in [k for k in o if k.startswith("rows_")]:
+        v, B = o.pop(k), len(sources)
+        for i, s in enumerate(sources):
+            t = acc[s].setdefault(k[5:], [0.0, 0.0])
+            t[0], t[1] = t[0] + v[i], t[1] + v[B + i]
+
+
+def source_means(parts) -> dict:
+    """{source: {n, term: mean}} over every GPU's sums; a term that no sample of the source has is left out."""
+    acc = {}
+    for part in parts:
+        for s, d in part.items():
+            to = acc.setdefault(s, {"n": 0})
+            for k, v in d.items():
+                to[k] = to["n"] + v if k == "n" else [x + y for x, y in zip(to.get(k, (0.0, 0.0)), v)]
+    return {s: {"n": d["n"], **{k: round(v[0] / v[1], 5) for k, v in d.items() if k != "n" and v[1]}} for s, d in sorted(acc.items())}
+
+
 def cooldown_start(a) -> int | None:
     """The first step (0-based) of the cool-down phase (Schedule.cooldown's rounding), or None without one
     (an overfitting check keeps its fixed samples)."""
@@ -1263,8 +1289,7 @@ def vit_text_report(*mixes, smoke=False) -> str:
     def texts(name, s):      # the instructions of a source; Bridge always has some
         f = getattr(s, "f", None)
         if hasattr(f, "instructions"):
-            from v2_frames import shown_texts
-            return shown_texts(f.instructions.values(), getattr(f, "paraphrases", None))
+            return f.shown_texts()
         return ["(Bridge's)"] if name.split("+")[0] == "bridge" else []
     lines = []
     for mix in mixes:
@@ -1960,7 +1985,7 @@ def train(a, dist):
     if v2t is not None:
         sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
                                       "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped")})
-    v2acc = {}
+    v2acc, by_source = {}, {}
     NBINS = 4
     vbins = np.zeros((2, NBINS))      # the video loss by action noise level: sums, token counts
     status = "done"
@@ -2015,6 +2040,8 @@ def train(a, dist):
                     b = to_device(b, device)
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
+                    if v2t is not None and a.source_losses:
+                        b = dict(b, rows={})
                     with amp:
                         if v2t is not None:
                             o = v2t.robot_loss(b, gen, step, train_vision=vision_on, vit=use_vit,
@@ -2035,7 +2062,10 @@ def train(a, dist):
                             loss = loss + a.video_weight * vterm / max(n_vid, 1)
                     with prof.span("backward, rest"):
                         loss.backward()
+                    o.update({f"rows_{k}": v for k, v in b.get("rows", {}).items()})
                     o = V.numbers(o)
+                    if "rows" in b:
+                        add_rows(by_source, b["source"], o)
                     if v2t is not None:
                         for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum"):
                             if k in o:
@@ -2246,6 +2276,12 @@ def train(a, dist):
                 t_log = time.time()
                 agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
                 sums = {k: 0.0 for k in sums}
+            if by_source and (step % a.source_losses == 0 or step == a.steps):
+                means = source_means(dist.gather(by_source))
+                by_source = {}
+                for name, d in means.items():
+                    print(f"[source {step}] {name}: " + " | ".join(f"{k} {v}" for k, v in d.items()), flush=True)
+                log.log(step, by_source=means)
             if not a.overfit and a.val_every and (step % a.val_every == 0 or step == a.steps):
                 validate(step)
                 t_log = time.time()
