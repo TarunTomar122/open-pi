@@ -290,8 +290,10 @@ class Normaliser:
     DataLoader workers. A community set whose gripper value falls as the jaws open
     (sources.gripper_low_open) has its scaled gripper turned over, so 1 = open on every set.
     turn: slots whose scaled value is turned over (-x), in state and action: shoulder_lift on the
-    community sets so100_calib.py marks "flip". After scaling to -1 ... 1 a sign change is exactly
-    the scaling of the negated value with the negated range, so no statistics change.
+    community sets so100_calib.py marks "flip", and the source's own Source.turn when none is given
+    (ArmnetBench; so the policy server, which reads the same statistics, turns it too). After scaling
+    to -1 ... 1 a sign change is exactly the scaling of the negated value with the negated range: the
+    same numbers as statistics computed after the turn, so no statistics change.
     A two-arm robot (14 slots) has every arm slot scaled like slots 0-5 and both grippers (6 and 13)
     like slot 6. Statistics with a "relative" part (convert.RELATIVE) make the arm targets relative to
     the state always."""
@@ -305,7 +307,8 @@ class Normaliser:
         self.angles = list(stats["state_angles"])
         self.grip_a, self.grip_s = stats["gripper_action"], stats["gripper_state"]
         self.flip = gripper_low_open(key)
-        self.turn = [int(k) for k in turn]
+        src = SOURCES.get(stats.get("source"))
+        self.turn = [int(k) for k in (turn or (src.turn if src else ()))]
         self.grips = gripper_slots(len(self.a_lo))
         self.arm = [k for k in range(len(self.a_lo)) if k not in self.grips]
         self.rel, self.rel_slots = None, []           # (lo, hi) of target - state on rel_slots (set_relative)
@@ -647,6 +650,9 @@ class V2Frames:
                 print(f"{source} ({split}): SO-100 arm targets relative to the state ({sum(k in rel for k in norms)} of "
                       f"{len(norms)} sets with their own statistics)", flush=True)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
+            if SOURCES[source].turn:
+                print(f"{source} ({split}): slots {list(SOURCES[source].turn)} turned over (shoulder_lift counts the other way "
+                      "on this set)", flush=True)
         # Half-weight sets (_set_rules): samples start at every other row of theirs, so they get half the
         # draws per row; the skipped rows still serve as past frames and targets, and the TD partner (4 rows
         # on) is a sampled row too.
@@ -1649,6 +1655,27 @@ def load_reasoning(path) -> list[dict]:
     return pq.read_table(path, columns=cols).to_pylist()
 
 
+_SIGNS = {"plus": "minus", "+": "-", "up": "down", "positive": "negative"}
+_SIGNS.update({v: k for k, v in _SIGNS.items()})
+_SIGN = r"(plus|minus|positive|negative|up|down|[+-])(?!\w)"
+_LIFT_SAID = re.compile(rf"(\blift\s+(?:shoulder\s+)?|\bshoulder\s+(?=up\b|down\b)){_SIGN}", re.I)      # "shoulder lift plus"
+_LIFT_DONE = re.compile(r"\b(lift|raise|lower)(ing)?(\s+(?:the\s+)?shoulder)(?!\s+(?:pan|lift|plus|minus|positive|negative|up|down|[+-]))", re.I)
+
+
+def turn_lift_text(text: str | None) -> str | None:
+    """A motion text with the direction of shoulder_lift turned over, for a robot whose slot 1 the Normaliser
+    turns over: reason_v2.py wrote it from the raw joint readings ("shoulder lift plus", "lift +", "shoulder
+    up", "lower shoulder"). The other joints' words stay."""
+    if not text:
+        return text
+
+    def done(m):
+        low = m[1].lower() == "lower"
+        verb = "lift" if low else "lower"
+        return (verb.capitalize() if m[1][0].isupper() else verb) + (m[2] or "") + m[3]
+    return _LIFT_SAID.sub(lambda m: m[1] + _SIGNS[m[2].lower()], _LIFT_DONE.sub(done, text))
+
+
 class ReasonView:
     """The samples of a source (V2Source, or the model side's BridgeV2Source) that have reasoning labels,
     as a source of their own for V2Mix: get() is the base sample with `reason` set from the labels,
@@ -1664,8 +1691,10 @@ class ReasonView:
 
     def __init__(self, base, reasoning):
         self.base = base
-        self.index = reason_index(reasoning)
         f = base.f
+        if any(1 in n.turn for n in getattr(f, "norm_of", {}).values() if hasattr(n, "turn")):      # ArmnetBench
+            reasoning = [dict(r, motion=turn_lift_text(r["motion"])) for r in reasoning]
+        self.index = reason_index(reasoning)
         # Labels made for another packing of the store name other episodes: a chain whose own instruction is
         # not one of its episode's is left out.
         texts = getattr(f, "instructions", {})

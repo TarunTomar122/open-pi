@@ -9,6 +9,8 @@ Run from the repo root:
   uv run stages/06-v2-data/test_v2_fixes.py           # every test
   uv run stages/06-v2-data/test_v2_fixes.py -k calib  # names holding "calib"
 
+  armnet turn    ArmnetBench's shoulder_lift turned over, wins and failures alike: the numbers of a store packed
+                 the right way round, its statistics included; the reasoning texts' direction words too
   calib          the shoulder_lift / elbow_flex check: keep, flip and unsure sets; the CLI's file and
                  summary; the loader turns slot 1 over on flipped sets only, in state and action, and
                  the inverse gives the units back; no file, no change
@@ -294,6 +296,79 @@ def calib_store() -> Path:
         s = np.c_[rng.normal(0, 5, (n, 1)), 10 + rng.normal(0, 0.5, n), rng.normal(0, 5, (n, 3)), np.zeros(n), np.full(n, 20.0)]
         eps.append(episode(n, s, np.r_[s[1:], s[-1:]], set_name="c/still"))
     return make_store(Path(tempfile.mkdtemp(prefix="opi-calib-")), "so100_v1", eps)
+
+
+def test_armnet_turn():
+    """Source.turn: what the loader serves for ArmnetBench is, number for number, what it would serve had the
+    store been packed with shoulder_lift the other way round and its statistics computed after that."""
+    import shutil
+    import so100_calib as K
+    import stats_v2
+    from dataclasses import replace
+    from v2_frames import Normaliser, ReasonView, V2Frames, V2Source, turn_lift_text
+    assert {n for n, s in SOURCES.items() if s.turn} == {"armnetbench", "armnetbench_fail"}
+    assert all(SOURCES[n].turn == K.SLOTS for n in ("armnetbench", "armnetbench_fail"))
+
+    def pack(sign):
+        rng, root = np.random.default_rng(0), Path(tempfile.mkdtemp(prefix="opi-armnet-"))
+        for name, ok in (("armnetbench", True), ("armnetbench_fail", False)):
+            eps = []
+            for k in range(4):
+                n = 160
+                t = np.sin(np.linspace(0, 3 * np.pi, n) + k)
+                s = np.c_[rng.normal(0, 5, n), sign * (-13 - 40 * t + rng.normal(0, 2, n)), 50 * t + rng.normal(0, 2, n), rng.normal(0, 5, (n, 2)),
+                          np.zeros(n), np.r_[np.full(n // 2, 30.0), np.full(n - n // 2, 2.0)]]
+                eps.append(episode(n, s, np.r_[s[1:], s[-1:]], robot="so101", success=ok))
+            d = make_store(root, name, eps) / name
+            if not ok:                                            # the failures borrow the wins' statistics
+                json.dump(stats_v2.borrowed(d, root), open(d / "meta" / "stats.json", "w"))
+        return root
+    raw, right = pack(1), pack(-1)
+    ref, v = K.decide({n: K.measure(K.set_rows(raw / n))[n] for n in ("armnetbench", "armnetbench_fail")}, reference=1)
+    assert {x["verdict"] for x in v.values()} == {"flip"}, v
+    for relative in (False, True):
+        for name in ("armnetbench", "armnetbench_fail"):
+            o = opts(so100_relative=relative)
+            with redirect_stdout(io.StringIO()) as out:
+                a = V2Frames(name, "train", root=raw, options=o)
+            assert "turned over" in out.getvalue()
+            src, SOURCES[name] = SOURCES[name], replace(SOURCES[name], turn=())
+            try:
+                with redirect_stdout(io.StringIO()):
+                    b, c = (V2Frames(name, "train", root=r, options=o) for r in (right, raw))
+            finally:
+                SOURCES[name] = src
+            assert len(a) == len(b) and a.norm_of[0].turn == [1] and b.norm_of[0].turn == c.norm_of[0].turn == []
+            Sa, Sb, Sc = (f.norm_of[0].state(f.state) for f in (a, b, c))
+            assert np.allclose(Sa, Sb, atol=1e-5) and K.corr(Sa[:, 1], Sa[:, 2]) > 0.9 > -0.9 > K.corr(Sc[:, 1], Sc[:, 2])
+            for i in range(0, len(a), 37):
+                x, y, z = (f.chunk(i)[0] for f in (a, b, c))
+                assert np.allclose(x, y, atol=1e-5) and np.allclose(x[:, 1], -z[:, 1], atol=1e-5)
+            st = a.state[5]
+            # back to the robot's own numbers (values inside the p01 ... p99 range: the rest is clipped)
+            back, one = a.norm_of[0].action_inverse(a.norm_of[0].action(a.action[5:6], st), st)[0], a.action[5]
+            inside = np.abs(a.norm_of[0].action(a.action[5:6], st)[0]) < 1
+            assert inside[1] and np.allclose(back[inside], one[inside], atol=1e-3)
+    # the policy server builds its Normaliser from the statistics alone
+    assert Normaliser(json.load(open(raw / "armnetbench_fail" / "meta" / "stats.json")), "armnetbench_fail").turn == [1]
+    # the reasoning texts name the raw direction: turned over with the numbers, and only with them
+    for x, y in (("Move shoulder pan +, shoulder lift +, elbow -.", "Move shoulder pan +, shoulder lift -, elbow -."),
+                 ("Shoulder pan minus, lift minus, elbow plus.", "Shoulder pan minus, lift plus, elbow plus."),
+                 ("Goal: lift the cup. Lift shoulder and lower elbow.", "Goal: lift the cup. Lower shoulder and lower elbow."),
+                 ("Move shoulder down, wrist flex up.", "Move shoulder up, wrist flex up."),
+                 ("Lift shoulder plus, then lower the shoulder.", "Lift shoulder minus, then lift the shoulder."),
+                 ("The cup lifts off. Move wrist roll +.", "The cup lifts off. Move wrist roll +.")):
+        assert turn_lift_text(x) == y, (x, turn_lift_text(x))
+    assert turn_lift_text(None) is None
+    text = "Move shoulder lift plus, elbow minus."
+    lab = [dict(episode_index=0, frame=0, is_task=False, motion=text, memory_out=None, subtask=None, latest_subtask="reach")]
+    with redirect_stdout(io.StringIO()):
+        a, d = V2Frames("armnetbench", "train", root=raw, options=opts()), V2Frames("droid", "train", root=make_store(
+            Path(tempfile.mkdtemp(prefix="opi-armnet-")), "droid", [eef_episode(40)]), options=opts())
+    assert ReasonView(V2Source(a), lab).get(0)["reason"]["motion"] == "Move shoulder lift minus, elbow minus."
+    assert ReasonView(V2Source(d), lab).get(0)["reason"]["motion"] == lab[0]["motion"] == text
+    for r in (raw, right):
+        shutil.rmtree(r)
 
 
 def test_calib():

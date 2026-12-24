@@ -119,6 +119,10 @@ class Source:
     # Why no run may train on this source, though its code stays for the record ("": it may). build_mix never
     # loads a disabled source, even when its store is there or $OPI_V2_MIX names it.
     disabled: str = ""
+    # Slots whose joint counts the other way than on the rest of its embodiment (1: shoulder_lift, the newer
+    # SO-100/101 calibration). v2_frames turns them over after scaling, in state and action, always. The
+    # community sets differ from set to set, so theirs come from so100_calib.py's verdict file instead.
+    turn: tuple = ()
 
     @property
     def key_family(self) -> str:
@@ -212,15 +216,17 @@ SOURCES = {s.name: s for s in [
     Source("hydra", "tier1_v2", "IPEC-COMMUNITY/stanford_hydra_dataset_lerobot", "beaa981ca3d2ee7860b1acb837f29911c7eef725",
            HYDRA_LICENCE, "franka_hydra", "observation.images.image", 10, 2, 8, "delta_eef", 2.0,
            attribution=HYDRA_ATTRIBUTION),
+    # turn: so100_calib.py's check on every packed row (24 Dec): shoulder_lift and elbow_flex correlate at -0.91
+    # (wins, 62,909 rows) and -0.89 (failures, 214,074); the community sets' reference sign is +.
     # ArmnetBench v0.1 (SO-101): human-judged wins (teleoperation and policy successes) train as
     # demonstrations; failures go to armnetbench_fail for the value expert. "suboptimal" (52) is left out.
     Source("armnetbench", "tier1_v3", "armnet/armnetbench_v01_lerobot_so101", "1db69c82b589c7172ee31a6b8f7ef58d1fc2c663",
            ARMNET_LICENCE, "so100", "observation.images.front", 20, 4, 8, "joint_abs", 17.4,
-           attribution=ARMNET_ATTRIBUTION),
+           attribution=ARMNET_ATTRIBUTION, turn=(1,)),
     Source("armnetbench_fail", "tier1_v3", "armnet/armnetbench_v01_lerobot_so101", "1db69c82b589c7172ee31a6b8f7ef58d1fc2c663",
            ARMNET_LICENCE, "so100", "observation.images.front", 20, 4, 8, "joint_abs", 0.0,
            role="value", family="armnetbench", raw_from="armnetbench", stats_from="armnetbench",
-           attribution=ARMNET_ATTRIBUTION),
+           attribution=ARMNET_ATTRIBUTION, turn=(1,)),
     # RoboArena: policy rollouts on DROID's platform that the evaluator scored binary_success 0. Value
     # only, ranked with droid and scaled with droid's statistics, like droid_fail. Pickled NPZ (R2) and
     # personal metadata (R1): roboarena.py.
