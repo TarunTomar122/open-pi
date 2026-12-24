@@ -1130,7 +1130,7 @@ def test_v2_old_behaviour():
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
-               "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b"]
+               "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -3295,6 +3295,62 @@ def test_counts():
                 cost={k: (round(v, 2) if v < 1e6 else f"{v:.3g}") for k, v in est.items()})
 
 
+def _speed_batch(idx=(0, 3, 17, 40, 41, 90)):
+    """A mixed micro-batch: full reasoning, subtask only and no text, with and without past frames, so that the
+    lengths differ, with value data and perturbed-action marks."""
+    src = source(outcomes={}, fps=5)
+    p, modes = prompter(), ("full", "none", "subtask", "none", "none", "full")
+    ex = []
+    for k, i in enumerate(idx):
+        keep = np.ones(W.N_PAST, bool) if k % 2 else np.zeros(W.N_PAST, bool)
+        e = W.v2_example(p, src.get(i), S_ALL, None, mode=modes[k % len(modes)], keep_past=keep)
+        e.update(neg_pick=k % 2 == 0, neg_seed=100 + k)
+        ex.append(e)
+    return W.collate(ex)
+
+
+def test_packed_lm():
+    """--pack: the LM computes the real tokens only (fast_lm.py), and the step takes its counts and places from the
+    CPU's copy of the batch (vla.host_parts). Every loss, count and gradient is the padded run's up to rounding, with
+    and without gradient checkpointing, and with the layers compiled (--fuse); train.py's default."""
+    import train as T
+    import fast_lm as FL
+    b = _speed_batch()
+    n, real = b["attn"].sum(1).tolist(), b["attn"].bool()
+    f = FL.Flat(n, "cpu")
+    x = torch.randn(*b["ids"].shape, 3, dtype=torch.float64, requires_grad=True)
+    assert f.T == sum(n) < real.numel() and torch.equal(f.pos, b["pos"][real]) and torch.equal(f.take(x), x[real])
+    assert torch.equal(f.pad(f.take(x))[real], x[real]) and not f.pad(f.take(x))[~real].any()
+    assert torch.autograd.gradcheck(lambda y: f.pad(f.take(y)[:, :1] ** 2), (x[..., :1].detach().requires_grad_(),), fast_mode=True)
+    s = dict(S_ALL, action_negatives=0.5)
+    got = {}
+    for packed in (False, True, "recomputed", "compiled"):
+        m = wake(build(s))
+        if packed == "compiled":
+            FL.turn_on_compile()
+        if packed in ("recomputed", "compiled"):
+            m.train()
+            V.enable_checkpointing(m)
+            m.expert.checkpoint = True
+        bb = dict(b, **(V.host_parts(b) if packed else {}))
+        o = W.Trainer(m, s, quality_start=0).robot_loss(bb, torch.Generator().manual_seed(1), step=5)
+        assert o["reason_n"] and o["fast_n"] and o["value_n"]
+        (o["fast_sum"] + o["reason_sum"] + o["flow_sum"] + o["vit_sum"] + o["value_sum"]).backward()
+        got[packed] = (V.numbers(o), {k: p.grad.clone() for k, p in m.named_parameters() if p.grad is not None})
+    assert any(k[1] for k in FL.COMPILED[FL.lm_layer]) and all(len(v) for v in FL.COMPILED.values()) and len(FL.COMPILED) == 2       # both layers ran compiled
+    FL.COMPILED.clear()
+    (o0, g0), worst, diff = got[False], 0.0, 0.0
+    top = max(float(g.abs().max()) for g in g0.values())
+    for k_ in (True, "recomputed", "compiled"):
+        o1, g1 = got[k_]
+        assert set(g0) == set(g1)
+        worst = max(worst, *(abs(o1[k] - o0[k]) / max(abs(o0[k]), 1e-3) for k in o0))
+        diff = max(diff, *(float((g1[k] - g0[k]).abs().max()) / top for k in g0))
+    assert worst < 1e-4 and diff < 1e-5, (worst, diff)
+    assert [T.parse_args(x).pack for x in (["--stage", "2b"], ["--stage", "2b", "--recipe", "v2"])] == [0, 1]
+    return dict(tokens=f"{real.numel()} -> {f.T}", worst_loss=worst, worst_grad=diff)
+
+
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
@@ -3307,7 +3363,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
-         test_image_text_ratio, test_vit_text_required,
+         test_image_text_ratio, test_vit_text_required, test_packed_lm,
          test_v1_unchanged]
 
 

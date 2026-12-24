@@ -830,6 +830,10 @@ def parse_args(argv=None):
     ap.add_argument("--no-checkpointing", action="store_true", help="do not recompute activations")
     ap.add_argument("--no-length-groups", action="store_true",
                     help="keep the image-text micro-batches as drawn, not regrouped by length (same gradient, more padding)")
+    ap.add_argument("--pack", type=int, default=None, choices=[0, 1], help="1: the sequences of a micro-batch run through "
+                    "the LM without their padding (fast_lm.py); default 1 under --recipe v2, else 0")
+    ap.add_argument("--fuse", type=int, default=None, choices=[0, 1], help="1: the LM's layers without padding and the experts' "
+                    "layers as compiled functions (fast_lm.py; the start takes a minute or two longer); default: with --pack on a GPU")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
@@ -849,6 +853,9 @@ def parse_args(argv=None):
     ap.add_argument("--sample-steps", type=int, default=10)
     ap.add_argument("--ckpt-every-min", type=float, default=60)
     ap.add_argument("--max-hours", type=float, default=0)
+    ap.add_argument("--profile-from", type=int, default=0, help="time the parts of --profile-steps steps from this one on "
+                    "(step_profile.py), then the waits for the GPU and one traced step; 0 = off")
+    ap.add_argument("--profile-steps", type=int, default=10)
     ap.add_argument("--stop-at", type=int, default=0, help="save and stop at this step (resume tests)")
     ap.add_argument("--overfit", type=int, default=0, help="train on this many fixed examples per stream")
     ap.add_argument("--fetch", action="store_true", help="download the pinned weights and tokenizer (and the FAST code), "
@@ -1071,6 +1078,8 @@ def parse_args(argv=None):
                  "--no-video-context) and, with a v2 loader, --video-all 1")
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
         ap.error("the v2 flags belong to stage 2b")
+    if a.pack is None:
+        a.pack = int(a.recipe == "v2")
     a.crop_scale, a.crop_ratio = tuple(a.crop_scale), tuple(a.crop_ratio)
     if a.vit_head_text and a.stage != "2b":
         ap.error("--vit-head-text belongs to stage 2b")
@@ -1464,6 +1473,10 @@ def train(a, dist):
         del ema_state
     expert = expert_ids(vla)
     vids = value_ids(vla) if a.stage == "2b" else set()
+    if a.pack and (a.fuse if a.fuse is not None else device == "cuda"):
+        import fast_lm
+        fast_lm.turn_on_compile()
+        print("compiled: the LM's layer and the experts' layer (fast_lm.py)", flush=True)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.
@@ -1903,6 +1916,12 @@ def train(a, dist):
               f"{'yes' if a.action_latent else 'no'}, expert recomputed {'yes' if vla.expert.checkpoint else 'no'}",
               flush=True)
 
+    import step_profile as SP
+    prof = SP.Off()
+    if a.profile_from > 0:
+        prof = SP.StepProfile(out, a.profile_from, a.profile_steps, device, dist.main, dist.world)
+        prof.attach(vla, v2t, venc, teacher)
+
     # ---- training
     last_ckpt, t_log = time.time(), time.time()
     agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
@@ -1928,6 +1947,7 @@ def train(a, dist):
                     and not baseline_json.exists()):
                 gate_baseline(step)
                 t_log = time.time()
+            prof.step_begin(step)
             vision_on = set_trainable(vla, groups, table, sched, step) if not dist.on else not sched.frozen("vision", step)
             for g in opt.param_groups:
                 g["lr"] = sched.lr(g["name"], step)
@@ -1939,7 +1959,8 @@ def train(a, dist):
                     robot_it = None                      # ends the main mix's workers first
                     cooling, (_, robot_it) = True, cooldown_stream(step)
                 t_wait = time.time()
-                rb = take(robot_it, a.batch // dist.world // a.micro_batch)
+                with prof.span("data wait"):
+                    rb = take(robot_it, a.batch // dist.world // a.micro_batch)
                 agg["wait"] += time.time() - t_wait
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_flow = count(rb, "action_mask", lambda t: t.float())
@@ -1958,6 +1979,9 @@ def train(a, dist):
                 if v2t is not None:
                     sums["instr_dropped"] += n_drop
                 for b in rb:
+                    n_fast_dropped = int(b["fast_dropped"].sum())
+                    if a.pack:      # what the step needs as numbers, taken before the batch leaves the CPU
+                        b = dict(b, **V.host_parts(b))
                     b = to_device(b, device)
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
@@ -1976,23 +2000,27 @@ def train(a, dist):
                             loss = loss + a.reason_weight * o["reason_sum"] / max(n_reason, 1)
                             if "value_sum" in o:
                                 loss = loss + a.value_weight * o["value_sum"] / max(n_value, 1)
-                            for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum"):
-                                if k in o:
-                                    v2acc[k] = v2acc.get(k, 0.0) + (o[k].item() if torch.is_tensor(o[k]) else float(o[k]))
-                            v2acc["reason_ok"] = v2acc.get("reason_ok", 0.0) + o["reason_correct"]
                         if "video_sum" in o:
                             vterm = o["video_sum"] + (a.self_flow_weight * o["selfflow_sum"] if "selfflow_sum" in o else 0)
                             loss = loss + a.video_weight * vterm / max(n_vid, 1)
-                            vid_sum += o["video_sum"].item()
-                            sf_sum += o["selfflow_sum"].item() if "selfflow_sum" in o else 0.0
-                            vbins[0] += o["video_bin_sum"].cpu().numpy()
-                            vbins[1] += o["video_bin_n"].cpu().numpy()
-                    loss.backward()
-                    f_sum += o["fast_sum"].item()
-                    fl_sum += o["flow_sum"].item()
-                    v_sum += o["vit_sum"].item()
-                    sums["fast_ok"] += o["fast_correct"]
-                    sums["dropped"] += int(b["fast_dropped"].sum())
+                    with prof.span("backward, rest"):
+                        loss.backward()
+                    o = V.numbers(o)
+                    if v2t is not None:
+                        for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum"):
+                            if k in o:
+                                v2acc[k] = v2acc.get(k, 0.0) + float(o[k])
+                        v2acc["reason_ok"] = v2acc.get("reason_ok", 0.0) + o["reason_correct"]
+                    if "video_sum" in o:
+                        vid_sum += o["video_sum"]
+                        sf_sum += o.get("selfflow_sum", 0.0)
+                        vbins[0] += o["video_bin_sum"]
+                        vbins[1] += o["video_bin_n"]
+                    f_sum += o["fast_sum"]
+                    fl_sum += o["flow_sum"]
+                    v_sum += o["vit_sum"]
+                    sums["fast_ok"] += int(o["fast_correct"])
+                    sums["dropped"] += n_fast_dropped
                 if dist.on:      # the step's sums over every GPU, for the logs
                     v2k = (("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok", "neg_n", "neg_gap_sum")
                            if v2t is not None else ())
@@ -2032,7 +2060,8 @@ def train(a, dist):
                 agg["samples"] += a.batch
             if text_step:
                 t_wait = time.time()
-                tb = take(text_it, a.text_batch // dist.world // a.text_micro_batch)
+                with prof.span("data wait"):
+                    tb = take(text_it, a.text_batch // dist.world // a.text_micro_batch)
                 agg["wait"] += time.time() - t_wait
                 if not a.no_length_groups:
                     tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
@@ -2041,14 +2070,20 @@ def train(a, dist):
                     n_text = dist.sum([n_text])[0]
                     tok0 = sums["text_ok"]
                 t_sum = 0.0
+                prof.phase = "image-text: "
                 for b in tb:
+                    if a.pack:
+                        b = dict(b, **V.host_parts(b))
                     b = to_device(b, device)
                     with amp:
                         o = vla.text_loss(b, train_vision=vision_on)
                         loss = a.text_weight * o["text_sum"] / max(n_text, 1)
-                    loss.backward()
-                    t_sum += o["text_sum"].item()
-                    sums["text_ok"] += o["text_correct"]
+                    with prof.span("backward, rest"):
+                        loss.backward()
+                    o = V.numbers(o)
+                    t_sum += o["text_sum"]
+                    sums["text_ok"] += int(o["text_correct"])
+                prof.phase = ""
                 if dist.on:
                     t_sum, d_ok = dist.sum([t_sum, sums["text_ok"] - tok0])
                     sums["text_ok"] = tok0 + d_ok
@@ -2056,6 +2091,7 @@ def train(a, dist):
                 sums["text_tok"] += n_text
                 sums["n_text_steps"] += 1
                 agg["samples"] += a.text_batch
+            prof.begin("optimizer, clip, EMAs")
             if dist.on:
                 shards.finish_grads(opt)
                 trainable = [p for g in opt.param_groups for p in g["params"] if p.grad is not None]
@@ -2090,6 +2126,10 @@ def train(a, dist):
                 v2t.after_step(step)
             if ema is not None:
                 ema.update(vla, step)
+            prof.end("optimizer, clip, EMAs")
+            prof.step_end(dict(text=bool(text_step), rows=sum(b["ids"].shape[0] for b in rb) if a.stage == "2b" else 0,
+                               tokens=int(sum(b["attn"].sum() for b in rb)) if a.stage == "2b" else 0,
+                               padded=sum(b["ids"].numel() for b in rb) if a.stage == "2b" else 0) if prof.on else None)
             step += 1
             if diag is not None:
                 print(f"[grad {step}] gradient reaching the vision encoder ({a.grad_diag_samples} examples per loss): "
