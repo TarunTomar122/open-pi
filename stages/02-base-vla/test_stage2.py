@@ -475,11 +475,29 @@ def test_split_clip():
     # and through train.py: 2a with --clip-mode joint and with the default (split), bit for bit
     _, out_j, page_j = smoke_run(f"s2a-{LM}-clip-joint", ["--clip-mode", "joint"], stage="2a")
     _, out_s, page_s = smoke_run(f"s2a-{LM}-clip-split", [], stage="2a")
-    strip = lambda rs: [{k: v for k, v in r.items() if k not in ("time", "samples_per_s", "val_detail")} for r in rs]
+    strip = lambda rs: [{k: v for k, v in r.items() if k not in ("time", "samples_per_s", "step_s", "data_wait_s", "ema_seconds", "val_detail")} for r in rs]
     assert strip(metrics(page_j)) == strip(metrics(page_s))
     load = lambda d: torch.load(d / "final.pt", map_location="cpu", weights_only=False)["model"]
     assert same_weights(load(out_j), load(out_s))
     return dict(backbone_norm=round(nb, 3), expert_norm=round(ne, 3))
+
+
+def test_eval_ema_device_name():
+    """--eval-ema-device model passes the device without its index ("cuda"), and the parameters are on
+    "cuda:0": the shadow already sits with them, so no staging buffer (it crashed on 8 GPUs, 24 Dec).
+    "cpu:0" against "cpu" is the same case on a machine without a GPU."""
+    import train as T
+    torch.manual_seed(0)
+    vla = V.build(LM, "2b", weights="random", tiny=True)
+    plain, named = T.EvalEma(vla, 0.9, every=1), T.EvalEma(vla, 0.9, every=1, device="cpu:0")
+    for s in range(3):
+        with torch.no_grad():
+            vla.vit_head.query.add_(1.0)
+        plain.update(vla, s)
+        named.update(vla, s)
+    assert named.stage is None and plain.stage is None
+    assert all(torch.equal(plain.shadow[n], named.shadow[n]) for n in plain.names)
+    return dict(updates=named.updates)
 
 
 def test_eval_ema():
@@ -691,7 +709,7 @@ def test_vision_grad_check():
 
 TESTS = [test_cache_matches_uncached, test_load_checkpoint_video, test_fast_codes_match_live,
          test_augmentation_deterministic, test_video_guard, test_compile_matches_eager, test_swap_check,
-         test_schedule_defaults, test_split_clip, test_eval_ema, test_vit_text_head, test_train_serve_parity,
+         test_schedule_defaults, test_split_clip, test_eval_ema_device_name, test_eval_ema, test_vit_text_head, test_train_serve_parity,
          test_grasp_summary, test_vision_grad_check]
 
 

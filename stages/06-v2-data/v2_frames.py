@@ -86,6 +86,7 @@ import json
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -573,17 +574,24 @@ class V2Frames:
         parts = []
         wdir = self.dir / WRIST_DIR
         self.wrist_missing, self.wrist_shards = 0, 0     # data rows the sidecar does not list; shards with one
-        for shard in sorted(set(et["shard"].to_pylist())):
+        keep_eps = pa.array(eps)
+
+        def read(shard):
             t = pq.read_table(self.dir / "data" / f"shard-{shard:04d}.parquet",
                               columns=["episode", "row", "state", "action", "jpeg_offset", "jpeg_size"])
             # the wrist sidecar, joined on (episode, row as packed) before the episode filter, the sort
             # and OPI_V2_TRIM (which renumbers rows)
             w = read_wrist(wdir, shard) if wdir.is_dir() else None
             t, miss = join_wrist(t, w)
-            self.wrist_missing += miss if w is not None else 0
-            self.wrist_shards += w is not None
-            t = t.filter(pc.is_in(t["episode"], pa.array(eps)))
-            parts.append(t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))))
+            t = t.filter(pc.is_in(t["episode"], keep_eps))
+            return t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))), miss, w is not None
+
+        # hundreds of small files: several at once, in order (one by one, a network disk takes minutes)
+        with ThreadPoolExecutor(8) as pool:
+            for t, miss, has in pool.map(read, sorted(set(et["shard"].to_pylist()))):
+                self.wrist_missing += miss if has else 0
+                self.wrist_shards += has
+                parts.append(t)
         t = pa.concat_tables(parts).sort_by([("episode", "ascending"), ("row", "ascending")])
         shift = np.zeros(len(t), np.int32)
         if self.trims:
@@ -902,8 +910,8 @@ class V2Frames:
         S, A = self.state.astype(np.float64), self.action.astype(np.float64)
         joint = self.info.get("action") == "joint_abs"
         # each row's gripper range in raw units (1 where the source already gives 0 ... 1)
-        eps, first = np.unique(self.ep, return_index=True)
-        span = {}
+        eps, at = np.unique(self.ep, return_inverse=True)
+        span_s, span_a = [], []
         for r in ROTATIONS.get(self.info.get("embodiment"), ()):      # positions in cm: 0.5 cm counts as 2 degrees (IDLE_POS)
             S[:, r - 3: r] *= IDLE_JOINT / (100 * IDLE_POS)
             A[:, r - 3: r] *= IDLE_JOINT / (100 * IDLE_POS)
@@ -912,9 +920,9 @@ class V2Frames:
             n = self.norm_of.get(e)
             gs = [float(n.s_hi[g] - n.s_lo[g]) if n is not None and n.grip_s == "minmax" else 1.0 for g in G]
             ga = [float(n.a_hi[g] - n.a_lo[g]) if n is not None and n.grip_a == "minmax" else 1.0 for g in G]
-            span[e] = (np.maximum(gs, 1e-6), np.maximum(ga, 1e-6))
-        gs = np.array([span[int(e)][0] for e in self.ep])
-        ga = np.array([span[int(e)][1] for e in self.ep])
+            span_s.append(np.maximum(gs, 1e-6))
+            span_a.append(np.maximum(ga, 1e-6))
+        gs, ga = np.array(span_s)[at], np.array(span_a)[at]
         move, rot, grip, cmd = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
         for k in range(min(self.horizon, self.chunk_len)):
             j = np.minimum(base + k, end)
@@ -1963,8 +1971,11 @@ def wrist_draw_share(mix: V2Mix) -> float:
 
 
 def source(split, args=None, fast=None, augment=None, latents=None):
-    """train.py --v2-data v2_frames:source (with stages/06-v2-data on PYTHONPATH): the main mix."""
-    return build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX)
+    """train.py --v2-data v2_frames:source (with stages/06-v2-data on PYTHONPATH): the main mix. OPI_V2_MIX_CACHE=<folder>
+    builds it once and lets every GPU's process and every later start map the same file (mix_cache.py)."""
+    import mix_cache
+    return mix_cache.cached(split, args, store_root(args), dict(fast=fast, augment=augment, latents=latents),
+                            lambda: build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX))
 
 
 def source_cooldown(split, args=None, fast=None, augment=None, latents=None):

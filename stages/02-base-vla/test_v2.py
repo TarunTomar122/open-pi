@@ -2398,6 +2398,87 @@ def test_wrist_loader_run():
     return dict(wrist_line=line[0][:160], step6=a[6]["loss"])
 
 
+def test_mix_cache():
+    """OPI_V2_MIX_CACHE (stages/06-v2-data/mix_cache.py): the mix read back from the file gives the samples, partners,
+    shares and cool-down of the mix as built, holds no file handle and this run's own live objects; another
+    setting or a changed store has another name; train.py builds one file per split, then only loads them, with the
+    same losses as without the cache, stopped and resumed too; two processes of one run share the build."""
+    import types
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import mix_cache as MC
+    smoke_data.make_v2_root(DATA)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-mixcache-"))
+    env = dict(OPI_V2_MIX_CACHE=str(tmp / "c"))
+    keep = {k: os.environ.get(k) for k in ("OPI_V2_LABELS", *NO_FILTERS)}
+    os.environ.update(NO_FILTERS, OPI_V2_LABELS="off")
+    try:
+        import v2_frames as VF
+        from batches import ImageAug
+        aug = ImageAug(seed=0)
+        a = types.SimpleNamespace(data_root=str(DATA), video_all=1, pad_mask=1, reasoning=0, wrist=1, latent_stats="bridge")
+        from latents import LatentCache
+        from common import Paths
+        live = dict(fast=None, augment=aug, latents=LatentCache(paths=Paths(DATA)))
+        mix = VF.build_mix("train", a, None, aug, live["latents"], weights=VF.DEFAULT_MIX)
+        mix.get(0, 0)                                   # opens files: their handles must not travel
+        MC.save(tmp / "one.mix", mix, live, "said")
+        got, said = MC.load(tmp / "one.mix", live)
+        assert said == "said" and len(got) == len(mix) and got.names == mix.names and got.share == mix.share
+        assert got.drift() == mix.drift() and got.cooldown().share == mix.cooldown().share
+        for s_ in got.sets:
+            st = getattr(s_.f, "store", None)
+            assert st._fds == {} and st._pid is None and s_.augment is aug and s_.latents is live["latents"]
+        for n, i in enumerate(np.random.default_rng(0).integers(0, len(mix), 40).tolist()):
+            assert mix.partner(i) == got.partner(i) and mix.other_instruction(i, n) == got.other_instruction(i, n)
+            x, y = mix.get(i, n), got.get(i, n)
+            assert x.keys() == y.keys()
+            for k in x:
+                assert np.array_equal(x[k], y[k]) if isinstance(x[k], np.ndarray) else x[k] == y[k], k
+        root = VF.store_root(a)
+        name = MC.fingerprint("train", a, root)
+        assert name == MC.fingerprint("train", a, root) != MC.fingerprint("val", a, root)
+        assert name != MC.fingerprint("train", types.SimpleNamespace(**{**vars(a), "wrist": 0}), root)
+        f = root / "droid" / "meta" / "info.json"
+        was = f.stat()
+        os.utime(f, (was.st_atime, was.st_mtime + 10))
+        assert name != MC.fingerprint("train", a, root)
+        os.utime(f, (was.st_atime, was.st_mtime))
+        links = tmp / "links" / "datasets"                # a root of links to the same files has the same name
+        for d in ("v2", "bridge_jpeg"):
+            (links / d).mkdir(parents=True)
+            for p in (DATA / "datasets" / d).iterdir():
+                (links / d / p.name).symlink_to(p)
+        whole = lambda r: list(MC._files(r, ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet", "v2/*/meta/*", "v2/*/data/*.parquet")))
+        assert whole(links) == whole(DATA / "datasets") and any("bridge_jpeg/data" in x for x in whole(links))
+        os.environ["OPI_V2_IDLE"] = "0.5"
+        assert name != MC.fingerprint("train", a, root)
+    finally:
+        for k, v in keep.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    ids = ("v2mixc-none", "v2mixc-built", "v2mixc-loaded", "v2mixc-two")
+    page = OUT / "run-page"
+    for r in ids:
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(page / "runs" / r, ignore_errors=True)
+    base = ["--steps", "4", "--val-every", "2", "--wrist", "1"]
+    none = _v2_loader_run(base, ids[0])
+    built = _v2_loader_run(base, ids[1], **env)
+    _v2_loader_run(base + ["--stop-at", "2"], ids[2], **env)
+    loaded = _v2_loader_run(base, ids[2], **env)
+    assert "mix cache" not in none and built.count("): built in") == 2 and loaded.count(" loaded in ") == 2 and "): built in" not in loaded
+    assert len(list((tmp / "c").glob("*.mix"))) == 2
+    line = lambda o: [x for x in o.splitlines() if x.startswith("v2 robot mix (train)")]
+    assert line(none) == line(built) == line(loaded)
+    a_, b_, c_ = (metrics(page, r) for r in ids[:3])
+    for s_ in range(1, 5):
+        assert a_[s_] == b_[s_] == c_[s_], s_
+    shutil.rmtree(tmp / "c")
+    two = _v2_loader_run(["--steps", "2", "--val-every", "0", "--wrist", "1"], ids[3], gpus=2, **env)
+    assert two.count("v2 mix cache (") >= 2 and len(list((tmp / "c").glob("*.mix"))) == 2
+    shutil.rmtree(tmp, ignore_errors=True)
+    return dict(samples_compared=40)
+
+
 def test_serve_wrist():
     """sim_server.py with a wrist checkpoint: a call with wrist_image gives v2.act's chunk for the
     sample with the wrist block (not centre-cropped), a call without it the chunk without the block;
@@ -3016,7 +3097,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
-         test_wrist_off_identical, test_wrist_loader_run, test_human_video, test_human_video_run,
+         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_v1_unchanged]
 

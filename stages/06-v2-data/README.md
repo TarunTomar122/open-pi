@@ -224,7 +224,7 @@ Steps 2 to 5 were done on 24 December on the full stores, and their files can be
 4. Refit FAST (`fast_refit.py`) with every source of the final mix there, `yam_abc`, `yam_molmoact`, `fineart` and `agibot` included. Chunks of more than 48 codes are left out of the FAST loss, so check that their share stays small for every robot. A tokenizer fitted before a source joined, or before ArmnetBench's shoulder_lift was turned over, is out of date.
 5. Make every source's latent statistics (`source_latent_stats.py`): `train.py` stops when a store's `meta/latent_stats.json` is missing, and most stores on the Hub do not have it.
 6. Decide on `yam_abc`'s unlabelled episodes: 369 of its 899 hours have no mistake labels, so their mistakes are trained on. They are used by default; `OPI_V2_UNLABELLED=0` drops them.
-7. Start `train.py` with `--v2-data v2_frames:source`, `--fast-dir`, `--reasoning-parquet` and `--wrist 1`. The launch guard prints each source's real share and stops if a missing store pushes another too far up.
+7. Start `train.py` with `--v2-data v2_frames:source`, `--fast-dir`, `--reasoning-parquet` and `--wrist 1`. The launch guard prints each source's real share and stops if a missing store pushes another too far up. Also pass `--eval-ema-device model` (the evaluation EMA on the GPUs: 0.02 s an update instead of 32 s, about 30% more steps), set `OPI_V2_MIX_CACHE=<folder>` so the mix is built once and loaded in seconds by every process (`mix_cache.py`), and keep the stores on a local disk: from a network volume the loader gives a third of what 8 GPUs need ([modal/V2_PREFLIGHT.md](../02-base-vla/modal/V2_PREFLIGHT.md)).
 
 After training: turn AgiBot predictions back into poses with `convert.absolute_target`, never by adding angles.
 

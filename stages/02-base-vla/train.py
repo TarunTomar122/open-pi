@@ -407,7 +407,9 @@ class EvalEma:
         params = dict(vla.named_parameters())
         src = [V.local(params[n].detach()) for n in self.names]
         dst = [self.shadow[n] for n in self.names]
-        if src[0].device != self.device:
+        # The shadow's own device: "cuda" (as --eval-ema-device model passes it) is not equal to the
+        # parameters' "cuda:0", and the staging path below would then lerp CPU views into GPU tensors.
+        if src[0].device != dst[0].device:
             # Through one small reusable buffer, a few tensors at a time: a buffer the size of the
             # model would add about 9 GB of pinned memory, and the job would swap (21 Dec test).
             size = max(self.STAGE_VALUES, max(t.numel() for t in dst))
@@ -1859,7 +1861,7 @@ def train(a, dist):
 
     # ---- training
     last_ckpt, t_log = time.time(), time.time()
-    agg = dict(n=0, samples=0, gnorm=0.0)
+    agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
     sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
                              "dropped", "robot", "video", "selfflow", "with_video")}
     if v2t is not None:
@@ -1892,7 +1894,9 @@ def train(a, dist):
                 if cool_at is not None and step >= cool_at and not cooling:
                     robot_it = None                      # ends the main mix's workers first
                     cooling, (_, robot_it) = True, cooldown_stream(step)
+                t_wait = time.time()
                 rb = take(robot_it, a.batch // dist.world // a.micro_batch)
+                agg["wait"] += time.time() - t_wait
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_flow = count(rb, "action_mask", lambda t: t.float())
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
@@ -1983,7 +1987,9 @@ def train(a, dist):
                 sums["robot"] += a.batch
                 agg["samples"] += a.batch
             if text_step:
+                t_wait = time.time()
                 tb = take(text_it, a.text_batch // dist.world // a.text_micro_batch)
+                agg["wait"] += time.time() - t_wait
                 if not a.no_length_groups:
                     tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
                 n_text = count(tb, "text_tgt", lambda t: t >= 0)
@@ -2106,14 +2112,17 @@ def train(a, dist):
                     extra.update(video_encode_s=round(venc.seconds / agg["n"], 4),
                                  video_encoded_frames=round(venc.frames / agg["n"], 1), video_fallbacks=venc.fallbacks)
                     venc.frames, venc.seconds = 0, 0.0
+                # The slowest GPU's wait for its batches, which every other GPU then waits for, and the highest peak.
+                wait, peak = dist.max([agg["wait"] / agg["n"], torch.cuda.max_memory_allocated() / 2**30 if device == "cuda" else 0.0])
+                extra.update(step_s=round(dt / agg["n"], 3), data_wait_s=round(wait, 3))
                 if device == "cuda":
-                    extra["peak_gib"] = round(torch.cuda.max_memory_allocated() / 2**30, 1)
+                    extra["peak_gib"] = round(peak, 1)
                 print(f"step {step:6d} | " + " | ".join(f"{k} {v:.4f}" for k, v in loss_row.items())
                       + f" | grad norm {extra['grad_norm']:.3f}"
                       + (f" (backbone {extra['grad_norm_backbone']:.3f}, expert {extra['grad_norm_expert']:.3f})"
                          if "grad_norm_expert" in extra else "")
                       + (f" (value {extra['grad_norm_value']:.3f})" if "grad_norm_value" in extra else "") + f" | lr lm {lrs['lm']:.2e} vision {lrs['vision']:.2e} new "
-                      f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s"
+                      f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s, {extra['step_s']:.2f} s a step, {extra['data_wait_s']:.2f} s of it waiting for data"
                       + (f" | FAST acc {extra['fast_acc']:.3f}, dropped {extra['fast_dropped']:.3f}" if "fast_acc" in extra else "")
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
@@ -2121,7 +2130,7 @@ def train(a, dist):
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)
                 log.log(step, loss=loss_row, lr=lrs["lm"], **extra)
                 t_log = time.time()
-                agg = dict(n=0, samples=0, gnorm=0.0)
+                agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
                 sums = {k: 0.0 for k in sums}
             if not a.overfit and a.val_every and (step % a.val_every == 0 or step == a.steps):
                 validate(step)

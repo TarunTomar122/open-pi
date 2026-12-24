@@ -1,0 +1,176 @@
+"""A start-up cache for the v2 mix. Reading every store's tables, filters, trims and reasoning labels takes many minutes,
+and on several GPUs every process does it. With OPI_V2_MIX_CACHE=<folder> the first process builds the mix, writes it
+there once and the others (and every later start) map the same file, so the big arrays are in memory once.
+
+The file is used only for exactly the run that made it: its name is a hash of the split, the arguments and OPI_V2_*
+variables the loader reads, the loader's code, and the name, size and time of every table and list it reads. Anything
+else gives a new name, and the mix is built again. Unset, nothing changes.
+
+The format is pickle protocol 5 with the arrays' bytes beside it in one file, mapped read-only. A cache is this
+project's own output: never load one from somewhere else (a pickle runs code).
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import mmap
+import os
+import pickle
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STAGES = HERE.parent
+ENV = "OPI_V2_MIX_CACHE"
+ARGS = ("video_all", "pad_mask", "reasoning", "reasoning_parquet", "latent_stats", "wrist", "data_root", "value_step",
+        "seed", "crop_scale", "crop_ratio", "image_aug")      # what build_mix and its sources read, or are handed
+CODE = ("06-v2-data/*.py", "06-v2-data/*.csv", "06-v2-data/paraphrase/*.json", "00-set-the-table/data/*.py",
+        "02-base-vla/v2.py", "02-base-vla/batches.py")
+ALIGN = 4096
+
+
+def _files(folder: Path, patterns):
+    for pat in patterns:
+        for p in sorted(folder.glob(pat)):
+            s = p.stat()
+            yield f"{p.relative_to(folder)} {s.st_size} {int(s.st_mtime)}"
+
+
+def fingerprint(split: str, args, root: Path, extra=()) -> str:
+    """The name of the cache file for this split and these settings (the module text)."""
+    h = hashlib.sha256()
+    add = lambda *x: h.update((json.dumps(x, default=str) + "\n").encode())
+    add("mix-cache 1", split, sys.version_info[:2], __import__("numpy").__version__, __import__("pyarrow").__version__)
+    add({k: getattr(args, k, None) for k in ARGS})
+    add({k: v for k, v in sorted(os.environ.items()) if k.startswith("OPI_V2_") and k != ENV} | {"OPI_DATA": os.environ.get("OPI_DATA")})
+    for pat in CODE:
+        for p in sorted(STAGES.glob(pat)):
+            add(str(p.relative_to(STAGES)), hashlib.sha256(p.read_bytes()).hexdigest())
+    root = Path(root)
+    for d in sorted(root.iterdir()) if root.is_dir() else ():
+        if d.is_dir():
+            add(d.name, list(_files(d, ("meta/*", "data/*.parquet", "wrist/*.parquet"))))
+    data = Path(getattr(args, "data_root", None) or root.parents[1])
+    add("bridge", list(_files(data / "datasets", ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet"))))
+    for name in ("v2-quality", "reason-v2", "reason"):
+        add(name, list(_files(data / "derived" / name, ("*", "*/*", "*/*/*"))))
+    for f in extra:
+        if f and Path(f).exists():
+            s = Path(f).stat()
+            add("file", str(f), s.st_size, int(s.st_mtime))
+    return f"{split}-{h.hexdigest()[:24]}"
+
+
+class _Pickler(pickle.Pickler):
+    """Live objects (the tokenizer, the latent cache, the augmentation) are named, not stored: the run that loads the
+    file hands in its own. Open file handles are dropped (they are opened again on the first read)."""
+
+    def __init__(self, f, live, **kw):
+        super().__init__(f, protocol=5, **kw)
+        self.live = {id(v): k for k, v in live.items() if v is not None}
+
+    def persistent_id(self, obj):
+        return self.live.get(id(obj))
+
+    def reducer_override(self, obj):
+        d = getattr(obj, "__dict__", None)
+        if not isinstance(obj, type) and isinstance(d, dict) and "_fds" in d and "_pid" in d:
+            return _handles, (type(obj), dict(d, _fds={}, _pid=None))
+        return NotImplemented
+
+
+def _handles(cls, state):
+    obj = cls.__new__(cls)
+    obj.__dict__.update(state)
+    return obj
+
+
+class _Unpickler(pickle.Unpickler):
+    def __init__(self, f, live, **kw):
+        super().__init__(f, **kw)
+        self.live = live
+
+    def persistent_load(self, name):
+        if self.live.get(name) is None:
+            raise pickle.UnpicklingError(f"the cached mix needs this run's {name}")
+        return self.live[name]
+
+
+def save(path: Path, obj, live: dict, log: str = ""):
+    """obj in one file: the arrays' bytes page-aligned, then the pickle and an index, then the index's place."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    bufs, body = [], io.BytesIO()
+    _Pickler(body, live, buffer_callback=lambda b: bufs.append(b)).dump(obj)
+    with open(tmp, "wb") as f:
+        spans = []
+        for b in bufs:
+            raw = b.raw()
+            at = -(-f.tell() // ALIGN) * ALIGN if raw.nbytes >= ALIGN else -(-f.tell() // 64) * 64
+            f.seek(at)
+            f.write(raw)
+            spans.append((at, raw.nbytes))
+        at = f.tell()
+        f.write(body.getbuffer())
+        index = json.dumps(dict(spans=spans, body=[at, body.getbuffer().nbytes], log=log)).encode()
+        f.write(index)
+        f.write(len(index).to_bytes(8, "little"))
+    os.replace(tmp, path)
+
+
+def load(path: Path, live: dict):
+    """(the object, the text it printed when it was built)."""
+    with open(path, "rb") as f:
+        m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    view = memoryview(m)
+    n = int.from_bytes(view[-8:], "little")
+    index = json.loads(bytes(view[-8 - n:-8]))
+    a, size = index["body"]
+    obj = _Unpickler(io.BytesIO(view[a:a + size]), live, buffers=[view[s:s + k] for s, k in index["spans"]]).load()
+    return obj, index["log"]
+
+
+class _Tee(io.StringIO):
+    def __init__(self, out):
+        super().__init__()
+        self.out = out
+
+    def write(self, s):
+        self.out.write(s)
+        return super().write(s)
+
+    def flush(self):
+        self.out.flush()
+
+
+def cached(split: str, args, root: Path, live: dict, build):
+    """build(), or its cached result. One process builds (a lock file); the others wait for it and map the file."""
+    folder = os.environ.get(ENV)
+    if not folder:
+        return build()
+    import fcntl
+    t0 = time.time()
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{fingerprint(split, args, root, [getattr(args, 'reasoning_parquet', None)])}.mix"
+    with open(folder / f"{path.name}.lock", "w") as lock:
+        if not path.exists():
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if not path.exists():
+            tee = _Tee(sys.stdout)
+            with contextlib.redirect_stdout(tee):
+                obj = build()
+            save(path, obj, live, tee.getvalue())
+            print(f"v2 mix cache ({split}): built in {time.time() - t0:.0f} s and kept in {path.name} "
+                  f"({path.stat().st_size / 1e9:.1f} GB)", flush=True)
+            del obj
+            obj, _ = load(path, live)
+            return obj
+    obj, log = load(path, live)
+    print(log, end="")
+    print(f"v2 mix cache ({split}): {path.name} loaded in {time.time() - t0:.0f} s (the lines above are from when it was built)",
+          flush=True)
+    return obj
