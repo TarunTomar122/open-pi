@@ -1,12 +1,20 @@
 """Load-time options of the v2 loader (v2_frames.py): fixes that change what the packed stores serve
-without packing them again. Each one is off by default, so a run without the variables reads the
-stores exactly as before. Only the standard library here.
+without packing them again. Only the standard library here.
 
-  OPI_V2_SO100_CALIB=<json>     so100_calib.py's verdicts: community sets marked "flip" have their
-                                shoulder_lift (slot 1) turned over after scaling, in state and action
-  OPI_V2_FILTER=<folder>        filter_v2.py's lists: episodes marked keep=no are left out
+The quality filters are ON by default (24 Dec): the filter lists, the idle trims, the idle chunks, the
+SO-100 calibration check and the SO-100 per-set text check. Their files are looked for under the data
+root (derived/v2-quality, DEFAULT_FILTER and DEFAULT_CALIB below); "off" turns one off. A run with one of
+them off, or without its file, is refused by train.py (quality_problems); for research only,
+OPI_V2_RESEARCH_UNFILTERED=1 lets it through with a loud warning. The other options are off by default.
+LoadOptions() itself, without from_env, has everything off.
+
+  OPI_V2_SO100_CALIB=<json>     (default on) so100_calib.py's verdicts: community sets marked "flip" have their
+                                shoulder_lift (slot 1) turned over after scaling, in state and action,
+                                and every episode of a set marked "unsure" left out
+  OPI_V2_SO100_UNSURE=keep      with OPI_V2_SO100_CALIB, keep the unsure sets (default drop)
+  OPI_V2_FILTER=<folder>        (default on) filter_v2.py's lists: episodes marked keep=no are left out
   OPI_V2_FILTER_IGNORE=a,b      drop reasons that do not drop (e.g. "label_template")
-  OPI_V2_TRIM=1                 also cut the idle starts and ends filter_v2.py computed
+  OPI_V2_TRIM=1                 (default on) also cut the idle starts and ends filter_v2.py computed
   OPI_V2_TAGS=split             one robot tag per source and rate instead of one per robot
   OPI_V2_FAST_STEPS=valid       FAST codes cover only the source's own horizon (Fractal: 5 steps);
                                 needs OPI_V2_TAGS=split and a tokenizer refit with the same setting
@@ -14,7 +22,7 @@ stores exactly as before. Only the standard library here.
                                 stays absolute), scaled with statistics computed at load time
   OPI_V2_STATE_DROPOUT=p        in training draws, the state is zeroed (and its mask cleared) with
                                 probability p; "so100_v1=0.2,so100_v2=0.2" sets it per source
-  OPI_V2_IDLE=1                 behaviour-cloning sources: leave out samples whose chunk is near still
+  OPI_V2_IDLE=1                 (default on) every robot source, wins and failures alike: leave out samples whose chunk is near still
                                 and whose gripper does not change (a number scales the arm thresholds)
   OPI_V2_VIDEO_SECONDS=0.8,1.6  the video targets' offsets in seconds (default 1, 2: frames t + 5
                                 and t + 10 at 5 Hz, as the Bridge latent cache has them)
@@ -23,20 +31,38 @@ stores exactly as before. Only the standard library here.
                                 1); the default keeps the clamped copy, weighted 0 by video_valid
   OPI_V2_FUTURE_IMAGES=1        samples also carry the future frames themselves (future_images);
                                 train.py --video-all 1 gets them as video_frames without it
-  OPI_V2_SO100_SETS=ivy         the per-set text check of the community sets (so100_ivy_sets.csv, or
+  OPI_V2_SO100_SETS=ivy         (default on) the per-set text check of the community sets (so100_ivy_sets.csv, or
                                 another such file by its path; so100_sets.py): sets whose text does not
                                 fit the video are left out, loose ones get half the draws, and a set
                                 whose default text ("grasp a lego block ...") fits is no longer dropped
                                 for it. Without it the loader warns on so100_v1 and _v2
+  OPI_V2_RESEARCH_UNFILTERED=1  research only: train.py starts although a quality filter is off or missing
+  OPI_V2_UNLABELLED=<0 ... 1>   the share of the rows drawn from episodes the store marks has_subtasks =
+                                false (yam_abc: nobody marked their mistakes); 0 leaves them out, the
+                                default 1 uses them all
 """
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+AUTO = "auto"                                         # the default place under the data root (resolved())
+DEFAULT_FILTER = "derived/v2-quality/filter"          # filter_v2.py --out
+DEFAULT_CALIB = "derived/v2-quality/so100_calib.json"  # so100_calib.py --out
+UNFILTERED = "OPI_V2_RESEARCH_UNFILTERED"
+OFF = ("off", "0", "no", "none", "false")
 
 
-def _on(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("1", "on", "yes", "true")
+def _on(name: str, default: bool = False) -> bool:
+    v = os.environ.get(name, "").strip().lower()
+    return v in ("1", "on", "yes", "true") if v else default
+
+
+def _path(name: str, default: str) -> str:
+    """A file or folder option: unset, its default; "off", none."""
+    v = (os.environ.get(name) or "").strip()
+    return default if not v else "" if v.lower() in OFF else v
 
 
 def _floats(text: str) -> tuple[float, ...]:
@@ -59,6 +85,7 @@ def per_source(text: str | None) -> dict[str, float]:
 @dataclass
 class LoadOptions:
     calib: str = ""                       # so100_calib.py verdict file
+    so100_unsure: str = "drop"            # with calib: drop | keep the sets marked unsure
     filter_dir: str = ""                  # filter_v2.py output folder
     filter_ignore: frozenset = frozenset()
     trim: bool = False
@@ -71,6 +98,7 @@ class LoadOptions:
     video_past_end: str = "keep"          # keep | drop
     future_images: bool = False
     so100_sets: str = ""                  # so100_sets.py rules: "ivy" (the file in this folder) or a path
+    unlabelled: float = 1.0               # share of rows drawn of episodes without subtask labels (has_subtasks)
 
     @classmethod
     def from_env(cls) -> "LoadOptions":
@@ -84,14 +112,50 @@ class LoadOptions:
             raise ValueError(f"OPI_V2_FAST_STEPS={steps!r}: use chunk or valid")
         if past_end not in ("keep", "drop"):
             raise ValueError(f"OPI_V2_VIDEO_PAST_END={past_end!r}: use keep or drop")
-        idle = (e("OPI_V2_IDLE") or "").strip().lower()
-        idle_v = 0.0 if idle in ("", "0", "off", "no") else (1.0 if idle in ("on", "yes", "true") else float(idle))
-        return cls(calib=(e("OPI_V2_SO100_CALIB") or "").strip(), filter_dir=(e("OPI_V2_FILTER") or "").strip(),
+        unlabelled = float(e("OPI_V2_UNLABELLED") or 1)
+        if not 0 <= unlabelled <= 1:
+            raise ValueError(f"OPI_V2_UNLABELLED={unlabelled}: use a number from 0 to 1")
+        unsure = (e("OPI_V2_SO100_UNSURE") or "").strip().lower()
+        if unsure and unsure not in ("drop", "keep"):
+            raise ValueError(f"OPI_V2_SO100_UNSURE={unsure!r}: use drop or keep")
+        calib = _path("OPI_V2_SO100_CALIB", AUTO)
+        if unsure and not calib:
+            raise ValueError("OPI_V2_SO100_UNSURE needs OPI_V2_SO100_CALIB (so100_calib.py's verdict file)")
+        idle = (e("OPI_V2_IDLE") or "on").strip().lower()
+        idle_v = 0.0 if idle in OFF else (1.0 if idle in ("on", "yes", "true") else float(idle))
+        return cls(calib=calib, so100_unsure=unsure or "drop", filter_dir=_path("OPI_V2_FILTER", AUTO),
                    filter_ignore=frozenset(x.strip() for x in (e("OPI_V2_FILTER_IGNORE") or "").split(",") if x.strip()),
-                   trim=_on("OPI_V2_TRIM"), tags=tags, fast_steps=steps, so100_relative=_on("OPI_V2_SO100_RELATIVE"),
+                   trim=_on("OPI_V2_TRIM", True), tags=tags, fast_steps=steps, so100_relative=_on("OPI_V2_SO100_RELATIVE"),
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "1,2"), video_past_end=past_end,
-                   future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=(e("OPI_V2_SO100_SETS") or "").strip())
+                   future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
+                   unlabelled=unlabelled)
+
+    def resolved(self, store_root) -> "LoadOptions":
+        """The same options with "auto" paths replaced by the default places under the data root of
+        store_root (<data root>/datasets/v2). A file that is not there stays named: the loader warns and
+        reads the store without it, and quality_problems() reports it."""
+        if AUTO not in (self.filter_dir, self.calib):
+            return self
+        base = Path(store_root).parent.parent
+        return replace(self, filter_dir=str(base / DEFAULT_FILTER) if self.filter_dir == AUTO else self.filter_dir,
+                       calib=str(base / DEFAULT_CALIB) if self.calib == AUTO else self.calib)
+
+    def switched_off(self) -> list[str]:
+        """The quality filters these options turn off or weaken, one line each ([] for a full run)."""
+        from sources import label_mode
+        out = [f"{name} is off ({what})" for on, name, what in (
+            (self.filter_dir, "OPI_V2_FILTER", "filter_v2.py's lists of broken episodes"),
+            (self.trim, "OPI_V2_TRIM", "idle starts and ends"),
+            (self.idle > 0, "OPI_V2_IDLE", "near-still chunks"),
+            (self.calib, "OPI_V2_SO100_CALIB", "the SO-100 calibration check"),
+            (self.so100_sets, "OPI_V2_SO100_SETS", "the SO-100 per-set text check"),
+            (label_mode() != "off", "OPI_V2_LABELS", "unusable SO-100 instructions")) if not on]
+        if self.filter_ignore:
+            out.append(f"OPI_V2_FILTER_IGNORE keeps episodes dropped for {', '.join(sorted(self.filter_ignore))}")
+        if self.calib and self.so100_unsure == "keep":
+            out.append("OPI_V2_SO100_UNSURE=keep keeps the sets the calibration check could not judge")
+        return out
 
     def dropout_for(self, source: str) -> float:
         return float(self.state_dropout.get(source, self.state_dropout.get("*", 0.0)))
@@ -99,5 +163,22 @@ class LoadOptions:
     def describe(self) -> str:
         """The options that differ from the defaults, for the loader's log line ("" if none)."""
         d = LoadOptions()
-        parts = [f"{k}={getattr(self, k)!r}" for k in self.__dataclass_fields__ if getattr(self, k) != getattr(d, k)]
+        parts = [f"{k}={getattr(self, k)!r}" for k in self.__dataclass_fields__
+                 if getattr(self, k) != getattr(d, k) or (k == "so100_unsure" and self.calib)]
         return ", ".join(parts)
+
+
+def check_quality(problems, env=None) -> str:
+    """For train.py at start: "" when problems is empty; else SystemExit with every problem, or, with
+    OPI_V2_RESEARCH_UNFILTERED=1, the warning to print."""
+    problems = list(dict.fromkeys(problems))
+    if not problems:
+        return ""
+    text = "\n".join(f"  - {p}" for p in problems)
+    if (os.environ if env is None else env).get(UNFILTERED, "").strip() != "1":
+        raise SystemExit("v2: the quality filters are not all on:\n" + text + "\nMake the lists with filter_v2.py and "
+                         "so100_calib.py (stages/06-v2-data/README.md, \"Quality filters\") and leave the OPI_V2_ filter "
+                         f"variables unset. Only for research, never for the main run: {UNFILTERED}=1.")
+    bar = "!" * 100
+    return (f"{bar}\nWARNING {UNFILTERED}=1: this run trains WITHOUT all quality filters (research only, not a main run):\n"
+            f"{text}\n{bar}")

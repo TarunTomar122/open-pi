@@ -340,6 +340,7 @@ def run(paths: Paths, args):
     # Check stored replies again under the current rules (they may have eased since), then recount.
     for a in attempts:
         if a["type"] == "reply" and a.get("reply") and a["chain_id"] in expects:
+            a["fixes"] = (a.get("fixes") or []) + rf.normalise(a["reply"])
             errs = rf.validate(a["reply"], expects[a["chain_id"]])
             if a.get("finish_reason") not in ("stop", None):
                 errs = [f"finish reason {a.get('finish_reason')}"] + errs

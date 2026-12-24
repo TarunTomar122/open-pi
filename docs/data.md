@@ -844,8 +844,13 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | Qwen 3.5 397B, the reasoning labeller (R21) | Apache-2.0 (card) | Its outputs carry no extra terms, so we may train on them and publish them. We chose it over Claude because Anthropic's terms forbid training on its outputs without prior authorization (reasoning.md, section 3). |
 | ShareRobot (not used) | **No licence stated** on the card or in its repository | Not used. |
 | DROID (R33, planned for v2) | CC BY 4.0 (the DROID paper, arXiv 2403.12945, and its data card; an earlier version of this table said Apache-2.0) | Allowed with attribution, in v2. |
-| v2 robot and image-text sets (R31–R43) | see section 12a; several still to check | Only permissive licences enter v2. AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T stay out. |
-| EgoDex (not used) | CC BY-NC-ND | Not used; "ND" forbids derived works. |
+| v2 robot and image-text sets (R31–R43) | see section 12a; several still to check | Until 24 Dec only permissive licences entered v2; since then AgiBot World, EgoDex and EPIC-KITCHENS-100 are in the mix, private (section 12a). The rule of 21 Dec: AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T stay out. |
+| AgiBot World (in the v2 mix since 24 Dec) | Non-commercial [the reason it was left out on 21 Dec] | Private, raw and packed. |
+| Something-Something v2 (not used) | Research use only (Qualcomm's data licence agreement, 28 July 2022) | Not used: the licence forbids public weights and combining it with other data. It was in the v2 mix for part of 24 Dec but was never downloaded. |
+| Weights of run v2 | to be decided | Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset: AgiBot World, EgoDex and EPIC-KITCHENS-100, in this table; SOAR states no data licence. |
+| EPIC-KITCHENS-100 (in the v2 mix since 24 Dec, as video only; not packed yet) | CC BY-NC 4.0 | Private, raw and packed. |
+| HoloAssist (in the v2 mix since 24 Dec, as video only; not packed yet) | CDLA-Permissive-2.0 | Permissive; our copy stays private with the other human video. |
+| EgoDex (in the v2 mix since 24 Dec, as video only) | CC BY-NC-ND | Private, raw and packed; "ND" forbids sharing derived works. |
 
 The code in this repository is Apache-2.0 (decisions.md section 7). That licence covers our code only, not any data or weights it touches.
 
@@ -927,7 +932,9 @@ v1 trains on Bridge alone. v2 trains on several robots, with permissive licences
 
 The stage-2b image-text mix (P12) stays in v2 unchanged; R39 to R42 add to it.
 
-**Left out, because of their licences:** AgiBot World, Galaxea, EgoDex and EPIC-KITCHENS (non-commercial or no-derivatives terms), the non-commercial parts of RH20T, and ShareRobot (no licence stated). A separate research-only model trained on non-commercial data is only a later option; the main weights stay fully open.
+**Changed on 24 Dec 2026:** the v2 mix (section 12c) now includes sets the paragraph below left out. Three of its sources are not under permissive licences: AgiBot World (non-commercial), EgoDex (non-commercial, no derivatives) and EPIC-KITCHENS-100 (CC BY-NC 4.0). Something-Something v2 stays out, because its licence forbids public weights. On 24 December the user approved training on non-commercial sets as long as their data stays private, raw and packed. Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset (section 9.1).
+
+**Left out, because of their licences** (the rule of 21 Dec): AgiBot World, Galaxea, EgoDex and EPIC-KITCHENS (non-commercial or no-derivatives terms), the non-commercial parts of RH20T, and ShareRobot (no licence stated). A separate research-only model trained on non-commercial data was only a later option, and the main weights were to stay open.
 
 ### 12b. Files v2 builds
 
@@ -939,7 +946,7 @@ The stage-2b image-text mix (P12) stays in v2 unchanged; R39 to R42 add to it.
 
 ### 12c. The mix and the code it needs
 
-- **Weights:** each task-robot pair by n^0.43, where n is its number of samples, as π0 does; a guaranteed share for Bridge and a cap for every source [open]. The run finishes Bridge-heavy, about 80% Bridge and SOAR.
+- **Weights** (decision changed on 24 Dec 2026): fixed shares by group, with no main robot: Franka 22%, Google robot 14%, WidowX 10%, SO-100/101 12%, two-arm robots 20%, human video without actions 10%, and a value pool of real failures and paired wins and failures 12%. The table is in stages/02-base-vla/V2.md, section 5f. In the last 12% of the steps the demonstrations rise from 78 to 93%, all by the same factor, with the value pool at 4% and human video at 3%. Before that date the plan was n^0.43 per task-robot pair with a guaranteed share for Bridge, and a last phase with most of the draws on Bridge and SOAR.
 - **Code:** action vectors padded to one width, with a mask; an embodiment tag; fixed camera slots (how many is open: DROID has three cameras); quantile normalisation per dataset (q01 and q99, as P6); chunks that span the same time on every robot, whatever its rate; and a FAST tokenizer that can be swapped per embodiment.
 - **Personal data:** DROID's `collector_id` and `building` fields are dropped on arrival (section 1d), and no frame from DROID or community datasets appears in a figure without a look first (section 9.2).
 

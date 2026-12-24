@@ -3,6 +3,7 @@
 Run from the repo root with MODAL_ENVIRONMENT set, one source at a time:
   modal run stages/06-v2-data/yam_modal.py::index                               # yam_abc: which episodes have labels
   modal run stages/06-v2-data/yam_modal.py::plan --source yam_abc --hours 55
+  modal run stages/06-v2-data/yam_modal.py::extend --cap 5                      # yam_abc: up to 5 h of every task
   modal run stages/06-v2-data/yam_modal.py::shards --source yam_abc --last 0    # a pilot: shard 0 only
   modal run --detach stages/06-v2-data/yam_modal.py::shards --source yam_abc    # the rest (a done shard is skipped)
   modal run stages/06-v2-data/yam_modal.py::finish --source yam_abc             # episodes, info, statistics, idle share
@@ -165,15 +166,7 @@ def plan_remote(source: str, hours: float) -> dict:
             e["instructions"] = yam.instructions(source, e["task"], ann.get(e["episode_index"]))
         picked = yam.pick_files(eps, hours)
     units = yam.make_units(src, picked, f"{RAW}/{source}")
-    shards, cur, n = [], [], 0
-    for u in units:
-        cur.append(u)
-        n += u["n_rows"]
-        if n >= pack_v2.SHARD_FRAMES:
-            shards.append(cur)
-            cur, n = [], 0
-    if cur:
-        shards.append(cur)
+    shards = _cut(units)
     rep = dict(source_episodes=total, candidates=len(eps), episodes=len(units), rows=sum(u["n_rows"] for u in units),
                hours=round(sum(u["length"] for u in units) / yam.FPS / 3600, 2), tasks=len({u["instructions"][0] for u in units}),
                phrasings=len({t for u in units for t in u["instructions"]}),
@@ -189,8 +182,81 @@ def plan_remote(source: str, hours: float) -> dict:
     return rep
 
 
+def _cut(units: list[dict]) -> list[list[dict]]:
+    """Shards of about pack_v2.SHARD_FRAMES rows, in order."""
+    import pack_v2
+    shards, cur, n = [], [], 0
+    for u in units:
+        cur.append(u)
+        n += u["n_rows"]
+        if n >= pack_v2.SHARD_FRAMES:
+            shards.append(cur)
+            cur, n = [], 0
+    return shards + [cur] if cur else shards
+
+
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=1.0, memory=16384, timeout=1800)
+def extend_remote(cap: float) -> dict:
+    """yam_abc: grow the plan to `cap` hours per task (yam.pick_cap). The packed shards and their episode numbers
+    stay; new episodes go into new shards."""
+    import collections
+
+    import pyarrow.parquet as pq
+    _code()
+    import yam
+    from common import atomic_write_json
+    from sources import SOURCES
+    source = "yam_abc"
+    src, path = SOURCES[source], _store(source) / "meta" / "plan.json"
+    plan = json.load(open(path))
+    if plan["report"].get("cap_hours"):
+        raise SystemExit("the plan was extended before")
+    old = [u for s in plan["shards"] for u in s]
+    for u in old:
+        u["extra"]["has_subtasks"] = True
+    eps = _episodes(source)
+    task = {e["episode_index"]: yam.task_text(source, e["task"]) for e in eps}
+    hours = lambda n: n / yam.FPS / 3600
+    have = collections.Counter()
+    for u in old:
+        if u["instructions"][0] != task[u["src_episode"]]:
+            raise SystemExit(f"packed episode {u['episode']}: its task text changed")
+        have[task[u["src_episode"]]] += hours(u["length"])
+    over = {t: round(h, 2) for t, h in have.items() if h > cap}
+    if over:
+        raise SystemExit(f"tasks already over the cap: {over}")
+    lab = {r["episode_index"]: r for r in pq.read_table(f"{WORK}/yam_abc/labels.parquet").to_pylist()}
+    done, rest = {u["src_episode"] for u in old}, []
+    for e in eps:
+        if e["episode_index"] in done:
+            continue
+        r = lab.get(e["episode_index"])
+        rows, names, skip = yam.segments(r["starts"], r["texts"], e["length"]) if r else ([], [], [])
+        rest.append(dict(e, task=task[e["episode_index"]], instructions=yam.instructions(source, e["task"]), labelled=bool(r),
+                         skip_rows=skip, extra=dict(subtask_rows=rows, subtasks=names, skip_rows=skip, has_subtasks=bool(r))))
+    new = yam.make_units(src, yam.pick_cap(rest, have, cap), f"{RAW}/{source}")
+    for i, u in enumerate(new):
+        u["episode"] = len(old) + i
+    plan["shards"] += _cut(new)
+    units = old + new
+    per = collections.Counter()
+    for u in units:
+        per[u["instructions"][0]] += hours(u["length"])
+    lb = [u for u in units if u["extra"]["has_subtasks"]]
+    cut = lambda u: sum(b - a for a, b in zip(u["extra"]["skip_rows"][::2], u["extra"]["skip_rows"][1::2]))
+    rep = dict(cap_hours=cap, source_episodes=len(eps), episodes=len(units), rows=sum(u["n_rows"] for u in units),
+               hours=round(sum(per.values()), 1), labelled_episodes=len(lb), labelled_hours=round(hours(sum(u["length"] for u in lb)), 1),
+               mistake_rows=sum(map(cut, units)), tasks=len(per), tasks_at_cap=sum(h > cap - 0.2 for h in per.values()),
+               max_task_hours=round(max(per.values()), 2), kept_shards=len(plan["shards"]) - len(_cut(new)),
+               shards=len(plan["shards"]), new_videos=len({u["video"] for u in new}))
+    plan.update(episodes=len(units), report=rep)
+    atomic_write_json(path, plan)
+    vol.commit()
+    return rep
+
+
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=12288, timeout=3000, retries=1,
-              max_containers=15)
+              max_containers=8)          # more run into the Hub's request limit
 def shard(source: str, k: int) -> dict:
     _code()
     import pack_v2
@@ -228,7 +294,7 @@ def wrist_plan_remote(source: str) -> int:
 
 
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=3600, retries=1,
-              max_containers=15)
+              max_containers=5)          # more run into the Hub's request limit
 def wrist_shard(source: str, k: int) -> dict:
     _code()
     import yam
@@ -248,7 +314,7 @@ def wrist_shard(source: str, k: int) -> dict:
     return r
 
 
-@app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=8192, timeout=1200)
+@app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=8192, timeout=3600)
 def wrist_finish_remote(source: str) -> dict:
     _code()
     import yam
@@ -262,7 +328,7 @@ def n_shards(source: str) -> int:
     return len(json.load(open(_store(source) / "meta" / "plan.json"))["shards"])
 
 
-@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=16384, timeout=1800)
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=65536, timeout=3600)
 def finish_remote(source: str) -> dict:
     """episodes.parquet and info.json (pack_v2.finalize), stats.json, and what the loader would leave out."""
     _code()
@@ -278,14 +344,21 @@ def finish_remote(source: str) -> dict:
     pack_v2.atomic_write_json(out / "meta" / "info.json", info)
     st = stats_v2.build(out)
     fr = V2Frames(source, "train", root=out.parent, options=LoadOptions())
+    import collections
+
+    import filter_v2
+    lists = filter_v2.run_source(out, 4)              # what the quality filter would drop, by reason
+    quality = collections.Counter(r for x in lists for r in x["reasons"])
+    quality["any"] = sum(bool(x["reasons"]) for x in lists)
     still, cut = fr.still_chunks(), fr.sample_rows is not None and len(fr.sample_rows) or len(fr)
     vol.commit()
     return dict(episodes=info["episodes"], rows=info["frames"], jpeg_gb=info["jpeg_gb"], bad=info["bad_episodes"],
                 blank=info["frames_std_below_2"], short=info["short_videos"], train_rows=len(fr), idle=round(float(still.mean()), 4),
-                rows_outside_mistakes=round(cut / len(fr), 4), inside=st["inside_share"])
+                rows_outside_mistakes=round(cut / len(fr), 4),
+                quality_filter=dict(quality), inside=st["inside_share"])
 
 
-@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=2.0, memory=4096, timeout=3 * 3600)
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=2.0, memory=4096, timeout=8 * 3600)
 def upload_remote(source: str, repo: str, readme: str, batch_gb: float = 10.0) -> dict:
     """The store to a public dataset repository, in commits of about batch_gb; a rerun sends what is missing."""
     from huggingface_hub import HfApi, create_repo
@@ -301,8 +374,7 @@ def upload_remote(source: str, repo: str, readme: str, batch_gb: float = 10.0) -
         have = {e.path: e.size for e in api.list_repo_tree(repo, repo_type="dataset", recursive=True) if hasattr(e, "size")}
         return [f for f in sorted(size) if have.get(f) != size[f]]
     todo = missing()
-    if "README.md" not in todo:
-        todo.append("README.md")
+    todo += [f for f in size if f not in todo and (f == "README.md" or "/meta/" in f)]      # may change at the same size
     batches, cur, n = [], [], 0
     for f in todo:
         cur.append(f)
@@ -329,6 +401,11 @@ def index():
 @app.local_entrypoint()
 def plan(source: str, hours: float = 55.0):
     print(json.dumps(plan_remote.remote(source, hours), indent=1))
+
+
+@app.local_entrypoint()
+def extend(cap: float = 5.0):
+    print(json.dumps(extend_remote.remote(cap), indent=1))
 
 
 @app.local_entrypoint()

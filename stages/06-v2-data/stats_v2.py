@@ -169,6 +169,16 @@ def build(store: Path) -> dict:
     return stats
 
 
+def video_only_stats(store: Path) -> dict:
+    """The stats.json of a human video store (role video_only): nothing to normalise. The file marks the
+    store as ready for v2_frames.build_mix."""
+    info = json.load(open(store / "meta" / "info.json"))
+    stats = dict(source=info["source"], role="video_only", keys={}, fallback={}, dim_mask=info["dim_mask"], state_angles=[],
+                 gripper_action="none", gripper_state="none", normalise="no state, no action")
+    atomic_write_json(store / "meta" / "stats.json", stats)
+    return stats
+
+
 def borrowed(store: Path, root: Path, data_root_dir: Path | None = None) -> dict | None:
     """The statistics of a value-only source taken from its sibling (sources.Source.stats_from), so its
     numbers are scaled exactly as the successes it is compared with: droid_fail uses droid's entry;
@@ -200,6 +210,8 @@ def borrowed(store: Path, root: Path, data_root_dir: Path | None = None) -> dict
         st = json.load(open(p))
         out = dict(st, source=info["source"], stats_from=src.stats_from, keys={info["source"]: st["keys"][src.stats_from]},
                    fallback={})
+        if "relative" in st:                         # two arms: the relative targets' ranges are borrowed too
+            out["relative"] = dict(st["relative"], keys={info["source"]: st["relative"]["keys"][src.stats_from]})
     # how much of this store's own numbers fall inside the borrowed range (a check, as for every store)
     S, A = train_rows(store)
     out["inside_share"] = {info["source"]: round(inside_share(S, A, out["keys"][info["source"]], out["state_angles"]), 4)}
@@ -227,6 +239,10 @@ def main():
     args = ap.parse_args()
     root = Path(args.out).expanduser() if args.out else data_root() / "datasets" / "v2"
     store = root / args.source
+    if SOURCES[args.source].role == "video_only":
+        video_only_stats(store)
+        print(f"{args.source}: human video, no state or action to scale", flush=True)
+        return
     b = borrowed(store, root, Path(args.data_root).expanduser() if args.data_root else None)
     if b is not None:
         atomic_write_json(store / "meta" / "stats.json", b)

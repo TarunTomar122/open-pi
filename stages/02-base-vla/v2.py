@@ -89,6 +89,9 @@ def settings_from_args(a) -> dict | None:
                 # padded action steps are no attention key (action and value experts) and video
                 # targets past the episode's end weigh 0 (batch keys action_valid, video_valid)
                 pad_mask=int(a.get("pad_mask") or 0),
+                # action_latent (train.py --action-latent; 1 with --recipe v2, 0 when missing): the actions
+                # read the clean current-frame latent, so v2_example says which samples have one (has_clean)
+                action_latent=int(a.get("action_latent") or 0),
                 act_dim=act, state_dim=act, **stage5_settings(a), **upgrade_settings(a))
 
 
@@ -369,17 +372,26 @@ class AdvantageBuffer:
         self.data = {k: list(v) for k, v in d.items()}
 
 
+# Value sources that hold as many successes as failures of the same robots, scenes and tasks. Each is a balance
+# domain of its own, at 50/50 (stages/06-v2-data/sources.py names them; test_v2 checks that the two agree).
+PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paired", "robocolosseum_yam_paired")
+
+
 class OutcomeBalance:
     """Weights for the value loss that give real failures `real` and simulated failures `sim` of the
     value weight within their own domain (V2.md, section 5b), so V learns success against failure
     inside each domain and not "simulator picture = bad". The failure rate of each domain is a running
     count (decay per step) over the genuine value samples (not the wrong-instruction negatives); the
     rarer outcome keeps weight 1 and the commoner one is scaled down. A share of 0 leaves that domain
-    unweighted. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
+    unweighted. Every paired source (PAIRED_DOMAINS: SOAR, RoboArena, RoboColosseum's Franka and its YAM) is a
+    domain of its own when `real` is weighted: its store holds as many
+    successes as failures, and at a target of 0.5 they stay equal in weight whatever the filters took.
+    Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),
+    so SOAR, say, as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
     its size."""
 
     def __init__(self, real=0.0, sim=0.0, decay=0.99):
-        self.target = dict(real=float(real), sim=float(sim))
+        self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS})
         self.decay = decay
         self.counts = {d: [0.0, 0.0] for d in self.target}      # [failures, all]
 
@@ -486,7 +498,7 @@ def task_text(text) -> str:
 
 
 def value_domain(v: dict) -> str:
-    """"real" or "sim" for a value dict: its own `domain`, else "sim" for practice runs (keys with
+    """"real", "sim" or one of PAIRED_DOMAINS for a value dict: its own `domain`, else "sim" for practice runs (keys with
     "practice" or "sim") and "real" for everything else."""
     d = v.get("domain")
     if d:
@@ -690,6 +702,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
     if "latents" in raw or "video_frames" in raw:
         if "latents" in raw:
             ex.update(latents=raw["latents"], has_video=bool(raw["has_video"]))
+            has_clean = bool(raw.get("has_clean", raw["has_video"]))      # False: zeros (outside the latent cache)
             nf = np.asarray(raw["latents"]).shape[0] - 1
         else:
             # video targets as frames (a v2 loader source without a latent cache, V2.md section 5c): the
@@ -699,10 +712,15 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
             nf = len(vf) - 1
             ex.update(latents=np.zeros((nf + 1, V.LAT_C, V.LAT_SIDE, V.LAT_SIDE), np.float16),
                       has_video=bool(raw["has_video"]))
-            if ex["has_video"]:            # a sample without video is never encoded
+            # with action_latent a policy sample needs its current frame's latent even when it has no video
+            # target; any other sample without video is never encoded
+            has_clean = ex["has_video"] or bool(s.get("action_latent") and policy)
+            if has_clean:
                 ex["video_frames"] = vf
                 if raw.get("video_stats") is not None:      # the source's own latent statistics (--latent-stats)
                     ex["video_stats"] = np.asarray(raw["video_stats"], np.float32)
+        if s.get("action_latent"):
+            ex["has_clean"] = has_clean
         if s.get("pad_mask"):
             # which video targets fall inside the episode (False: past its end, a clamped copy of the
             # last frame); vla.video_loss weights each frame's tokens by it
@@ -781,6 +799,8 @@ def collate(samples):
     out["reason_mode"] = [s["reason_mode"] for s in samples]
     if all("action_valid" in s for s in samples):
         out["action_valid"] = torch.from_numpy(np.stack([s["action_valid"] for s in samples]))
+    if all("has_clean" in s for s in samples):
+        out["has_clean"] = torch.tensor([s["has_clean"] for s in samples])
     if all("video_valid" in s for s in samples):
         out["video_valid"] = torch.from_numpy(np.stack([s["video_valid"] for s in samples]))
     if any("video_offsets" in s for s in samples):     # a sample without its own takes V.VIDEO_OFFSETS
@@ -829,6 +849,18 @@ def encode_video(b, encoder, stats=None):
     return b
 
 
+def clean_ready(vla, b):
+    """The batch as an action pass outside the training step needs it (validation, checks, run time):
+    with --action-latent, its frames encoded by vla.latent_encoder, so the current frame's clean latent
+    is there. Any other model, or skip_clean_latent: the batch as it is."""
+    if not vla.clean_route() or "video_frames" not in b:
+        return b
+    if vla.latent_encoder is None:
+        raise RuntimeError("the actions read the current frame's latent (--action-latent): set vla.latent_encoder to "
+                           "the run's video_encoder.VideoEncoder, or vla.skip_clean_latent = True")
+    return encode_video(b, vla.latent_encoder, (vla.video.lat_mean, vla.video.lat_std))
+
+
 def video_offsets(seconds, fps) -> np.ndarray:
     """Video targets future_seconds ahead, in action steps at the sample's rate fps (at least 1)."""
     return np.maximum(np.round(np.asarray(seconds, np.float64) * float(fps)), 1).astype(np.int64)
@@ -853,6 +885,10 @@ def head(b, n):
             out[k] = v[:n]
         else:
             out[k] = v
+    if "has_clean" in out and "video_rows" in b:      # their latents stay zeros: the actions must not read them
+        gone = b["video_rows"][b["video_rows"] < n]
+        out["has_clean"] = out["has_clean"].clone()
+        out["has_clean"][gone.to(out["has_clean"].device)] = False
     out["v_next"] = torch.where(out["v_next"] < n, out["v_next"], torch.full_like(out["v_next"], -1))
     return out
 
@@ -952,15 +988,16 @@ class Pruned:
     source's own sample i; index N + i is sample snap[i], the kept frame a pruned step draws instead
     (frame_importance.py, the source's frame_importance()). A TD partner is always the partner of the
     frame drawn, in the first range (never pruned), so V and Q bootstrap from the true next state.
+    N is the source's `span` where it takes indices past its length (V2Mix), else its length.
     Everything else is the source's (__getattr__)."""
 
     def __init__(self, src, snap):
         self.src, self.snap = src, np.asarray(snap)
-        self.N = len(src)
-        assert len(self.snap) == self.N
+        self.N = getattr(src, "span", len(src))
+        assert len(self.snap) == len(src)
 
     def __len__(self):
-        return self.N
+        return len(self.src)
 
     def base(self, i):
         i = int(i)
@@ -1100,26 +1137,32 @@ class BridgeV2Source:
     def __len__(self):
         return len(self.f)
 
-    def importance_map(self, ratio=0.2, mode="snap"):
+    def importance_map(self, ratio=0.2, mode="snap", rows=None):
         """FrameSkip (train.py --frame-importance) on Bridge: (int64 [len], frame -> the frame to draw
         instead, info) from the frame store's meta/frame_importance.parquet (frame_importance.py), or
         (None, info) without it. Frames with written reasoning (a task or motion keyframe of the
         reasoning rows) are always kept, so a drawn keyframe stays itself; practice runs and real
-        failures (outcomes, real_failures) are never moved."""
+        failures (outcomes, real_failures) are never moved. rows: the frames that are sampled at all
+        (v2_frames.ThinnedBridge); the map is then over those samples."""
         FI = _frame_importance()
         sc = FI.read_scores(self.f.paths.store_meta / FI.FILE) if hasattr(self.f, "paths") else None
         if sc is None:
             return None, dict(pruned=False, why=f"no {FI.FILE}")
         f = self.f
-        keep, missing = FI.keep_rows(sc, f.ep, f.frame, ratio)
+        tail = FI.tail_rows(f.ep, V.CHUNK)          # the episode's last chunk stays put (frame_importance.py)
+        keep, missing = FI.keep_rows(sc, f.ep, f.frame, ratio, tail=tail)
         kf = np.zeros(len(f), bool)
         if self.reason:
             marks = {(e, fr) for e, rows in self.reason.items() for fr, _ in rows}
             kf = np.fromiter(((int(e), int(j)) in marks for e, j in zip(f.ep, f.frame)), bool, len(f))
         fixed = np.isin(f.ep, np.array(sorted(set(self.outcomes) | self.real_failures), np.int64))
         keep |= kf | fixed
-        m = FI.snap_forward(f.ep, keep) if mode == "snap" else FI.uniform_map(keep)
-        m = np.where(kf | fixed, np.arange(len(f)), m)
+        keep &= ~tail
+        ep, stay = f.ep, kf | fixed
+        if rows is not None:
+            ep, keep, tail, stay, kf = ep[rows], keep[rows], tail[rows], stay[rows], kf[rows]
+        m = FI.snap_forward(ep, keep) if mode == "snap" else FI.uniform_map(keep, tail)
+        m = np.where(stay, np.arange(len(ep)), m)
         return m, dict(pruned=True, kept=round(float(keep.mean()), 4), reasoning_keyframes=int(kf.sum()),
                        episodes_without_scores=int(missing))
 
@@ -1172,6 +1215,7 @@ class BridgeV2Source:
             valid = np.array([j + k <= L - 1 for k in getattr(f, "future", (5, 10))], bool)
             out["video_valid"] = valid
             out["has_video"] = has and (bool(valid.all()) or self.video_past_end != "drop")
+            out["has_clean"] = has            # the current frame's latent, whatever its targets
         if self.text is not None:
             row = int(s.get("text_row", -1))
             has = 0 <= row < len(self.text)
@@ -1677,9 +1721,9 @@ def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, g
     dev = next(vla.parameters()).device
     qv = torch.tensor([float(q or 0.0)]) if vla.v2.quality is not None else None
     D = int(s.get("act_dim", V.ACT_DIM))
-    raw = _act_raw(raw, D)
+    raw = _act_raw(raw, D, vla)
     ex, text = _act_example(vla, p, raw, s, mode, qv, max_new, dev)
-    bt = B.to_device(collate([ex]), dev)
+    bt = clean_ready(vla, B.to_device(collate([ex]), dev))
     feats, img = image_tokens(vla, bt, False)
     emb = lm_inputs(vla, bt, img, qv)
     _, kv = vla.lm(emb, bt["attn"], bt["pos"], capture=True)
@@ -1689,8 +1733,17 @@ def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, g
     return x[0], text
 
 
-def _act_raw(raw, D):
+def _act_raw(raw, D, vla):
     raw = dict(raw, codes=None)
+    if not vla.clean_route():       # nothing to encode
+        raw.pop("video_frames", None)
+        if "latents" not in raw:
+            raw.pop("has_video", None)
+    elif "latents" not in raw and "video_frames" not in raw:
+        # the actions read the current frame's latent: this one picture, no target frame. A caller whose
+        # raw["image"] is cropped gives the whole frame as video_frames itself (training encodes the stored
+        # frame), and a robot with its own latent statistics its video_stats.
+        raw.update(video_frames=np.asarray(raw["image"])[None], has_video=False)
     raw.setdefault("actions", np.zeros((V.CHUNK, D), np.float32))      # not read: only fills the batch layout
     # with pad_mask the steps outside this are hidden from attention, as in training: give a robot
     # with a shorter horizon (Fractal: 5 of 8) its own mask
@@ -1786,9 +1839,9 @@ def act_plan(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=4
     dev = next(vla.parameters()).device
     qv = torch.tensor([float(q or 0.0)]) if vla.v2.quality is not None else None
     D = int(s.get("act_dim", V.ACT_DIM))
-    raw = _act_raw(raw, D)
+    raw = _act_raw(raw, D, vla)
     ex, text = _act_example(vla, p, raw, s, mode, qv, max_new, dev)
-    bt = B.to_device(collate([ex]), dev)
+    bt = clean_ready(vla, B.to_device(collate([ex]), dev))
     feats, img = image_tokens(vla, bt, False)
     emb = lm_inputs(vla, bt, img, qv)
     _, kv = vla.lm(emb, bt["attn"], bt["pos"], capture=True)
@@ -1798,6 +1851,9 @@ def act_plan(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=4
     bn, cn = expand_rows(bt, n), expand_rows(ctx, n)
     if float(cfg) != 1.0:
         bu = B.to_device(collate([v2_example(p, drop_instruction(dict(raw, reason=None)), s, None, mode="none")]), dev)
+        if vla.clean_route():          # the same picture: its latent is not encoded twice
+            bu = {k: v for k, v in bu.items() if k not in ("video_frames", "video_rows", "video_stats")}
+            bu["latents"] = bt["latents"]
         _, imgu = image_tokens(vla, bu, False)
         embu = lm_inputs(vla, bu, imgu, qv)
         _, kvu = vla.lm(embu, bu["attn"], bu["pos"], capture=True)
@@ -1911,7 +1967,7 @@ def copycat_report(vla, p, s, raws, steps=10, seed=0, sharp_share=0.25):
     change = (((true[:, 0] - prev) ** 2) * dm).sum(-1).sqrt()
     sharp = change >= torch.quantile(change, 1 - sharp_share)
     for name, rs in variants.items():
-        b = B.to_device(collate([v2_example(p, dict(r, reason=None), s, None, mode="none") for r in rs]), dev)
+        b = clean_ready(vla, B.to_device(collate([v2_example(p, dict(r, reason=None), s, None, mode="none") for r in rs]), dev))
         feats_, img = image_tokens(vla, b, False)
         emb = lm_inputs(vla, b, img, torch.zeros(n) if vla.v2.quality is not None else None)
         h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
@@ -1967,7 +2023,7 @@ def view_report(vla, p, s, raws, steps=10, seed=0):
     am = torch.stack([torch.as_tensor(np.asarray(r["action_mask"])) for r in raws]).float()
 
     def sample(rs, rows):
-        b = B.to_device(collate([v2_example(p, dict(r, reason=None), s, None, mode="none") for r in rs]), dev)
+        b = clean_ready(vla, B.to_device(collate([v2_example(p, dict(r, reason=None), s, None, mode="none") for r in rs]), dev))
         _, img = image_tokens(vla, b, False)
         emb = lm_inputs(vla, b, img, torch.zeros(len(rs)) if vla.v2.quality is not None else None)
         _, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
@@ -2080,7 +2136,7 @@ def spearman(a, b):
 def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode, t0=1.0):
     """Checks that V learned success and not a shortcut (V2.md, section 5b), on held-out value samples
     without negatives:
-      <d>_auroc, <d>_auroc_mid   V separating successes from failures within domain d (real, sim), on
+      <d>_auroc, <d>_auroc_mid   V separating successes from failures within domain d (real, sim, PAIRED_DOMAINS), on
                                  every frame and half-way through (40 to 60%); target above 0.8 in both
       auroc_<key>                the same within one source key that has both outcomes (DROID's
                                  successes against DROID's failures: same robot, same cameras)
@@ -2097,7 +2153,7 @@ def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode,
     t = frame / np.maximum(fps, 1e-9)
     frac = frame / np.maximum(ep_len - 1, 1)
     mid = (frac >= 0.4) & (frac <= 0.6)
-    for d in ("real", "sim"):
+    for d in ("real", "sim") + PAIRED_DOMAINS:
         m = domain == d
         if not m.any():
             continue
@@ -2240,12 +2296,14 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
     off and swapped, and the instruction swapped."""
     vla.eval()
+    acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
+    raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
                mse=0.0, base=0.0, n=0.0)
     per: dict[str, dict] = {}
     vs, fr, ln, ok, hz, dm, ky, ep = [], [], [], [], [], [], [], []
     for bi, b in enumerate(loader):
-        b = B.to_device(b, device)
+        b = clean_ready(vla, B.to_device(b, device))
         g = torch.Generator().manual_seed(10_000 + bi)
         Bn = b["ids"].shape[0]
         names = b.get("source") or b["embodiment"]

@@ -2,11 +2,14 @@
 packed. yam_modal.py runs it on CPU containers; the store is pack_v2.py's format with 14 numbers of state
 and action (convert.yam: degrees and 0 ... 100, the left arm first).
 
-  yam_abc       lerobot/abc_130k_v3_train: only episodes with subtask labels (about 29%). Hours per task
-                follow the square root of the task's labelled hours, so its 201 tasks stay varied; within a
-                task the episodes are evenly spaced. The segments labelled "mistake" go to skip_rows in
-                episodes.parquet, and the loader never draws a chunk that touches one; episodes that are
-                mostly mistakes are left out. The other labels are kept as subtask_rows and subtasks.
+  yam_abc       lerobot/abc_130k_v3_train: up to 5 hours of each task. A task's episodes with subtask labels come
+                first (about 29% of the source has them), episodes without fill the rest (pick_cap);
+                episodes.parquet says which with has_subtasks. The segments labelled "mistake" go to
+                skip_rows, and the loader never draws a chunk that touches one; labelled episodes that are
+                mostly mistakes are left out. In the unlabelled episodes nobody marked the mistakes, so
+                they stay in (about 6% of the time, by the labelled ones). The other labels are kept as
+                subtask_rows and subtasks. The first 25 shards came from an earlier, smaller pick
+                (pick_abc: labelled only, hours after the square root of the task's).
                 The 224 x 224 videos hold a wide picture between black bars: the bars are cut and the
                 picture resized to 256 x 256, as every other store's.
   yam_molmoact  allenai/MolmoAct2-BimanualYAM-Dataset: evenly spaced top-camera video files, every episode
@@ -57,6 +60,8 @@ TASKS = {
             "fold a paper plane with a square sheet of paper",
         "fold a paper plane with a square sheet of paper (pick it up from the middle)":
             "fold a paper plane with a square sheet of paper",
+        "unlock the padlock with the key": "unlock with the key",
+        "place the mixed food into the grocery bags and tie them": "place the food into the grocery bag and tie it",
     },
 }
 
@@ -140,6 +145,32 @@ def pick_abc(eps: list[dict], hours: float) -> list[dict]:
         es = sorted(es, key=lambda e: e["episode_index"])
         k = max(1, int(round(len(es) * want[t] / h(es))))
         out += [es[i] for i in even(len(es), k)]
+    return sorted(out, key=lambda e: e["episode_index"])
+
+
+def pick_cap(eps: list[dict], have: dict[str, float], cap: float) -> list[dict]:
+    """Fill every task up to `cap` hours: first with episodes that have subtask labels (not mostly mistakes), then
+    with unlabelled ones, evenly spaced each time. have: hours per task already packed; eps: the other episodes
+    (episode_index, task merged, length, skip_rows, labelled)."""
+    by: dict[tuple, list[dict]] = {}
+    for e in sorted(eps, key=lambda e: e["episode_index"]):
+        if not e["labelled"] or mistake_share(e["skip_rows"], e["length"]) <= MAX_MISTAKE:
+            by.setdefault((e["task"], not e["labelled"]), []).append(e)
+    have, out = dict(have), []
+    for (t, _), es in sorted(by.items()):                 # a task's labelled episodes come before the others
+        hours = np.array([e["length"] for e in es]) / FPS / 3600
+        left = cap - have.get(t, 0.0)
+        if left <= 0:
+            continue
+        idx = np.arange(len(es))
+        if hours.sum() > left:                            # the largest evenly spaced pick that fits
+            lo, hi = 0, len(es)
+            while lo < hi:
+                k = (lo + hi + 1) // 2
+                lo, hi = (k, hi) if hours[even(len(es), k)].sum() <= left else (lo, k - 1)
+            idx = np.array(even(len(es), lo), int)
+        out += [es[i] for i in idx]
+        have[t] = have.get(t, 0.0) + float(hours[idx].sum())
     return sorted(out, key=lambda e: e["episode_index"])
 
 

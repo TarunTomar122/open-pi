@@ -23,11 +23,15 @@ Retention (the paper's pruner, retain()): K = max(4, floor(r T)) rows per episod
 always (tier 2): the first and last rows and every gripper transition (the commanded gripper
 crosses 0.5); then (tier 1) the rows whose action change is in the episode's top decile, by score;
 then the rest by score, until K. Tier-2 rows beyond K stay, so a short episode may keep more.
+The end of an episode is left out of all this (24 Dec; tail_rows()): its last chunk's worth of rows (but
+at most half of a short episode) are never kept rows to move to, and each draw of one stays where it is.
+With the paper's rule every draw after the last interesting row moved to the very last row, whose chunk is
+one real step and seven masked ones: 4 to 32% of a source's draws, against 0.3 to 4% without FrameSkip.
 The file keeps the components, the score and the tier, so the loader can retain at any ratio.
 
 Sampling (the loader and v2.PairedImportance): a drawn row moves forward to the next kept row of
-its episode (or the last kept one), as the paper's index remapping does, so the source's share of
-the mix is unchanged; snap_forward() and uniform_map().
+its episode, as the paper's index remapping does, and stays where it is when none is left (the paper: the
+last kept one), so the source's share of the mix is unchanged; snap_forward() and uniform_map().
 
 Run from the repo root, once the stores are packed (and after any re-pack):
   uv run stages/06-v2-data/frame_importance.py --sources all --workers 8
@@ -162,9 +166,19 @@ def retain_all(ep: np.ndarray, score: np.ndarray, tier: np.ndarray, ratio: float
     return keep
 
 
+def tail_rows(ep: np.ndarray, n: int) -> np.ndarray:
+    """bool: the last n rows of each episode, at most half of its rows (rows sorted by episode)."""
+    if not len(ep):
+        return np.zeros(0, bool)
+    starts = np.flatnonzero(np.r_[True, ep[1:] != ep[:-1]])
+    lens = np.diff(np.r_[starts, len(ep)])
+    left = np.repeat(np.r_[starts[1:], len(ep)], lens) - np.arange(len(ep))       # rows to the end, this one counted
+    return left <= np.repeat(np.minimum(n, lens // 2), lens)
+
+
 def snap_forward(ep: np.ndarray, keep: np.ndarray) -> np.ndarray:
-    """int64 [n]: for each row, the first kept row at or after it in the same episode, else the
-    episode's last kept row, else the row itself (an episode with nothing kept is left alone)."""
+    """int64 [n]: for each row, the first kept row at or after it in the same episode, else the row
+    itself: draws never pile up on an episode's last kept row, and the tail (never kept) stays put."""
     n = len(ep)
     idx = np.arange(n)
     if n == 0:
@@ -172,19 +186,19 @@ def snap_forward(ep: np.ndarray, keep: np.ndarray) -> np.ndarray:
     nxt = np.minimum.accumulate(np.where(keep, idx, n)[::-1])[::-1]
     starts = np.flatnonzero(np.r_[True, ep[1:] != ep[:-1]])
     lens = np.diff(np.r_[starts, n])
-    s_of, e_of = np.repeat(starts, lens), np.repeat(np.r_[starts[1:], n], lens)
-    prv = np.maximum.accumulate(np.where(keep, idx, -1))
-    last = prv[e_of - 1]
-    return np.where(nxt < e_of, nxt, np.where(last >= s_of, last, idx)).astype(np.int64)
+    e_of = np.repeat(np.r_[starts[1:], n], lens)
+    return np.where(nxt < e_of, nxt, idx).astype(np.int64)
 
 
-def uniform_map(keep: np.ndarray) -> np.ndarray:
-    """int64 [n]: row r -> the floor(r K / n)-th kept row, so every kept row (K of them) is drawn about
-    equally often (--fi-draw uniform). Without kept rows the identity."""
-    n, kept = len(keep), np.flatnonzero(keep)
-    if not len(kept):
-        return np.arange(n, dtype=np.int64)
-    return kept[(np.arange(n) * len(kept)) // n].astype(np.int64)
+def uniform_map(keep: np.ndarray, tail: np.ndarray | None = None) -> np.ndarray:
+    """int64 [n]: the r-th of the R rows outside the tail -> the floor(r K / R)-th kept row, so every kept
+    row (K of them) is drawn about equally often (--fi-draw uniform); tail rows stay themselves. Without
+    kept rows the identity."""
+    out, kept = np.arange(len(keep), dtype=np.int64), np.flatnonzero(keep)
+    if len(kept):
+        head = out if tail is None else np.flatnonzero(~tail)
+        out[head] = kept[(np.arange(len(head)) * len(kept)) // len(head)]
+    return out
 
 
 def read_scores(path: Path):
@@ -210,12 +224,15 @@ def lookup(scores, ep: np.ndarray, row: np.ndarray):
     return np.where(found, sc[pos], 0.0), np.where(found, ti[pos], 0).astype(np.int8), found
 
 
-def keep_rows(scores, ep: np.ndarray, row: np.ndarray, ratio: float = RATIO, k_min: int = K_MIN):
+def keep_rows(scores, ep: np.ndarray, row: np.ndarray, ratio: float = RATIO, k_min: int = K_MIN,
+              tail: np.ndarray | None = None):
     """(keep [n] bool, episodes without scores) for loaded rows sorted by episode: retention per
-    episode over the rows given (a trimmed episode retains r of what is left); an episode with a
-    row missing from the file keeps every row."""
+    episode over the rows given (a trimmed episode retains r of what is left) outside the tail
+    (tail_rows; its rows are never kept); an episode with a row missing from the file keeps every row."""
     sc, ti, found = lookup(scores, ep, row)
-    keep = retain_all(ep, sc, ti, ratio, k_min)
+    head = np.ones(len(ep), bool) if tail is None else ~tail
+    keep = np.zeros(len(ep), bool)
+    keep[head] = retain_all(ep[head], sc[head], ti[head], ratio, k_min)
     missing = np.unique(ep[~found])
     if len(missing):
         keep[np.isin(ep, missing)] = True
@@ -427,7 +444,7 @@ def main(argv=None):
     from sources import SOURCES
     from v2_frames import store_root
     root = Path(a.root) if a.root else store_root()
-    names = list(SOURCES) if a.sources == "all" else a.sources.split(",")
+    names = [n for n, s in SOURCES.items() if s.role != "video_only"] if a.sources == "all" else a.sources.split(",")
     done = {}
     for name in names:
         t0 = time.time()

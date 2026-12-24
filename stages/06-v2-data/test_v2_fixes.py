@@ -16,12 +16,21 @@ Run from the repo root:
                  short, spike, label, duplicate across community sources), with 2 worker processes;
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
                  told to, and with trims serves the trimmed episode numbered from 0
+  soar domain    SOAR is the value domain "soar_paired", also from a store packed before that
+  paraphrases    Fractal and BC-Z: 30% of training draws show a paraphrase, the value task stays
+  roboarena done the 44 rollouts called failures whose task was done never load
+  reason rows    reasoning text stays on its own picture with trims, idle chunks and half-weight sets; the
+                 views pass the FAST report; chains of another packing are left out
+  filters on     every quality filter is on by default, and a mix with one off or without its file is
+                 refused (check_quality) unless OPI_V2_RESEARCH_UNFILTERED=1
   frame importance  FrameSkip's scores (frame_importance.py): the four signals on a made-up episode,
                  retention (count, first, last, gripper transitions, the sharpest change), snapping
                  and the uniform map; a scored store read back by the loader (V2Frames, V2Source:
                  every sample moves forward within its episode to a kept row; value-only sources and
                  stores without scores are left alone; idle-filtered samples); V2Mix keeps every
                  source's slots; the time per row and per thumbnail, and the estimate for 15M rows
+  frame importance ends  the last chunk of an episode is drawn as without FrameSkip, on successes and on the
+                 failures ranked against them alike; SOAR and the practice runs are left whole
   wrist          the wrist sidecar (wrist/shard-XXXX.parquet and .tar): joined on (episode, row as
                  packed) before the filters, the sort and OPI_V2_TRIM, in any row order; missing,
                  size-0 and near-blank rows have no view; an incomplete sidecar warns; a store
@@ -185,6 +194,84 @@ def opts(**kw) -> LoadOptions:
 
 
 # ---------- task 1: SO-100 calibration ----------
+class clean_env:
+    """No OPI_V2_ variable but the given ones, for the length of the with block."""
+
+    def __init__(self, **env):
+        self.env = env
+
+    def __enter__(self):
+        self.old = {k: v for k, v in os.environ.items() if k.startswith("OPI_V2_")}
+        for k in self.old:
+            os.environ.pop(k)
+        os.environ.update(self.env)
+
+    def __exit__(self, *_):
+        for k in [k for k in os.environ if k.startswith("OPI_V2_")]:
+            os.environ.pop(k)
+        os.environ.update(self.old)
+
+
+def test_filters_on():
+    """Every quality filter is on without any variable, its files found under the data root; build_mix
+    reports each one that is off or without its file, and check_quality stops on any."""
+    import filter_v2
+    import load_options as LO
+    import so100_calib as K
+    from v2_frames import build_mix
+    data = Path(tempfile.mkdtemp(prefix="opi-on-"))
+    root = data / "datasets" / "v2"
+    make_store(root, "droid", [eef_episode(40, still_start=12) for _ in range(3)])
+    make_store(root, "so100_v1", [episode(40, set_name="u/one") for _ in range(3)])
+    lists, calib = data / LO.DEFAULT_FILTER, data / LO.DEFAULT_CALIB
+
+    def mix(**env):
+        buf = io.StringIO()
+        with clean_env(**env), redirect_stdout(buf):
+            m = build_mix("train", root=root, bridge=False, weights={"droid": 0.5, "so100_v1": 0.5})
+        return m, buf.getvalue()
+
+    with clean_env():
+        o = LoadOptions.from_env()
+        assert o.filter_dir and o.trim and o.idle == 1.0 and o.calib and o.so100_unsure == "drop" and o.so100_sets == "ivy"
+        assert not o.switched_off()
+        r = o.resolved(root)
+        assert (r.filter_dir, r.calib) == (str(lists), str(calib))
+    m, log = mix()                                    # on, but nothing has made the files yet
+    text = "\n".join(m.quality_problems)
+    assert "droid: no filter list" in text and "so100_v1: no filter list" in text and "so100_v1: no calibration" in text, text
+    try:
+        LO.check_quality(m.quality_problems, {})
+        raise AssertionError("a run without its filter lists was let through")
+    except SystemExit as e:
+        assert "droid: no filter list" in str(e) and "filter_v2.py" in str(e)
+    for name in ("droid", "so100_v1"):
+        with redirect_stdout(io.StringIO()):
+            filter_v2.write_lists(lists, name, filter_v2.run_source(root / name, 1))
+    json.dump(dict(format=K.FORMAT, slots=[1], sets={"so100_v1/u/one": dict(verdict="keep")}), open(calib, "w"))
+    m, log = mix()
+    assert m.quality_problems == [] and LO.check_quality([], {}) == "", m.quality_problems
+    fr = m.sets[m.names.index("droid")].f
+    assert fr.trims and fr.sample_rows is not None    # the trims and the idle chunks act without a variable
+    for name, value in (("OPI_V2_FILTER", "off"), ("OPI_V2_TRIM", "0"), ("OPI_V2_IDLE", "0"), ("OPI_V2_SO100_CALIB", "off"),
+                        ("OPI_V2_SO100_SETS", "off"), ("OPI_V2_LABELS", "off"), ("OPI_V2_FILTER_IGNORE", "short"),
+                        ("OPI_V2_SO100_UNSURE", "keep")):
+        m, _ = mix(**{name: value})
+        assert len(m.quality_problems) == 1 and name in m.quality_problems[0], (name, m.quality_problems)
+        try:
+            LO.check_quality(m.quality_problems, {})
+            raise AssertionError(f"{name}={value} was let through")
+        except SystemExit:
+            pass
+    loud = LO.check_quality(m.quality_problems, {LO.UNFILTERED: "1"})
+    assert "WARNING" in loud and "OPI_V2_SO100_UNSURE" in loud and "research only" in loud
+    # a list made before the store was packed again does not pass silently
+    keep = (lists / "droid.csv").read_text().splitlines()
+    (lists / "droid.csv").write_text("\n".join(keep[:-1]) + "\n")
+    m, _ = mix()
+    assert len(m.quality_problems) == 1 and "1 of 3 train episodes are not in the filter list" in m.quality_problems[0]
+
+
 def calib_store() -> Path:
     """Three community sets: "a/old" (shoulder_lift and elbow_flex rise together, the larger set),
     "b/new" (shoulder_lift counts the other way, 90 units off), "c/still" (no shoulder motion)."""
@@ -238,9 +325,9 @@ def test_calib():
     with redirect_stdout(io.StringIO()):
         fixed = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out)))
     for e in fixed.ep_start:
-        i = fixed.ep_start[e]
-        s0, s1 = plain.norm_of[e].state(plain.state[i]), fixed.norm_of[e].state(fixed.state[i])
-        a0, a1 = plain.chunk(i)[0], fixed.chunk(i)[0]
+        i, j = fixed.ep_start[e], plain.ep_start[e]
+        s0, s1 = plain.norm_of[e].state(plain.state[j]), fixed.norm_of[e].state(fixed.state[i])
+        a0, a1 = plain.chunk(j)[0], fixed.chunk(i)[0]
         assert plain.norm_of[e].turn == []
         if fixed.norm_of[e].turn == [1]:
             assert np.allclose(s1[1], -s0[1]) and np.allclose(a1[:, 1], -a0[:, 1]) and s0[1] != 0
@@ -255,6 +342,38 @@ def test_calib():
     S = np.stack([fixed.norm_of[e].state(fixed.state[fixed.ep_start[e]:fixed.ep_start[e] + fixed.ep_len[e]])
                   for e in sorted(flipped)]).reshape(-1, 7)
     assert K.corr(S[:, 1], S[:, 2]) > 0.9
+    # unsure sets (c/still): every episode leaves by default; OPI_V2_SO100_UNSURE=keep keeps them
+    still = {e for e in plain.ep_start if plain.stats_key[e] == "so100_v1/c/still"}
+    assert len(still) == 2 and not still & set(fixed.ep_start) and set(fixed.ep_start) == set(plain.ep_start) - still
+    assert fixed.calib == dict(sets=3, flip=1, unsure_sets=1, unsure_episodes=2, unknown=0), fixed.calib
+    assert K.load_verdicts(out)["so100_v1/c/still"] == "unsure"
+    with redirect_stdout(io.StringIO()):
+        kept = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out), so100_unsure="keep"))
+    assert set(kept.ep_start) == set(plain.ep_start) and kept.calib["unsure_episodes"] == 0
+    assert {e for e in kept.ep_start if kept.norm_of[e].turn} == flipped
+    # the variables: drop is the default with a verdict file, keep is asked for, and either needs one
+    env = {k: os.environ.get(k) for k in ("OPI_V2_SO100_CALIB", "OPI_V2_SO100_UNSURE")}
+    try:
+        os.environ["OPI_V2_SO100_CALIB"] = str(out)
+        os.environ.pop("OPI_V2_SO100_UNSURE", None)
+        o = LoadOptions.from_env()
+        assert o.so100_unsure == "drop" and "so100_unsure='drop'" in o.describe()
+        os.environ["OPI_V2_SO100_UNSURE"] = "keep"
+        assert LoadOptions.from_env().so100_unsure == "keep"
+        os.environ["OPI_V2_SO100_CALIB"] = "off"
+        try:
+            LoadOptions.from_env()
+            raise AssertionError("OPI_V2_SO100_UNSURE without a verdict file was accepted")
+        except ValueError as e:
+            assert "OPI_V2_SO100_CALIB" in str(e)
+        os.environ.pop("OPI_V2_SO100_UNSURE")
+        assert "so100_unsure" not in LoadOptions.from_env().describe()
+    finally:
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 
@@ -530,6 +649,76 @@ def test_relative():
 
 
 # ---------- task 4d: idle chunks ----------
+def test_idle_alike():
+    """The near-still filter gives the value expert no clue: an episode's sampled rows are the same whether it is
+    a demonstration, a failure of its sibling source or one of a paired store's wins and failures; and Bridge, through
+    ThinnedBridge, loses the same rows as a packed WidowX store of the same episode."""
+    import v2_frames as F
+    from types import SimpleNamespace
+    n = 80
+    x = np.r_[np.zeros(20), 0.01 * np.arange(1, 21), np.full(40, 0.2)]
+    g = np.where(np.arange(n) < 50, 1.0, 0.0)
+    S = np.c_[x, np.zeros((n, 5)), g]
+    A = np.c_[np.r_[np.diff(S[:, :6], axis=0), np.zeros((1, 6))], g]
+    kept = {}
+    for name, robot, fps, step in (("droid", "franka", 15.0, 3), ("droid_fail", "franka", 15.0, 3), ("roboarena_fail", "franka", 15.0, 3),
+                                   ("soar", "widowx", 5.0, 1), ("bridge_ivy", "widowx", 5.0, 1)):
+        root = make_store(Path(tempfile.mkdtemp(prefix="opi-alike-")), name,
+                          [dict(episode(n, S, A, robot=robot, fps=fps, step=step), success=ok)
+                           for ok in ((True, False) if name == "soar" else (not name.endswith("_fail"),))])
+        with redirect_stdout(io.StringIO()):
+            fr = F.V2Frames(name, "train", root=root, options=opts(idle=1.0))
+        assert len(F.V2Source(fr)) == len(fr.sample_rows) < len(fr)
+        for e, ok in fr.success.items():
+            kept[name, bool(ok)] = [int(fr.frame[i]) for i in fr.sample_rows if fr.ep[i] == e]
+    assert set(kept) >= {("droid", True), ("droid_fail", False), ("soar", True), ("soar", False)}, set(kept)
+    first = kept["droid", True]
+    assert 20 < len(first) < 60 and all(v == first for v in kept.values()), {k: len(v) for k, v in kept.items()}
+
+    # Bridge: two episodes, the frames of v1's BridgeFrames (8 state numbers, the gripper last)
+    f = SimpleNamespace(ep=np.repeat([3, 8], n), row_start=np.repeat([0, n], n), row_len=np.full(2 * n, n),
+                        frame=np.tile(np.arange(n), 2), state=np.tile(np.c_[S[:, :6], np.zeros(n), S[:, 6]], (2, 1)),
+                        action=np.tile(A, (2, 1)), chunk_len=8)
+
+    class Base:
+        fast, reasoned = "tok", None
+
+        def __init__(self):
+            self.f = f
+
+        def partner(self, i):
+            return i + 4 if f.frame[i] + 4 < n else -1
+
+        def get(self, i, draw=None):
+            return dict(row=i, index=i, reason=None)
+
+        def importance_map(self, ratio, mode, rows=None):
+            return np.arange(len(rows)), {}
+    b = F.ThinnedBridge(Base())
+    assert [int(f.frame[i]) for i in b.rows if f.ep[i] == 8] == first and len(b) == 2 * len(first) and b.fast == "tok"
+    assert len(b.importance_map()[0]) == len(b)
+    for k in range(len(b)):
+        i, p = int(b.rows[k]), b.partner(k)
+        assert b.get(k)["row"] == i and b.get(k)["index"] == k
+        want = i + 4 if f.frame[i] + 4 < n and i + 4 in set(b.rows.tolist()) else -1
+        assert (int(b.rows[p]) if p >= 0 else -1) == want
+    # reasoning on a thinned Bridge: the view's rows are Bridge's sampled rows from the first label on
+    blank = dict.fromkeys(F.REASON_COLUMNS)
+    view = F.ReasonView(b, [dict(blank, episode_index=8, frame=j, is_task=True, think=f"t{j}", subtask="s") for j in (22, 30)])
+    assert [int(f.frame[i]) for i in view.frame_rows] == [j for j in first if j >= 22] and set(f.ep[view.frame_rows]) == {8}
+    for k in range(len(view)):
+        s, j = view.get(k), int(f.frame[view.frame_rows[k]])
+        assert s["row"] == n + j and (s["reason"]["role"] == "task") == (j in (22, 30))
+
+    # Taco Play's 84 x 84 wrist camera is masked at load time, its pictures and texts stay
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-taco-")), "taco_play", [eef_episode(20)])
+    make_wrist(root / "taco_play", {(0, r): jpeg(90, 20, r) for r in range(20)})
+    fr = F.V2Frames("taco_play", "train", root=root, options=opts())
+    s = F.V2Source(fr, wrist=True).get(3)
+    assert fr.wrist_store is not None and fr.wrist_share() == 0.0
+    assert s["has_wrist"] is False and "wrist_image" not in s and s["instruction"] == TEXT
+
+
 def test_idle():
     import v2_frames as F
     from v2_frames import V2Frames, V2Source
@@ -720,13 +909,11 @@ def test_wrist():
     assert not F.WRIST_DENY_SET.search("bensprenger/left_arm_yellow_brick_in_box_v0")
     # 4. the mix: the Tier-1 sets are named; a packed source without a weight, or a typo, is reported
     tier1 = ("molmoact_household", "molmoact_tabletop", "fmb", "hydra", "armnetbench")
-    assert all(F.DEFAULT_MIX[k] > 0 and F.FINISH_MIX[k] > 0 for k in tier1)
-    assert abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9 and abs(sum(F.FINISH_MIX.values()) - 1) < 1e-9
-    assert abs(sum(F.FAILURE_MIX.values()) - 0.12) < 1e-9 and F.FAILURE_MIX["roboarena_fail"] > 0
-    assert F.FAILURE_MIX["armnetbench_fail"] > 0 and abs(sum(F.FAILURE_MIX_FINISH.values()) - 0.04) < 1e-9
+    assert all(F.DEFAULT_MIX[k] > 0 and F.COOLDOWN_MIX[k] > 0 for k in tier1)
+    assert abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9 and abs(sum(F.COOLDOWN_MIX.values()) - 1) < 1e-9
     warn = F.mix_warnings({"droid": 1, "fractal": 1}, {"droid": 0.5, "drold": 0.5})
     assert any(w.startswith("fractal is packed") for w in warn) and any(w.startswith("drold in the mix") for w in warn)
-    assert F.mix_warnings({"droid": 1}, F.with_failures(F.DEFAULT_MIX)) == []
+    assert F.mix_warnings({"droid": 1, "sim_practice": 1}, F.DEFAULT_MIX) == []          # 0 on purpose: no warning
 
 
 # ---------- 24 Dec: Ivy's labels ----------
@@ -796,6 +983,178 @@ def test_so100_sets():
         assert LoadOptions.from_env().so100_sets == "ivy"
     finally:
         os.environ.pop("OPI_V2_SO100_SETS")
+
+
+# ---------- reasoning labels under trims, idle chunks and half-weight sets ----------
+def reason_rows(eps: dict, every=4, task_every=8, text=TEXT):
+    """Label rows for {episode: rows as packed}: a keyframe every `every` stored rows that names its own row."""
+    out = []
+    for e, n in eps.items():
+        for fr in range(0, n, every):
+            task = fr % task_every == 0
+            out.append(dict(episode_index=e, frame=fr, is_task=task, memory_in="<memory>\n</memory>" if task else None,
+                            effort="low" if task else None, think=f"think {e}/{fr}" if task else None,
+                            subtask=f"step {e}/{fr}" if task else None, memory_out=f"mem {e}/{fr}" if task else None,
+                            motion=f"motion {e}/{fr}", latest_subtask=f"step {e}/{fr - fr % task_every}", instruction=text))
+    return out
+
+
+def test_reason_rows():
+    """Reasoning text stays on its own picture with OPI_V2_TRIM and OPI_V2_IDLE both on, and on a half-weight
+    set: every sample of the view carries the text of the last keyframe at or before its row AS PACKED, and
+    a keyframe's own text only when the picture is that very row's. The picture is the witness: each stored
+    frame's grey value is its row number."""
+    import filter_v2
+    from v2_frames import V2Frames, V2Mix, V2Source, ReasonView
+    tmp = Path(tempfile.mkdtemp(prefix="opi-reason-"))
+    grey = lambda n: [jpeg(20 + 3 * r) for r in range(n)]
+    # droid: 1 episode still for 14 rows then moving, 1 still at both ends and in the middle, 1 moving throughout
+    mid = eef_episode(60, still_start=11, still_end=13)
+    for k in ("state", "action"):
+        mid[k][24:36] = mid[k][24] if k == "state" else 0
+        mid[k][24:36, 6] = mid[k][24, 6]
+    eps = [eef_episode(50, still_start=14), mid, eef_episode(48)]
+    for e in eps:
+        e["frames"] = grey(len(e["state"]))
+    root = make_store(tmp, "droid", eps)
+    with redirect_stdout(io.StringIO()):
+        filter_v2.write_lists(tmp / "f", "droid", filter_v2.run_source(root / "droid", 1))
+        half = tmp / "half.csv"
+        half.write_text("source,set,verdict,rule\nso100_v1,u/loose,label_loose,half\n")
+        long = [episode(44, set_name="u/loose", frames=grey(44)) for _ in range(2)]
+        make_store(tmp, "so100_v1", long)
+        cases = [("droid", V2Frames("droid", "train", root=root, options=opts(filter_dir=str(tmp / "f"), trim=True, idle=1.0,
+                                                                              filter_ignore=frozenset({"gripper_never_moves",
+                                                                                                       "no_motion", "action_spike"})))),
+                 ("so100_v1", V2Frames("so100_v1", "train", root=root, labels="off", options=opts(so100_sets=str(half))))]
+    assert cases[0][1].trims and (cases[0][1].stored_row != cases[0][1].frame).any(), "no trim in the test"
+    for name, fr in cases:
+        src = V2Source(fr)
+        assert fr.sample_rows is not None and len(fr.sample_rows) < len(fr), "no unsampled row in the test"
+        labels = reason_rows({int(e): int(fr.stored_row[fr.ep == e].max()) + 1 for e in fr.ep_start})
+        view = ReasonView(src, labels)
+        assert len(view) == len(src) and view.info["wrong_text"] == 0
+        kinds = set()
+        for i in range(len(view)):
+            s = view.get(i, 7)
+            shown = int(round((float(s["image"].mean()) - 20) / 3))                # the row the picture is
+            row = int(view.frame_rows[i])
+            assert shown == int(fr.stored_row[row]), (name, i, shown, int(fr.stored_row[row]))
+            e, r = s["episode"], s["reason"]
+            assert r["motion"] == f"motion {e}/{shown - shown % 4}", (name, shown, r)
+            assert (r["role"] == "context") == (shown % 4 != 0), (name, shown, r["role"])
+            assert r["latest_subtask"] == f"step {e}/{shown - shown % 8}"
+            kinds.add(r["role"])
+            p = view.partner(i)
+            if p >= 0:
+                q = view.get(p)
+                assert q["episode"] == e and int(round((float(q["image"].mean()) - 20) / 3)) == shown + 4
+            assert src.get(int(view.rows[i]))["reason"] is None
+        assert "context" in kinds and "task" in kinds, kinds
+    # FAST: a mix with views passes the start-up report, each view with its base's tags and codes
+    fast = FakeMulti(("franka", "so100"))
+    with redirect_stdout(io.StringIO()):
+        src = V2Source(cases[0][1], fast=fast)
+    view = ReasonView(src, reason_rows({0: 50, 1: 60}))
+    mix = V2Mix({"droid": src, "droid+reason": view}, {"droid": 0.7, "droid+reason": 0.3})
+    lines, problems = mix.fast_report(fast)
+    assert not problems and any("droid+reason" in x and "franka" in x and "100.0%" in x for x in lines), (lines, problems)
+    snap, info = mix.frame_importance(0.2)
+    assert not info["droid+reason"]["pruned"]
+    # labels made for another packing: the chain's instruction is not the episode's
+    view = ReasonView(src, reason_rows({0: 50}) + reason_rows({1: 60}, text="Open the drawer."))
+    assert view.info["wrong_text"] == 1 and set(cases[0][1].ep[view.frame_rows].tolist()) == {0}
+
+
+def test_soar_domain():
+    """SOAR's value domain is "soar_paired": in sources.py (pack_v2.finalize writes it to info.json), and in the
+    loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""
+    from v2_frames import V2Frames, V2Source
+    assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real" and s.kind != "paired"} == {
+        "soar": "soar_paired", "sim_practice": "sim"}             # the paired sources: test_paired.py
+    assert "domain=src.domain" in (HERE / "pack_v2.py").read_text()
+    tmp = Path(tempfile.mkdtemp(prefix="opi-soar-"))
+    make_store(tmp, "soar", [eef_episode(30, robot="widowx", fps=5.0, step=1, success=k % 2 == 0) for k in range(4)])
+    p = tmp / "soar" / "meta" / "info.json"
+    for domain in (None, "real", "soar_paired"):
+        info = {k: v for k, v in json.load(open(p)).items() if k != "domain"}
+        json.dump(dict(info, **({"domain": domain} if domain else {})), open(p, "w"))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            s = V2Source(V2Frames("soar", "train", root=tmp, options=opts())).get(0)
+        assert s["value"]["domain"] == "soar_paired" and s["value"]["key"] == "widowx/soar"
+        assert ("info.json says domain real" in buf.getvalue()) == (domain == "real")
+
+
+def test_paraphrases():
+    """Fractal and BC-Z show a paraphrase in 30% of their training draws, each about equally often, by the
+    draw number alone; the original stays without a draw (validation), without the file or the key, and on
+    other robots; the value task and its typical time never change."""
+    import v2_frames as F
+    tmp = Path(tempfile.mkdtemp(prefix="opi-para-"))
+    texts = ["pick coke can", "move apple near sponge"]
+    p = tmp / "p.json"
+    p.write_text(json.dumps({texts[0]: ["grab the coke can", "take the can of coke", "pick up the coke can"], "close top drawer": ["x"]}))
+    for name in ("fractal", "bc_z", "droid"):
+        make_store(tmp, name, [eef_episode(20, text=texts[k % 2], robot="google_robot") for k in range(4)])
+
+    def source(name, **env):
+        buf = io.StringIO()
+        with clean_env(**env), redirect_stdout(buf):
+            return F.V2Source(F.V2Frames(name, "train", root=tmp, options=opts())), buf.getvalue()
+    for name in ("fractal", "bc_z"):
+        src, log = source(name, OPI_V2_PARAPHRASES=str(p))
+        assert "50.0% of episodes" in log
+        n = {}
+        for d in range(3000):
+            s = src.get(0, d)
+            n[s["instruction"]] = n.get(s["instruction"], 0) + 1
+            assert s["value"]["task"] == "pick coke can" and s["value"]["t_ref"] == src.get(0)["value"]["t_ref"]
+        assert set(n) == {texts[0], "grab the coke can", "take the can of coke", "pick up the coke can"}, n
+        assert abs(n[texts[0]] / 3000 - 0.7) < 0.03 and all(abs(v / 3000 - 0.1) < 0.025 for k, v in n.items() if k != texts[0]), n
+        assert src.get(0, 5)["instruction"] == src.get(0, 5)["instruction"] and src.get(0)["instruction"] == texts[0]
+        assert {src.get(25, d)["instruction"] for d in range(50)} == {texts[1]}                  # no key: the original
+        assert src.other_instruction(0, 3) == texts[1]
+    for name, env in (("droid", {"OPI_V2_PARAPHRASES": str(p)}), ("fractal", {"OPI_V2_PARAPHRASES": str(tmp / "none.json")}),
+                      ("fractal", {"OPI_V2_PARAPHRASES": "off"})):
+        src, log = source(name, **env)
+        assert {src.get(0, d)["instruction"] for d in range(50)} == {texts[0]}, (name, env)
+        assert ("WARNING no paraphrases" in log) == ("none.json" in str(env))
+
+
+def test_roboarena_done():
+    """The RoboArena rollouts whose task was done (roboarena_done.csv, 44) never load, by session and policy
+    label whatever their episode number; a store that does not hold them is a quality problem."""
+    import csv
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    rows = list(csv.DictReader(open(F.ROBOARENA_DONE, newline="")))
+    keys = [(r["session"], r["policy_label"]) for r in rows]
+    assert len(rows) == len(set(keys)) == 44 and all(r["instruction"] for r in rows)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-ra-"))
+    make_store(tmp, "roboarena_fail", [eef_episode(12, success=False) for _ in range(47)])
+    p = tmp / "roboarena_fail" / "meta" / "episodes.parquet"
+    # the 44 at other episode numbers, the other policy of one of their sessions, and two of another session
+    other = (keys[0][0], "B" if keys[0][1] == "A" else "A")
+    assert other not in keys
+    who = [("s", "A")] + keys[:20] + [other] + keys[20:] + [("s", "B")]
+
+    def load(who):
+        t = pq.read_table(p)
+        t = t.select([c for c in t.column_names if c not in ("session", "policy_label")])
+        if who:
+            t = t.append_column("session", pa.array([w[0] for w in who])).append_column("policy_label", pa.array([w[1] for w in who]))
+        pq.write_table(t, p)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            return F.V2Frames("roboarena_fail", "train", root=tmp, options=opts()), buf.getvalue()
+    fr, log = load(who)
+    assert sorted(fr.ep_start) == [0, 21, 46] and "44 episodes left out" in log and not fr.quality_problems
+    fr, log = load([("s", str(k)) for k in range(44)] + keys[:3])
+    assert len(fr.ep_start) == 44 and "41 of the 44" in fr.quality_problems[0] and "WARNING" in log
+    fr, _ = load(None)                                        # a store without the columns
+    assert len(fr.ep_start) == 47 and "44 of the 44" in fr.quality_problems[0]
 
 
 def bridge_v1_store(root: Path, eps: list[dict]):
@@ -884,15 +1243,15 @@ def test_bridge_ivy():
     finally:
         B.pack_episode = keep
     assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
-    # the mixes: 1/15 of Bridge's share; a mix without it, or a share of 0, gives it no draws
-    for mix, total in ((F.DEFAULT_MIX, 0.30), (F.FINISH_MIX, 0.80)):
-        assert abs(mix["bridge"] + mix["bridge_ivy"] - total) < 1e-9
-        assert abs(mix["bridge_ivy"] - total / 15) < 5e-4
+    # the mix: 1.5 of WidowX's 10 points; a mix without it, or a share of 0, gives it no draws
+    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.10) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.015
     make_store(v2, "droid", [eef_episode(40)])
     old = os.environ.pop("OPI_V2_MIX", None)
     try:
         with redirect_stdout(io.StringIO()):
-            m = build_mix("train", root=v2, bridge=False)
+            log = io.StringIO()
+            with redirect_stdout(log):
+                m = build_mix("train", root=v2, bridge=False)
             off = build_mix("train", root=v2, bridge=False, weights={**F.DEFAULT_MIX, "bridge": 0.30, "bridge_ivy": 0})
             os.environ["OPI_V2_MIX"] = "droid=1"
             env = build_mix("train", root=v2, bridge=False)
@@ -900,7 +1259,14 @@ def test_bridge_ivy():
         os.environ.pop("OPI_V2_MIX", None)
         if old is not None:
             os.environ["OPI_V2_MIX"] = old
-    assert abs(m.share["bridge_ivy"] - 0.02 / 0.21) < 0.01 and off.names == env.names == ["droid"], m.share
+    # a missing source: a loud warning, one line per group saying where its share goes. bridge_ivy and droid are all
+    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 68%
+    text = log.getvalue()
+    line = {x.strip().split(":")[0]: x for x in text.splitlines() if x.startswith("  ")}
+    assert "sources of the mix are missing under" in text and "sim_practice" not in text.split("missing under")[1].split("!!!")[0]
+    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "20.0% of the draws" in line["Bimanual"]
+    assert "fractal (no store)" in line["Google"] and "hydra" in line["Franka"] and line["Franka"].endswith("go to droid")
+    assert abs(m.share["bridge_ivy"] - 0.10 / 0.32) < 0.01 and off.names == env.names == ["droid"], m.share
     assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}
 
 
@@ -912,9 +1278,15 @@ def test_smoke():
     make_store(root, "droid", [eef_episode(30, frames=big(30, 100 * k)) for k in range(3)])
     make_store(root, "fractal", [eef_episode(30, robot="google_robot", fps=3.0, step=1, frames=big(30, 1000 + k))
                                  for k in range(2)])
-    make_store(root, "so100_v1", [episode(40, set_name="u/one", frames=big(40, 5000))])
+    make_store(root, "so100_v1", [episode(40, set_name="u/one", frames=big(40, 5000)),
+                                  episode(40, set_name="u/unsure", frames=big(40, 6000))])
+    import so100_calib as K
+    calib = root / "calib.json"
+    json.dump(dict(format=K.FORMAT, slots=[1], sets={"so100_v1/u/one": dict(verdict="keep"),
+                                                     "so100_v1/u/unsure": dict(verdict="unsure")}), open(calib, "w"))
     env = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_IDLE="1", OPI_V2_STATE_DROPOUT="0.5",
-               OPI_V2_VIDEO_SECONDS="0.8,1.6", OPI_V2_FUTURE_IMAGES="1", OPI_V2_SO100_RELATIVE="1", OPI_V2_LABELS="off")
+               OPI_V2_VIDEO_SECONDS="0.8,1.6", OPI_V2_FUTURE_IMAGES="1", OPI_V2_SO100_RELATIVE="1", OPI_V2_LABELS="off",
+               OPI_V2_SO100_CALIB=str(calib))
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
     argv, sys.argv = sys.argv, ["smoke_fixes.py", "--data", str(root), "--samples", "12"]
@@ -931,6 +1303,8 @@ def test_smoke():
                 os.environ[k] = v
     text = buf.getvalue()
     assert "smoke check passed" in text and "google_robot_fractal" in text and "FAIL" not in text, text
+    row = next(x.split() for x in text.splitlines() if x.startswith("so100_v1 ") and x.split()[1].isdigit())
+    assert row[1] == "1" and row[7] == "0" and row[8] == "1/1", row     # one episode left; unsure 1 set / 1 episode
     if os.environ.get("OPI_TEST_SHOW"):
         print(text)
 
@@ -955,8 +1329,10 @@ def test_frame_importance():
     assert FI.retain(d["score"][:5], d["tier"][:5], 0.2).sum() == 4
     ep = np.array([0, 0, 0, 0, 1, 1, 1, 2, 2])
     k = np.array([0, 1, 0, 0, 0, 0, 1, 0, 0], bool)
-    assert FI.snap_forward(ep, k).tolist() == [1, 1, 1, 1, 6, 6, 6, 7, 8]
+    assert FI.snap_forward(ep, k).tolist() == [1, 1, 2, 3, 6, 6, 6, 7, 8]          # nothing kept ahead: it stays
     assert FI.uniform_map(np.array([1, 0, 0, 1, 0, 0], bool)).tolist() == [0, 0, 0, 3, 3, 3]
+    assert FI.uniform_map(np.array([1, 0, 1, 0, 0, 0], bool), np.array([0, 0, 0, 0, 1, 1], bool)).tolist() == [0, 0, 2, 2, 4, 5]
+    assert FI.tail_rows(ep, 2).tolist() == [False, False, True, True, False, False, True, False, True]
     # a store, scored and read back
     tmp = Path(tempfile.mkdtemp(prefix="opi-fi-"))
     eps = [episode(60) for _ in range(4)] + [episode(40, split="val")]
@@ -968,15 +1344,18 @@ def test_frame_importance():
     keep, missing = fr.importance_keep(0.2)
     assert missing == 0 and len(keep) == len(fr) == 240
     per = np.bincount(fr.ep[keep])
-    assert (per >= 12).all() and (per <= 16).all(), per
+    assert (per >= 10).all() and (per <= 14).all(), per                   # 20% of the 52 rows before the last chunk
+    tail = fr.importance_tail()
+    assert tail.sum() == 4 * 8 and not (keep & tail).any()
     src = V2Source(fr)
     m, inf = src.importance_map(0.2, "snap")
     assert inf["pruned"] and abs(inf["kept"] - keep.mean()) < 1e-3
     for i in range(len(src)):
         j = int(m[i])
-        assert fr.ep[j] == fr.ep[i] and keep[j] and (j >= i or not keep[i:fr.ep_start[int(fr.ep[i])] + 60].any())
+        assert fr.ep[j] == fr.ep[i] and j >= i and (keep[j] or j == i), (i, j)
+        assert keep[j] or not keep[i:fr.ep_start[int(fr.ep[i])] + 60].any()
     mu, _ = src.importance_map(0.2, "uniform")
-    assert keep[mu].all() and len(np.unique(mu)) == keep.sum()
+    assert (mu[tail] == np.flatnonzero(tail)).all() and keep[mu[~tail]].all() and len(np.unique(mu[~tail])) == keep.sum()
     fr.role = "value"
     assert src.importance_map(0.2)[0] is None
     fr.role = "bc"
@@ -999,12 +1378,64 @@ def test_frame_importance():
         if name == "droid":
             assert (snap[a_:b_] == np.arange(a_, b_)).all()
         else:
-            rows = [mix.locate(int(i))[1] for i in snap[a_:b_]]
-            assert keep[rows].all()
+            rows = np.array([mix.locate(int(i))[1] for i in snap[a_:b_]])
+            own = np.array([mix.locate(int(i))[1] for i in range(a_, b_)])
+            assert (keep[rows] | (rows == own)).all() and keep[rows].mean() > 0.7
     b = FI.bench(n=100)
     est = FI.estimate(15e6, 55.0, b["seconds_per_row"], b["seconds_per_decode"], 8)
     print(f"  frame importance: {b['seconds_per_row'] * 1e6:.1f} us a row, {b['seconds_per_decode'] * 1e3:.2f} ms a "
           f"thumbnail; 15M rows (55 a episode) on 8 processes: {est['hours']} h", flush=True)
+
+
+def test_frame_importance_ends():
+    """FrameSkip leaves the end of an episode alone: with the change that made the old rule fail (a long
+    reach after the last interesting row), a pruned step draws the last row as often as a full step does
+    (1 in 45 here, not 1 in 4), and every row of the last chunk about once; rows before it still move to
+    kept rows. The failures of PRUNED_FAILURES are pruned like the successes; SOAR and the practice runs
+    are not. On Bridge the same rule holds (stages/02-base-vla/test_v2.py)."""
+    import frame_importance as FI
+    from v2_frames import PRUNED_FAILURES, V2Frames, V2Source
+    assert set(PRUNED_FAILURES) == {"droid_fail", "roboarena_fail", "armnetbench_fail"}
+    rng = np.random.default_rng(0)
+    T, E = 45, 40
+    x = np.zeros((E, T))
+    for k in range(E):                                       # the motion ends about 12 rows before the episode does
+        x[k, :T - 12] = np.cumsum(rng.random(T - 12) * 0.02)
+        x[k, T - 12:] = x[k, T - 13] + 0.0005 * np.arange(1, 13)
+    eps = []
+    for k in range(E):
+        g = np.where(np.arange(T) < 15 + k % 5, 1.0, 0.0)
+        s = np.c_[x[k], np.zeros((T, 5)), g]
+        eps.append(episode(T, s, np.c_[np.diff(s[:, :6], axis=0, append=s[-1:, :6]), g], robot="franka", fps=15.0, step=3))
+    tmp = Path(tempfile.mkdtemp(prefix="opi-ends-"))
+    kept = {}
+    for name in ("droid", "droid_fail", "roboarena_fail", "soar", "sim_practice"):
+        make_store(tmp, name, [dict(e, success=name in ("droid",)) for e in eps])
+        with redirect_stdout(io.StringIO()):
+            FI.score_v2_source(name, tmp, visual=False)
+            fr = V2Frames(name, "train", root=tmp, options=opts())
+        src = V2Source(fr)
+        for mode in ("snap", "uniform"):
+            m, info = src.importance_map(0.2, mode)
+            if name in ("soar", "sim_practice"):
+                assert m is None and info["why"] == "value only"
+                continue
+            draws = np.bincount(m, minlength=len(fr)).reshape(E, T)      # a full epoch of draws
+            assert draws[:, -1].mean() <= 1.01 and abs(info["last_row_draws"] - 1 / T) < 0.002, (name, mode, info)
+            assert (draws[:, -8:] == 1).all()                            # the last chunk: each row once, no pile-up
+            head = fr.frame < T - 8
+            assert (fr.frame[m[head]] < T - 8).all() and (m[head] != np.flatnonzero(head)).mean() > 0.4
+            if mode == "snap":
+                kept[name] = info["kept"]
+        if name == "droid":                                              # the paper's rule, as it was
+            sc = FI.read_scores(fr.dir / "meta" / FI.FILE)
+            keep, _ = FI.keep_rows(sc, fr.ep, fr.stored_row, 0.2)
+            old = np.bincount(FI.snap_forward(fr.ep, keep), minlength=len(fr)).reshape(E, T)[:, -1].sum() / len(fr)
+            assert old > 0.15, old
+    assert len(set(kept.values())) == 1, kept                            # the same rows, the same retention
+    # a short episode still has rows to keep: at most half of it is its end
+    ep = np.repeat([0, 1], [6, 40])
+    assert FI.tail_rows(ep, 8).sum() == 3 + 8
 
 
 def main():

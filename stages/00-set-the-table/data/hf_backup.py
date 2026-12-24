@@ -60,7 +60,8 @@ STATE_DIR = Path("~/.cache/open-pi-hf-sync").expanduser()
 STAGE_DIR = Path(os.environ.get("OPI_HF_STAGE", "~/open-pi-hf-stage")).expanduser()
 TOKEN_FILE = Path("~/.config/open-pi/hf_token").expanduser()
 USER = os.environ.get("OPI_HF_USER", "tarat122")
-SKIP_ALWAYS = (".cache/*", "*/.cache/*", "*.tmp", "*.incomplete", "*.lock", "*/__pycache__/*")
+# "*.tmp[0-9]*": a shard tar pack_v2.py or pack_wrist.py is still writing (<name>.tmp<pid>).
+SKIP_ALWAYS = (".cache/*", "*/.cache/*", "*.tmp", "*.tmp[0-9]*", "*.incomplete", "*.lock", "*/__pycache__/*")
 
 
 def script(name: str) -> str:
@@ -89,11 +90,12 @@ class Set:
     optional: bool = False         # may not exist yet; skipped quietly
     redact: tuple[str, ...] = ()   # JSON keys whose values the public copy replaces with "removed"
     base: str = ""                 # repo paths are relative to this folder (default: the data root)
-    own_card: bool = True          # False: the repository's README was written by hand; leave it
+    own_card: bool = True          # False: the repository's README is a file of the set (or written by hand)
+    repo_name: str = ""            # the repository's name, if not open-pi-<name>
 
     @property
     def repo(self) -> str:
-        return f"{USER}/open-pi-{self.name}"
+        return f"{USER}/{self.repo_name or 'open-pi-' + self.name}"
 
 
 WEB = ["aokvqa", "clevr", "ln", "sat", "vg", "visual7w", "vqav2", "vsr"]
@@ -113,6 +115,12 @@ YAM_LAYOUT = ("Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frame
               "half, each squeezed to 128 wide.")
 YAM_BUILT = (f"[`yam.py`]({GH}/blob/main/stages/06-v2-data/yam.py) and "
              f"[`yam_modal.py`]({GH}/blob/main/stages/06-v2-data/yam_modal.py).")
+PAIRED_TABLE = ("Frames are 256 × 256 JPEG at quality 90 on a 5 Hz grid (`frames/`, wrist views in `wrist/`). "
+                "`meta/episodes.parquet` has `success`, `partial_success`, `policy`, `pair` (the two halves share it), "
+                "`pair_by` (what the halves share: `same_policy`, `start`, `scene_task` or `scene_policy`) and `match_group` (the "
+                "scene, a number).")
+PAIRED_BUILT = (f"[`paired.py`]({GH}/blob/main/stages/06-v2-data/paired.py) and "
+                f"[`paired_modal.py`]({GH}/blob/main/stages/06-v2-data/paired_modal.py).")
 
 SETS: list[Set] = [
     Set("bridge-frames", False, "Bridge frames and robot states only (CC BY 4.0); the subtask labels are kept apart",
@@ -147,11 +155,13 @@ SETS: list[Set] = [
         optional=True),
     Set("v2-yam-abc", False, "its source is Apache-2.0", [Part("datasets/v2/yam_abc", exclude=["meta/plan.json"])], "apache-2.0",
         "open-π1: v2 robot store, two YAM arms, ABC-130k",
-        "About 55 hours of ABC-130k (two I2RT YAM arms), top and wrist cameras: episodes with subtask labels only, spread over "
-        "176 tasks. " + YAM_LAYOUT + " The source's 224 × 224 videos hold a wide picture between black bars; the bars are "
+        "About 900 hours of ABC-130k (two I2RT YAM arms), top and wrist cameras: up to 5 hours of each of its tasks (196 "
+        "after merging duplicates), episodes with subtask labels first (about 530 hours), then episodes without. " + YAM_LAYOUT + " The source's 224 × 224 videos hold a wide picture between black bars; the bars are "
         "cut and the picture resized. `meta/episodes.parquet` keeps the subtask labels (`subtask_rows`, `subtasks`) and "
         "`skip_rows`, the 5 Hz rows of the segments the annotators marked \"mistake\" (start and end pairs): the frames "
-        "are here, but our loader never draws a training chunk that touches one.",
+        "are here, but our loader never draws a training chunk that touches one. `has_subtasks` is false on the "
+        "unlabelled episodes: nobody marked the mistakes in those, so they are still in. In the labelled episodes "
+        "mistakes are about 6% of the time.",
         YAM_BUILT, "ABC-130k (XDOF, `xdof/ABC-130k`), Apache-2.0, read from the LeRobot copy `lerobot/abc_130k_v3_train`, "
         "which also has the subtask labels. Changes: a selection of episodes, 5 Hz, cropped and resized "
         "frames, new units. Please cite ABC-130k.", optional=True),
@@ -302,6 +312,35 @@ SETS: list[Set] = [
         "reasoning tables.",
         f"Step P13 ({script('p13_keyframes.py')}, {script('p13_label.py')}, {script('p13_check.py')}).",
         "Inputs include the steering labels (no licence), so private.", optional=True),
+    Set("reasoning-public", False, "our reasoning text (Apache-2.0) with Bridge references (CC BY 4.0) and ECoT points (MIT); no steering strings",
+        [Part("derived/reason_public")], "apache-2.0",
+        "open-π1: Bridge reasoning",
+        "The public export of the reasoning labels: one row per keyframe with the memory, task-level and "
+        "motion-level reasoning written by Qwen 3.5 397B, the filled points, and references to the Bridge frame.",
+        f"{script('reason_public.py')}, from the private `reasoning` set.",
+        "Text: Apache-2.0. Bridge references and instructions: CC BY 4.0. Points: ECoT (MIT). The card "
+        "(README.md, written by reason_public.py) has the full credits.",
+        optional=True, base="derived/reason_public", own_card=False, repo_name="open-pi-bridge-reasoning"),
+    Set("reasoning-v2", False, "our reasoning text (Apache-2.0) on DROID and Fractal episodes (CC BY 4.0)",
+        [Part("derived/reason-v2", include=[
+            "status-off.json", "*/chains.parquet", "*/chains.json", "*/keyframes.parquet",
+            "*/label-off/reasoning.parquet", "*/label-off/replies.jsonl", "*/label-off/quality.json",
+            "*/label-off/status.json", "*/label-off/expect.json"],
+            exclude=["code/*", "pilot*/*", "gripcheck/*", "*.log", "*.pid"])], "apache-2.0",
+        "open-π1: reasoning labels on the v2 robot sets",
+        "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID and "
+        "Fractal episodes of run v2, written by Qwen 3.5 397B without coordinate hints: per source the chosen "
+        "chains, the keyframes with their gripper and motion hints, the checked replies and `reasoning.parquet` "
+        "(one row per keyframe), with `quality.json`. Frames are referenced by their place in the v2 packed store.",
+        f"{script('reason_v2.py')} (docs/reasoning.md, section 7).",
+        "Text: Apache-2.0 (written by Qwen 3.5 397B, Apache-2.0). Instructions: DROID (Khazatsky et al., 2024) "
+        "and Fractal / RT-1 (Brohan et al., 2022, through Open X-Embodiment), both CC BY 4.0.", optional=True),
+    Set("reasoning-v2-runs", True, "labelling logs and pilots, kept private (raw attempts, error texts)",
+        [Part("derived/reason-v2", exclude=["code/*", "gripcheck/*", "*.log", "*.pid"])], "other",
+        "open-π1: reasoning v2 runs (private)",
+        "Everything of `derived/reason-v2`: every attempt, the pilot runs and their contact sheets.",
+        f"{script('reason_v2.py')}.",
+        "As `reasoning-v2`; private because the raw attempts keep endpoint error texts.", optional=True),
     Set("sim", True, "renders of simulator assets treated as non-commercial",
         [Part("datasets/sim_rollouts"), Part("datasets/sim_value_holdout")], "other",
         "open-π1: simulator rollouts (private)",
@@ -313,6 +352,123 @@ SETS: list[Set] = [
         "open-π1: Bridge object data (private)", "Object data for Bridge frames.",
         f"See [docs/data.md]({DATA_DOC}).", "Bridge frames: CC BY 4.0.", optional=True),
 ]
+
+
+# ---------- v2 robot stores (stages/06-v2-data) ----------
+V2_CODE = f"{GH}/blob/main/stages/06-v2-data"
+V2_EXCLUDE = ["meta/plan.json"]        # the packing plan: box paths, rebuilt by pack_v2.py
+
+
+def v2_store(name: str, licence: str, title: str, what: str, credits: str) -> Set:
+    """A packed v2 store (datasets/v2/<name>), public: its source allows redistribution with credit."""
+    return Set(f"v2-{name.replace('_', '-')}", False, f"its source's licence ({licence}) allows redistribution with credit",
+               [Part(f"datasets/v2/{name}", exclude=V2_EXCLUDE)], licence, f"open-π1: v2 robot store, {title}",
+               what + " Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frames/`), with state and action in "
+               "the shared 7 slots, the JPEG offsets and pixel spread (`data/`), the episode table, layout and "
+               "normalisation statistics (`meta/`), the per-shard build reports (`reports/`) and, once packed, the wrist "
+               "sidecar (`wrist/`: the wrist camera at the same size and quality, one row per data row; [`pack_wrist.py`]"
+               f"({V2_CODE}/pack_wrist.py)).",
+               f"[`pack_v2.py`]({V2_CODE}/pack_v2.py) with the rules of [`tier1.py`]({V2_CODE}/tier1.py), then "
+               f"[`stats_v2.py`]({V2_CODE}/stats_v2.py).", credits, optional=True)
+
+
+SETS += [
+    v2_store("molmoact_household", "apache-2.0", "MolmoAct Household",
+             "Ai2's MolmoAct Household set (single Franka arm in homes), every episode, the operator's task first and "
+             "Ai2's per-episode annotation as a second phrasing.",
+             "MolmoAct Dataset (Ai2; Lee, Duan, Fang et al., 2025, arXiv 2508.07917), CC BY 4.0, read from the Apache-2.0 "
+             "copy `allenai/MolmoAct2-MolmoAct-Dataset-Household`. Please cite MolmoAct."),
+    v2_store("molmoact_tabletop", "apache-2.0", "MolmoAct Tabletop",
+             "Ai2's MolmoAct Tabletop set (single Franka arm), every episode.",
+             "MolmoAct Dataset (Ai2; Lee, Duan, Fang et al., 2025, arXiv 2508.07917), CC BY 4.0, read from the Apache-2.0 "
+             "copy `allenai/MolmoAct2-MolmoAct-Dataset-Tabletop`. Please cite MolmoAct."),
+    v2_store("fmb", "cc-by-4.0", "FMB multi-stage pick and insert",
+             "The multi-stage clips of FMB (a Franka picks an object and inserts it into a board); the insert-only "
+             "clips are left out.",
+             "FMB (Luo, Xu, Liu, Tan, Lin, Wu, Abbeel, Levine, 2024, arXiv 2401.08553), CC BY 4.0, read from the Open "
+             "X-Embodiment copy `IPEC-COMMUNITY/fmb_dataset_lerobot`. Please cite FMB."),
+    v2_store("hydra", "mit", "Stanford Hydra",
+             "Stanford HYDRA's 570 long kitchen episodes (coffee, dishes, toast) on a Franka.",
+             "HYDRA (Belkhale, Cui, Sadigh, 2023, arXiv 2306.17237), MIT, read from "
+             "`IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`. Please cite HYDRA."),
+    v2_store("armnetbench", "apache-2.0", "ArmnetBench wins (SO-101)",
+             "The episodes of ArmnetBench v0.1 that human evaluators judged successful: teleoperation and successful "
+             "policy rollouts on SO-101 arms.",
+             "ArmnetBench v0.1 (armnet.dev, `armnet/armnetbench_v01_lerobot_so101`), Apache-2.0."),
+    v2_store("armnetbench_fail", "apache-2.0", "ArmnetBench failures (SO-101, value only)",
+             "The ArmnetBench v0.1 policy rollouts that human evaluators judged failed, for the value expert only.",
+             "ArmnetBench v0.1 (armnet.dev, `armnet/armnetbench_v01_lerobot_so101`), Apache-2.0."),
+    v2_store("roboarena_fail", "mit", "RoboArena failures (DROID platform, value only)",
+             "RoboArena policy rollouts that the evaluator scored as failed (binary success 0), for the value expert "
+             "only. Only the instruction, binary and partial success, preference, duration and policy name are kept "
+             "of the session metadata; evaluator names, locations, timestamps and feedback are dropped.",
+             "RoboArena (Atreya, Pertsch et al., 2025, arXiv 2506.18123), snapshot of 17 July 2026 "
+             "(`RoboArena/DataDump_07-17-2026`), MIT. Please cite RoboArena."),
+    Set("v2-robocolosseum", False, "its source is Apache-2.0",
+        [Part("datasets/v2/robocolosseum_franka", exclude=["meta/plan.json"]),
+         Part("datasets/v2/robocolosseum_yam", exclude=["meta/plan.json"])], "apache-2.0",
+        "open-π1: v2 value stores, RoboColosseum wins and failures in pairs",
+        "Real rollouts of open-weight robot policies from RoboColosseum's open track, as pairs of one success and one "
+        "failure of the same scene, most from the same start with the same instruction: `robocolosseum_franka` (one "
+        "Franka arm on DROID's platform) and `robocolosseum_yam` (two I2RT YAM arms). For training a value "
+        "function: half of the episodes are failures, so do not imitate them blindly. " + PAIRED_TABLE +
+        " Franka: 7 numbers, the pose in metres and radians and the gripper (1 = open); the action is the measured change of the pose "
+        "over 0.2 s. YAM: 14 numbers, the left arm in 0-6 and the right in 7-13, each six joints in degrees and a "
+        "gripper in 0 ... 100 (100 = open); the action is the absolute joint target, and `wrist/` holds the left arm's "
+        "view in the left half of the image and the right arm's in the right half.",
+        PAIRED_BUILT, "RoboColosseum 25K (Nguyen, Wang et al., 'RoboColosseum: Evaluating Physical Intelligence at Scale "
+        "In-The-Wild', arXiv 2611.02497), Apache-2.0, read from `RoboColosseum/RoboColosseum-25K`. Changes: a "
+        "selection of trials (none driven by a commercial language model, no failure scored above 0.75), 5 Hz, "
+        "resized frames, new units; evaluator ids, notes, sites and times are dropped and scene labels are numbers. "
+        "Please cite RoboColosseum.", optional=True),
+    Set("v2-roboarena-paired", False, "its source is MIT", [Part("datasets/v2/roboarena_paired", exclude=["meta/plan.json"])], "mit",
+        "open-π1: v2 value store, RoboArena wins and failures in pairs",
+        "RoboArena policy rollouts on DROID's Franka platform, as pairs of one success and one failure of the same lab "
+        "and day, most from the same session: same start, same instruction, another policy. For training a value "
+        "function: half of the episodes are failures, so do not imitate them blindly. " + PAIRED_TABLE +
+        " 7 numbers: the pose in metres and radians and the gripper (1 = open); the action is the measured change of the pose over 0.2 s. "
+        "44 failures whose video shows the task done are left out.",
+        PAIRED_BUILT, "RoboArena (Atreya, Pertsch et al., 2025, arXiv 2506.18123), snapshot of 17 July 2026 "
+        "(`RoboArena/DataDump_07-17-2026`), MIT. Evaluator names, locations, timestamps and feedback are dropped. Please "
+        "cite RoboArena.", optional=True),
+    Set("v2-so100-relabels", False, "Ai2's annotations are Apache-2.0; the table holds only episode keys and text",
+        [Part("datasets/v2/so100_v1/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"]),
+         Part("datasets/v2/so100_v2/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"])],
+        "apache-2.0", "open-π1: SO-100/101 community episode tables with Ai2's relabels",
+        "The episode tables of our packed community SO-100/101 stores after relabelling (`episodes.parquet`), the "
+        "tables before it (`episodes.orig.parquet`) and the counts (`relabel.json`). Text and episode keys only; "
+        "the frames are not here.",
+        f"[`relabel_so100.py`]({V2_CODE}/relabel_so100.py).",
+        "Instructions from `allenai/MolmoAct2-SO100_101-Dataset` (Apache-2.0); the episodes come from the community "
+        "sets of `HuggingFaceVLA/community_dataset_v1` and `_v2`, each under its own repository's licence "
+        "(apache-2.0 for every set we keep).", optional=True),
+]
+
+
+def v2_wrist(name: str, licence: str, title: str, credits: str) -> Set:
+    """The wrist sidecar alone of a v2 store whose frames sit elsewhere (wrist/, meta/wrist.json and the
+    wrist build reports); the Tier-1 stores above carry their sidecar in their own set."""
+    return Set(f"v2-{name.replace('_', '-')}-wrist", False, f"its source's licence ({licence}) allows redistribution with credit",
+               [Part(f"datasets/v2/{name}", include=["wrist/*", "meta/wrist.json", "reports/wrist-*"])], licence,
+               f"open-π1: v2 wrist sidecar, {title}",
+               "The wrist-camera sidecar of our packed store: `wrist/shard-XXXX.tar` (256 × 256 JPEG at quality 90, "
+               "the main frames' settings) and `wrist/shard-XXXX.parquet` (episode, row, wrist_offset, wrist_size, "
+               "wrist_std; offset -1 where an episode has no wrist frame), one row per row of the store's "
+               "`data/shard-XXXX.parquet`, with the coverage summary (`meta/wrist.json`) and build reports.",
+               f"[`pack_wrist.py`]({V2_CODE}/pack_wrist.py).", credits, optional=True)
+
+
+SETS += [
+    v2_wrist("taco_play", "cc-by-4.0", "Taco Play (rgb_gripper)",
+             "TACO-RL / Taco Play (Rosete-Beas, Mees, Kalweit, Boedecker, Burgard, 2022, arXiv 2210.01911), CC BY 4.0, "
+             "read from `IPEC-COMMUNITY/taco_play_lerobot`. Please cite TACO-RL."),
+    v2_wrist("so100_v1", "apache-2.0", "SO-100/101 community sets v1",
+             "Community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v1`, each under its own repository's "
+             "licence (apache-2.0 for every set we keep); the wrist view only for the sets `so100_wrist.csv` lists."),
+    v2_wrist("so100_v2", "apache-2.0", "SO-100/101 community sets v2",
+             "Community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v2`, each under its own repository's "
+             "licence (apache-2.0 for every set we keep); the wrist view only for the sets `so100_wrist.csv` lists."),
+]
 BY_NAME = {s.name: s for s in SETS}
 # Files no set holds, on purpose: model weights (on the Hub at pinned revisions), the group-F raw
 # downloads (about 100 GB, more than the private limit allows; on the Hub at pinned revisions), the empty
@@ -320,8 +476,13 @@ BY_NAME = {s.name: s for s in SETS}
 # storage; on the Hub at the pinned revisions in raw/image_text/manifest.json), and download caches.
 # SOAR's data has no stated licence: we never redistribute it, raw or packed (stages/06-v2-data/sources.py,
 # redistribute=False). A future set for datasets/v2 must exclude soar_fail/* too.
-NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*",
-                 "datasets/v2/agibot/*"]  # soar, agibot: never redistributed (agibot: non-commercial, and larger than the private quota)
+NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*",  # soar: never redistributed
+                 # Human video: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, and the private Hub quota has no
+                 # room for EgoDex's store, so it stays on the packing volume and the box. human_modal.py makes it again.
+                 "raw/v2/ssv2/*", "datasets/v2/ssv2/*", "datasets/v2/egodex/*",
+                 "raw/v2/epic_kitchens/*", "datasets/v2/epic_kitchens/*", "raw/v2/holoassist/*", "datasets/v2/holoassist/*",
+                 # agibot: non-commercial, share alike, and larger than the private quota; bimanual_modal.py makes it again
+                 "datasets/v2/agibot/*"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -508,6 +669,8 @@ TEXT_EXT = {".json", ".jsonl", ".csv", ".txt", ".md", ".yaml", ".yml", ".tsv", "
 
 
 def scan_text(text: str, pats) -> list[tuple[str, int]]:
+    # Our own Hub links (huggingface.co/[datasets/]<USER>/...) are public by design: mask them first.
+    text = re.sub(r"(huggingface\.co/(?:datasets/|models/)?)" + re.escape(USER) + r"/", r"\1HUB_USER/", text)
     return [(label, i) for label, i, p in pats if p.search(text)]
 
 
@@ -670,7 +833,8 @@ def cmd_sync(api, sets, root, args):
 def verify_set(api, s: Set, root: Path) -> dict:
     loc = local_files(s, root)
     rem = remote_files(api, s) or {}
-    rem = {k: v for k, v in rem.items() if k not in ("README.md", ".gitattributes")}
+    # A set whose README is one of its own files (own_card False) counts it like any other file.
+    rem = {k: v for k, v in rem.items() if k != ".gitattributes" and (k != "README.md" or not s.own_card)}
     missing = sorted(set(loc) - set(rem))
     extra = sorted(set(rem) - set(loc))
     wrong = sorted(r for r in set(loc) & set(rem) if hub_size(s, root, r, loc[r][0]) != rem[r])

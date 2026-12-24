@@ -82,7 +82,8 @@ def say(*a):
 
 def env(**extra) -> dict:
     e = dict(os.environ, OPI_DATA=OPI_DATA, HF_HOME=HF_HOME, HF_XET_CACHE=f"{WORK}/xet-cache",
-             PYTHONPATH=f"{REPO}/stages/06-v2-data", OPI_SET_CURRENT="0", PYTHONWARNINGS="ignore")
+             PYTHONPATH=f"{REPO}/stages/06-v2-data", OPI_SET_CURRENT="0", PYTHONWARNINGS="ignore",
+             OPI_V2_RESEARCH_UNFILTERED="1")          # a one-shard slice has no filter lists; never a main run
     e.update(extra)
     return e
 
@@ -160,7 +161,7 @@ def smoke_root() -> str:
 def smoke_cmd(run_id: str, *extra: str) -> list[str]:
     """The tiny model on the real slice: every v2 path, small and fast (train.py --smoke)."""
     return [VENV, TRAIN, "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", "qwen3", "--run-id", run_id,
-            "--data-root", smoke_root(), "--v2-data", "v2_frames:source", "--fast-dir", FAST_DIR,
+            "--data-root", smoke_root(), "--v2-data", "v2_frames:source", "--allow-mix-drift", "--fast-dir", FAST_DIR,
             "--video-encoder", "wan", "--out", f"{WORK}/runs/{run_id}", "--page-out", f"{WORK}/page", *extra]
 
 
@@ -211,7 +212,7 @@ def latents_remote(n: int = 512) -> str:
 def run_cmd(run_id: str, steps: int, *extra: str) -> list[str]:
     """V2.md section 6b's pilot command on 2 GPUs: random 4B weights, the slice, micro-batch 32."""
     return [VENV, TRAIN, "--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--gpus", "2", "--micro-batch", "32",
-            "--init", "none", "--run-id", run_id, "--data-root", OPI_DATA, "--v2-data", "v2_frames:source",
+            "--init", "none", "--run-id", run_id, "--data-root", OPI_DATA, "--v2-data", "v2_frames:source", "--allow-mix-drift",
             "--fast-dir", FAST_DIR, "--steps", str(steps), "--log-every", "1", "--val-every", "0",
             "--ckpt-every-min", "100000", "--no-publish", "--out", f"{WORK}/runs/{run_id}",
             "--page-out", f"{WORK}/page", *extra]

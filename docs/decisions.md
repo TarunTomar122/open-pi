@@ -397,11 +397,14 @@ A test-time switch measures how much the trained model relies on a piece. It doe
 | SO-100 and SO-101 | LeRobot community datasets |
 | Optional | Taco Play, BC-Z, Language-Table |
 
-- **Licences.** Only permissive licences. We skip sets under non-commercial or no-derivatives terms: AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS, and the non-commercial parts of RH20T. The code stays Apache-2.0 and the weights stay fully open. A separate research-only model on non-commercial data is only a later option.
-- **Still to check:** the licences of SOAR, Taco Play, SSv2 and each Open X-Embodiment subset. ShareRobot states no licence, so it stays out.
+- **Licences** (the rule of 21 Dec; changed below). Only permissive licences. We skip sets under non-commercial or no-derivatives terms: AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS, and the non-commercial parts of RH20T. The code stays Apache-2.0, and the weights were to stay open. A separate research-only model on non-commercial data was only a later option.
+- **Changed on 24 Dec 2026.** The mix below includes sets this rule left out. Three of its sources are not under permissive licences: AgiBot World (non-commercial), EgoDex (non-commercial, no derivatives) and EPIC-KITCHENS-100 (CC BY-NC 4.0). Something-Something v2 stays out, because its licence forbids public weights. On 24 December the user approved training on non-commercial sets as long as their data stays private, raw and packed. Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset (data.md, section 9.1).
+- **Still to check:** the licences of SOAR, Taco Play and each Open X-Embodiment subset. ShareRobot states no licence, so it stays out.
 - **The Google robot.** Fractal in training means the Google robot is no longer unseen in v2. Its SimplerEnv tasks become a second benchmark (section 16), and v1 keeps the never-trained-on test. Section 2 rejected Fractal as a way to raise the WidowX score; v2 takes it for breadth, not for that.
 
-**The mix.** We weight each task-robot pair by n^0.43, where n is its number of samples, as π0 does; Bridge has a guaranteed share and every source has a cap [ours for the share and caps; open]. We train on the mix, then finish Bridge-heavy, about 80% Bridge and SOAR.
+**The mix** (changed on 24 Dec 2026). Fixed shares by group, with no main robot: Franka 22%, Google robot 14%, WidowX 10%, SO-100/101 12%, two-arm robots 20%, human video without actions 10%, and a value pool of real failures and paired wins and failures 12% [the user's decision; the table is in stages/02-base-vla/V2.md, section 5f]. The run ends with a cool-down over its last 12%, while the learning rates fall: the demonstrations rise from 78 to 93% of the draws, every robot by the same factor, the value pool falls to 4% and human video to 3%. No robot is favoured at the end.
+
+*What it replaces.* The plan of 21 Dec weighted each task-robot pair by n^0.43, as π0 does, with a guaranteed share for Bridge, and ended with most of the draws on Bridge and SOAR. We dropped that ending because v2 is meant for several robots, and an ending on one arm would pull it back to that arm.
 
 **The evidence.** RoboVLMs (arXiv 2412.14058) studied cross-embodiment data for VLAs. Octo reports 43% with Bridge only against 83% with its mix. DROID co-training reports +22% in distribution and +17% out of distribution.
 
@@ -411,7 +414,7 @@ A test-time switch measures how much the trained model relies on a piece. It doe
 
 **The simulator assets** (decided 21 Dec 2026). The ManiSkill Bridge assets carry conflicting licence statements, and we treat them as non-commercial (data.md, section 9.3). We keep the original assets and train only on the rollouts we record with them: the practice runs for the value expert and the simulator long demos (section 15). The user judged this fine. The rollouts are our own recordings of our own policies, and they include none of the asset files. We never publish or redistribute the mesh or texture files. The model card says that part of the training data is renders of simulator assets whose licence may be non-commercial, and explains why we judge this acceptable.
 
-**What this cannot settle yet.** The caps and the Bridge share; how many camera slots v2 uses (DROID has three cameras, Bridge's plan uses one); whether 1.7 TB of DROID fits the storage we have, or only a subset; and whether the broad mix helps the WidowX tests or only the breadth.
+**What this cannot settle yet.** How many camera slots v2 uses (DROID has three cameras, Bridge's plan uses one); whether 1.7 TB of DROID fits the storage we have, or only a subset; and whether the broad mix helps the WidowX tests or only the breadth.
 
 ## 15. Simulator long demos (v2) (21 Dec 2026)
 

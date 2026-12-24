@@ -128,7 +128,9 @@ def content_words(text: str) -> set:
 # ---------- Validation ----------
 def validate(reply: dict, expect: dict) -> list[str]:
     """Every problem with a parsed reply, as short sentences the model can act on (empty = valid).
-    expect: {"task_ids": [...], "motion_ids": [...], "episodes": n, "names": [hint names]}."""
+    expect: {"task_ids": [...], "motion_ids": [...], "episodes": n, "names": [hint names]}, and optionally
+    "plan_range": (lo, hi) for a plan of lo..hi steps instead of one per episode, and "ordered": True when
+    the steps must be done in plan order (run v2's one-episode chains)."""
     err = []
     names = [norm_name(n) for n in reply.get("objects", [])]
     known = set(names) | {"gripper"}
@@ -140,7 +142,12 @@ def validate(reply: dict, expect: dict) -> list[str]:
     if over(words(reply.get("chain_task", "")), "chain_task") or not reply.get("chain_task", "").strip():
         err.append(f"chain_task: 1-{LIMITS['chain_task']} words")
     plan = reply.get("plan", [])
-    if len(plan) != expect["episodes"]:
+    if expect.get("plan_range"):
+        lo, hi = expect["plan_range"]
+        if not lo <= len(plan) <= hi:
+            err.append(f"plan: need {lo} to {hi} steps" + ("; merge the smallest neighbouring steps into one"
+                                                           if len(plan) > hi else ""))
+    elif len(plan) != expect["episodes"]:
         err.append(f"plan: need exactly one step per episode, {expect['episodes']} in all")
     for t in plan:
         if not t.strip() or "{" in t or re.search(r"\d", t) or over(words(t), "plan_step"):
@@ -168,7 +175,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
             if norm_name(m) not in known:
                 err.append(f"{where}: {{{m}}} is not in the objects list")
 
-    prev_done, older_done, first = None, None, True
+    prev_done, older_done, first, out_of_order = None, None, True, []
     for s in reply.get("task_steps", []):
         sid = s.get("id")
         eff = s.get("effort")
@@ -177,7 +184,9 @@ def validate(reply: dict, expect: dict) -> list[str]:
         first = False
         check_text(f"{sid} think", s.get("think", ""), "think_high" if eff == "high" else "think_low")
         sub = s.get("subtask", "")
-        if "{" in sub or re.search(r"\d", sub) or not sub.strip() or over(words(sub), "subtask"):
+        # A subtask copied from the plan (normalise does this) may be as long as a plan step.
+        longest = "plan_step" if norm_step(sub) in [norm_step(t) for t in plan] else "subtask"
+        if "{" in sub or re.search(r"\d", sub) or not sub.strip() or over(words(sub), longest):
             err.append(f"{sid} subtask: 1-{LIMITS['subtask']} words, no braces, no digits")
         mem = s.get("memory", {})
         ev = mem.get("event", "")
@@ -187,6 +196,8 @@ def validate(reply: dict, expect: dict) -> list[str]:
         if len(done) != len(plan) or not all(isinstance(d, bool) for d in done):
             err.append(f"{sid} memory done: need one true or false for each of the {len(plan)} plan steps")
             done = (list(done) + [False] * len(plan))[:len(plan)]
+        elif expect.get("ordered") and any(d and not all(done[:i]) for i, d in enumerate(done)):
+            out_of_order.append(sid)
         objs = mem.get("objects", [])
         if len(objs) > LIMITS["objects"]:
             err.append(f"{sid} memory objects: at most {LIMITS['objects']} lines")
@@ -215,19 +226,30 @@ def validate(reply: dict, expect: dict) -> list[str]:
                 err.append(f"{sid}: the subtask {sub!r} shares no object or verb with any open plan step")
         elif s_norm != DONE_SUBTASK:
             err.append(f"{sid}: every plan step is done, so the subtask must be {DONE_SUBTASK!r}")
+    if out_of_order:
+        err.append(f"memory done at {', '.join(out_of_order[:3])}" + (f" and {len(out_of_order) - 3} more task steps"
+                   if len(out_of_order) > 3 else "") + ": the plan steps must be done in plan order (a step is true "
+                   "only when every earlier step is true). If the video does a later step first, reorder the plan "
+                   "so its steps follow the order the video shows, and tick them off in that order")
     for s in reply.get("motion_steps", []):
         check_text(f"{s.get('id')} motion", s.get("motion", ""), "motion")
     return err
 
 
-def normalise(reply: dict) -> list[str]:
-    """Fix, in place, the two subtask slips that have one right answer, and return what changed:
-    "done" while a plan step is still open becomes the first open step; any other subtask once
-    every step is done becomes "done"."""
+def normalise(reply: dict, later_episodes: bool = True) -> list[str]:
+    """Fix, in place, the slips that have one right answer, and return what changed: a "done" list
+    that stops before the plan steps of later episodes gets false for each of them (the plan has one
+    step per episode, so they have not begun); "done" while a plan step is still open becomes the
+    first open step; any other subtask once every step is done becomes "done". later_episodes=False
+    (run v2, one episode with a plan of several steps) skips the first fix."""
     fixes = []
     plan = reply.get("plan") or []
     for s in reply.get("task_steps", []):
         done = (s.get("memory") or {}).get("done")
+        episode = re.match(r"e(\d+)f", str(s.get("id")))
+        if later_episodes and isinstance(done, list) and episode and int(episode[1]) <= len(done) < len(plan):
+            done.extend([False] * (len(plan) - len(done)))
+            fixes.append(f"{s.get('id')}: later episodes' plan steps -> not done")
         if not isinstance(done, list) or len(done) != len(plan) or not plan:
             continue
         sub = norm_step(s.get("subtask", ""))

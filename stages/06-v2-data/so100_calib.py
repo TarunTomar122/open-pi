@@ -111,13 +111,23 @@ def decide(sets: dict[str, dict], reference: int | None = None, min_corr: float 
     return reference, out
 
 
-def load_flips(path: str | Path) -> dict[str, list[int]]:
-    """{stats key: slots to turn over} from a verdict file (only the sets marked flip)."""
+def _read(path: str | Path) -> dict:
     d = json.load(open(path))
     if d.get("format") != FORMAT:
         raise ValueError(f"{path}: not a so100_calib.py verdict file")
+    return d
+
+
+def load_flips(path: str | Path) -> dict[str, list[int]]:
+    """{stats key: slots to turn over} from a verdict file (only the sets marked flip)."""
+    d = _read(path)
     slots = list(d.get("slots", SLOTS))
     return {k: slots for k, v in d["sets"].items() if v["verdict"] == "flip"}
+
+
+def load_verdicts(path: str | Path) -> dict[str, str]:
+    """{stats key: keep | flip | unsure} for every set in a verdict file."""
+    return {k: v["verdict"] for k, v in _read(path)["sets"].items()}
 
 
 def summary(reference: int, sets: dict[str, dict], min_corr: float) -> str:
@@ -192,7 +202,8 @@ def main():
     Path(a.out).expanduser().parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).expanduser().write_text(json.dumps(doc, indent=1) + "\n")
     print(summary(ref, out, a.min_corr))
-    print(f"wrote {a.out}; use it with OPI_V2_SO100_CALIB={a.out}")
+    print(f"wrote {a.out}; use it with OPI_V2_SO100_CALIB={a.out} (its unsure sets are then left out; "
+          "OPI_V2_SO100_UNSURE=keep keeps them)")
 
 
 if __name__ == "__main__":

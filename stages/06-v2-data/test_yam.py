@@ -15,6 +15,8 @@ Run from the repo root:
   filters         filter_v2.py and frame_importance.py read both arms and both grippers
   tasks           merged task strings, the per-episode instruction
   mistakes        subtask labels to rows; no drawn chunk touches a mistake, whose rows stay in the episode
+  cap pick        5 hours a task: labelled episodes first, unlabelled ones fill up
+  unlabelled      OPI_V2_UNLABELLED drops or down-weights the episodes without subtask labels
   picks           hours per task, even spacing, whole files
   pack            a made-up LeRobot video and table through yam.pack_episode, pack_shard, finalize, the statistics
                   and the loader
@@ -47,7 +49,7 @@ from sources import SOURCES, arm_slots, gripper_slots  # noqa: E402
 from test_v2_fixes import FakeMulti, calib_store, eef_episode, episode, jpeg, make_store  # noqa: E402
 
 REPO = HERE.parent.parent
-BEFORE = "05f1a54"
+BEFORE = "07b269b"          # v2 just before the two-arm branch was merged
 ARM = [k for k in range(14) if k % 7 != 6]
 
 
@@ -188,6 +190,22 @@ def test_filters():
     x = base.copy()
     x[20:, 12] += 90
     assert F.spike_values(x, x, True).shape == (n - 1, 12) and np.abs(F.spike_values(x, x, True)).max() > 80
+    # a fast motion the arm follows is no spike, a jump of the command alone is
+    rng = np.random.default_rng(0)
+    s = np.cumsum(rng.normal(0, 1, (60, 14)), 0)
+    s[30:, 9] += 80
+    a = np.r_[s[1:], s[-1:]]
+    assert not F.unfollowed(s, a)[29, 7] and np.abs(np.diff(a[:, 9]))[28] > 70 and not F.unfollowed(s, a)[28, 7]
+    a[45, 3] += 80
+    u = F.unfollowed(s, a)
+    assert u.shape == (59, 12) and u[44, 3] and not u[-2:].any()
+    eps = [yam_episode(*walk(80, i)) for i in range(12)]
+    eps[2]["state"][40:, 9] += 80                                # a real, fast motion of the right arm
+    eps[2]["action"][39:, 9] += 80
+    eps[3]["action"][40, 9] += 80                                # a glitch
+    root = yam_store(eps)
+    rows = {r["episode"]: r["reasons"] for r in quiet(F.run_source, root / "yam_abc", 1)}
+    assert "action_spike" in str(rows[3]) and all("action_spike" not in str(v) for k, v in rows.items() if k != 3), rows
     # FrameSkip: closing the right gripper alone is a transition
     a = np.zeros((60, 14))
     a[:, 0] = np.linspace(0, 0.3, 60)
@@ -241,6 +259,46 @@ def test_picks():
     assert {e["task"] for e in p} == {"a", "b"} and abs(len(p) - 20) <= 1        # c is mostly a mistake
     q = Y.pick_files(eps[:100], 2.0)
     assert len(q) == 20 and len({e["video"] for e in q}) == 5
+
+
+def test_cap_pick():
+    """pick_cap: labelled first, then unlabelled, never over the cap, what is packed already counts."""
+    ep = lambda i, task, lab, skip=(): dict(episode_index=i, task=task, length=54000, skip_rows=list(skip), labelled=lab)   # 0.5 h
+    eps = ([ep(i, "big", i % 2 == 0) for i in range(100)] + [ep(100 + i, "mixed", i < 4) for i in range(20)]
+           + [ep(200, "small", False), ep(201, "bad", True, (0, 8000)), ep(202, "full", True)])
+    p = Y.pick_cap(eps, {"mixed": 1.2, "full": 5.0}, 5.0)
+    by = lambda t: [e for e in p if e["task"] == t]
+    assert len(by("big")) == 10 and all(e["labelled"] for e in by("big"))
+    assert len(by("mixed")) == 7 and sum(e["labelled"] for e in by("mixed")) == 4       # 1.2 + 3.5 h
+    assert len(by("small")) == 1 and not by("bad") and not by("full")
+    assert [e["episode_index"] for e in p] == sorted(e["episode_index"] for e in p)
+
+
+def test_unlabelled():
+    """OPI_V2_UNLABELLED: off by default; 0 leaves the marked episodes out; a share keeps TD partners."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from v2_frames import V2Source
+    root = walk_store(41, 80)
+    f = root / "yam_abc" / "meta" / "episodes.parquet"
+    t = pq.read_table(f)
+    pq.write_table(t.append_column("has_subtasks", pa.array([i % 2 == 0 for i in range(41)])), f)
+    assert frames_of(root).sample_rows is None                             # the default uses every row
+    none, half = frames_of(root, unlabelled=0.0), frames_of(root, unlabelled=0.5)
+    assert set((none.ep[none.sample_rows] % 2).tolist()) == {0} and len(none.sample_rows) == 20 * 80
+    odd = half.ep[half.sample_rows] % 2 == 1
+    assert (~odd).sum() == 20 * 80 and 0.35 < odd.sum() / (20 * 80) < 0.65, odd.sum()
+    assert np.array_equal(half.sample_rows, frames_of(root, unlabelled=0.5).sample_rows)
+    src = V2Source(half)
+    for k in range(0, len(src), 5):
+        i = src.row(k)
+        assert (src.partner(k) >= 0) == (half.frame[i] + 4 < half.row_len[i])
+    os.environ["OPI_V2_UNLABELLED"] = "0.25"
+    try:
+        assert LoadOptions.from_env().unlabelled == 0.25
+    finally:
+        os.environ.pop("OPI_V2_UNLABELLED")
+    assert LoadOptions.from_env().unlabelled == 1.0
 
 
 def write_video(path: Path, frames):
