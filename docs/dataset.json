@@ -1,11 +1,958 @@
 {
- "generated": "23 Dec 2026",
- "robots": [
-  "WidowX",
-  "Franka",
-  "Google robot",
-  "SO-100/101"
+ "generated": "24 Dec 2026",
+ "note": "sources, groups and totals describe the final v2 stack. Everything under analysis_23_dec, and every other key, was computed on the earlier stack of 16 sets and four robots.",
+ "totals": {
+  "episodes": 698471,
+  "hours": 3398.1,
+  "sources": 27,
+  "robot_types": 7,
+  "demo_hours": 2981.5,
+  "human_video_hours": 279.9,
+  "judge_hours": 136.7
+ },
+ "weights_licence": "to be decided; trained partly on non-commercial data, listed per dataset",
+ "google_paraphrases": {
+  "instructions": 682,
+  "paraphrases": 6813
+ },
+ "groups": [
+  {
+   "group": "Franka",
+   "kind": "demo",
+   "episodes": 93545,
+   "hours": 434.2,
+   "training_share": 0.22
+  },
+  {
+   "group": "Google robot",
+   "kind": "demo",
+   "episodes": 126554,
+   "hours": 503.3,
+   "training_share": 0.14
+  },
+  {
+   "group": "WidowX",
+   "kind": "demo",
+   "episodes": 39871,
+   "hours": 75.0,
+   "training_share": 0.1
+  },
+  {
+   "group": "SO-100 and SO-101",
+   "kind": "demo",
+   "episodes": 48127,
+   "hours": 219.0,
+   "training_share": 0.12
+  },
+  {
+   "group": "Two arms",
+   "kind": "demo",
+   "episodes": 187107,
+   "hours": 1750.0,
+   "training_share": 0.2
+  },
+  {
+   "group": "Human video, no actions",
+   "kind": "video",
+   "episodes": 182621,
+   "hours": 279.9,
+   "training_share": 0.1
+  },
+  {
+   "group": "Judge data, right and wrong attempts",
+   "kind": "value",
+   "episodes": 20646,
+   "hours": 136.7,
+   "training_share": 0.12
+  }
  ],
+ "sources": [
+  {
+   "key": "droid",
+   "name": "DROID",
+   "group": "Franka",
+   "kind": "demo",
+   "episodes": 74682,
+   "hours": 368.2,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-droid",
+   "training_share": 0.1575
+  },
+  {
+   "key": "molmoact_household",
+   "name": "MolmoAct home",
+   "group": "Franka",
+   "kind": "demo",
+   "episodes": 7529,
+   "hours": 18.4,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-household",
+   "training_share": 0.025
+  },
+  {
+   "key": "fmb",
+   "name": "FMB",
+   "group": "Franka",
+   "kind": "demo",
+   "episodes": 4563,
+   "hours": 26.7,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-fmb",
+   "training_share": 0.02
+  },
+  {
+   "key": "molmoact_tabletop",
+   "name": "MolmoAct table",
+   "group": "Franka",
+   "kind": "demo",
+   "episodes": 2959,
+   "hours": 6.9,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-tabletop",
+   "training_share": 0.0075
+  },
+  {
+   "key": "hydra",
+   "name": "Stanford HYDRA",
+   "group": "Franka",
+   "kind": "demo",
+   "episodes": 570,
+   "hours": 10.0,
+   "licence": "MIT",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-hydra",
+   "training_share": 0.005
+  },
+  {
+   "key": "taco_play",
+   "name": "TACO Play",
+   "group": "Franka",
+   "kind": "demo",
+   "episodes": 3242,
+   "hours": 4.0,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play",
+   "training_share": 0.005
+  },
+  {
+   "key": "fractal",
+   "name": "RT-1",
+   "group": "Google robot",
+   "kind": "demo",
+   "episodes": 87204,
+   "hours": 350.6,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-fractal",
+   "training_share": 0.1125
+  },
+  {
+   "key": "bc_z",
+   "name": "BC-Z",
+   "group": "Google robot",
+   "kind": "demo",
+   "episodes": 39350,
+   "hours": 152.7,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z",
+   "training_share": 0.0275
+  },
+  {
+   "key": "bridge",
+   "name": "Bridge V2",
+   "group": "WidowX",
+   "kind": "demo",
+   "episodes": 36145,
+   "hours": 68.1,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-bridge-frames",
+   "training_share": 0.085
+  },
+  {
+   "key": "bridge_ivy",
+   "name": "Bridge V2, new text",
+   "group": "WidowX",
+   "kind": "demo",
+   "episodes": 3726,
+   "hours": 6.9,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-bridge-ivy",
+   "training_share": 0.015
+  },
+  {
+   "key": "so100_v1",
+   "name": "SO-100 community 1",
+   "group": "SO-100 and SO-101",
+   "kind": "demo",
+   "episodes": 10263,
+   "hours": 41.3,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v1",
+   "training_share": 0.03
+  },
+  {
+   "key": "so100_v2",
+   "name": "SO-100 community 2",
+   "group": "SO-100 and SO-101",
+   "kind": "demo",
+   "episodes": 10404,
+   "hours": 48.1,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v2",
+   "training_share": 0.03
+  },
+  {
+   "key": "so100_v3",
+   "name": "SO-100 community 3",
+   "group": "SO-100 and SO-101",
+   "kind": "demo",
+   "episodes": 26545,
+   "hours": 126.1,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v3",
+   "training_share": 0.055
+  },
+  {
+   "key": "armnetbench",
+   "name": "ArmNetBench, right",
+   "group": "SO-100 and SO-101",
+   "kind": "demo",
+   "episodes": 915,
+   "hours": 3.5,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench",
+   "training_share": 0.005
+  },
+  {
+   "key": "yam_abc",
+   "name": "ABC-130k",
+   "group": "Two arms",
+   "kind": "demo",
+   "episodes": 33133,
+   "hours": 899.7,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-yam-abc",
+   "training_share": 0.075
+  },
+  {
+   "key": "fineart",
+   "name": "FineART",
+   "group": "Two arms",
+   "kind": "demo",
+   "episodes": 11071,
+   "hours": 448.3,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-fineart",
+   "training_share": 0.055
+  },
+  {
+   "key": "agibot",
+   "name": "AgiBot World",
+   "group": "Two arms",
+   "kind": "demo",
+   "episodes": 140485,
+   "hours": 349.6,
+   "licence": "CC BY-NC-SA 4.0",
+   "redistribute": false,
+   "link": "https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta",
+   "training_share": 0.05
+  },
+  {
+   "key": "yam_molmoact",
+   "name": "MolmoAct2 YAM",
+   "group": "Two arms",
+   "kind": "demo",
+   "episodes": 2418,
+   "hours": 52.4,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-yam-molmoact",
+   "training_share": 0.02
+  },
+  {
+   "key": "egodex",
+   "name": "EgoDex",
+   "group": "Human video, no actions",
+   "kind": "video",
+   "episodes": 63653,
+   "hours": 149.3,
+   "licence": "CC BY-NC-ND 4.0",
+   "redistribute": false,
+   "link": "https://github.com/apple/ml-egodex",
+   "training_share": 0.05
+  },
+  {
+   "key": "epic_kitchens",
+   "name": "EPIC-KITCHENS",
+   "group": "Human video, no actions",
+   "kind": "video",
+   "episodes": 48997,
+   "hours": 62.6,
+   "licence": "CC BY-NC 4.0",
+   "redistribute": false,
+   "link": "https://epic-kitchens.github.io",
+   "training_share": 0.03
+  },
+  {
+   "key": "holoassist",
+   "name": "HoloAssist",
+   "group": "Human video, no actions",
+   "kind": "video",
+   "episodes": 69971,
+   "hours": 68.0,
+   "licence": "CDLA-Permissive-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-holoassist",
+   "training_share": 0.02
+  },
+  {
+   "key": "droid_fail",
+   "name": "DROID, wrong",
+   "group": "Judge data, right and wrong attempts",
+   "kind": "value",
+   "episodes": 3186,
+   "hours": 17.2,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-droid-fail",
+   "training_share": 0.04
+  },
+  {
+   "key": "soar",
+   "name": "SOAR",
+   "group": "Judge data, right and wrong attempts",
+   "kind": "value",
+   "episodes": 11038,
+   "hours": 62.7,
+   "licence": "none stated",
+   "redistribute": false,
+   "link": "https://github.com/rail-berkeley/soar",
+   "training_share": 0.035
+  },
+  {
+   "key": "roboarena_paired",
+   "name": "RoboArena pairs",
+   "group": "Judge data, right and wrong attempts",
+   "kind": "value",
+   "episodes": 2338,
+   "hours": 15.0,
+   "licence": "MIT",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-roboarena-paired",
+   "training_share": 0.015
+  },
+  {
+   "key": "robocolosseum_franka",
+   "name": "RoboColosseum, Franka",
+   "group": "Judge data, right and wrong attempts",
+   "kind": "value",
+   "episodes": 1516,
+   "hours": 22.3,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum",
+   "training_share": 0.01
+  },
+  {
+   "key": "robocolosseum_yam",
+   "name": "RoboColosseum, YAM",
+   "group": "Judge data, right and wrong attempts",
+   "kind": "value",
+   "episodes": 1036,
+   "hours": 7.6,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum",
+   "training_share": 0.01
+  },
+  {
+   "key": "armnetbench_fail",
+   "name": "ArmNetBench, wrong",
+   "group": "Judge data, right and wrong attempts",
+   "kind": "value",
+   "episodes": 1532,
+   "hours": 11.9,
+   "licence": "Apache-2.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench-fail",
+   "training_share": 0.01
+  }
+ ],
+ "analysis_23_dec": {
+  "generated": "23 Dec 2026",
+  "totals": {
+   "episodes": 309116,
+   "hours": 1226.3,
+   "sources": 15,
+   "robot_types": 4,
+   "unique_instructions": 74190,
+   "failures": 14272,
+   "community_sets": 403,
+   "days_of_robot_time": 51.1
+  },
+  "totals_with_soar": {
+   "episodes": 320154,
+   "hours": 1289.2,
+   "failures": 19791
+  },
+  "sources": [
+   {
+    "key": "bridge",
+    "name": "Bridge V2",
+    "robot": "WidowX",
+    "arm": "WidowX 250",
+    "kind": "demo",
+    "mix": 0.3,
+    "episodes": 53163,
+    "hours": 105.2,
+    "median_s": 7.0,
+    "unique_instructions": 19450,
+    "wrist": null,
+    "licence": "CC BY 4.0",
+    "hours_share": 0.0858,
+    "layers": {
+     "wrist": [
+      "not used",
+      null
+     ],
+     "video": "stored",
+     "reasoning": [
+      "done",
+      14264,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.2809
+   },
+   {
+    "key": "droid",
+    "name": "DROID",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "demo",
+    "mix": 0.19,
+    "episodes": 74682,
+    "hours": 366.8,
+    "median_s": 14.7,
+    "unique_instructions": 48501,
+    "wrist": null,
+    "licence": "CC BY 4.0",
+    "hours_share": 0.2991,
+    "layers": {
+     "wrist": [
+      "yes",
+      null
+     ],
+     "video": "online",
+     "reasoning": [
+      "running",
+      3134,
+      5000
+     ],
+     "paraphrases": 0.982,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.1779
+   },
+   {
+    "key": "fractal",
+    "name": "RT-1 (Fractal)",
+    "robot": "Google robot",
+    "arm": "Everyday Robots arm",
+    "kind": "demo",
+    "mix": 0.13,
+    "episodes": 87204,
+    "hours": 350.6,
+    "median_s": 13.3,
+    "unique_instructions": 577,
+    "wrist": null,
+    "licence": "CC BY 4.0",
+    "hours_share": 0.2859,
+    "layers": {
+     "wrist": [
+      "none",
+      null
+     ],
+     "video": "online",
+     "reasoning": [
+      "running",
+      3205,
+      4000
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.1217
+   },
+   {
+    "key": "bc_z",
+    "name": "BC-Z",
+    "robot": "Google robot",
+    "arm": "Everyday Robots arm",
+    "kind": "demo",
+    "mix": 0.06,
+    "episodes": 39350,
+    "hours": 152.0,
+    "median_s": 14.9,
+    "unique_instructions": 104,
+    "wrist": null,
+    "licence": "CC BY 4.0",
+    "hours_share": 0.1239,
+    "layers": {
+     "wrist": [
+      "none",
+      null
+     ],
+     "video": "online",
+     "reasoning": [
+      "none",
+      null,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.0562
+   },
+   {
+    "key": "taco_play",
+    "name": "TACO Play",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "demo",
+    "mix": 0.03,
+    "episodes": 3242,
+    "hours": 4.0,
+    "median_s": 4.4,
+    "unique_instructions": 403,
+    "wrist": 1.0,
+    "licence": "CC BY 4.0",
+    "hours_share": 0.0033,
+    "layers": {
+     "wrist": [
+      "yes",
+      1.0
+     ],
+     "video": "online",
+     "reasoning": [
+      "none",
+      null,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.0281
+   },
+   {
+    "key": "so100_v1",
+    "name": "SO-100 community, batch 1",
+    "robot": "SO-100/101",
+    "arm": "SO-100",
+    "kind": "demo",
+    "mix": 0.05,
+    "episodes": 10263,
+    "hours": 41.0,
+    "median_s": 13.1,
+    "unique_instructions": 1270,
+    "wrist": 0.4,
+    "licence": "per set",
+    "hours_share": 0.0334,
+    "layers": {
+     "wrist": [
+      "yes",
+      0.4
+     ],
+     "video": "online",
+     "reasoning": [
+      "none",
+      null,
+      null
+     ],
+     "paraphrases": 0.428,
+     "relabelled": 4449,
+     "outcome": "success",
+     "action": "joint positions"
+    },
+    "training_share": 0.0468
+   },
+   {
+    "key": "so100_v2",
+    "name": "SO-100 community, batch 2",
+    "robot": "SO-100/101",
+    "arm": "SO-100",
+    "kind": "demo",
+    "mix": 0.05,
+    "episodes": 10404,
+    "hours": 47.9,
+    "median_s": 14.3,
+    "unique_instructions": 1077,
+    "wrist": null,
+    "licence": "per set",
+    "hours_share": 0.0391,
+    "layers": {
+     "wrist": [
+      "making",
+      null
+     ],
+     "video": "online",
+     "reasoning": [
+      "none",
+      null,
+      null
+     ],
+     "paraphrases": 0.172,
+     "relabelled": 2195,
+     "outcome": "success",
+     "action": "joint positions"
+    },
+    "training_share": 0.0468
+   },
+   {
+    "key": "molmoact_household",
+    "name": "MolmoAct Household",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "demo",
+    "mix": 0.05,
+    "episodes": 7529,
+    "hours": 18.3,
+    "median_s": 7.6,
+    "unique_instructions": 108,
+    "wrist": 1.0,
+    "licence": "Apache-2.0",
+    "hours_share": 0.0149,
+    "layers": {
+     "wrist": [
+      "yes",
+      1.0
+     ],
+     "video": "online",
+     "reasoning": [
+      "planned",
+      null,
+      null
+     ],
+     "paraphrases": 0.921,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.0468
+   },
+   {
+    "key": "molmoact_tabletop",
+    "name": "MolmoAct Tabletop",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "demo",
+    "mix": 0.025,
+    "episodes": 2959,
+    "hours": 6.9,
+    "median_s": 8.3,
+    "unique_instructions": 19,
+    "wrist": 1.0,
+    "licence": "Apache-2.0",
+    "hours_share": 0.0056,
+    "layers": {
+     "wrist": [
+      "yes",
+      1.0
+     ],
+     "video": "online",
+     "reasoning": [
+      "planned",
+      null,
+      null
+     ],
+     "paraphrases": 0.959,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.0234
+   },
+   {
+    "key": "fmb",
+    "name": "FMB",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "demo",
+    "mix": 0.025,
+    "episodes": 4563,
+    "hours": 26.6,
+    "median_s": 19.0,
+    "unique_instructions": 15,
+    "wrist": 1.0,
+    "licence": "CC BY 4.0",
+    "hours_share": 0.0217,
+    "layers": {
+     "wrist": [
+      "yes",
+      1.0
+     ],
+     "video": "online",
+     "reasoning": [
+      "planned",
+      null,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.0234
+   },
+   {
+    "key": "hydra",
+    "name": "Stanford HYDRA",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "demo",
+    "mix": 0.02,
+    "episodes": 570,
+    "hours": 10.0,
+    "median_s": 60.0,
+    "unique_instructions": 3,
+    "wrist": 1.0,
+    "licence": "MIT",
+    "hours_share": 0.0082,
+    "layers": {
+     "wrist": [
+      "yes",
+      1.0
+     ],
+     "video": "online",
+     "reasoning": [
+      "planned",
+      null,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.0187
+   },
+   {
+    "key": "armnetbench",
+    "name": "ArmNetBench",
+    "robot": "SO-100/101",
+    "arm": "SO-101",
+    "kind": "demo",
+    "mix": 0.01,
+    "episodes": 915,
+    "hours": 3.5,
+    "median_s": 11.7,
+    "unique_instructions": 8,
+    "wrist": 1.0,
+    "licence": "Apache-2.0",
+    "hours_share": 0.0029,
+    "layers": {
+     "wrist": [
+      "yes",
+      1.0
+     ],
+     "video": "online",
+     "reasoning": [
+      "planned",
+      null,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "success",
+     "action": "joint positions"
+    },
+    "training_share": 0.0094
+   },
+   {
+    "key": "droid_fail",
+    "name": "DROID failures",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "failure",
+    "mix": 0.055,
+    "episodes": 3186,
+    "hours": 17.2,
+    "median_s": 13.5,
+    "unique_instructions": 436,
+    "wrist": null,
+    "licence": "CC BY 4.0",
+    "hours_share": 0.014,
+    "layers": {
+     "wrist": [
+      "yes",
+      null
+     ],
+     "video": "online",
+     "reasoning": [
+      "none",
+      null,
+      null
+     ],
+     "paraphrases": 0.018,
+     "relabelled": 0,
+     "outcome": "failure",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.055
+   },
+   {
+    "key": "roboarena_fail",
+    "name": "RoboArena failures",
+    "robot": "Franka",
+    "arm": "Franka Panda",
+    "kind": "failure",
+    "mix": 0.015,
+    "episodes": 9554,
+    "hours": 64.6,
+    "median_s": 26.7,
+    "unique_instructions": 2641,
+    "wrist": null,
+    "licence": "MIT",
+    "hours_share": 0.0527,
+    "layers": {
+     "wrist": [
+      "making",
+      null
+     ],
+     "video": "online",
+     "reasoning": [
+      "none",
+      null,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "failure",
+     "action": "end-effector steps"
+    },
+    "training_share": 0.015
+   },
+   {
+    "key": "armnetbench_fail",
+    "name": "ArmNetBench failures",
+    "robot": "SO-100/101",
+    "arm": "SO-101",
+    "kind": "failure",
+    "mix": 0.015,
+    "episodes": 1532,
+    "hours": 11.9,
+    "median_s": 24.1,
+    "unique_instructions": 8,
+    "wrist": 1.0,
+    "licence": "Apache-2.0",
+    "hours_share": 0.0097,
+    "layers": {
+     "wrist": [
+      "yes",
+      1.0
+     ],
+     "video": "online",
+     "reasoning": [
+      "none",
+      null,
+      null
+     ],
+     "paraphrases": 0.0,
+     "relabelled": 0,
+     "outcome": "failure",
+     "action": "joint positions"
+    },
+    "training_share": 0.015
+   },
+   {
+    "key": "soar",
+    "name": "SOAR",
+    "robot": "WidowX",
+    "arm": "WidowX 250",
+    "kind": "pairs",
+    "episodes": 11038,
+    "failures": 5519,
+    "hours": 62.7,
+    "licence": "used with approval, not shared",
+    "mix": 0.035,
+    "training_share": 0.035
+   }
+  ],
+  "robots": [
+   "WidowX",
+   "Franka",
+   "Google robot",
+   "SO-100/101"
+  ],
+  "robot_types": [
+   {
+    "robot": "WidowX",
+    "episodes": 53163,
+    "hours": 105.2,
+    "unique_instructions": 19450,
+    "sources": 1,
+    "mix": 0.3,
+    "median_s": 7.0,
+    "median_words": 8
+   },
+   {
+    "robot": "Franka",
+    "episodes": 106285,
+    "hours": 514.3,
+    "unique_instructions": 51930,
+    "sources": 8,
+    "mix": 0.445,
+    "median_s": 14.4,
+    "median_words": 8
+   },
+   {
+    "robot": "Google robot",
+    "episodes": 126554,
+    "hours": 502.6,
+    "unique_instructions": 681,
+    "sources": 2,
+    "mix": 0.19,
+    "median_s": 13.7,
+    "median_words": 5
+   },
+   {
+    "robot": "SO-100/101",
+    "episodes": 23114,
+    "hours": 104.2,
+    "unique_instructions": 2301,
+    "sources": 4,
+    "mix": 0.125,
+    "median_s": 14.1,
+    "median_words": 10
+   }
+  ]
+ },
  "skills": [
   "Fold or unfold",
   "Pour",
@@ -19,553 +966,6 @@
   "Push, pull or slide",
   "Pick and place",
   "Other"
- ],
- "totals": {
-  "episodes": 309116,
-  "hours": 1226.3,
-  "sources": 15,
-  "robot_types": 4,
-  "unique_instructions": 74190,
-  "failures": 14272,
-  "community_sets": 403,
-  "days_of_robot_time": 51.1
- },
- "sources": [
-  {
-   "key": "bridge",
-   "name": "Bridge V2",
-   "robot": "WidowX",
-   "arm": "WidowX 250",
-   "kind": "demo",
-   "mix": 0.3,
-   "episodes": 53163,
-   "hours": 105.2,
-   "median_s": 7.0,
-   "unique_instructions": 19450,
-   "wrist": null,
-   "licence": "CC BY 4.0",
-   "hours_share": 0.0858,
-   "layers": {
-    "wrist": [
-     "not used",
-     null
-    ],
-    "video": "stored",
-    "reasoning": [
-     "done",
-     14264,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.2809
-  },
-  {
-   "key": "droid",
-   "name": "DROID",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "demo",
-   "mix": 0.19,
-   "episodes": 74682,
-   "hours": 366.8,
-   "median_s": 14.7,
-   "unique_instructions": 48501,
-   "wrist": null,
-   "licence": "CC BY 4.0",
-   "hours_share": 0.2991,
-   "layers": {
-    "wrist": [
-     "yes",
-     null
-    ],
-    "video": "online",
-    "reasoning": [
-     "running",
-     3134,
-     5000
-    ],
-    "paraphrases": 0.982,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.1779
-  },
-  {
-   "key": "fractal",
-   "name": "RT-1 (Fractal)",
-   "robot": "Google robot",
-   "arm": "Everyday Robots arm",
-   "kind": "demo",
-   "mix": 0.13,
-   "episodes": 87204,
-   "hours": 350.6,
-   "median_s": 13.3,
-   "unique_instructions": 577,
-   "wrist": null,
-   "licence": "CC BY 4.0",
-   "hours_share": 0.2859,
-   "layers": {
-    "wrist": [
-     "none",
-     null
-    ],
-    "video": "online",
-    "reasoning": [
-     "running",
-     3205,
-     4000
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.1217
-  },
-  {
-   "key": "bc_z",
-   "name": "BC-Z",
-   "robot": "Google robot",
-   "arm": "Everyday Robots arm",
-   "kind": "demo",
-   "mix": 0.06,
-   "episodes": 39350,
-   "hours": 152.0,
-   "median_s": 14.9,
-   "unique_instructions": 104,
-   "wrist": null,
-   "licence": "CC BY 4.0",
-   "hours_share": 0.1239,
-   "layers": {
-    "wrist": [
-     "none",
-     null
-    ],
-    "video": "online",
-    "reasoning": [
-     "none",
-     null,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.0562
-  },
-  {
-   "key": "taco_play",
-   "name": "TACO Play",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "demo",
-   "mix": 0.03,
-   "episodes": 3242,
-   "hours": 4.0,
-   "median_s": 4.4,
-   "unique_instructions": 403,
-   "wrist": 1.0,
-   "licence": "CC BY 4.0",
-   "hours_share": 0.0033,
-   "layers": {
-    "wrist": [
-     "yes",
-     1.0
-    ],
-    "video": "online",
-    "reasoning": [
-     "none",
-     null,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.0281
-  },
-  {
-   "key": "so100_v1",
-   "name": "SO-100 community, batch 1",
-   "robot": "SO-100/101",
-   "arm": "SO-100",
-   "kind": "demo",
-   "mix": 0.05,
-   "episodes": 10263,
-   "hours": 41.0,
-   "median_s": 13.1,
-   "unique_instructions": 1270,
-   "wrist": 0.4,
-   "licence": "per set",
-   "hours_share": 0.0334,
-   "layers": {
-    "wrist": [
-     "yes",
-     0.4
-    ],
-    "video": "online",
-    "reasoning": [
-     "none",
-     null,
-     null
-    ],
-    "paraphrases": 0.428,
-    "relabelled": 4449,
-    "outcome": "success",
-    "action": "joint positions"
-   },
-   "training_share": 0.0468
-  },
-  {
-   "key": "so100_v2",
-   "name": "SO-100 community, batch 2",
-   "robot": "SO-100/101",
-   "arm": "SO-100",
-   "kind": "demo",
-   "mix": 0.05,
-   "episodes": 10404,
-   "hours": 47.9,
-   "median_s": 14.3,
-   "unique_instructions": 1077,
-   "wrist": null,
-   "licence": "per set",
-   "hours_share": 0.0391,
-   "layers": {
-    "wrist": [
-     "making",
-     null
-    ],
-    "video": "online",
-    "reasoning": [
-     "none",
-     null,
-     null
-    ],
-    "paraphrases": 0.172,
-    "relabelled": 2195,
-    "outcome": "success",
-    "action": "joint positions"
-   },
-   "training_share": 0.0468
-  },
-  {
-   "key": "molmoact_household",
-   "name": "MolmoAct Household",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "demo",
-   "mix": 0.05,
-   "episodes": 7529,
-   "hours": 18.3,
-   "median_s": 7.6,
-   "unique_instructions": 108,
-   "wrist": 1.0,
-   "licence": "Apache-2.0",
-   "hours_share": 0.0149,
-   "layers": {
-    "wrist": [
-     "yes",
-     1.0
-    ],
-    "video": "online",
-    "reasoning": [
-     "planned",
-     null,
-     null
-    ],
-    "paraphrases": 0.921,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.0468
-  },
-  {
-   "key": "molmoact_tabletop",
-   "name": "MolmoAct Tabletop",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "demo",
-   "mix": 0.025,
-   "episodes": 2959,
-   "hours": 6.9,
-   "median_s": 8.3,
-   "unique_instructions": 19,
-   "wrist": 1.0,
-   "licence": "Apache-2.0",
-   "hours_share": 0.0056,
-   "layers": {
-    "wrist": [
-     "yes",
-     1.0
-    ],
-    "video": "online",
-    "reasoning": [
-     "planned",
-     null,
-     null
-    ],
-    "paraphrases": 0.959,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.0234
-  },
-  {
-   "key": "fmb",
-   "name": "FMB",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "demo",
-   "mix": 0.025,
-   "episodes": 4563,
-   "hours": 26.6,
-   "median_s": 19.0,
-   "unique_instructions": 15,
-   "wrist": 1.0,
-   "licence": "CC BY 4.0",
-   "hours_share": 0.0217,
-   "layers": {
-    "wrist": [
-     "yes",
-     1.0
-    ],
-    "video": "online",
-    "reasoning": [
-     "planned",
-     null,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.0234
-  },
-  {
-   "key": "hydra",
-   "name": "Stanford HYDRA",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "demo",
-   "mix": 0.02,
-   "episodes": 570,
-   "hours": 10.0,
-   "median_s": 60.0,
-   "unique_instructions": 3,
-   "wrist": 1.0,
-   "licence": "MIT",
-   "hours_share": 0.0082,
-   "layers": {
-    "wrist": [
-     "yes",
-     1.0
-    ],
-    "video": "online",
-    "reasoning": [
-     "planned",
-     null,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.0187
-  },
-  {
-   "key": "armnetbench",
-   "name": "ArmNetBench",
-   "robot": "SO-100/101",
-   "arm": "SO-101",
-   "kind": "demo",
-   "mix": 0.01,
-   "episodes": 915,
-   "hours": 3.5,
-   "median_s": 11.7,
-   "unique_instructions": 8,
-   "wrist": 1.0,
-   "licence": "Apache-2.0",
-   "hours_share": 0.0029,
-   "layers": {
-    "wrist": [
-     "yes",
-     1.0
-    ],
-    "video": "online",
-    "reasoning": [
-     "planned",
-     null,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "success",
-    "action": "joint positions"
-   },
-   "training_share": 0.0094
-  },
-  {
-   "key": "droid_fail",
-   "name": "DROID failures",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "failure",
-   "mix": 0.055,
-   "episodes": 3186,
-   "hours": 17.2,
-   "median_s": 13.5,
-   "unique_instructions": 436,
-   "wrist": null,
-   "licence": "CC BY 4.0",
-   "hours_share": 0.014,
-   "layers": {
-    "wrist": [
-     "yes",
-     null
-    ],
-    "video": "online",
-    "reasoning": [
-     "none",
-     null,
-     null
-    ],
-    "paraphrases": 0.018,
-    "relabelled": 0,
-    "outcome": "failure",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.055
-  },
-  {
-   "key": "roboarena_fail",
-   "name": "RoboArena failures",
-   "robot": "Franka",
-   "arm": "Franka Panda",
-   "kind": "failure",
-   "mix": 0.015,
-   "episodes": 9554,
-   "hours": 64.6,
-   "median_s": 26.7,
-   "unique_instructions": 2641,
-   "wrist": null,
-   "licence": "MIT",
-   "hours_share": 0.0527,
-   "layers": {
-    "wrist": [
-     "making",
-     null
-    ],
-    "video": "online",
-    "reasoning": [
-     "none",
-     null,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "failure",
-    "action": "end-effector steps"
-   },
-   "training_share": 0.015
-  },
-  {
-   "key": "armnetbench_fail",
-   "name": "ArmNetBench failures",
-   "robot": "SO-100/101",
-   "arm": "SO-101",
-   "kind": "failure",
-   "mix": 0.015,
-   "episodes": 1532,
-   "hours": 11.9,
-   "median_s": 24.1,
-   "unique_instructions": 8,
-   "wrist": 1.0,
-   "licence": "Apache-2.0",
-   "hours_share": 0.0097,
-   "layers": {
-    "wrist": [
-     "yes",
-     1.0
-    ],
-    "video": "online",
-    "reasoning": [
-     "none",
-     null,
-     null
-    ],
-    "paraphrases": 0.0,
-    "relabelled": 0,
-    "outcome": "failure",
-    "action": "joint positions"
-   },
-   "training_share": 0.015
-  },
-  {
-   "key": "soar",
-   "name": "SOAR",
-   "robot": "WidowX",
-   "arm": "WidowX 250",
-   "kind": "pairs",
-   "episodes": 11038,
-   "failures": 5519,
-   "hours": 62.7,
-   "licence": "used with approval, not shared",
-   "mix": 0.035,
-   "training_share": 0.035
-  }
- ],
- "robot_types": [
-  {
-   "robot": "WidowX",
-   "episodes": 53163,
-   "hours": 105.2,
-   "unique_instructions": 19450,
-   "sources": 1,
-   "mix": 0.3,
-   "median_s": 7.0,
-   "median_words": 8
-  },
-  {
-   "robot": "Franka",
-   "episodes": 106285,
-   "hours": 514.3,
-   "unique_instructions": 51930,
-   "sources": 8,
-   "mix": 0.445,
-   "median_s": 14.4,
-   "median_words": 8
-  },
-  {
-   "robot": "Google robot",
-   "episodes": 126554,
-   "hours": 502.6,
-   "unique_instructions": 681,
-   "sources": 2,
-   "mix": 0.19,
-   "median_s": 13.7,
-   "median_words": 5
-  },
-  {
-   "robot": "SO-100/101",
-   "episodes": 23114,
-   "hours": 104.2,
-   "unique_instructions": 2301,
-   "sources": 4,
-   "mix": 0.125,
-   "median_s": 14.1,
-   "median_words": 10
-  }
  ],
  "skill_matrix": {
   "WidowX": {
@@ -3479,11 +3879,6 @@
     }
    ]
   }
- },
- "totals_with_soar": {
-  "episodes": 320154,
-  "hours": 1289.2,
-  "failures": 19791
  },
  "reasoning": {
   "bridge": {

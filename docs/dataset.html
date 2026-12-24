@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1 · main run dataset</title>
-<meta name="description" content="About 1,300 hours of robot recordings for the open-π1 main run. Is that enough, and can you help us with data?">
+<meta name="description" content="About 3,400 hours of robot recordings and human video for the open-π1 main run. Is that enough, and can you help us with data?">
 <meta property="og:title" content="open-π1 main run dataset">
-<meta property="og:description" content="About 1,300 hours of robot recordings for the open-π1 main run. Is that enough, and can you help us with data?">
+<meta property="og:description" content="About 3,400 hours of robot recordings and human video for the open-π1 main run. Is that enough, and can you help us with data?">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/dataset/card.jpg">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="open-π1 main run dataset">
-<meta name="twitter:description" content="About 1,300 hours of robot recordings for the open-π1 main run. Is that enough, and can you help us with data?">
+<meta name="twitter:description" content="About 3,400 hours of robot recordings and human video for the open-π1 main run. Is that enough, and can you help us with data?">
 <meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/dataset/card.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
 <link rel="stylesheet" href="assets/css/run.css?v=3">
 <style>
-.wx { --c: #257de0; } .fr { --c: #f47230; } .gr { --c: #00b894; } .so { --c: #f2a600; }
+.wx { --c: #257de0; } .fr { --c: #f47230; } .gr { --c: #00b894; } .so { --c: #f2a600; } .bi { --c: #8a5cc9; } .hu { --c: #d4467c; } .va { --c: #77715f; }
 .runpage main .wrap { max-width: 940px; }
 header { padding-top: 44px; }
 .qs { margin: 18px 0 0; padding: 0 0 0 26px; max-width: 720px; font-family: var(--display); font-size: 25px; line-height: 1.32; }
@@ -39,6 +39,7 @@ th:last-child, td:last-child { padding-right: 0; }
 #sets tr.g td { border-bottom: 1px solid #cfcabd; padding-top: 28px; padding-bottom: 6px; font-family: var(--display); font-weight: 400; font-size: 23px; width: auto; }
 #sets tr.g td:first-child::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--c); margin-right: 9px; }
 #sets tr.g td.n { font-size: 19px; }
+#sets td.l { font-size: 14.5px; color: #5f5a52; width: 128px; } #sets td.l small { display: block; font-size: 14px; color: #9a4a1f; }
 #sets tr.sum td { border-bottom: 0; font-weight: 600; padding-top: 14px; }
 
 .chain { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin: 26px 0 0; padding: 0; list-style: none; }
@@ -80,7 +81,7 @@ th:last-child, td:last-child { padding-right: 0; }
   table, tbody { display: block; } thead { display: none; }
   tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; padding: 11px 0; border-bottom: 1px solid #e4e1d7; }
   td, #sets td:first-child, #cmp td.h { border: 0; padding: 0; width: auto; }
-  #sets td:nth-child(2) { grid-column: 1; grid-row: 2; } #sets td.h { grid-column: 2; grid-row: 1; }
+  #sets td:nth-child(2) { grid-column: 1; grid-row: 2; } #sets td.l { grid-column: 1; grid-row: 3; width: auto; } #sets td.l small { display: inline; margin-left: 8px; } #sets td.h { grid-column: 2; grid-row: 1; }
   #sets td.r, #sets td.t { display: none; }
   #sets tr.g { padding: 26px 0 6px; border-color: #cfcabd; } #sets tr.g td { padding: 0; border: 0; }
   #sets tr.g td:nth-child(2) { grid-row: 1; grid-column: 2; }
@@ -99,9 +100,9 @@ th:last-child, td:last-child { padding-right: 0; }
   </nav>
   <header>
     <h1 class="title">open-π1 main run dataset</h1>
-    <p class="lede">open-π1 is a small open robot model. Its main run will learn from the roughly 1,300 hours of robot recordings below. Training has not started yet, and we want to ask you two things.</p>
+    <p class="lede">open-π1 is a small open robot model. Its main run will learn from the roughly 3,400 hours of recordings below. About 2,980 hours are robot demonstrations to copy, 280 are human video without robot actions, and 137 are robot attempts, right and wrong, that teach it to judge. Training has not started yet, and we want to ask you two things.</p>
     <ol class="qs">
-      <li>Can a 5.4B model work with about 1,300 hours, or are we underestimating how much data it needs? <span>Compare us with <a href="#compare">MolmoAct2 and π0</a>.</span></li>
+      <li>Can a 5.4B model work with about 3,400 hours, or are we underestimating how much data it needs? <span>Compare us with <a href="#compare">MolmoAct2 and π0</a>.</span></li>
       <li>Can you help us with data? <span>Robot recordings, compute to process them, or an open dataset we missed.</span></li>
     </ol>
     <p class="ans">Tell us on <a href="https://x.com/tarat_211">X</a>, on <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/">LinkedIn</a> or at <a href="mailto:tomartarun2001@gmail.com?subject=open-%CF%801%20dataset">tomartarun2001@gmail.com</a>.</p>
@@ -109,28 +110,48 @@ th:last-child, td:last-child { padding-right: 0; }
 
   <section id="sets" style="padding-top:34px">
     <table>
-      <thead><tr><th>Dataset</th><th>What it has</th><th class="n">Recordings</th><th class="n">Hours</th><th class="n">Share of<br>training</th></tr></thead>
+      <thead><tr><th>Dataset</th><th>What it has</th><th>Licence</th><th class="n">Recordings</th><th class="n">Hours</th><th class="n">Share of<br>training</th></tr></thead>
       <tbody>
-        <tr class="g wx"><td colspan="3">WidowX</td><td class="n" colspan="2">168 hours</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">Bridge V2</a></td><td>Moving, folding and opening things in toy kitchens and on tables</td><td class="n r">53,163</td><td class="n h">105 h</td><td class="n t">28.1%</td></tr>
-        <tr><td>SOAR</td><td>Tasks the arm tried on its own, half done right and half failed. We may use it but not share it</td><td class="n r">11,038</td><td class="n h">63 h</td><td class="n t">3.5%</td></tr>
-        <tr class="g fr"><td colspan="3">Franka</td><td class="n" colspan="2">514 hours</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid">DROID</a></td><td>Everyday tasks in homes, offices and labs. 3,186 of them are failures</td><td class="n r">77,868</td><td class="n h">384 h</td><td class="n t">23.3%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-roboarena-fail">RoboArena</a></td><td>Failed attempts by 21 other robot models</td><td class="n r">9,554</td><td class="n h">65 h</td><td class="n t">1.5%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fmb">FMB</a></td><td>Picking up shapes and fitting them into a board</td><td class="n r">4,563</td><td class="n h">27 h</td><td class="n t">2.3%</td></tr>
-        <tr><td>MolmoAct <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-household">home</a>, <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-tabletop">table</a></td><td>Household chores and simple tabletop tasks</td><td class="n r">10,488</td><td class="n h">25 h</td><td class="n t">7.0%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-hydra">Stanford HYDRA</a></td><td>Three long tasks: make coffee, make toast, stack dishes</td><td class="n r">570</td><td class="n h">10 h</td><td class="n t">1.9%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play">TACO Play</a></td><td>Blocks and a drawer on one desk</td><td class="n r">3,242</td><td class="n h">4 h</td><td class="n t">2.8%</td></tr>
-        <tr class="g gr"><td colspan="3">Google robot</td><td class="n" colspan="2">503 hours</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fractal">RT-1</a></td><td>Cans, snacks, fruit and drawers in office kitchens</td><td class="n r">87,204</td><td class="n h">351 h</td><td class="n t">12.2%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z">BC-Z</a></td><td>104 tabletop tasks, each repeated many times</td><td class="n r">39,350</td><td class="n h">152 h</td><td class="n t">5.6%</td></tr>
-        <tr class="g so"><td colspan="3">SO-100 and SO-101</td><td class="n" colspan="2">104 hours</td></tr>
-        <tr><td>SO-100 community <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v1">1</a>, <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v2">2</a></td><td>403 small sets from 115 contributors</td><td class="n r">20,667</td><td class="n h">89 h</td><td class="n t">9.4%</td></tr>
-        <tr><td>ArmNetBench <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench">right</a>, <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench-fail">wrong</a></td><td>The same 8 tasks done right (915 times) and done wrong (1,532 times)</td><td class="n r">2,447</td><td class="n h">15 h</td><td class="n t">2.4%</td></tr>
-        <tr class="sum"><td colspan="2">Total</td><td class="n r">320,154</td><td class="n h">1,289 h</td><td class="n t">100%</td></tr>
+        <tr class="g fr"><td colspan="4">Franka</td><td class="n" colspan="2">434.2 hours, 22%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid">DROID</a></td><td>Everyday tasks in homes, offices and labs</td><td class="l">CC BY 4.0</td><td class="n r">74,682</td><td class="n h">368.2 h</td><td class="n t">15.75%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-household">MolmoAct home</a></td><td>Household chores</td><td class="l">Apache-2.0</td><td class="n r">7,529</td><td class="n h">18.4 h</td><td class="n t">2.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fmb">FMB</a></td><td>Picking up shapes and fitting them into a board</td><td class="l">CC BY 4.0</td><td class="n r">4,563</td><td class="n h">26.7 h</td><td class="n t">2%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-tabletop">MolmoAct table</a></td><td>Simple tabletop tasks</td><td class="l">Apache-2.0</td><td class="n r">2,959</td><td class="n h">6.9 h</td><td class="n t">0.75%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-hydra">Stanford HYDRA</a></td><td>Three long tasks: make coffee, make toast, stack dishes</td><td class="l">MIT</td><td class="n r">570</td><td class="n h">10.0 h</td><td class="n t">0.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play">TACO Play</a></td><td>Blocks and a drawer on one desk</td><td class="l">CC BY 4.0</td><td class="n r">3,242</td><td class="n h">4.0 h</td><td class="n t">0.5%</td></tr>
+        <tr class="g gr"><td colspan="4">Google robot</td><td class="n" colspan="2">503.3 hours, 14%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fractal">RT-1</a></td><td>Cans, snacks, fruit and drawers in office kitchens</td><td class="l">CC BY 4.0</td><td class="n r">87,204</td><td class="n h">350.6 h</td><td class="n t">11.25%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z">BC-Z</a></td><td>104 tabletop tasks, each repeated many times</td><td class="l">CC BY 4.0</td><td class="n r">39,350</td><td class="n h">152.7 h</td><td class="n t">2.75%</td></tr>
+        <tr class="g wx"><td colspan="4">WidowX</td><td class="n" colspan="2">75.0 hours, 10%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">Bridge V2</a></td><td>Moving, folding and opening things in toy kitchens and on tables</td><td class="l">CC BY 4.0</td><td class="n r">36,145</td><td class="n h">68.1 h</td><td class="n t">8.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bridge-ivy">Bridge V2, new text</a></td><td>More Bridge recordings. They had no instruction, so an AI model, GPT 6.1 Sol, wrote one for each</td><td class="l">CC BY 4.0</td><td class="n r">3,726</td><td class="n h">6.9 h</td><td class="n t">1.5%</td></tr>
+        <tr class="g so"><td colspan="4">SO-100 and SO-101</td><td class="n" colspan="2">219.0 hours, 12%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v1">SO-100 community 1</a></td><td>116 small sets that people recorded and shared</td><td class="l">Apache-2.0</td><td class="n r">10,263</td><td class="n h">41.3 h</td><td class="n t">3%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v2">SO-100 community 2</a></td><td>287 more small sets</td><td class="l">Apache-2.0</td><td class="n r">10,404</td><td class="n h">48.1 h</td><td class="n t">3%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v3">SO-100 community 3</a></td><td>525 more small sets</td><td class="l">Apache-2.0</td><td class="n r">26,545</td><td class="n h">126.1 h</td><td class="n t">5.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench">ArmNetBench, right</a></td><td>8 tasks, only the attempts that worked</td><td class="l">Apache-2.0</td><td class="n r">915</td><td class="n h">3.5 h</td><td class="n t">0.5%</td></tr>
+        <tr class="g bi"><td colspan="4">Two arms</td><td class="n" colspan="2">1,750.0 hours, 20%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-yam-abc">ABC-130k</a></td><td>Two YAM arms. 196 tasks, up to 5 hours of each</td><td class="l">Apache-2.0</td><td class="n r">33,133</td><td class="n h">899.7 h</td><td class="n t">7.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fineart">FineART</a></td><td>Two ALOHA arms. 149 tasks, up to 4 hours of each</td><td class="l">CC BY 4.0</td><td class="n r">11,071</td><td class="n h">448.3 h</td><td class="n t">5.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta">AgiBot World</a></td><td>AgiBot G1, a robot with two arms. 192 tasks, cut into short steps</td><td class="l">CC BY-NC-SA 4.0<small>private</small></td><td class="n r">140,485</td><td class="n h">349.6 h</td><td class="n t">5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-yam-molmoact">MolmoAct2 YAM</a></td><td>Two YAM arms. An even slice of a larger set</td><td class="l">Apache-2.0</td><td class="n r">2,418</td><td class="n h">52.4 h</td><td class="n t">2%</td></tr>
+        <tr class="g hu"><td colspan="4">Human video, no actions</td><td class="n" colspan="2">279.9 hours, 10%</td></tr>
+        <tr><td><a href="https://github.com/apple/ml-egodex">EgoDex</a></td><td>Hands doing tabletop tasks, filmed from the head</td><td class="l">CC BY-NC-ND 4.0<small>private</small></td><td class="n r">63,653</td><td class="n h">149.3 h</td><td class="n t">5%</td></tr>
+        <tr><td><a href="https://epic-kitchens.github.io">EPIC-KITCHENS</a></td><td>34 people cooking and cleaning in their own kitchens</td><td class="l">CC BY-NC 4.0<small>private</small></td><td class="n r">48,997</td><td class="n h">62.6 h</td><td class="n t">3%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-holoassist">HoloAssist</a></td><td>Building furniture and setting up printers, cameras and coffee machines</td><td class="l">CDLA-Permissive-2.0</td><td class="n r">69,971</td><td class="n h">68.0 h</td><td class="n t">2%</td></tr>
+        <tr class="g va"><td colspan="4">Judge data, right and wrong attempts</td><td class="n" colspan="2">136.7 hours, 12%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid-fail">DROID, wrong</a></td><td>Franka. Only failures</td><td class="l">CC BY 4.0</td><td class="n r">3,186</td><td class="n h">17.2 h</td><td class="n t">4%</td></tr>
+        <tr><td><a href="https://github.com/rail-berkeley/soar">SOAR</a></td><td>WidowX. Tasks the arm tried on its own, half done right and half failed</td><td class="l">none stated<small>private</small></td><td class="n r">11,038</td><td class="n h">62.7 h</td><td class="n t">3.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-roboarena-paired">RoboArena pairs</a></td><td>Franka. 1,169 pairs from other robot models, one success and one failure in each</td><td class="l">MIT</td><td class="n r">2,338</td><td class="n h">15.0 h</td><td class="n t">1.5%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum">RoboColosseum, Franka</a></td><td>758 pairs like RoboArena’s</td><td class="l">Apache-2.0</td><td class="n r">1,516</td><td class="n h">22.3 h</td><td class="n t">1%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum">RoboColosseum, YAM</a></td><td>518 pairs with two YAM arms</td><td class="l">Apache-2.0</td><td class="n r">1,036</td><td class="n h">7.6 h</td><td class="n t">1%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench-fail">ArmNetBench, wrong</a></td><td>SO-101. The same 8 tasks, only the attempts that failed</td><td class="l">Apache-2.0</td><td class="n r">1,532</td><td class="n h">11.9 h</td><td class="n t">1%</td></tr>
+        <tr class="sum"><td colspan="3">Total</td><td class="n r">698,471</td><td class="n h">3,398.1 h</td><td class="n t">100%</td></tr>
       </tbody>
     </table>
-    <p class="small">Share of training is how often the model sees a set, which we choose by hand. The failures and all of SOAR teach the model to judge how well an attempt is going, not what to copy. Hours are before we drop frozen, still or wrongly labelled recordings. A third SO-100 batch may join if it is ready in time.</p>
+    <p class="small">The demonstrations come from seven kinds of robot. Share of training is how often the model sees a set, which we choose by hand. No robot is the main one. In the last 12% of training, human video drops to 3% and judge data to 4%, and the demonstrations take the rest. From human video the model only learns to predict the next pictures. The judge data teaches it how well an attempt is going, not what to copy. Hours are before we drop frozen, still or wrongly labelled recordings. For Bridge we count only the recordings with an instruction that we train and check on.</p>
+    <p class="small">Many Google robot instructions repeat word for word, so an AI model, Qwen 3.5 397B, wrote 6,813 other wordings for the 682 instructions. The model sees one of them 30% of the time. They are <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-google-paraphrases">public</a>.</p>
+    <p class="small">Four sets stay private, and we never pass them on: SOAR, EgoDex, EPIC-KITCHENS and AgiBot World. SOAR states no licence for its data, and we use it with approval. The other three allow non-commercial use only. Their links go to the original makers or the copy we read. Every other link in the table goes to our public copy. Licence of the trained weights: to be decided. The model is trained partly on non-commercial data, listed per dataset in the table.</p>
   </section>
 
   <section id="reasoning">
@@ -170,15 +191,15 @@ th:last-child, td:last-child { padding-right: 0; }
 
   <section id="compare">
     <h2>Next to open models of a similar size</h2>
-    <p>We have about as many hours as MolmoAct2 and about an eighth of what π0 used. All five models below have public weights.</p>
+    <p>We have almost three times as many hours as MolmoAct2 and about a third of what π0 used. All five models below have public weights.</p>
     <table id="cmp">
       <thead><tr><th>Model</th><th>Size</th><th>Robot data</th><th>Can you get the data?</th></tr></thead>
       <tbody>
-        <tr class="us"><td><b>open-π1 main run</b></td><td class="sz">5.4B</td><td class="h">1,289 hours<span class="hb" style="width:12.9%"></span></td><td class="o">Yes, all but SOAR</td></tr>
+        <tr class="us"><td><b>open-π1 main run</b></td><td class="sz">5.4B</td><td class="h">3,398 hours<span class="hb" style="width:34.0%"></span><small>1,750 of them with two arms, and 280 are human video</small></td><td class="o">Yes, but four sets only from their makers</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2605.02881">MolmoAct2</a></td><td class="sz">5.4B</td><td class="h">about 1,230 hours in its 3 main sets<span class="hb" style="width:12.3%"></span><small>720 of them with two arms. It also uses 4 public sets</small></td><td class="o">Yes</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2607.01586">VLAFlow</a></td><td class="sz">about 5.3B</td><td class="h">5,018 hours<span class="hb" style="width:50.2%"><i style="width:70%"></i></span><small>3,512 of them (light) are edited copies that show another robot</small></td><td class="o">Yes, it uses public sets</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2410.24164">π0</a></td><td class="sz">3.3B</td><td class="h">about 10,000 hours, plus public sets<span class="hb" style="width:100%"></span></td><td class="o">No, only the public sets</td></tr>
-        <tr><td><a href="https://arxiv.org/abs/2406.09246">OpenVLA</a></td><td class="sz">7B</td><td class="h">970,000 recordings<small>The paper gives no hours. We have 320,000 recordings</small></td><td class="o">Yes, it uses public sets</td></tr>
+        <tr><td><a href="https://arxiv.org/abs/2406.09246">OpenVLA</a></td><td class="sz">7B</td><td class="h">970,000 recordings<small>The paper gives no hours. We have about 516,000 robot recordings</small></td><td class="o">Yes, it uses public sets</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2501.15830">SpatialVLA</a></td><td class="sz">3.5B</td><td class="h">1.1 million recordings<small>The paper gives no hours</small></td><td class="o">Yes, it uses public sets</td></tr>
       </tbody>
     </table>
