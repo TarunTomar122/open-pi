@@ -4,7 +4,7 @@ Robot example (stage 2b):
     [start] [n_image image tokens] [end] Task: <instruction>\\n [STATE] [FAST codes]
   The prefix is everything up to and including the state token. The LM predicts the first FAST
   code from the state token, each next code from the one before, and the end token from the last
-  code. A chunk with more than 32 codes gets no FAST tokens at all and no FAST loss (its share is
+  code. A chunk with more than 48 codes gets no FAST tokens at all and no FAST loss (its share is
   logged). The action expert reads only the prefix.
 Image-text example (stages 2a and 2b):
     [start] [n_image image tokens] [end] Question: <q1>\\nAnswer: <a1>\\nQuestion: <q2>\\nAnswer: <a2>\\n ...

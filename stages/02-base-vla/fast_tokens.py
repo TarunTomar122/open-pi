@@ -32,7 +32,7 @@ Run from the repo root:
   uv run stages/02-base-vla/fast_tokens.py check    # only the round-trip check
 
 The check is check 4 of architecture.md, section 6.6: decode(encode(chunk)) against the chunk on
-up to 10,000 validation chunks, the largest error, the share of chunks with more than 32 codes
+up to 10,000 validation chunks, the largest error, the share of chunks with more than 48 codes
 (left out of the FAST loss), and decoding failures. The rounding sets the error. The public scale
 of 10 rounds each cosine coefficient to a step of 0.1, which allows errors near 0.1 in normalised
 units, above the 0.02 bound of the check; a larger scale lowers the error and makes the code lists
@@ -55,7 +55,7 @@ sys.path.insert(1, str(REPO / "stages" / "00-set-the-table" / "data"))
 from common import REVISIONS, Paths  # noqa: E402
 
 FAST_REPO = "physical-intelligence/fast"
-VOCAB, CHUNK, ACT_DIM, MAX_CODES = 1024, 8, 7, 32
+VOCAB, CHUNK, ACT_DIM, MAX_CODES = 1024, 8, 7, 48
 
 
 def fast_class():
@@ -117,7 +117,7 @@ def roundtrip(fast: Fast, chunks: np.ndarray) -> dict:
                 mean_error=float(err.mean()), max_error_per_dim=[round(float(x), 5) for x in err.max(axis=(0, 1))],
                 share_below_0_02=float(np.mean(per_chunk < 0.02)), decode_failures=int(failed),
                 codes_mean=float(lens.mean()), codes_p95=float(np.quantile(lens, 0.95)), codes_max=int(lens.max()),
-                share_over_32=float(np.mean(lens > MAX_CODES)), passes_0_02=bool(err.max() < 0.02))
+                share_over_cap=float(np.mean(lens > MAX_CODES)), passes_0_02=bool(err.max() < 0.02))
 
 
 def fit(paths: Paths, scale=10.0, n_fit=200_000, n_check=10_000, seed=0, out=None) -> Path:

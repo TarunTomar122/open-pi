@@ -34,7 +34,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   action_mask       bool [8]                the valid steps: False past the episode's end and past
                                             the horizon (Fractal's steps 6-8); the flow and ViT
                                             losses already skip those steps
-  action_dim_mask   bool [7]
+  action_dim_mask   bool [7]                a two-arm robot (YAM) has 14 numbers here, in state, actions and
+                                            prev_action: the left arm in 0-6, the right in 7-13
   codes             None                    FAST codes come later from a tokenizer refit on the mix
   prev_action       float32 [7]             row r - 1's action, normalised (row 0: its own)
   reason            None                    on a plain source; set only by a ReasonView of the source's
@@ -42,7 +43,7 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   value             dict                    episode, frame (= r), ep_len (= n), success (True for
                                             demonstrations, False for droid_fail and soar_fail), bc
                                             (False for value-only sources), key ("<tag>/<family>":
-                                            droid_fail ranks with droid), domain ("real", or "soar_paired" or "sim"), task (the
+                                            droid_fail ranks with droid), domain ("real", "sim" or "<x>_paired"), task (the
                                             instruction), t_ref (typical successful length in seconds
                                             of the same source and task), fps, time
   fps               float                   the grid rate the rows and actions are spaced at: 5.0, or
@@ -94,10 +95,10 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from convert import GRIPPER_ACTION, GRIPPER_STATE, wrap  # noqa: E402
+from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (CHUNK, EMBODIMENTS, HUMAN_BAD_TEXT, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
-                     label_mode, manifest_rows, set_camera, tag_of)
+from sources import (CHUNK, EMBODIMENTS, HUMAN_BAD_TEXT, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
+                     gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
@@ -108,9 +109,9 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # is the main one: the WidowX the simulator tests gets no more than its share. A source that is not here gives
 # its share to its own group first, and only a group with nothing here gives its share to the other groups
 # (regroup), so a missing YAM store does not feed Bridge. Every name is here whether or not this checkout has its
-# loader: yam_* (branch v2-yam), fineart and agibot (v2-bimanual), epic_kitchens and holoassist (v2-human2: in
-# SOURCES, not packed; like egodex role video_only: video targets, no actions, no value), roboarena_paired and robocolosseum_* (v2-value; wins and failures in
-# pairs, each set its own balance domain). build_mix warns loudly about each one that is missing.
+# loader: fineart and agibot (branch v2-bimanual), epic_kitchens and holoassist (v2-human2: in SOURCES, not
+# packed; like egodex role video_only: video targets, no actions, no value). roboarena_paired and
+# robocolosseum_* hold wins and failures in pairs, each set its own balance domain. build_mix warns loudly about each one that is missing.
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
 # Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
@@ -126,7 +127,7 @@ MIX_GROUPS = {
     "WidowX": {"bridge": 0.085, "bridge_ivy": 0.015},                                           # 10
     "SO-100/101": {"so100_v1": 0.03, "so100_v2": 0.03, "so100_v3": 0.055, "armnetbench": 0.005},     # 12
     "Bimanual": {"yam_abc": 0.075, "fineart": 0.055, "agibot": 0.05, "yam_molmoact": 0.02},     # 20
-    HUMAN: {"egodex": 0.04, "epic_kitchens": 0.04, "holoassist": 0.02},                         # 10
+    HUMAN: {"egodex": 0.05, "epic_kitchens": 0.03, "holoassist": 0.02},                         # 10
     VALUE_POOL: {"droid_fail": 0.04, "soar": 0.035, "roboarena_paired": 0.015, "robocolosseum_franka": 0.01,
                  "robocolosseum_yam": 0.01, "armnetbench_fail": 0.01,                           # 12
                  "roboarena_fail": 0.0, "sim_practice": 0.0},
@@ -167,7 +168,7 @@ DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
 PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
-FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
+FAST_MAX = 48                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
 # A chunk counts as near still (OPI_V2_IDLE) when, over its valid steps, the arm moves less than this
 # (end-effector robots: metres and radians of the measured pose, and the commanded translation;
 # SO-100: joint units) and the gripper changes by less than IDLE_GRIP of its range. OPI_V2_IDLE=<x>
@@ -290,7 +291,10 @@ class Normaliser:
     (sources.gripper_low_open) has its scaled gripper turned over, so 1 = open on every set.
     turn: slots whose scaled value is turned over (-x), in state and action: shoulder_lift on the
     community sets so100_calib.py marks "flip". After scaling to -1 ... 1 a sign change is exactly
-    the scaling of the negated value with the negated range, so no statistics change."""
+    the scaling of the negated value with the negated range, so no statistics change.
+    A two-arm robot (14 slots) has every arm slot scaled like slots 0-5 and both grippers (6 and 13)
+    like slot 6. Statistics with a "relative" part (convert.RELATIVE) make the arm targets relative to
+    the state always."""
 
     def __init__(self, stats: dict, key: str, turn=()):
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
@@ -302,13 +306,20 @@ class Normaliser:
         self.grip_a, self.grip_s = stats["gripper_action"], stats["gripper_state"]
         self.flip = gripper_low_open(key)
         self.turn = [int(k) for k in turn]
-        self.rel = None                               # (lo, hi) of target - state, slots 0-4 (set_relative)
+        self.grips = gripper_slots(len(self.a_lo))
+        self.arm = [k for k in range(len(self.a_lo)) if k not in self.grips]
+        self.rel, self.rel_slots = None, []           # (lo, hi) of target - state on rel_slots (set_relative)
+        if "relative" in stats:
+            r = stats["relative"]["keys"]
+            r = r.get(key) or r[stats["source"]]
+            self.set_relative(r["p01"], r["p99"], stats["relative"]["slots"])
 
-    def set_relative(self, lo, hi):
-        """SO-100 relative targets (OPI_V2_SO100_RELATIVE): arm slots 0-4 of an action become the target
+    def set_relative(self, lo, hi, slots=(0, 1, 2, 3, 4)):
+        """Relative targets (SO-100 with OPI_V2_SO100_RELATIVE): the arm slots of an action become the target
         minus the current state, scaled with these p01 ... p99 (relative_stats); the gripper stays
         absolute."""
         self.rel = (np.asarray(lo, np.float32), np.asarray(hi, np.float32))
+        self.rel_slots = list(slots)
 
     @staticmethod
     def _scale(x, lo, hi):
@@ -324,29 +335,30 @@ class Normaliser:
         s = np.array(s, np.float32, copy=True)
         for k in self.angles:
             s[..., k] = wrap(s[..., k] - self.center[k])
-        s[..., :6] = self._scale(s[..., :6], self.s_lo[:6], self.s_hi[:6])
-        if self.grip_s == "minmax":
-            s[..., 6] = self._unit(s[..., 6], self.s_lo[6], self.s_hi[6])
+        s[..., self.arm] = self._scale(s[..., self.arm], self.s_lo[self.arm], self.s_hi[self.arm])
+        for g in self.grips if self.grip_s == "minmax" else ():
+            s[..., g] = self._unit(s[..., g], self.s_lo[g], self.s_hi[g])
             if self.flip:
-                s[..., 6] = 1 - s[..., 6]
+                s[..., g] = 1 - s[..., g]
         for k in self.turn:
             s[..., k] = -s[..., k]
         return s
 
     def action(self, a, state=None):
-        """state: the raw state of the chunk's first row, needed with relative targets."""
+        """state: the raw state of the chunk's first row (or one state per row of a), needed with relative
+        targets."""
         a = np.array(a, np.float32, copy=True)
         if self.rel is not None:
             if state is None:
                 raise ValueError("relative targets need the state")
-            arm = a[..., :5] - np.asarray(state, np.float32)[:5]
-        a[..., :6] = self._scale(a[..., :6], self.a_lo[:6], self.a_hi[:6])
+            arm = a[..., self.rel_slots] - np.asarray(state, np.float32)[..., self.rel_slots]
+        a[..., self.arm] = self._scale(a[..., self.arm], self.a_lo[self.arm], self.a_hi[self.arm])
         if self.rel is not None:
-            a[..., :5] = self._scale(arm, *self.rel)
-        if self.grip_a == "minmax":
-            a[..., 6] = self._unit(a[..., 6], self.a_lo[6], self.a_hi[6])
+            a[..., self.rel_slots] = self._scale(arm, *self.rel)
+        for g in self.grips if self.grip_a == "minmax" else ():
+            a[..., g] = self._unit(a[..., g], self.a_lo[g], self.a_hi[g])
             if self.flip:
-                a[..., 6] = 1 - a[..., 6]
+                a[..., g] = 1 - a[..., g]
         for k in self.turn:
             a[..., k] = -a[..., k]
         return a
@@ -362,14 +374,17 @@ class Normaliser:
             if state is None:
                 raise ValueError("relative targets need the state")
             lo, hi = self.rel
-            arm = (np.clip(a[..., :5], -1, 1) + 1) / 2 * (hi - lo) + lo + np.asarray(state, np.float32)[:5]
-        a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi[:6] - self.a_lo[:6]) + self.a_lo[:6]
+            r = self.rel_slots
+            arm = (np.clip(a[..., r], -1, 1) + 1) / 2 * (hi - lo) + lo + np.asarray(state, np.float32)[..., r]
+        k = self.arm
+        a[..., k] = (np.clip(a[..., k], -1, 1) + 1) / 2 * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k]
         if arm is not None:
-            a[..., :5] = arm
-        g = np.clip(a[..., 6], 0, 1)
-        if self.grip_a == "minmax" and self.flip:
-            g = 1 - g
-        a[..., 6] = g * (self.a_hi[6] - self.a_lo[6]) + self.a_lo[6] if self.grip_a == "minmax" else g
+            a[..., self.rel_slots] = arm
+        for k in self.grips:
+            g = np.clip(a[..., k], 0, 1)
+            if self.grip_a == "minmax" and self.flip:
+                g = 1 - g
+            a[..., k] = g * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k] if self.grip_a == "minmax" else g
         return a
 
 
@@ -377,8 +392,8 @@ REL_ROWS = 20_000              # rows per statistics key sampled for the relativ
 
 
 def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, min_rows: int = 500,
-                   seed: int = 0) -> dict[str, tuple]:
-    """{stats key: (p01, p99)} of target - state on SO-100's arm slots 0-4, over the valid steps of
+                   seed: int = 0, slots=(0, 1, 2, 3, 4)) -> dict[str, tuple]:
+    """{stats key: (p01, p99)} of target - state on the arm slots (default SO-100's, 0-4), over the valid steps of
     the chunks of the store's train episodes (every one, whatever the filters, so train and val get
     the same numbers); "" is the store pooled, for keys with fewer than min_rows rows. Computed at
     load time: the packed statistics hold absolute targets only."""
@@ -387,15 +402,15 @@ def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, mi
              if sp == "train"}
     rng = np.random.default_rng(seed)
     by: dict[str, list] = {}
-    steps = min(chunk_len, horizon)
+    steps, slots = min(chunk_len, horizon), list(slots)
     for shard in sorted(set(et["shard"].to_pylist())):
         t = pq.read_table(store / "data" / f"shard-{shard:04d}.parquet", columns=["episode", "row", "state", "action"])
         t = t.filter(pc.is_in(t["episode"], pa.array(sorted(train)))).sort_by([("episode", "ascending"), ("row", "ascending")])
         if not len(t):
             continue
         ep = t["episode"].to_numpy()
-        S = t["state"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, :5].astype(np.float64)
-        A = t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, :5].astype(np.float64)
+        S = t["state"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, slots].astype(np.float64)
+        A = t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, slots].astype(np.float64)
         end = np.r_[np.flatnonzero(ep[1:] != ep[:-1]) + 1, len(ep)]
         last = np.repeat(end, np.diff(np.r_[0, end])) - 1                # each row's episode end
         keys = np.array([train[int(e)] for e in ep], object)
@@ -493,8 +508,9 @@ class V2Frames:
         self.role = self.info.get("role", SOURCES[source].role)
         self.video_only = self.role == VIDEO_ONLY      # human video: the video loss and nothing else
         self.family = self.info.get("family", SOURCES[source].key_family)
-        self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
-        self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, soar_paired
+        # soar and the paired sources: no policy or video target at all
+        self.value_only = bool(self.info.get("value_only", False)) or SOURCES[source].kind == "paired"
+        self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, <x>_paired
         if source == "soar" and self.domain != SOURCES[source].domain:
             print(f"{source} ({split}): WARNING its info.json says domain {self.domain}; {SOURCES[source].domain} is used "
                   "(correct the store's meta/info.json)", flush=True)
@@ -617,6 +633,8 @@ class V2Frames:
         self.norm_of = {}
         if normalise and not self.video_only:
             stats = json.load(open(self.dir / "meta" / "stats.json"))
+            if emb in RELATIVE and "relative" not in stats:
+                raise RuntimeError(f"{self.dir}: no statistics of the relative targets: run stats_v2.py on {source} again")
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
@@ -637,6 +655,18 @@ class V2Frames:
             half = [e for e, st in col("set").items() if st in self.sets_half]
             full = ~np.isin(self.ep, np.asarray(half, self.ep.dtype)) | (self.frame % 2 == 0)
             self.sample_rows = np.flatnonzero(full)
+        cut = self._skipped_chunks(et)
+        if cut is not None:
+            full = ~cut if full is None else full & ~cut
+            self.sample_rows = np.flatnonzero(full)
+            print(f"{source} ({split}): {100 * cut.mean():.1f}% of rows start a chunk that touches a segment marked as a "
+                  "mistake and are not sampled", flush=True)
+        less = self._unlabelled(et)
+        if less is not None:
+            full = less if full is None else full & less
+            self.sample_rows = np.flatnonzero(full)
+            print(f"{source} ({split}): {100 * (1 - less.mean()):.1f}% of rows not sampled: episodes without subtask labels "
+                  f"count {self.opts.unlabelled:g}", flush=True)
         # The same rule on wins and failures: thinned only where the episode is a success, V would meet the still
         # rows of failures alone and could tell the outcome by stillness. Human video has no arm to be still.
         if self.opts.idle > 0 and self.role != "video_only":
@@ -655,13 +685,14 @@ class V2Frames:
         docs/pilots/2026-12-24-ivy-labels.md): they would teach V that a finished task is a failure, so they
         leave, always. The list names a rollout by its session and policy label, so it holds after a
         repack."""
-        if self.source != "roboarena_fail":
+        if self.source not in ("roboarena_fail", "roboarena_paired"):
             return et
         with open(ROBOARENA_DONE, newline="") as f:
             done = {(r["session"], r["policy_label"]) for r in csv.DictReader(f)}
         key = lambda t: (list(zip(t["session"].to_pylist(), t["policy_label"].to_pylist()))
                          if {"session", "policy_label"} <= set(t.column_names) else [None] * len(t))
-        lost = len(done - set(key(all_eps)))
+        # roboarena_paired never packed them (paired.py), so there is nothing to miss
+        lost = len(done - set(key(all_eps))) if self.source == "roboarena_fail" else 0
         if lost:
             self.quality_problems.append(f"{self.source}: {lost} of the {len(done)} rollouts in {ROBOARENA_DONE.name} are "
                                          "not in the store (they could not be left out)")
@@ -705,6 +736,37 @@ class V2Frames:
             print(f"{self.source} ({split}): WARNING {c['unknown']} sets are not in {self.opts.calib} (packed after "
                   "it was made?); they are kept as they are. Run so100_calib.py again.", flush=True)
         return et.filter(pa.array(keep, pa.bool_())) if drop and unsure else et
+
+    def _skipped_chunks(self, et):
+        """bool per row, or None: the row's chunk (its horizon steps) touches a segment the store marks as not
+        to be trained on (episodes.parquet skip_rows: packed rows a0, b0, a1, b1, ..., each [a, b); yam_abc's
+        "mistake" segments). Those rows are never drawn; they stay as past frames and in the episode's
+        length, so the value expert's time to go is the true one."""
+        if "skip_rows" not in et.column_names:
+            return None
+        cut = np.zeros(len(self.ep), bool)
+        for e, r in zip(et["episode"].to_pylist(), et["skip_rows"].to_pylist()):
+            if r:
+                s = self.ep_start[e]
+                row = self.stored_row[s: s + self.ep_len[e]]
+                for a, b in zip(r[::2], r[1::2]):
+                    cut[s: s + len(row)] |= (row > a - self.horizon) & (row < b)
+        return cut if cut.any() else None
+
+    def _unlabelled(self, et):
+        """bool per row, or None (OPI_V2_UNLABELLED=1, or a store without has_subtasks): the rows to keep when
+        episodes without subtask labels count less. Of each such episode every fourth row, from each of the
+        four starts, stays or leaves together, so a kept row keeps its TD partner (VALUE_N = 4 rows on)."""
+        x = self.opts.unlabelled
+        if x >= 1 or "has_subtasks" not in et.column_names:
+            return None
+        keep = np.ones(len(self.ep), bool)
+        for e, src, has in zip(*(et[c].to_pylist() for c in ("episode", "src_episode", "has_subtasks"))):
+            if has is False:
+                s = self.ep_start[e]
+                row = self.stored_row[s: s + self.ep_len[e]]
+                keep[s: s + len(row)] = (np.random.default_rng((20261224, int(src))).random(VALUE_N) < x)[row % VALUE_N]
+        return keep
 
     def _filter_lists(self, et, split):
         """filter_v2.py's lists ($OPI_V2_FILTER): the episodes it marks keep=no leave (unless every
@@ -822,20 +884,21 @@ class V2Frames:
         # each row's gripper range in raw units (1 where the source already gives 0 ... 1)
         eps, first = np.unique(self.ep, return_index=True)
         span = {}
+        arm, G = arm_slots(self.dim_mask), gripper_slots(S.shape[1])      # both arms and both grippers of a two-arm robot
         for e in eps.tolist():
             n = self.norm_of.get(e)
-            gs = float(n.s_hi[6] - n.s_lo[6]) if n is not None and n.grip_s == "minmax" else 1.0
-            ga = float(n.a_hi[6] - n.a_lo[6]) if n is not None and n.grip_a == "minmax" else 1.0
-            span[e] = (max(gs, 1e-6), max(ga, 1e-6))
+            gs = [float(n.s_hi[g] - n.s_lo[g]) if n is not None and n.grip_s == "minmax" else 1.0 for g in G]
+            ga = [float(n.a_hi[g] - n.a_lo[g]) if n is not None and n.grip_a == "minmax" else 1.0 for g in G]
+            span[e] = (np.maximum(gs, 1e-6), np.maximum(ga, 1e-6))
         gs = np.array([span[int(e)][0] for e in self.ep])
         ga = np.array([span[int(e)][1] for e in self.ep])
         move, rot, grip, cmd = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
         for k in range(min(self.horizon, self.chunk_len)):
             j = np.minimum(base + k, end)
-            grip = np.maximum(grip, np.maximum(np.abs(S[j, 6] - S[:, 6]) / gs, np.abs(A[j, 6] - A[:, 6]) / ga))
+            grip = np.maximum(grip, np.maximum(np.abs(S[j][:, G] - S[:, G]) / gs, np.abs(A[j][:, G] - A[:, G]) / ga).max(1))
             if joint:
                 # changes of the state and of the target (a servo's steady offset from its target is not motion)
-                move = np.maximum(move, np.maximum(np.abs(S[j, :5] - S[:, :5]).max(1), np.abs(A[j, :5] - A[:, :5]).max(1)))
+                move = np.maximum(move, np.maximum(np.abs(S[j][:, arm] - S[:, arm]).max(1), np.abs(A[j][:, arm] - A[:, arm]).max(1)))
             else:
                 move = np.maximum(move, np.linalg.norm(S[j, :3] - S[:, :3], axis=1))
                 rot = np.maximum(rot, np.abs(wrap(S[j, 3:6] - S[:, 3:6])).max(1))

@@ -136,7 +136,7 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
                              instruction=e["text"], instructions=[e["text"]], success=bool(e["success"])))
     with tarfile.open(tar_path, "r") as tar:
         where = {m.name: (m.offset_data, m.size) for m in tar.getmembers()}
-    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), 7)
+    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), len(X[0]))
     pq.write_table(pa.table(dict(
         episode=pa.array(cols["episode"], pa.int32()), row=pa.array(cols["row"], pa.int32()),
         frame=pa.array(cols["frame"], pa.int32()), state=vec(cols["state"]), action=vec(cols["action"]),
@@ -536,7 +536,7 @@ def test_fast_guard():
     mix, _ = guard_mix(other, bridge_fast=object(), root=root)
     _, problems = mix.fast_report(other, n=4)
     assert problems == ["droid has no FAST codes (unknown tags franka)"], problems
-    long = FakeMulti(["widowx", "franka"], max_codes=40)              # every chunk over 32 codes
+    long = FakeMulti(["widowx", "franka"], max_codes=60)              # every chunk over 48 codes
     mix, _ = guard_mix(long, bridge_fast=object(), root=root)
     lines, problems = mix.fast_report(long, n=4)
     assert problems == ["droid has no FAST codes"] and any("0.0% of 4" in x for x in lines), (problems, lines)
@@ -1070,7 +1070,8 @@ def test_soar_domain():
     """SOAR's value domain is "soar_paired": in sources.py (pack_v2.finalize writes it to info.json), and in the
     loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""
     from v2_frames import V2Frames, V2Source
-    assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real"} == {"soar": "soar_paired", "sim_practice": "sim"}
+    assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real" and s.kind != "paired"} == {
+        "soar": "soar_paired", "sim_practice": "sim"}             # the paired sources: test_paired.py
     assert "domain=src.domain" in (HERE / "pack_v2.py").read_text()
     tmp = Path(tempfile.mkdtemp(prefix="opi-soar-"))
     make_store(tmp, "soar", [eef_episode(30, robot="widowx", fps=5.0, step=1, success=k % 2 == 0) for k in range(4)])

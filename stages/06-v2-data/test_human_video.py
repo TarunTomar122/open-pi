@@ -144,8 +144,8 @@ def test_exempt():
 
 def test_mix():
     assert all(F.group_of(n) == F.HUMAN and not F.is_failure(n) and SOURCES[n].role == "video_only" for n in ("ssv2", "egodex"))
-    assert {n: round(v, 9) for n, v in F.MIX_GROUPS[F.HUMAN].items()} == {"egodex": 0.04, "epic_kitchens": 0.04, "holoassist": 0.02}
-    assert [round(F.COOLDOWN_MIX[n], 9) for n in ("egodex", "epic_kitchens", "holoassist")] == [0.012, 0.012, 0.006]
+    assert {n: round(v, 9) for n, v in F.MIX_GROUPS[F.HUMAN].items()} == {"egodex": 0.05, "epic_kitchens": 0.03, "holoassist": 0.02}
+    assert [round(F.COOLDOWN_MIX[n], 9) for n in ("egodex", "epic_kitchens", "holoassist")] == [0.015, 0.009, 0.006]
     assert F.group_of("epic_kitchens") == F.group_of("holoassist") == F.HUMAN and "ssv2" not in F.DEFAULT_MIX
     c = F.cooldown_weights({"droid": 40.0, "fractal": 40.0, "droid_fail": 10.0, "epic_kitchens": 6.0, "egodex": 4.0})
     assert abs(c["epic_kitchens"] + c["egodex"] - 0.03) < 1e-9 and abs(c["droid_fail"] - 0.04) < 1e-9 and abs(c["droid"] - 0.465) < 1e-9

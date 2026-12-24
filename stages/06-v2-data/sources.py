@@ -21,6 +21,21 @@ CHUNK = 8                  # model steps in a chunk, as in v1 (vla.CHUNK)
 ACT_DIM = 7                # the shared action width: 6 arm numbers and the gripper in slot 6
 STATE_DIM = 7              # the shared state width, same slots
 GRIPPER = 6                # the gripper slot: 1 = open, 0 = closed, on every robot
+
+
+def gripper_slots(width: int) -> list[int]:
+    """The gripper slots of a robot stored at this width: every arm is 7 slots with its gripper last, so
+    [6] at 7 (one arm) and [6, 13] at 14 (two arms, left first)."""
+    return list(range(GRIPPER, width, 7))
+
+
+def arm_slots(dim_mask) -> list[int]:
+    """The used slots that are not a gripper: 0-5, 0-4 for SO-100 (slot 5 is padding), 0-5 and 7-12 for
+    two arms."""
+    grips = gripper_slots(len(dim_mask))
+    return [k for k, used in enumerate(dim_mask) if used and k not in grips]
+
+
 N_PAST = 5                 # past frames, 1 s apart (decisions.md, section 13)
 PAST_SECONDS = (5, 4, 3, 2, 1)
 IMAGE_SIZE = 256
@@ -95,8 +110,8 @@ class Source:
     redistribute: bool = True
     attribution: str = ""
     # The value-loss domain (v2.OutcomeBalance), written to the store's info.json: "real" (failures weighted
-    # up to 40% of the value weight), "sim" (50%), "soar_paired" (SOAR's half wins, half failures: 50%, on its
-    # own, since the weight that lifts the rare failures of "real" would turn its wins down).
+    # up to 40% of the value weight), "sim" (50%), "<x>_paired" (SOAR's, RoboArena's and
+    # RoboColosseum's half wins, half failures: 50%, each on its own, since the weight that lifts the rare failures of "real" would turn its wins down).
     domain: str = "real"
     # The video targets' offsets in seconds when they are this source's own (human hands move faster than
     # robots); empty: the run's (OPI_V2_VIDEO_SECONDS). As many targets as the run has.
@@ -241,6 +256,32 @@ if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["sim_practice"] = "widowx"
 
 
+# Policy rollouts in pairs (paired.py): a win and a failure of the same scene, first of the same start and task.
+# Value expert only (kind "paired": the loader marks every sample value_only), each a balance domain of its own
+# at 50/50, ranked within itself (family). They borrow the statistics of the demonstrations on the same robot,
+# so V cannot tell them apart by scaling.
+ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION = "RoboColosseum/RoboColosseum-25K", "92ce78c1e34068547a8a7759736671081373316b"
+ROBOCOLOSSEUM_ATTRIBUTION = (
+    "RoboColosseum 25K (Nguyen, Wang et al., 'RoboColosseum: Evaluating Physical Intelligence at Scale In-The-Wild', "
+    "arXiv 2611.02497), Apache-2.0, open track. Only trials of open-weight robot policies (model_kind vla); evaluator "
+    "ids, notes, sites and times are dropped, scene labels replaced by numbers.")
+EMBODIMENTS.setdefault("yam_bimanual", 9)             # defined with the YAM sources; the same number
+SOURCES["robocolosseum_franka"] = Source(
+    "robocolosseum_franka", "paired", ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION, "Apache-2.0", "franka_droid",
+    "observation.images.left_image", 15, 3, 8, "delta_eef", 0.0, role="value", stats_from="droid",
+    attribution=ROBOCOLOSSEUM_ATTRIBUTION, domain="robocolosseum_franka_paired")
+SOURCES["robocolosseum_yam"] = Source(
+    "robocolosseum_yam", "paired", ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION, "Apache-2.0", "yam_bimanual",
+    "observation.images.head_image", 30, 6, 8, "joint_abs", 0.0, role="value", stats_from="yam_molmoact",
+    attribution=ROBOCOLOSSEUM_ATTRIBUTION, domain="robocolosseum_yam_paired")
+SOURCES["roboarena_paired"] = Source(
+    "roboarena_paired", "paired", SOURCES["roboarena_fail"].repo, SOURCES["roboarena_fail"].revision, ROBOARENA_LICENCE,
+    "franka_droid", "video_left", 15, 3, 8, "delta_eef", 0.0, role="value", stats_from="droid",
+    attribution=ROBOARENA_ATTRIBUTION, domain="roboarena_paired")
+TAGS.update(robocolosseum_franka="franka", robocolosseum_yam="yam", roboarena_paired="franka")
+SPLIT_TAGS.update(robocolosseum_franka="franka_droid", robocolosseum_yam="yam_molmoact", roboarena_paired="franka_droid")
+
+
 # Bridge's teleoperated train episodes that have no instruction of their own, with one written by a vision
 # model (Ivy, GPT 6.1 Sol; docs/pilots/2026-12-24-ivy-labels.md). bridge_ivy.py packs it from v1's Bridge
 # frame store, so frames, state and action are Bridge's, and so are its statistics. A source of its own, so
@@ -298,6 +339,28 @@ SOURCES["holoassist"] = Source(
 HUMAN_BAD_TEXT = re.compile(r"^description unavailable|^dry hands (?:with|using a) towel|\bairpods (?:from|into) ears", re.I)
 for _n in ("ssv2", "egodex", "epic_kitchens", "holoassist"):
     TAGS[_n] = SPLIT_TAGS[_n] = "human_hand"
+
+
+# Two YAM arms (I2RT), 14 numbers (convert.yam): absolute joint targets in degrees and grippers in 0 ... 100, the
+# arm targets served relative to the state (convert.RELATIVE). yam_modal.py packs both, yam.py holds the rules:
+# the annotated part of ABC-130k with the annotators' "mistake" segments not sampled, and an evenly spaced slice
+# of MolmoAct2-BimanualYAM with its per-episode instructions. The bases stand at different angles in the two
+# sets, so each store has its own statistics.
+EMBODIMENTS["yam_bimanual"] = 9          # 6 to 8 are the Tier-1 Franka arms
+ABC_ATTRIBUTION = ("ABC-130k (XDOF, xdof/ABC-130k), Apache-2.0, read from the LeRobot copy "
+                   "lerobot/abc_130k_v3_train; subtask labels from the same copy.")
+MOLMOACT2_YAM_ATTRIBUTION = ("MolmoAct2-BimanualYAM Dataset (Fang, Duan et al., 'MolmoAct2: Action Reasoning Models for "
+                             "Real-world Deployment', arXiv 2605.02881, Ai2), Apache-2.0; per-episode instructions from "
+                             "the same repository.")
+SOURCES["yam_abc"] = Source(
+    "yam_abc", "yam", "lerobot/abc_130k_v3_train", "68651e4929d9fb00f798937b2d62617cab5c771d", "Apache-2.0",
+    "yam_bimanual", "observation.images.top", 30, 6, 8, "joint_abs", 0.0, attribution=ABC_ATTRIBUTION)
+SOURCES["yam_molmoact"] = Source(
+    "yam_molmoact", "yam", "allenai/MolmoAct2-BimanualYAM-Dataset", "e9f21ae15074330839f2ac25ed4b49d76dfa1f9c",
+    "Apache-2.0", "yam_bimanual", "observation.images.top", 30, 6, 8, "joint_abs", 0.0,
+    attribution=MOLMOACT2_YAM_ATTRIBUTION)
+TAGS["yam_abc"] = TAGS["yam_molmoact"] = "yam"
+SPLIT_TAGS["yam_abc"], SPLIT_TAGS["yam_molmoact"] = "yam_abc", "yam_molmoact"
 
 
 def source_step(src: Source, fps: float | None = None) -> int:

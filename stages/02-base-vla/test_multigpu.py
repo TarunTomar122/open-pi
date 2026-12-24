@@ -50,6 +50,8 @@ Tests:
                  finishes (one vision call on every process, so no FSDP unit waits for ever) and every
                  gradient equals the one-process gradient of the 4 rows; train.py --wrist 1 with the v2
                  loader on 2 processes against 1: the noise-free terms agree at every step
+  latent         (V2.md, section 5g) a sharded step where only process 0 has clean current-frame latents
+                 for the actions to read: it finishes and gives the one-process gradients
   overfit        train.py --smoke --stage 2b --overfit 4 for 20 steps on 1 and 2 processes: the FAST,
                  ViT-head and image-text losses are the same at every step and fall, and so does the
                  total; sim_server.py's Policy acts with the 2-process final.pt (--ema)
@@ -372,6 +374,86 @@ def test_wrist_fsdp():
     return r
 
 
+def worker_latent():
+    """Run under torch.distributed.run with 2 processes (test_latent_fsdp starts it). Process 0 takes
+    rows 0 and 1, which have a clean latent (row 1 has padded steps too); process 1 rows 2 and 3, which have none."""
+    import torch.nn.functional as F
+    import multigpu as MG
+    import test_v2 as T
+    import v2 as W
+    dist = MG.Dist().start("cpu", 3)             # a process that waits for ever fails the test in 3 minutes
+    S = T.S_LAT
+    p = T.prompter()
+    raws = T.latent_rows()
+    exs = [W.v2_example(p, x, S, None) for x in (raws[0], raws[1], raws[2], raws[2])]
+    vid = V.video_settings(dict(video=True, action_latent=1))
+    g = torch.Generator().manual_seed(5)
+    noise, tau = torch.randn(4, V.CHUNK, W.D_MAX, generator=g), torch.rand(4, generator=g)
+    full = W.collate(exs)
+    n_fast, n_flow = float((full["fast_tgt"] >= 0).sum()), float(full["action_mask"].float().sum())
+
+    def loss(m, rows):
+        b = W.collate([exs[i] for i in rows])
+        feats, img = W.image_tokens(m, b, True)
+        h, kv = m.lm(W.lm_inputs(m, b, img, torch.zeros(len(rows))), b["attn"], b["pos"], capture=True)
+        sel = b["fast_tgt"] >= 0
+        out = F.cross_entropy(m.fast_head(h[sel]).float(), b["fast_tgt"][sel], reduction="sum") / n_fast
+        ctx = m.expert.context(kv, b["pos"], b["read_mask"], m.lm.rope)
+        # the noisy tokens run, with draws that differ between 1 and 2 processes: the action loss must not notice
+        o = m.flow_terms(ctx, b, None, torch.Generator().manual_seed(len(rows) + rows[0]), tau=tau[rows], noise=noise[rows])
+        out = out + o["flow_sum"] / n_flow + 0 * o["video_sum"]
+        return out + m.vit_terms(feats, b, None) / 4, int(b["has_clean"].sum())
+
+    ref = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S, video=vid).train()
+    ref.uniform_video = True
+    with torch.no_grad():
+        ref.video.time_proj[-1].weight.normal_(0, 0.05, generator=torch.Generator().manual_seed(9))
+    ref.lm.word_table.requires_grad_(False)
+    loss(ref, [0, 1, 2, 3])[0].backward()
+    sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True, v2=S, video=vid)
+    sh = MG.Shards(sk, None, None, dist, "fp32")
+    sh.load_full(sk, ref.state_dict() if dist.main else None)
+    sk.train()
+    sk.uniform_video = True
+    sk.lm.word_table.requires_grad_(False)
+    t0 = time.time()
+    lo, n_clean = loss(sk, [2 * dist.rank, 2 * dist.rank + 1])
+    lo.backward()
+    opt = MG.optimizer({"all": [q for q in sk.parameters() if q.requires_grad]})
+    for grp in opt.param_groups:
+        grp["lr"] = 1.0                          # finish_grads drops the gradients of a group at rate 0
+    sh.finish_grads(opt)
+    got = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
+    cleans = [None] * dist.world
+    torch.distributed.all_gather_object(cleans, n_clean)
+    if dist.main:
+        want = {k: q.grad for k, q in ref.named_parameters() if q.grad is not None}
+        # A key bias's true gradient is 0 (softmax ignores a shift shared by every key): what is left is
+        # round-off near 1e-10, so it is held to an absolute bound and the rest to a relative one.
+        kb = [k for k in want if k.endswith("k_proj.bias")]
+        worst = max((float((got[k] - want[k]).abs().max() / (want[k].abs().max() + 1e-12)), k) for k in want if k not in kb)
+        key_bias = max([float((got[k] - want[k]).abs().max()) for k in kb] or [0.0])
+        print(json.dumps(dict(same_keys=set(got) == set(want), worst=worst, key_bias=key_bias, clean_rows=cleans,
+                              parts=sorted({k.split(".")[0] for k in want}), step_seconds=round(time.time() - t0, 1),
+                              vision_sharded=sum(MG.is_sharded(q) for n_, q in sk.named_parameters()
+                                                 if n_.startswith("vision")))), flush=True)
+    dist.close()
+
+
+def test_latent_fsdp():
+    """The actions read the clean latent (--action-latent) in a 2-process FSDP step where only one
+    process has latents, with the noisy tokens running on both: it finishes, and every gradient is
+    the one-process gradient although the video draws differ (the action loss does not see them)."""
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "latent"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    assert r["same_keys"] and r["worst"][0] < 1e-4 and r["key_bias"] < 1e-8, r
+    assert r["clean_rows"] == [2, 0] and {"expert", "video"} <= set(r["parts"]), r
+    return r
+
+
 def test_wrist_run():
     """train.py --smoke --recipe v2 --wrist 1 with the v2 loader (DROID's smoke store has a wrist
     sidecar, the others none) on 2 processes against 1: it runs, and the terms the noise never
@@ -516,7 +598,7 @@ def test_overfit():
 
 
 TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_run_and_resume, test_video_all,
-         test_wrist_run, test_overfit]
+         test_wrist_run, test_latent_fsdp, test_overfit]
 
 
 def main():
@@ -526,7 +608,8 @@ def main():
     args = ap.parse_args()
     if args.worker:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
-        return {"gradients": worker_gradients, "value_clip": worker_value_clip, "wrist": worker_wrist}[args.worker]()
+        return {"gradients": worker_gradients, "value_clip": worker_value_clip, "wrist": worker_wrist,
+                "latent": worker_latent}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True

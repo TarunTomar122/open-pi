@@ -174,6 +174,13 @@ def read_stats(path):
     return d
 
 
+def stats_hash(mean, std) -> str:
+    """The short name of a source's statistics in a run's arguments (train.py: latent_stats_used)."""
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps([np.round(mean, 6).tolist(), np.round(std, 6).tolist()]).encode()).hexdigest()[:12]
+
+
 def map_latents(z, src_mean, src_std, lat_mean, lat_std):
     """Latents [N, 16, h, w] of a source with its own statistics (src_mean, src_std: [16], or [N, 16]
     per row), put where the model's normalisation ((z - lat_mean) / lat_std, the Bridge cache's

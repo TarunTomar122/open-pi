@@ -125,6 +125,8 @@ def list_units(src, raw: Path, max_episodes: int | None, task_map: dict | None =
     for DROID episodes without one; keep_unlabelled: pack a value-only DROID episode with no instruction
     at all (empty text; tests only, since V would learn "no instruction = failure")."""
     task_map = task_map or {}
+    if src.kind == "paired":
+        raise SystemExit(f"{src.name}: planned by paired.py and packed by paired_modal.py")
     if src.kind in TIER1_KINDS:
         import tier1
         units, report = tier1.list_units(src, raw, max_episodes)
@@ -329,8 +331,8 @@ def pack_shard(src, out: Path, k: int, units: list[dict], workers: int, packer=N
         "episode": pa.array(cols["episode"], pa.int32()),
         "row": pa.array(cols["row"], pa.int32()),
         "frame": pa.array(cols["frame"], pa.int32()),
-        "state": vec(cols["state"], STATE_DIM) if cols["state"] else pa.array([], pa.list_(pa.float32(), STATE_DIM)),
-        "action": vec(cols["action"], ACT_DIM) if cols["action"] else pa.array([], pa.list_(pa.float32(), ACT_DIM)),
+        "state": vec(cols["state"], len(cols["state"][0])) if cols["state"] else pa.array([], pa.list_(pa.float32(), STATE_DIM)),
+        "action": vec(cols["action"], len(cols["action"][0])) if cols["action"] else pa.array([], pa.list_(pa.float32(), ACT_DIM)),
         "jpeg_offset": pa.array([where[n][0] for n in cols["name"]], pa.int64()),
         "jpeg_size": pa.array([where[n][1] for n in cols["name"]], pa.int32()),
         "pixel_std": pa.array(cols["pixel_std"], pa.float32()),
@@ -411,7 +413,7 @@ def parse_ranges(spec: str | None, n: int) -> list[int]:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind not in ("bridge", "bridge_ivy")])
+    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind not in ("bridge", "bridge_ivy", "yam")])
     ap.add_argument("--raw", help="default $OPI_DATA/raw/v2")
     ap.add_argument("--out", help="default $OPI_DATA/datasets/v2")
     ap.add_argument("--workers", type=int, default=3)
