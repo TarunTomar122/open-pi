@@ -2,6 +2,8 @@
 
 This file records the choices made after research and review on 19 and 20 December 2026. Where another document in this repository disagrees with this file, this file is right and the other document should be fixed.
 
+**Changed on 24 December 2026.** v1 gets its own stage 4, which continues stage 3 from its checkpoint at step 20,800 instead of starting from stage 2a (section 18). Section 18 overrides section 10 for v1 only.
+
 **Changed a third time on 21 December 2026: no bolt-ons, and two runs.** Stages 4 and 5 are no longer fine-tunes. Reasoning (π1's full stack, with our own labelled dataset) and a value expert trained with the policy join the joint run from the same stage-2a checkpoint, as video did in section 9; each piece is measured by switching it off at test time or against a separately trained run (sections 10 to 12). The work now runs twice: v1, Bridge-only, now; v2, the full π1-style run with broad robot data, visual memory, video, reasoning, the value expert and simulator long demos, once the preparation is done (sections 10 and 13 to 15). A long-task test (section 16) and a stage-gating rule (section 17) are added. Sections 10 to 17 override sections 1 to 7 where they differ.
 
 **Changed again on 21 December 2026.** Stage 3 is no longer a fine-tune. It is the stage-2b run again, from the same stage-2a checkpoint with the same seed, data order and steps, with video prediction added to the action expert as in π1, section 3.3, and it is compared with the plain 2b run step for step (section 9). Section 9 overrides the stage-3 lines of section 4.
@@ -429,3 +431,31 @@ The four standard tasks test 60-step single moves and cannot show what memory, r
 ## 17. Stage gating (21 Dec 2026)
 
 Before any new big stage (v2, or any run that adds a new piece), three steps come in order: a research round, then a pilot, then the user's go. If the user is asleep, we proceed after the pilot and report. The pilot measures speed and memory, runs the step-0 checks, and trains long enough to see every loss fall.
+
+## 18. Stage 4 in v1 continues stage 3 (24 Dec 2026)
+
+**The decision, in plain words.** On 24 December at 23:43 UTC we stopped stage 3 (`s3-qwen3-1`) at about step 21,050 and started stage 4 (`s4-qwen3-1`) from stage 3's full checkpoint at step 20,800. It runs on 2 H100s and ends at step 30,000, likely around midday on 25 December (about 750 steps an hour). The measured speed will be added here.
+
+**What it adds,** all in the same model:
+
+- **Reasoning:** our Bridge reasoning text, cleaned. Of the labelled samples, 50% get the full text, 25% the subtask alone and 25% no text. The text loss has weight 0.8. Reasoning is off at test time.
+- **The value expert:** V, how well things are going, and Q(s,a), how good an action chunk is. It changes no other weight.
+- **Best-of-N:** draw N action chunks and keep the one with the highest Q. We use it only if the value checks pass; otherwise N stays 1. v1 does not feed the quality level q of section 12 to the policy.
+
+**The graft check passed.** All 1,115 optimiser states moved by name, and the first step matches stage 3 exactly.
+
+**The schedule.**
+
+| Steps | What happens |
+|---|---|
+| 20,800 to 21,800 | the value expert warms up |
+| up to 25,000 | everything at its peak learning rate |
+| 25,000 to 30,000 | cosine down to 0.1x |
+
+We keep the weights at 22,000, 24,000, 26,000, 28,000 and 30,000 steps, and run the simulator test on each.
+
+**What this changes in section 10.** Section 10 says every piece trains from the stage-2a checkpoint. Stage 4 in v1 is an exception, because reasoning and the value expert join at step 20,800. v2 still trains every piece together from its own stage 2a.
+
+**What we can and cannot compare.** Stage 3's last test is the one at 20,000 steps: 31.2% plain and 37.5% with adaptive decoding. So 20,000 is the last step for stage 3 against stage 2b. A stage-4 score above stage 3's does not show which addition helped, because stage 4 also has more training steps and the cool-down. The fair tests are inside stage 4: reasoning on against off, and best-of-N against N = 1, on the same checkpoint.
+
+**What we publish.** Stage 4 uses private data, so it has no public run page or weights for now. Results will be posted; weights stay private for now.

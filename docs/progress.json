@@ -10,8 +10,8 @@
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
   "updated": "2026-12-24",
-  "current": 2,
-  "next": "v1: 2b reached 5,000 steps and got its first official SimplerEnv score, 8% on the 4 WidowX tasks. It now trains on toward 30,000, with step 10,000 due on 23 December. Stage 3 trains alongside it.",
+  "current": 4,
+  "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it, and its 20,000-step test gives the last side-by-side with Stage 3.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -210,7 +210,7 @@
           "status": "doing",
           "name": "Train actions and image-text together, with an extra action loss that trains the vision encoder directly.",
           "note": "This is run v1: Bridge is the only robot data. It started on 22 December from the 2a checkpoint and runs on an 80 GB card at about 9 seconds a step. Run v2 later repeats it on the broad multi-robot mix with a bigger language model, Qwen3-4B, from its own new warm-up.",
-          "progress": 0.02
+          "progress": 0.63
         },
         {
           "name": "Train 2b on Qwen3 for 5,000 steps.",
@@ -256,14 +256,15 @@
         {
           "name": "Rerun stage 2b from the same starting point with video added (part of v1), rather than bolting it onto the finished model.",
           "weight": 3,
-          "status": "doing",
-          "progress": 0.2,
-          "note": "A second card opened up on 22 December, so we run it alongside 2b instead of after it: same 2a start, same recipe and steps, plus video. The pilot passed (no NaNs, memory fits), and training started at 16:41."
+          "status": "done",
+          "note": "Same 2a start, same recipe and steps as 2b, plus video. It started at 16:41 on 22 December and stopped at step 21,050 on 24 December, when Stage 4 took over from its step 20,800 checkpoint.",
+          "date": "2026-12-24"
         },
         {
           "name": "Compare it with plain 2b in the simulator, including harder scenes, and write the stage 3 note.",
           "weight": 1,
-          "status": "todo"
+          "status": "doing",
+          "note": "Compared at 5,000, 10,000 and 15,000 steps, with no gap larger than the noise. Stage 3's last test, at 20,000 steps, gave 31.2%, and 37.5% with adaptive decoding. The last side-by-side comes when 2b is tested at 20,000."
         }
       ],
       "short": "Video prediction"
@@ -298,6 +299,13 @@
           "link_text": "dataset"
         },
         {
+          "name": "Train reasoning on Bridge in v1: Stage 4 continues Stage 3 with our cleaned reasoning text.",
+          "weight": 2,
+          "status": "doing",
+          "progress": 0.02,
+          "note": "Started at 23:43 UTC on 24 December from Stage 3's full checkpoint at step 20,800, on 2 H100s, and ends at step 30,000. Half of the labelled samples get the full text, a quarter the subtask alone and a quarter no text. The text loss has weight 0.8, and reasoning is off at test time."
+        },
+        {
           "name": "Train reasoning into run v2 from its own stage 2a starting point (Qwen3-4B), with thinking dropped half the time.",
           "weight": 2,
           "status": "todo"
@@ -320,7 +328,16 @@
         {
           "name": "Run v1 models in the simulator on practice tasks only, to collect successes and failures.",
           "weight": 2,
-          "status": "todo"
+          "status": "done",
+          "date": "2026-12-23",
+          "note": "2,400 tries on 8 practice tasks, with 150 wins and 150 fails per task."
+        },
+        {
+          "name": "Train a value expert in v1, inside Stage 4: V says how well things are going, Q(s,a) says how good an action is.",
+          "weight": 2,
+          "status": "doing",
+          "progress": 0.02,
+          "note": "It warms up from step 20,800 to 21,800 and changes no other weight. If it passes its checks, the robot draws several action chunks and takes the one Q likes best (best-of-N). If not, it draws one, as before."
         },
         {
           "name": "Add a value expert that learns how good each moment and each action is, trained alongside the policy in run v2, as in π1.",
@@ -424,23 +441,23 @@
   "runs": [
     {
       "label": "v1",
-      "sub": "Bridge only, now",
+      "sub": "one robot, now",
       "from": 2,
-      "to": 3,
+      "to": 5,
       "now": true
     },
     {
       "label": "v2",
       "sub": "everything together, after",
-      "from": 4,
+      "from": 6,
       "to": 6
     }
   ],
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 2a is done: the model now boxes 69% of objects well (2% before) and answers 59% of picture questions (43% before). Stage 2b (acting) and stage 3 (video) are training side by side, and the reasoning dataset is public.",
-    "open": "2b",
+    "now": "Stage 4 is training: it continues Stage 3 and adds reasoning and a value expert to the same model. Stage 2b (acting only) trains on beside it. Stage 3 (video) stopped at step 21,050 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
+    "open": "4",
     "lanes": [
       {
         "label": "GPU · run v1 · one robot (Bridge, WidowX)",
@@ -489,7 +506,7 @@
           {
             "k": "2b",
             "from": 2,
-            "to": 4,
+            "to": 5,
             "cls": "v1b",
             "title": "2b · joint VLA",
             "sub": "flow + FAST, KI · 5k → eval → 30k",
@@ -528,8 +545,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; at step 15,000: 27%, 30% with adaptive ensembling and 35% when the gripper follows the newest chunk; resumed at 15,450 with a learning-rate cool-down over the last 30% of the run, on to 30,000 (step 16,475); none of four new test-time tricks beat adaptive ensembling on the practice layouts",
-            "progress": 0.5,
+            "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; at step 15,000: 27%, 30% with adaptive ensembling and 35% when the gripper follows the newest chunk; resumed at 15,450 with a learning-rate cool-down over the last 30% of the run, on to 30,000 (step 18,925); none of four new test-time tricks beat adaptive ensembling on the practice layouts",
+            "progress": 0.63,
             "name": "2b · learn to act"
           },
           {
@@ -573,7 +590,7 @@
         "gpu": true
       },
       {
-        "label": "GPU · run v1 · second card, alongside 2b",
+        "label": "GPU · run v1 · stage 3, then stage 4, alongside 2b",
         "gpu": true,
         "blocks": [
           {
@@ -585,9 +602,9 @@
             "sub": "Wan 2.1 latents, alongside 2b",
             "detail": {
               "title": "Stage 3 · add video prediction",
-              "when": "from 22 Dec · alongside 2b · 30,000 steps, first check at 5,000",
+              "when": "22 to 24 Dec · alongside 2b · stopped at step 21,050",
               "from": "The same 2a checkpoint, with 2b's score as the bar to beat.",
-              "want": "To train the same recipe for the same number of steps, with one extra target: what the camera will see 1 s and 2 s later. Comparing it with 2b tells us whether this target helps.",
+              "want": "To train the same recipe for the same number of steps, with one extra target: what the camera will see 1 s and 2 s later. Comparing it with 2b at the same step tells us whether this target helps. The last step we can compare is 20,000, because Stage 4 took over from here.",
               "specs": [
                 [
                   "target",
@@ -609,10 +626,56 @@
               "pass": "same or better SimplerEnv score than 2b at the same step count",
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
-            "status": "now",
-            "progress": 0.51,
-            "status_note": "official SimplerEnv score at step 15,000: 32% (spoon 58%, carrot 38%, stack 29%, eggplant 4%), 30% with adaptive ensembling, against 27% (30%) for 2b at the same step: ahead, but inside the noise, and both now grasp about as often. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; restarted at 11:41 on 24 Dec on a Modal H100 with the same learning-rate cool-down as 2b, on to 30,000 (step 16,775); side by side on the run page's Comparison tab",
+            "status": "done",
+            "progress": 1.0,
+            "status_note": "stopped at step 21,050 on 24 Dec, and Stage 4 continues from its step 20,800 checkpoint. Its last official SimplerEnv test, at step 20,000, gave 31.2%, and 37.5% with adaptive decoding. At step 15,000 it had 32%, against 27% for 2b, a lead inside the noise. The 2b test at 20,000 is still to come",
             "name": "3 · imagine the future (video)"
+          },
+          {
+            "k": "4",
+            "from": 5,
+            "to": 5,
+            "cls": "v1c",
+            "title": "4 · + reasoning + value",
+            "sub": "from stage 3 at 20.8k · 2 H100s · to 30k",
+            "detail": {
+              "title": "Stage 4 · add reasoning and a value expert",
+              "when": "from 24 Dec 23:43 UTC · step 20,800 to 30,000",
+              "from": "Stage 3's full checkpoint at step 20,800: the weights, the optimiser and the step count.",
+              "want": "To add three things to Stage 3 in the same model: reasoning text on Bridge, a value expert, and a choice between several action chunks. We test at 22,000, 24,000, 26,000, 28,000 and 30,000 steps.",
+              "specs": [
+                [
+                  "reasoning",
+                  "cleaned Bridge text; 50% full, 25% subtask only, 25% none; loss weight 0.8; off at test time"
+                ],
+                [
+                  "value",
+                  "V and Q(s,a), in an expert that changes no other weight"
+                ],
+                [
+                  "best-of-N",
+                  "used only if the value checks pass"
+                ],
+                [
+                  "schedule",
+                  "value warm-up 20.8k to 21.8k, peak to 25k, cosine down to 0.1x at 30k"
+                ],
+                [
+                  "graft check",
+                  "all 1,115 optimiser states moved by name; first step matches Stage 3 exactly"
+                ],
+                [
+                  "weights kept",
+                  "22k, 24k, 26k, 28k, 30k"
+                ]
+              ],
+              "pass": "the value checks pass before best-of-N is used; every kept checkpoint gets a simulator score",
+              "text": "Stage 4 continues Stage 3 and adds three things to the same model. It learns to write a short plan before it acts, a value expert learns how good each moment and each action is, and best-of-N picks the best of several action chunks. We use best-of-N only if the value expert passes its checks."
+            },
+            "status": "now",
+            "progress": 0.02,
+            "status_note": "started at 23:43 UTC on 24 Dec from Stage 3's checkpoint at step 20,800, on 2 H100s; it ends at step 30,000, likely around the evening of 25 Dec. The graft check passed: the first step matches Stage 3 exactly. Results will be posted; weights stay private for now",
+            "name": "4 · reason and judge"
           }
         ]
       },
@@ -793,8 +856,12 @@
         "text": "first\nsim score"
       },
       {
-        "day": 6.5,
+        "day": 5,
         "text": "3 vs 2b"
+      },
+      {
+        "day": 5.5,
+        "text": "stage 4\nat 30k"
       },
       {
         "day": 14,
@@ -807,7 +874,7 @@
     "_about": "The run page's step target per run id, when the run was started with a shorter --steps than it will train to (the trainer's own target shows otherwise).",
     "s3-qwen3-1": {
       "total_steps": 30000,
-      "note": "first check (official SimplerEnv test) at 5,000"
+      "note": "stopped at 21,050 on 24 December; Stage 4 continues from step 20,800"
     }
   },
   "v2_prep": {

@@ -27,12 +27,14 @@ Most robot models start from a vision-language model someone else trained. π1 s
 |---|---|---|
 | Language model | Qwen3-1.7B (about 2.5B in all) | Qwen3-4B (about 5.4B in all) |
 | Robots | one (WidowX, from BridgeData V2) | seven kinds, with one or two arms (Franka, Google robot, WidowX, SO-100/101, YAM, ALOHA, AgiBot G1) |
-| Adds | seeing, acting, predicting video | memory of the last five seconds, a reasoning chain, a value expert |
+| Adds | seeing, acting, predicting video, then reasoning and a value expert (stage 4) | memory of the last five seconds, with video, reasoning and the value expert from the start |
 | Data | about 53,000 Bridge clips | about 3,400 hours of robot and human video |
 | Compute | about 150 GPU-hours | about 2,500 H100-hours on 8 H100s |
-| Status | training now | final checks; starts around 27 to 28 December |
+| Status | stage 4 training now | final checks; starts around 27 to 28 December |
 
-**Where v1 is now.** Stage 2a, which teaches the language model to see, is done: it boxes 69% of objects well (2% before) and answers 59% of held-out picture questions (43% before). Stage 2b, which teaches it to move the arm, and stage 3, which adds video prediction, are training side by side towards 30,000 steps. At 15,000 steps, on the standard SimplerEnv WidowX test (96 episodes), stage 3 succeeds 32% of the time and stage 2b 27%. The live numbers are on the [run page](https://taruntomar122.github.io/open-pi/run.html).
+**Where v1 is now.** Stage 2a, which teaches the language model to see, is done: it boxes 69% of objects well (2% before) and answers 59% of held-out picture questions (43% before). Stage 2b, which teaches it to move the arm, is training towards 30,000 steps. Stage 3, which adds video prediction, stopped at about step 21,050 on 24 December. At 15,000 steps, on the standard SimplerEnv WidowX test (96 episodes), stage 3 succeeded 32% of the time and stage 2b 27%, a gap inside the noise. Stage 3's last test, at 20,000 steps, gave 31.2%, and 37.5% with adaptive decoding.
+
+Stage 4 started on 24 December at 23:43 UTC from stage 3's full checkpoint at step 20,800. It adds reasoning text on Bridge, a value expert, and best-of-N action choice, which we use only if the value expert passes its checks. It runs on 2 H100s and ends at step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Results will be posted; weights stay private for now. The live numbers for stage 2b are on the [run page](https://taruntomar122.github.io/open-pi/run.html).
 
 ## The data
 

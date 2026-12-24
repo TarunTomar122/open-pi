@@ -1,5 +1,7 @@
 # Plan
 
+**Changed on 24 December 2026:** v1 now has its own stage 4. It continues stage 3 from its full checkpoint at step 20,800 and adds reasoning, the value expert and best-of-N action choice, up to step 30,000. This is an exception to the "no bolt-ons" rule, for v1 only; v2 still trains every piece together from its own stage 2a ([docs/decisions.md](docs/decisions.md), section 18).
+
 **Changed again on 21 December 2026:** no bolt-ons. Stage 4 is now π1's full reasoning stack and stage 5 a value expert trained with the policy, and both join the joint run from the stage-2a checkpoint instead of being fine-tunes. The work runs twice: v1, Bridge only, now; v2, the full π1-style run with broad robot data and visual memory, after the preparation ([docs/decisions.md](docs/decisions.md), sections 10 to 17).
 
 **Changed on 21 December 2026:** stage 3 is the stage-2b run again with video prediction added, as in π1, instead of a fine-tune on top of stage 2 ([docs/decisions.md](docs/decisions.md), section 9).
@@ -20,7 +22,7 @@ A switch at test time shows how much the trained model relies on an idea. It can
 
 We run the recipe twice. In the user's words (spelling tidied): "what if we do this preparation and run our 2b and other stages in parallel, and when prep is done we go back and restart with the lessons?"
 
-- **v1, now: Bridge-only robot data.** Plain 2b, then 2b plus video (stage 3), and maybe a light reasoning run. It tests the recipe end to end, measures speed and memory, and its checkpoints collect the simulator practice runs that v2's value expert needs.
+- **v1, now: Bridge-only robot data.** Plain 2b, then 2b plus video (stage 3), then stage 4, which continues stage 3 with reasoning and the value expert. It tests the recipe end to end, measures speed and memory, and its checkpoints collect the simulator practice runs that v2's value expert needs.
 - **The preparation, in parallel:** our reasoning dataset (stage 4), the chained Bridge sessions and visual memory, the broad robot data, the simulator long demos, and the long-task test.
 - **v2, after the preparation:** the full π1-style joint run from the same stage-2a checkpoint, with v1's lessons: broad data, visual memory, video, reasoning and the value expert together from the first step. Stage 2a carries over because it never sees robot actions, and the new history embedding is zero for the current frame, so v2 starts exactly where 2a ended.
 - **Gating:** before v2, or any other new big stage, a research round, then a pilot, then the user's go; if the user is asleep, we go ahead after the pilot and report.
@@ -131,7 +133,8 @@ Some papers report more than 90% on these same four tasks. Many use a much easie
 - **Compared with:** the same model with reasoning switched off at test time, as in π1's "no reasoning" ablation. π1's numbers: 41.7 successes per hour without reasoning against 49.9 with it on short tasks, and 6.5 against 9.8 on longer ones, with task progress 71% against 79% on the longer ones.
 - **Picture:** a simulator run with the model's thinking, subtask and memory under each frame.
 - **Pass mark:** the labelled chains pass their checks before any training; the written subtasks agree with held-out labels well enough to show the text is real (the bar is set in the stage's pre-registration file); and a "swap test", where we hand the model another chain's subtask, shows that the actions follow the text.
-- **Time:** part of the joint run. In v1 at most a light run; in v2 its cost is measured by the pilot.
+- **Time:** part of the joint run in v2, where the pilot measures its cost. In v1 it is the run below.
+- **In v1 (since 24 December 2026):** run `s4-qwen3-1` started at 23:43 UTC from stage 3's full checkpoint at step 20,800, on 2 H100s. It adds the cleaned Bridge reasoning text (50% full text, 25% subtask only, 25% none; loss weight 0.8; off at test time), the value expert of stage 5 (V and Q(s,a)) and best-of-N action choice, used only if the value checks pass. The value expert warms up from 20,800 to 21,800, everything runs at its peak rate to 25,000, and a cosine brings the rate down to 0.1x at 30,000. We keep the weights and run the simulator test at 22,000, 24,000, 26,000, 28,000 and 30,000. The end is likely around midday on 25 December (about 750 steps an hour).
 
 ### Stage 5: learning from good and bad attempts
 
@@ -142,7 +145,7 @@ Some papers report more than 90% on these same four tasks. Many use a much easie
 - **Compared with:** the same model at q = 0 at test time, as in π1's "no advantage" ablation. π1's numbers: 44.8 against 49.9 successes per hour on short tasks, and 79% against 83% task progress.
 - **Picture:** V over time for 10 successful and 10 failed runs; and success against the requested q.
 - **Pass mark:** before any compute, a check that the lengths of the demonstrations vary enough to carry a signal. V must then tell held-out successes from failures better than chance, and must not do much better on episodes it trained on than on held-out ones.
-- **Time:** part of the v2 joint run; the practice runs take a few hours on 11 GB cards.
+- **Time:** part of the v2 joint run; the practice runs take a few hours on 11 GB cards. v1 trains a first value expert inside its stage 4 (above). There it does not feed q to the policy; it only picks between action chunks.
 - **Replaces:** the earlier design, a small head on stored features of a frozen language model, trained separately, then a fine-tune.
 
 ### Stage 6: the honest scorecard
