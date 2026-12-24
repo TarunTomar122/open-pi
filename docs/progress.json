@@ -528,8 +528,8 @@
               "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
             },
             "status": "now",
-            "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; on to 30,000, next check at 15,000 about 09:30 on 24 Dec",
-            "progress": 0.47,
+            "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; on to 30,000, next check at 15,000 about 09:20 on 24 Dec (step 14,675)",
+            "progress": 0.49,
             "name": "2b · learn to act"
           },
           {
@@ -610,8 +610,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.44,
-            "status_note": "official SimplerEnv score at step 10,000: 23% (spoon 33%, carrot 25%, stack 21%, eggplant 13%), 27% with adaptive ensembling, against 26% (28%) for 2b at the same step: a tie, but it grasps the object more often on all 4 tasks. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; training on to 30,000 on a Modal H100 (step 13,225), next check at 15,000 about 10:00 on 24 Dec; side by side on the run page's Comparison tab",
+            "progress": 0.46,
+            "status_note": "official SimplerEnv score at step 10,000: 23% (spoon 33%, carrot 25%, stack 21%, eggplant 13%), 27% with adaptive ensembling, against 26% (28%) for 2b at the same step: a tie, but it grasps the object more often on all 4 tasks. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; training on to 30,000 on a Modal H100 (step 13,900), next check at 15,000 about 10:40 on 24 Dec; side by side on the run page's Comparison tab",
             "name": "3 · imagine the future (video)"
           }
         ]
