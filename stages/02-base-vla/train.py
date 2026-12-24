@@ -968,7 +968,7 @@ def parse_args(argv=None):
                          "uniform: every kept frame equally often")
     ug.add_argument("--cooldown-frac", type=float, default=None,
                     help="the last part of the run (of --steps) on the v2 loader's cool-down mix: the same robot shares, "
-                         "failures at 4%%, more reasoning (v2_frames.V2Mix.cooldown); the learning rates fall over the same "
+                         "value pool at 4%%, human video at 3%%, more reasoning (v2_frames.V2Mix.cooldown); the learning rates fall over the same "
                          "steps unless --decay-frac says otherwise. 0: none. 0.12 under --recipe v2")
     ug.add_argument("--cooldown-wrist-dropout", type=float, default=0.05, help="--wrist-dropout during the cool-down")
     ap.add_argument("--smoke", action="store_true",

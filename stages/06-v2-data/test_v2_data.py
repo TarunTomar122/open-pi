@@ -26,7 +26,8 @@ Without OPI_V2_SAMPLE only the synthetic tests run. The packed test store goes t
   fast hook      chunks() for fast_refit.py: per robot tag, [N, 8, D] at the robot's own width,
                  normalised; codes from a MultiFast-like tokenizer at that width, None for robots
                  it does not know
-  robot mix      DEFAULT_MIX by robot and the cool-down's (failures at 4%, the same robot shares)
+  robot mix      DEFAULT_MIX by group and the cool-down's (value pool 4%, human video 3%, the same robot shares)
+  regroup        a missing source's share stays in its group; an empty group's goes to the others
   subsampled     a source larger than the pool keeps its TD partners and FrameSkip rows
   weights        mix_weights: n^0.43, floors and caps
   failure mix    the value-only failure sources' shares, t_ref, roles (synthetic)
@@ -480,20 +481,22 @@ def test_reasoning_mix():
     os.environ.pop("OPI_V2_FAILURES", None)
     # every view comes out of its own source's share: sources, robots and failures keep the table's
     base = F.DEFAULT_MIX
-    for labelled in (["bridge", "droid", "fractal"], list(F.REASON_MIX)):
-        for share in (F.REASON_SHARE, F.REASON_SHARE_COOLDOWN):
-            w = F.with_reasoning(base, labelled, share)
-            assert abs(sum(w.values()) - 1) < 1e-9
-            for k, v in base.items():
-                view = w.get(k + "+reason", 0.0)
-                assert abs(w[k] + view - v) < 1e-12 and view <= 0.75 * v + 1e-12, (k, w[k], view, v)
-            views = {k: v for k, v in w.items() if k.endswith("+reason")}
-            assert len(views) == len(labelled) and abs(sum(views.values()) - share) < 1e-9, (labelled, share, views)
-    w = F.with_reasoning(base, ["bridge", "droid", "fractal"])                   # no cap binds: the split as asked
+    for table, share, labelled in ((base, F.REASON_SHARE, ["bridge", "droid", "fractal"]),
+                                   (base, F.REASON_SHARE, list(F.REASON_MIX)),
+                                   (F.COOLDOWN_MIX, F.REASON_SHARE_COOLDOWN, list(F.REASON_MIX))):
+        w = F.with_reasoning(table, labelled, share)
+        assert abs(sum(w.values()) - 1) < 1e-9
+        for k, v in table.items():
+            view = w.get(k + "+reason", 0.0)
+            assert abs(w[k] + view - v) < 1e-12 and view <= 0.75 * v + 1e-12, (k, w[k], view, v)
+        views = {k: v for k, v in w.items() if k.endswith("+reason")}
+        assert len(views) == len(labelled) and abs(sum(views.values()) - share) < 1e-9, (labelled, share, views)
+    w = F.with_reasoning(base, ["bridge", "droid", "fractal"], 0.10)             # no cap binds: the split as asked
     assert abs(w["bridge+reason"] / w["fractal+reason"] - 0.35 / 0.20) < 1e-9
-    w = F.with_reasoning(base, list(F.REASON_MIX))                               # ArmnetBench's 10% does not fit
-    assert abs(w["armnetbench+reason"] - 0.75 * base["armnetbench"]) < 1e-12
-    assert abs(w["bridge+reason"] / w["droid+reason"] - 0.35 / 0.25) < 1e-9
+    w = F.with_reasoning(base, list(F.REASON_MIX))                  # ArmnetBench's 10% and Bridge's 35% do not fit
+    for k in ("armnetbench", "bridge"):
+        assert abs(w[k + "+reason"] - 0.75 * base[k]) < 1e-12
+    assert w["droid+reason"] > 0.25 * 0.25 and abs(w["droid+reason"] / w["fractal+reason"] - 0.25 / 0.20) < 0.1
     w = F.with_reasoning({"droid": 0.5, "fractal": 0.5}, ["droid", "fractal"], 0.9)      # no room for 0.9
     assert abs(w["droid+reason"] - 0.375) < 1e-9 and abs(w["fractal+reason"] - 0.375) < 1e-9
     assert F.with_reasoning(base, ["so100_v1"]) == base
@@ -535,7 +538,7 @@ def test_reasoning_mix():
     for k, (n, tag) in enumerate(names.items()):
         sources[n] = FakeSource(10 + 5 * k, 12, tag)
         sources[n + "+reason"] = F.ReasonView(sources[n], fake_labels(range(2 + k), 12))
-    w = F.with_reasoning({n: F.DEFAULT_MIX[n] for n in names}, list(names), share=0.3)
+    w = F.with_reasoning({"bridge": 0.14, "droid": 0.18, "fractal": 0.15}, list(names), share=0.3)
     mix = F.V2Mix(sources, w)
     got = {}
     for i in range(len(mix)):
@@ -549,27 +552,38 @@ def test_reasoning_mix():
 
 
 def test_robot_mix():
-    """The launch mix by robot (24 Dec): the table's numbers, no arm above the others' reach, and the cool-down:
-    failures at 4%, every robot's share of the demonstrations unchanged, WidowX included."""
+    """The launch mix by group (24 Dec): the table's numbers, and the cool-down: the value pool at 4%, human video at
+    3%, the demonstrations from 78 to 93%, each source by the same factor, WidowX included."""
     import v2_frames as F
 
-    def robots(w):
+    def groups(w):
         by = {}
         for k, v in w.items():
-            by[F.robot_of(k)] = by.get(F.robot_of(k), 0.0) + v
+            by[F.group_of(k)] = by.get(F.group_of(k), 0.0) + v
         return by
-    want = {"Franka": 0.2925, "Google": 0.22, "WidowX": 0.16, "SO-100/101": 0.1475, "YAM": 0.06, "failures": 0.12}
-    got = robots(F.DEFAULT_MIX)
+    want = {"Franka": 0.22, "Google": 0.14, "WidowX": 0.10, "SO-100/101": 0.12, "Bimanual": 0.20, "Human video": 0.10,
+            "Value pool": 0.12}
+    got = groups(F.DEFAULT_MIX)
     assert set(got) == set(want) and all(abs(got[k] - v) < 1e-9 for k, v in want.items()), got
     assert abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9
-    assert (F.DEFAULT_MIX["droid"], F.DEFAULT_MIX["fractal"], F.DEFAULT_MIX["bridge"], F.DEFAULT_MIX["taco_play"]) == (
-        0.18, 0.15, 0.14, 0.0075)
-    cool = robots(F.COOLDOWN_MIX)
-    assert abs(sum(cool.values()) - 1) < 1e-9 and abs(cool["failures"] - 0.04) < 1e-9
-    for r in want:
-        if r != "failures":
-            assert abs(cool[r] / 0.96 - want[r] / 0.88) < 1e-9, (r, cool)
-    assert abs(F.COOLDOWN_MIX["droid_fail"] / F.COOLDOWN_MIX["soar"] - 4.5 / 3.5) < 1e-9
+    cool = groups(F.COOLDOWN_MIX)
+    assert abs(sum(cool.values()) - 1) < 1e-9 and abs(cool["Value pool"] - 0.04) < 1e-9 and abs(cool["Human video"] - 0.03) < 1e-9
+    for k, v in F.DEFAULT_MIX.items():
+        f = {"Value pool": 4 / 12, "Human video": 3 / 10}.get(F.group_of(k), 93 / 78)
+        assert abs(F.COOLDOWN_MIX[k] - f * v) < 1e-9, k
+    small = F.cooldown_weights({"droid": 0.97, "ssv2": 0.01, "soar": 0.02})          # already under the caps: left alone
+    assert abs(small["ssv2"] - 0.01) < 1e-9 and abs(small["soar"] - 0.02) < 1e-9
+    # the groups agree with the roles and robots of the sources this checkout has
+    from dataclasses import replace
+    for n in F.DEFAULT_MIX:
+        if n in F.SOURCES:
+            assert (F.SOURCES[n].role == "value") == F.is_failure(n), n
+    assert F.group_of("soar_fail") == "Value pool" and F.group_of("droid+reason") == "Franka" and F.group_of("drold") == "?"
+    F.SOURCES["_h"] = replace(F.SOURCES["droid"], name="_h", role="video_only")      # human video is no failure
+    try:
+        assert F.group_of("_h") == "Human video" and not F.is_failure("_h")
+    finally:
+        del F.SOURCES["_h"]
     # V2Mix.cooldown: the same sources reweighted, more reasoning, failures at 4% of the draws
     sources = {n: FakeSource(10, 12, n) for n in ("bridge", "droid", "fractal", "droid_fail")}
     sources["droid+reason"] = F.ReasonView(sources["droid"], fake_labels(range(4), 12))
@@ -578,9 +592,33 @@ def test_robot_mix():
     mix.table = table
     c = mix.cooldown()
     assert abs(c.share["droid_fail"] - 0.04) < 0.005 and mix.share["droid_fail"] > 0.08, c.share
-    assert abs((c.share["droid"] + c.share["droid+reason"]) / c.share["bridge"] - 18 / 14) < 0.02
+    assert abs((c.share["droid"] + c.share["droid+reason"]) / c.share["bridge"] - 15.75 / 8.5) < 0.02
     assert c.share["droid+reason"] > mix.share["droid+reason"] and c.sets[0] is mix.sets[0]
     assert any("WidowX" in x and "reasoning" in x for x in c.describe())
+
+
+def test_regroup():
+    """Missing sources: their share stays in their group while one of it is here, and only an empty group's share
+    goes to the other groups; so no Bimanual share reaches Bridge while one two-arm store is here."""
+    import v2_frames as F
+
+    def groups(w):
+        by = {}
+        for k, v in w.items():
+            by[F.group_of(k)] = by.get(F.group_of(k), 0.0) + v
+        return by
+    full, base = groups(F.DEFAULT_MIX), F.DEFAULT_MIX
+    assert all(abs(F.regroup(base, base)[k] - v) < 1e-12 for k, v in base.items())
+    r = F.regroup(base, [n for n in base if not n.startswith("yam")])                # no YAM: the other two-arm sets
+    assert abs(r["bridge"] - base["bridge"]) < 1e-12 and all(abs(groups(r)[g] - v) < 1e-9 for g, v in full.items())
+    assert abs(r["fineart"] - 0.20 * 5.5 / 10.5) < 1e-9 and "yam_abc" not in r
+    two = [n for n in base if F.group_of(n) != "Bimanual"]                           # no two-arm set at all
+    r = F.regroup(base, two)
+    assert abs(sum(r.values()) - 1) < 1e-9
+    assert all(abs(r[n] - base[n] / 0.80) < 1e-9 for n in two)
+    r = F.regroup(base, ["bridge", "soar", "ssv2"])
+    assert abs(r["bridge"] - 0.10 / 0.32) < 1e-9 and abs(r["soar"] - 0.12 / 0.32) < 1e-9
+    assert F.regroup(base, ["sim_practice", "bridge"])["sim_practice"] == 0.0        # at 0 it does not hold its group
 
 
 def test_subsampled_mix():
@@ -631,7 +669,8 @@ def test_failure_mix():
     from v2_frames import V2Mix, reference_times
     os.environ.pop("OPI_V2_FAILURES", None)
     fail = {k: v for k, v in F.DEFAULT_MIX.items() if F.is_failure(k)}
-    assert fail == {"droid_fail": 0.045, "soar": 0.035, "roboarena_fail": 0.025, "armnetbench_fail": 0.015, "sim_practice": 0.0}
+    assert fail == {"droid_fail": 0.04, "soar": 0.035, "roboarena_paired": 0.015, "robocolosseum_franka": 0.01,
+                    "robocolosseum_yam": 0.01, "armnetbench_fail": 0.01, "roboarena_fail": 0.0, "sim_practice": 0.0}
     assert F.without_failures(F.DEFAULT_MIX) == F.DEFAULT_MIX
     os.environ["OPI_V2_FAILURES"] = "off"
     try:

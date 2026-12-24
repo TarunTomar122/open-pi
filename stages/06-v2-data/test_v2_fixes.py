@@ -649,6 +649,76 @@ def test_relative():
 
 
 # ---------- task 4d: idle chunks ----------
+def test_idle_alike():
+    """The near-still filter gives the value expert no clue: an episode's sampled rows are the same whether it is
+    a demonstration, a failure of its sibling source or one of a paired store's wins and failures; and Bridge, through
+    ThinnedBridge, loses the same rows as a packed WidowX store of the same episode."""
+    import v2_frames as F
+    from types import SimpleNamespace
+    n = 80
+    x = np.r_[np.zeros(20), 0.01 * np.arange(1, 21), np.full(40, 0.2)]
+    g = np.where(np.arange(n) < 50, 1.0, 0.0)
+    S = np.c_[x, np.zeros((n, 5)), g]
+    A = np.c_[np.r_[np.diff(S[:, :6], axis=0), np.zeros((1, 6))], g]
+    kept = {}
+    for name, robot, fps, step in (("droid", "franka", 15.0, 3), ("droid_fail", "franka", 15.0, 3), ("roboarena_fail", "franka", 15.0, 3),
+                                   ("soar", "widowx", 5.0, 1), ("bridge_ivy", "widowx", 5.0, 1)):
+        root = make_store(Path(tempfile.mkdtemp(prefix="opi-alike-")), name,
+                          [dict(episode(n, S, A, robot=robot, fps=fps, step=step), success=ok)
+                           for ok in ((True, False) if name == "soar" else (not name.endswith("_fail"),))])
+        with redirect_stdout(io.StringIO()):
+            fr = F.V2Frames(name, "train", root=root, options=opts(idle=1.0))
+        assert len(F.V2Source(fr)) == len(fr.sample_rows) < len(fr)
+        for e, ok in fr.success.items():
+            kept[name, bool(ok)] = [int(fr.frame[i]) for i in fr.sample_rows if fr.ep[i] == e]
+    assert set(kept) >= {("droid", True), ("droid_fail", False), ("soar", True), ("soar", False)}, set(kept)
+    first = kept["droid", True]
+    assert 20 < len(first) < 60 and all(v == first for v in kept.values()), {k: len(v) for k, v in kept.items()}
+
+    # Bridge: two episodes, the frames of v1's BridgeFrames (8 state numbers, the gripper last)
+    f = SimpleNamespace(ep=np.repeat([3, 8], n), row_start=np.repeat([0, n], n), row_len=np.full(2 * n, n),
+                        frame=np.tile(np.arange(n), 2), state=np.tile(np.c_[S[:, :6], np.zeros(n), S[:, 6]], (2, 1)),
+                        action=np.tile(A, (2, 1)), chunk_len=8)
+
+    class Base:
+        fast, reasoned = "tok", None
+
+        def __init__(self):
+            self.f = f
+
+        def partner(self, i):
+            return i + 4 if f.frame[i] + 4 < n else -1
+
+        def get(self, i, draw=None):
+            return dict(row=i, index=i, reason=None)
+
+        def importance_map(self, ratio, mode, rows=None):
+            return np.arange(len(rows)), {}
+    b = F.ThinnedBridge(Base())
+    assert [int(f.frame[i]) for i in b.rows if f.ep[i] == 8] == first and len(b) == 2 * len(first) and b.fast == "tok"
+    assert len(b.importance_map()[0]) == len(b)
+    for k in range(len(b)):
+        i, p = int(b.rows[k]), b.partner(k)
+        assert b.get(k)["row"] == i and b.get(k)["index"] == k
+        want = i + 4 if f.frame[i] + 4 < n and i + 4 in set(b.rows.tolist()) else -1
+        assert (int(b.rows[p]) if p >= 0 else -1) == want
+    # reasoning on a thinned Bridge: the view's rows are Bridge's sampled rows from the first label on
+    blank = dict.fromkeys(F.REASON_COLUMNS)
+    view = F.ReasonView(b, [dict(blank, episode_index=8, frame=j, is_task=True, think=f"t{j}", subtask="s") for j in (22, 30)])
+    assert [int(f.frame[i]) for i in view.frame_rows] == [j for j in first if j >= 22] and set(f.ep[view.frame_rows]) == {8}
+    for k in range(len(view)):
+        s, j = view.get(k), int(f.frame[view.frame_rows[k]])
+        assert s["row"] == n + j and (s["reason"]["role"] == "task") == (j in (22, 30))
+
+    # Taco Play's 84 x 84 wrist camera is masked at load time, its pictures and texts stay
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-taco-")), "taco_play", [eef_episode(20)])
+    make_wrist(root / "taco_play", {(0, r): jpeg(90, 20, r) for r in range(20)})
+    fr = F.V2Frames("taco_play", "train", root=root, options=opts())
+    s = F.V2Source(fr, wrist=True).get(3)
+    assert fr.wrist_store is not None and fr.wrist_share() == 0.0
+    assert s["has_wrist"] is False and "wrist_image" not in s and s["instruction"] == TEXT
+
+
 def test_idle():
     import v2_frames as F
     from v2_frames import V2Frames, V2Source
@@ -1172,8 +1242,8 @@ def test_bridge_ivy():
     finally:
         B.pack_episode = keep
     assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
-    # the mix: 2 of WidowX's 16 points; a mix without it, or a share of 0, gives it no draws
-    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.16) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.02
+    # the mix: 1.5 of WidowX's 10 points; a mix without it, or a share of 0, gives it no draws
+    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.10) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.015
     make_store(v2, "droid", [eef_episode(40)])
     old = os.environ.pop("OPI_V2_MIX", None)
     try:
@@ -1188,11 +1258,14 @@ def test_bridge_ivy():
         os.environ.pop("OPI_V2_MIX", None)
         if old is not None:
             os.environ["OPI_V2_MIX"] = old
-    # a source without a store: a loud warning (YAM too), and its share goes to the others in proportion
-    loud = next(x for x in log.getvalue().splitlines() if "WARNING no store under" in x)
-    assert "yam_abc, yam_molmoact" in loud and "fractal" in loud and "bridge_ivy" not in loud and "sim_practice" not in loud
-    assert "66.0% of the draws go to the other sources" in loud, loud
-    assert abs(m.share["bridge_ivy"] - 0.02 / 0.20) < 0.01 and off.names == env.names == ["droid"], m.share
+    # a missing source: a loud warning, one line per group saying where its share goes. bridge_ivy and droid are all
+    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 68%
+    text = log.getvalue()
+    line = {x.strip().split(":")[0]: x for x in text.splitlines() if x.startswith("  ")}
+    assert "sources of the mix are missing under" in text and "sim_practice" not in text.split("missing under")[1].split("!!!")[0]
+    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "20.0% of the draws" in line["Bimanual"]
+    assert "fractal (no store)" in line["Google"] and "hydra" in line["Franka"] and line["Franka"].endswith("go to droid")
+    assert abs(m.share["bridge_ivy"] - 0.10 / 0.32) < 0.01 and off.names == env.names == ["droid"], m.share
     assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}
 
 

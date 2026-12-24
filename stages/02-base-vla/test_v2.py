@@ -939,11 +939,11 @@ def test_stage5_balance():
 
 
 def test_soar_paired_balance():
-    """SOAR on the launch mix's own draws (88% demonstrations, then droid_fail 4.5, soar 3.5, roboarena_fail
-    2.5 and armnetbench_fail 1.5): as domain "soar_paired" its wins and failures carry half the weight each,
+    """SOAR on the launch mix's own draws (of the draws with a value target, 78 demonstrations, droid_fail 4,
+    soar 3.5 and armnetbench_fail 1; the other paired sets have domains of their own): as domain "soar_paired" its wins and failures carry half the weight each,
     also when the filters left 56% wins, and the real failures still get 40% of the real weight; as "real"
     its failures would carry most of SOAR's weight."""
-    p = dict(demo=0.88, droid_fail=0.045, soar=0.035, roboarena_fail=0.025, armnetbench_fail=0.015)
+    p = {k: v / 86.5 for k, v in dict(demo=78, droid_fail=4, soar=3.5, armnetbench_fail=1).items()}
     out = {}
     for soar_domain in ("soar_paired", "real"):
         rng, bal = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5)
@@ -1158,7 +1158,7 @@ def test_v2_run_and_resume():
 
 
 # ---------- video targets on every robot source (V2.md, section 5c) ----------
-def _v2_loader_mix(video_all=1, split="train", seconds=None):
+def _v2_loader_mix(video_all=1, split="train", seconds=None, idle=None):
     """v2_frames.build_mix over the smoke root: Bridge (BridgeV2Source with the latent cache) and the
     small DROID, Fractal and SO-100 stores of smoke_data.make_v2_root."""
     import contextlib
@@ -1171,6 +1171,8 @@ def _v2_loader_mix(video_all=1, split="train", seconds=None):
     env = {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **NO_FILTERS}
     if seconds:
         env["OPI_V2_VIDEO_SECONDS"] = ",".join(str(x) for x in seconds)
+    if idle:
+        env["OPI_V2_IDLE"] = str(idle)
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
     try:
@@ -1192,6 +1194,42 @@ def _first_rows(mix, name, want):
         if want(r):
             out.append(i)
     return out
+
+
+def test_thinned_bridge():
+    """The near-still filter on Bridge inside the v2 loader (v2_frames.ThinnedBridge): each sample is exactly
+    BridgeV2Source's of its row (pictures, actions, latents, value data), the partner is the frame 0.8 s later or
+    none, near-still rows are never drawn, and FrameSkip moves draws among sampled rows only. A large scale on the
+    thresholds, since the smoke episodes hardly rest."""
+    whole = dict(zip((m := _v2_loader_mix()).names, m.sets))["bridge"]
+    mix = _v2_loader_mix(idle=4)
+    thin = mix.sets[mix.names.index("bridge")]
+    f = whole.f
+    assert type(thin).__name__ == "ThinnedBridge" and 0 < len(thin) < len(whole), (len(thin), len(whole))
+    for k in np.random.default_rng(0).integers(0, len(thin), 12):
+        i = int(thin.rows[k])
+        a, b = thin.get(int(k), 5), whole.get(i, 5)
+        assert set(a) == set(b)
+        for key in a:
+            if key not in ("index", "value"):
+                assert np.array_equal(np.asarray(a[key]), np.asarray(b[key])) or a[key] == b[key], key
+        assert a["value"] == b["value"]
+    for k in range(len(thin)):
+        p, q = thin.partner(k), whole.partner(int(thin.rows[k]))
+        assert (int(thin.rows[p]) == q) if p >= 0 else (q < 0 or q not in set(thin.rows.tolist()))
+    FI = W._frame_importance()
+    n = len(f)
+    old = FI.read_scores, FI.keep_rows
+    FI.read_scores = lambda path: True
+    FI.keep_rows = lambda sc, ep, row, ratio, tail=None: ((np.arange(n) % 5 == 0) & ~tail, 0)
+    try:
+        m, info = thin.importance_map(0.2)
+    finally:
+        FI.read_scores, FI.keep_rows = old
+    assert len(m) == len(thin) and (m >= np.arange(len(thin))).all() and (f.ep[thin.rows[m]] == f.ep[thin.rows]).all()
+    tail = FI.tail_rows(f.ep, 8)[thin.rows]
+    assert (m[tail] == np.flatnonzero(tail)).all() and not tail[m[~tail & (m != np.arange(len(m)))]].any()
+    return dict(bridge_rows=len(whole), sampled=len(thin), kept=info["kept"])
 
 
 def test_video_all_sources():
@@ -2376,7 +2414,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_filters_refused, test_cooldown_run, test_video_all_run,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
          test_wrist_off_identical, test_wrist_loader_run,
          test_v1_unchanged]

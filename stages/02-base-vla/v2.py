@@ -1102,12 +1102,13 @@ class BridgeV2Source:
     def __len__(self):
         return len(self.f)
 
-    def importance_map(self, ratio=0.2, mode="snap"):
+    def importance_map(self, ratio=0.2, mode="snap", rows=None):
         """FrameSkip (train.py --frame-importance) on Bridge: (int64 [len], frame -> the frame to draw
         instead, info) from the frame store's meta/frame_importance.parquet (frame_importance.py), or
         (None, info) without it. Frames with written reasoning (a task or motion keyframe of the
         reasoning rows) are always kept, so a drawn keyframe stays itself; practice runs and real
-        failures (outcomes, real_failures) are never moved."""
+        failures (outcomes, real_failures) are never moved. rows: the frames that are sampled at all
+        (v2_frames.ThinnedBridge); the map is then over those samples."""
         FI = _frame_importance()
         sc = FI.read_scores(self.f.paths.store_meta / FI.FILE) if hasattr(self.f, "paths") else None
         if sc is None:
@@ -1122,8 +1123,11 @@ class BridgeV2Source:
         fixed = np.isin(f.ep, np.array(sorted(set(self.outcomes) | self.real_failures), np.int64))
         keep |= kf | fixed
         keep &= ~tail
-        m = FI.snap_forward(f.ep, keep) if mode == "snap" else FI.uniform_map(keep, tail)
-        m = np.where(kf | fixed, np.arange(len(f)), m)
+        ep, stay = f.ep, kf | fixed
+        if rows is not None:
+            ep, keep, tail, stay, kf = ep[rows], keep[rows], tail[rows], stay[rows], kf[rows]
+        m = FI.snap_forward(ep, keep) if mode == "snap" else FI.uniform_map(keep, tail)
+        m = np.where(stay, np.arange(len(ep)), m)
         return m, dict(pruned=True, kept=round(float(keep.mean()), 4), reasoning_keyframes=int(kf.sum()),
                        episodes_without_scores=int(missing))
 
