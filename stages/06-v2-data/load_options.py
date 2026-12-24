@@ -3,7 +3,9 @@ without packing them again. Each one is off by default, so a run without the var
 stores exactly as before. Only the standard library here.
 
   OPI_V2_SO100_CALIB=<json>     so100_calib.py's verdicts: community sets marked "flip" have their
-                                shoulder_lift (slot 1) turned over after scaling, in state and action
+                                shoulder_lift (slot 1) turned over after scaling, in state and action,
+                                and every episode of a set marked "unsure" left out
+  OPI_V2_SO100_UNSURE=keep      with OPI_V2_SO100_CALIB, keep the unsure sets (default drop)
   OPI_V2_FILTER=<folder>        filter_v2.py's lists: episodes marked keep=no are left out
   OPI_V2_FILTER_IGNORE=a,b      drop reasons that do not drop (e.g. "label_template")
   OPI_V2_TRIM=1                 also cut the idle starts and ends filter_v2.py computed
@@ -59,6 +61,7 @@ def per_source(text: str | None) -> dict[str, float]:
 @dataclass
 class LoadOptions:
     calib: str = ""                       # so100_calib.py verdict file
+    so100_unsure: str = "drop"            # with calib: drop | keep the sets marked unsure
     filter_dir: str = ""                  # filter_v2.py output folder
     filter_ignore: frozenset = frozenset()
     trim: bool = False
@@ -84,9 +87,14 @@ class LoadOptions:
             raise ValueError(f"OPI_V2_FAST_STEPS={steps!r}: use chunk or valid")
         if past_end not in ("keep", "drop"):
             raise ValueError(f"OPI_V2_VIDEO_PAST_END={past_end!r}: use keep or drop")
+        unsure = (e("OPI_V2_SO100_UNSURE") or "").strip().lower()
+        if unsure and unsure not in ("drop", "keep"):
+            raise ValueError(f"OPI_V2_SO100_UNSURE={unsure!r}: use drop or keep")
+        if unsure and not (e("OPI_V2_SO100_CALIB") or "").strip():
+            raise ValueError("OPI_V2_SO100_UNSURE needs OPI_V2_SO100_CALIB (so100_calib.py's verdict file)")
         idle = (e("OPI_V2_IDLE") or "").strip().lower()
         idle_v = 0.0 if idle in ("", "0", "off", "no") else (1.0 if idle in ("on", "yes", "true") else float(idle))
-        return cls(calib=(e("OPI_V2_SO100_CALIB") or "").strip(), filter_dir=(e("OPI_V2_FILTER") or "").strip(),
+        return cls(calib=(e("OPI_V2_SO100_CALIB") or "").strip(), so100_unsure=unsure or "drop", filter_dir=(e("OPI_V2_FILTER") or "").strip(),
                    filter_ignore=frozenset(x.strip() for x in (e("OPI_V2_FILTER_IGNORE") or "").split(",") if x.strip()),
                    trim=_on("OPI_V2_TRIM"), tags=tags, fast_steps=steps, so100_relative=_on("OPI_V2_SO100_RELATIVE"),
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
@@ -99,5 +107,6 @@ class LoadOptions:
     def describe(self) -> str:
         """The options that differ from the defaults, for the loader's log line ("" if none)."""
         d = LoadOptions()
-        parts = [f"{k}={getattr(self, k)!r}" for k in self.__dataclass_fields__ if getattr(self, k) != getattr(d, k)]
+        parts = [f"{k}={getattr(self, k)!r}" for k in self.__dataclass_fields__
+                 if getattr(self, k) != getattr(d, k) or (k == "so100_unsure" and self.calib)]
         return ", ".join(parts)

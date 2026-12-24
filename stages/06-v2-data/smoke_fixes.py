@@ -3,7 +3,7 @@
 # dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "transformers==4.57.6", "scipy==1.18.1"]
 # ///
 """A quick check of the v2 loader on the packed stores with the load-time options of the environment
-(load_options.py: OPI_V2_SO100_CALIB, OPI_V2_FILTER, OPI_V2_TRIM, OPI_V2_TAGS, OPI_V2_FAST_STEPS,
+(load_options.py: OPI_V2_SO100_CALIB, OPI_V2_SO100_UNSURE, OPI_V2_FILTER, OPI_V2_TRIM, OPI_V2_TAGS, OPI_V2_FAST_STEPS,
 OPI_V2_SO100_RELATIVE, OPI_V2_STATE_DROPOUT, OPI_V2_IDLE, OPI_V2_VIDEO_SECONDS, OPI_V2_FUTURE_IMAGES).
 No torch, no GPU: it builds each source's train split as training would, draws --samples samples with
 training draws, checks every key's shape and range, and prints one line per source; with --fast-dir
@@ -69,6 +69,10 @@ def main():
     root = Path(a.data).expanduser()
     opts = LoadOptions.from_env()
     print(f"load-time options: {opts.describe() or 'none (the defaults)'}", flush=True)
+    unsure = set()
+    if opts.calib and opts.so100_unsure == "drop":
+        from so100_calib import load_verdicts
+        unsure = {k for k, v in load_verdicts(opts.calib).items() if v == "unsure"}
     fast = None
     if a.fast_dir:
         import fast_refit
@@ -97,8 +101,12 @@ def main():
         idle = 0.0 if fr.sample_rows is None else 1 - len(fr.sample_rows) / len(fr)
         turned = sum(1 for x in {id(n_): n_ for n_ in fr.norm_of.values()}.values() if x.turn)
         rel = any(x.rel is not None for x in fr.norm_of.values())
+        c = fr.calib
+        left = "-" if not c else (f"{c['unsure_sets']}/{c['unsure_episodes']:,}" if opts.so100_unsure == "drop" else "kept")
+        if any(fr.stats_key[e] in unsure for e in fr.ep_start):
+            bad.append("an episode of an unsure set is still in")
         lines.append(f"{name:<11} {len(fr.ep_start):>8,} {len(fr):>10,} {len(src):>10,} {idle:>6.1%} "
-                     f"{','.join(tags):<24} {fr.fast_steps:>5} {turned:>7} {'yes' if rel else 'no':>4} "
+                     f"{','.join(tags):<24} {fr.fast_steps:>5} {turned:>7} {left:>9} {'yes' if rel else 'no':>4} "
                      f"{dropped / max(len(ks), 1):>6.1%} {format(codes / max(len(ks), 1), '.1%') if fast else '-':>6} "
                      f"{ms:>7.1f} {load_s:>6.1f}  {'ok' if not bad else 'FAIL: ' + '; '.join(sorted(set(bad))[:3])}")
         if bad:
@@ -107,10 +115,10 @@ def main():
     if not built:
         raise SystemExit(f"no packed store with statistics under {root}")
     print(f"{'source':<11} {'episodes':>8} {'rows':>10} {'samples':>10} {'idle':>6} {'tags':<24} {'FAST':>5} "
-          f"{'flipped':>7} {'rel':>4} {'s-drop':>6} {'codes':>6} {'ms/smp':>7} {'load s':>6}  check")
+          f"{'flipped':>7} {'unsure':>9} {'rel':>4} {'s-drop':>6} {'codes':>6} {'ms/smp':>7} {'load s':>6}  check")
     print("\n".join(lines))
     print("(idle: rows left out as near still; FAST: chunk steps encoded; flipped: sets with shoulder_lift turned over; "
-          "rel: SO-100 relative targets; s-drop: share of sampled draws with the state dropped; codes: share with "
+          "unsure: so100_calib.py's unsure sets / their episodes left out; rel: SO-100 relative targets; s-drop: share of sampled draws with the state dropped; codes: share with "
           "FAST codes, with --fast-dir)")
     if fast is not None:
         mix = V2Mix(built, {n: 1.0 for n in built})

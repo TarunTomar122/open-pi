@@ -13,6 +13,11 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `so100_v1`, `_v2`, `_v3` | SO-100 / SO-101 (`so100`, `so101`) | `HuggingFaceVLA/community_dataset_v1`, `_v2`, `_v3`, the sets of `so100_manifest.csv` marked `keep` | apache-2.0 per set | 58.5, 60.6, 226.5 GB | about 11, 13, 35 GB |
 | `droid_fail` | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
+| `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
+| `fmb` | Franka (`franka`; split `franka_fmb`) | `IPEC-COMMUNITY/fmb_dataset_lerobot`, camera `image_side_1`, multi-stage clips only | CC BY 4.0 (FMB) | about 4 GB | see "Tier-1 sets" |
+| `hydra` | Franka (`franka`; split `franka_hydra`) | `IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`, camera `image` | MIT | 1.9 GB | see "Tier-1 sets" |
+| `armnetbench`, `armnetbench_fail` | SO-101 (`so101`) | `armnet/armnetbench_v01_lerobot_so101`, camera `front`: wins, and failures (value only) | Apache-2.0 | 17.4 GB | see "Tier-1 sets" |
+| `roboarena_fail` | Franka on DROID's platform (`franka`; split `franka_droid`), value only | `RoboArena/DataDump_07-17-2026`, binary_success 0, left exterior camera (else right) | MIT | about 6 GB | see "Tier-1 sets" |
 
 The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../../docs/pilots/2026-12-21-real-failures.md)) feed the value expert and low-quality policy steps only: they are never positive demonstrations, never shape the FAST tokenizer, and borrow their statistics (`droid_fail` from `droid`, `soar_fail` from v1's Bridge) so V cannot tell a failure by its scaling. DROID's failures carry almost no instruction, so `droid_task_map.py` recovers the task the operator typed from DROID's raw metadata; only free text becomes an instruction. SOAR has no stated data licence: we record its attribution (`sources.SOAR_ATTRIBUTION`) and never redistribute it (`redistribute=False`; the HF backup skips it).
 
@@ -36,12 +41,18 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable and off by default (below) |
 | `so100_calib.py` | per community set, whether shoulder_lift counts the other way (LeRobot's newer calibration): a verdict file for `OPI_V2_SO100_CALIB` |
+| `tier1.py` | the Tier-1 sets' rules: which episodes pack, their instructions (F1, F2, M2) and conversions; pack_v2.py calls it |
+| `roboarena.py` | RoboArena's failures: the stripped index (R1), safe unpickling of its NPZ (R2), resumable fetch, packing |
+| `relabel_so100.py` | Ai2's relabels of the community sets (`allenai/MolmoAct2-SO100_101-Dataset`): fetch, spot check, and apply to the stores' episode tables |
+| `fetch_wrist.py` | the raw wrist-camera streams (`raw/v2/<set>/wrist/`, never deleted) of the Tier-1 sets, Taco Play and the community sets `so100_wrist.csv` marks `wrist`; `list` writes what wrist data the other sources hold and how big |
+| `pack_wrist.py` | the wrist sidecar of a packed store (below) and its check; `--sheet 50` draws 50 random (external, wrist) pairs for the eye check |
+| `so100_wrist.csv` | per community set and camera, the wrist audit's verdict (`view`: wrist or scene); `fetch_wrist.py` and `pack_wrist.py` use the `wrist` rows only |
 | `filter_v2.py` | stage-1 filters: per-source keep and drop lists with reasons, and idle-end trims, for `OPI_V2_FILTER` and `OPI_V2_TRIM` |
 | `frame_importance.py` | FrameSkip's per-frame scores (action change, visual-action coherence, progress, gripper) in one CPU pass, written to each store's `meta/frame_importance.parquet` for `train.py --frame-importance` (stage 2's V2.md, section 5d); `--estimate N` times the pass for N rows |
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `check_contract.py` | the tests (the second: the load-time fixes, on synthetic stores), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, both on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -90,7 +101,7 @@ Fixes that change what the stores serve without packing them again (`load_option
 
 | Variable | What it does |
 |---|---|
-| `OPI_V2_SO100_CALIB=<json>` | turns shoulder_lift (slot 1) over, after scaling, on the community sets `so100_calib.py` marks `flip`; the 90 degree offset of the newer calibration needs nothing, since each set is scaled with its own statistics |
+| `OPI_V2_SO100_CALIB=<json>`, `OPI_V2_SO100_UNSURE=keep` | turns shoulder_lift (slot 1) over, after scaling, on the community sets `so100_calib.py` marks `flip`, and leaves out every episode of a set it marks `unsure` (train and val; `OPI_V2_SO100_UNSURE=keep` keeps them). The 90 degree offset of the newer calibration needs nothing, since each set is scaled with its own statistics. On the real stores (23 Dec): 382 keep, 3 flip, 18 unsure |
 | `OPI_V2_FILTER=<folder>`, `OPI_V2_FILTER_IGNORE=a,b`, `OPI_V2_TRIM=1` | `filter_v2.py`'s lists: dropped episodes leave (except for the reasons ignored; `label_*` ignores every label rule); with `OPI_V2_TRIM` the idle ends are cut and the episode renumbered from 0 |
 | `OPI_V2_TAGS=split` | one robot tag per source and rate (`sources.SPLIT_TAGS`: `google_robot_fractal`, `google_robot_bcz`, `franka_taco`, `franka_droid`) |
 | `OPI_V2_FAST_STEPS=valid` | FAST codes cover only the source's horizon (Fractal's 5 steps); needs `OPI_V2_TAGS=split`. The flow and ViT losses already skip the padded steps (`action_mask`) |
@@ -109,6 +120,38 @@ uv run stages/06-v2-data/so100_calib.py --data $OPI_DATA/datasets/v2 --out <fold
 uv run stages/06-v2-data/filter_v2.py --data $OPI_DATA/datasets/v2 --out <folder>/filter --workers 2
 uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir <refit folder>]
 ```
+
+## Tier-1 sets
+
+Added on 23 December (`tier1.py`, `roboarena.py`; licences in `sources.py`, read that day, all allowing training and redistribution with credit, so `hf_backup.py` backs the stores up in public repositories `open-pi-v2-<name>`). Each packs with `fetch_v2.sh --pack <name>` like the others, then `stats_v2.py` and `filter_v2.py --sources <name>`.
+
+- **MolmoAct** (`molmoact_household` 15 Hz, `molmoact_tabletop` 20 Hz): a single Franka. Its `action.del_ee_action` is exactly the next state minus this one and `abs_ee_action` equals the state, so the action is the measured pose's change over the model step (as DROID's), angles wrapped into (−π, π] (M1). The gripper (0 = open) is turned over. Instructions: the operator's task merged by `tier1.SAME_TASK` and `SAME_VERB` (M2), and Ai2's per-episode annotation as a second phrasing when it is a usable sentence of at most 30 words.
+- **FMB** (`fmb`, 10 Hz): only the clips labelled "Pick up the X object." are packed: they run grasp, regrasp and insert to the end (checked by eye on four of them); the clips labelled "Insert the X object." start with the object in the gripper and are left out (F1; their length, median 4 s, only confirms it, and the plan's report counts the clips whose length argues against their label). Each becomes "pick up the X object and insert it into the board" (F2). IPEC's state slots named roll, pitch, yaw, pad hold the TCP quaternion; the stored action is a clipped teleoperation velocity, so the action is again the measured pose's change.
+- **Stanford Hydra** (`hydra`, 10 Hz): every episode; the commanded deltas run 2 to 3 times the reached ones, so the measured pose's change; the gripper state is the jaw width (0.08 m open). The typo "palce" is fixed (`tier1.TYPOS`).
+- **ArmnetBench** (SO-101, 20 Hz, the newer −100 … 100 calibration): `armnetbench` holds the episodes human evaluators judged `successful` (teleoperation and policy successes), `armnetbench_fail` the `failure` ones, value only, scaled with `armnetbench`'s statistics and ranked with it. The 52 `suboptimal` episodes are in neither. Both carry `policy_type` and `success_class` in the episode table. Successes were end-trimmed by the source at the moment of success, failures run to the time limit; the idle trims of `filter_v2.py` treat both alike.
+- **RoboArena** (`roboarena_fail`, DROID's platform at 15 Hz): rollouts the evaluator scored `binary_success` 0, value only, with droid's statistics and ranked with droid, like `droid_fail`. The left exterior camera, else the right (per episode in the table). The episode table keeps the policy name, partial success, preference and duration. Its instructions are typed by the evaluator, unlike DROID's crowdsourced ones (the D2 concern), and every one is a policy rollout while every DROID success is teleoperated: check `auroc` with and without it before it trains V for real.
+- **SO-100/101 relabels** (`relabel_so100.py`): Ai2's per-episode instructions replace the community sets' own wherever a set's annotation lists exactly its episodes and the relabel is usable; the original stays as a second phrasing when it is usable too, and in `instruction_orig`. Run `filter_v2.py` on `so100_v1` and `so100_v2` again afterwards: the `label_*` drops shrink.
+
+New sources get no draws until the mix names them (`OPI_V2_MIX`, or `DEFAULT_MIX` and `FAILURE_MIX` in `v2_frames.py`).
+
+## Wrist sidecars
+
+`pack_wrist.py --source <name>` adds `wrist/shard-XXXX.tar` and `wrist/shard-XXXX.parquet` next to a store, one pair per data shard with the same number. The parquet has one row per row of `data/shard-XXXX.parquet`, in its order, keyed by its own `episode` and `row`: `wrist_offset` (int64, a byte offset into the tar), `wrist_size` (int32) and `wrist_std` (float32, the pixel spread of the 256 × 256 frame before JPEG, as `pixel_std`; under 5 counts as blank). A row without a wrist frame has offset −1, size 0 and std 0; no row is ever left out. The JPEGs are made exactly as the main frames (`pack_v2.encode_frames`: 256 × 256, quality 90, 4:4:4), and the loader joins them with `v2_frames.join_wrist` (branch v2-wrist). Cameras: MolmoAct `wrist`, FMB `image_wrist_1`, Hydra `wrist_image`, ArmnetBench `wrist`, RoboArena the wrist video, Taco Play `rgb_gripper` (84 × 84, so soft at 256), and the community sets only where `so100_wrist.csv` says `wrist`. DROID's sidecar is built elsewhere. Build reports go to `reports/wrist-shard-XXXX.json`, the coverage to `meta/wrist.json`, so `wrist/` holds only the tar and parquet files. `hf_backup.py` uploads a store's sidecar with the store, and Taco Play's and the community sets' alone (`v2-<name>-wrist`).
+
+## Rules for the sets above
+
+These rules were written before the converters; each is now in `tier1.py` or `roboarena.py`, with a test in `test_tier1.py` (D1 and D2 concern DROID's failures):
+
+- **F1, FMB: insert-only clips.** Drop the 4 s clips that only insert. Decide which clips those are from the clip's own primitive or stage label, and use the length only to confirm it: a short pick is not an insert.
+- **F2, FMB: multi-stage labels.** Rewrite a multi-stage label to "pick up X and insert it into the board", with X the object named in the episode's metadata. If there is no object name, leave the episode out instead of writing "the object".
+- **M1, MolmoAct: roll wrap.** `action.del_ee_action` jumps by about 2π when roll crosses ±π. Wrap every angle delta into (−π, π]: `d = np.pi - (np.pi - d) % (2 * np.pi)`. `convert.wrap` gives [−π, π), which differs only at π itself. Test it with a roll that goes 3.1 → −3.1, which must give a delta of about +0.08, not −6.2.
+- **M2, MolmoAct: duplicate instructions.** Merge strings that name the same task ("close the door" and "shut the door") with a small synonym map, applied after `common.normalise_instruction`. Map whole strings or verbs only ("shut" → "close"), never objects, and print every merge the map makes so it can be read once.
+- **R1, RoboArena: personal data.** `evaluator_name` is an email address, and free-text feedback may hold names (docs/data.md, section 9.2). On arrival, keep only the instruction, binary and partial success, preference, duration and policy name. Strip every other metadata field, and test that no `@` survives in the packed metadata.
+- **R2, RoboArena: pickles.** Never call plain `pickle.load` on a downloaded file. Use a `pickle.Unpickler` subclass whose `find_class` allows only builtin containers and scalars plus what numpy needs to rebuild arrays (`numpy.ndarray`, `numpy.dtype`, `numpy._core.multiarray._reconstruct` and `scalar`, and the `numpy.core` names on older pickles), and raises `pickle.UnpicklingError` for anything else. Test it with a pickle that names `os.system`.
+- **D1, DROID failures with relabelled text.** If a relabeller (a VLM, say) ever names DROID's unlabelled failures, rewrite their matched DROID successes with the same relabeller, so V cannot tell them apart by wording. "Matched" means the same lab and scene, or the nearest by the GUI category and length. `pack_v2.load_task_map` enforces the first half today: it refuses any `droid_task_map` row whose kind is not one of `free`, `category`, `unusable` or `none`. A relabeller must therefore write its own kind (for example `vlm`), not `free`, and it needs a path that rewrites the successes before that refusal is lifted. A JSON task map has no kind and is read as the operator's own text, so do not use JSON for relabelled tasks.
+- **D2, the same concern today.** The free-text failures that `droid_task_map.py` keeps are the operator's typed `current_task` ("put pen in cup"). DROID's successes carry crowdsourced language instead. That is a small wording-style gap already, on about 19% of the matched failures. Before the failure stores train V for real, either compare `auroc` with and without them, or give their successes the operator's `current_task` as well where it is free text.
+
+BC-Z needs nothing: its delta actions track the state change (median correlation 0.63 to 0.70 on 50 episodes, almost none negative).
 
 ## Tests
 

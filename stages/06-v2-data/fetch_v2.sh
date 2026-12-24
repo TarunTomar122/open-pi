@@ -9,11 +9,16 @@
 # Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md), only when named:
 #   droid_fail   packed from droid's download (with --pack, right after droid and before its videos go)
 #   soar_fail    SOAR's RLDS failure split (soar.py), never redistributed
+# Tier-1 sets (tier1.py), only when named:
+#   molmoact_household molmoact_tabletop fmb hydra armnetbench
+#   armnetbench_fail   packed from armnetbench's download (name it after armnetbench)
+#   roboarena_fail     RoboArena's failures (roboarena.py: metadata stripped on arrival, safe unpickling)
 # Options:
 #   --all               also so100_v3 (212 GB)
 #   --reserve-gb N      always leave N GB free on the data disk (default 400: v1 data, checkpoints and saves)
 #   --pack              after a source is complete, pack it (pack_v2.py) and build its statistics
-#   --delete-videos     after packing passes, delete the source's raw videos (keeps data/ and meta/)
+#   --delete-videos     after packing passes, delete the source's raw main-camera videos (keeps data/ and
+#                       meta/); never touches raw/v2/<source>/wrist/ (fetch_wrist.py), which is never deleted
 #   --workers N         packing processes (default 3 of the box's 12 CPUs; v1 keeps the rest)
 #   --max-workers N     parallel downloads per source (default 3)
 #   --dry-run           print what would run
@@ -96,6 +101,30 @@ for s in "${SOURCES[@]}"; do
         fi
         continue
     fi
+    if [ "$s" = armnetbench_fail ]; then      # no download of its own: armnetbench's raw folder
+        if [ "$PACK" = 1 ] && [ ! -f "$STORE/armnetbench_fail/meta/stats.json" ]; then
+            [ -f "$RAW/armnetbench/.videos_deleted" ] && { log "armnetbench_fail: armnetbench's raw videos were deleted; download it again first"; exit 7; }
+            [ -f "$RAW/armnetbench/.fetched" ] || { log "armnetbench_fail: armnetbench is not downloaded yet"; exit 7; }
+            pack_one armnetbench_fail 17.4 0.6
+        fi
+        continue
+    fi
+    if [ "$s" = roboarena_fail ]; then        # RoboArena's failures: stripped index, then NPZ and one video each
+        dest="$RAW/roboarena_fail"
+        if [ ! -f "$dest/.fetched" ]; then
+            need=$(helper info roboarena_fail | cut -f3); need=${need%.*}; free=$(free_gb)
+            if [ $((free - need - 1)) -lt "$RESERVE_GB" ]; then
+                log "roboarena_fail: needs about $need GB, $free GB free, reserve $RESERVE_GB GB: stopping here"; exit 3
+            fi
+            log "roboarena_fail: fetching the failures (about $need GB)"
+            run low uv run -q "$HERE/roboarena.py" fetch --out "$dest" --workers "$DL_WORKERS" || { log "roboarena_fail: fetch stopped; run again to resume"; exit 4; }
+        fi
+        [ "$PACK" = 1 ] && pack_one roboarena_fail "$(helper info roboarena_fail | cut -f3)" 1.0
+        if [ "$DELETE" = 1 ] && [ -f "$STORE/roboarena_fail/meta/stats.json" ]; then
+            log "roboarena_fail: deleting the raw videos (index and NPZ stay)"; run find "$dest/evaluation_sessions" -name '*.mp4' -delete; run touch "$dest/.videos_deleted"
+        fi
+        continue
+    fi
     if [ "$s" = soar_fail ]; then       # SOAR's RLDS failure split from the RAIL server, resumable
         dest="$RAW/soar_fail"
         if [ ! -f "$dest/.fetched" ]; then
@@ -150,11 +179,15 @@ for s in "${SOURCES[@]}"; do
     if [ "$PACK" = 1 ]; then
         # The packed store can be bigger than the download (Fractal and BC-Z about 3x), so check
         # the room for it first; the reserve keeps v1's checkpoint saves safe.
-        case "$s" in taco_play) f=1.8 ;; fractal|bc_z) f=3.3 ;; droid) f=0.9 ;; *) f=0.3 ;; esac
+        case "$s" in taco_play) f=1.8 ;; fractal|bc_z) f=3.3 ;; droid) f=0.9 ;; fmb|hydra) f=3.0 ;; molmoact_*|armnetbench) f=0.6 ;; *) f=0.3 ;; esac
         pack_one "$s" "$gb" "$f"
         # DROID's failures come from the same videos: pack them before the videos can go.
         if [ "$s" = droid ] && printf '%s\n' "${SOURCES[@]}" | grep -qx droid_fail; then
             pack_one droid_fail "$gb" 0.15
+        fi
+        # The same for ArmnetBench's failures.
+        if [ "$s" = armnetbench ] && printf '%s\n' "${SOURCES[@]}" | grep -qx armnetbench_fail; then
+            pack_one armnetbench_fail "$gb" 0.6
         fi
         if [ "$DELETE" = 1 ] && [ -f "$STORE/$s/meta/stats.json" ]; then
             read -r bad eps < <(python3 -c "import json; i = json.load(open('$STORE/$s/meta/info.json')); print(i['bad_episodes'], i['episodes'])")

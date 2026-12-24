@@ -37,16 +37,22 @@ DIM_MASK = {
     "franka_taco": [True] * 7,
     "franka_droid": [True] * 7,
     "so100": [True, True, True, True, True, False, True],
+    "franka_molmoact": [True] * 7,
+    "franka_fmb": [True] * 7,
+    "franka_hydra": [True] * 7,
 }
 # Slots that hold an angle in the state (centred on their circular mean before scaling).
 STATE_ANGLES = {"widowx_bridge": [3, 4, 5], "google_fractal": [3, 4, 5], "google_bcz": [3, 4, 5],
-                "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": []}
+                "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": [],
+                "franka_molmoact": [3, 4, 5], "franka_fmb": [3, 4, 5], "franka_hydra": [3, 4, 5]}
 # How the gripper slot is scaled: "none" when the source already gives 1 = open, 0 = closed in its
 # action; "minmax" maps the 1st-99th percentile range to 0 ... 1.
 GRIPPER_ACTION = {"widowx_bridge": "none", "google_fractal": "none", "google_bcz": "none", "franka_taco": "none",
-                  "franka_droid": "none", "so100": "minmax"}
+                  "franka_droid": "none", "so100": "minmax",
+                  "franka_molmoact": "none", "franka_fmb": "none", "franka_hydra": "none"}
 GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bcz": "minmax",
-                 "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax"}
+                 "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax",
+                 "franka_molmoact": "minmax", "franka_fmb": "minmax", "franka_hydra": "minmax"}
 # SO-100 / SO-101: a larger value means wider jaws on almost every set; the sets of
 # sources.GRIPPER_LOW_OPEN_OWNERS are turned over by the loader after scaling (v2_frames.Normaliser),
 # and a set whose gripper does not move takes the range of its robot type (stats_v2).
@@ -54,6 +60,11 @@ GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bc
 
 def wrap(a):
     return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
+
+
+def wrap_closed(a):
+    """Angles into (-pi, pi] (README, M1). wrap() gives [-pi, pi); the two differ only at pi itself."""
+    return np.pi - (np.pi - np.asarray(a, np.float64)) % (2 * np.pi)
 
 
 def quat_xyzw_to_rpy(q: np.ndarray) -> np.ndarray:
@@ -154,3 +165,48 @@ def so100(state6: np.ndarray, action6: np.ndarray, step: int):
     pad = lambda X: np.concatenate([X[:, :5], np.zeros((len(X), 1)), X[:, 5:6]], 1)
     f = grid(len(S), step)
     return _out(pad(S)[f], pad(window_last(A, step)))
+
+
+def pose_delta(cart6: np.ndarray, grip_open_state: np.ndarray, grip_open_cmd: np.ndarray, step: int, wrap_fn=wrap_closed):
+    """A measured end-effector pose (x, y, z, roll, pitch, yaw) as DROID's: action = the pose change
+    over the model step, angles wrapped (into (-pi, pi], README M1), and the last gripper command of
+    the window. Both grippers come in already turned so that larger = more open (the command 1 =
+    open, 0 = closed)."""
+    C = np.asarray(cart6, np.float64)
+    L = len(C)
+    f = grid(L, step)
+    nxt = np.minimum(f + step, L - 1)
+    d = C[nxt] - C[f]
+    d[:, 3:6] = wrap_fn(d[:, 3:6])
+    g_state = np.asarray(grip_open_state, np.float64).reshape(L, 1)
+    g_act = window_last(np.asarray(grip_open_cmd, np.float64).reshape(L, 1), step)
+    return _out(np.concatenate([C, g_state], 1)[f], np.concatenate([d, g_act], 1))
+
+
+def molmoact(state7: np.ndarray, del_action7: np.ndarray, step: int):
+    """MolmoAct (allenai/MolmoAct2 copies): state x, y, z, rx, ry, rz and the gripper (0 = open, 1 =
+    closed, continuous). Its action.del_ee_action is the next state minus this one, with the gripper
+    command (1 = close) in slot 6; abs_ee_action equals the state. So the arm action is the measured
+    pose's change over the model step, wrapped into (-pi, pi] (M1: the delta jumps by 2 pi where roll
+    crosses +-pi, and roll sits near +-pi most of the time), and both grippers are turned over."""
+    S, A = np.asarray(state7, np.float64), np.asarray(del_action7, np.float64)
+    return pose_delta(S[:, :6], 1 - S[:, 6], 1 - A[:, 6], step)
+
+
+def fmb(state8: np.ndarray, action7: np.ndarray, step: int):
+    """FMB (IPEC's Open X-Embodiment copy): the state's slots named roll, pitch, yaw, pad hold the TCP
+    quaternion (x, y, z, w; unit norm on every row), and the gripper is 1 = closed. The stored action is
+    a clipped teleoperation velocity in -1 ... 1 whose rotation slots do not follow the pose (correlation
+    under 0.04), so the action is the measured pose's change, as DROID's. Gripper command: 1 = close."""
+    S, A = np.asarray(state8, np.float64), np.asarray(action7, np.float64)
+    cart = np.concatenate([S[:, :3], quat_xyzw_to_rpy(S[:, 3:7])], 1)
+    return pose_delta(cart, 1 - S[:, 7], 1 - A[:, 6], step)
+
+
+def hydra(state8: np.ndarray, action7: np.ndarray, step: int):
+    """Stanford Hydra (IPEC copy): state x, y, z, roll, pitch, yaw, pad, gripper width in metres (0.08 =
+    open); action 6 commanded deltas and the gripper command (1 = open). The commanded deltas run about
+    2-3 times the reached ones and their rotations follow the pose weakly (correlation 0.1 to 0.7), so
+    the action is the measured pose's change, as DROID's."""
+    S, A = np.asarray(state8, np.float64), np.asarray(action7, np.float64)
+    return pose_delta(S[:, :6], S[:, 7], A[:, 6], step)
