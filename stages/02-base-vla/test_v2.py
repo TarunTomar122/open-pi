@@ -1412,11 +1412,12 @@ def test_mix_drift_refused():
                OPI_V2_RESEARCH_UNFILTERED="1", **NO_FILTERS)
     cmd = [sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
            "--v2-data", "v2_frames:source", "--run-id", "v2-drift", "--steps", "2"]
+    for d in (OUT / "v2-drift", OUT / "run-page" / "runs" / "v2-drift"):      # a finished run of an earlier test would just exit
+        shutil.rmtree(d, ignore_errors=True)
     p = subprocess.run(cmd, cwd=V.REPO, env=env, capture_output=True, text=True)
     assert p.returncode != 0 and "the mix has drifted" in p.stderr and "--allow-mix-drift" in p.stderr, p.stderr[-2000:]
     assert "main mix: group WidowX gets" in p.stderr and "cool-down: group WidowX gets" in p.stderr, p.stderr[-3000:]
     assert "yam_abc" in p.stderr and "missing" in p.stderr and "== step" not in p.stdout
-    shutil.rmtree(OUT / "v2-drift", ignore_errors=True)
     out = _v2_loader_run(["--steps", "2"], "v2-drift")
     assert "WARNING --allow-mix-drift" in out
 
