@@ -190,7 +190,7 @@ def gpu_debug_remote(steps: int = 6, stop_at: int = 3) -> str:
     e = env(HF_HUB_OFFLINE="1", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
     log = Path(WORK) / "gpu-debug.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    rc, g = sh([VENV, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", NCCL_GRAD], e, log, 600)
+    rc, g = sh([VENV, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", NCCL_GRAD], e, log, 600)
     base = ["--gpus", "2", "--device", "cuda", "--steps", str(steps), "--val-every", "0", "--latent-check-frames", "16"]
     rc, out = sh(smoke_cmd("v2-smoke-gpudbg", *base, "--stop-at", str(stop_at)), e, log, 600)
     if rc:
@@ -274,7 +274,7 @@ def h100_remote(steps: int = 16, stop_at: int = 10, check_frames: int = 256, bud
     say(f"GPUs: {gpu}")
     res: dict = dict(gpus=gpu)
     try:
-        rc, g = sh([VENV, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", NCCL_GRAD], e,
+        rc, g = sh([VENV, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", NCCL_GRAD], e,
                    Path(WORK) / "nccl-grad.log", 300)
         js = [line for line in g.splitlines() if line.startswith("{")]
         res["nccl_gradients"] = json.loads(js[-1]) if js else dict(exit=rc, tail=g[-1500:])

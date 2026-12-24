@@ -226,7 +226,7 @@ def worker_gradients():
 
 
 def test_gradients():
-    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
            "--worker", "gradients"]
     p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
@@ -286,7 +286,7 @@ def worker_value_clip():
 def test_value_clip():
     """--value-clip over shards: Shards.clip with the value expert as its own group gives, on 2
     processes, the norms and the clipped gradients of train.clip_with_value on 1 (split and joint)."""
-    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
            "--worker", "value_clip"]
     p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
@@ -363,7 +363,7 @@ def worker_wrist():
 def test_wrist_fsdp():
     """Gate 1c: a 2-process FSDP step where only one process has wrist rows passes, and its
     gradients are the one-process gradients of the whole batch."""
-    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
            "--worker", "wrist"]
     p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
     assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]      # the error first: the report keeps 1,500 characters
@@ -444,7 +444,7 @@ def test_latent_fsdp():
     """The actions read the clean latent (--action-latent) in a 2-process FSDP step where only one
     process has latents, with the noisy tokens running on both: it finishes, and every gradient is
     the one-process gradient although the video draws differ (the action loss does not see them)."""
-    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2", str(Path(__file__)),
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
            "--worker", "latent"]
     p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
     assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]

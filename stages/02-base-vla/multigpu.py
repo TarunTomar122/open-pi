@@ -50,7 +50,8 @@ def relaunch(gpus, script, argv):
     torch.distributed.run, in place of this process."""
     if gpus <= 1 or "LOCAL_RANK" in os.environ:
         return
-    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={gpus}", str(script),
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1",
+           f"--nproc_per_node={gpus}", str(script),
            *map(str, argv)]
     sys.stdout.flush()
     os.execv(sys.executable, cmd)
