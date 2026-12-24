@@ -285,6 +285,17 @@ class ShardStore:
         return _decode_jpeg(self.read(shard, offset, size))
 
 
+def community_turns(source: str, calib: str) -> tuple[dict, dict]:
+    """({stats key: slots to turn over}, {stats key: keep | flip | unsure}) of a source under a verdict file
+    of so100_calib.py: empty for a source that is not a community one, or with no file named. The loader and
+    the policy server (sim_server.RobotNorm) both take the turn from here, so a set trained turned over is
+    served turned back."""
+    if not calib or SOURCES[source].kind != "community":
+        return {}, {}
+    from so100_calib import load_flips, load_verdicts
+    return load_flips(calib), load_verdicts(calib)
+
+
 class Normaliser:
     """One statistics entry of stats.json (stats_v2.py). A class, not closures, so it can be sent to
     DataLoader workers. A community set whose gripper value falls as the jaws open
@@ -726,9 +737,7 @@ class V2Frames:
             self.quality_problems.append(f"{self.source}: no calibration check at {self.opts.calib} (run so100_calib.py)")
             print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}; every set kept as it is", flush=True)
             return et
-        from so100_calib import load_flips, load_verdicts
-        verdict = load_verdicts(self.opts.calib)
-        self.calib_turn = load_flips(self.opts.calib)
+        self.calib_turn, verdict = community_turns(self.source, self.opts.calib)
         keys = et["stats_key"].to_pylist()
         sets = set(keys)
         unsure = {k for k in sets if verdict.get(k) == "unsure"}
