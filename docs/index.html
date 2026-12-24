@@ -315,8 +315,9 @@
   <!-- ============ INTRO ============ -->
   <section id="intro" class="part">
     <p class="kicker">Intro</p>
-    <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. It can look at a table, work out the steps of a task and move a robot arm to do them. They published a report about it, but no code, no weights and no data, so we are rebuilding it in the open, one idea at a time, under the Apache-2.0 licence.</p>
-    <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm. We do it in two runs: a small <a href="#pilot">pilot run</a> on one robot to test the recipe cheaply, then the <a href="#main">main run</a>, full-size and on many robots. Every piece of code, every dataset, every training log and every checkpoint goes public as we go, so anyone can take the final Apache-2.0 model and fine-tune it on one big GPU for their own arm, like an SO-101, a Franka or a WidowX.</p>
+    <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. It can look at a table, work out the steps of a task and move a robot arm to do them. They published a report about it, but no code, no weights and no data, so we are rebuilding it in the open, one idea at a time, with our code under the Apache-2.0 licence.</p>
+    <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm. We do it in two runs: a small <a href="#pilot">pilot run</a> on one robot to test the recipe cheaply, then the <a href="#main">main run</a>, full-size and on many robots. Our code, training logs and checkpoints go public as we go, so anyone can take the final model and fine-tune it on one big GPU for their own arm, like an SO-101, a Franka or a WidowX.</p>
+    <p class="intro">We also publish our copy of every main run robot and human video set whose licence allows it, such as DROID, RT-1, ABC-130k and FineART. Four sets stay private: SOAR, EgoDex, EPIC-KITCHENS and AgiBot World. Licence of the main run’s weights: to be decided, because the model is trained partly on non-commercial data. <a href="dataset.html">The dataset page</a> lists the licence of each dataset.</p>
     <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
 
     <div id="done" class="donebox">
@@ -504,7 +505,7 @@
       <li><b>Show what each π1 idea adds:</b> reasoning on and off in the same model, and the value expert's effect on success.</li>
       <li><b>Publish everything:</b> the full SimplerEnv suite on every final checkpoint, with the result of every episode.</li>
     </ul>
-    <p class="dnote">After v2, a v2.1 could carry on from open-pi1-v2-base with bimanual data from the YAM arms, taking the mix towards 2,000 hours.</p>
+    <p class="dnote">Data from the two-armed YAM robot is now part of v2: about 900 hours from ABC-130k and 52 hours from MolmoAct2.</p>
   </div>
 
   <div id="main-progress">
