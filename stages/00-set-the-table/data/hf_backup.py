@@ -176,9 +176,9 @@ SETS: list[Set] = [
         optional=True),
     Set("v2-fineart", False, "its source is CC BY 4.0", [Part("datasets/v2/fineart", exclude=["meta/plan.json"])], "cc-by-4.0",
         "open-π1: v2 robot store, two ALOHA arms, FineART",
-        "About @FH hours of FineART (two Trossen ALOHA arms), the camera from above and both wrist cameras: @FE episodes of @FT tasks, "
+        "About 448 hours of FineART (two Trossen ALOHA arms), the camera from above and both wrist cameras: 11,071 episodes of 149 tasks, "
         "at most 4 hours of each. " + YAM_LAYOUT + " `meta/episodes.parquet` keeps the annotators' subtasks (`subtask_rows`, "
-        "`subtasks`) and each episode's own rate (`fps`: some run at 90 Hz). We left out 496 of the source's 40,543 "
+        "`subtasks`) and each episode's own rate (`fps`: some run at 90 Hz). We left out 498 of the source's 40,543 "
         "episodes: their rows cover only the first third of their video, so pictures and joints do not match. The first "
         "picture of nearly every source video is black; the next one stands for it.",
         f"[`bimanual.py`]({GH}/blob/main/stages/06-v2-data/bimanual.py) and "
