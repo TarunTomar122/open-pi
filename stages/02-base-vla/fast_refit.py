@@ -29,7 +29,8 @@ largest round-trip error must stay under 0.15 (normalised units) and the share o
 than 48 codes (left out of the FAST loss) under 2%. Only a robot that fails gets its own tokenizer,
 fitted on its chunks alone and checked the same way; the model tells the robots apart by the
 embodiment tag in the prompt. The result is a folder with the shared tokenizer, any per-robot
-ones, and tokenizers.json, which maps each robot to its tokenizer and holds every check.
+ones, and tokenizers.json, which maps each robot to its tokenizer and holds every check. --by-source N
+checks N held-out chunks of every source apart as well, with its robot's tokenizer.
 
 Run from the repo root (on the training machine, once the v2 data is packed):
   uv run stages/02-base-vla/fast_refit.py --chunks <module>:<function>
@@ -172,6 +173,23 @@ def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=No
     return man
 
 
+def check_sources(folder, val, max_error=MAX_ERROR, max_long=MAX_LONG, log=print):
+    """The same check for every source apart: {(source, robot tag): chunks} coded with that robot's tokenizer. A
+    small source's failure would be lost in its robot's average. Adds "sources" to tokenizers.json, and a
+    source that fails clears all_pass."""
+    mf = MultiFast(folder)
+    man, mf.manifest["sources"] = mf.manifest, {}
+    for (name, robot), c in sorted(val.items()):
+        r = roundtrip(mf.proc(robot), c)
+        ok = passes(r, max_error, max_long)
+        man["sources"].setdefault(name, {})[robot] = dict(tokenizer=man["robots"][robot]["tokenizer"], check=r, passes=ok)
+        log(f"{name} ({robot}): max error {r['max_error']:.3f}, over {FT.MAX_CODES} codes {r['share_over_cap']:.2%}, "
+            f"mean codes {r['codes_mean']:.1f} -> {'pass' if ok else 'FAIL'}")
+        man["all_pass"] = man["all_pass"] and ok
+    (Path(folder) / "tokenizers.json").write_text(json.dumps(man, indent=1) + "\n")
+    return man
+
+
 class MultiFast:
     """Encode and decode by robot with a refit folder. Loaded lazily (picklable for DataLoader workers)."""
 
@@ -207,6 +225,9 @@ def main():
     ap.add_argument("--fit-chunks", type=int, default=200_000)
     ap.add_argument("--check-chunks", type=int, default=10_000)
     ap.add_argument("--weights", default=None, help="JSON {robot: weight} for the fit mix (default: equal)")
+    ap.add_argument("--by-source", type=int, default=0,
+                    help="also check this many held-out chunks of every source apart (a --chunks function that takes "
+                         "by=\"source\", as v2_frames:chunks does)")
     ap.add_argument("--max-error", type=float, default=MAX_ERROR)
     ap.add_argument("--max-long", type=float, default=MAX_LONG)
     a = ap.parse_args()
@@ -217,8 +238,12 @@ def main():
     val = load_chunks(a.chunks, "val", a.check_chunks, 1, a.data_root)
     man = refit(train, val, a.out, a.scale, FT.VOCAB, a.fit_chunks, json.loads(a.weights) if a.weights else None,
                 a.max_error, a.max_long)
+    if a.by_source:
+        mod, fn = a.chunks.split(":")
+        man = check_sources(a.out, getattr(importlib.import_module(mod), fn)(split="val", n=a.by_source, seed=2, by="source"),
+                            a.max_error, a.max_long)
     print(json.dumps({k: (v["tokenizer"], v["passes"]) for k, v in man["robots"].items()}, indent=1))
-    print("all robots pass" if man["all_pass"] else "some robot fails: see tokenizers.json")
+    print("all robots pass" + (" and all sources" if a.by_source else "") if man["all_pass"] else "a robot or source fails: see tokenizers.json")
     sys.exit(0 if man["all_pass"] else 1)
 
 

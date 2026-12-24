@@ -1976,14 +1976,15 @@ def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
     return mix
 
 
-def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None):
+def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None, by="tag"):
     """For stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks: {robot tag: float32 [N, T, D]}
     normalised action chunks of split, D the robot's own width (its used slots: 7, or 6 for SO-100
     and SO-101), T = 8, or the source's horizon with OPI_V2_FAST_STEPS=valid (Fractal: 5; its tag
     must then be its own, OPI_V2_TAGS=split). Within a tag the sources are drawn by their mix share;
     Bridge (widowx) comes from v1's BridgeFrames when its store exists. Steps past an episode's end
     repeat the last action, as in training. The load-time options (load_options.py) apply as in
-    training: filters, calibration, tags, relative targets, idle chunks left out."""
+    training: filters, calibration, tags, relative targets, idle chunks left out.
+    by="source": {(source, robot tag): chunks} instead, n of each source and tag, for the per-source check."""
     rng = np.random.default_rng((seed, 31, 0 if split == "train" else 1))
     root = Path(root) if root is not None else store_root(None if data_root is None else
                                                           type("A", (), {"data_root": data_root})())
@@ -2003,7 +2004,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             sampled[fr.sample_rows] = True
         for tag in np.unique(tags):
             rows = np.flatnonzero((tags == tag) & sampled)
-            pools.setdefault(str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.dim_mask, fr.fast_steps))
+            pools.setdefault((name, str(tag)) if by == "source" else str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.dim_mask, fr.fast_steps))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames
@@ -2016,7 +2017,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             return (bf.norm.action(a) if bf.norm is not None else a).astype(np.float32), idx < L
         idle = (options if options is not None else LoadOptions.from_env()).idle
         rows = np.flatnonzero(~bridge_still(bf, idle)) if idle > 0 else np.arange(len(bf))
-        pools["widowx"] = [(1.0, bridge_chunk, rows, np.ones(7, bool), bf.chunk_len)]
+        pools[("bridge", "widowx") if by == "source" else "widowx"] = [(1.0, bridge_chunk, rows, np.ones(7, bool), bf.chunk_len)]
     except Exception as e:                            # no Bridge store here (a laptop test)
         print(f"chunks: Bridge left out ({type(e).__name__})", flush=True)
     out = {}

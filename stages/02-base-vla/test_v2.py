@@ -571,6 +571,13 @@ def test_fast_refit():
             assert dec.shape == (50, 8, c.shape[-1])
             errs[k] = round(float(np.abs(dec - c[:50]).max()), 3)
         assert max(errs.values()) < R.MAX_ERROR, errs
+        # source by source: one bad source fails, though its robot passes as a whole
+        good = {("a", "arm7"): val["arm7"][:200], ("b", "arm7"): val["arm7"][200:400], ("c", "arm6"): val["arm6"][:200]}
+        ms = R.check_sources(d, good, log=lambda *_: None)
+        assert ms["all_pass"] and set(ms["sources"]) == {"a", "b", "c"} and ms == json.loads((Path(d) / "tokenizers.json").read_text())
+        noise = np.random.default_rng(5).uniform(-1, 1, (200, 8, 7)).astype(np.float32)
+        ms = R.check_sources(d, {**good, ("b", "arm7"): noise}, max_long=0.0, max_error=0.05, log=lambda *_: None)
+        assert not ms["all_pass"] and not ms["sources"]["b"]["arm7"]["passes"]
     short = lambda c: {x: round(c[x], 3) for x in ("max_error", "share_over_cap", "codes_mean")}
     return dict({k: dict(tokenizer=v["tokenizer"], shared=short(v["check_shared"]),
                          **({"own": short(v["check_own"])} if "check_own" in v else {})) for k, v in rb.items()},

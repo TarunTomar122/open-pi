@@ -659,6 +659,8 @@ def test_steps_and_tags():
     with redirect_stdout(io.StringIO()):
         out = F.chunks("train", n=20, root=root, options=opts(tags="split", fast_steps="valid"))
         assert out["google_robot_fractal"].shape == (20, 5, 7) and out["google_robot_bcz"].shape == (20, 8, 7)
+        per = F.chunks("train", n=20, root=root, options=opts(), by="source")          # each source apart
+        assert {k[0] for k in per} == {"fractal", "bc_z", "droid"} and all(c.shape == (20, 8, 7) for c in per.values()), list(per)
         try:
             F.chunks("train", n=20, root=root, options=opts(fast_steps="valid"))
             raise AssertionError("valid steps under a shared tag were accepted")
