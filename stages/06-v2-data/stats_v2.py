@@ -182,6 +182,8 @@ def borrowed(store: Path, root: Path, data_root_dir: Path | None = None) -> dict
         st = json.load(open(p))
         out = dict(st, source=info["source"], stats_from=src.stats_from, keys={info["source"]: st["keys"][src.stats_from]},
                    fallback={})
+        if "relative" in st:                         # two arms: the relative targets' ranges are borrowed too
+            out["relative"] = dict(st["relative"], keys={info["source"]: st["relative"]["keys"][src.stats_from]})
     # how much of this store's own numbers fall inside the borrowed range (a check, as for every store)
     S, A = train_rows(store)
     out["inside_share"] = {info["source"]: round(inside_share(S, A, out["keys"][info["source"]], out["state_angles"]), 4)}
