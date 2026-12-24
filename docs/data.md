@@ -844,10 +844,12 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | Qwen 3.5 397B, the reasoning labeller (R21) | Apache-2.0 (card) | Its outputs carry no extra terms, so we may train on them and publish them. We chose it over Claude because Anthropic's terms forbid training on its outputs without prior authorization (reasoning.md, section 3). |
 | ShareRobot (not used) | **No licence stated** on the card or in its repository | Not used. |
 | DROID (R33, planned for v2) | CC BY 4.0 (the DROID paper, arXiv 2403.12945, and its data card; an earlier version of this table said Apache-2.0) | Allowed with attribution, in v2. |
-| v2 robot and image-text sets (R31–R43) | see section 12a; several still to check | Until 24 Dec only permissive licences entered v2; since then AgiBot World, EgoDex and SSv2 are in the mix, private (section 12a). The rule of 21 Dec: AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T stay out. |
+| v2 robot and image-text sets (R31–R43) | see section 12a; several still to check | Until 24 Dec only permissive licences entered v2; since then AgiBot World, EgoDex and EPIC-KITCHENS-100 are in the mix, private (section 12a). The rule of 21 Dec: AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T stay out. |
 | AgiBot World (in the v2 mix since 24 Dec) | Non-commercial [the reason it was left out on 21 Dec] | Private, raw and packed. |
-| Something-Something v2 (in the v2 mix since 24 Dec, as video only) | Research use (Qualcomm's data licence agreement) | Private, raw and packed. |
-| Weights of run v2 | to be decided | Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset: AgiBot World, EgoDex and Something-Something v2, above; SOAR states no data licence. |
+| Something-Something v2 (not used) | Research use only (Qualcomm's data licence agreement, 28 July 2022) | Not used: the licence forbids public weights and combining it with other data. It was in the v2 mix for part of 24 Dec but was never downloaded. |
+| Weights of run v2 | to be decided | Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset: AgiBot World, EgoDex and EPIC-KITCHENS-100, in this table; SOAR states no data licence. |
+| EPIC-KITCHENS-100 (in the v2 mix since 24 Dec, as video only; not packed yet) | CC BY-NC 4.0 | Private, raw and packed. |
+| HoloAssist (in the v2 mix since 24 Dec, as video only; not packed yet) | CDLA-Permissive-2.0 | Permissive; our copy stays private with the other human video. |
 | EgoDex (in the v2 mix since 24 Dec, as video only) | CC BY-NC-ND | Private, raw and packed; "ND" forbids sharing derived works. |
 
 The code in this repository is Apache-2.0 (decisions.md section 7). That licence covers our code only, not any data or weights it touches.
@@ -930,7 +932,7 @@ v1 trains on Bridge alone. v2 trains on several robots, with permissive licences
 
 The stage-2b image-text mix (P12) stays in v2 unchanged; R39 to R42 add to it.
 
-**Changed on 24 Dec 2026:** the v2 mix (section 12c) now includes sets the paragraph below left out. Three of its sources are not under permissive licences: AgiBot World (non-commercial), EgoDex (non-commercial, no derivatives) and Something-Something v2 (research use). The user approved training on them on 24 December. Their data stays private, raw and packed. Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset (section 9.1).
+**Changed on 24 Dec 2026:** the v2 mix (section 12c) now includes sets the paragraph below left out. Three of its sources are not under permissive licences: AgiBot World (non-commercial), EgoDex (non-commercial, no derivatives) and EPIC-KITCHENS-100 (CC BY-NC 4.0). Something-Something v2 stays out, because its licence forbids public weights. On 24 December the user approved training on non-commercial sets as long as their data stays private, raw and packed. Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset (section 9.1).
 
 **Left out, because of their licences** (the rule of 21 Dec): AgiBot World, Galaxea, EgoDex and EPIC-KITCHENS (non-commercial or no-derivatives terms), the non-commercial parts of RH20T, and ShareRobot (no licence stated). A separate research-only model trained on non-commercial data was only a later option, and the main weights were to stay open.
 
