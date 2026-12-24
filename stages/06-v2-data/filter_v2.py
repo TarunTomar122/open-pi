@@ -426,7 +426,7 @@ def main():
     a = ap.parse_args()
     low_priority(a.nice)
     root, out = Path(a.data).expanduser(), Path(a.out).expanduser()
-    names = a.sources.split(",") if a.sources else [n for n, s in SOURCES.items() if s.kind != "bridge" and s.role != "video_only"]
+    names = a.sources.split(",") if a.sources else [n for n, s in SOURCES.items() if s.kind != "bridge" and s.role not in ("video_only", "human_pose")]
     rows_by = {}
     for name in names:
         store = root / name

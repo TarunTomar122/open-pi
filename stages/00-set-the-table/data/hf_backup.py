@@ -507,6 +507,8 @@ NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v
                  # room for their stores, so they stay on the packing volume and the box. human_modal.py makes them again.
                  "raw/v2/ssv2/*", "datasets/v2/ssv2/*", "datasets/v2/egodex/*",
                  "raw/v2/epic_kitchens/*", "datasets/v2/epic_kitchens/*",
+                 # Human-1M: may be passed on with credit, but its stores are larger than the private quota; human1m_modal.py makes them again
+                 "raw/v2/human1m/*", "datasets/v2/human1m_real/*", "datasets/v2/human1m_studio/*",
                  # agibot: non-commercial, share alike, and larger than the private quota; bimanual_modal.py makes it again
                  "datasets/v2/agibot/*"]
 

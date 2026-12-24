@@ -54,15 +54,18 @@ EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka":
                    "google_robot_fractal": "google robot fractal 3hz", "google_robot_bcz": "google robot bc-z",
                    "franka_taco": "franka taco play", "franka_droid": "franka droid",
                    "yam_abc": "yam two arms abc", "yam_molmoact": "yam two arms molmoact",
-                   "aloha": "aloha two arms", "agibot": "agibot two arms"}
+                   "aloha": "aloha two arms", "agibot": "agibot two arms",
+                   # tracked human hands (sources.HAND_TAGS): the hands the chunk has
+                   "human_hands": "human two hands", "human_left_hand": "human left hand", "human_right_hand": "human right hand"}
 TAG_CAP = 16                # tokens of "Robot: <tag>\n"; every tag above fits (8 cut the longer split tags)
+HANDS_TASK_CAP = 48         # tokens of "Task: ..." for tracked human hands: batches.TASK_CAP (32) cuts 6 to 12% of their texts, this 1 to 2%
 # The optional wrist camera (V2.md, section 5e): its current frame only, as its own block after the
 # external one, "[end] Wrist camera: [start] [n_image tokens] [end]", or no token at all without one.
 WRIST_TAG = "Wrist camera:"
 WRIST_AUG_SEED = 1_000_003  # the wrist view's colour jitter: ImageAug(seed + this), a draw apart from the external one
 WRIST_STREAM = 67           # V2Samples' random stream for wrist dropout (61, 71, 73: the other per-sample streams)
 # Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
-CAPS = dict(memory=240, effort=12, think=160, subtask=24, motion=100)
+CAPS = dict(memory=240, effort=12, think=160, subtask=48, motion=100)     # subtask 24 -> 48 on 24 Dec: human step texts run longer
 REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5)
 
 
@@ -474,6 +477,8 @@ def reason_pieces(r, mode, rng=None, corrupt=0.0):
     "context" (between keyframes: the latest subtask and motion as context, nothing written)."""
     if r is None or mode == "none":
         return None, []
+    if r.get("subtask_only"):                 # human step texts: no thinking, memory or motion text exists for them
+        mode = "subtask"
     role = r["role"]
     write = role in ("task", "motion")
     sub = (r.get("subtask") if role == "task" else r.get("latest_subtask")) or ""
@@ -598,7 +603,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         ids += wt + [p.start_id] + [p.pad_id] * p.n_image + [p.end_id]
         kind += [V.KIND_TEXT] * (len(wt) + 1) + [V.KIND_IMAGE] * p.n_image + [V.KIND_TEXT]
     tag = EMBODIMENT_TAGS.get(raw.get("embodiment", "widowx"), str(raw.get("embodiment", "")).replace("_", " "))
-    head = p.ids(f"Robot: {tag}\n")[:TAG_CAP] + p.ids(f"Task: {raw['instruction']}\n")[:B.TASK_CAP]
+    task_cap = HANDS_TASK_CAP if raw.get("embodiment") in ("human_hands", "human_left_hand", "human_right_hand") else B.TASK_CAP
+    head = p.ids(f"Robot: {tag}\n")[:TAG_CAP] + p.ids(f"Task: {raw['instruction']}\n")[:task_cap]
     ids += head + [p.pad_id]
     kind += [V.KIND_TEXT] * len(head) + [V.KIND_STATE]
     tgt = [-100] * len(ids)
@@ -613,6 +619,10 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         else:
             u = rng.random()
             mode = "full" if u < REASON_SPLIT[0] else ("subtask" if u < REASON_SPLIT[0] + REASON_SPLIT[1] else "none")
+    if r is not None and r.get("subtask_only") and mode != "none":
+        mode = "subtask"
+        if len(p.ids(f"<subtask>{r['subtask'].strip().lower()}</subtask>\n")) > CAPS["subtask"]:
+            r, mode = None, "none"            # never train a text cut short
     mem, pieces = reason_pieces(r, mode, rng, s.get("corrupt_memory", 0.0) if rng is not None else 0.0)
 
     def add(text, loss, cap):

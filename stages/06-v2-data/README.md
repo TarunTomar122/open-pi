@@ -22,7 +22,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `hydra` | Franka (`franka`; split `franka_hydra`) | `IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`, camera `image` | MIT | 1.9 GB | see "Tier-1 sets" |
 | `armnetbench`, `armnetbench_fail` | SO-101 (`so101`) | `armnet/armnetbench_v01_lerobot_so101`, camera `front`: wins, and failures (value only) | Apache-2.0 | 17.4 GB | see "Tier-1 sets" |
 | `roboarena_fail` | Franka on DROID's platform (`franka`; split `franka_droid`), value only | `RoboArena/DataDump_07-17-2026`, binary_success 0, left exterior camera (else right) | MIT | about 6 GB | see "Tier-1 sets" |
-| `egodex` | human hands, video only (`human_hand`) | Apple's archives (`apple/ml-egodex`), a slice of about 150 h over all 118 task folders | CC BY-NC-ND 4.0: private use only, never uploaded | read in place, 335 GB | 34 GB |
+| `human1m_real`, `human1m_studio` | tracked human hands (`human_hands`) | `nvidia/PhysicalAI-Human-1M-100K` (files in the bucket `nvidia/human-1m-100k-oss`), slices of 350 h and 200 h | CC BY 4.0 (NVIDIA) | windows cut out of the files (on Modal) | 130 GB; 66 GB, wrist 63 GB |
+| `egodex` | tracked human hands (`human_hands`) | Apple's archives (`apple/ml-egodex`), a slice of about 150 h over all 118 task folders | CC BY-NC-ND 4.0: private use only, never uploaded | read in place, 335 GB | 34 GB |
 | `epic_kitchens` | human hands, video only (`human_hand`) | EPIC-KITCHENS-100 from the University of Bristol's server, the labelled actions of the train and validation splits | CC BY-NC 4.0: private, on the packing volume only | read in place, 1,115 GB | 25 GB |
 | `holoassist` | human hands, video only (`human_hand`) | HoloAssist from the project's server, a slice of its fine-grained actions | CDLA-Permissive-2.0: public, `tarat122/open-pi-v2-holoassist` | read in place, 153 GB | 24 GB |
 | `ssv2` | human hands, video only (`human_hand`) | Something-Something v2, from Qualcomm's site after a login and a signed licence | Qualcomm research licence: internal non-profit research, never redistributed | 19.4 GB | **not used**: the licence forbids public weights (see "Human video") |
@@ -160,7 +161,7 @@ OPI_DATA=... PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/fast_refit.p
 PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py --stage 2b --recipe v2 ... --v2-data v2_frames:source --fast-dir <refit folder>
 ```
 
-`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. The default mix is balanced across robots (Franka 22%, Google robot 14%, WidowX 10%, SO-100/101 12%, Bimanual 20%, human video 10%, value pool 12%; the table is in stages/02-base-vla/V2.md, section 5f). A source that is missing is skipped with a loud warning; its share goes to its own group, and to the other groups only when nothing of its group is here. train.py then refuses to start if a source ends above 1.5 times its share or a group above 1.25 times; `--allow-mix-drift` overrides that. `OPI_V2_FAILURES=off` leaves the value pool out. In the last 12% of the steps (`train.py --cooldown-frac`) the same loader moves to the cool-down mix by itself: demonstrations at 93%, value pool at 4%, human video at 3%, reasoning at 35%. To switch `bridge_ivy` off, give its 1.5% back to `bridge` in `v2_frames.MIX_GROUPS`, or name a mix without it in `OPI_V2_MIX`. With `--reasoning`, every source with labels in `$OPI_V2_REASON_DIR` (default `<data root>/derived/reason-v2`, `<source>/label-off/reasoning.parquet`, written by `stages/00-set-the-table/data/reason_v2.py`) and Bridge with `--reasoning-parquet` get a view of their labelled rows, `<source>+reason`, that takes `OPI_V2_REASON_SHARE` (default 0.25) of the draws, split by robot as `v2_frames.REASON_MIX` says (35% WidowX, 35% Franka, 20% Google robot, 10% SO-100/101) and taken out of the source's own share, at most 75% of it; the plain sources then carry no reasoning. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its folder with `--fast-dir` and every robot it knows gets codes. train.py stops at start if a behaviour-cloning source would get none, or if the refit's `tokenizers.json` says `all_pass: false`; it logs every source's coverage either way.
+`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. The default mix is balanced across robots (Franka 21.15%, Google robot 13.46%, WidowX 9.62%, SO-100/101 11.54%, Bimanual 19.23%, human video 15%, value pool 10%; the table is in stages/02-base-vla/V2.md, section 5f). A source that is missing is skipped with a loud warning; its share goes to its own group, and to the other groups only when nothing of its group is here. train.py then refuses to start if a source ends above 1.5 times its share or a group above 1.25 times; `--allow-mix-drift` overrides that. `OPI_V2_FAILURES=off` leaves the value pool out. In the last 12% of the steps (`train.py --cooldown-frac`) the same loader moves to the cool-down mix by itself: robot demonstrations at 91.5%, value pool at 4%, human video at 4.5%, reasoning at 35%. To switch `bridge_ivy` off, give its 1.44% back to `bridge` in `v2_frames.MIX_GROUPS`, or name a mix without it in `OPI_V2_MIX`. With `--reasoning`, every source with labels in `$OPI_V2_REASON_DIR` (default `<data root>/derived/reason-v2`, `<source>/label-off/reasoning.parquet`, written by `stages/00-set-the-table/data/reason_v2.py`) and Bridge with `--reasoning-parquet` get a view of their labelled rows, `<source>+reason`, that takes `OPI_V2_REASON_SHARE` (default 0.25) of the draws, split by robot as `v2_frames.REASON_MIX` says (35% WidowX, 35% Franka, 20% Google robot, 10% SO-100/101) and taken out of the source's own share, at most 75% of it; the plain sources then carry no reasoning. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its folder with `--fast-dir` and every robot it knows gets codes. train.py stops at start if a behaviour-cloning source would get none, or if the refit's `tokenizers.json` says `all_pass: false`; it logs every source's coverage either way.
 
 ## Quality filters
 
@@ -218,10 +219,10 @@ The order on the box: the quality lists (above), `smoke_fixes.py`, `fast_refit.p
 
 Steps 2 to 5 were done on 24 December on the full stores, and their files can be copied from the Modal volume ([modal/V2_GATES.md](../02-base-vla/modal/V2_GATES.md): results, hours and paths). Do them again only if a store or a loader option changes.
 
-1. Copy the packed stores to `$OPI_DATA/datasets/v2`. `robocolosseum_yam` needs `yam_molmoact` beside it, whose statistics it borrows. Two stores are on the Modal volume only, since they are not public and the private Hugging Face space is near its cap: pull `agibot` (about 275 GB) from `open-pi-data/derived/bimanual/agibot/stage` and `epic_kitchens` (25 GB) from `open-pi-data/datasets/v2/epic_kitchens`. Also copy `derived/grounding` (RefSpatial's 2D part, 12.9 GB, for the image-text mix) and Bridge's `meta/text_siglip2_base.npy` and `.parquet` from the Modal volume to the same paths under `$OPI_DATA`: `train.py` stops without them.
+1. Copy the packed stores to `$OPI_DATA/datasets/v2`. `robocolosseum_yam` needs `yam_molmoact` beside it, whose statistics it borrows. The tracked-hands stores (`human1m_real`, `human1m_studio`, `egodex` with its `pose/` folder) and the two below are on the Modal volume only, since they are not public and the private Hugging Face space is near its cap: pull `human1m_real` and `human1m_studio` (260 GB) from `open-pi-data/v2-gates/datasets/v2`, `egodex` (34 GB) from `open-pi-data/datasets/v2/egodex`, `agibot` (about 275 GB) from `open-pi-data/derived/bimanual/agibot/stage` and `epic_kitchens` (25 GB) from `open-pi-data/datasets/v2/epic_kitchens`. Also copy `derived/grounding` (RefSpatial's 2D part, 12.9 GB, for the image-text mix) and Bridge's `meta/text_siglip2_base.npy` and `.parquet` from the Modal volume to the same paths under `$OPI_DATA`: `train.py` stops without them.
 2. Copy `derived/v2-quality/so100_calib.json` and `derived/v2-quality/filter/so100_v3.csv` from the public `open-pi-v2-so100-v3` repository (`so100_modal.py` puts them there) to the same paths under `$OPI_DATA`. This calibration file covers `so100_v1`, `_v2` and `_v3` and **replaces the old one**: with the old file every `so100_v3` set counts as unknown and is not turned over. ArmnetBench needs no file.
 3. Run `filter_v2.py` again with this code for every other source, then `smoke_fixes.py`. Lists made before the two-arm spike rule ("Two arms" above) are out of date for the two-arm sources: they throw out good fast motions.
-4. Refit FAST (`fast_refit.py`) with every source of the final mix there, `yam_abc`, `yam_molmoact`, `fineart` and `agibot` included. Chunks of more than 48 codes are left out of the FAST loss, so check that their share stays small for every robot. A tokenizer fitted before a source joined, or before ArmnetBench's shoulder_lift was turned over, is out of date.
+4. Refit FAST (`fast_refit.py`) with every source of the final mix there, `yam_abc`, `yam_molmoact`, `fineart`, `agibot` and the tracked hands included. The fit with the hands is `derived/fast/v2-scale10-v1024-hands`; `v2-scale10-v1024` is older and has no entry for them. Chunks of more than 48 codes are left out of the FAST loss, so check that their share stays small for every robot. A tokenizer fitted before a source joined, or before ArmnetBench's shoulder_lift was turned over, is out of date.
 5. Make every source's latent statistics (`source_latent_stats.py`): `train.py` stops when a store's `meta/latent_stats.json` is missing, and most stores on the Hub do not have it.
 6. Decide on `yam_abc`'s unlabelled episodes: 369 of its 899 hours have no mistake labels, so their mistakes are trained on. They are used by default; `OPI_V2_UNLABELLED=0` drops them.
 7. Start `train.py` with `--v2-data v2_frames:source`, `--fast-dir`, `--reasoning-parquet` and `--wrist 1`. The launch guard prints each source's real share and stops if a missing store pushes another too far up. Also pass `--eval-ema-device model` (the evaluation EMA on the GPUs: 0.02 s an update instead of 32 s, about 30% more steps), set `OPI_V2_MIX_CACHE=<folder>` so the mix is built once and loaded in seconds by every process (`mix_cache.py`), and keep the stores on a local disk: from a network volume the loader gives a third of what 8 GPUs need ([modal/V2_PREFLIGHT.md](../02-base-vla/modal/V2_PREFLIGHT.md)).
@@ -243,7 +244,7 @@ New sources get no draws until the mix names them (`OPI_V2_MIX`, or `MIX_GROUPS`
 
 ## Human video
 
-People using their hands, role `video_only` (`human_video.py`, `human_segments.py`). The mix gives them 10%: `egodex` 5, `epic_kitchens` (EPIC-KITCHENS-100, only about 62 h) 3 and `holoassist` 2. All three are packed. They train the video loss, with the instruction as text context, and nothing else. A sample has zero state and actions, every mask of them False, no FAST codes, no value entry and no TD partner. No filter list, idle rule, normalisation, FAST refit or FrameSkip reads them. Their video targets are 0.6 and 1.2 s ahead (`sources.HUMAN_SECONDS`; the robots keep `OPI_V2_VIDEO_SECONDS`), since hands move faster than robots, and only rows whose targets lie inside the clip are drawn. They need `--video-all 1` and `--pad-mask 1` (both on under `--recipe v2`): without the second the video tokens would read the empty action chunk, so `build_mix` leaves them out and says so. Clips are packed like every store: 5 Hz, 256 x 256, JPEG quality 90. They have latent statistics of their own like every other source (`source_latent_stats.py`).
+Human video is 15% of the mix. 12 points come with tracked hands (`human1m_real` 6.5, `human1m_studio` 3.5, `egodex` 2): see "Tracked human hands" below. The other 3 are video alone, role `video_only` (`human_video.py`, `human_segments.py`): `epic_kitchens` (EPIC-KITCHENS-100, only about 62 h) 2 and `holoassist` 1. These two train the video loss, with the instruction as text context, and nothing else. A sample has zero state and actions, every mask of them False, no FAST codes, no value entry and no TD partner. No filter list, idle rule, normalisation, FAST refit or FrameSkip reads them. Their video targets are 0.6 and 1.2 s ahead (`sources.HUMAN_SECONDS`; the robots keep `OPI_V2_VIDEO_SECONDS`), since hands move faster than robots, and only rows whose targets lie inside the clip are drawn. They need `--video-all 1` and `--pad-mask 1` (both on under `--recipe v2`): without the second the video tokens would read the empty action chunk, so `build_mix` leaves them out and says so. Clips are packed like every store: 5 Hz, 256 x 256, JPEG quality 90. They have latent statistics of their own like every other source (`source_latent_stats.py`).
 
 **`egodex` and `epic_kitchens` are never uploaded or passed on**, packed or raw (`redistribute=False`; `hf_backup.py` leaves them out). `holoassist` is public.
 
@@ -267,6 +268,46 @@ People using their hands, role `video_only` (`human_video.py`, `human_segments.p
   39 of the 174 templates are left out: pretending, failing or trying, showing something to the camera, and camera motion.
 
 `human_modal.py` holds the commands that made the three stores (plan, shards, finish, latents) and uploads `holoassist`.
+
+## Tracked human hands
+
+Role `human_pose`: `human1m_real`, `human1m_studio` and `egodex`. They give 21 keypoints per hand and the head camera's pose, so they train the action losses (flow, FAST, ViT head) as well as the video loss. No value entry, no TD pair, no FrameSkip. What the model sees is in [V2.md](../02-base-vla/V2.md), section 5c; the geometry is in `hand_pose.py`.
+
+**The slice** of NVIDIA's Human-1M open release (CC BY 4.0). An episode gives one window of 60 to 90 s, the part where the hands are seen most, so the hours come from many people and places.
+
+| Store | What it is | Hours | Windows | People | Scenes | Windows with real step texts | Left / right / both hands tracked |
+|---|---|---|---|---|---|---|---|
+| `human1m_real` | real workplaces and homes, one head camera | 350.0 | 19,809 | 2,087 | 611 | 39.5% | 93.8 / 94.4 / 89.7% |
+| `human1m_studio` | a studio, stereo head camera (left eye used) and two wrist cameras | 200.0 | 12,211 | 892 | 8,332 scene ids, one studio | 100% | 99.5 / 99.5 / 99.5% |
+
+Caps: 2 h a person, 2 h a scene and half an hour a task text for the real part; 3 h a person and half an hour a task text for the studio. The two other vendors and the studio's one-eyed episodes are not used: one vendor's tracks jitter by 10 to 15 mm.
+
+**What the converter guards against** (`human1m.py`, `hand_pose.py`):
+
+1. Pictures are found by `frame_index / 30`. The studio's `timestamp` column drifts from the video.
+2. A hand of all zeros is out even where the mask says it is there, and so is one of the wrong size, behind the camera or out of reach. The source's confidence is not read.
+3. The palm's frame is built from keypoints 0, 5, 9 and 17. The sources' wrist rotations have different axes.
+4. Gaps of up to 0.2 s are filled if the wrist crossed them slower than 2 m/s, poses are smoothed over about 0.05 s, and stretches under 0.4 s are dropped. Rows are 5 Hz, in a world with z up, with the head's pose.
+5. The real part's pictures are resized from 1280 to 960 wide first: they are 4:3 pictures stored as 16:9.
+6. Step texts count only when an episode has at least two that differ from its task text. The release's own flag for them is not reliable.
+7. EgoDex goes through the same steps, from the `transforms` in its annotation files.
+
+Task texts are rewritten as orders ("The worker picks up a cup" to "pick up a cup"). Windows whose text cannot be rewritten are left out.
+
+**Files.** `pose/shard-XXXX.parquet` beside `data/` has a row per row of `data/`: both wrists and the head in the world, and whether each hand is there. `data/` holds zeros. EgoDex was packed before its poses, so its `pose/` folder also holds the `info.json` and `stats.json` that go with them. The three sources share one set of statistics (`stats_v2.human_pose_stats`): change one and it must be made again.
+
+**Copies.** The release's bucket still changes. The windows we use are kept as cut (not re-encoded) in `raw/v2/human1m/copies` on the packing volume, each with its file's path, size and hash in the bucket and its own SHA-256.
+
+```
+modal run --detach stages/06-v2-data/human1m_modal.py::index                          # read every episode's poses and texts, pick windows
+modal run --detach stages/06-v2-data/human1m_modal.py::plan --source human1m_real --hours 350 --collector-cap 2 --scene-cap 2 --task-cap 0.5 --steps-share 0.5
+modal run --detach stages/06-v2-data/human1m_modal.py::plan --source human1m_studio --hours 200 --collector-cap 3 --scene-cap 1000 --task-cap 0.5 --steps-share 1
+modal run --detach stages/06-v2-data/human1m_modal.py::shards --source <store>        # copy, decode, pack
+modal run --detach stages/06-v2-data/human1m_modal.py::egodex_poses                   # EgoDex's pose/ folder
+modal run stages/06-v2-data/human1m_modal.py::finish --source <store or egodex>
+modal run stages/06-v2-data/human1m_modal.py::stats                                   # the shared statistics, last
+modal run stages/06-v2-data/human1m_modal.py::overlays --source <store> --out <png>   # the training targets drawn on the pictures
+```
 
 ## Paired rollouts
 
@@ -298,6 +339,7 @@ uv run stages/06-v2-data/sample_fetch.py --out <folder>                       # 
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/test_v2_data.py
 uv run stages/06-v2-data/test_v2_fixes.py                                     # synthetic stores only
 uv run stages/06-v2-data/test_human_video.py                                  # synthetic clips only
+uv run stages/06-v2-data/test_human1m.py                                      # made-up hands and clips only
 uv run stages/06-v2-data/test_bimanual.py                                     # FineART and AgiBot, made-up data
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer

@@ -53,6 +53,7 @@ EMBODIMENTS = {
     "franka_fmb": 7,        # Franka (FMB), deltas of the measured pose, 10 Hz
     "franka_hydra": 8,      # Franka (Stanford Hydra), deltas of the measured pose, 10 Hz
     "human_hand": 20,       # human hands on video (role video_only): no state, no action
+    "human_hands": 21,      # tracked human hands (role human_pose): both wrists' poses, head frame, 5 Hz
 }
 
 # The robot tag the model writes into its prompt ("Robot: <tag>", stages/02-base-vla/V2.md). Statistics
@@ -102,7 +103,7 @@ class Source:
     # ranks with droid). raw_from: another source's raw download (droid_fail reads droid's).
     # stats_from: whose normalisation it uses, so V cannot tell a failure by its scaling ("bridge_v1":
     # v1's Bridge statistics). role "video_only": human video, which trains the video loss and nothing
-    # else (human_video.py). redistribute False: never upload the raw or packed data anywhere.
+    # else (human_video.py); "human_pose": human video with tracked hands (HUMAN_POSE). redistribute False: never upload the raw or packed data anywhere.
     role: str = "bc"
     family: str = ""
     raw_from: str = ""
@@ -307,6 +308,9 @@ TAGS["bridge_ivy"] = SPLIT_TAGS["bridge_ivy"] = "widowx"
 # holoassist's licence lets its store go to a public repository: ssv2 and egodex may not be passed on, epic_kitchens is
 # non-commercial.
 HUMAN_SECONDS = (0.6, 1.2)
+# role "human_pose": human video whose hands are tracked (a pose/ sidecar beside data/, hand_pose.py). Its rows train the
+# action losses on both wrists' poses as well as the video loss; no value, no TD pairs, no FrameSkip.
+HUMAN_POSE = "human_pose"
 SSV2_LICENCE = "Qualcomm Data License Agreement - Research Use (28 Jul 2022): internal non-profit research, no redistribution"
 SSV2_ATTRIBUTION = ("Something-Something v2 (Goyal et al., 'The \"something something\" video database for learning and "
                     "evaluating visual common sense', arXiv 1706.04261; Mahdisoltani et al., arXiv 1804.09235), Qualcomm "
@@ -321,8 +325,23 @@ SOURCES["ssv2"] = Source(
     future_seconds=HUMAN_SECONDS, disabled="its licence forbids public weights and combining it with other data (24 Dec 2026)")
 SOURCES["egodex"] = Source(
     "egodex", "human_video", "https://ml-site.cdn-apple.com/datasets/egodex", "part1-5 and extra, 2025", EGODEX_LICENCE,
-    "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
+    "human_hands", "egocentric", 30, 6, 8, "none", 0.0, role=HUMAN_POSE, redistribute=False,
     attribution=EGODEX_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+# Human-1M (human1m.py): head-camera video of work, 21 keypoints a hand, the head camera's pose, task and step texts.
+# NVIDIA's open slice, ungated, CC BY 4.0: it may be used and passed on with credit. Each source is one vendor.
+HUMAN1M_LICENCE = "CC BY 4.0"
+HUMAN1M_ATTRIBUTION = ("PhysicalAI-Human-1M-100K (NVIDIA), huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K, CC BY 4.0. Changed by us: "
+                       "windows of 60 to 90 s chosen, 5 pictures a second at 256 x 256, hand poses cleaned and rebuilt as wrist poses, "
+                       "task texts rewritten as orders.")
+for _name, _camera in (("human1m_real", "observation.images.main_left"), ("human1m_studio", "observation.images.main")):
+    SOURCES[_name] = Source(
+        _name, "human1m", "https://huggingface.co/buckets/nvidia/human-1m-100k-oss", "release-staging/oss_100k_v1, read 24 Dec 2026", HUMAN1M_LICENCE,
+        "human_hands", _camera, 30, 6, 8, "pose", 0.0, role=HUMAN_POSE, attribution=HUMAN1M_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+# The prompt's tag says which hands a chunk really has (hand_pose.serve), so a hidden hand is never taught as a still one.
+# One tag for all sources of the role: they share the pose converter, the rate and the statistics (stats_v2.human_pose_stats).
+HAND_TAGS = {(True, True): "human_hands", (True, False): "human_left_hand", (False, True): "human_right_hand"}
+for _name in ("egodex", "human1m_real", "human1m_studio"):
+    TAGS[_name] = SPLIT_TAGS[_name] = "human_hands"
 # Clips cut out of long recordings (human_segments.py). The licences are the datasets' own pages, read on 24 Dec 2026.
 # Their stores hold 5 Hz clips (fps 5, step 1 per episode); fps and step here are the usual native rate.
 EPIC_LICENCE = "CC BY-NC 4.0"
@@ -343,7 +362,7 @@ SOURCES["holoassist"] = Source(
 # "description unavailable" (487 clips of our slice), and two wordings whose clips all show a toy screwdriver, hammer
 # or saw, in the folders dry_hands and insert_remove_airpods (306 clips; 40 of 40 looked at). Their other wordings fit.
 HUMAN_BAD_TEXT = re.compile(r"^description unavailable|^dry hands (?:with|using a) towel|\bairpods (?:from|into) ears", re.I)
-for _n in ("ssv2", "egodex", "epic_kitchens", "holoassist"):
+for _n in ("ssv2", "epic_kitchens", "holoassist"):
     TAGS[_n] = SPLIT_TAGS[_n] = "human_hand"
 
 

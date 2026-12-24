@@ -65,7 +65,7 @@ Clean BC is what the policy learns to copy. A sum can differ from its rows by 0.
 In the `opi-data` volume, under `open-pi-data/v2-gates/`:
 
 - `derived/v2-quality/`: the filter lists and `so100_calib.json`.
-- `derived/fast/v2-scale10-v1024/`: the folder for `--fast-dir`.
+- `derived/fast/v2-scale10-v1024-hands/`: the folder for `--fast-dir`. `v2-scale10-v1024/` is the fit before the tracked human hands joined; it has no entry for them.
 - `latent-stats/datasets/v2/<source>/meta/latent_stats.json`: copy over the stores. Most stores on the Hub do not have this file, and `train.py` stops without it.
 - `derived/reason/label-off/reasoning.parquet` (for `--reasoning-parquet`) and `derived/reason-v2/`.
 - `derived/reports/`: the full logs.

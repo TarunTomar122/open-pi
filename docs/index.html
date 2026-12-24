@@ -177,6 +177,7 @@
     <p>Robot-scene questions get the largest share of the image-text mix, because published work finds that boxes, points and gripper paths on robot images raise control scores, at the scale of millions of questions (on SimplerEnv WidowX, ST4VLA went from 54.9% to 73.1%). Questions about everyday photos help control little, so they stay a smaller share that keeps the language model reading and writing well.</p>
     <p>For robot data, a broad mix of robots followed by a Bridge-heavy finish beats Bridge alone: on a real WidowX, Octo trained on Bridge only reached 43%, and on the mix 83%, and RoboVLMs found that pretraining on a mix and then on Bridge beats training on both at once.</p>
     <p>We only take datasets with permissive licences, so our code stays Apache-2.0 and our weights stay fully open. That rules out non-commercial and no-derivatives sets such as AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T. The simulator's scene assets have unclear licences. We train only on practice runs we record ourselves, never share the asset files, and say so in the model card.</p>
+    <p>Run v2 also learns from people's hands in video: slices of <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">PhysicalAI-Human-1M-100K</a> by NVIDIA, under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. We cut short windows, shrank the pictures, turned the hand points into wrist poses and rewrote the task texts as orders.</p>
   </div>
 
   <section id="flow">

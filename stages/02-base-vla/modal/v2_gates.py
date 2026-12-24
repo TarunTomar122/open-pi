@@ -9,7 +9,7 @@
   modal run --detach stages/02-base-vla/modal/v2_gates.py::smoke     # 1 x L4: train.py --smoke, every guard on
 
 Run them in this order: each reads what the ones before it wrote. The results are under open-pi-data/v2-gates/derived in
-the opi-data volume (v2-quality, fast/v2-scale10-v1024, reports); latent_stats.json goes into each store's meta folder.
+the opi-data volume (v2-quality, fast/<FAST>, reports); latent_stats.json goes into each store's meta folder.
 Nothing is sent to Hugging Face. Start a detached run with nohup and a log file, never inside a timeout.
 """
 from __future__ import annotations
@@ -34,6 +34,7 @@ BASE = f"{DATA}/open-pi-data"                 # the sets the stage-3 app and the
 GATES = f"{BASE}/v2-gates"                    # what this app adds: the pulled stores and the results
 ROOT = "/opi/data"                            # a container's data root: links into the volume
 OWNER = "tarat122"
+FAST = "v2-scale10-v1024-hands"               # the fit with the tracked hands; v2-scale10-v1024 is the one before them
 VENV = "/opt/venv/train/bin/python"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
 
@@ -48,7 +49,8 @@ IN_VOLUME = {
     "robocolosseum_franka": "derived/paired/robocolosseum_franka/stage/datasets/v2/robocolosseum_franka",
     "robocolosseum_yam": "derived/paired/robocolosseum_yam/stage/datasets/v2/robocolosseum_yam",
     "so100_v3": "datasets/v2/so100_v3", "egodex": "datasets/v2/egodex",
-    "epic_kitchens": "datasets/v2/epic_kitchens", "holoassist": "datasets/v2/holoassist"}
+    "epic_kitchens": "datasets/v2/epic_kitchens", "holoassist": "datasets/v2/holoassist",
+    "human1m_real": "v2-gates/datasets/v2/human1m_real", "human1m_studio": "v2-gates/datasets/v2/human1m_studio"}   # human1m_modal.py
 # store -> the Hub repositories that make it up (the store, then its wrist views)
 PULL = {
     "droid": ["v2-droid", "v2-droid-wrist"], "droid_fail": ["v2-droid-fail", "v2-droid-fail-wrist"],
@@ -199,7 +201,7 @@ def filter_one(names: list[str]) -> str:
 
 @app.local_entrypoint()
 def filters(only: str = ""):
-    human = {"egodex", "epic_kitchens", "holoassist"}
+    human = {"egodex", "epic_kitchens", "holoassist", "human1m_real", "human1m_studio"}
     jobs = [COMMUNITY] + [[s] for s in STORES if s not in human and s not in COMMUNITY]
     if only:
         jobs = [j for j in jobs if j[0] in only.split(",")]
@@ -225,19 +227,19 @@ def latents(sources: str = "", force: bool = False):
 
 # ---------- gate 1: FAST ----------
 @app.function(image=image, volumes={DATA: vol}, cpu=8.0, memory=131072, timeout=4 * 3600, single_use_containers=True)
-def fast_remote(by_source: int) -> str:
+def fast_remote(by_source: int, name: str) -> str:
     e = view()
     rc, text = sh([VENV, "stages/02-base-vla/fast_refit.py", "--chunks", "v2_frames:chunks", "--by-source", str(by_source),
                    "--out", "/opi/fast"], e, "fast-refit")
     if (Path("/opi/fast") / "tokenizers.json").exists():
-        shutil.copytree("/opi/fast", Path(GATES) / "derived" / "fast" / "v2-scale10-v1024", dirs_exist_ok=True)
+        shutil.copytree("/opi/fast", Path(GATES) / "derived" / "fast" / name, dirs_exist_ok=True)
     vol.commit()
     return text[-9000:] + f"\nexit {rc}"
 
 
 @app.local_entrypoint()
-def fast(by_source: int = 5000):
-    print(fast_remote.remote(by_source))
+def fast(by_source: int = 5000, name: str = FAST):
+    print(fast_remote.remote(by_source, name))
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=4.0, memory=65536, timeout=2 * 3600, single_use_containers=True)
@@ -267,7 +269,7 @@ def smoke_remote(steps: int) -> str:
                                                            n_records=160, n_heldout=24, seed=0)))
     rc, text = sh([VENV, TRAIN, "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", "qwen3", "--device", "cuda", "--run-id",
                    "v2-gate-smoke", "--data-root", ROOT, "--v2-data", "v2_frames:source", "--fast-dir",
-                   f"{GATES}/derived/fast/v2-scale10-v1024", "--reasoning-parquet", f"{ROOT}/derived/reason/label-off/reasoning.parquet",
+                   f"{GATES}/derived/fast/{FAST}", "--reasoning-parquet", f"{ROOT}/derived/reason/label-off/reasoning.parquet",
                    "--wrist", "1", "--video-encoder", "wan", "--steps", str(steps), "--batch", "32", "--micro-batch", "16",
                    "--out", "/opi/run", "--page-out", "/opi/page"], e, "smoke")
     vol.commit()

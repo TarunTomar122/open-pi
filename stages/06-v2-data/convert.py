@@ -66,13 +66,17 @@ GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bc
 # Human video (role video_only): no state and no action at all.
 DIM_MASK["human_hand"], STATE_ANGLES["human_hand"] = [False] * 7, []
 GRIPPER_ACTION["human_hand"] = GRIPPER_STATE["human_hand"] = "none"
+# Tracked hands (role human_pose, hand_pose.py): AgiBot's 14 slots and axes, in the levelled head frame; the gripper
+# slots are never used, because a pinch read from keypoints is too noisy to train a gripper on.
+DIM_MASK["human_hands"], STATE_ANGLES["human_hands"] = [k % 7 != 6 for k in range(14)], []
+GRIPPER_ACTION["human_hands"] = GRIPPER_STATE["human_hands"] = "none"
 # Embodiments stored with absolute joint targets whose arm targets the loader always serves as the target
 # minus the chunk's first state (grippers stay absolute), scaled with the "relative" entries of
 # stats.json: on YAM the current state alone explains about 79% of the variance of the absolute targets.
-RELATIVE = frozenset({"yam_bimanual", "aloha_bimanual", "agibot_g1"})
+RELATIVE = frozenset({"yam_bimanual", "aloha_bimanual", "agibot_g1", "human_hands"})
 # Of those, the ones stored as end-effector poses (centimetres, and roll, pitch, yaw in degrees): the first slot
 # of each roll, pitch, yaw triple. Their relative rotation is R_state^T R_target, not a difference of angles.
-ROTATIONS = {"agibot_g1": (3, 10)}
+ROTATIONS = {"agibot_g1": (3, 10), "human_hands": (3, 10)}
 # SO-100 / SO-101: a larger value means wider jaws on almost every set; the sets of
 # sources.GRIPPER_LOW_OPEN_OWNERS are turned over by the loader after scaling (v2_frames.Normaliser),
 # and a set whose gripper does not move takes the range of its robot type (stats_v2).

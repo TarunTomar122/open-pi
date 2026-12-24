@@ -52,7 +52,7 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     root = Path(root)
     for d in sorted(root.iterdir()) if root.is_dir() else ():
         if d.is_dir():
-            add(d.name, list(_files(d, ("meta/*", "data/*.parquet", "wrist/*.parquet"))))
+            add(d.name, list(_files(d, ("meta/*", "data/*.parquet", "wrist/*.parquet", "pose/*"))))
     data = Path(getattr(args, "data_root", None) or root.parents[1])
     add("bridge", list(_files(data / "datasets", ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet"))))
     for name in ("v2-quality", "reason-v2", "reason"):
