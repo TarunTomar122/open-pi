@@ -19,6 +19,7 @@ ssv2    Something-Something v2 as Qualcomm distributes it (its archive unpacked,
         The templates that pretend, fail, show something to the camera or move the camera are left out
         (ssv2_keep); the instruction is the label with the object names filled in. 12 Hz to 5 Hz by the
         nearest frame.
+epic_kitchens and holoassist, clips cut out of long recordings, are in human_segments.py.
 """
 from __future__ import annotations
 
@@ -270,7 +271,7 @@ def pack_episode(job):
                 action=np.zeros((R, ACT_DIM), np.float32), jpegs=jpegs, std=std, short=0)
 
 
-def pack_shard(source: str, out: Path, k: int, units: list[dict], workers: int) -> dict:
+def pack_shard(source: str, out: Path, k: int, units: list[dict], workers: int, packer=pack_episode) -> dict:
     """pack_v2.pack_shard, plus meta/units/shard-XXXX.json: the facts of its clips read from the files."""
     import os
     import tempfile
@@ -283,7 +284,7 @@ def pack_shard(source: str, out: Path, k: int, units: list[dict], workers: int) 
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["OPI_HUMAN_META"] = tmp
         done = report.exists()
-        rep = pack_v2.pack_shard(SOURCES[source], out, k, units, workers, packer=pack_episode)
+        rep = pack_v2.pack_shard(SOURCES[source], out, k, units, workers, packer=packer)
         if not done:
             facts.parent.mkdir(parents=True, exist_ok=True)
             pack_v2.atomic_write_json(facts, {p.stem: json.loads(p.read_text()) for p in Path(tmp).glob("*.json")})

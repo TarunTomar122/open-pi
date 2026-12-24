@@ -1,5 +1,6 @@
-"""Pack the EgoDex slice (human_video.py) on Modal CPU containers, onto the volume only: its licence allows
-no public copy, and the private Hub quota has no room for it.
+"""Pack human video on Modal CPU containers, onto the volume only: the EgoDex slice (human_video.py; its licence
+allows no public copy, and the private Hub quota has no room for it), EPIC-KITCHENS-100 (non-commercial: the same)
+and HoloAssist (both human_segments.py).
 
 Run from the repo root with MODAL_ENVIRONMENT set:
   modal run stages/06-v2-data/human_modal.py::plan --archives test --hours 0.5 --store egodex_pilot   # a pilot
@@ -9,6 +10,11 @@ Run from the repo root with MODAL_ENVIRONMENT set:
   modal run --detach stages/06-v2-data/human_modal.py::shards                 # a done shard is skipped
   modal run stages/06-v2-data/human_modal.py::finish --sheet sheet.jpg
   modal run stages/06-v2-data/human_modal.py::latents                         # meta/latent_stats.json
+EPIC-KITCHENS-100 and HoloAssist (`<source>_pilot` is a pilot store of any source; --hours 0: every usable clip):
+  modal run stages/06-v2-data/human_modal.py::plan_segments --store epic_kitchens_pilot --recordings 4
+  modal run stages/06-v2-data/human_modal.py::plan_segments --store epic_kitchens --hours 0
+  modal run stages/06-v2-data/human_modal.py::plan_segments --store holoassist --hours 65
+  then shards, finish and latents as above, with --store <name>
 Start a detached run with nohup and a log file, never inside a timeout. CPU containers only, each with a
 timeout; they stop when their work is done. The clips are read straight from Apple's archives by ranged
 requests and never stored.
@@ -52,6 +58,10 @@ else:
     latent_image = image
 
 
+def source_of(store: str) -> str:
+    return store.removesuffix("_pilot")
+
+
 def _plan(store: str) -> dict:
     sys.path.insert(0, CODE)
     return json.load(open(f"{ROOT}/{store}/meta/plan.json"))
@@ -79,12 +89,47 @@ def plan_remote(store: str, archives: list[str], hours: float) -> dict:
     return rep
 
 
+@app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=8192, timeout=2400)
+def plan_segments_remote(store: str, hours: float, recordings: int) -> dict:
+    sys.path.insert(0, CODE)
+    import human_segments as S
+    import pack_v2
+    source = source_of(store)
+    src, out = S.SOURCES[source], Path(ROOT) / store
+    if list((out / "reports").glob("shard-*.json")):
+        raise SystemExit(f"{store} has packed shards: remove it to plan again")
+    clips, where = S.load(source)
+    # EPIC's videos are 1.8 GB each, so its shards are half the size
+    shards, videos, rep = S.make_plan(source, clips, where, hours, pack_v2.SHARD_FRAMES // (2 if source == "epic_kitchens" else 1), recordings)
+    pack_v2.atomic_write_json(out / "meta" / "videos.json", videos)
+    pack_v2.atomic_write_json(out / "meta" / "plan.json", dict(format=pack_v2.FORMAT, source=source, repo=src.repo, revision=src.revision,
+                                                               episodes=rep["picked"], report=rep, shards=shards))
+    vol.commit()
+    return rep
+
+
 @app.function(image=image, volumes={DATA: vol}, cpu=4.0, memory=8192, timeout=3600, retries=1, max_containers=20)
 def shard(store: str, k: int) -> dict:
+    return _shard(store, k)
+
+
+# EPIC's videos come from Bristol at about 15 MB/s a connection to a UK container and 1.5 to a US one (24 Dec), and the
+# download is most of the time: little CPU is reserved for it, and 8 containers of 2 connections go easy on the server.
+@app.function(image=image, volumes={DATA: vol}, cpu=(0.5, 8.0), memory=(2048, 8192), timeout=3600, retries=1, max_containers=8, region="uk")
+def shard_uk(store: str, k: int) -> dict:
+    return _shard(store, k, streams=2)
+
+
+def _shard(store: str, k: int, streams: int = 4) -> dict:
     units = _plan(store)["shards"][k]
+    import human_segments as S
     import human_video as H
     t0 = time.time()
-    rep = H.pack_shard("egodex", Path(ROOT) / store, k, units, WORKERS)
+    source, out = source_of(store), Path(ROOT) / store
+    if source in S.SEGMENTED:
+        rep = S.pack_shard(source, out, k, units, json.load(open(out / "meta" / "videos.json")), WORKERS, streams)
+    else:
+        rep = H.pack_shard(source, out, k, units, WORKERS)
     vol.commit()
     why: dict[str, int] = {}
     for b in rep["bad_episodes"]:
@@ -113,14 +158,17 @@ def finish_remote(store: str, rows: int) -> tuple[dict, bytes]:
     import human_video as H
     from load_options import LoadOptions
     from v2_frames import V2Frames, V2Source
-    out = Path(ROOT) / store
-    info = H.finalize("egodex", out, plan)
-    link = Path("/tmp/stores/egodex")                 # a pilot store under its source's name
+    out, source = Path(ROOT) / store, source_of(store)
+    info = H.finalize(source, out, plan)
+    link = Path("/tmp/stores") / source                 # a pilot store under its source's name
     link.parent.mkdir(exist_ok=True)
     os.symlink(out, link)
     got = {}
     for split in ("train", "val"):
-        got[split] = V2Frames("egodex", split, root=link.parent, options=LoadOptions())
+        try:
+            got[split] = V2Frames(source, split, root=link.parent, options=LoadOptions())
+        except ValueError as e:                       # a pilot too small for a val clip
+            print(split, e, flush=True)
     f = got["train"]
     secs = {s: round(len(x) / 5 / 3600, 2) for s, x in got.items()}
     n_tasks = lambda x: len({t for t in x.task.values()})
@@ -169,10 +217,15 @@ def plan(store: str = "egodex", archives: str = "part1,part2,part3,part4,part5,e
 
 
 @app.local_entrypoint()
+def plan_segments(store: str, hours: float = 0.0, recordings: int = 0):
+    print(json.dumps(plan_segments_remote.remote(store, hours, recordings), indent=1))
+
+
+@app.local_entrypoint()
 def shards(store: str = "egodex", first: int = 0, last: int = -1):
     n = n_shards.remote(store)
     ks, bad = list(range(first, n if last < 0 else last + 1)), 0
-    for r in shard.starmap([(store, k) for k in ks], return_exceptions=True):
+    for r in (shard_uk if source_of(store) == "epic_kitchens" else shard).starmap([(store, k) for k in ks], return_exceptions=True):
         bad += isinstance(r, Exception)
         print(f"shard failed: {type(r).__name__} {str(r)[:300]}" if isinstance(r, Exception) else json.dumps(r), flush=True)
     print(f"{store}: {len(ks) - bad} of {len(ks)} shards done", flush=True)

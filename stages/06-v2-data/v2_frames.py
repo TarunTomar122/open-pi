@@ -711,8 +711,8 @@ class V2Frames:
         reason is in $OPI_V2_FILTER_IGNORE), and with $OPI_V2_TRIM the idle ends of the rest are
         returned as {episode: (trim_start, trim_end)}."""
         self.filter_drops: dict[str, int] = {}
-        if self.video_only:                           # the rules read robot motion; only known wrong texts leave
-            keep = [not HUMAN_BAD_TEXT.search(t or "") for t in et["instruction"].to_pylist()]
+        if self.video_only:                           # the rules read robot motion; only EgoDex's known wrong texts leave
+            keep = [self.source != "egodex" or not HUMAN_BAD_TEXT.search(t or "") for t in et["instruction"].to_pylist()]
             if not all(keep):
                 self.filter_drops["wrong_text"] = len(keep) - sum(keep)
                 print(f"{self.source}: {len(keep) - sum(keep):,} of {len(keep):,} clips left out for their instruction "
