@@ -154,7 +154,8 @@ def pick_files(eps: list[dict], hours: float) -> list[dict]:
 # ---------- one episode ----------
 def bars(imgs) -> int:
     """Rows of black above and below the picture of a letterboxed episode, 0 if there are none. The pictures
-    come in several shapes (bars of 28, about 35 and 42 rows of 224 were seen), so they are measured."""
+    come in two shapes at least (4:3 with bars of 28 rows of 224, 16:9 with 49), so they are measured; the wrist
+    cameras of an episode have the same bars as its top camera."""
     dark = np.max([im.mean((1, 2)) for im in imgs[:: max(1, len(imgs) // 8)]], axis=0) < DARK
     if dark.all():
         return 0
@@ -163,11 +164,21 @@ def bars(imgs) -> int:
     return cut if cut >= MIN_BAR else 0
 
 
-def resize(im: np.ndarray, cut: int = 0) -> np.ndarray:
+def resize(im: np.ndarray, cut: int = 0, width: int = IMAGE_SIZE) -> np.ndarray:
     from PIL import Image
     if cut:
         im = im[cut: len(im) - cut]
-    return np.asarray(Image.fromarray(im).resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BICUBIC))
+    return np.asarray(Image.fromarray(im).resize((width, IMAGE_SIZE), Image.Resampling.BICUBIC))
+
+
+def decode(path, t0: float, length: int, fps: float, frames: list[int], size=None) -> tuple[list[np.ndarray], int]:
+    """The frames, and 1 if the video is a frame short: only the last one may be missing, and repeats the one before."""
+    from lerobot_io import decode_range
+    try:
+        return decode_range(path, t0, length, fps, size, keep=frames), 0
+    except ValueError:
+        imgs = decode_range(path, t0, length, fps, size, keep=frames[:-1])
+        return imgs + [imgs[-1]], 1
 
 
 @lru_cache(maxsize=1)
@@ -179,7 +190,7 @@ def pack_episode(job):
     """pack_v2.pack_episode for a YAM unit, which names its own files under its root: data, video and the time t0
     of its first frame in the video."""
     import pack_v2
-    from lerobot_io import column, decode_range
+    from lerobot_io import column
     name, u = job
     try:
         t = _table(f"{u['root']}/{u['data']}")
@@ -187,13 +198,9 @@ def pack_episode(job):
         if len(t) != u["length"] or t["frame_index"].to_pylist() != list(range(len(t))):
             raise ValueError(f"{len(t)} rows, the episode list says {u['length']}")
         state, action = convert.yam(column(t, "observation.state"), column(t, "action"), u["step"])
-        frames, short = convert.grid(u["length"], u["step"]), 0
-        path, size = f"{u['root']}/{u['video']}", None if name == "yam_abc" else IMAGE_SIZE
-        try:
-            imgs = decode_range(path, u["t0"], u["length"], u["fps"], size, keep=frames)
-        except ValueError:                       # a video a frame short: only the last grid frame may be missing
-            imgs = decode_range(path, u["t0"], u["length"], u["fps"], size, keep=frames[:-1])
-            imgs, short = imgs + [imgs[-1]], 1
+        frames = convert.grid(u["length"], u["step"])
+        imgs, short = decode(f"{u['root']}/{u['video']}", u["t0"], u["length"], u["fps"], frames,
+                             None if name == "yam_abc" else IMAGE_SIZE)
         if name == "yam_abc":
             cut = bars(imgs)
             imgs = [resize(im, cut) for im in imgs]
@@ -212,3 +219,113 @@ def make_units(src, eps: list[dict], root: str) -> list[dict]:
     for i, u in enumerate(pack_v2._finish_units(src, units)):
         u["episode"] = i
     return units
+
+
+# ---------- the wrist sidecar ----------
+WRIST_KEYS = {"yam_abc": ("observation.images.left_wrist", "observation.images.right_wrist"),
+              "yam_molmoact": ("observation.images.left", "observation.images.right")}
+
+
+def wrist_pair(left: np.ndarray, right: np.ndarray, cut: int = 0) -> np.ndarray:
+    """Both wrist views in one 256 x 256 image, each squeezed to 128 wide: the left arm's in the left half."""
+    return np.concatenate([resize(left, cut, IMAGE_SIZE // 2), resize(right, cut, IMAGE_SIZE // 2)], 1)
+
+
+def wrist_episode(job):
+    """(episode, [(row, jpeg, std)], cuts, why): cuts are the bars measured on each camera (yam_abc only)."""
+    import pack_v2
+    name, u, rows, frames = job
+    try:
+        views = [decode(f"{u['root']}/{v}", t0, u["length"], u["fps"], frames)[0] for v, t0 in u["wrist"]]
+        cuts, cut = [0, 0], 0
+        if name == "yam_abc":              # one letterbox per episode, on both cameras; a dark view alone must not cut more
+            cuts, cut = [bars(v) for v in views], bars([im for v in views for im in v[:: max(1, len(v) // 4)]])
+        jpegs, std = pack_v2.encode_frames([wrist_pair(a, b, cut) for a, b in zip(*views)])
+    except Exception as e:
+        return u["episode"], [], [0, 0], f"{type(e).__name__}: {str(e)[:120]}"
+    return u["episode"], list(zip(rows, jpegs, std)), cuts, ""
+
+
+def pack_wrist_shard(name: str, store: Path, k: int, units: list[dict], workers: int) -> dict:
+    """wrist/shard-XXXX.tar and .parquet for one data shard, in the format of the other stores' wrist sidecars
+    (one row per data row in the same order; offset -1, size 0 and std 0 where there is no view). units: the
+    plan's units of the shard, each with wrist: [(left video, t0), (right video, t0)]."""
+    import io
+    import json
+    import os
+    import tarfile
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+
+    import pyarrow as pa
+    from common import atomic_write_json, write_parquet
+    t0, out = time.time(), store / "wrist"
+    out.mkdir(parents=True, exist_ok=True)
+    tar_path, pq_path, rep_path = out / f"shard-{k:04d}.tar", out / f"shard-{k:04d}.parquet", store / "reports" / f"wrist-shard-{k:04d}.json"
+    if pq_path.exists() and rep_path.exists():
+        return json.loads(rep_path.read_text())
+    d = pq.read_table(store / "data" / f"shard-{k:04d}.parquet", columns=["episode", "row", "frame"])
+    ep, row, frame = (d[c].to_numpy() for c in ("episode", "row", "frame"))
+    by = {u["episode"]: u for u in units}
+    work = [(name, by[int(e)], row[ep == e].tolist(), frame[ep == e].tolist()) for e in np.unique(ep)]
+    found, why, cuts = {}, {}, {}
+    tmp = tar_path.with_name(tar_path.name + f".tmp{os.getpid()}")
+    pool = ProcessPoolExecutor(workers) if workers > 1 else None
+    with tarfile.open(tmp, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for e, items, cut, bad in (pool.map(wrist_episode, work) if pool else map(wrist_episode, work)):
+            if bad:
+                why[str(e)] = bad
+            c = f"{cut[0]}/{cut[1]}"
+            cuts[c] = cuts.get(c, 0) + 1
+            for r, data, std in items:
+                info = tarfile.TarInfo(f"{e:07d}/{r:05d}.jpg")
+                info.size, info.mtime, info.mode = len(data), 0, 0o444
+                tar.addfile(info, io.BytesIO(data))
+                found[(e, r)] = (info.name, std)
+    if pool:
+        pool.shutdown()
+    with tarfile.open(tmp, "r") as tar:
+        where = {m.name: (m.offset_data, m.size) for m in tar.getmembers()}
+    get = [found.get((int(e), int(r))) for e, r in zip(ep, row)]
+    os.replace(tmp, tar_path)
+    table = pa.table({"episode": pa.array(ep, pa.int32()), "row": pa.array(row, pa.int32()),
+                      "wrist_offset": pa.array([where[g[0]][0] if g else -1 for g in get], pa.int64()),
+                      "wrist_size": pa.array([where[g[0]][1] if g else 0 for g in get], pa.int32()),
+                      "wrist_std": pa.array([g[1] if g else 0.0 for g in get], pa.float32())})
+    rep = dict(shard=k, rows=len(d), with_wrist=len(found), episodes=len(work), episodes_with_wrist=len({e for e, _ in found}),
+               missing_why=why, bars=cuts, tar_bytes=tar_path.stat().st_size, seconds=round(time.time() - t0, 1))
+    write_parquet(table, pq_path)
+    atomic_write_json(rep_path, rep)                 # last: marks the shard done
+    return rep
+
+
+def wrist_info(name: str, store: Path) -> dict:
+    """Check every sidecar against its data shard and write meta/wrist.json."""
+    import json
+
+    from common import atomic_write_json
+    reps, blank = [], 0
+    shards = sorted(int(p.stem[-4:]) for p in (store / "data").glob("shard-*.parquet"))
+    for k in shards:
+        d = pq.read_table(store / "data" / f"shard-{k:04d}.parquet", columns=["episode", "row"])
+        w = pq.read_table(store / "wrist" / f"shard-{k:04d}.parquet")
+        off, size = w["wrist_offset"].to_numpy(), w["wrist_size"].to_numpy()
+        n = (store / "wrist" / f"shard-{k:04d}.tar").stat().st_size
+        if not (w["episode"].equals(d["episode"]) and w["row"].equals(d["row"]) and ((off == -1) == (size == 0)).all()
+                and (off + size <= n).all()):
+            raise ValueError(f"wrist shard {k} does not fit data/")
+        blank += int((w["wrist_std"].to_numpy()[off >= 0] < 5).sum())
+        reps.append(json.loads((store / "reports" / f"wrist-shard-{k:04d}.json").read_text()))
+    add = lambda key: sum(r[key] for r in reps)
+    cuts = {}
+    for r in reps:
+        for c, n in r["bars"].items():
+            cuts[c] = cuts.get(c, 0) + n
+    info = dict(format="open-pi v2 wrist sidecar 1", source=name, camera=list(WRIST_KEYS[name]),
+                layout="left arm's wrist view in the left half, right arm's in the right half, each squeezed to 128 x 256",
+                image_size=IMAGE_SIZE, jpeg_quality=90, jpeg_subsampling="4:4:4", shards=len(shards), rows=add("rows"),
+                rows_with_wrist=add("with_wrist"), coverage=round(add("with_wrist") / max(add("rows"), 1), 4),
+                episodes=add("episodes"), episodes_with_wrist=add("episodes_with_wrist"), near_blank_rows=blank, bars=cuts,
+                episodes_missing_why={e: w for r in reps for e, w in r["missing_why"].items()}, gb=round(add("tar_bytes") / 1e9, 2))
+    atomic_write_json(store / "meta" / "wrist.json", info)
+    return info

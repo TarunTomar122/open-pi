@@ -6,6 +6,7 @@ Run from the repo root with MODAL_ENVIRONMENT set, one source at a time:
   modal run stages/06-v2-data/yam_modal.py::shards --source yam_abc --last 0    # a pilot: shard 0 only
   modal run --detach stages/06-v2-data/yam_modal.py::shards --source yam_abc    # the rest (a done shard is skipped)
   modal run stages/06-v2-data/yam_modal.py::finish --source yam_abc             # episodes, info, statistics, idle share
+  modal run --detach stages/06-v2-data/yam_modal.py::wrists --source yam_abc    # the wrist sidecar (also --last 0)
   modal run --detach stages/06-v2-data/yam_modal.py::upload --source yam_abc --readme <card>
 Start a detached run with nohup and a log file, never inside a timeout: killing the local client can cancel it.
 
@@ -75,8 +76,9 @@ def _fetch(source: str, names: list[str], threads: int = 8) -> str:
     return root
 
 
-def _episodes(source: str) -> list[dict]:
-    """The LeRobot episode list: episode_index, task, length, data and video file, the video's start time."""
+def _episodes(source: str, wrist: bool = False) -> list[dict]:
+    """The LeRobot episode list: episode_index, task, length, data and video file, the video's start time; with
+    wrist, also wrist: [(left video, start), (right video, start)]."""
     import pyarrow as pa
     import pyarrow.parquet as pq
     from huggingface_hub import snapshot_download
@@ -87,6 +89,13 @@ def _episodes(source: str) -> list[dict]:
                              allow_patterns=["meta/*"])
     c = ["episode_index", "tasks", "length", "data/chunk_index", "data/file_index", f"videos/{CAM}/chunk_index",
          f"videos/{CAM}/file_index", f"videos/{CAM}/from_timestamp"]
+    if wrist:
+        import yam
+        cols = [[f"videos/{k}/{x}" for x in ("chunk_index", "file_index", "from_timestamp")] for k in yam.WRIST_KEYS[source]]
+        t = pa.concat_tables([pq.read_table(f, columns=c[:1] + sum(cols, [])) for f in sorted(Path(root).glob("meta/episodes/*/*.parquet"))])
+        return [dict(episode_index=int(r[c[0]]), wrist=[(f"videos/{k}/chunk-{r[a]:03d}/file-{r[b]:03d}.mp4", float(r[z]))
+                                                        for k, (a, b, z) in zip(yam.WRIST_KEYS[source], cols)])
+                for r in t.to_pylist()]
     t = pa.concat_tables([pq.read_table(f, columns=c) for f in sorted(Path(root).glob("meta/episodes/*/*.parquet"))])
     return [dict(episode_index=int(r[c[0]]), task=r[c[1]][0] if r[c[1]] else "", length=int(r[c[2]]),
                  data=f"data/chunk-{r[c[3]]:03d}/file-{r[c[4]]:03d}.parquet",
@@ -205,6 +214,49 @@ def shard(source: str, k: int) -> dict:
     return r
 
 
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=1.0, memory=8192, timeout=1200)
+def wrist_plan_remote(source: str) -> int:
+    """The two wrist videos of every packed episode, in <source>/wrist_plan.json (beside the stage, not uploaded)."""
+    _code()
+    import yam                                    # puts common.py on the path
+    from common import atomic_write_json
+    by = {e["episode_index"]: e["wrist"] for e in _episodes(source, wrist=True)}
+    units = [u for s in json.load(open(_store(source) / "meta" / "plan.json"))["shards"] for u in s]
+    atomic_write_json(Path(WORK) / source / "wrist_plan.json", {str(u["episode"]): by[u["src_episode"]] for u in units})
+    vol.commit()
+    return len(units)
+
+
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=3600, retries=1,
+              max_containers=15)
+def wrist_shard(source: str, k: int) -> dict:
+    _code()
+    import yam
+    t0, out = time.time(), _store(source)
+    if (out / "reports" / f"wrist-shard-{k:04d}.json").exists():
+        return dict(shard=k, skipped=True)
+    plan = json.load(open(Path(WORK) / source / "wrist_plan.json"))
+    units = [dict(u, wrist=plan[str(u["episode"])]) for u in json.load(open(out / "meta" / "plan.json"))["shards"][k]]
+    names = sorted({v for u in units for v, _ in u["wrist"]})
+    root = _fetch(source, names)
+    t_dl = time.time() - t0
+    rep = yam.pack_wrist_shard(source, out, k, units, WORKERS)
+    vol.commit()
+    shutil.rmtree(root, ignore_errors=True)
+    r = {**rep, "download_s": round(t_dl), "seconds": round(time.time() - t0)}
+    print(json.dumps(r), flush=True)
+    return r
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=8192, timeout=1200)
+def wrist_finish_remote(source: str) -> dict:
+    _code()
+    import yam
+    info = yam.wrist_info(source, _store(source))
+    vol.commit()
+    return info
+
+
 @app.function(image=image, volumes={DATA: vol}, timeout=300)
 def n_shards(source: str) -> int:
     return len(json.load(open(_store(source) / "meta" / "plan.json"))["shards"])
@@ -291,6 +343,24 @@ def shards(source: str, first: int = 0, last: int = -1):
         else:
             print(json.dumps(r), flush=True)
     print(f"{source}: {len(ks) - bad} of {len(ks)} shards done", flush=True)
+
+
+@app.local_entrypoint()
+def wrists(source: str, first: int = 0, last: int = -1):
+    if first == 0:
+        print("episodes with wrist videos:", wrist_plan_remote.remote(source), flush=True)
+    n = n_shards.remote(source)
+    ks = list(range(first, n if last < 0 else last + 1))
+    bad = 0
+    for r in wrist_shard.starmap([(source, k) for k in ks], return_exceptions=True):
+        if isinstance(r, Exception):
+            bad += 1
+            print("wrist shard failed:", type(r).__name__, str(r)[:300], flush=True)
+        else:
+            print(json.dumps(r), flush=True)
+    print(f"{source}: {len(ks) - bad} of {len(ks)} wrist shards done", flush=True)
+    if last < 0 and not bad:
+        print(json.dumps(wrist_finish_remote.remote(source), indent=1))
 
 
 @app.local_entrypoint()

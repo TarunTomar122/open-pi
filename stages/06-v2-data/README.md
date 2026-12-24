@@ -11,6 +11,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `taco_play` | Franka (`franka`) | `IPEC-COMMUNITY/taco_play_lerobot` | CC BY 4.0 | 0.8 GB | about 1.5 GB |
 | `droid` | Franka (`franka`) | `lerobot/droid_1.0.1`, one camera | CC BY 4.0 | 167.5 GB | about 145 GB |
 | `so100_v1`, `_v2`, `_v3` | SO-100 / SO-101 (`so100`, `so101`) | `HuggingFaceVLA/community_dataset_v1`, `_v2`, `_v3`, the sets of `so100_manifest.csv` marked `keep` | apache-2.0 per set | 58.5, 60.6, 226.5 GB | about 11, 13, 35 GB |
+| `yam_abc` | two YAM arms (`yam`) | `lerobot/abc_130k_v3_train`, top camera, about 55 h of the episodes with subtask labels | Apache-2.0 | 212 GB and the wrist videos (on Modal) | 15.9 GB, wrist @WA |
+| `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist @WM |
 | `droid_fail` | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 
@@ -40,8 +42,9 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `frame_importance.py` | FrameSkip's per-frame scores (action change, visual-action coherence, progress, gripper) in one CPU pass, written to each store's `meta/frame_importance.parquet` for `train.py --frame-importance` (stage 2's V2.md, section 5d); `--estimate N` times the pass for N rows |
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
+| `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `check_contract.py` | the tests (the second: the load-time fixes, on synthetic stores), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_yam.py`, `check_contract.py` | the tests (the second: the load-time fixes, on synthetic stores; the third: two arms, and one-arm robots unchanged), and the check against the model side's own code |
 
 ## On the box
 
@@ -73,6 +76,25 @@ wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the 
 ```
 
 `V2Frames` joins it on (episode, row) right after reading each data shard, before the episode filters, the sort and `OPI_V2_TRIM`. A row the sidecar does not list (with a warning), or with `wrist_std` under 5, has no wrist view; a source without `wrist/` has none. `train.py --wrist 1` reads it (stages/02-base-vla/V2.md, section 5e).
+
+## Two arms (YAM)
+
+`yam_abc` and `yam_molmoact` have 14 numbers of state and action: the left arm in slots 0-6, the right in 7-13, each six joints and its gripper (slots 6 and 13). Joints are stored in degrees and grippers in 0 ... 100, so the joint thresholds of the filters and of `OPI_V2_IDLE` fit them as they fit SO-100. The loader always serves the arm targets relative to the state of the chunk's first row (`convert.RELATIVE`, with the `relative` part of `stats.json`) and the grippers absolute; every rule that looks at motion or at the gripper looks at both arms. In `yam_abc`, `skip_rows` of `episodes.parquet` marks the annotators' "mistake" segments: no drawn chunk touches one, but the rows stay as past frames and in the episode's length. The main frames are the top camera.
+
+The wrist sidecar (`wrist/`, the format above) puts both wrist cameras in one 256 × 256 image: the left arm's view in the left half, the right arm's in the right half. **Each half is squeezed to 128 wide**, so objects look narrower than on one-arm robots.
+
+ABC's videos hold a 4:3 or a 16:9 picture between black bars (28 or 49 of 224 rows); the bars are measured per episode and cut on every camera, then the picture is resized.
+
+Share of train rows left out as near-still by `OPI_V2_IDLE=1`, before the change (radians, left arm only), with degrees alone, and now (degrees, both arms and both grippers):
+
+| Source | Before | Degrees, left arm | Now |
+|---|---|---|---|
+| `yam_abc` | 49.8% | 9.6% | 0.3% (and 8.6% for touching a mistake) |
+| `yam_molmoact` | 68.3% | 38.9% | 5.3% |
+
+A FAST tokenizer fitted on these two alone gives 25.6 (`yam_abc`) and 21.9 (`yam_molmoact`) codes a chunk on average; 23% and 10% of chunks have more than 32 codes, 0.55% and 0.18% more than 48.
+
+`yam_modal.py` packs them on Modal CPU containers (its header has the commands). The FAST tokenizer must be refitted with them in the mix.
 
 ## Training with it
 
