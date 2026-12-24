@@ -49,10 +49,11 @@ N_BINS = 201                # return bins on [-1, 0] (pi*0.6)
 # time to go: the TD step (one re-plan of 4 actions at 5 Hz), the return scale and the failure penalty.
 VALUE_STEP_S, VALUE_SCALE_S, FAIL_PENALTY_S = 0.8, 50.0, 25.0
 EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka": "franka", "so100": "so100",
-                   "so101": "so101",
+                   "so101": "so101", "yam": "yam two arms",
                    # one tag per source and rate (the v2 loader's OPI_V2_TAGS=split, sources.SPLIT_TAGS)
                    "google_robot_fractal": "google robot fractal 3hz", "google_robot_bcz": "google robot bc-z",
-                   "franka_taco": "franka taco play", "franka_droid": "franka droid"}
+                   "franka_taco": "franka taco play", "franka_droid": "franka droid",
+                   "yam_abc": "yam two arms abc", "yam_molmoact": "yam two arms molmoact"}
 TAG_CAP = 16                # tokens of "Robot: <tag>\n"; every tag above fits (8 cut the longer split tags)
 # The optional wrist camera (V2.md, section 5e): its current frame only, as its own block after the
 # external one, "[end] Wrist camera: [start] [n_image tokens] [end]", or no token at all without one.
@@ -1372,7 +1373,7 @@ def value_pass(vla, b, emb, ema=None, neg=None):
     return vl, ql, ev, eq
 
 
-GRIP_SLOT = 6            # the gripper's slot in the shared action layout (every v2 robot)
+GRIP_SLOTS = (6, 13)     # the grippers' slots in the shared action layout: 6 on every v2 robot, 13 the right arm's on a two-arm one
 NEG_OTHER = 0.2          # share of the negatives that take another sample's chunk instead of an edit
 
 
@@ -1390,7 +1391,7 @@ def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, o
     section 5d). The edits follow ACWM-RM (arXiv 2610.32222): the whole chunk with probability 0.3,
     else 1 to 3 windows of 1 to 7 steps; in it each of four operators with probability 0.5 (at least
     one): Gaussian noise of a scale drawn once from U[0.25, 2.5] x std on the arm numbers; the arm
-    numbers scaled by U[0.4, 0.8] or U[1.2, 1.6]; the gripper (0 ... 1) flipped with probability 0.25,
+    numbers scaled by U[0.4, 0.8] or U[1.2, 1.6]; the gripper (0 ... 1; each one on a two-arm robot) flipped with probability 0.25,
     else scaled by U[0.3, 0.7] or U[1.3, 2.0]; the window's steps reversed, shuffled or rolled. With
     probability NEG_OTHER the chunk is instead another row's of the same robot layout (`other`, -1
     for none; CounterAlign, arXiv 2608.21740). A copy that moves less than min_change per valid step
@@ -1423,9 +1424,8 @@ def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, o
             if not bool(ops.any()):
                 ops[int(_u(gen) * 4)] = True
             arm = dm[r].clone()
-            grip = GRIP_SLOT < D and bool(dm[r, GRIP_SLOT])
-            if grip:
-                arm[GRIP_SLOT] = False
+            grips = [k for k in GRIP_SLOTS if k < D and bool(dm[r, k])]
+            arm[grips] = False
             x = out[r]
             w = win.nonzero().squeeze(1)
             am = arm.nonzero().squeeze(1)
@@ -1434,9 +1434,9 @@ def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, o
                 x[w[:, None], am[None]] += sig * torch.randn(len(w), len(am), generator=gen)
             if ops[1] and len(am):
                 x[w[:, None], am[None]] *= _either(gen, (0.4, 0.8), (1.2, 1.6))
-            if ops[2] and grip:
-                g = x[w, GRIP_SLOT]
-                x[w, GRIP_SLOT] = (1.0 - g) if _u(gen) < 0.25 else (g * _either(gen, (0.3, 0.7), (1.3, 2.0))).clamp(0, 1)
+            for k in grips if ops[2] else ():
+                g = x[w, k]
+                x[w, k] = (1.0 - g) if _u(gen) < 0.25 else (g * _either(gen, (0.3, 0.7), (1.3, 2.0))).clamp(0, 1)
             if ops[3] and len(w) > 1:
                 k = int(_u(gen) * 3)
                 perm = (w.flip(0) if k == 0 else w[torch.randperm(len(w), generator=gen)] if k == 1

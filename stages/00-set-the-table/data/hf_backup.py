@@ -107,6 +107,15 @@ BRIDGE_CREDIT = ("BridgeData V2 (Walke et al., 2023, <https://rail-berkeley.gith
 ECOT_CREDIT = ("Embodied Chain-of-Thought labels (Zawalski et al., 2024, "
                "`Embodied-CoT/embodied_features_bridge`), MIT.")
 
+YAM_LAYOUT = ("Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frames/`). State and action have 14 numbers: the left "
+              "arm in 0-6 and the right in 7-13, each six joints in degrees and a gripper in 0 ... 100 (100 = open); the "
+              "action is the absolute joint target. `meta/stats.json` has the statistics, also of the targets relative to "
+              "the state, which is how our loader serves them. `wrist/` holds both wrist cameras in one 256 × 256 image "
+              "per row (`wrist_offset` -1: none): the left arm's view in the left half and the right arm's in the right "
+              "half, each squeezed to 128 wide.")
+YAM_BUILT = (f"[`yam.py`]({GH}/blob/main/stages/06-v2-data/yam.py) and "
+             f"[`yam_modal.py`]({GH}/blob/main/stages/06-v2-data/yam_modal.py).")
+
 SETS: list[Set] = [
     Set("bridge-frames", False, "Bridge frames and robot states only (CC BY 4.0); the subtask labels are kept apart",
         [Part("datasets/bridge_jpeg", exclude=["labels/*"])], "cc-by-4.0",
@@ -137,6 +146,27 @@ SETS: list[Set] = [
         "`open-pi-ivy-labels`.",
         f"Derived from {BRIDGE_CREDIT} Please cite BridgeData V2 when you use it. Instructions: Ivy (Interlatent) with "
         "GPT 6.1 Sol. They are output of an OpenAI model, so read OpenAI's terms before you train on them.",
+        optional=True),
+    Set("v2-yam-abc", False, "its source is Apache-2.0", [Part("datasets/v2/yam_abc", exclude=["meta/plan.json"])], "apache-2.0",
+        "open-π1: v2 robot store, two YAM arms, ABC-130k",
+        "About 900 hours of ABC-130k (two I2RT YAM arms), top and wrist cameras: up to 5 hours of each of its tasks (196 "
+        "after merging duplicates), episodes with subtask labels first (about 530 hours), then episodes without. " + YAM_LAYOUT + " The source's 224 × 224 videos hold a wide picture between black bars; the bars are "
+        "cut and the picture resized. `meta/episodes.parquet` keeps the subtask labels (`subtask_rows`, `subtasks`) and "
+        "`skip_rows`, the 5 Hz rows of the segments the annotators marked \"mistake\" (start and end pairs): the frames "
+        "are here, but our loader never draws a training chunk that touches one. `has_subtasks` is false on the "
+        "unlabelled episodes: nobody marked the mistakes in those, so they are still in. In the labelled episodes "
+        "mistakes are about 6% of the time.",
+        YAM_BUILT, "ABC-130k (XDOF, `xdof/ABC-130k`), Apache-2.0, read from the LeRobot copy `lerobot/abc_130k_v3_train`, "
+        "which also has the subtask labels. Changes: a selection of episodes, 5 Hz, cropped and resized "
+        "frames, new units. Please cite ABC-130k.", optional=True),
+    Set("v2-yam-molmoact", False, "its source is Apache-2.0", [Part("datasets/v2/yam_molmoact", exclude=["meta/plan.json"])],
+        "apache-2.0", "open-π1: v2 robot store, two YAM arms, MolmoAct2",
+        "About 52 hours of Ai2's MolmoAct2-BimanualYAM dataset (two I2RT YAM arms), top and wrist cameras: every episode of 194 "
+        "evenly spaced video files. " + YAM_LAYOUT + " The operator's task is the first instruction (tasks that say the same "
+        "thing in two ways are merged), Ai2's per-episode instruction the second.",
+        YAM_BUILT, "MolmoAct2-BimanualYAM Dataset (Ai2; Fang, Duan et al., 2026, 'MolmoAct2: Action Reasoning Models for "
+        "Real-world Deployment', arXiv 2605.02881), Apache-2.0, read from `allenai/MolmoAct2-BimanualYAM-Dataset`. "
+        "Changes: a selection of episodes, 5 Hz, resized frames, new units. Please cite MolmoAct2.",
         optional=True),
     Set("bridge-labels", True, "subtask text comes from the steering labels, which state no licence",
         [Part("datasets/bridge_jpeg/labels")], "other",

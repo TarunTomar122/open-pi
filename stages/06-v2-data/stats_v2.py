@@ -40,10 +40,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 from common import atomic_write_json, data_root  # noqa: E402
-from convert import wrap  # noqa: E402
-from sources import MIN_GRIPPER_SPAN, SOURCES, gripper_low_open  # noqa: E402
+from convert import RELATIVE, wrap  # noqa: E402
+from sources import MIN_GRIPPER_SPAN, SOURCES, arm_slots, gripper_low_open, gripper_slots  # noqa: E402
 
 MIN_ROWS = 500
+YAM_SLOTS = [f"{a}_{j}" for a in ("left", "right") for j in ("joint_1", "joint_2", "joint_3", "joint_4", "joint_5",
+                                                             "joint_6", "gripper")]
 
 
 def circular_mean(x: np.ndarray) -> np.ndarray:
@@ -67,15 +69,16 @@ def entry(S: np.ndarray, A: np.ndarray, angles: list[int]) -> dict:
 
 
 def inside_share(S, A, e, angles) -> float:
-    """Share of normalised slot-0-5 values that fall in -1 ... 1 before clipping (P6 check 3)."""
+    """Share of normalised arm values (slots 0-5, and 7-12 of a second arm) that fall in -1 ... 1 before clipping (P6 check 3)."""
     S = np.array(S, np.float64)
     for k in angles:
         S[:, k] = wrap(S[:, k] - e["state_center"][k])
+    arm = [k for k in range(S.shape[1]) if k not in gripper_slots(S.shape[1])]
     z = []
     for X, d in ((S, "state"), (A, "action")):
-        lo, hi = np.array(e[d]["p01"][:6]), np.array(e[d]["p99"][:6])
+        lo, hi = np.array(e[d]["p01"])[arm], np.array(e[d]["p99"])[arm]
         span = np.where(hi - lo > 1e-8, hi - lo, 1.0)
-        z.append((2 * (X[:, :6] - lo) / span - 1).ravel())
+        z.append((2 * (X[:, arm] - lo) / span - 1).ravel())
     z = np.concatenate(z)
     return float(np.mean(np.abs(z) <= 1))
 
@@ -139,10 +142,20 @@ def build(store: Path) -> dict:
                  gripper_state=info["gripper_state"], gripper_static=static,
                  gripper_low_open=sorted(k for k in by_key if gripper_low_open(k)),
                  slot_names=["x", "y", "z", "roll", "pitch", "yaw", "gripper"] if info["action"] == "delta_eef"
+                 else YAM_SLOTS if info["embodiment"] == "yam_bimanual"
                  else ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "(unused)", "gripper"],
                  normalise="slots 0-5: p01..p99 to -1..1, clipped (angle state slots centred first); gripper: "
                            "unchanged if gripper_* is 'none', else p01..p99 to 0..1, clipped",
                  inside_share=checks)
+    if info["embodiment"] in RELATIVE:                # the arm targets as served: target - state
+        from v2_frames import relative_stats
+        slots = arm_slots(info["dim_mask"])
+        rel = relative_stats(store, horizon=int(info["horizon"]), slots=slots)
+        stats["relative"] = dict(slots=slots, keys={k or source: dict(p01=lo.tolist(), p99=hi.tolist())
+                                                    for k, (lo, hi) in sorted(rel.items())})
+        stats["normalise"] = ("arm states: p01..p99 to -1..1, clipped; arm actions: target minus the state of the chunk's "
+                              "first row, 'relative' p01..p99 to -1..1, clipped; grippers (slots 6 and 13): absolute, "
+                              "p01..p99 to 0..1, clipped")
     atomic_write_json(store / "meta" / "stats.json", stats)
     worst = min(checks.values())
     print(f"{source}: {len(entries)} statistics entries ({len(fallback)} small sets use the pooled one, "

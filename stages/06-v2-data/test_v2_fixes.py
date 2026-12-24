@@ -136,7 +136,7 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
                              instruction=e["text"], instructions=[e["text"]], success=bool(e["success"])))
     with tarfile.open(tar_path, "r") as tar:
         where = {m.name: (m.offset_data, m.size) for m in tar.getmembers()}
-    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), 7)
+    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), len(X[0]))
     pq.write_table(pa.table(dict(
         episode=pa.array(cols["episode"], pa.int32()), row=pa.array(cols["row"], pa.int32()),
         frame=pa.array(cols["frame"], pa.int32()), state=vec(cols["state"]), action=vec(cols["action"]),
@@ -536,7 +536,7 @@ def test_fast_guard():
     mix, _ = guard_mix(other, bridge_fast=object(), root=root)
     _, problems = mix.fast_report(other, n=4)
     assert problems == ["droid has no FAST codes (unknown tags franka)"], problems
-    long = FakeMulti(["widowx", "franka"], max_codes=40)              # every chunk over 32 codes
+    long = FakeMulti(["widowx", "franka"], max_codes=60)              # every chunk over 48 codes
     mix, _ = guard_mix(long, bridge_fast=object(), root=root)
     lines, problems = mix.fast_report(long, n=4)
     assert problems == ["droid has no FAST codes"] and any("0.0% of 4" in x for x in lines), (problems, lines)

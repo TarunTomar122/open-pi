@@ -11,6 +11,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `taco_play` | Franka (`franka`) | `IPEC-COMMUNITY/taco_play_lerobot` | CC BY 4.0 | 0.8 GB | about 1.5 GB |
 | `droid` | Franka (`franka`) | `lerobot/droid_1.0.1`, one camera | CC BY 4.0 | 167.5 GB | about 145 GB |
 | `so100_v1`, `_v2`, `_v3` | SO-100 / SO-101 (`so100`, `so101`) | `HuggingFaceVLA/community_dataset_v1`, `_v2`, `_v3`, the sets of `so100_manifest.csv` marked `keep` | apache-2.0 per set | 58.5, 60.6, 226.5 GB | about 11, 13, 35 GB |
+| `yam_abc` | two YAM arms (`yam`) | `lerobot/abc_130k_v3_train`, top camera, up to 5 h of each task: @HOURS h, @LAB h of them with subtask labels | Apache-2.0 | @DL GB and the wrist videos (on Modal) | @FA GB, wrist @WA GB |
+| `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist 20.3 GB |
 | `droid_fail` | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 | `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
@@ -58,8 +60,9 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
 | `human_video.py`, `human_modal.py` | human video (below): which EgoDex and Something-Something v2 clips are packed, their instructions and the packing worker; the second runs EgoDex on Modal CPU containers |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
+| `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video, all three on synthetic data), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; all four on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -91,6 +94,31 @@ wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the 
 ```
 
 `V2Frames` joins it on (episode, row) right after reading each data shard, before the episode filters, the sort and `OPI_V2_TRIM`. A row the sidecar does not list (with a warning), or with `wrist_std` under 5, has no wrist view; a source without `wrist/` has none. `train.py --wrist 1` reads it (stages/02-base-vla/V2.md, section 5e).
+
+## Two arms (YAM)
+
+`yam_abc` and `yam_molmoact` have 14 numbers of state and action: the left arm in slots 0-6, the right in 7-13, each six joints and its gripper (slots 6 and 13). Joints are stored in degrees and grippers in 0 ... 100, so the joint thresholds of the filters and of `OPI_V2_IDLE` fit them as they fit SO-100. The loader always serves the arm targets relative to the state of the chunk's first row (`convert.RELATIVE`, with the `relative` part of `stats.json`) and the grippers absolute; every rule that looks at motion or at the gripper looks at both arms. In `yam_abc`, `skip_rows` of `episodes.parquet` marks the annotators' "mistake" segments: no drawn chunk touches one, but the rows stay as past frames and in the episode's length.
+
+`yam_abc` takes up to 5 hours of every task: episodes with subtask labels first, then episodes without, which `episodes.parquet` marks with `has_subtasks` = false. **Nobody marked the mistakes in the unlabelled episodes, so those mistakes stay in the training data.** In the labelled ones they are about 6% of the time. `OPI_V2_UNLABELLED=0` leaves the unlabelled episodes out and a number between 0 and 1 draws that share of their rows; it is off by default (1), so every episode is used.
+
+The spike rule of `filter_v2.py` differs on two arms: a jump of the command counts only when the measured arm does not follow it. With the one-arm rule, 30% of the first `yam_abc` episodes and 16% of `yam_molmoact`'s would leave for one fast motion, and the arm really made 95% and 99% of those motions.
+
+The main frames are the top camera.
+
+The wrist sidecar (`wrist/`, the format above) puts both wrist cameras in one 256 × 256 image: the left arm's view in the left half, the right arm's in the right half. **Each half is squeezed to 128 wide**, so objects look narrower than on one-arm robots.
+
+ABC's videos hold a 4:3 or a 16:9 picture between black bars (28 or 49 of 224 rows); the bars are measured per episode and cut on every camera, then the picture is resized.
+
+Share of train rows left out as near-still by `OPI_V2_IDLE=1`, before the change (radians, left arm only), with degrees alone, and now (degrees, both arms and both grippers):
+
+| Source | Before | Degrees, left arm | Now |
+|---|---|---|---|
+| `yam_abc` | 49.8% | 9.6% | 0.3% (and 8.6% for touching a mistake) |
+| `yam_molmoact` | 68.3% | 38.9% | 5.3% |
+
+A FAST tokenizer fitted on these two alone gives 25.6 (`yam_abc`) and 21.9 (`yam_molmoact`) codes a chunk on average; 23% and 10% of chunks have more than 32 codes, 0.55% and 0.18% more than 48.
+
+`yam_modal.py` packs them on Modal CPU containers (its header has the commands). The FAST tokenizer must be refitted with them in the mix.
 
 ## Training with it
 
@@ -144,6 +172,7 @@ Fixes that change what the stores serve without packing them again (`load_option
 | `OPI_V2_SO100_RELATIVE=1` | SO-100 arm targets as target minus the chunk's first state (gripper absolute), scaled with statistics computed at load time |
 | `OPI_V2_STATE_DROPOUT=p` | in training draws the state is zeroed and its mask cleared with probability p (or `so100_v1=0.2,...` per source) |
 | `OPI_V2_IDLE=1` | every robot source, wins and failures alike: samples whose chunk is near still and whose gripper does not change are not drawn |
+| `OPI_V2_UNLABELLED=<0 to 1>` | the share of the rows drawn from episodes marked `has_subtasks` = false (`yam_abc`); 0 leaves them out, default 1 |
 | `OPI_V2_SO100_SETS=ivy` | the per-set text check of `so100_v1` and `so100_v2`: 26 sets with a wrong text and 10 unclear ones leave, 48 with a loose text get half the draws per row, and the sets whose default text ("grasp a lego block and put it in the bin") fits the video are no longer dropped for it (`label_template`). With `off` the loader prints a warning |
 | `OPI_V2_PARAPHRASES=off` or `<json>` | the Google instructions' paraphrases (default: `paraphrase/google_paraphrases.json`, in 30% of Fractal's and BC-Z's training draws; a missing file or instruction keeps the original); the value task and typical time follow the original |
 | `OPI_V2_VIDEO_SECONDS=0.8,1.6`, `OPI_V2_VIDEO_PAST_END=drop`, `OPI_V2_FUTURE_IMAGES=1` | video targets in seconds (default 1, 2), no video on a sample whose target falls past the episode's end (Bridge and, with `--video-all 1`, every source), and the target frames themselves |

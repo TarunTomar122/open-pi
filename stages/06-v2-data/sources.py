@@ -21,6 +21,21 @@ CHUNK = 8                  # model steps in a chunk, as in v1 (vla.CHUNK)
 ACT_DIM = 7                # the shared action width: 6 arm numbers and the gripper in slot 6
 STATE_DIM = 7              # the shared state width, same slots
 GRIPPER = 6                # the gripper slot: 1 = open, 0 = closed, on every robot
+
+
+def gripper_slots(width: int) -> list[int]:
+    """The gripper slots of a robot stored at this width: every arm is 7 slots with its gripper last, so
+    [6] at 7 (one arm) and [6, 13] at 14 (two arms, left first)."""
+    return list(range(GRIPPER, width, 7))
+
+
+def arm_slots(dim_mask) -> list[int]:
+    """The used slots that are not a gripper: 0-5, 0-4 for SO-100 (slot 5 is padding), 0-5 and 7-12 for
+    two arms."""
+    grips = gripper_slots(len(dim_mask))
+    return [k for k, used in enumerate(dim_mask) if used and k not in grips]
+
+
 N_PAST = 5                 # past frames, 1 s apart (decisions.md, section 13)
 PAST_SECONDS = (5, 4, 3, 2, 1)
 IMAGE_SIZE = 256
@@ -298,6 +313,28 @@ SOURCES["holoassist"] = Source(
 HUMAN_BAD_TEXT = re.compile(r"^description unavailable|^dry hands (?:with|using a) towel|\bairpods (?:from|into) ears", re.I)
 for _n in ("ssv2", "egodex", "epic_kitchens", "holoassist"):
     TAGS[_n] = SPLIT_TAGS[_n] = "human_hand"
+
+
+# Two YAM arms (I2RT), 14 numbers (convert.yam): absolute joint targets in degrees and grippers in 0 ... 100, the
+# arm targets served relative to the state (convert.RELATIVE). yam_modal.py packs both, yam.py holds the rules:
+# the annotated part of ABC-130k with the annotators' "mistake" segments not sampled, and an evenly spaced slice
+# of MolmoAct2-BimanualYAM with its per-episode instructions. The bases stand at different angles in the two
+# sets, so each store has its own statistics.
+EMBODIMENTS["yam_bimanual"] = 9          # 6 to 8 are the Tier-1 Franka arms
+ABC_ATTRIBUTION = ("ABC-130k (XDOF, xdof/ABC-130k), Apache-2.0, read from the LeRobot copy "
+                   "lerobot/abc_130k_v3_train; subtask labels from the same copy.")
+MOLMOACT2_YAM_ATTRIBUTION = ("MolmoAct2-BimanualYAM Dataset (Fang, Duan et al., 'MolmoAct2: Action Reasoning Models for "
+                             "Real-world Deployment', arXiv 2605.02881, Ai2), Apache-2.0; per-episode instructions from "
+                             "the same repository.")
+SOURCES["yam_abc"] = Source(
+    "yam_abc", "yam", "lerobot/abc_130k_v3_train", "68651e4929d9fb00f798937b2d62617cab5c771d", "Apache-2.0",
+    "yam_bimanual", "observation.images.top", 30, 6, 8, "joint_abs", 0.0, attribution=ABC_ATTRIBUTION)
+SOURCES["yam_molmoact"] = Source(
+    "yam_molmoact", "yam", "allenai/MolmoAct2-BimanualYAM-Dataset", "e9f21ae15074330839f2ac25ed4b49d76dfa1f9c",
+    "Apache-2.0", "yam_bimanual", "observation.images.top", 30, 6, 8, "joint_abs", 0.0,
+    attribution=MOLMOACT2_YAM_ATTRIBUTION)
+TAGS["yam_abc"] = TAGS["yam_molmoact"] = "yam"
+SPLIT_TAGS["yam_abc"], SPLIT_TAGS["yam_molmoact"] = "yam_abc", "yam_molmoact"
 
 
 def source_step(src: Source, fps: float | None = None) -> int:

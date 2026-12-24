@@ -26,7 +26,7 @@ For each frame of a BridgeFrames split (the stage-2 episodes: teleoperated, with
 it writes the FAST codes of that frame's normalised 8-action chunk, exactly as
 batches.RobotSamples would encode it while loading: the same chunk (the last action repeated past
 the episode's end), the same normalisation and the same fitted tokenizer (fast_tokens.py). Every
-code is kept, also for chunks with more than 32 codes, which training leaves out of the FAST loss.
+code is kept, also for chunks with more than 48 codes, which training leaves out of the FAST loss.
 
   derived/fast_codes/<tokenizer folder>/<split>.parquet   episode_index, frame_index, codes (list of int16)
   derived/fast_codes/<tokenizer folder>/<split>.json      the tokenizer's fingerprint, counts, code lengths
@@ -205,7 +205,7 @@ def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000) ->
     info = dict(version=VERSION, split=split, tokenizer=Path(tok_folder).name, scale=fit.get("scale"), vocab=FT.VOCAB,
                 fingerprint=fingerprint(tok_folder, paths), frames=int(N), episodes=int(len(np.unique(frames.ep))),
                 codes_mean=round(float(lens.mean()), 3) if N else None, codes_max=int(lens.max()) if N else None,
-                share_over_32=round(float(np.mean(lens > FT.MAX_CODES)), 5) if N else None,
+                share_over_cap=round(float(np.mean(lens > FT.MAX_CODES)), 5) if N else None,
                 seconds=round(time.time() - t0, 1))
     (out / f"{split}.json").write_text(json.dumps(info, indent=1) + "\n")
     return out
