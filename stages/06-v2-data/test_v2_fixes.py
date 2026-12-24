@@ -1335,8 +1335,8 @@ def test_bridge_ivy():
     finally:
         B.pack_episode = keep
     assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
-    # the mix: 1.5 of WidowX's 10 points; a mix without it, or a share of 0, gives it no draws
-    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.10) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.015
+    # the mix: 1.44 of WidowX's 9.62 points; a mix without it, or a share of 0, gives it no draws
+    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.0962) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.0144
     make_store(v2, "droid", [eef_episode(40)])
     old = os.environ.pop("OPI_V2_MIX", None)
     try:
@@ -1356,7 +1356,7 @@ def test_bridge_ivy():
     text = log.getvalue()
     line = {x.strip().split(":")[0]: x for x in text.splitlines() if x.startswith("  ")}
     assert "sources of the mix are missing under" in text and "sim_practice" not in text.split("missing under")[1].split("!!!")[0]
-    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "20.0% of the draws" in line["Bimanual"]
+    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "19.2% of the draws" in line["Bimanual"]
     assert "fractal (no store)" in line["Google"] and "hydra" in line["Franka"] and line["Franka"].endswith("go to droid")
     assert abs(m.share["bridge_ivy"] - 0.10 / 0.32) < 0.01 and off.names == env.names == ["droid"], m.share
     assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}

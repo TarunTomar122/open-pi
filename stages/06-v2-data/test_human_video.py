@@ -64,7 +64,7 @@ def clip(n, text="fold the towel", still=False, split="train"):
     return TF.episode(n, z, z, set_name="fold", text=text, frames=frames, split=split, robot="human_hand")
 
 
-def human_store(root, name="egodex", eps=None):
+def human_store(root, name="epic_kitchens", eps=None):
     import stats_v2
     TF.make_store(root, name, eps or [clip(20), clip(12, still=True), clip(15, split="val")], stats=False)
     stats_v2.video_only_stats(Path(root) / name)
@@ -88,7 +88,7 @@ def test_role():
         TF.make_store(Path(tmp), "droid", [TF.eef_episode(30)])
         for run in ((1.0, 2.0), (0.8, 1.6)):
             opts = LoadOptions(video_seconds=run)
-            f, robot = F.V2Frames("egodex", "train", root=tmp, options=opts), F.V2Frames("droid", "train", root=tmp, options=opts)
+            f, robot = F.V2Frames("epic_kitchens", "train", root=tmp, options=opts), F.V2Frames("droid", "train", root=tmp, options=opts)
             assert f.video_only and not robot.video_only
             assert np.allclose(f.future_seconds, (0.6, 1.2)) and np.allclose(robot.future_seconds, run)
             src = F.V2Source(f, latents=object(), video="frames")
@@ -104,7 +104,7 @@ def test_role():
             assert r["value"] is not None and r["action_mask"].any()
             assert (r["future_frames"] - r["frame"]).tolist() == [int(round(x * 5)) for x in run]
         try:
-            F.V2Frames("egodex", "train", root=tmp, options=LoadOptions(video_seconds=(0.5, 1.0, 2.0)))
+            F.V2Frames("epic_kitchens", "train", root=tmp, options=LoadOptions(video_seconds=(0.5, 1.0, 2.0)))
             raise AssertionError("another number of targets than the run's was accepted")
         except RuntimeError as e:
             assert "video targets" in str(e)
@@ -119,12 +119,15 @@ def test_exempt():
         # a filter list that names every clip of it, and the idle rule: neither is read
         lists = root / "lists"
         lists.mkdir()
-        f = F.V2Frames("egodex", "train", root=root, options=LoadOptions(filter_dir=str(lists), trim=True, idle=0.02))
+        f = F.V2Frames("epic_kitchens", "train", root=root, options=LoadOptions(filter_dir=str(lists), trim=True, idle=0.02))
         assert sorted(f.ep_start) == [0, 1] and len(f.sample_rows) == 20 and f.filter_drops == {} and not f.quality_problems
         bad = ["description unavailable", "dry hands using a towel", "remove airpods from ears while sitting"]
         fine = ["dry hands using a blue cloth", "remove the airpod without tip from the ear"]
-        human_store(root / "texts", eps=[clip(20, t) for t in bad + fine])
+        st = human_store(root / "texts", "egodex", [clip(20, t) for t in bad + fine])      # EgoDex as packed, without its poses
+        info = json.loads((st / "meta" / "info.json").read_text())
+        (st / "meta" / "info.json").write_text(json.dumps(dict(info, role="video_only", embodiment="human_hand", dim_mask=[False] * 7)))
         g = F.V2Frames("egodex", "train", root=root / "texts", options=LoadOptions())
+        assert g.video_only and any("no hand poses" in x for x in g.quality_problems)
         assert sorted(g.ep_start) == [3, 4] and g.filter_drops == {"wrong_text": 3}
         assert not any(H.egodex_text(dict(llm_description=t)) for t in bad) and all(H.egodex_text(dict(llm_description=t)) for t in fine)
         st = json.load(open(store / "meta" / "stats.json"))
@@ -137,19 +140,19 @@ def test_exempt():
         for argv in ([str(HERE / "filter_v2.py"), "--data", tmp, "--out", str(root / "o")],
                      [str(HERE / "frame_importance.py"), "--root", tmp, "--sources", "all"]):
             p = subprocess.run([sys.executable, *argv], capture_output=True, text=True)
-            assert "egodex" not in p.stdout, p.stdout
+            assert "epic_kitchens" not in p.stdout and "human1m" not in p.stdout, p.stdout
             assert p.returncode == 0, p.stderr[-1500:]
         assert not (store / "meta" / FI.FILE).exists()
 
 
 def test_mix():
-    assert all(F.group_of(n) == F.HUMAN and not F.is_failure(n) and SOURCES[n].role == "video_only" for n in ("ssv2", "egodex"))
-    assert {n: round(v, 9) for n, v in F.MIX_GROUPS[F.HUMAN].items()} == {"egodex": 0.05, "epic_kitchens": 0.03, "holoassist": 0.02}
-    assert [round(F.COOLDOWN_MIX[n], 9) for n in ("egodex", "epic_kitchens", "holoassist")] == [0.015, 0.009, 0.006]
-    assert F.group_of("epic_kitchens") == F.group_of("holoassist") == F.HUMAN and "ssv2" not in F.DEFAULT_MIX
-    c = F.cooldown_weights({"droid": 40.0, "fractal": 40.0, "droid_fail": 10.0, "epic_kitchens": 6.0, "egodex": 4.0})
-    assert abs(c["epic_kitchens"] + c["egodex"] - 0.03) < 1e-9 and abs(c["droid_fail"] - 0.04) < 1e-9 and abs(c["droid"] - 0.465) < 1e-9
-    with tempfile.TemporaryDirectory() as tmp, environ(**OFF, OPI_V2_MIX="droid=60,egodex=40", OPI_V2_SOURCES="droid,egodex"):
+    assert all(F.group_of(n) == F.HUMAN and not F.is_failure(n) for n in ("ssv2", *F.MIX_GROUPS[F.HUMAN]))
+    assert {n for n, s in SOURCES.items() if s.role == "human_pose"} == {"egodex", "human1m_real", "human1m_studio"}
+    assert F.MIX_GROUPS[F.HUMAN] == {"human1m_real": 0.065, "human1m_studio": 0.035, "egodex": 0.02, "epic_kitchens": 0.02, "holoassist": 0.01}
+    assert abs(sum(F.COOLDOWN_MIX[n] for n in F.MIX_GROUPS[F.HUMAN]) - 0.045) < 1e-9 and "ssv2" not in F.DEFAULT_MIX
+    c = F.cooldown_weights({"droid": 40.0, "fractal": 40.0, "droid_fail": 10.0, "epic_kitchens": 6.0, "holoassist": 4.0})
+    assert abs(c["epic_kitchens"] + c["holoassist"] - 0.045) < 1e-9 and abs(c["droid_fail"] - 0.04) < 1e-9 and abs(c["droid"] - 0.4575) < 1e-9
+    with tempfile.TemporaryDirectory() as tmp, environ(**OFF, OPI_V2_MIX="droid=60,epic_kitchens=40", OPI_V2_SOURCES="droid,epic_kitchens"):
         human_store(tmp)
         TF.make_store(Path(tmp), "droid", [TF.eef_episode(30)])
 
@@ -159,7 +162,7 @@ def test_mix():
             with contextlib.redirect_stdout(out):
                 m = F.build_mix("train", args, latents=object(), root=tmp)
             return m, out.getvalue()
-        assert set(mix()[0].names) == {"droid", "egodex"}
+        assert set(mix()[0].names) == {"droid", "epic_kitchens"}
         m, text = mix(video_all=0)
         assert m.names == ["droid"] and "human video needs --video-all 1" in text
         m, text = mix(pad_mask=0)

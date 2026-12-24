@@ -75,7 +75,14 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             paraphrase), from the store's meta/text_siglip2_base.npy; zeros and
                                             False without an instruction or under --vit-text-dropout
   source, episode, frame, index             bookkeeping
-Human video (role video_only: egodex, epic_kitchens, holoassist; human_video.py) keeps the format and trains the video loss
+Tracked human hands (role human_pose: human1m_real, human1m_studio, egodex; hand_pose.py) have 14 slots like a two-arm
+robot, with AgiBot's axes. state is both wrists in the levelled head frame of row r (cm; roll, pitch, yaw in degrees),
+actions are the wrists at rows r + 1 ... r + 8 in that same frame, relative to the state. The grippers (6, 13) are
+always masked, and a hand that is lost anywhere in the chunk is masked alone, with a robot tag that says which hands
+are there (sources.HAND_TAGS). A row is sampled when a hand is there for the whole chunk, the chunk and the video
+targets lie inside the clip, and the hands move. value is None. reason is None or dict(role="task", subtask, subtask_only
+True) (human_text).
+Human video without poses (role video_only: epic_kitchens, holoassist; human_video.py) keeps the format and trains the video loss
 only: state, actions and prev_action are zeros, every mask of them False, codes and value None, reason
 None; its targets are 0.6 and 1.2 s ahead (sources.HUMAN_SECONDS) and always inside the clip. No filter
 list, idle rule, statistics, FAST refit or FrameSkip touches it; clips whose text is known to be wrong
@@ -100,9 +107,10 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import hand_pose as H  # noqa: E402
 from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (CHUNK, EMBODIMENTS, HUMAN_BAD_TEXT, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
+from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -114,8 +122,10 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # is the main one: the WidowX the simulator tests gets no more than its share. A source that is not here gives
 # its share to its own group first, and only a group with nothing here gives its share to the other groups
 # (regroup), so a missing YAM store does not feed Bridge. Every name is here whether or not this checkout has its
-# store. egodex, epic_kitchens and holoassist have the role video_only (human_video.py, human_segments.py:
-# video targets, no actions, no value). roboarena_paired and robocolosseum_* hold wins and failures in pairs,
+# store. Human video is 15% (24 Dec, with Human-1M: 2 points from the value pool, 3 from the robots, each source by the
+# same factor). epic_kitchens and holoassist have the role video_only (human_segments.py: video targets, no actions,
+# no value); human1m_real, human1m_studio and egodex have the role human_pose (hand_pose.py: video, and both wrists'
+# poses as actions). roboarena_paired and robocolosseum_* hold wins and failures in pairs,
 # each set its own balance domain. build_mix warns loudly about each one that is missing.
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
 # Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
@@ -126,23 +136,23 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # sets now cover the value expert, and simulator pictures are a different domain.
 HUMAN, VALUE_POOL = "Human video", "Value pool"
 MIX_GROUPS = {
-    "Franka": {"droid": 0.1575, "molmoact_household": 0.025, "fmb": 0.02, "molmoact_tabletop": 0.0075,
-               "hydra": 0.005, "taco_play": 0.005},                                             # 22
-    "Google": {"fractal": 0.1125, "bc_z": 0.0275},                                              # 14
-    "WidowX": {"bridge": 0.085, "bridge_ivy": 0.015},                                           # 10
-    "SO-100/101": {"so100_v1": 0.03, "so100_v2": 0.03, "so100_v3": 0.055, "armnetbench": 0.005},     # 12
-    "Bimanual": {"yam_abc": 0.075, "fineart": 0.055, "agibot": 0.05, "yam_molmoact": 0.02},     # 20
-    HUMAN: {"egodex": 0.05, "epic_kitchens": 0.03, "holoassist": 0.02},                         # 10
-    VALUE_POOL: {"droid_fail": 0.04, "soar": 0.035, "roboarena_paired": 0.015, "robocolosseum_franka": 0.01,
-                 "robocolosseum_yam": 0.01, "armnetbench_fail": 0.01,                           # 12
+    "Franka": {"droid": 0.1515, "molmoact_household": 0.024, "fmb": 0.0192, "molmoact_tabletop": 0.0072,
+               "hydra": 0.0048, "taco_play": 0.0048},                                           # 21.15
+    "Google": {"fractal": 0.1082, "bc_z": 0.0264},                                              # 13.46
+    "WidowX": {"bridge": 0.0818, "bridge_ivy": 0.0144},                                         # 9.62
+    "SO-100/101": {"so100_v1": 0.0288, "so100_v2": 0.0288, "so100_v3": 0.053, "armnetbench": 0.0048},     # 11.54
+    "Bimanual": {"yam_abc": 0.0721, "fineart": 0.0529, "agibot": 0.0481, "yam_molmoact": 0.0192},     # 19.23
+    HUMAN: {"human1m_real": 0.065, "human1m_studio": 0.035, "egodex": 0.02, "epic_kitchens": 0.02, "holoassist": 0.01},     # 15
+    VALUE_POOL: {"droid_fail": 0.0333, "soar": 0.0292, "roboarena_paired": 0.0125, "robocolosseum_franka": 0.0083,
+                 "robocolosseum_yam": 0.0083, "armnetbench_fail": 0.0084,                       # 10
                  "roboarena_fail": 0.0, "sim_practice": 0.0},
 }
 DEFAULT_MIX = {n: v for group in MIX_GROUPS.values() for n, v in group.items()}
 GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}
 # The cool-down (train.py --cooldown-frac, the last 12% of the steps by default, while the learning rate falls):
-# the value pool at 4% of all draws, human video at 3%, so the robots' demonstrations go from 78 to 93%, each
+# the value pool at 4% of all draws, human video at 4.5%, so the robots' demonstrations go from 75 to 91.5%, each
 # source by the same factor (no lean to any arm), with more reasoning (cooldown_weights, COOLDOWN_MIX).
-COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.03
+COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
 # Reasoning draws by robot (the user's decision, 23 December 2026): of the robot samples that carry
 # reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
 # Stanford Hydra, FMB and MolmoAct Household and Tabletop, split by their chain counts, 570, 1,000, 310
@@ -179,6 +189,10 @@ FAST_MAX = 48                    # vla.FAST_MAX: a chunk with more codes is left
 # SO-100: joint units) and the gripper changes by less than IDLE_GRIP of its range. OPI_V2_IDLE=<x>
 # scales the arm thresholds by x.
 IDLE_POS, IDLE_ROT, IDLE_JOINT, IDLE_GRIP = 0.005, 0.03, 2.0, 0.05
+# The same rule on tracked human hands (no gripper): every hand of the chunk stays within this. Twice the arms'
+# thresholds, because a still hand's tracked pose wavers by a few millimetres.
+IDLE_HAND_CM, IDLE_HAND_DEG = 1.0, 4.0
+STEP_AS_TASK, STEP_STREAM = 0.5, 7171      # role human_pose: how often a step's text is the instruction, by its own stream
 # The optional wrist camera (stages/02-base-vla/V2.md, section 5e): a sidecar beside frames/, one
 # wrist/shard-XXXX.parquet (episode, row, wrist_offset, wrist_size, wrist_std; offset -1 and size 0 for
 # a row without a wrist view) and wrist/shard-XXXX.tar of JPEG bytes per data shard. A source without
@@ -485,11 +499,12 @@ def load_paraphrases(source: str) -> dict[str, list[str]]:
 TEXT_TABLE = "text_siglip2_base"
 
 
-def shown_texts(instructions, paraphrases=None) -> list[str]:
-    """Every text a draw can show, sorted: all phrasings of these episodes (a list of lists) and the paraphrases
-    of each. Blank ones are left out: they have no embedding and take the ViT head's null vector."""
+def shown_texts(instructions, paraphrases=None, steps=()) -> list[str]:
+    """Every text a draw can show, sorted: all phrasings of these episodes (a list of lists), the paraphrases of each,
+    and the step texts of tracked hands (steps, a list of lists), which human_text shows as the instruction. Blank ones
+    are left out: they have no embedding and take the ViT head's null vector."""
     texts = {t for ts in instructions for t in ts or () if t and t.strip()}
-    return sorted(texts | {p for t in texts for p in (paraphrases or {}).get(t, ())})
+    return sorted(texts | {p for t in texts for p in (paraphrases or {}).get(t, ())} | {t for ts in steps for t in ts or () if t and t.strip()})
 
 
 def require_text_rows(frames, smoke: bool = False):
@@ -497,7 +512,7 @@ def require_text_rows(frames, smoke: bool = False):
     (--vit-head-text): (float32 [n, 768], {text: row}) over the texts its draws can show, or None when it has no
     instruction at all. SystemExit when the store has instructions but no table, or a text has no row (smoke: a
     missing row only warns): the head would train on its null vector there and nothing would say so."""
-    texts = shown_texts(frames.instructions.values(), frames.paraphrases)
+    texts = frames.shown_texts()
     if not texts:
         return None
     npy, pqf = (frames.dir / "meta" / f"{TEXT_TABLE}.{x}" for x in ("npy", "parquet"))
@@ -549,7 +564,7 @@ class V2Frames:
                 raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
                                    "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
         self.dir = root / source
-        self.info = json.load(open(self.dir / "meta" / "info.json"))
+        self.info = json.load(open(H.meta_file(self.dir, "info.json")))
         emb = self.info["embodiment"]
         if (self.info.get("gripper_state"), self.info.get("gripper_action")) != (GRIPPER_STATE[emb], GRIPPER_ACTION[emb]):
             # A store packed before a change of the gripper conversion (Taco Play's state gripper,
@@ -575,6 +590,10 @@ class V2Frames:
                                    f"set the manifest no longer uses: pack {source} again")
         self.role = self.info.get("role", SOURCES[source].role)
         self.video_only = self.role == VIDEO_ONLY      # human video: the video loss and nothing else
+        self.human_pose = self.role == HUMAN_POSE      # human video with tracked hands: the action losses too
+        if SOURCES[source].role == HUMAN_POSE and not self.human_pose:
+            self.quality_problems.append(f"{source}: its store has no hand poses yet (role {self.role}): it trains the video loss only")
+            print(f"{source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
         self.family = self.info.get("family", SOURCES[source].key_family)
         # soar and the paired sources: no policy or video target at all
         self.value_only = value_only(source, self.info)
@@ -631,6 +650,12 @@ class V2Frames:
             # and OPI_V2_TRIM (which renumbers rows)
             w = read_wrist(wdir, shard) if wdir.is_dir() else None
             t, miss = join_wrist(t, w)
+            if self.human_pose:
+                p = H.read_sidecar(self.dir, shard)
+                if p is None or not (p["episode"].equals(t["episode"]) and p["row"].equals(t["row"])):
+                    raise RuntimeError(f"{self.dir}: the pose sidecar of shard {shard} is missing or does not fit data/")
+                for c in ("wrist", "head", "hand_ok"):
+                    t = t.append_column(c, p[c])
             t = t.filter(pc.is_in(t["episode"], keep_eps))
             return t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))), miss, w is not None
 
@@ -652,11 +677,16 @@ class V2Frames:
             n = np.array([n_of[e] for e in ep_all])
             t = t.filter(pa.array((row_all >= ts) & (row_all < n - te)))
             shift = ts[(row_all >= ts) & (row_all < n - te)].astype(np.int32)
-        vec = lambda name: t[name].combine_chunks().flatten().to_numpy().reshape(len(t), -1).astype(np.float32)
+        vec = lambda name: t[name].combine_chunks().flatten().to_numpy(zero_copy_only=False).reshape(len(t), -1).astype(np.float32)
         self.ep = t["episode"].to_numpy().astype(np.int32)
         self.stored_row = t["row"].to_numpy().astype(np.int32)         # the row as packed (before any trim)
         self.frame = self.stored_row - shift
         self.state, self.action = vec("state"), vec("action")
+        if self.human_pose:                           # data/ holds zeros: the numbers come from the sidecar
+            self.wrist_pose, self.head, self.hand_ok = vec("wrist"), vec("head"), vec("hand_ok") > 0
+            seen = np.repeat(self.hand_ok, 7, 1) & self.dim_mask
+            self.state = np.where(seen, H.in_head(self.wrist_pose, self.head, H.facing(self.head)), 0).astype(np.float32)
+            self.action = self.state                  # targets depend on the chunk's first row: chunk() makes them
         self.shard = t["shard"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
         self.size = t["jpeg_size"].to_numpy()
@@ -687,6 +717,10 @@ class V2Frames:
 
         # The grid rate of each episode (rows per second): 5, or 3 for Fractal. Past frames are whole
         # seconds back in real time, so 5 rows per second back at 5 Hz and 3 at 3 Hz.
+        if self.human_pose:
+            self.hands = H.full_rows(self.hand_ok, self.row_start, self.row_start + self.row_len - 1, self.chunk_len)
+            some = lambda c: {e: v or [] for e, v in col(c).items()} if c in et.column_names else {}
+            self.step_rows, self.step_texts = some("subtask_rows"), some("subtasks")
         self.fps = {e: float(fps[e]) / int(step[e]) for e in eps}
         self.past_seconds = np.array(sorted(past_seconds, reverse=True), np.float32)        # 5, 4, 3, 2, 1
         self.past_rows = {e: np.round(self.past_seconds * v).astype(np.int64) for e, v in self.fps.items()}
@@ -707,7 +741,7 @@ class V2Frames:
         self.sample_rows = None                       # the rows samples come from (None: every row)
         self.norm_of = {}
         if normalise and not self.video_only:
-            stats = json.load(open(self.dir / "meta" / "stats.json"))
+            stats = json.load(open(H.meta_file(self.dir, "stats.json")))
             if emb in RELATIVE and "relative" not in stats:
                 raise RuntimeError(f"{self.dir}: no statistics of the relative targets: run stats_v2.py on {source} again")
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
@@ -747,7 +781,16 @@ class V2Frames:
                   f"count {self.opts.unlabelled:g}", flush=True)
         # The same rule on wins and failures: thinned only where the episode is a success, V would meet the still
         # rows of failures alone and could tell the outcome by stillness. Human video has no arm to be still.
-        if self.opts.idle > 0 and self.role != "video_only":
+        if self.human_pose:                           # a hand to follow, a whole chunk, video targets inside the clip
+            ahead = np.array([self.future_rows[int(e)].max() for e in self.ep[starts]])
+            use = self.hands.any(1) & (self.frame + np.repeat(ahead, lengths) < self.row_len)
+            still = self.still_hands(self.opts.idle) if self.opts.idle > 0 else np.zeros(len(use), bool)
+            self.sample_rows = np.flatnonzero(use & ~still)
+            print(f"{source} ({split}): {100 * use.mean():.1f}% of rows have a hand tracked over the whole chunk "
+                  f"({100 * self.hands.all(1).mean():.1f}% both), {100 * (use & still).mean():.1f}% are near still and not sampled", flush=True)
+            if not len(self.sample_rows):
+                raise ValueError(f"{self.dir}: no {split} row to train on")
+        elif self.opts.idle > 0 and self.role != "video_only":
             still = self.still_chunks(self.opts.idle)
             self.sample_rows = np.flatnonzero(~still if full is None else ~still & full)
             print(f"{source} ({split}): {100 * still.mean():.1f}% of rows start a near-still chunk with no gripper "
@@ -849,7 +892,7 @@ class V2Frames:
         reason is in $OPI_V2_FILTER_IGNORE), and with $OPI_V2_TRIM the idle ends of the rest are
         returned as {episode: (trim_start, trim_end)}."""
         self.filter_drops: dict[str, int] = {}
-        if self.video_only:                           # the rules read robot motion; only EgoDex's known wrong texts leave
+        if self.video_only or self.human_pose:        # the rules read robot motion; only EgoDex's known wrong texts leave
             keep = [self.source != "egodex" or not HUMAN_BAD_TEXT.search(t or "") for t in et["instruction"].to_pylist()]
             if not all(keep):
                 self.filter_drops["wrong_text"] = len(keep) - sum(keep)
@@ -988,6 +1031,55 @@ class V2Frames:
             still = (move < IDLE_POS * scale) & (rot < IDLE_ROT * scale) & (cmd < IDLE_POS * scale)
         return still & (grip < IDLE_GRIP)
 
+    def still_hands(self, scale: float = 1.0) -> np.ndarray:
+        """still_chunks for tracked hands: bool per row, no hand of the chunk that starts there leaves IDLE_HAND_CM
+        and IDLE_HAND_DEG times scale (in the world, so a turning head is no motion)."""
+        N, moved = len(self.ep), np.zeros((len(self.ep), 2), bool)
+        for h in (0, 1):
+            rows = np.flatnonzero(self.hands[:, h])
+            pos, R = self.wrist_pose[:, 7 * h: 7 * h + 3], H.rpy_to_matrix(np.radians(self.wrist_pose[:, 7 * h + 3: 7 * h + 6])).astype(np.float32)
+            for k in range(1, self.chunk_len + 1):
+                j = np.minimum(rows + k, N - 1)
+                turn = np.degrees(np.arccos(np.clip((np.einsum("nij,nij->n", R[j], R[rows]) - 1) / 2, -1, 1)))
+                moved[rows, h] |= (np.linalg.norm(pos[j] - pos[rows], axis=1) > IDLE_HAND_CM * scale) | (turn > IDLE_HAND_DEG * scale)
+        return ~moved.any(1)
+
+    def sample_tag(self, i: int) -> str:
+        """Row i's robot tag: its episode's, or for tracked hands the one that names the hands of its chunk."""
+        t = HAND_TAGS.get(tuple(bool(x) for x in self.hands[i])) if self.human_pose else None
+        return t or self.tag[int(self.ep[i])]
+
+    def sample_dim_mask(self, i: int) -> np.ndarray:
+        return self.dim_mask & np.repeat(self.hands[i], 7) if self.human_pose else self.dim_mask
+
+    def tags_of(self, episodes) -> list[str]:
+        """The robot tags of the samples of these episodes."""
+        if self.human_pose:
+            return sorted({HAND_TAGS[tuple(x)] for x in np.unique(self.hands[self.sample_rows], axis=0).tolist()})
+        return sorted({self.tag[int(e)] for e in episodes})
+
+    def shown_texts(self) -> list[str]:
+        """Every instruction a draw of these episodes can show (the module's shown_texts)."""
+        return shown_texts(self.instructions.values(), self.paraphrases, self.step_texts.values() if self.human_pose else ())
+
+    def step_at(self, i: int) -> str:
+        """The step text in force at row i ("" without one)."""
+        ep = int(self.ep[i])
+        rows = self.step_rows.get(ep) if self.human_pose else None
+        k = int(np.searchsorted(rows, self.stored_row[i], side="right")) - 1 if rows else -1
+        return (self.step_texts[ep][k] or "") if k >= 0 else ""
+
+    def human_text(self, i: int, draw) -> tuple[str, dict | None]:
+        """(instruction, reason) of a tracked-hands sample. With a step text at row i, half of the draws give the step
+        itself as the instruction; the other half give the task and the step as the text to write, the
+        "<subtask>" alone (subtask_only: there is no thinking or memory text to train). Without one, the task."""
+        task, step = self.instructions[int(self.ep[i])][0], self.step_at(i)
+        if not step:
+            return task, None
+        if draw is not None and np.random.default_rng((int(draw), STEP_STREAM)).random() < STEP_AS_TASK:
+            return step, None
+        return task, dict(role="task", subtask=step, subtask_only=True)
+
     def importance_keep(self, ratio: float):
         """FrameSkip (frame_importance.py): (bool per row, kept at ratio r within each episode as loaded, its
         last chunk's worth of rows never (importance_tail), number of episodes without scores, which keep
@@ -1061,6 +1153,13 @@ class V2Frames:
     def chunk(self, i: int):
         """The action chunk of sample i (normalised if the frames are) and its step mask."""
         s, L, r = int(self.row_start[i]), int(self.row_len[i]), int(self.frame[i])
+        if self.human_pose:                           # the wrists' poses at the next 8 rows, in row i's head frame
+            j = i + np.minimum(np.arange(1, self.chunk_len + 1), L - 1 - r)
+            state, a, hands = H.serve(self.wrist_pose, self.head, self.hand_ok, i, j)
+            n = self.norm_of.get(int(self.ep[i]))
+            a = n.action(a, state) if n is not None else a
+            ok = r + self.chunk_len < L and bool(hands.any())
+            return np.where(self.sample_dim_mask(i), a, 0).astype(np.float32), np.full(self.chunk_len, ok)
         idx = np.arange(r, r + self.chunk_len)
         mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon) & (not self.video_only)
         actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]
@@ -1074,14 +1173,20 @@ class V2Frames:
         norm = self.norm_of.get(ep)
         if norm is not None:
             state = norm.state(state)
-        state_mask = self.dim_mask.copy()
+        state_mask = self.sample_dim_mask(i).copy()
+        if self.human_pose:
+            state = np.where(state_mask, state, 0)
         p_drop = self.opts.dropout_for(self.source)
         if p_drop > 0 and draw is not None and np.random.default_rng((draw, 8181)).random() < p_drop:
             # state dropout (its own random stream): no state at all, and a mask that says so
             state, state_mask = np.zeros_like(self.state[i]), np.zeros_like(state_mask)
         rows, ok = self.past(i)
         texts = self.instructions[ep]
-        text = texts[0] if draw is None else self.reworded(texts[draw % len(texts)], draw)
+        reason = None
+        if self.human_pose:
+            text, reason = self.human_text(i, draw)
+        else:
+            text = texts[0] if draw is None else self.reworded(texts[draw % len(texts)], draw)
         return dict(
             image=self.image(i),
             past_images=np.stack([self.image(int(j)) for j in rows]),
@@ -1091,9 +1196,10 @@ class V2Frames:
             state_dim_mask=state_mask,
             actions=np.asarray(actions, np.float32),
             action_mask=mask,
-            action_dim_mask=self.dim_mask.copy(),
+            action_dim_mask=self.sample_dim_mask(i).copy(),
             instruction=text,
-            embodiment=self.tag[ep],
+            reason=reason,
+            embodiment=self.sample_tag(i),
             embodiment_id=self.embodiment_id,
             source=self.source,
             fps=self.fps[ep],
@@ -1202,7 +1308,7 @@ def coverage(f, episodes, codes_at, size: int, n: int = 64, seed: int = 0) -> di
     rows = np.random.default_rng((seed, 77)).integers(0, size, min(n, size))
     got = [codes_at(int(i)) for i in rows]
     ok = [c for c in got if c is not None and len(c) <= FAST_MAX]
-    return dict(tags=sorted({f.tag[int(e)] for e in episodes}), bc=f.role == "bc", share=len(ok) / max(len(got), 1),
+    return dict(tags=f.tags_of(episodes), bc=f.role in ("bc", HUMAN_POSE), share=len(ok) / max(len(got), 1),
                 n=len(got), codes_mean=float(np.mean([len(c) for c in ok])) if ok else 0.0)
 
 
@@ -1270,7 +1376,7 @@ class V2Source:
 
     def partner(self, k: int) -> int:
         f, i = self.f, self.row(k)
-        if f.video_only:                              # no value, so no TD pair: another random draw instead
+        if f.video_only or f.human_pose:              # no value, so no TD pair: another random draw instead
             return -1
         p = i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
         return int(self.pos_of[p]) if p >= 0 and self.rows is not None else p
@@ -1284,7 +1390,7 @@ class V2Source:
         import frame_importance as FI
         f = self.f
         if f.role != "bc" and f.source not in PRUNED_FAILURES:
-            return None, dict(pruned=False, why="video only" if f.video_only else "value only")
+            return None, dict(pruned=False, why="video only" if f.video_only else "human hands" if f.human_pose else "value only")
         keep, missing = f.importance_keep(ratio)
         if keep is None:
             return None, dict(pruned=False, why=f"no {FI.FILE}")
@@ -1301,7 +1407,7 @@ class V2Source:
     def codes_at(self, k: int):
         """FAST codes of sample k's chunk without reading any picture (the start-up coverage check)."""
         f, i = self.f, self.row(k)
-        return self._codes(f.chunk(i)[0], f.tag[int(f.ep[i])], f.dim_mask)
+        return self._codes(f.chunk(i)[0], f.sample_tag(i), f.sample_dim_mask(i))
 
     def fast_coverage(self, n: int = 64, seed: int = 0) -> dict:
         """Tags of this source and, over n rows drawn at random, the share whose chunk gets FAST codes
@@ -1321,15 +1427,20 @@ class V2Source:
                 w = f.wrist_image(i)
                 s["wrist_image"] = self.wrist_augment(w, draw) if self.wrist_augment is not None and draw is not None else w
         r, L = s["frame"], int(f.row_len[i])
-        prev = f.action[i - 1] if r > 0 else f.action[i]
+        prev = f.action[i - 1] if r > 0 and not f.human_pose else f.action[i]      # hands: the pose just reached, row i's
         codes = self._codes(s["actions"], s["embodiment"], s["action_dim_mask"])
         ep = int(s["episode"])
-        s.update(codes=codes, prev_action=f.norm_action(i, prev[None])[0].astype(np.float32), reason=None, index=k,
+        past = f.norm_action(i, prev[None])[0]
+        if f.human_pose:
+            past = np.where(s["action_dim_mask"], past, 0)          # a hidden hand stays hidden
+        s.update(codes=codes, prev_action=past.astype(np.float32), index=k,
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain=f.domain,
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
         if f.video_only:                              # no FAST codes, no value entry (action_mask is all False)
             s.update(codes=None, value=None)
+        if f.human_pose:                              # hands: the policy and video losses, never the value expert
+            s["value"] = None
         if f.match_group:
             s["value"]["match_group"] = f.match_group[ep]
         if f.value_only:
@@ -1396,7 +1507,7 @@ class V2Mix:
 
     def cooldown(self) -> "V2Mix":
         """The mix of the run's last phase, over the same sources: cooldown_weights of this mix's table (the
-        robots' shares of the demonstrations unchanged, the value pool at 4% and human video at 3%), with REASON_SHARE_COOLDOWN of the draws on reasoning."""
+        robots' shares of the demonstrations unchanged, the value pool at 4% and human video at 4.5%), with REASON_SHARE_COOLDOWN of the draws on reasoning."""
         w = cooldown_weights(self.table)
         if not any(k.endswith(REASON_SUFFIX) for k in self.table):
             w = with_reasoning(w, labelled_in(self.sources), reason_share(cooldown=True))
@@ -1494,8 +1605,8 @@ class V2Mix:
         for name, src in zip(self.names, self.sets):
             share = f"{100 * self.share[name]:.1f}% of draws"
             if hasattr(getattr(src, "base", src), "fast_coverage"):       # a ReasonView: as its base
-                c = src.fast_coverage(n) if src.fast is not None else dict(tags=sorted({src.f.tag[int(e)] for e in src.f.ep_start}),
-                                                                         bc=src.f.role == "bc", share=0.0, n=0, codes_mean=0.0)
+                c = src.fast_coverage(n) if src.fast is not None else dict(tags=src.f.tags_of(src.f.ep_start),
+                                                                         bc=src.f.role in ("bc", HUMAN_POSE), share=0.0, n=0, codes_mean=0.0)
                 if src.f.role == VIDEO_ONLY:
                     lines.append(f"FAST coverage {name} ({share}, video only): no actions, no codes")
                     continue
@@ -1579,7 +1690,7 @@ def group_of(name: str) -> str:
         return "?"
     role = SOURCES[name].role
     if role != "bc":
-        return HUMAN if role == "video_only" else VALUE_POOL
+        return HUMAN if role in (VIDEO_ONLY, HUMAN_POSE) else VALUE_POOL
     return {"widowx": "WidowX", "franka": "Franka", "google_robot": "Google", "so100": "SO-100/101",
             "so101": "SO-100/101"}.get(tag_of(name), "Bimanual")
 
@@ -2074,20 +2185,25 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
     w = weights or DEFAULT_MIX
     pools: dict[str, list] = {}                       # tag -> [(weight, chunk function, rows, width mask)]
     for name, src in SOURCES.items():
-        if src.kind == "bridge" or src.role != "bc" or not (root / name / "meta" / "stats.json").exists():
+        if src.kind == "bridge" or src.role not in ("bc", HUMAN_POSE) or not (root / name / "meta" / "stats.json").exists():
             continue                                  # failures do not shape the tokenizer
         try:
             fr = V2Frames(name, split, root=root, options=options)
         except ValueError:
             continue
-        tags = np.array([fr.tag[int(e)] for e in fr.ep])
+        if fr.video_only:                             # a store without its hand poses
+            continue
+        tags = np.array([fr.tag[int(e)] for e in fr.ep] if not fr.human_pose else
+                        [HAND_TAGS.get((bool(a), bool(b)), "") for a, b in fr.hands])
         sampled = np.ones(len(fr), bool)
         if fr.sample_rows is not None:                # OPI_V2_IDLE: the tokenizer sees what training sees
             sampled[:] = False
             sampled[fr.sample_rows] = True
         for tag in np.unique(tags):
             rows = np.flatnonzero((tags == tag) & sampled)
-            pools.setdefault((name, str(tag)) if by == "source" else str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.dim_mask, fr.fast_steps))
+            if not len(rows):
+                continue
+            pools.setdefault((name, str(tag)) if by == "source" else str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.sample_dim_mask(int(rows[0])), fr.fast_steps))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames

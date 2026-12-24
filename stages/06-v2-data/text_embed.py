@@ -23,7 +23,7 @@ For every store under $OPI_DATA/datasets/v2 that has instructions it writes
   <store>/meta/text_siglip2_base.npy       float32 [rows, 768], one row per text
   <store>/meta/text_siglip2_base.parquet   row, instruction
 The texts are every one the loader can show (v2_frames.shown_texts): all phrasings of all episodes, of every split,
-before any filter, and the Google robots' paraphrases. A store whose episodes have no instruction gets no file.
+before any filter, the Google robots' paraphrases, and the step texts of tracked human hands. A store whose episodes have no instruction gets no file.
 train.py (--vit-head-text) stops when a store with instructions lacks the files or a row, so run this again after an
 instruction changes (relabel_so100.py, a new packing, new paraphrases).
 
@@ -49,8 +49,10 @@ import v2_frames as F  # noqa: E402
 
 def store_texts(store: Path) -> list[str]:
     """Every text the loader can show for this store."""
-    return F.shown_texts(pq.read_table(store / "meta" / "episodes.parquet", columns=["instructions"])["instructions"].to_pylist(),
-                         F.load_paraphrases(store.name))
+    f = store / "meta" / "episodes.parquet"
+    t = pq.read_table(f, columns=[c for c in ("instructions", "subtasks") if c in pq.read_schema(f).names])
+    return F.shown_texts(t["instructions"].to_pylist(), F.load_paraphrases(store.name),
+                         t["subtasks"].to_pylist() if "subtasks" in t.column_names else ())
 
 
 def check_bridge(meta: Path, encode, n: int = 256) -> dict:

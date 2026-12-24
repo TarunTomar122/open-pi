@@ -35,7 +35,7 @@ import v2_gates as Gt  # noqa: E402  (the image, and view(): the links to every 
 
 DATA, RUNS, WORK = "/data", "/runs", "/opi"
 VENV, TRAIN = Gt.VENV, Gt.TRAIN
-FAST = f"{Gt.GATES}/derived/fast/v2-scale10-v1024"
+FAST = f"{Gt.GATES}/derived/fast/{Gt.FAST}"
 app = modal.App("open-pi-v2-preflight")
 data_ro = modal.Volume.from_name("opi-data", create_if_missing=False, version=2).read_only()
 runs_vol = modal.Volume.from_name("opi-runs", create_if_missing=False, version=2)

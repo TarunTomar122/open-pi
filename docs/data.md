@@ -851,7 +851,8 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | Weights of run v2 | to be decided | Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset: AgiBot World, EgoDex and EPIC-KITCHENS-100, in this table; SOAR states no data licence. |
 | EPIC-KITCHENS-100 (in the v2 mix since 24 Dec, as video only) | CC BY-NC 4.0 [the dataset's own page and annotation repository] | Private, raw and packed: credit, no commercial use. The packed copy stays on the packing volume. |
 | HoloAssist (in the v2 mix since 24 Dec, as video only) | CDLA-Permissive-2.0 [the project page] | Free to use, change and share, if the licence text goes with the data. Our packed copy is public, with the text in `meta/`; the raw videos are not kept. |
-| EgoDex (in the v2 mix since 24 Dec, as video only) | CC BY-NC-ND | Private, raw and packed; "ND" forbids sharing derived works. |
+| Human-1M open slice (in the v2 mix since 24 Dec, with hand poses) | CC BY 4.0 [the dataset card] | Free to use, change and share with credit. **Credit:** "PhysicalAI-Human-1M-100K" by NVIDIA, https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes we made: windows of 60 to 90 s picked from two of its vendors, pictures resized to 256 × 256 at 5 Hz, hand keypoints turned into wrist poses, task texts rewritten as orders. Our copy is private for now, for lack of space and because people can be seen in it. |
+| EgoDex (in the v2 mix since 24 Dec, with hand poses) | CC BY-NC-ND | Private, raw and packed; "ND" forbids sharing derived works. |
 
 The code in this repository is Apache-2.0 (decisions.md section 7). That licence covers our code only, not any data or weights it touches.
 
@@ -861,6 +862,7 @@ The code in this repository is Apache-2.0 (decisions.md section 7). That licence
 |---|---|---|
 | RoboArena (O1, optional) | `evaluator_name` is an email address; free-text feedback may contain names | On arrival, keep only the instruction, binary success, partial success, preference, duration and policy name. Run the email expression over every kept string and require zero hits. Keep the raw download in a folder readable only by its owner, outside any repository. |
 | RoboArena and DROID videos | Evaluators or operators may be visible | Never publish frames from them. Figures use Bridge or simulator frames only. |
+| Human-1M (v2) | People and workplaces are visible; the source blurs some faces. It has ids of people and scenes, no names | The ids are used to cap the hours per person and scene. Never publish frames from it. |
 | Bridge frames | People may be visible in a few frames (not audited) | Look at any frame before it goes into a figure. |
 | ECoT file paths | The original paths begin with a folder on the dataset authors' storage that includes a personal account name | Store and commit paths relative to the dataset's own root (starting at `bridge_data_v1/`, `bridge_data_v2/` and so on). |
 | Our own files | Cluster account names in home-folder paths and scheduler logs; access tokens; git author email | Use `$DATA_ROOT` and environment variables in configuration. Never commit logs, `.env` files or tokens. |
@@ -947,7 +949,7 @@ The stage-2b image-text mix (P12) stays in v2 unchanged; R39 to R42 add to it.
 
 ### 12c. The mix and the code it needs
 
-- **Weights** (decision changed on 24 Dec 2026): fixed shares by group, with no main robot: Franka 22%, Google robot 14%, WidowX 10%, SO-100/101 12%, two-arm robots 20%, human video without actions 10%, and a value pool of real failures and paired wins and failures 12%. The table is in stages/02-base-vla/V2.md, section 5f. In the last 12% of the steps the demonstrations rise from 78 to 93%, all by the same factor, with the value pool at 4% and human video at 3%. Before that date the plan was n^0.43 per task-robot pair with a guaranteed share for Bridge, and a last phase with most of the draws on Bridge and SOAR.
+- **Weights** (decision changed on 24 Dec 2026): fixed shares by group, with no main robot: Franka 21.15%, Google robot 13.46%, WidowX 9.62%, SO-100/101 11.54%, two-arm robots 19.23%, human video 15% (12 of it with tracked hands, 3 as video only), and a value pool of real failures and paired wins and failures 10%. The table is in stages/02-base-vla/V2.md, section 5f. In the last 12% of the steps the robot demonstrations rise from 75 to 91.5%, all by the same factor, with the value pool at 4% and human video at 4.5%. Before that date the plan was n^0.43 per task-robot pair with a guaranteed share for Bridge, and a last phase with most of the draws on Bridge and SOAR.
 - **Code:** action vectors padded to one width, with a mask; an embodiment tag; fixed camera slots (how many is open: DROID has three cameras); quantile normalisation per dataset (q01 and q99, as P6); chunks that span the same time on every robot, whatever its rate; and a FAST tokenizer that can be swapped per embodiment.
 - **Personal data:** DROID's `collector_id` and `building` fields are dropped on arrival (section 1d), and no frame from DROID or community datasets appears in a figure without a look first (section 9.2).
 

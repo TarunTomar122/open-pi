@@ -179,6 +179,71 @@ def video_only_stats(store: Path) -> dict:
     return stats
 
 
+HAND_ROWS = 240_000             # chunks sampled over all stores of tracked hands
+
+
+def human_pose_stats(root: Path, seed: int = 0) -> dict:
+    """The stats.json of every tracked-hands store under root (role human_pose), one set of numbers for all: they share
+    one robot tag, one pose converter and one FAST tokenizer, so a centimetre must be the same number everywhere.
+    Rows are drawn from the train episodes of each store by its share of the mix, only chunks with a tracked hand,
+    and each hand's numbers come from the chunks that hold it. States and targets are those hand_pose.serve
+    gives the loader."""
+    import hand_pose as H
+    from convert import relative_target
+    from sources import CHUNK, HUMAN_POSE
+    from v2_frames import DEFAULT_MIX
+    stores = {n: root / n for n, s in SOURCES.items() if s.role == HUMAN_POSE and H.meta_file(root / n, "info.json").exists()
+              and json.load(open(H.meta_file(root / n, "info.json"))).get("role") == HUMAN_POSE}
+    if not stores:
+        raise SystemExit(f"no store with hand poses under {root}")
+    rng, tot = np.random.default_rng(seed), sum(DEFAULT_MIX[n] for n in stores)
+    S, A, R, ok, rows_of = [], [], [], [], {}
+    slots, rot = arm_slots(H.POSE_MASK), ROTATIONS["human_hands"]
+    for name, store in stores.items():
+        eps = pq.read_table(store / "meta" / "episodes.parquet", columns=["episode", "shard", "split"]).to_pylist()
+        train = np.array([e["episode"] for e in eps if e["split"] == "train"])
+        shards = sorted({e["shard"] for e in eps})
+        want = int(np.ceil(HAND_ROWS * DEFAULT_MIX[name] / tot / len(shards)))
+        n = 0
+        for k in shards:
+            t = H.read_sidecar(store, k)
+            vec = lambda c, d: t[c].combine_chunks().flatten().to_numpy(zero_copy_only=False).reshape(len(t), d)
+            w, h, o, ep = vec("wrist", 14), vec("head", 6), vec("hand_ok", 2).astype(bool), t["episode"].to_numpy()
+            start = np.r_[0, np.flatnonzero(ep[1:] != ep[:-1]) + 1]
+            length = np.diff(np.r_[start, len(ep)])
+            first = np.repeat(start, length)
+            full = H.full_rows(o, first, first + np.repeat(length, length) - 1, CHUNK)
+            at = np.flatnonzero(full.any(1) & np.isin(ep, train))
+            for i in rng.permutation(at)[:want]:
+                s, a, hands = H.serve(w, h, o, int(i), i + np.arange(1, CHUNK + 1))
+                S.append(s), A.append(a), ok.append(hands)
+                R.append(relative_target(a[:, slots], s[slots], [slots.index(x) for x in rot]))
+            n += min(want, len(at))
+        rows_of[name] = n
+    S, A, R, ok = (np.stack(x) for x in (S, A, R, ok))
+    use = np.repeat(ok, 7, 1)
+
+    def by_slot(X, cols, masks):                      # each number from the rows whose hand is there
+        got = [describe(X[masks[:, c]][..., j].reshape(-1, 1)) for j, c in enumerate(cols)]
+        return {q: [g[q][0] for g in got] for q in got[0]}
+    e = dict(rows=len(S), state=by_slot(S, range(14), use), action=by_slot(A, range(14), use), state_center=[0.0] * 14)
+    rel = by_slot(R, slots, use)
+    angle = lambda x: float(np.degrees(circular_mean(np.radians(x))))
+    centre = [round(angle(S[use[:, c], c]), 1) for c in (3, 4, 5, 10, 11, 12)]
+    for name, store in stores.items():
+        atomic_write_json(H.meta_file(store, "info.json").with_name("stats.json"), dict(
+            source=name, role=HUMAN_POSE, from_split="train", pooled_over=rows_of, keys={name: e}, fallback={}, dim_mask=list(H.POSE_MASK),
+            state_angles=[], gripper_action="none", gripper_state="none", slot_names=POSE_SLOTS, angle_means=centre,
+            relative=dict(slots=slots, keys={name: dict(p01=rel["p01"], p99=rel["p99"])}, rotations=list(rot)),
+            normalise="both wrists in the levelled head frame of the chunk's first row, cm and degrees: states p01..p99 to -1..1, "
+                      "clipped; actions: target minus state (rotations R_state^T R_target), 'relative' p01..p99 to -1..1, clipped; "
+                      "gripper slots unused"))
+    print(f"tracked hands: {len(S):,} chunks ({rows_of}); mean angles {centre} (hand_pose.HAND_CENTER {H.HAND_CENTER.tolist()}); "
+          f"relative p01 {np.round(rel['p01'], 1).tolist()} p99 {np.round(rel['p99'], 1).tolist()}", flush=True)
+    return dict(rows=rows_of, angle_means=centre, rel_p01=rel["p01"], rel_p99=rel["p99"], state_p01=e["state"]["p01"], state_p99=e["state"]["p99"],
+                steep=[round(float((np.abs(S[use[:, c], c]) > 75).mean()), 4) for c in (4, 11)])
+
+
 def borrowed(store: Path, root: Path, data_root_dir: Path | None = None) -> dict | None:
     """The statistics of a value-only source taken from its sibling (sources.Source.stats_from), so its
     numbers are scaled exactly as the successes it is compared with: droid_fail uses droid's entry;
@@ -242,6 +307,9 @@ def main():
     if SOURCES[args.source].role == "video_only":
         video_only_stats(store)
         print(f"{args.source}: human video, no state or action to scale", flush=True)
+        return
+    if SOURCES[args.source].role == "human_pose":
+        human_pose_stats(root)
         return
     b = borrowed(store, root, Path(args.data_root).expanduser() if args.data_root else None)
     if b is not None:

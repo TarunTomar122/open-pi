@@ -2701,7 +2701,7 @@ def test_serve_calibration():
 
 # ---------- human video (stages/06-v2-data, role video_only) ----------
 def _with_human(fn):
-    """fn() with a small egodex store (human video) beside the smoke stores; it is removed afterwards."""
+    """fn() with a small holoassist store (human video) beside the smoke stores; it is removed afterwards."""
     smoke_data.make_v2_root(DATA)
     sys.path.insert(0, str(smoke_data.V2_DATA))
     import test_human_video as TH
@@ -2709,14 +2709,14 @@ def _with_human(fn):
     v2 = DATA / "datasets" / "v2"
     pic = lambda k, r: TF.jpeg(40 + (k * 37 + r * 11) % 170, 25, 5000 + k * 100 + r, size=256)
     zero = np.zeros((30, 7), np.float32)
-    shutil.rmtree(v2 / "egodex", ignore_errors=True)
+    shutil.rmtree(v2 / "holoassist", ignore_errors=True)
     try:
-        TH.human_store(v2, "egodex", [TF.episode(30, zero, zero, set_name="fold", text="fold the towel", robot="human_hand",
+        TH.human_store(v2, "holoassist", [TF.episode(30, zero, zero, set_name="fold", text="fold the towel", robot="human_hand",
                                                  frames=[pic(k, r) for r in range(30)], split="val" if k == 4 else "train")
                                       for k in range(5)])
         return fn()
     finally:
-        shutil.rmtree(v2 / "egodex", ignore_errors=True)
+        shutil.rmtree(v2 / "holoassist", ignore_errors=True)
 
 
 def test_human_video():
@@ -2728,15 +2728,15 @@ def test_human_video():
 
     def go():
         old = os.environ.get("OPI_V2_MIX")
-        os.environ["OPI_V2_MIX"] = "bridge=30,droid=30,fractal=10,so100_v1=20,egodex=10"
+        os.environ["OPI_V2_MIX"] = "bridge=30,droid=30,fractal=10,so100_v1=20,holoassist=10"
         try:
             mix = _v2_loader_mix()
         finally:
             os.environ.pop("OPI_V2_MIX") if old is None else os.environ.__setitem__("OPI_V2_MIX", old)
-        assert "egodex" in mix.names
+        assert "holoassist" in mix.names
         p, enc = prompter(), VE.VideoEncoder("tiny", "cpu", chunk=5)
         rows = lambda name, n: [mix.get(i) for i in _first_rows(mix, name, lambda r: r["video_valid"].all())[:n]]
-        human, robot = rows("egodex", 2), rows("droid", 2)
+        human, robot = rows("holoassist", 2), rows("droid", 2)
         ex = [W.v2_example(p, r, S_ALL, None) for r in human + robot]
         assert [e["video_offsets"].tolist() for e in ex] == [[3, 6]] * 2 + [[4, 8]] * 2
         text = p.tok.decode([t for t in ex[0]["ids"] if t != p.pad_id])
@@ -2788,13 +2788,59 @@ def test_human_video_run():
         shutil.rmtree(OUT / rid, ignore_errors=True)
         shutil.rmtree(OUT / "run-page" / "runs" / rid, ignore_errors=True)
         out = _v2_loader_run(["--steps", "6", "--val-every", "3"], rid,
-                             OPI_V2_MIX="bridge=20,droid=20,fractal=10,so100_v1=10,egodex=40")
-        assert "latents egodex (" in out and "FAST coverage egodex" in out, out[-3000:]
+                             OPI_V2_MIX="bridge=20,droid=20,fractal=10,so100_v1=10,holoassist=40")
+        assert "latents holoassist (" in out and "FAST coverage holoassist" in out, out[-3000:]
         met = metrics(OUT / "run-page", rid)
         assert np.isfinite(met[6]["loss"]["video"]) and np.isfinite(met[6]["loss"]["flow"])
         return dict(step6=met[6]["loss"])
     assert SLS
     return _with_human(go)
+
+
+# ---------- tracked human hands (stages/06-v2-data, role human_pose) ----------
+def test_human_hands():
+    """Human rows with wrist poses: the tag says which hands there are; the step is the instruction, or a written
+    <subtask> and nothing else, never cut; the task text has 48 tokens; the flow and ViT losses
+    count, a hidden hand does not, and there is no value loss."""
+    import tempfile
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import stats_v2
+    import test_human1m as TM
+    import v2_frames as F
+    from load_options import LoadOptions
+    s, p, out = dict(S_ALL, act_dim=32), prompter(), {}
+    with tempfile.TemporaryDirectory() as tmp:
+        TM.store(tmp)
+        stats_v2.human_pose_stats(Path(tmp))
+        src = F.V2Source(F.V2Frames("human1m_studio", "train", root=tmp, options=LoadOptions(idle=1.0)), video="zeros")
+        big = lambda x: dict(x, image=np.full((256, 256, 3), 90, np.uint8), past_images=np.full((W.N_PAST, 256, 256, 3), 90, np.uint8))
+        both, right = big(src.get(3)), big(src.get(15))
+    dec = lambda e: p.tok.decode([t for t in e["ids"] if t != p.pad_id])
+    r = dict(role="task", subtask="Pick up a cup", subtask_only=True)
+    for mode, want in (("full", "<subtask>pick up a cup</subtask>\n"), ("subtask", "<subtask>pick up a cup</subtask>\n"), ("none", "")):
+        e = W.v2_example(p, dict(both, reason=r), s, None, mode=mode)
+        assert p.tok.decode([t for t in e["reason_tgt"] if t >= 0]) == want, mode
+        assert "Robot: human two hands\n" in dec(e) and "<think>" not in dec(e) and "<effort>" not in dec(e)
+    assert "Robot: human right hand\n" in dec(W.v2_example(p, right, s, None))
+    n = lambda k: "pick " + "up " * k
+    for k, kept in ((30, True), (60, False)):
+        e = W.v2_example(p, dict(both, reason=dict(r, subtask=n(k))), s, None, mode="full")
+        got = p.tok.decode([t for t in e["reason_tgt"] if t >= 0])
+        assert got.endswith("</subtask>\n") if kept else got == "", (k, got)
+    long = dict(both, instruction=n(80), reason=None)
+    out["task_tokens"] = [len(W.v2_example(p, dict(long, embodiment=e), s, None)["ids"]) for e in ("human_hands", "yam")]
+    assert dec(W.v2_example(p, long, s, None)).count("up") == dec(W.v2_example(p, dict(long, embodiment="yam"), s, None)).count("up") + 16
+    m = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=s).eval()
+    junk = dict(right, actions=np.where(right["action_dim_mask"], right["actions"], 0.7))
+    with torch.no_grad():
+        o = {k: W.Trainer(m, s).robot_loss(W.collate([W.v2_example(p, x, s, None)]), torch.Generator().manual_seed(1), step=0,
+                                           video_gen=torch.Generator().manual_seed(3), teacher=None)
+             for k, x in (("both", both), ("right", right), ("junk", junk))}
+    out["flow_n"] = {k: float(v["flow_n"]) for k, v in o.items()}
+    assert set(out["flow_n"].values()) == {8.0}, out                # eight steps, averaged over the numbers that are there
+    assert all(float(v["vit_sum"]) > 0 and float(v["value_n"]) == 0 and np.isfinite(float(v["flow_sum"])) for v in o.values())
+    assert float(o["right"]["vit_sum"]) == float(o["junk"]["vit_sum"])      # a hidden hand's numbers count for nothing
+    return out
 
 
 # ---------- the actions read the clean current-frame latent (V2.md, section 5g) ----------
@@ -3578,7 +3624,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
-         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run,
+         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video,

@@ -40,7 +40,8 @@ def build_remote(sources: str) -> str:
         assert (Gt.store_dir(s) / "meta" / "episodes.parquet").exists(), s
         (root / "datasets" / "v2" / s).symlink_to(Gt.store_dir(s))
     (root / "datasets" / "bridge_jpeg").symlink_to(Path(Gt.BASE) / "datasets" / "bridge_jpeg")
-    report = Path(Gt.GATES) / "derived" / "reports" / "text_embed.json"
+    name = "text_embed" + (f"-{sources.replace(',', '-')}" if sources else "")      # some sources only: keep the full report
+    report = Path(Gt.GATES) / "derived" / "reports" / f"{name}.json"
     subprocess.run([sys.executable, "stages/06-v2-data/text_embed.py", "--data-root", str(root), "--weights", "/opt/siglip",
                     "--report", str(report), *(["--sources", sources] if sources else [])], cwd=REPO, check=True)
     vol.commit()
