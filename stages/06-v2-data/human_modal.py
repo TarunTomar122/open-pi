@@ -1,6 +1,6 @@
-"""Pack human video on Modal CPU containers, onto the volume only: the EgoDex slice (human_video.py; its licence
+"""Pack human video on Modal CPU containers, onto the volume: the EgoDex slice (human_video.py; its licence
 allows no public copy, and the private Hub quota has no room for it), EPIC-KITCHENS-100 (non-commercial: the same)
-and HoloAssist (both human_segments.py).
+and HoloAssist (both human_segments.py). HoloAssist alone also goes to a public repository (upload).
 
 Run from the repo root with MODAL_ENVIRONMENT set:
   modal run stages/06-v2-data/human_modal.py::plan --archives test --hours 0.5 --store egodex_pilot   # a pilot
@@ -15,6 +15,7 @@ EPIC-KITCHENS-100 and HoloAssist (`<source>_pilot` is a pilot store of any sourc
   modal run stages/06-v2-data/human_modal.py::plan_segments --store epic_kitchens --hours 0
   modal run stages/06-v2-data/human_modal.py::plan_segments --store holoassist --hours 65
   then shards, finish and latents as above, with --store <name>
+  modal run --detach stages/06-v2-data/human_modal.py::upload                 # holoassist to the Hub, with hf_backup.py
 Start a detached run with nohup and a log file, never inside a timeout. CPU containers only, each with a
 timeout; they stop when their work is done. The clips are read straight from Apple's archives by ranged
 requests and never stored.
@@ -42,9 +43,12 @@ image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "av==19.1.0", "h5py==3.16.0")
          .env({"PYTHONUNBUFFERED": "1"}))
 if modal.is_local():
+    hub_image = image.pip_install("huggingface_hub==2.8.0").env({"OPI_DATA": f"{DATA}/open-pi-data"})
     image = (image.add_local_dir(HERE, CODE, ignore=_skip)
              .add_local_file(HERE.parent / "00-set-the-table" / "data" / "common.py",
                              "/opt/opi/stages/00-set-the-table/data/common.py"))
+    hub_image = (hub_image.add_local_file(HERE.parent / "00-set-the-table" / "data" / "hf_backup.py", "/opt/opi/stages/00-set-the-table/data/hf_backup.py")
+                 .add_local_file(HERE.parents[1] / "tools" / "leak_patterns.txt", "/opt/opi/tools/leak_patterns.txt"))
     latent_image = (modal.Image.debian_slim(python_version="3.12")          # source_latent_stats.py's packages, torch for the CPU
                     .pip_install("torch==2.14.1", "torchvision==0.29.1", index_url="https://download.pytorch.org/whl/cpu")
                     .pip_install("transformers==4.57.6", "numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "scipy==1.18.1",
@@ -55,7 +59,7 @@ if modal.is_local():
                     .add_local_dir(HERE.parent / "01-noise-into-motion" / "policy", "/opt/opi/stages/01-noise-into-motion/policy", ignore=_skip)
                     .add_local_dir(HERE.parent / "00-set-the-table", "/opt/opi/stages/00-set-the-table", ignore=_skip))
 else:
-    latent_image = image
+    latent_image = hub_image = image
 
 
 def source_of(store: str) -> str:
@@ -204,6 +208,33 @@ def latents_remote(store: str, n: int):
                     "--n", str(n), "--device", "cpu", "--chunk", "4"], check=True, env={**os.environ, "OMP_NUM_THREADS": "8"})
     vol.commit()
     return json.load(open(f"{ROOT}/{store}/meta/latent_stats.json"))
+
+
+@app.function(image=hub_image, volumes={DATA: vol}, cpu=2.0, memory=8192, timeout=3 * 3600,
+              secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
+def upload_remote() -> str:
+    """The holoassist store to its public repository with hf_backup.py sync, which scans it for leaks first and
+    compares every file's size at the end."""
+    import subprocess
+    import urllib.request
+    patterns = os.environ.get("OPI_PRIVATE_PATTERNS_TEXT", "").strip()
+    if not patterns:
+        raise RuntimeError("no private patterns in the opi-private secret: nothing may be pushed")
+    Path("/tmp/patterns.txt").write_text(patterns + "\n")
+    text = urllib.request.urlopen("https://raw.githubusercontent.com/spdx/license-list-data/main/text/CDLA-Permissive-2.0.txt", timeout=60).read()
+    if b"makes available the text of this agreement" not in text:
+        raise RuntimeError("that is not the CDLA-Permissive-2.0 text")
+    (Path(ROOT) / "holoassist" / "meta" / "LICENSE-CDLA-Permissive-2.0.txt").write_bytes(text)
+    vol.commit()
+    p = subprocess.run([sys.executable, "/opt/opi/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", "v2-holoassist"],
+                       capture_output=True, text=True, env={**os.environ, "OPI_LEAK_PATTERNS": "/tmp/patterns.txt"})
+    print(p.stdout, p.stderr[-2000:], flush=True)
+    return p.stdout[-1500:]
+
+
+@app.local_entrypoint()
+def upload():
+    print(upload_remote.remote())
 
 
 @app.local_entrypoint()
