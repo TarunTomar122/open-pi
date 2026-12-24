@@ -209,6 +209,7 @@ def test_rates():
     u = [dict(src_episode=i, length=900, instructions=["t"], data="d", video="v", t0=0.0, wrist=[], fps=f) for i, f in enumerate((30.0, 90.0))]
     assert [(x["fps"], x["step"], x["n_rows"]) for x in B.make_units("fineart", u)] == [(30.0, 6, 150), (90.0, 18, 50)]
     assert Y.segments([0.0, 4.0], ["a", "b"], 900, 90.0, 18)[0] == [0, 20] == Y.segments([0.0, 4.0], ["a", "b"], 300)[0]
+    assert B.shown("fineart", [0, 18], 90.0) == [4, 18] and B.shown("fineart", [0, 6]) == [1, 6] and B.shown("agibot", [0, 3]) == [0, 3]
     lab = lambda peak, gap, move, **kw: {**dict(texts=["x"], finite=True, rows=900, step=[peak] * 14, end_gap=gap, end_motion=move), **kw}
     p = B.fineart_problem
     assert p(lab(0.02, 1.8, 0.0), 900, 30.0) and p(lab(0.02, 0.2, 0.3), 900, 30.0)

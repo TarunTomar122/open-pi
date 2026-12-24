@@ -193,8 +193,11 @@ def pick_fineart(eps: list[dict], cap: float = HOURS_PER_TASK) -> list[dict]:
     out = []
     for es in by.values():
         es = sorted(es, key=lambda e: e["episode_index"])
-        h = sum(e["length"] / e["fps"] for e in es) / 3600
-        out += es if h <= cap else [es[i] for i in yam.even(len(es), max(1, round(len(es) * cap / h)))]
+        hours = lambda x: sum(e["length"] / e["fps"] for e in x) / 3600
+        k = min(len(es), max(1, round(len(es) * cap / hours(es))))
+        while k > 1 and hours([es[i] for i in yam.even(len(es), k)]) > cap + 0.05:      # it drew long episodes
+            k -= 1
+        out += [es[i] for i in yam.even(len(es), k)]
     return sorted(out, key=lambda e: e["episode_index"])
 
 
@@ -278,10 +281,11 @@ def numbers(name: str, t, step: int):
     return convert.aloha(*x, step) if name == "fineart" else convert.agibot(*x, step)
 
 
-def shown(name: str, frames) -> list[int]:
+def shown(name: str, frames, fps: float = 30.0) -> list[int]:
     """The video frames to show for these grid frames. The first frame of FineART's videos is black, on nearly every
-    episode and camera, so its second one (1/30 s later) stands for it."""
-    return [1 if name == "fineart" and f == 0 else int(f) for f in frames]
+    episode and camera, so its second one (1/30 s later) stands for it; at 90 Hz up to three are, so the fifth."""
+    first = 4 if fps > 60 else 1
+    return [first if name == "fineart" and f == 0 else int(f) for f in frames]
 
 
 def pack_episode(job):
@@ -295,7 +299,7 @@ def pack_episode(job):
             raise ValueError(f"{len(t)} rows, the episode list says {u['length']}")
         state, action = numbers(name, t, u["step"])
         frames = convert.grid(u["length"], u["step"])
-        imgs, short = yam.decode(f"{u['root']}/{u['video']}", u["t0"], u["length"], u["fps"], shown(name, frames), IMAGE_SIZE)
+        imgs, short = yam.decode(f"{u['root']}/{u['video']}", u["t0"], u["length"], u["fps"], shown(name, frames, u["fps"]), IMAGE_SIZE)
         if name == "fineart" and len(imgs) >= 50:
             now, third = sync(imgs, state)
             if third > 0.45 and third > now + 0.3:
@@ -312,7 +316,7 @@ def wrist_episode(job):
     name, u, rows, frames = job
     try:
         half = (IMAGE_SIZE // 2, IMAGE_SIZE)
-        left, right = (yam.decode(f"{u['root']}/{v}", t0, u["length"], u["fps"], shown(name, frames), half)[0] for v, t0 in u["wrist"])
+        left, right = (yam.decode(f"{u['root']}/{v}", t0, u["length"], u["fps"], shown(name, frames, u["fps"]), half)[0] for v, t0 in u["wrist"])
         jpegs, std = pack_v2.encode_frames([np.concatenate(p, 1) for p in zip(left, right)])
     except Exception as e:
         return u["episode"], [], [0, 0], f"{type(e).__name__}: {str(e)[:120]}"
