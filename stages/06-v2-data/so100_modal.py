@@ -584,9 +584,9 @@ Part of the data of [open-π1](https://github.com/TarunTomar122/open-pi), our at
 - `datasets/v2/so100_v3/meta/`: the episode table, layout and normalisation statistics (one entry per set).
 - `derived/v2-quality/`: the episodes our filters leave out, with the reason, and the shoulder calibration verdict of every SO-100 set.
 
-The store holds every episode. The filters and the text check act when the loader reads it, so you can choose your own.
+The store holds every episode that could be decoded. The filters and the text check act when the loader reads it, so you can choose your own.
 
-**Instructions.** `instruction` in `meta/episodes.parquet` is Ai2's per-episode relabel where it covers a set, and the uploader's own text otherwise (`label_source`; the first text stays in `instruction_orig`). We then asked a vision model (Qwen 3.5 397B) about up to 5 episodes of every set: does the text fit what the arm does? The column "Text" has its answer: `ok`, `loose` (wrong object or place, or too vague), `wrong`, or `unclear`. These are machine answers.
+**Instructions.** `instruction` in `meta/episodes.parquet` is Ai2's per-episode relabel where it covers a set, and the uploader's own text otherwise (`label_source`; the first text stays in `instruction_orig`). We then asked a vision model (Qwen 3.5 397B) about up to 5 episodes of every set: does the text fit what the arm does? The column "Text" has its answer: `ok`, `loose` (wrong object or place, or too vague), `wrong`, or `unclear`. These are machine answers; we looked at every set it called wrong and corrected 15 of those 31. `unclear` marks three sets whose scene camera turned out to sit on the gripper.
 
 ## How we built it
 
