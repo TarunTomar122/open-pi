@@ -382,9 +382,14 @@ class ActionExpert(nn.Module):
         the padding holds never changes the other rows; the padded rows still look at the rest.
 
         video (stage 3): a dict from VideoParts.tokens(): the video tokens, their positions and
-        their adaptive-RMSNorm conditioning. They go after the action tokens. Action tokens never
-        look at them, so the action velocity does not depend on them; they look at the prefix,
-        the action tokens and each other. Then the return value is (velocity, extras), with the
+        their adaptive-RMSNorm conditioning. They go after the action tokens and look at the prefix,
+        the action tokens and each other. Action tokens never look at a noisy (future) token.
+        video["n_clean"] = 0: nor at the clean current-frame tokens, so the action velocity does not
+        depend on any video token. video["n_clean"] = 64 (--action-latent, V2.md section 5g): the
+        first 64 video rows are the clean current frame, and the action tokens read them, except in
+        samples whose video["clean_ok"] [B] is False (no latent). The clean rows then read only the
+        prefix and each other: if they read the noisy rows, the future would reach the actions
+        through them from the second layer on. Then the return value is (velocity, extras), with the
         video rows' final hidden states and the residual stream of the video rows after the
         layers named in video["keep"]. video["stop_after"] ends the pass early (the self-flow
         teacher needs only its first layers)."""
@@ -400,11 +405,19 @@ class ActionExpert(nn.Module):
         cos, sin = rope(x, pos)
         T = x.shape[1]
         # True = may look. Action tokens see the LM prefix (never FAST tokens or padding) and
-        # every action token (bidirectional), never a video token. Video tokens see the prefix,
-        # the action tokens and every video token.
+        # every action token (bidirectional), never a video token (but the clean ones, below). Video
+        # tokens see the prefix, the action tokens and every video token.
         own = torch.ones(T, T, dtype=torch.bool, device=x.device)
         own[:A, A:] = False
+        C = (video or {}).get("n_clean", 0)
+        if C:
+            own[:A, A:A + C] = True          # actions -> the clean current frame
+            own[A:A + C, :A] = False         # the clean frame -> neither the actions
+            own[A:A + C, A + C:] = False     # nor a noisy frame (no two-step route to the actions)
         own = own.expand(B, 1, T, T)
+        if C and video.get("clean_ok") is not None:      # a sample without a latent: its zeros stay hidden
+            own = own.clone()
+            own[:, :, :A, A:A + C] &= video["clean_ok"].to(own.device, torch.bool)[:, None, None, None]
         if act_keys is not None:
             cols = torch.cat([act_keys.to(x.device, torch.bool), act_keys.new_ones(B, T - A, dtype=torch.bool)], 1)
             own = own & cols[:, None, None, :]
@@ -481,8 +494,12 @@ class VideoParts(nn.Module):
                   (z - mean) / std, so they have unit scale like the noise.
     """
 
-    def __init__(self, width, n_layers, context=True, action_adarms=False, shift=3.0, mask_ratio=0.1):
+    def __init__(self, width, n_layers, context=True, action_adarms=False, shift=3.0, mask_ratio=0.1,
+                 action_latent=False):
         super().__init__()
+        if action_latent and not context:
+            raise ValueError("action_latent needs the clean current-frame tokens (not --no-video-context)")
+        self.action_latent = bool(action_latent)      # the action tokens read the clean tokens (V2.md, section 5g)
         self.width, self.n_layers = width, n_layers
         self.context, self.action_adarms, self.shift, self.mask_ratio = context, action_adarms, shift, mask_ratio
         self.student_layer, self.teacher_layer = max(1, round(0.3 * n_layers)), max(1, round(0.7 * n_layers))
@@ -510,12 +527,13 @@ class VideoParts(nn.Module):
         sh = (1,) * (z.dim() - 3) + (LAT_C, 1, 1)
         return (z.float() - self.lat_mean.view(sh)) / self.lat_std.view(sh)
 
-    def tokens(self, z_ctx, z_noisy, tau_seg, seg, act_pos, keep=(), stop_after=None, offsets=None):
+    def tokens(self, z_ctx, z_noisy, tau_seg, seg, act_pos, keep=(), stop_after=None, offsets=None, clean_ok=None):
         """The video part of the expert's sequence.
         z_ctx [B, 16, 32, 32] the clean current frame (or None); z_noisy [B, F, 16, 32, 32];
         tau_seg [B, 4] the time of each segment; seg [B, rows] the segment of each modulated row
         (the action rows first if action_adarms, then the video rows); act_pos [B, chunk];
-        offsets [B, F] each target frame's steps after now (None: VIDEO_OFFSETS for every sample)."""
+        offsets [B, F] each target frame's steps after now (None: VIDEO_OFFSETS for every sample);
+        clean_ok [B] (action_latent only) False where z_ctx is a placeholder the actions must not read."""
         B = act_pos.shape[0]
         p = act_pos[:, :1]                     # = p + 1, the position of action 0
         xs, pos = [], []
@@ -552,6 +570,8 @@ class VideoParts(nn.Module):
             return apply
 
         out = dict(x=x, pos=pos, mod=mod, keep=tuple(keep))
+        if self.action_latent and z_ctx is not None:
+            out.update(n_clean=N_PER_FRAME, clean_ok=clean_ok)
         if stop_after is not None:
             out["stop_after"] = stop_after
         return out
@@ -639,8 +659,14 @@ class VLA(nn.Module):
         # sharded layers on every rank, or the ranks wait on each other for ever. With video parts,
         # every sample then runs the video tokens (and the self-flow teacher), with the video terms
         # of samples without latents weighted 0 (flow_terms). The action terms are unchanged: the
-        # action tokens never see the video tokens.
+        # action tokens never see a noisy video token, and with action_latent they read the clean
+        # tokens on either path.
         self.uniform_video = False
+        # action_latent only. latent_encoder: the frozen video_encoder.VideoEncoder that makes the clean
+        # latent of a batch that still holds frames (v2.clean_ready); not a module, so no parameter of it
+        # is the model's. skip_clean_latent: run time without the latent (sim_server.py --clean-latent skip).
+        self.latent_encoder = None
+        self.skip_clean_latent = False
         self.video = None
         self.v2 = None
         # v2 pads actions and state to a shared size; v1 keeps Bridge's 7 (the same shapes, so the
@@ -769,7 +795,7 @@ class VLA(nn.Module):
         predicts the future latents: video_sum / video_n, its split by action noise level
         (video_bin_sum / video_bin_n), and with a teacher and self_flow the self-flow term
         (selfflow_sum, over the same video_n). The action terms come out the same as without video:
-        the action tokens never see the video tokens, and the video draws use video_gen."""
+        the action tokens never see the (noisy) video tokens, and the video draws use video_gen."""
         feats = self.vision_features(b["image"], train_vision)
         emb = self.lm_inputs(b, img=self.projector(feats))
         h, kv = self.lm(emb, b["attn"], b["pos"], capture=True)
@@ -845,9 +871,13 @@ class VLA(nn.Module):
 
     def action_velocity(self, ctx, x_tau, tau, b):
         """The action expert's velocity with no video tokens (plain 2b, or the action rows' adaptive
-        norms alone with --action-adarms). A v2 batch zeroes the padded action numbers of the input,
-        so they never reach the robot's own numbers."""
+        norms alone with --action-adarms), or with --action-latent the clean current-frame tokens
+        alone: never a noisy token, so nothing of the future is needed or denoised. A v2 batch zeroes
+        the padded action numbers of the input, so they never reach the robot's own numbers."""
         x_tau = mask_dims(x_tau, b)
+        if self.clean_route():
+            return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.clean_inputs(tau, b),
+                               act_keys=b.get("action_valid"))[0]
         if self.video is not None and self.video.action_adarms:
             return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b),
                                act_keys=b.get("action_valid"))[0]
@@ -866,6 +896,28 @@ class VLA(nn.Module):
         if teacher is not None:
             vl["selfflow_sum"] = self.self_flow(teacher, kv, b, vd, tau, x_tau, extra)
         return v, vl
+
+    # -- the clean current-frame latent as an input of the actions (--action-latent; V2.md, section 5g)
+    def clean_route(self) -> bool:
+        return self.video is not None and self.video.action_latent and not self.skip_clean_latent
+
+    @staticmethod
+    def clean_ok(b):
+        """[B] which samples hold a real current-frame latent: has_clean (v2_example), else has_video."""
+        return b["has_clean"] if "has_clean" in b else b["has_video"]
+
+    def clean_inputs(self, tau, b):
+        """The expert's video rows when only the clean current frame is there: b["latents"][:, 0], the
+        frozen encoder's latent of the current picture. Targets behind it, if any, are not read."""
+        if "video_frames" in b or "latents" not in b:
+            raise RuntimeError("the actions of this model read the current frame's latent (--action-latent), and this "
+                               "batch has none: run v2.clean_ready on it first, or set skip_clean_latent")
+        B, A = b["act_pos"].shape
+        z = self.video.normalise(b["latents"][:, 0])
+        rows = [torch.full((B, A), SEG_ACTION, dtype=torch.long, device=tau.device)] if self.video.action_adarms else []
+        rows.append(torch.full((B, N_PER_FRAME), SEG_CONTEXT, dtype=torch.long, device=tau.device))
+        tau_seg = torch.stack([tau, tau.new_zeros(B), tau, tau], 1)       # the last two segments have no row
+        return self.video.tokens(z, None, tau_seg, torch.cat(rows, 1), b["act_pos"], clean_ok=self.clean_ok(b))
 
     # -- stage 3: the video part of the expert's pass
     def action_mods(self, tau, b):
@@ -909,7 +961,8 @@ class VLA(nn.Module):
             rows.append(torch.full((B, N_PER_FRAME), SEG_CONTEXT, dtype=torch.long, device=tau_a.device))
         rows.append(torch.where(second, SEG_S, SEG_T).long())
         return parts.tokens(vd["ctx"], vd["x_noisy"] if x_noisy is None else x_noisy, tau_seg, torch.cat(rows, 1),
-                            b["act_pos"], keep=keep, stop_after=stop_after, offsets=b.get("video_offsets"))
+                            b["act_pos"], keep=keep, stop_after=stop_after, offsets=b.get("video_offsets"),
+                            clean_ok=self.clean_ok(b) if parts.action_latent else None)
 
     def video_target_rows(self, h, vd):
         """The rows of the predicted frames (not the clean context frame)."""
@@ -1025,13 +1078,13 @@ class _Velocity:
         self.vla, self.b = vla, b
 
     def velocity(self, ctx, x, tau):
-        """No video tokens at run time (pi-1, section 3.3)."""
+        """No noisy video tokens at run time (pi-1, section 3.3)."""
         return self.vla.action_velocity(ctx, x, tau, self.b)
 
 
 KIND_TEXT, KIND_IMAGE, KIND_STATE, KIND_FAST, KIND_PAD = 0, 1, 2, 3, 4
 _ROW_KEYS = ("state", "act_pos", "latents", "has_video", "pos", "read_mask", "actions", "action_mask", "action_dim_mask",
-             "action_valid", "video_valid", "video_offsets")
+             "action_valid", "video_valid", "video_offsets", "has_clean")
 
 
 def video_tokens(b) -> float:
@@ -1270,7 +1323,8 @@ def video_settings(a):
     if not a.get("video"):
         return None
     return dict(context=not a.get("no_video_context", False), action_adarms=bool(a.get("action_adarms", False)),
-                shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1))
+                shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1),
+                action_latent=bool(a.get("action_latent")))      # missing (before 24 Dec): the actions read no latent
 
 
 def projector_of(a) -> str:

@@ -64,6 +64,8 @@ Tests:
                   the v2 flags
   human video     role video_only rows (stage 06): a video loss and no action or value loss, alone and in a
                   batch with robot rows; train.py with them in the mix
+  action latent   (V2.md, section 5g) the actions read the clean current-frame latent and nothing noisy
+                  or future, bit for bit; which samples have one; the policy server without the denoiser
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
 from __future__ import annotations
@@ -1117,7 +1119,7 @@ def test_v2_old_behaviour():
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
-               "--cooldown-frac", "0"]
+               "--cooldown-frac", "0", "--action-latent", "0"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -2183,8 +2185,8 @@ def test_wrist_off_identical():
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
         out = {}
-        for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0"]),
-                                   ("on", HERE, ["--wrist", "1"])):
+        for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0"]),
+                                   ("on", HERE, ["--wrist", "1", "--action-latent", "0"])):
             rid = f"wristoff-{which}"
             o, page = tmp / "out" / rid, tmp / "page"
             txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
@@ -2594,6 +2596,287 @@ def test_human_video_run():
     return _with_human(go)
 
 
+# ---------- the actions read the clean current-frame latent (V2.md, section 5g) ----------
+S_LAT = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
+                                  pad_mask=1, action_latent=1))
+
+
+def latent_model(adarms=False, s=None):
+    """A tiny float32 model with the route open and its zero-initialised video parts awake, so that a
+    leak through the adaptive norms or the video rows would show."""
+    m = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=s or S_LAT,
+                video=V.video_settings(dict(video=True, action_latent=1, action_adarms=adarms))).eval()
+    g = torch.Generator().manual_seed(9)
+    with torch.no_grad():
+        for t in (m.video.time_proj[-1].weight, m.video.video_out.weight, m.video.offsets, m.video.final_offset):
+            t.normal_(0, 0.05, generator=g)
+        m.video.video_in.weight.normal_(0, 0.1, generator=g)
+    return wake(m)
+
+
+def latent_rows():
+    """Raw Bridge samples: two with cached latents (targets inside; t + 10 past the end, so padded action
+    steps too) and one outside the latent cache."""
+    from common import Paths
+    from latents import LatentCache
+    src = source(fps=5)
+    src.latents = LatentCache(paths=Paths(DATA))
+    f = src.f
+    c = np.isin(f.ep, src.latents.episodes("train"))
+    left = f.row_len - 1 - f.frame
+    pick = [np.flatnonzero(c & (left >= 10))[0], np.flatnonzero(c & (left < 5))[0], np.flatnonzero(~c)[0]]
+    return [src.get(int(i)) for i in pick]
+
+
+def _ctx(m, b):
+    _, img = W.image_tokens(m, b, False)
+    _, kv = m.lm(W.lm_inputs(m, b, img, torch.zeros(len(b["ids"]))), b["attn"], b["pos"], capture=True)
+    return m.expert.context(kv, b["pos"], b["read_mask"], m.lm.rope), kv
+
+
+@torch.no_grad()
+def test_action_latent_mask():
+    """The route and its limits, float32 on the CPU, in the training pass with every video part awake
+    (with and without --action-adarms): another clean current-frame latent changes that sample's
+    actions and no other's; other future latents, video noise, video times or target offsets leave
+    every action bit-identical (no leak through the clean rows either: they too are bit-identical);
+    other actions leave the clean rows and the LM's prefix bit-identical; padded steps' content
+    (--pad-mask) still reaches no real action; a sample without a latent ignores its placeholder. The
+    pass without noisy tokens (run time) gives the training pass's actions."""
+    p, raws = prompter(), latent_rows()
+    b = W.collate([W.v2_example(p, r, S_LAT, None) for r in raws])
+    assert b["has_clean"].tolist() == [True, True, False] and not bool(b["action_valid"][1].all())
+    worst = 0.0
+    for adarms in (False, True):
+        m = latent_model(adarms)
+        ctx, _ = _ctx(m, b)
+        g = torch.Generator().manual_seed(1)
+        x = torch.randn(b["actions"].shape, generator=g)
+        tau = torch.tensor([0.3, 0.6, 0.9])
+        N = V.N_PER_FRAME
+
+        def run(bb=b, x=x, seed=3, **over):
+            vd = {**m.video_draws(bb, torch.Generator().manual_seed(seed), dual=True), **over}
+            v, ex = m.expert(ctx, V.mask_dims(x, bb), tau, bb["state"], bb["act_pos"], m.lm.rope,
+                             video=m.video_inputs(bb, vd, tau), act_keys=bb["action_valid"])
+            return v, ex["video_h"]
+        v0, h0 = run()
+        # nothing noisy or future reaches the actions or the clean rows
+        lat = b["latents"].clone()
+        lat[:, 1:] = torch.randn(lat[:, 1:].shape, generator=g) * 3
+        huge = m.video_draws(b, torch.Generator().manual_seed(3), dual=True)["x_noisy"] * 1e3
+        for name, (v, h) in dict(future=run(dict(b, latents=lat)), noise_and_times=run(seed=8), huge=run(x_noisy=huge),
+                                 offsets=run(dict(b, video_offsets=torch.tensor([[2, 7]] * 3)))).items():
+            assert torch.equal(v, v0), name
+            assert torch.equal(h[:, :N], h0[:, :N]), name
+            assert not torch.equal(h[:, N:], h0[:, N:]), name           # the change did reach the noisy rows
+        # the clean latent does, in its own sample; a sample without one ignores the placeholder
+        for r in range(3):
+            lat = b["latents"].clone()
+            lat[r, 0] += torch.randn(lat[r, 0].shape, generator=g)
+            v, _ = run(dict(b, latents=lat))
+            changed = [float((v[k] - v0[k]).abs().max()) for k in range(3)]
+            assert all((c > 1e-4) if (k == r and r < 2) else c == 0 for k, c in enumerate(changed)), (r, changed)
+        # the actions reach the noisy rows, never the clean ones
+        v, h = run(x=x + 1)
+        assert torch.equal(h[:, :N], h0[:, :N]) and not torch.equal(h[:, N:], h0[:, N:]) and not torch.equal(v, v0)
+        # padded steps
+        pad = ~b["action_valid"]
+        v, h = run(x=torch.where(pad[..., None], x + 5, x))
+        assert torch.equal(v[~pad], v0[~pad]) and torch.equal(h, h0) and not torch.equal(v[pad], v0[pad])
+        # run time: the clean tokens alone
+        alone = m.action_velocity(ctx, x, tau, b)
+        worst = max(worst, float((alone - v0).abs().max()))
+        plain = latent_model(adarms)
+        plain.skip_clean_latent = True
+        skipped = plain.action_velocity(ctx, x, tau, b)
+        assert torch.allclose(skipped[2], v0[2], atol=1e-5) and not torch.allclose(skipped[0], v0[0], atol=1e-4)
+    assert worst < 1e-5, worst
+    # the LM's prefix reads neither actions nor latents
+    m = latent_model()
+    b2 = dict(b, actions=b["actions"] + 1, latents=b["latents"] * 2,
+              fast_code=torch.where(b["fast_code"] >= 0, (b["fast_code"] + 7) % 1000, b["fast_code"]))
+    (_, k1), (_, k2) = _ctx(m, b), _ctx(m, b2)
+    rm = b["read_mask"]
+    assert all(torch.equal(x1[rm], x2[rm]) for q1, q2 in zip(k1, k2) for x1, x2 in zip(q1, q2))
+    # the route closed is the model of before: no action reads the clean latent
+    old = V.build(LM, "2b", weights="random", tiny=True, seed=0, video=V.video_settings(dict(video=True)), v2=S_ALL).eval()
+    ctx, _ = _ctx(old, b)
+    t = torch.full((3,), 0.5)
+    f = lambda bb: old.expert(ctx, b["actions"], t, b["state"], b["act_pos"], old.lm.rope, act_keys=b["action_valid"],
+                              video=old.video_inputs(bb, old.video_draws(bb, torch.Generator().manual_seed(3)), t))[0]
+    assert torch.equal(f(b), f(dict(b, latents=b["latents"] + 1)))
+    return dict(train_vs_run_time=worst)
+
+
+def test_action_latent_batches():
+    """Where the clean latent comes from. A policy sample whose video target is dropped still gets its
+    current frame encoded (has_clean True, has_video False, no video loss); a wrong-instruction
+    negative does not; the vision-gradient check's slice (head) hides latents it did not encode; a
+    batch still holding frames is refused; the flow loss trains the clean tokens' input; the flow
+    loss is the same whether samples without latents run the noisy tokens (several GPUs) or not; and
+    train.py's flag (on under --recipe v2, off elsewhere, refused without what it needs or on a
+    resume with another value)."""
+    import train as T
+    import video_encoder as VE
+    p, raws = prompter(), latent_rows()
+    r = {k: v for k, v in raws[0].items() if k not in ("latents", "has_clean")}
+    g = np.random.default_rng(0)
+    r.update(video_frames=g.integers(0, 256, (3, 256, 256, 3), dtype=np.uint8), has_video=False,
+             video_valid=np.array([True, False]))
+    neg = W.wrong_instruction(r, "put the spoon in the pot")
+    b = W.collate([W.v2_example(p, x, S_LAT, None) for x in (raws[0], r, neg)])
+    assert b["has_clean"].tolist() == [True, True, False] and b["has_video"].tolist() == [True, False, False]
+    assert b["video_rows"].tolist() == [1]
+    off = W.collate([W.v2_example(p, x, S_ALL, None) for x in (raws[0], r, neg)])
+    assert "has_clean" not in off and "video_frames" not in off             # the route closed: as before
+    assert W.head(b, 2)["has_clean"].tolist() == [True, False] and b["has_clean"].tolist() == [True, True, False]
+    m = latent_model()
+    enc = VE.VideoEncoder("tiny", "cpu")
+    for bad, needle in ((lambda: W.clean_ready(m, b), "latent_encoder"),
+                        (lambda: W.Trainer(m, S_LAT).policy_loss(b, torch.Generator().manual_seed(1)), "clean_ready")):
+        try:
+            bad()
+            raise AssertionError("a batch without its clean latents went through")
+        except RuntimeError as e:
+            assert needle in str(e), e
+    m.latent_encoder = enc
+    be = W.clean_ready(m, b)
+    assert be["latents"][1, 0].any() and not be["latents"][2].any() and torch.equal(be["latents"][0], b["latents"][0])
+    assert not any("latent_encoder" in k for k in m.state_dict()) and W.clean_ready(m, be) is be
+    out = {}
+    for uni in (False, True):
+        m.uniform_video = uni
+        m.zero_grad()
+        o = W.Trainer(m, S_LAT).robot_loss(be, torch.Generator().manual_seed(1), step=0,
+                                           video_gen=torch.Generator().manual_seed(3))
+        o["flow_sum"].backward()
+        out[uni] = float(o["flow_sum"].detach())
+        assert o["video_n"] == V.video_tokens(be) and float(m.video.video_in.weight.grad.abs().sum()) > 0
+        assert float(m.video.video_out.weight.grad.abs().sum() if m.video.video_out.weight.grad is not None else 0) == 0
+    assert abs(out[True] / out[False] - 1) < 1e-5, out
+    base = ["--stage", "2b", "--init", "none"]
+    v2 = base + ["--recipe", "v2"]
+    assert [T.parse_args(x).action_latent for x in (base, base + ["--video"], v2, v2 + ["--no-video"], v2 + ["--no-video-context"],
+                                                    v2 + ["--v2-data", "a:b"], v2 + ["--v2-data", "a:b", "--video-all", "0"],
+                                                    v2 + ["--action-latent", "0"])] == [0, 0, 1, 0, 0, 1, 0, 0]
+    import contextlib
+    import io
+    for x in (base + ["--video"], v2 + ["--no-video"], v2 + ["--v2-data", "a:b", "--video-all", "0"]):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                T.parse_args(x + ["--action-latent", "1"])
+            raise AssertionError(f"took {x}")
+        except SystemExit:
+            pass
+    a = T.parse_args(v2)
+    was = dict(vars(a))
+    T.check_resume_args(a, was)
+    was.pop("action_latent")
+    try:
+        T.check_resume_args(a, was)
+        raise AssertionError("resumed a run without the route with it on")
+    except SystemExit as e:
+        assert "action_latent" in str(e)
+    return dict(flow=out)
+
+
+def test_serve_action_latent():
+    """Inference: the chunk comes from the current picture alone. With every part of the video denoiser
+    broken (its draws, its pass, its output layer), v2.act_plan still acts, for one and several
+    candidates and with guidance; another picture for the encoder alone changes the chunk; the chunk is
+    the one a training sample with the same frame gives. sim_server.py follows the checkpoint by
+    default (the encoder it trained with, the whole frame also when --center-crop crops the policy's
+    view, a store's own latent statistics), --clean-latent skip serves without an encoder, a v1
+    checkpoint refuses the flag, and a checkpoint without the route is served as before."""
+    import sim_server as SS
+    import video_encoder as VE
+    m = latent_model()
+    enc = VE.VideoEncoder("tiny", "cpu")
+    m.latent_encoder = enc
+
+    def boom(*a, **k):
+        raise RuntimeError("the video denoiser ran")
+    m.video_draws = m.video_pass = m.video.video_out.forward = boom
+    p = prompter()
+    raw = {k: v for k, v in latent_rows()[0].items() if k not in ("latents", "has_video", "has_clean", "video_valid")}
+    raw.update(reason=None, value=None, action_mask=np.ones(V.CHUNK, bool))
+    nz = torch.randn(3, V.CHUNK, 32, generator=torch.Generator().manual_seed(0))
+    kw = dict(q=1.0, steps=3)
+    one = W.act_plan(m, p, raw, S_LAT, noise=nz[:1], **kw)["actions"]
+    assert enc.frames == 1                                               # the current frame, and no other
+    three = W.act_plan(m, p, raw, S_LAT, noise=nz, cfg=2.0, **kw)
+    assert enc.frames == 2 and three["chunks"].shape[0] == 3
+    assert torch.allclose(W.act(m, p, raw, S_LAT, q=1.0, noise=nz[:1], steps=3)[0][:, :7], one[:, :7], atol=1e-5)
+    other = np.random.default_rng(1).integers(0, 256, raw["image"].shape, dtype=np.uint8)
+    moved = W.act_plan(m, p, dict(raw, video_frames=other[None], has_video=False), S_LAT, noise=nz[:1], **kw)["actions"]
+    assert float((moved - one).abs().max()) > 1e-4
+    train = dict(raw, video_frames=np.stack([raw["image"], other, other]), has_video=True)        # a training sample
+    assert torch.allclose(W.act_plan(m, p, train, S_LAT, noise=nz[:1], **kw)["actions"], one, atol=1e-6)
+    m.skip_clean_latent = True
+    skip = W.act_plan(m, p, raw, S_LAT, noise=nz[:1], **kw)["actions"]
+    assert float((skip - one).abs().max()) > 1e-4
+    # the policy server
+    tmp = Path(tempfile.mkdtemp(prefix="opi-latserve-"))
+    try:
+        path = tmp / "final.pt"
+        args = dict(SS.RANDOM_V2, lm=LM, stage="2b", tiny=True, video=True, action_latent=1, video_encoder="auto",
+                    latent_stats="per_source", latent_stats_used={})
+        sd = m.state_dict()
+        torch.save(dict(model=sd, args=args, step=1), path)
+        from loader import BridgeFrames
+        st = BridgeFrames("train", root=DATA, normalise=False)[int(raw["index"])]["state"]
+        n7 = nz[0, :, :7].numpy()
+        call = lambda pol: pol.act_v2(raw["image"], st, raw["instruction"], n7, raw["past_images"], raw["past_valid"])["chunk_norm"]
+        pol = _policy(path)
+        assert pol.info["v2"]["clean_latent"] == "read" and pol.vla.clean_route()
+        full = pol.noises(n7)[:1]
+        m.skip_clean_latent = False
+        want = lambda **k: W.act_plan(m, p, dict(raw, **k), S_LAT, noise=full, q=1.0, steps=4)["actions"][:, :7].numpy()
+        assert np.allclose(call(pol), want(), atol=1e-5)
+        crop = _policy(path, center_crop=0.8)
+        cv = lambda f: SS.center_crop(f, 0.8)
+        assert np.allclose(call(crop), want(image=cv(raw["image"]), past_images=np.stack([cv(f) for f in raw["past_images"]]),
+                                            video_frames=raw["image"][None], has_video=False), atol=1e-5)
+        sk = _policy(path, clean_latent="skip")
+        assert sk.info["v2"]["clean_latent"] == "skipped" and sk.vla.latent_encoder is None
+        m.skip_clean_latent = True
+        assert np.allclose(call(sk), want(), atol=1e-5) and not np.allclose(call(sk), call(pol), atol=1e-4)
+        assert _client_module().v2_tag(sk.info["v2"]) == "-nolatent" and _client_module().v2_tag(pol.info["v2"]) == ""
+        # a robot's store: its own statistics, checked against the run's
+        import types
+        store = tmp / "droid"
+        (store / "meta").mkdir(parents=True)
+        mean, std = np.full(V.LAT_C, 0.3), np.full(V.LAT_C, 2.0)
+        (store / "meta" / VE.STATS_FILE).write_text(json.dumps(dict(mean=mean.tolist(), std=std.tolist())))
+        pol.norm, bridge = SS.RobotNorm.__new__(SS.RobotNorm), pol.norm
+        ns = types.SimpleNamespace(data_root=None, robot_store=str(store))
+        pol.info["latent"]["latent_stats_used"] = {"droid": VE.stats_hash(mean, std)}
+        pol.setup_latent(ns, "auto")
+        assert np.allclose(pol.latent_stats, np.stack([mean, std]))
+        pol.info["latent"]["latent_stats_used"] = {"droid": "0" * 12}
+        for f in (lambda: pol.setup_latent(ns, "auto"), lambda: (store / "meta" / VE.STATS_FILE).unlink() or pol.setup_latent(ns, "auto")):
+            try:
+                f()
+                raise AssertionError("took other latent statistics, or none")
+            except SystemExit:
+                pass
+        # closed route; v1
+        torch.save(dict(model=sd, args=dict(args, action_latent=0), step=1), path)
+        old = _policy(path)
+        assert old.info["v2"]["clean_latent"] == "none" and old.vla.latent_encoder is None and np.isfinite(call(old)).all()
+        v1 = V.build(LM, "2b", weights="random", tiny=True, seed=0)
+        torch.save(dict(model=v1.state_dict(), args=dict(lm=LM, stage="2b", tiny=True), step=0), path)
+        try:
+            _policy(path, clean_latent="skip")
+            raise AssertionError("v1 took --clean-latent")
+        except SystemExit as e:
+            assert "run-v2" in str(e)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(latent_moves_chunk=float((moved - one).abs().max()))
+
+
 # ---------- sizes ----------
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
@@ -2620,6 +2903,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
          test_wrist_off_identical, test_wrist_loader_run, test_human_video, test_human_video_run,
+         test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_v1_unchanged]
 
 
