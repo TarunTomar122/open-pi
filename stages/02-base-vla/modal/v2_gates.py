@@ -82,6 +82,7 @@ image = (
                   f"--extra-index-url {TORCH_INDEX} --index-strategy unsafe-best-match",
                   f"{VENV} -c 'import torch, numpy, transformers, diffusers'")
     .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages", ignore=_code_ignore)
+    .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", ignore=_code_ignore)
 )
 hub_image = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub==2.8.0").env(
     {"HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONUNBUFFERED": "1"})
@@ -105,6 +106,7 @@ def view() -> dict:
     for d in (Path(BASE) / "datasets").iterdir():
         if d.name != "v2":
             link(d, root / "datasets" / d.name)
+    link(Path(BASE) / "raw", root / "raw")         # the Wan VAE's and the models' files
     for sub in ("v2-quality", "fast", "reports"):
         (Path(GATES) / "derived" / sub).mkdir(parents=True, exist_ok=True)
     for base in (GATES, BASE):                    # ours first
@@ -239,17 +241,18 @@ def fast(by_source: int = 5000):
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=4.0, memory=65536, timeout=2 * 3600, single_use_containers=True)
-def hours_remote() -> str:
+def hours_remote(sources: str) -> str:
     e = view()
-    rc, text = sh([VENV, "stages/06-v2-data/hours.py", "--data", f"{ROOT}/datasets/v2", "--out", f"{GATES}/derived/reports/hours.json"],
+    rc, text = sh([VENV, "stages/06-v2-data/hours.py", "--data", f"{ROOT}/datasets/v2", "--out", f"{GATES}/derived/reports/hours{'-part' if sources else ''}.json",
+                   *(["--sources", sources] if sources else [])],
                   e, "hours")
     vol.commit()
     return "\n".join(x for x in text.splitlines() if re.search(r"^(source|=|\w+ +([\d,]+ +[\d.]+|not packed|\())", x)) + f"\nexit {rc}"
 
 
 @app.local_entrypoint()
-def hours():
-    print(hours_remote.remote())
+def hours(sources: str = ""):
+    print(hours_remote.remote(sources))
 
 
 # ---------- gate 4: train.py --smoke on the full recipe ----------

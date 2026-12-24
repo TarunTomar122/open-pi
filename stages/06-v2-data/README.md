@@ -70,6 +70,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
 | `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
+| `hours.py` | the hours of every source by group of the mix, packed and as the loader serves them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
 | `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `test_bimanual.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; the eighth: FineART and AgiBot; all but the first on synthetic data), and the check against the model side's own code |
 
@@ -215,12 +216,15 @@ The order on the box: the quality lists (above), `smoke_fixes.py`, `fast_refit.p
 
 ### Launch checklist (on the training machine)
 
+Steps 2 to 5 were done on 24 December on the full stores, and their files can be copied from the Modal volume ([modal/V2_GATES.md](../02-base-vla/modal/V2_GATES.md): results, hours and paths). Do them again only if a store or a loader option changes.
+
 1. Copy the packed stores to `$OPI_DATA/datasets/v2`. `robocolosseum_yam` needs `yam_molmoact` beside it, whose statistics it borrows. Two stores are on the Modal volume only, since they are not public and the private Hugging Face space is near its cap: pull `agibot` (about 275 GB) from `open-pi-data/derived/bimanual/agibot/stage` and `epic_kitchens` (25 GB) from `open-pi-data/datasets/v2/epic_kitchens`.
 2. Copy `derived/v2-quality/so100_calib.json` and `derived/v2-quality/filter/so100_v3.csv` from the public `open-pi-v2-so100-v3` repository (`so100_modal.py` puts them there) to the same paths under `$OPI_DATA`. This calibration file covers `so100_v1`, `_v2` and `_v3` and **replaces the old one**: with the old file every `so100_v3` set counts as unknown and is not turned over. ArmnetBench needs no file.
 3. Run `filter_v2.py` again with this code for every other source, then `smoke_fixes.py`. Lists made before the two-arm spike rule ("Two arms" above) are out of date for the two-arm sources: they throw out good fast motions.
 4. Refit FAST (`fast_refit.py`) with every source of the final mix there, `yam_abc`, `yam_molmoact`, `fineart` and `agibot` included. Chunks of more than 48 codes are left out of the FAST loss, so check that their share stays small for every robot. A tokenizer fitted before a source joined, or before ArmnetBench's shoulder_lift was turned over, is out of date.
-5. Decide on `yam_abc`'s unlabelled episodes: 369 of its 899 hours have no mistake labels, so their mistakes are trained on. They are used by default; `OPI_V2_UNLABELLED=0` drops them.
-6. Start `train.py`. The launch guard prints each source's real share and stops if a missing store pushes another too far up.
+5. Make every source's latent statistics (`source_latent_stats.py`): `train.py` stops when a store's `meta/latent_stats.json` is missing, and most stores on the Hub do not have it.
+6. Decide on `yam_abc`'s unlabelled episodes: 369 of its 899 hours have no mistake labels, so their mistakes are trained on. They are used by default; `OPI_V2_UNLABELLED=0` drops them.
+7. Start `train.py` with `--v2-data v2_frames:source`, `--fast-dir`, `--reasoning-parquet` and `--wrist 1`. The launch guard prints each source's real share and stops if a missing store pushes another too far up.
 
 After training: turn AgiBot predictions back into poses with `convert.absolute_target`, never by adding angles.
 
