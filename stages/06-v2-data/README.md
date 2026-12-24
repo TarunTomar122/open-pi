@@ -34,12 +34,12 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `convert.py` | each robot's state and action into the shared 7 slots on the 5 Hz grid |
 | `pack_v2.py` | decodes each source once into JPEG shards (256 × 256, quality 90) and Parquet tables |
 | `stats_v2.py` | per-source statistics (per set for the community data) |
-| `v2_frames.py` | `V2Frames` (like v1's `BridgeFrames`), `V2Source` (V2.md's `get` and `partner`), `V2Mix` (the weighted robot mix), `source` and `source_finish` for `train.py --v2-data`, and `chunks` for `fast_refit.py` |
+| `v2_frames.py` | `V2Frames` (like v1's `BridgeFrames`), `V2Source` (V2.md's `get` and `partner`), `V2Mix` (the weighted robot mix), `source` for `train.py --v2-data` (`source_cooldown` is the cool-down's mix from the first step, for tests), and `chunks` for `fast_refit.py` |
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
-| `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable and off by default (below) |
+| `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters are on by default, the rest off (below) |
 | `so100_calib.py` | per community set, whether shoulder_lift counts the other way (LeRobot's newer calibration): a verdict file for `OPI_V2_SO100_CALIB` |
 | `tier1.py` | the Tier-1 sets' rules: which episodes pack, their instructions (F1, F2, M2) and conversions; pack_v2.py calls it |
 | `roboarena.py` | RoboArena's failures: the stripped index (R1), safe unpickling of its NPZ (R2), resumable fetch, packing |
@@ -51,6 +51,8 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `frame_importance.py` | FrameSkip's per-frame scores (action change, visual-action coherence, progress, gripper) in one CPU pass, written to each store's `meta/frame_importance.parquet` for `train.py --frame-importance` (stage 2's V2.md, section 5d); `--estimate N` times the pass for N rows |
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
+| `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
+| `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
 | `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, both on synthetic data), and the check against the model side's own code |
 
@@ -90,14 +92,43 @@ wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the 
 ```
 OPI_DATA=... PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks   # once, with the run's OPI_V2_* options set
 PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py --stage 2b --recipe v2 ... --v2-data v2_frames:source --fast-dir <refit folder>
-PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py ... --v2-data v2_frames:source_finish --fast-dir <refit folder>     # about 80% Bridge
 ```
 
-`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. With the failure stores present, `source` and `source_finish` add them at 6% each (2% each when finishing); `OPI_V2_FAILURES=off` leaves them out. `bridge_ivy` takes 2 points of Bridge's 30% (5.3 of 80% when finishing), about two thirds of Bridge's own draws per row; to switch it off, give its share back to `bridge` in `v2_frames.DEFAULT_MIX` and `FINISH_MIX`, or name a mix without it in `OPI_V2_MIX`. With `--reasoning`, every source with labels in `$OPI_V2_REASON_DIR` (default `<data root>/derived/reason-v2`, `<source>/label-off/reasoning.parquet`, written by `stages/00-set-the-table/data/reason_v2.py`) and Bridge with `--reasoning-parquet` get a view of their labelled rows, `<source>+reason`, that takes `OPI_V2_REASON_SHARE` (default 0.25) of the draws, split by robot as `v2_frames.REASON_MIX` says (35% WidowX, 35% Franka, 20% Google robot, 10% SO-100/101); the plain sources then carry no reasoning. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its folder with `--fast-dir` and every robot it knows gets codes. train.py stops at start if a behaviour-cloning source would get none, or if the refit's `tokenizers.json` says `all_pass: false`; it logs every source's coverage either way.
+`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. The default mix is balanced across robots (Franka 29.25%, Google robot 22%, WidowX 16%, SO-100/101 14.75%, YAM 6%, value-only failures and SOAR 12%; the table is in stages/02-base-vla/V2.md, section 5f). A store that is missing is skipped with a loud warning and the others share its weight. `OPI_V2_FAILURES=off` leaves the value-only sources out. In the last 12% of the steps (`train.py --cooldown-frac`) the same loader moves to the cool-down mix by itself: failures at 4%, reasoning at 35%. To switch `bridge_ivy` off, give its 2% back to `bridge` in `v2_frames.DEFAULT_MIX`, or name a mix without it in `OPI_V2_MIX`. With `--reasoning`, every source with labels in `$OPI_V2_REASON_DIR` (default `<data root>/derived/reason-v2`, `<source>/label-off/reasoning.parquet`, written by `stages/00-set-the-table/data/reason_v2.py`) and Bridge with `--reasoning-parquet` get a view of their labelled rows, `<source>+reason`, that takes `OPI_V2_REASON_SHARE` (default 0.25) of the draws, split by robot as `v2_frames.REASON_MIX` says (35% WidowX, 35% Franka, 20% Google robot, 10% SO-100/101) and taken out of the source's own share, at most 75% of it; the plain sources then carry no reasoning. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its folder with `--fast-dir` and every robot it knows gets codes. train.py stops at start if a behaviour-cloning source would get none, or if the refit's `tokenizers.json` says `all_pass: false`; it logs every source's coverage either way.
+
+## Quality filters
+
+Six filters are on without setting anything (`load_options.py`). train.py stops at start if one is off, if its file is missing, or if a list does not cover every episode of a store.
+
+| Filter | Variable (default) |
+|---|---|
+| broken, blank and badly labelled episodes | `OPI_V2_FILTER` (`<data root>/derived/v2-quality/filter`) |
+| idle starts and ends cut | `OPI_V2_TRIM` (on; the trims are in the filter's lists) |
+| near-still chunks not drawn | `OPI_V2_IDLE` (1; behaviour-cloning sources only) |
+| SO-100 calibration: flipped sets turned over, unsure sets out | `OPI_V2_SO100_CALIB` (`<data root>/derived/v2-quality/so100_calib.json`) |
+| SO-100 sets whose text does not fit the video | `OPI_V2_SO100_SETS` (`ivy`) |
+| unusable SO-100 instructions | `OPI_V2_LABELS` (`drop`) |
+
+Set a variable to `off` to turn its filter off. train.py then starts only with `OPI_V2_RESEARCH_UNFILTERED=1`, which prints every problem in a banner; use it for research, never for the main run.
+
+Two of them need files made from the packed stores, on the CPU. Make them again whenever a store is added or packed again:
+
+```
+uv run stages/06-v2-data/so100_calib.py --data $OPI_DATA/datasets/v2 --out $OPI_DATA/derived/v2-quality/so100_calib.json
+uv run stages/06-v2-data/filter_v2.py --data $OPI_DATA/datasets/v2 --out $OPI_DATA/derived/v2-quality/filter --workers 2
+uv run stages/06-v2-data/frame_importance.py --sources all --workers 8        # FrameSkip's scores, for --frame-importance
+uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir <refit folder>]
+```
+
+Then run `fast_refit.py --chunks v2_frames:chunks` once. It reads the filtered data, since it uses the same defaults; a tokenizer fitted before 24 December saw the unfiltered chunks.
+
+RoboArena's deny list (`roboarena_done.csv`) is always applied and has no switch.
+
+**SOAR's `info.json`.** A `soar` store packed before 24 December says `"domain": "real"`. The loader reads it as `soar_paired` and warns; change the field to `"soar_paired"` in the store's `meta/info.json` (nothing needs packing again).
 
 ## Load-time fixes
 
-Fixes that change what the stores serve without packing them again (`load_options.py`). Every one is off unless its variable is set, so a run without them reads the stores as before.
+Fixes that change what the stores serve without packing them again (`load_options.py`). The quality filters above are on by default; every other one is off unless its variable is set.
 
 | Variable | What it does |
 |---|---|
@@ -108,18 +139,13 @@ Fixes that change what the stores serve without packing them again (`load_option
 | `OPI_V2_SO100_RELATIVE=1` | SO-100 arm targets as target minus the chunk's first state (gripper absolute), scaled with statistics computed at load time |
 | `OPI_V2_STATE_DROPOUT=p` | in training draws the state is zeroed and its mask cleared with probability p (or `so100_v1=0.2,...` per source) |
 | `OPI_V2_IDLE=1` | behaviour-cloning sources: samples whose chunk is near still and whose gripper does not change are not drawn |
-| `OPI_V2_SO100_SETS=ivy` | the per-set text check of `so100_v1` and `so100_v2`: 26 sets with a wrong text and 10 unclear ones leave, 48 with a loose text get half the draws per row, and the sets whose default text ("grasp a lego block and put it in the bin") fits the video are no longer dropped for it (`label_template`). Without it the loader prints a warning |
+| `OPI_V2_SO100_SETS=ivy` | the per-set text check of `so100_v1` and `so100_v2`: 26 sets with a wrong text and 10 unclear ones leave, 48 with a loose text get half the draws per row, and the sets whose default text ("grasp a lego block and put it in the bin") fits the video are no longer dropped for it (`label_template`). With `off` the loader prints a warning |
+| `OPI_V2_PARAPHRASES=off` or `<json>` | the Google instructions' paraphrases (default: `paraphrase/google_paraphrases.json`, in 30% of Fractal's and BC-Z's training draws; a missing file or instruction keeps the original); the value task and typical time follow the original |
 | `OPI_V2_VIDEO_SECONDS=0.8,1.6`, `OPI_V2_VIDEO_PAST_END=drop`, `OPI_V2_FUTURE_IMAGES=1` | video targets in seconds (default 1, 2), no video on a sample whose target falls past the episode's end (Bridge and, with `--video-all 1`, every source), and the target frames themselves |
 
 In a run with video, train.py's `--video-all 1` (on under `--recipe v2`) makes every source here carry its video targets as frames (`video_frames`: the current frame and the targets, not augmented), which the model side encodes with the frozen Wan VAE on each GPU in the step (stages/02-base-vla/V2.md, section 5c); Bridge keeps its latent cache. `--video-all 0` gives the earlier zeros with `has_video` False.
 
-The order on the box: `so100_calib.py` and `filter_v2.py` (both read the stores only), then set the variables, `smoke_fixes.py`, `fast_refit.py --chunks v2_frames:chunks` once with the same variables, and train with `--fast-dir`:
-
-```
-uv run stages/06-v2-data/so100_calib.py --data $OPI_DATA/datasets/v2 --out <folder>/so100_calib.json
-uv run stages/06-v2-data/filter_v2.py --data $OPI_DATA/datasets/v2 --out <folder>/filter --workers 2
-uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir <refit folder>]
-```
+The order on the box: the quality lists (above), `smoke_fixes.py`, `fast_refit.py` once with the same variables as the run, then train with `--fast-dir`.
 
 ## Tier-1 sets
 
@@ -132,7 +158,7 @@ Added on 23 December (`tier1.py`, `roboarena.py`; licences in `sources.py`, read
 - **RoboArena** (`roboarena_fail`, DROID's platform at 15 Hz): rollouts the evaluator scored `binary_success` 0, value only, with droid's statistics and ranked with droid, like `droid_fail`. The left exterior camera, else the right (per episode in the table). The episode table keeps the policy name, partial success, preference and duration. Its instructions are typed by the evaluator, unlike DROID's crowdsourced ones (the D2 concern), and every one is a policy rollout while every DROID success is teleoperated: check `auroc` with and without it before it trains V for real.
 - **SO-100/101 relabels** (`relabel_so100.py`): Ai2's per-episode instructions replace the community sets' own wherever a set's annotation lists exactly its episodes and the relabel is usable; the original stays as a second phrasing when it is usable too, and in `instruction_orig`. Run `filter_v2.py` on `so100_v1` and `so100_v2` again afterwards: the `label_*` drops shrink.
 
-New sources get no draws until the mix names them (`OPI_V2_MIX`, or `DEFAULT_MIX` and `FAILURE_MIX` in `v2_frames.py`).
+New sources get no draws until the mix names them (`OPI_V2_MIX`, or `DEFAULT_MIX` in `v2_frames.py`).
 
 ## Wrist sidecars
 
