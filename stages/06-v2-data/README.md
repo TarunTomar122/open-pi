@@ -18,6 +18,9 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `hydra` | Franka (`franka`; split `franka_hydra`) | `IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`, camera `image` | MIT | 1.9 GB | see "Tier-1 sets" |
 | `armnetbench`, `armnetbench_fail` | SO-101 (`so101`) | `armnet/armnetbench_v01_lerobot_so101`, camera `front`: wins, and failures (value only) | Apache-2.0 | 17.4 GB | see "Tier-1 sets" |
 | `roboarena_fail` | Franka on DROID's platform (`franka`; split `franka_droid`), value only | `RoboArena/DataDump_07-17-2026`, binary_success 0, left exterior camera (else right) | MIT | about 6 GB | see "Tier-1 sets" |
+| `robocolosseum_franka` | Franka on DROID's platform (`franka`; split `franka_droid`), value only, wins and failures in pairs | `RoboColosseum/RoboColosseum-25K`, open track, left exterior camera | Apache-2.0 | about 73 GB of its files | 15.5 GB with the wrist views |
+| `robocolosseum_yam` | two YAM arms (`yam`; split `yam_molmoact`), value only, wins and failures in pairs | the same, top camera | Apache-2.0 | about 112 GB of its files | 5.9 GB with the wrist views |
+| `roboarena_paired` | Franka on DROID's platform (`franka`; split `franka_droid`), value only, wins and failures in pairs; replaces `roboarena_fail` | `RoboArena/DataDump_07-17-2026`, left exterior camera (else right) | MIT | about 4 GB | 10.4 GB with the wrist views |
 
 The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../../docs/pilots/2026-12-21-real-failures.md)) feed the value expert and low-quality policy steps only: they are never positive demonstrations, never shape the FAST tokenizer, and borrow their statistics (`droid_fail` from `droid`, `soar_fail` from v1's Bridge) so V cannot tell a failure by its scaling. DROID's failures carry almost no instruction, so `droid_task_map.py` recovers the task the operator typed from DROID's raw metadata; only free text becomes an instruction. SOAR has no stated data licence: we record its attribution (`sources.SOAR_ATTRIBUTION`) and never redistribute it (`redistribute=False`; the HF backup skips it).
 
@@ -51,10 +54,11 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `frame_importance.py` | FrameSkip's per-frame scores (action change, visual-action coherence, progress, gripper) in one CPU pass, written to each store's `meta/frame_importance.parquet` for `train.py --frame-importance` (stage 2's V2.md, section 5d); `--estimate N` times the pass for N rows |
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
+| `paired.py`, `paired_modal.py` | the paired value stores ("Paired rollouts"): which rollouts, how a win gets its failure, the packing of one, and the check of a finished store; and the CPU containers that pack and upload them |
 | `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, both on synthetic data), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_paired.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: the paired stores, all on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -159,6 +163,10 @@ Added on 23 December (`tier1.py`, `roboarena.py`; licences in `sources.py`, read
 - **SO-100/101 relabels** (`relabel_so100.py`): Ai2's per-episode instructions replace the community sets' own wherever a set's annotation lists exactly its episodes and the relabel is usable; the original stays as a second phrasing when it is usable too, and in `instruction_orig`. Run `filter_v2.py` on `so100_v1` and `so100_v2` again afterwards: the `label_*` drops shrink.
 
 New sources get no draws until the mix names them (`OPI_V2_MIX`, or `MIX_GROUPS` in `v2_frames.py`).
+
+## Paired rollouts
+
+`robocolosseum_franka`, `robocolosseum_yam` and `roboarena_paired` hold one win and one failure of the same scene, for the value expert only ([the note](../../docs/pilots/2026-12-24-paired-rollouts.md): numbers, pairing, shortcuts, checks). Each is a balance domain of its own at 50/50. `paired_modal.py` packs them on CPU containers; `fetch_v2.sh` and `pack_v2.py` do not. Copy the finished stores from `open-pi-v2-robocolosseum` and `open-pi-v2-roboarena-paired`, then run `filter_v2.py --sources robocolosseum_franka,robocolosseum_yam,roboarena_paired` like for every store. The YAM store has 14 slots, so it needs the two-arm loader.
 
 ## Wrist sidecars
 
