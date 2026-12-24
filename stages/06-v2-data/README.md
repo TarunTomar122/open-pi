@@ -11,6 +11,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `taco_play` | Franka (`franka`) | `IPEC-COMMUNITY/taco_play_lerobot` | CC BY 4.0 | 0.8 GB | about 1.5 GB |
 | `droid` | Franka (`franka`) | `lerobot/droid_1.0.1`, one camera | CC BY 4.0 | 167.5 GB | about 145 GB |
 | `so100_v1`, `_v2`, `_v3` | SO-100 / SO-101 (`so100`, `so101`) | `HuggingFaceVLA/community_dataset_v1`, `_v2`, `_v3`, the sets of `so100_manifest.csv` marked `keep` | apache-2.0 per set | 58.5, 60.6, 226.5 GB | about 11, 13, 35 GB |
+| `yam_abc` | two YAM arms (`yam`) | `lerobot/abc_130k_v3_train`, top camera, up to 5 h of each task: @HOURS h, @LAB h of them with subtask labels | Apache-2.0 | @DL GB and the wrist videos (on Modal) | @FA GB, wrist @WA GB |
+| `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist 20.3 GB |
 | `droid_fail` | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 | `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
@@ -18,6 +20,13 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `hydra` | Franka (`franka`; split `franka_hydra`) | `IPEC-COMMUNITY/stanford_hydra_dataset_lerobot`, camera `image` | MIT | 1.9 GB | see "Tier-1 sets" |
 | `armnetbench`, `armnetbench_fail` | SO-101 (`so101`) | `armnet/armnetbench_v01_lerobot_so101`, camera `front`: wins, and failures (value only) | Apache-2.0 | 17.4 GB | see "Tier-1 sets" |
 | `roboarena_fail` | Franka on DROID's platform (`franka`; split `franka_droid`), value only | `RoboArena/DataDump_07-17-2026`, binary_success 0, left exterior camera (else right) | MIT | about 6 GB | see "Tier-1 sets" |
+| `egodex` | human hands, video only (`human_hand`) | Apple's archives (`apple/ml-egodex`), a slice of about 150 h over all 118 task folders | CC BY-NC-ND 4.0: private use only, never uploaded | read in place, 335 GB | 34 GB |
+| `epic_kitchens` | human hands, video only (`human_hand`) | EPIC-KITCHENS-100 | CC BY-NC 4.0: private | to be set | not packed yet (branch v2-human2) |
+| `holoassist` | human hands, video only (`human_hand`) | HoloAssist | CDLA-Permissive-2.0 | to be set | not packed yet (branch v2-human2) |
+| `ssv2` | human hands, video only (`human_hand`) | Something-Something v2, from Qualcomm's site after a login and a signed licence | Qualcomm research licence: internal non-profit research, never redistributed | 19.4 GB | **not used**: the licence forbids public weights (see "Human video") |
+| `robocolosseum_franka` | Franka on DROID's platform (`franka`; split `franka_droid`), value only, wins and failures in pairs | `RoboColosseum/RoboColosseum-25K`, open track, left exterior camera | Apache-2.0 | about 73 GB of its files | 15.5 GB with the wrist views |
+| `robocolosseum_yam` | two YAM arms (`yam`; split `yam_molmoact`), value only, wins and failures in pairs | the same, top camera | Apache-2.0 | about 112 GB of its files | 5.9 GB with the wrist views |
+| `roboarena_paired` | Franka on DROID's platform (`franka`; split `franka_droid`), value only, wins and failures in pairs; replaces `roboarena_fail` | `RoboArena/DataDump_07-17-2026`, left exterior camera (else right) | MIT | about 4 GB | 10.4 GB with the wrist views |
 
 The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../../docs/pilots/2026-12-21-real-failures.md)) feed the value expert and low-quality policy steps only: they are never positive demonstrations, never shape the FAST tokenizer, and borrow their statistics (`droid_fail` from `droid`, `soar_fail` from v1's Bridge) so V cannot tell a failure by its scaling. DROID's failures carry almost no instruction, so `droid_task_map.py` recovers the task the operator typed from DROID's raw metadata; only free text becomes an instruction. SOAR has no stated data licence: we record its attribution (`sources.SOAR_ATTRIBUTION`) and never redistribute it (`redistribute=False`; the HF backup skips it).
 
@@ -53,10 +62,13 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `so100_audit.py` | the text check of `so100_v3`: Ivy's question put to Qwen 3.5 397B; its answers go into `so100_ivy_sets.csv` |
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check for v1 and v2, [the note](../../docs/pilots/2026-12-24-ivy-labels.md); `so100_audit.py`'s for v3) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
+| `paired.py`, `paired_modal.py` | the paired value stores ("Paired rollouts"): which rollouts, how a win gets its failure, the packing of one, and the check of a finished store; and the CPU containers that pack and upload them |
 | `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
+| `human_video.py`, `human_modal.py` | human video (below): which EgoDex and Something-Something v2 clips are packed, their instructions and the packing worker; the second runs EgoDex on Modal CPU containers |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
+| `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_so100v3.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, both on synthetic data; the fourth: `so100_v3`'s wrist list and text check), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; all but the first on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -89,6 +101,31 @@ wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the 
 
 `V2Frames` joins it on (episode, row) right after reading each data shard, before the episode filters, the sort and `OPI_V2_TRIM`. A row the sidecar does not list (with a warning), or with `wrist_std` under 5, has no wrist view; a source without `wrist/` has none. `train.py --wrist 1` reads it (stages/02-base-vla/V2.md, section 5e).
 
+## Two arms (YAM)
+
+`yam_abc` and `yam_molmoact` have 14 numbers of state and action: the left arm in slots 0-6, the right in 7-13, each six joints and its gripper (slots 6 and 13). Joints are stored in degrees and grippers in 0 ... 100, so the joint thresholds of the filters and of `OPI_V2_IDLE` fit them as they fit SO-100. The loader always serves the arm targets relative to the state of the chunk's first row (`convert.RELATIVE`, with the `relative` part of `stats.json`) and the grippers absolute; every rule that looks at motion or at the gripper looks at both arms. In `yam_abc`, `skip_rows` of `episodes.parquet` marks the annotators' "mistake" segments: no drawn chunk touches one, but the rows stay as past frames and in the episode's length.
+
+`yam_abc` takes up to 5 hours of every task: episodes with subtask labels first, then episodes without, which `episodes.parquet` marks with `has_subtasks` = false. **Nobody marked the mistakes in the unlabelled episodes, so those mistakes stay in the training data.** In the labelled ones they are about 6% of the time. `OPI_V2_UNLABELLED=0` leaves the unlabelled episodes out and a number between 0 and 1 draws that share of their rows; it is off by default (1), so every episode is used.
+
+The spike rule of `filter_v2.py` differs on two arms: a jump of the command counts only when the measured arm does not follow it. With the one-arm rule, 30% of the first `yam_abc` episodes and 16% of `yam_molmoact`'s would leave for one fast motion, and the arm really made 95% and 99% of those motions.
+
+The main frames are the top camera.
+
+The wrist sidecar (`wrist/`, the format above) puts both wrist cameras in one 256 × 256 image: the left arm's view in the left half, the right arm's in the right half. **Each half is squeezed to 128 wide**, so objects look narrower than on one-arm robots.
+
+ABC's videos hold a 4:3 or a 16:9 picture between black bars (28 or 49 of 224 rows); the bars are measured per episode and cut on every camera, then the picture is resized.
+
+Share of train rows left out as near-still by `OPI_V2_IDLE=1`, before the change (radians, left arm only), with degrees alone, and now (degrees, both arms and both grippers):
+
+| Source | Before | Degrees, left arm | Now |
+|---|---|---|---|
+| `yam_abc` | 49.8% | 9.6% | 0.3% (and 8.6% for touching a mistake) |
+| `yam_molmoact` | 68.3% | 38.9% | 5.3% |
+
+A FAST tokenizer fitted on these two alone gives 25.6 (`yam_abc`) and 21.9 (`yam_molmoact`) codes a chunk on average; 23% and 10% of chunks have more than 32 codes, 0.55% and 0.18% more than 48.
+
+`yam_modal.py` packs them on Modal CPU containers (its header has the commands). The FAST tokenizer must be refitted with them in the mix.
+
 ## Training with it
 
 ```
@@ -96,7 +133,7 @@ OPI_DATA=... PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/fast_refit.p
 PYTHONPATH=stages/06-v2-data uv run stages/02-base-vla/train.py --stage 2b --recipe v2 ... --v2-data v2_frames:source --fast-dir <refit folder>
 ```
 
-`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. The default mix is balanced across robots (Franka 29.25%, Google robot 22%, WidowX 16%, SO-100/101 14.75%, YAM 6%, value-only failures and SOAR 12%; the table is in stages/02-base-vla/V2.md, section 5f). A store that is missing is skipped with a loud warning and the others share its weight. `OPI_V2_FAILURES=off` leaves the value-only sources out. In the last 12% of the steps (`train.py --cooldown-frac`) the same loader moves to the cool-down mix by itself: failures at 4%, reasoning at 35%. To switch `bridge_ivy` off, give its 2% back to `bridge` in `v2_frames.DEFAULT_MIX`, or name a mix without it in `OPI_V2_MIX`. With `--reasoning`, every source with labels in `$OPI_V2_REASON_DIR` (default `<data root>/derived/reason-v2`, `<source>/label-off/reasoning.parquet`, written by `stages/00-set-the-table/data/reason_v2.py`) and Bridge with `--reasoning-parquet` get a view of their labelled rows, `<source>+reason`, that takes `OPI_V2_REASON_SHARE` (default 0.25) of the draws, split by robot as `v2_frames.REASON_MIX` says (35% WidowX, 35% Franka, 20% Google robot, 10% SO-100/101) and taken out of the source's own share, at most 75% of it; the plain sources then carry no reasoning. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its folder with `--fast-dir` and every robot it knows gets codes. train.py stops at start if a behaviour-cloning source would get none, or if the refit's `tokenizers.json` says `all_pass: false`; it logs every source's coverage either way.
+`OPI_V2_MIX="bridge=0.4,droid=0.2,..."` overrides the mix and `OPI_V2_SOURCES=bridge,droid` limits the sources. The default mix is balanced across robots (Franka 22%, Google robot 14%, WidowX 10%, SO-100/101 12%, Bimanual 20%, human video 10%, value pool 12%; the table is in stages/02-base-vla/V2.md, section 5f). A source that is missing is skipped with a loud warning; its share goes to its own group, and to the other groups only when nothing of its group is here. train.py then refuses to start if a source ends above 1.5 times its share or a group above 1.25 times; `--allow-mix-drift` overrides that. `OPI_V2_FAILURES=off` leaves the value pool out. In the last 12% of the steps (`train.py --cooldown-frac`) the same loader moves to the cool-down mix by itself: demonstrations at 93%, value pool at 4%, human video at 3%, reasoning at 35%. To switch `bridge_ivy` off, give its 1.5% back to `bridge` in `v2_frames.MIX_GROUPS`, or name a mix without it in `OPI_V2_MIX`. With `--reasoning`, every source with labels in `$OPI_V2_REASON_DIR` (default `<data root>/derived/reason-v2`, `<source>/label-off/reasoning.parquet`, written by `stages/00-set-the-table/data/reason_v2.py`) and Bridge with `--reasoning-parquet` get a view of their labelled rows, `<source>+reason`, that takes `OPI_V2_REASON_SHARE` (default 0.25) of the draws, split by robot as `v2_frames.REASON_MIX` says (35% WidowX, 35% Franka, 20% Google robot, 10% SO-100/101) and taken out of the source's own share, at most 75% of it; the plain sources then carry no reasoning. `OPI_V2_LABELS=off|drop|strict` sets which community episodes are left out for their instruction (default `drop`; the rules are in `sources.label_problem`). Without a refit tokenizer, only Bridge samples carry FAST codes (v1's tokenizer); once `fast_refit.py` has run, pass its folder with `--fast-dir` and every robot it knows gets codes. train.py stops at start if a behaviour-cloning source would get none, or if the refit's `tokenizers.json` says `all_pass: false`; it logs every source's coverage either way.
 
 ## Quality filters
 
@@ -106,7 +143,7 @@ Six filters are on without setting anything (`load_options.py`). train.py stops 
 |---|---|
 | broken, blank and badly labelled episodes | `OPI_V2_FILTER` (`<data root>/derived/v2-quality/filter`) |
 | idle starts and ends cut | `OPI_V2_TRIM` (on; the trims are in the filter's lists) |
-| near-still chunks not drawn | `OPI_V2_IDLE` (1; behaviour-cloning sources only) |
+| near-still chunks not drawn | `OPI_V2_IDLE` (1; every robot source, Bridge included, wins and failures alike) |
 | SO-100 calibration: flipped sets turned over, unsure sets out | `OPI_V2_SO100_CALIB` (`<data root>/derived/v2-quality/so100_calib.json`) |
 | SO-100 sets whose text does not fit the video | `OPI_V2_SO100_SETS` (`ivy`) |
 | unusable SO-100 instructions | `OPI_V2_LABELS` (`drop`) |
@@ -140,7 +177,8 @@ Fixes that change what the stores serve without packing them again (`load_option
 | `OPI_V2_FAST_STEPS=valid` | FAST codes cover only the source's horizon (Fractal's 5 steps); needs `OPI_V2_TAGS=split`. The flow and ViT losses already skip the padded steps (`action_mask`) |
 | `OPI_V2_SO100_RELATIVE=1` | SO-100 arm targets as target minus the chunk's first state (gripper absolute), scaled with statistics computed at load time |
 | `OPI_V2_STATE_DROPOUT=p` | in training draws the state is zeroed and its mask cleared with probability p (or `so100_v1=0.2,...` per source) |
-| `OPI_V2_IDLE=1` | behaviour-cloning sources: samples whose chunk is near still and whose gripper does not change are not drawn |
+| `OPI_V2_IDLE=1` | every robot source, wins and failures alike: samples whose chunk is near still and whose gripper does not change are not drawn |
+| `OPI_V2_UNLABELLED=<0 to 1>` | the share of the rows drawn from episodes marked `has_subtasks` = false (`yam_abc`); 0 leaves them out, default 1 |
 | `OPI_V2_SO100_SETS=ivy` | the per-set text check of `so100_v1` and `so100_v2`: 26 sets with a wrong text and 10 unclear ones leave, 48 with a loose text get half the draws per row, and the sets whose default text ("grasp a lego block and put it in the bin") fits the video are no longer dropped for it (`label_template`). With `off` the loader prints a warning |
 | `OPI_V2_PARAPHRASES=off` or `<json>` | the Google instructions' paraphrases (default: `paraphrase/google_paraphrases.json`, in 30% of Fractal's and BC-Z's training draws; a missing file or instruction keeps the original); the value task and typical time follow the original |
 | `OPI_V2_VIDEO_SECONDS=0.8,1.6`, `OPI_V2_VIDEO_PAST_END=drop`, `OPI_V2_FUTURE_IMAGES=1` | video targets in seconds (default 1, 2), no video on a sample whose target falls past the episode's end (Bridge and, with `--video-all 1`, every source), and the target frames themselves |
@@ -160,7 +198,31 @@ Added on 23 December (`tier1.py`, `roboarena.py`; licences in `sources.py`, read
 - **RoboArena** (`roboarena_fail`, DROID's platform at 15 Hz): rollouts the evaluator scored `binary_success` 0, value only, with droid's statistics and ranked with droid, like `droid_fail`. The left exterior camera, else the right (per episode in the table). The episode table keeps the policy name, partial success, preference and duration. Its instructions are typed by the evaluator, unlike DROID's crowdsourced ones (the D2 concern), and every one is a policy rollout while every DROID success is teleoperated: check `auroc` with and without it before it trains V for real.
 - **SO-100/101 relabels** (`relabel_so100.py`): Ai2's per-episode instructions replace the community sets' own wherever a set's annotation lists exactly its episodes and the relabel is usable; the original stays as a second phrasing when it is usable too, and in `instruction_orig`. Run `filter_v2.py` on `so100_v1` and `so100_v2` again afterwards: the `label_*` drops shrink.
 
-New sources get no draws until the mix names them (`OPI_V2_MIX`, or `DEFAULT_MIX` in `v2_frames.py`).
+New sources get no draws until the mix names them (`OPI_V2_MIX`, or `MIX_GROUPS` in `v2_frames.py`).
+
+## Human video
+
+People using their hands, role `video_only` (`human_video.py`). The mix gives them 10%: `egodex` 5, `epic_kitchens` (EPIC-KITCHENS-100, only about 62 h) 3 and `holoassist` 2. The last two are being packed on their own branch and are skipped until then. They train the video loss, with the instruction as text context, and nothing else. A sample has zero state and actions, every mask of them False, no FAST codes, no value entry and no TD partner. No filter list, idle rule, normalisation, FAST refit or FrameSkip reads them. Their video targets are 0.6 and 1.2 s ahead (`sources.HUMAN_SECONDS`; the robots keep `OPI_V2_VIDEO_SECONDS`), since hands move faster than robots, and only rows whose targets lie inside the clip are drawn. They need `--video-all 1` and `--pad-mask 1` (both on under `--recipe v2`): without the second the video tokens would read the empty action chunk, so `build_mix` leaves them out and says so. Clips are packed like every store: 5 Hz, 256 x 256, JPEG quality 90. They have latent statistics of their own like every other source (`source_latent_stats.py`).
+
+**No human-video store is uploaded or passed on**, packed or raw (`redistribute=False`; `hf_backup.py` leaves them out).
+
+- **`egodex`** (EgoDex, Apple, CC BY-NC-ND 4.0; packed 24 December). Head-worn camera, tabletop tasks in one kind of booth. The archives hold about 836 hours in 118 task folders. We took every folder, clips of 2 to 60 s, at most 1.27 h per folder and 8 h of `basic_pick_place`, the one with the most objects. The files are read out of Apple's archives by ranged requests, so nothing is stored in between. `test.zip` is not in it.
+  - *The store*: 63,653 clips, 149.3 h, 2,686,803 frames, 33.9 GB, 118 tasks. 1,030 picked clips were shorter than 2 s once decoded, and 8 failed to download.
+  - *Known wrong text*: 793 clips (1.8 h) are left out at load time (`sources.HUMAN_BAD_TEXT`). 487 say "description unavailable". In the other 306 the source's text names another task than the video shows (toy tools filed under `dry_hands` and `insert_remove_airpods`): 40 of 40 looked at were wrong, and 16 of 16 with the folders' other wordings were right. What the loader serves: 147.5 h (144.5 train, 2.9 val), 2,788 train instructions.
+  - *Label noise left*: on a sheet of 40 random samples 3 texts were plainly wrong, 2 of them of the kind now left out. Expect a few per cent.
+- **`ssv2`** (Something-Something v2, Qualcomm). **Not used, never packed** (decided 24 December): its licence (28 July 2022) allows internal non-profit research only, forbids public weights and combining the data with other data. `sources.py` marks it `disabled`, so `build_mix` never loads it. The packer and its test on made-up clips stay for the record. Its command was:
+
+  ```
+  uv run stages/06-v2-data/human_video.py ssv2 --videos <folder of webm> --labels <train.json> --out $OPI_DATA/datasets/v2 --workers 8
+  ```
+
+  39 of the 174 templates are left out: pretending, failing or trying, showing something to the camera, and camera motion. While `epic_kitchens` and `holoassist` are missing, their share of the mix goes to `egodex` (`v2_frames.regroup`), which then has twice its own share, so train.py refuses to start without `--allow-mix-drift`.
+
+`human_modal.py` holds the commands that made `egodex` (plan, shards, finish, latents).
+
+## Paired rollouts
+
+`robocolosseum_franka`, `robocolosseum_yam` and `roboarena_paired` hold one win and one failure of the same scene, for the value expert only ([the note](../../docs/pilots/2026-12-24-paired-rollouts.md): numbers, pairing, shortcuts, checks). Each is a balance domain of its own at 50/50. `paired_modal.py` packs them on CPU containers; `fetch_v2.sh` and `pack_v2.py` do not. Copy the finished stores from `open-pi-v2-robocolosseum` and `open-pi-v2-roboarena-paired`, then run `filter_v2.py --sources robocolosseum_franka,robocolosseum_yam,roboarena_paired` like for every store. The YAM store has 14 slots ("Two arms" above) and borrows `yam_molmoact`'s statistics, so copy that store first.
 
 ## Wrist sidecars
 
@@ -187,6 +249,7 @@ BC-Z needs nothing: its delta actions track the state change (median correlation
 uv run stages/06-v2-data/sample_fetch.py --out <folder>                       # about 0.8 GB
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/test_v2_data.py
 uv run stages/06-v2-data/test_v2_fixes.py                                     # synthetic stores only
+uv run stages/06-v2-data/test_human_video.py                                  # synthetic clips only
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer
 ```

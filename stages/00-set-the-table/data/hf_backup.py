@@ -107,6 +107,21 @@ BRIDGE_CREDIT = ("BridgeData V2 (Walke et al., 2023, <https://rail-berkeley.gith
 ECOT_CREDIT = ("Embodied Chain-of-Thought labels (Zawalski et al., 2024, "
                "`Embodied-CoT/embodied_features_bridge`), MIT.")
 
+YAM_LAYOUT = ("Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frames/`). State and action have 14 numbers: the left "
+              "arm in 0-6 and the right in 7-13, each six joints in degrees and a gripper in 0 ... 100 (100 = open); the "
+              "action is the absolute joint target. `meta/stats.json` has the statistics, also of the targets relative to "
+              "the state, which is how our loader serves them. `wrist/` holds both wrist cameras in one 256 × 256 image "
+              "per row (`wrist_offset` -1: none): the left arm's view in the left half and the right arm's in the right "
+              "half, each squeezed to 128 wide.")
+YAM_BUILT = (f"[`yam.py`]({GH}/blob/main/stages/06-v2-data/yam.py) and "
+             f"[`yam_modal.py`]({GH}/blob/main/stages/06-v2-data/yam_modal.py).")
+PAIRED_TABLE = ("Frames are 256 × 256 JPEG at quality 90 on a 5 Hz grid (`frames/`, wrist views in `wrist/`). "
+                "`meta/episodes.parquet` has `success`, `partial_success`, `policy`, `pair` (the two halves share it), "
+                "`pair_by` (what the halves share: `same_policy`, `start`, `scene_task` or `scene_policy`) and `match_group` (the "
+                "scene, a number).")
+PAIRED_BUILT = (f"[`paired.py`]({GH}/blob/main/stages/06-v2-data/paired.py) and "
+                f"[`paired_modal.py`]({GH}/blob/main/stages/06-v2-data/paired_modal.py).")
+
 SETS: list[Set] = [
     Set("bridge-frames", False, "Bridge frames and robot states only (CC BY 4.0); the subtask labels are kept apart",
         [Part("datasets/bridge_jpeg", exclude=["labels/*"])], "cc-by-4.0",
@@ -137,6 +152,27 @@ SETS: list[Set] = [
         "`open-pi-ivy-labels`.",
         f"Derived from {BRIDGE_CREDIT} Please cite BridgeData V2 when you use it. Instructions: Ivy (Interlatent) with "
         "GPT 6.1 Sol. They are output of an OpenAI model, so read OpenAI's terms before you train on them.",
+        optional=True),
+    Set("v2-yam-abc", False, "its source is Apache-2.0", [Part("datasets/v2/yam_abc", exclude=["meta/plan.json"])], "apache-2.0",
+        "open-π1: v2 robot store, two YAM arms, ABC-130k",
+        "About 900 hours of ABC-130k (two I2RT YAM arms), top and wrist cameras: up to 5 hours of each of its tasks (196 "
+        "after merging duplicates), episodes with subtask labels first (about 530 hours), then episodes without. " + YAM_LAYOUT + " The source's 224 × 224 videos hold a wide picture between black bars; the bars are "
+        "cut and the picture resized. `meta/episodes.parquet` keeps the subtask labels (`subtask_rows`, `subtasks`) and "
+        "`skip_rows`, the 5 Hz rows of the segments the annotators marked \"mistake\" (start and end pairs): the frames "
+        "are here, but our loader never draws a training chunk that touches one. `has_subtasks` is false on the "
+        "unlabelled episodes: nobody marked the mistakes in those, so they are still in. In the labelled episodes "
+        "mistakes are about 6% of the time.",
+        YAM_BUILT, "ABC-130k (XDOF, `xdof/ABC-130k`), Apache-2.0, read from the LeRobot copy `lerobot/abc_130k_v3_train`, "
+        "which also has the subtask labels. Changes: a selection of episodes, 5 Hz, cropped and resized "
+        "frames, new units. Please cite ABC-130k.", optional=True),
+    Set("v2-yam-molmoact", False, "its source is Apache-2.0", [Part("datasets/v2/yam_molmoact", exclude=["meta/plan.json"])],
+        "apache-2.0", "open-π1: v2 robot store, two YAM arms, MolmoAct2",
+        "About 52 hours of Ai2's MolmoAct2-BimanualYAM dataset (two I2RT YAM arms), top and wrist cameras: every episode of 194 "
+        "evenly spaced video files. " + YAM_LAYOUT + " The operator's task is the first instruction (tasks that say the same "
+        "thing in two ways are merged), Ai2's per-episode instruction the second.",
+        YAM_BUILT, "MolmoAct2-BimanualYAM Dataset (Ai2; Fang, Duan et al., 2026, 'MolmoAct2: Action Reasoning Models for "
+        "Real-world Deployment', arXiv 2605.02881), Apache-2.0, read from `allenai/MolmoAct2-BimanualYAM-Dataset`. "
+        "Changes: a selection of episodes, 5 Hz, resized frames, new units. Please cite MolmoAct2.",
         optional=True),
     Set("bridge-labels", True, "subtask text comes from the steering labels, which state no licence",
         [Part("datasets/bridge_jpeg/labels")], "other",
@@ -356,6 +392,33 @@ SETS += [
              "of the session metadata; evaluator names, locations, timestamps and feedback are dropped.",
              "RoboArena (Atreya, Pertsch et al., 2025, arXiv 2506.18123), snapshot of 17 July 2026 "
              "(`RoboArena/DataDump_07-17-2026`), MIT. Please cite RoboArena."),
+    Set("v2-robocolosseum", False, "its source is Apache-2.0",
+        [Part("datasets/v2/robocolosseum_franka", exclude=["meta/plan.json"]),
+         Part("datasets/v2/robocolosseum_yam", exclude=["meta/plan.json"])], "apache-2.0",
+        "open-π1: v2 value stores, RoboColosseum wins and failures in pairs",
+        "Real rollouts of open-weight robot policies from RoboColosseum's open track, as pairs of one success and one "
+        "failure of the same scene, most from the same start with the same instruction: `robocolosseum_franka` (one "
+        "Franka arm on DROID's platform) and `robocolosseum_yam` (two I2RT YAM arms). For training a value "
+        "function: half of the episodes are failures, so do not imitate them blindly. " + PAIRED_TABLE +
+        " Franka: 7 numbers, the pose in metres and radians and the gripper (1 = open); the action is the measured change of the pose "
+        "over 0.2 s. YAM: 14 numbers, the left arm in 0-6 and the right in 7-13, each six joints in degrees and a "
+        "gripper in 0 ... 100 (100 = open); the action is the absolute joint target, and `wrist/` holds the left arm's "
+        "view in the left half of the image and the right arm's in the right half.",
+        PAIRED_BUILT, "RoboColosseum 25K (Nguyen, Wang et al., 'RoboColosseum: Evaluating Physical Intelligence at Scale "
+        "In-The-Wild', arXiv 2611.02497), Apache-2.0, read from `RoboColosseum/RoboColosseum-25K`. Changes: a "
+        "selection of trials (none driven by a commercial language model, no failure scored above 0.75), 5 Hz, "
+        "resized frames, new units; evaluator ids, notes, sites and times are dropped and scene labels are numbers. "
+        "Please cite RoboColosseum.", optional=True),
+    Set("v2-roboarena-paired", False, "its source is MIT", [Part("datasets/v2/roboarena_paired", exclude=["meta/plan.json"])], "mit",
+        "open-π1: v2 value store, RoboArena wins and failures in pairs",
+        "RoboArena policy rollouts on DROID's Franka platform, as pairs of one success and one failure of the same lab "
+        "and day, most from the same session: same start, same instruction, another policy. For training a value "
+        "function: half of the episodes are failures, so do not imitate them blindly. " + PAIRED_TABLE +
+        " 7 numbers: the pose in metres and radians and the gripper (1 = open); the action is the measured change of the pose over 0.2 s. "
+        "44 failures whose video shows the task done are left out.",
+        PAIRED_BUILT, "RoboArena (Atreya, Pertsch et al., 2025, arXiv 2506.18123), snapshot of 17 July 2026 "
+        "(`RoboArena/DataDump_07-17-2026`), MIT. Evaluator names, locations, timestamps and feedback are dropped. Please "
+        "cite RoboArena.", optional=True),
     Set("v2-so100-relabels", False, "Ai2's annotations are Apache-2.0; the table holds only episode keys and text",
         [Part("datasets/v2/so100_v1/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"]),
          Part("datasets/v2/so100_v2/meta", include=["episodes.parquet", "episodes.orig.parquet", "relabel.json"])],
@@ -408,7 +471,11 @@ BY_NAME = {s.name: s for s in SETS}
 # storage; on the Hub at the pinned revisions in raw/image_text/manifest.json), and download caches.
 # SOAR's data has no stated licence: we never redistribute it, raw or packed (stages/06-v2-data/sources.py,
 # redistribute=False). A future set for datasets/v2 must exclude soar_fail/* too.
-NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*"]  # soar: never redistributed
+NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*",  # soar: never redistributed
+                 # Human video: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, and the private Hub quota has no
+                 # room for EgoDex's store, so it stays on the packing volume and the box. human_modal.py makes it again.
+                 "raw/v2/ssv2/*", "datasets/v2/ssv2/*", "datasets/v2/egodex/*",
+                 "raw/v2/epic_kitchens/*", "datasets/v2/epic_kitchens/*", "raw/v2/holoassist/*", "datasets/v2/holoassist/*"]
 
 
 # ---------------------------------------------------------------- helpers

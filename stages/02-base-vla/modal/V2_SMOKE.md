@@ -47,7 +47,7 @@ The H100 runs use V2.md's pilot command on 2 GPUs:
 
 ```bash
 train.py --stage 2b --recipe v2 --lm qwen3-4b --gpus 2 --micro-batch 32 --init none --data-root $OPI_DATA \
-    --v2-data v2_frames:source --fast-dir $OPI_DATA/derived/fast/v2-smoke-slice --steps 16 --log-every 1 \
+    --v2-data v2_frames:source --allow-mix-drift --fast-dir $OPI_DATA/derived/fast/v2-smoke-slice --steps 16 --log-every 1 \
     --val-every 0 --ckpt-every-min 100000 --no-publish [--stop-at 10]
 ```
 

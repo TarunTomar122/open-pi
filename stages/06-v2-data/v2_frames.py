@@ -34,7 +34,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   action_mask       bool [8]                the valid steps: False past the episode's end and past
                                             the horizon (Fractal's steps 6-8); the flow and ViT
                                             losses already skip those steps
-  action_dim_mask   bool [7]
+  action_dim_mask   bool [7]                a two-arm robot (YAM) has 14 numbers here, in state, actions and
+                                            prev_action: the left arm in 0-6, the right in 7-13
   codes             None                    FAST codes come later from a tokenizer refit on the mix
   prev_action       float32 [7]             row r - 1's action, normalised (row 0: its own)
   reason            None                    on a plain source; set only by a ReasonView of the source's
@@ -42,7 +43,7 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   value             dict                    episode, frame (= r), ep_len (= n), success (True for
                                             demonstrations, False for droid_fail and soar_fail), bc
                                             (False for value-only sources), key ("<tag>/<family>":
-                                            droid_fail ranks with droid), domain ("real", or "soar_paired" or "sim"), task (the
+                                            droid_fail ranks with droid), domain ("real", "sim" or "<x>_paired"), task (the
                                             instruction), t_ref (typical successful length in seconds
                                             of the same source and task), fps, time
   fps               float                   the grid rate the rows and actions are spaced at: 5.0, or
@@ -70,6 +71,11 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   latents, has_video, video_valid           video "zeros" (the earlier behaviour, --video-all 0):
                                             zeros and False (latents exist for Bridge only)
   source, episode, frame, index             bookkeeping
+Human video (role video_only: egodex, epic_kitchens, holoassist; human_video.py) keeps the format and trains the video loss
+only: state, actions and prev_action are zeros, every mask of them False, codes and value None, reason
+None; its targets are 0.6 and 1.2 s ahead (sources.HUMAN_SECONDS) and always inside the clip. No filter
+list, idle rule, statistics, FAST refit or FrameSkip touches it; clips whose text is known to be wrong
+(sources.HUMAN_BAD_TEXT) are left out. It needs --pad-mask 1 and --video-all 1.
 The load-time options (load_options.py; the quality filters are on by default) change some of these
 without a repack.
 """
@@ -89,38 +95,49 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from convert import GRIPPER_ACTION, GRIPPER_STATE, wrap  # noqa: E402
+from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (CHUNK, EMBODIMENTS, PAST_SECONDS, SOURCES, gripper_low_open, label_dropped,  # noqa: E402
-                     label_mode, manifest_rows, set_camera, tag_of)
+from sources import (CHUNK, EMBODIMENTS, HUMAN_BAD_TEXT, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
+                     gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of)
 
+VIDEO_ONLY = "video_only"        # sources.Source.role of human video
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
 FUTURE_SECONDS = (1, 2)
 LATENT_SHAPE = (3, 16, 32, 32)
 LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistics (V2Source latent_stats)
-# The robot mix (24 Dec, the user's decision): shares of ALL robot draws, failures included. No arm is the main
-# one: v2 is for several robots, and the WidowX the simulator tests gets no more than its share. By robot:
-# Franka 29.25%, Google 22%, WidowX 16%, SO-100/101 14.75%, YAM 6%, failures 12%. A source that is not packed
-# gives its share to all the others in proportion, with a loud warning (build_mix); that holds for YAM too,
-# whose stores come from their own branch.
+# The robot mix (24 Dec, the user's decision, for the ~3,900 h stack): shares of ALL robot draws, by group. No arm
+# is the main one: the WidowX the simulator tests gets no more than its share. A source that is not here gives
+# its share to its own group first, and only a group with nothing here gives its share to the other groups
+# (regroup), so a missing YAM store does not feed Bridge. Every name is here whether or not this checkout has its
+# loader: fineart and agibot (branch v2-bimanual), epic_kitchens and holoassist (v2-human2: in SOURCES, not
+# packed; like egodex role video_only: video targets, no actions, no value). roboarena_paired and
+# robocolosseum_* hold wins and failures in pairs, each set its own balance domain. build_mix warns loudly about each one that is missing.
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
 # Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
-# The failures (stage 5; docs/pilots/2026-12-21-real-failures.md) train V, Q and the low-q policy only, SOAR (used
-# with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves them out. sim_practice
-# is packed but 0% here: its ManiSkill objects are CC BY-NC 4.0, and the public v2 weights stay Apache-2.0.
-DEFAULT_MIX = {
-    "droid": 0.18, "fmb": 0.035, "molmoact_household": 0.035, "hydra": 0.02, "molmoact_tabletop": 0.015,
-    "taco_play": 0.0075,                                                                        # Franka 29.25
-    "fractal": 0.15, "bc_z": 0.07,                                                              # Google 22
-    "bridge": 0.14, "bridge_ivy": 0.02,                                                         # WidowX 16
-    "so100_v1": 0.045, "so100_v2": 0.045, "so100_v3": 0.05, "armnetbench": 0.0075,              # SO-100/101 14.75
-    "yam_abc": 0.03, "yam_molmoact": 0.03,                                                      # YAM 6
-    "droid_fail": 0.045, "soar": 0.035, "roboarena_fail": 0.025, "armnetbench_fail": 0.015, "sim_practice": 0.0}  # 12
-# The cool-down (train.py --cooldown-frac, the last 12% of the steps by default, while the learning rate falls)
-# keeps the same robot shares, with the failures at 4% of all draws in all and more reasoning
-# (cooldown_weights, COOLDOWN_MIX). It replaces the finish at 80% Bridge.
-COOLDOWN_FAILURES = 0.04
+# The value pool (stage 5; docs/pilots/2026-12-21-real-failures.md) trains V, Q and the low-q policy only, SOAR (used
+# with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves the pool out. At 0:
+# roboarena_fail, which roboarena_paired replaces, and sim_practice, left out on merit: the real paired failure
+# sets now cover the value expert, and simulator pictures are a different domain.
+HUMAN, VALUE_POOL = "Human video", "Value pool"
+MIX_GROUPS = {
+    "Franka": {"droid": 0.1575, "molmoact_household": 0.025, "fmb": 0.02, "molmoact_tabletop": 0.0075,
+               "hydra": 0.005, "taco_play": 0.005},                                             # 22
+    "Google": {"fractal": 0.1125, "bc_z": 0.0275},                                              # 14
+    "WidowX": {"bridge": 0.085, "bridge_ivy": 0.015},                                           # 10
+    "SO-100/101": {"so100_v1": 0.03, "so100_v2": 0.03, "so100_v3": 0.055, "armnetbench": 0.005},     # 12
+    "Bimanual": {"yam_abc": 0.075, "fineart": 0.055, "agibot": 0.05, "yam_molmoact": 0.02},     # 20
+    HUMAN: {"egodex": 0.05, "epic_kitchens": 0.03, "holoassist": 0.02},                         # 10
+    VALUE_POOL: {"droid_fail": 0.04, "soar": 0.035, "roboarena_paired": 0.015, "robocolosseum_franka": 0.01,
+                 "robocolosseum_yam": 0.01, "armnetbench_fail": 0.01,                           # 12
+                 "roboarena_fail": 0.0, "sim_practice": 0.0},
+}
+DEFAULT_MIX = {n: v for group in MIX_GROUPS.values() for n, v in group.items()}
+GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}
+# The cool-down (train.py --cooldown-frac, the last 12% of the steps by default, while the learning rate falls):
+# the value pool at 4% of all draws, human video at 3%, so the robots' demonstrations go from 78 to 93%, each
+# source by the same factor (no lean to any arm), with more reasoning (cooldown_weights, COOLDOWN_MIX).
+COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.03
 # Reasoning draws by robot (the user's decision, 23 December 2026): of the robot samples that carry
 # reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
 # Stanford Hydra, FMB and MolmoAct Household and Tabletop, split by their chain counts, 570, 1,000, 310
@@ -134,7 +151,7 @@ COOLDOWN_FAILURES = 0.04
 # A source's reasoning draws come out of its own share of the mix, so every source and robot keeps exactly
 # its share of DEFAULT_MIX (24 Dec; before, they came on top and took WidowX to about 20%). At most
 # REASON_CAP of a source's share can carry reasoning; what does not fit (ArmnetBench: 10% of the reasoning
-# would be three times its 0.75% of the mix) goes to the other labelled sources, its robot's first.
+# would be five times its 0.5% of the mix) goes to the other labelled sources, its robot's first.
 REASON_MIX = {"bridge": 0.35, "droid": 0.25, "hydra": 0.0285, "fmb": 0.05, "molmoact_household": 0.0155,
               "molmoact_tabletop": 0.006, "fractal": 0.20, "armnetbench": 0.10}
 REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
@@ -142,13 +159,16 @@ REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb":
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
+# The launch guard (V2Mix.drift, train.py): a run does not start when a source gets more than DRIFT_SOURCE times
+# its share of DEFAULT_MIX, or a group more than DRIFT_GROUP times, unless --allow-mix-drift says so.
+DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
 # Failures that FrameSkip prunes as it prunes the successes they are ranked against (24 Dec): left whole, the
 # value expert would see failures mostly at idle and transit rows and successes at the busy ones, and could
 # tell them apart by that. SOAR holds both outcomes and is left whole; so are the practice runs.
 PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
-FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
+FAST_MAX = 48                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
 # A chunk counts as near still (OPI_V2_IDLE) when, over its valid steps, the arm moves less than this
 # (end-effector robots: metres and radians of the measured pose, and the commanded translation;
 # SO-100: joint units) and the gripper changes by less than IDLE_GRIP of its range. OPI_V2_IDLE=<x>
@@ -165,6 +185,7 @@ WRIST_BLANK_STD = 5.0
 # Community sets whose "wrist" camera films the whole board from beside the arm, not the gripper (the
 # Chojins and bensprenger chess games, Tier-1 eye check 23 Dec): their wrist views are ignored at load time.
 WRIST_DENY_SET = re.compile(r"/chess_game_")
+WRIST_DENY_SOURCE = ("taco_play",)     # its wrist camera is 84 x 84, a blur at 256: no wrist view (24 Dec)
 ROBOARENA_DONE = HERE / "roboarena_done.csv"      # rollouts called failures whose task was done (V2Frames._deny_done)
 # Other wordings of the Google robot's instructions (Fractal and BC-Z have few, each repeated thousands of
 # times): {"<instruction as stored>": [paraphrases]}, made by paraphrase/paraphrase.py. A training draw takes
@@ -270,7 +291,10 @@ class Normaliser:
     (sources.gripper_low_open) has its scaled gripper turned over, so 1 = open on every set.
     turn: slots whose scaled value is turned over (-x), in state and action: shoulder_lift on the
     community sets so100_calib.py marks "flip". After scaling to -1 ... 1 a sign change is exactly
-    the scaling of the negated value with the negated range, so no statistics change."""
+    the scaling of the negated value with the negated range, so no statistics change.
+    A two-arm robot (14 slots) has every arm slot scaled like slots 0-5 and both grippers (6 and 13)
+    like slot 6. Statistics with a "relative" part (convert.RELATIVE) make the arm targets relative to
+    the state always."""
 
     def __init__(self, stats: dict, key: str, turn=()):
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
@@ -282,13 +306,20 @@ class Normaliser:
         self.grip_a, self.grip_s = stats["gripper_action"], stats["gripper_state"]
         self.flip = gripper_low_open(key)
         self.turn = [int(k) for k in turn]
-        self.rel = None                               # (lo, hi) of target - state, slots 0-4 (set_relative)
+        self.grips = gripper_slots(len(self.a_lo))
+        self.arm = [k for k in range(len(self.a_lo)) if k not in self.grips]
+        self.rel, self.rel_slots = None, []           # (lo, hi) of target - state on rel_slots (set_relative)
+        if "relative" in stats:
+            r = stats["relative"]["keys"]
+            r = r.get(key) or r[stats["source"]]
+            self.set_relative(r["p01"], r["p99"], stats["relative"]["slots"])
 
-    def set_relative(self, lo, hi):
-        """SO-100 relative targets (OPI_V2_SO100_RELATIVE): arm slots 0-4 of an action become the target
+    def set_relative(self, lo, hi, slots=(0, 1, 2, 3, 4)):
+        """Relative targets (SO-100 with OPI_V2_SO100_RELATIVE): the arm slots of an action become the target
         minus the current state, scaled with these p01 ... p99 (relative_stats); the gripper stays
         absolute."""
         self.rel = (np.asarray(lo, np.float32), np.asarray(hi, np.float32))
+        self.rel_slots = list(slots)
 
     @staticmethod
     def _scale(x, lo, hi):
@@ -304,29 +335,30 @@ class Normaliser:
         s = np.array(s, np.float32, copy=True)
         for k in self.angles:
             s[..., k] = wrap(s[..., k] - self.center[k])
-        s[..., :6] = self._scale(s[..., :6], self.s_lo[:6], self.s_hi[:6])
-        if self.grip_s == "minmax":
-            s[..., 6] = self._unit(s[..., 6], self.s_lo[6], self.s_hi[6])
+        s[..., self.arm] = self._scale(s[..., self.arm], self.s_lo[self.arm], self.s_hi[self.arm])
+        for g in self.grips if self.grip_s == "minmax" else ():
+            s[..., g] = self._unit(s[..., g], self.s_lo[g], self.s_hi[g])
             if self.flip:
-                s[..., 6] = 1 - s[..., 6]
+                s[..., g] = 1 - s[..., g]
         for k in self.turn:
             s[..., k] = -s[..., k]
         return s
 
     def action(self, a, state=None):
-        """state: the raw state of the chunk's first row, needed with relative targets."""
+        """state: the raw state of the chunk's first row (or one state per row of a), needed with relative
+        targets."""
         a = np.array(a, np.float32, copy=True)
         if self.rel is not None:
             if state is None:
                 raise ValueError("relative targets need the state")
-            arm = a[..., :5] - np.asarray(state, np.float32)[:5]
-        a[..., :6] = self._scale(a[..., :6], self.a_lo[:6], self.a_hi[:6])
+            arm = a[..., self.rel_slots] - np.asarray(state, np.float32)[..., self.rel_slots]
+        a[..., self.arm] = self._scale(a[..., self.arm], self.a_lo[self.arm], self.a_hi[self.arm])
         if self.rel is not None:
-            a[..., :5] = self._scale(arm, *self.rel)
-        if self.grip_a == "minmax":
-            a[..., 6] = self._unit(a[..., 6], self.a_lo[6], self.a_hi[6])
+            a[..., self.rel_slots] = self._scale(arm, *self.rel)
+        for g in self.grips if self.grip_a == "minmax" else ():
+            a[..., g] = self._unit(a[..., g], self.a_lo[g], self.a_hi[g])
             if self.flip:
-                a[..., 6] = 1 - a[..., 6]
+                a[..., g] = 1 - a[..., g]
         for k in self.turn:
             a[..., k] = -a[..., k]
         return a
@@ -342,14 +374,17 @@ class Normaliser:
             if state is None:
                 raise ValueError("relative targets need the state")
             lo, hi = self.rel
-            arm = (np.clip(a[..., :5], -1, 1) + 1) / 2 * (hi - lo) + lo + np.asarray(state, np.float32)[:5]
-        a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi[:6] - self.a_lo[:6]) + self.a_lo[:6]
+            r = self.rel_slots
+            arm = (np.clip(a[..., r], -1, 1) + 1) / 2 * (hi - lo) + lo + np.asarray(state, np.float32)[..., r]
+        k = self.arm
+        a[..., k] = (np.clip(a[..., k], -1, 1) + 1) / 2 * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k]
         if arm is not None:
-            a[..., :5] = arm
-        g = np.clip(a[..., 6], 0, 1)
-        if self.grip_a == "minmax" and self.flip:
-            g = 1 - g
-        a[..., 6] = g * (self.a_hi[6] - self.a_lo[6]) + self.a_lo[6] if self.grip_a == "minmax" else g
+            a[..., self.rel_slots] = arm
+        for k in self.grips:
+            g = np.clip(a[..., k], 0, 1)
+            if self.grip_a == "minmax" and self.flip:
+                g = 1 - g
+            a[..., k] = g * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k] if self.grip_a == "minmax" else g
         return a
 
 
@@ -357,8 +392,8 @@ REL_ROWS = 20_000              # rows per statistics key sampled for the relativ
 
 
 def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, min_rows: int = 500,
-                   seed: int = 0) -> dict[str, tuple]:
-    """{stats key: (p01, p99)} of target - state on SO-100's arm slots 0-4, over the valid steps of
+                   seed: int = 0, slots=(0, 1, 2, 3, 4)) -> dict[str, tuple]:
+    """{stats key: (p01, p99)} of target - state on the arm slots (default SO-100's, 0-4), over the valid steps of
     the chunks of the store's train episodes (every one, whatever the filters, so train and val get
     the same numbers); "" is the store pooled, for keys with fewer than min_rows rows. Computed at
     load time: the packed statistics hold absolute targets only."""
@@ -367,15 +402,15 @@ def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, mi
              if sp == "train"}
     rng = np.random.default_rng(seed)
     by: dict[str, list] = {}
-    steps = min(chunk_len, horizon)
+    steps, slots = min(chunk_len, horizon), list(slots)
     for shard in sorted(set(et["shard"].to_pylist())):
         t = pq.read_table(store / "data" / f"shard-{shard:04d}.parquet", columns=["episode", "row", "state", "action"])
         t = t.filter(pc.is_in(t["episode"], pa.array(sorted(train)))).sort_by([("episode", "ascending"), ("row", "ascending")])
         if not len(t):
             continue
         ep = t["episode"].to_numpy()
-        S = t["state"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, :5].astype(np.float64)
-        A = t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, :5].astype(np.float64)
+        S = t["state"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, slots].astype(np.float64)
+        A = t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)[:, slots].astype(np.float64)
         end = np.r_[np.flatnonzero(ep[1:] != ep[:-1]) + 1, len(ep)]
         last = np.repeat(end, np.diff(np.r_[0, end])) - 1                # each row's episode end
         keys = np.array([train[int(e)] for e in ep], object)
@@ -440,8 +475,11 @@ class V2Frames:
         root = Path(root if root is not None else store_root())
         self.opts = (options if options is not None else LoadOptions.from_env()).resolved(root)
         self.quality_problems: list[str] = []         # filters that could not run here (train.py refuses to start)
-        if future_seconds is None:
-            future_seconds = self.opts.video_seconds
+        if future_seconds is None:                    # human video has its own (sources.HUMAN_SECONDS)
+            future_seconds = SOURCES[source].future_seconds or self.opts.video_seconds
+            if len(future_seconds) != len(self.opts.video_seconds):
+                raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
+                                   "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
         self.dir = root / source
         self.info = json.load(open(self.dir / "meta" / "info.json"))
         emb = self.info["embodiment"]
@@ -468,9 +506,11 @@ class V2Frames:
                 raise RuntimeError(f"{self.dir}: {len(stale)} sets (first: {stale[0]}) were packed from a camera or a "
                                    f"set the manifest no longer uses: pack {source} again")
         self.role = self.info.get("role", SOURCES[source].role)
+        self.video_only = self.role == VIDEO_ONLY      # human video: the video loss and nothing else
         self.family = self.info.get("family", SOURCES[source].key_family)
-        self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
-        self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, soar_paired
+        # soar and the paired sources: no policy or video target at all
+        self.value_only = bool(self.info.get("value_only", False)) or SOURCES[source].kind == "paired"
+        self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, <x>_paired
         if source == "soar" and self.domain != SOURCES[source].domain:
             print(f"{source} ({split}): WARNING its info.json says domain {self.domain}; {SOURCES[source].domain} is used "
                   "(correct the store's meta/info.json)", flush=True)
@@ -553,6 +593,8 @@ class V2Frames:
             deny = [e for e, st in zip(et["episode"].to_pylist(), et["set"].to_pylist()) if WRIST_DENY_SET.search(st or "")]
             if deny:
                 self.wrist_ok &= ~np.isin(self.ep, np.asarray(deny, dtype=self.ep.dtype))
+        if source in WRIST_DENY_SOURCE:
+            self.wrist_ok[:] = False
         self.wrist_store = ShardStore(wdir) if wdir.is_dir() else None
         if self.wrist_store is not None and self.wrist_missing:
             print(f"{source} ({split}): WARNING the wrist sidecar does not list {self.wrist_missing:,} data rows "
@@ -589,8 +631,10 @@ class V2Frames:
                   f"draw takes one with probability {PARAPHRASE_P:g}", flush=True)
         self.sample_rows = None                       # the rows samples come from (None: every row)
         self.norm_of = {}
-        if normalise:
+        if normalise and not self.video_only:
             stats = json.load(open(self.dir / "meta" / "stats.json"))
+            if emb in RELATIVE and "relative" not in stats:
+                raise RuntimeError(f"{self.dir}: no statistics of the relative targets: run stats_v2.py on {source} again")
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
@@ -611,24 +655,44 @@ class V2Frames:
             half = [e for e, st in col("set").items() if st in self.sets_half]
             full = ~np.isin(self.ep, np.asarray(half, self.ep.dtype)) | (self.frame % 2 == 0)
             self.sample_rows = np.flatnonzero(full)
-        if self.opts.idle > 0 and self.role == "bc":      # a failure's idle stretch is what V should see
+        cut = self._skipped_chunks(et)
+        if cut is not None:
+            full = ~cut if full is None else full & ~cut
+            self.sample_rows = np.flatnonzero(full)
+            print(f"{source} ({split}): {100 * cut.mean():.1f}% of rows start a chunk that touches a segment marked as a "
+                  "mistake and are not sampled", flush=True)
+        less = self._unlabelled(et)
+        if less is not None:
+            full = less if full is None else full & less
+            self.sample_rows = np.flatnonzero(full)
+            print(f"{source} ({split}): {100 * (1 - less.mean()):.1f}% of rows not sampled: episodes without subtask labels "
+                  f"count {self.opts.unlabelled:g}", flush=True)
+        # The same rule on wins and failures: thinned only where the episode is a success, V would meet the still
+        # rows of failures alone and could tell the outcome by stillness. Human video has no arm to be still.
+        if self.opts.idle > 0 and self.role != "video_only":
             still = self.still_chunks(self.opts.idle)
             self.sample_rows = np.flatnonzero(~still if full is None else ~still & full)
             print(f"{source} ({split}): {100 * still.mean():.1f}% of rows start a near-still chunk with no gripper "
                   f"change and are not sampled", flush=True)
+        if self.video_only:                           # only rows whose video targets all lie inside the clip
+            ahead = np.array([self.future_rows[int(e)].max() for e in self.ep[starts]])
+            self.sample_rows = np.flatnonzero(self.frame + np.repeat(ahead, lengths) < self.row_len)
+            if not len(self.sample_rows):
+                raise ValueError(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
 
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
         docs/pilots/2026-12-24-ivy-labels.md): they would teach V that a finished task is a failure, so they
         leave, always. The list names a rollout by its session and policy label, so it holds after a
         repack."""
-        if self.source != "roboarena_fail":
+        if self.source not in ("roboarena_fail", "roboarena_paired"):
             return et
         with open(ROBOARENA_DONE, newline="") as f:
             done = {(r["session"], r["policy_label"]) for r in csv.DictReader(f)}
         key = lambda t: (list(zip(t["session"].to_pylist(), t["policy_label"].to_pylist()))
                          if {"session", "policy_label"} <= set(t.column_names) else [None] * len(t))
-        lost = len(done - set(key(all_eps)))
+        # roboarena_paired never packed them (paired.py), so there is nothing to miss
+        lost = len(done - set(key(all_eps))) if self.source == "roboarena_fail" else 0
         if lost:
             self.quality_problems.append(f"{self.source}: {lost} of the {len(done)} rollouts in {ROBOARENA_DONE.name} are "
                                          "not in the store (they could not be left out)")
@@ -673,11 +737,49 @@ class V2Frames:
                   "it was made?); they are kept as they are. Run so100_calib.py again.", flush=True)
         return et.filter(pa.array(keep, pa.bool_())) if drop and unsure else et
 
+    def _skipped_chunks(self, et):
+        """bool per row, or None: the row's chunk (its horizon steps) touches a segment the store marks as not
+        to be trained on (episodes.parquet skip_rows: packed rows a0, b0, a1, b1, ..., each [a, b); yam_abc's
+        "mistake" segments). Those rows are never drawn; they stay as past frames and in the episode's
+        length, so the value expert's time to go is the true one."""
+        if "skip_rows" not in et.column_names:
+            return None
+        cut = np.zeros(len(self.ep), bool)
+        for e, r in zip(et["episode"].to_pylist(), et["skip_rows"].to_pylist()):
+            if r:
+                s = self.ep_start[e]
+                row = self.stored_row[s: s + self.ep_len[e]]
+                for a, b in zip(r[::2], r[1::2]):
+                    cut[s: s + len(row)] |= (row > a - self.horizon) & (row < b)
+        return cut if cut.any() else None
+
+    def _unlabelled(self, et):
+        """bool per row, or None (OPI_V2_UNLABELLED=1, or a store without has_subtasks): the rows to keep when
+        episodes without subtask labels count less. Of each such episode every fourth row, from each of the
+        four starts, stays or leaves together, so a kept row keeps its TD partner (VALUE_N = 4 rows on)."""
+        x = self.opts.unlabelled
+        if x >= 1 or "has_subtasks" not in et.column_names:
+            return None
+        keep = np.ones(len(self.ep), bool)
+        for e, src, has in zip(*(et[c].to_pylist() for c in ("episode", "src_episode", "has_subtasks"))):
+            if has is False:
+                s = self.ep_start[e]
+                row = self.stored_row[s: s + self.ep_len[e]]
+                keep[s: s + len(row)] = (np.random.default_rng((20261224, int(src))).random(VALUE_N) < x)[row % VALUE_N]
+        return keep
+
     def _filter_lists(self, et, split):
         """filter_v2.py's lists ($OPI_V2_FILTER): the episodes it marks keep=no leave (unless every
         reason is in $OPI_V2_FILTER_IGNORE), and with $OPI_V2_TRIM the idle ends of the rest are
         returned as {episode: (trim_start, trim_end)}."""
         self.filter_drops: dict[str, int] = {}
+        if self.video_only:                           # the rules read robot motion; only known wrong texts leave
+            keep = [not HUMAN_BAD_TEXT.search(t or "") for t in et["instruction"].to_pylist()]
+            if not all(keep):
+                self.filter_drops["wrong_text"] = len(keep) - sum(keep)
+                print(f"{self.source}: {len(keep) - sum(keep):,} of {len(keep):,} clips left out for their instruction "
+                      "(sources.HUMAN_BAD_TEXT)", flush=True)
+            return et.filter(pa.array(keep, pa.bool_())), {}
         if not self.opts.filter_dir:
             return et, {}
         from filter_v2 import read_lists
@@ -782,20 +884,21 @@ class V2Frames:
         # each row's gripper range in raw units (1 where the source already gives 0 ... 1)
         eps, first = np.unique(self.ep, return_index=True)
         span = {}
+        arm, G = arm_slots(self.dim_mask), gripper_slots(S.shape[1])      # both arms and both grippers of a two-arm robot
         for e in eps.tolist():
             n = self.norm_of.get(e)
-            gs = float(n.s_hi[6] - n.s_lo[6]) if n is not None and n.grip_s == "minmax" else 1.0
-            ga = float(n.a_hi[6] - n.a_lo[6]) if n is not None and n.grip_a == "minmax" else 1.0
-            span[e] = (max(gs, 1e-6), max(ga, 1e-6))
+            gs = [float(n.s_hi[g] - n.s_lo[g]) if n is not None and n.grip_s == "minmax" else 1.0 for g in G]
+            ga = [float(n.a_hi[g] - n.a_lo[g]) if n is not None and n.grip_a == "minmax" else 1.0 for g in G]
+            span[e] = (np.maximum(gs, 1e-6), np.maximum(ga, 1e-6))
         gs = np.array([span[int(e)][0] for e in self.ep])
         ga = np.array([span[int(e)][1] for e in self.ep])
         move, rot, grip, cmd = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
         for k in range(min(self.horizon, self.chunk_len)):
             j = np.minimum(base + k, end)
-            grip = np.maximum(grip, np.maximum(np.abs(S[j, 6] - S[:, 6]) / gs, np.abs(A[j, 6] - A[:, 6]) / ga))
+            grip = np.maximum(grip, np.maximum(np.abs(S[j][:, G] - S[:, G]) / gs, np.abs(A[j][:, G] - A[:, G]) / ga).max(1))
             if joint:
                 # changes of the state and of the target (a servo's steady offset from its target is not motion)
-                move = np.maximum(move, np.maximum(np.abs(S[j, :5] - S[:, :5]).max(1), np.abs(A[j, :5] - A[:, :5]).max(1)))
+                move = np.maximum(move, np.maximum(np.abs(S[j][:, arm] - S[:, arm]).max(1), np.abs(A[j][:, arm] - A[:, arm]).max(1)))
             else:
                 move = np.maximum(move, np.linalg.norm(S[j, :3] - S[:, :3], axis=1))
                 rot = np.maximum(rot, np.abs(wrap(S[j, 3:6] - S[:, 3:6])).max(1))
@@ -880,7 +983,7 @@ class V2Frames:
         """The action chunk of sample i (normalised if the frames are) and its step mask."""
         s, L, r = int(self.row_start[i]), int(self.row_len[i]), int(self.frame[i])
         idx = np.arange(r, r + self.chunk_len)
-        mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon)
+        mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon) & (not self.video_only)
         actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]
         return np.asarray(self.norm_action(i, actions), np.float32), mask
 
@@ -939,6 +1042,53 @@ class V2Frames:
         uint8 [F, H, W, 3], as stored (not augmented)."""
         L, r, ep = int(self.row_len[i]), int(self.frame[i]), int(self.ep[i])
         return np.stack([self.image(int(self.row_start[i]) + int(f)) for f in np.minimum(r + self.future_rows[ep], L - 1)])
+
+
+def bridge_still(f, scale: float = 1.0) -> np.ndarray:
+    """V2Frames.still_chunks for v1's BridgeFrames: bool per row."""
+    from types import SimpleNamespace
+    return V2Frames.still_chunks(SimpleNamespace(
+        ep=f.ep, row_start=f.row_start, row_len=f.row_len, state=f.state[:, [0, 1, 2, 3, 4, 5, 7]], action=f.action,
+        info={"action": "delta_eef"}, norm_of={}, horizon=f.chunk_len, chunk_len=f.chunk_len, dim_mask=np.ones(7, bool)), scale)
+
+
+class ThinnedBridge:
+    """The model side's BridgeV2Source without its near-still chunks: OPI_V2_IDLE on Bridge, by the rule of
+    every other source (V2Frames.still_chunks). Bridge's demonstrations share the WidowX with SOAR's
+    failures; left whole, a still WidowX would nearly always be a success. Sample k is Bridge's row rows[k],
+    as in a V2Source: the rows left out still serve as past frames, action steps and video targets, and a
+    partner that falls on one is -1. Everything else is the base's."""
+
+    def __init__(self, base, scale: float = 1.0):
+        self.base = base
+        still = bridge_still(base.f, scale)
+        self.still_share = float(still.mean())
+        self.rows = np.flatnonzero(~still)
+        self.pos_of = np.full(len(still), -1, np.int64)
+        self.pos_of[self.rows] = np.arange(len(self.rows))
+
+    def __getattr__(self, name):                      # f, fast, latents, augment, ...
+        if name == "base":
+            raise AttributeError(name)
+        return getattr(self.base, name)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def partner(self, k: int) -> int:
+        p = self.base.partner(int(self.rows[k]))
+        return int(self.pos_of[p]) if p >= 0 else -1
+
+    def other_instruction(self, k: int, draw: int = 0):
+        return self.base.other_instruction(int(self.rows[k]), draw)
+
+    def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
+        return self.base.importance_map(ratio, mode, rows=self.rows)
+
+    def get(self, k: int, draw=None) -> dict:
+        s = self.base.get(int(self.rows[k]), draw)
+        s["index"] = int(k)
+        return s
 
 
 def is_multi(fast) -> bool:
@@ -1036,6 +1186,8 @@ class V2Source:
 
     def partner(self, k: int) -> int:
         f, i = self.f, self.row(k)
+        if f.video_only:                              # no value, so no TD pair: another random draw instead
+            return -1
         p = i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
         return int(self.pos_of[p]) if p >= 0 and self.rows is not None else p
 
@@ -1048,7 +1200,7 @@ class V2Source:
         import frame_importance as FI
         f = self.f
         if f.role != "bc" and f.source not in PRUNED_FAILURES:
-            return None, dict(pruned=False, why="value only")
+            return None, dict(pruned=False, why="video only" if f.video_only else "value only")
         keep, missing = f.importance_keep(ratio)
         if keep is None:
             return None, dict(pruned=False, why=f"no {FI.FILE}")
@@ -1092,6 +1244,8 @@ class V2Source:
                  value=dict(episode=f"{f.source}/{ep}", frame=r, ep_len=L, success=bool(f.success[ep]),
                             bc=f.role == "bc", key=f"{s['embodiment']}/{f.family}", domain=f.domain,
                             task=f.task[ep], t_ref=f.t_ref[ep], fps=s["fps"], time=s["time"]))
+        if f.video_only:                              # no FAST codes, no value entry (action_mask is all False)
+            s.update(codes=None, value=None)
         if f.match_group:
             s["value"]["match_group"] = f.match_group[ep]
         if f.value_only:
@@ -1145,29 +1299,62 @@ class V2Mix:
         self.raw = np.r_[0, np.cumsum(self.L)]
         self.span = int(self.offsets[-1] + self.raw[-1])             # one past the last index get() takes
         self.sources, self.table = dict(sources), dict(weights)      # for cooldown(); build_mix sets the table
+        self.target = dict(weights)                    # the shares drift() compares with; build_mix: DEFAULT_MIX
 
     def __len__(self):
         return int(self.offsets[-1])
 
     def cooldown(self) -> "V2Mix":
         """The mix of the run's last phase, over the same sources: cooldown_weights of this mix's table (the
-        robots' shares unchanged, failures at 4%), with REASON_SHARE_COOLDOWN of the draws on reasoning."""
+        robots' shares of the demonstrations unchanged, the value pool at 4% and human video at 3%), with REASON_SHARE_COOLDOWN of the draws on reasoning."""
         w = cooldown_weights(self.table)
         if not any(k.endswith(REASON_SUFFIX) for k in self.table):
             w = with_reasoning(w, labelled_in(self.sources), reason_share(cooldown=True))
         m = V2Mix(self.sources, w)
         m.table, m.quality_problems = dict(self.table), list(self.quality_problems)
+        m.target = cooldown_weights(self.target)
         return m
 
+    def drift(self) -> tuple[list[str], list[str]]:
+        """(table, problems): each source's real share of the draws (its slots in the pool, its reasoning view
+        included) and each group's, beside its target share. A problem is a source above DRIFT_SOURCE times its
+        target or a group above DRIFT_GROUP times: what missing stores do to the ones that are left."""
+        def by(shares, key):
+            out: dict[str, float] = {}
+            for n, v in shares.items():
+                out[key(n)] = out.get(key(n), 0.0) + v
+            return out
+        tot = sum(self.target.values())
+        want = by({n: v / tot for n, v in self.target.items()}, lambda n: n.removesuffix(REASON_SUFFIX))
+        real = by(self.share, lambda n: n.removesuffix(REASON_SUFFIX))
+        lines, problems = [f"{'':24}{'target':>8}{'real':>8}{'ratio':>8}"], []
+
+        def row(name, t, r, limit, what):
+            ratio = r / t if t > 0 else float("inf") if r > 0 else 1.0
+            over = ratio > limit + 1e-3                # the pool's slots round the shares a little
+            shown = "missing" if r == 0 and t > 0 else "-" if t == r == 0 else f"{ratio:.2f}x"
+            lines.append(f"{name:24}{100 * t:7.2f}%{100 * r:7.2f}%{shown:>8}" + ("  <- too high" if over else ""))
+            if over:
+                problems.append(f"{what} gets {100 * r:.2f}% of the draws, "
+                                + (f"{ratio:.2f}x its target {100 * t:.2f}% (limit {limit:g}x)" if t > 0 else "and its target is 0"))
+        names = list(want) + [n for n in real if n not in want]
+        gw, gr = by(want, group_of), by(real, group_of)
+        for g in dict.fromkeys(group_of(n) for n in names):
+            row(g, gw.get(g, 0.0), gr.get(g, 0.0), DRIFT_GROUP, f"group {g}")
+            for n in names:
+                if group_of(n) == g:
+                    row("  " + n, want.get(n, 0.0), real.get(n, 0.0), DRIFT_SOURCE, n)
+        return lines, problems
+
     def describe(self) -> list[str]:
-        """Log lines: every source's share of the draws and rows, and the shares by robot."""
+        """Log lines: every source's share of the draws and rows, and the shares by group."""
         by: dict[str, float] = {}
         for n in self.names:
-            by[robot_of(n)] = by.get(robot_of(n), 0.0) + self.share[n]
+            by[group_of(n)] = by.get(group_of(n), 0.0) + self.share[n]
         reason = sum(self.share[n] for n in self.names if n.endswith(REASON_SUFFIX))
         return [", ".join(f"{n} {100 * self.share[n]:.1f}% of draws, {len(s):,} rows" for n, s in zip(self.names, self.sets))
                 + f"; pool {len(self):,}" + (f" (at a stride: {', '.join(self.subsampled)})" if self.subsampled else ""),
-                "by robot: " + ", ".join(f"{r} {100 * v:.1f}%" for r, v in sorted(by.items(), key=lambda x: -x[1]))
+                "by group: " + ", ".join(f"{r} {100 * v:.1f}%" for r, v in sorted(by.items(), key=lambda x: -x[1]))
                 + f"; {100 * reason:.1f}% of draws on reasoning samples"]
 
     def locate(self, i: int) -> tuple[int, int]:
@@ -1219,6 +1406,9 @@ class V2Mix:
             if hasattr(getattr(src, "base", src), "fast_coverage"):       # a ReasonView: as its base
                 c = src.fast_coverage(n) if src.fast is not None else dict(tags=sorted({src.f.tag[int(e)] for e in src.f.ep_start}),
                                                                          bc=src.f.role == "bc", share=0.0, n=0, codes_mean=0.0)
+                if src.f.role == VIDEO_ONLY:
+                    lines.append(f"FAST coverage {name} ({share}, video only): no actions, no codes")
+                    continue
                 unknown = [t for t in c["tags"] if not multi or t not in fast.manifest.get("robots", {})]
                 lines.append(f"FAST coverage {name} ({share}, {'bc' if c['bc'] else 'value only'}): tags "
                              f"{', '.join(c['tags'])}; {100 * c['share']:.1f}% of {c['n']} sampled chunks get codes"
@@ -1289,22 +1479,41 @@ def mix_weights(samples: dict[str, float], alpha: float = 0.43, floor: dict[str,
     return {**fixed, **share}
 
 
-def is_failure(name: str) -> bool:
-    """A value-only source of real or simulated failures (SOAR's and the practice runs' wins included)."""
-    return name in SOURCES and SOURCES[name].role != "bc"
-
-
-def robot_of(name: str) -> str:
-    """The robot a source's share counts towards in DEFAULT_MIX's table; its value-only sources: failures."""
+def group_of(name: str) -> str:
+    """The group of MIX_GROUPS a source (or its reasoning view) counts towards; a source outside the table by its
+    role and robot; "?" for a name nothing knows."""
     name = name.removesuffix(REASON_SUFFIX)
-    if is_failure(name):
-        return "failures"
-    if name.startswith("yam"):
-        return "YAM"
+    if name in GROUP_OF:
+        return GROUP_OF[name]
     if name not in SOURCES:
         return "?"
-    tag = tag_of(name)
-    return {"widowx": "WidowX", "franka": "Franka", "google_robot": "Google"}.get(tag, "SO-100/101")
+    role = SOURCES[name].role
+    if role != "bc":
+        return HUMAN if role == "video_only" else VALUE_POOL
+    return {"widowx": "WidowX", "franka": "Franka", "google_robot": "Google", "so100": "SO-100/101",
+            "so101": "SO-100/101"}.get(tag_of(name), "Bimanual")
+
+
+def is_failure(name: str) -> bool:
+    """A source of the value pool: real or simulated failures, and the wins paired with them."""
+    return group_of(name) == VALUE_POOL
+
+
+def regroup(weights: dict[str, float], present) -> dict[str, float]:
+    """The mix over the sources that are here (`present`): a missing source's share goes to the others of its
+    group in proportion; the share of a group with none here goes to the other groups in proportion. The
+    total stays that of `weights`."""
+    present = set(present)
+    whole: dict[str, float] = {}
+    here: dict[str, float] = {}
+    for n, v in weights.items():
+        g = group_of(n)
+        whole[g] = whole.get(g, 0.0) + v
+        here[g] = here.get(g, 0.0) + (v if n in present else 0.0)
+    live = sum(whole[g] for g in whole if here[g] > 0)
+    tot = sum(weights.values())
+    return {n: v * whole[group_of(n)] / here[group_of(n)] * tot / live if here[group_of(n)] > 0 else 0.0
+            for n, v in weights.items() if n in present}
 
 
 def without_failures(weights: dict[str, float]) -> dict[str, float]:
@@ -1313,15 +1522,19 @@ def without_failures(weights: dict[str, float]) -> dict[str, float]:
     return {k: v for k, v in weights.items() if not (off and is_failure(k))}
 
 
-def cooldown_weights(weights: dict[str, float], failures: float = COOLDOWN_FAILURES) -> dict[str, float]:
-    """A mix for the cool-down phase: the failure sources scaled down to `failures` of all draws together
-    (left alone if they hold less), every other source up by one factor, so the robots keep their shares of
-    the demonstrations. Sums to 1."""
+def cooldown_weights(weights: dict[str, float], failures: float = COOLDOWN_FAILURES,
+                     human: float = COOLDOWN_HUMAN) -> dict[str, float]:
+    """A mix for the cool-down phase: the value pool scaled down to `failures` of all draws together and human
+    video to `human` (each left alone if it holds less), every demonstration source up by one factor, so the
+    robots keep their shares of the demonstrations. Sums to 1."""
     tot = sum(weights.values())
-    fail = sum(v for k, v in weights.items() if is_failure(k)) / tot
-    new = min(fail, failures)
-    f = {True: new / fail if fail else 0.0, False: (1 - new) / (1 - fail) if fail < 1 else 0.0}
-    return {k: v / tot * f[is_failure(k)] for k, v in weights.items()}
+    kind = {k: group_of(k) if group_of(k) in (VALUE_POOL, HUMAN) else "" for k in weights}
+    was = {g: sum(v for k, v in weights.items() if kind[k] == g) / tot for g in (VALUE_POOL, HUMAN, "")}
+    if was[""] <= 0:                                  # no demonstrations to give the share to
+        return {k: v / tot for k, v in weights.items()}
+    new = {VALUE_POOL: min(was[VALUE_POOL], failures), HUMAN: min(was[HUMAN], human)}
+    new[""] = 1 - sum(new.values())
+    return {k: v / tot * (new[kind[k]] / was[kind[k]] if was[kind[k]] else 0.0) for k, v in weights.items()}
 
 
 COOLDOWN_MIX = cooldown_weights(DEFAULT_MIX)
@@ -1549,9 +1762,13 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     as REASON_MIX says, each out of its source's own share (with_reasoning); the plain sources then carry no
     reasoning. An $OPI_V2_MIX that names a "+reason" view is used as given.
 
-    A weighted source that is not packed under the store is left out with a loud warning, and its share goes
-    to all the others in proportion."""
+    A weighted source that is not here (no store, or no loader for it in this checkout) is left out with a loud
+    warning, and its share goes to its own group first (regroup)."""
     root = Path(root) if root is not None else store_root(args)
+    video_on = latents is not None and bool(getattr(args, "video_all", 0))
+    if video_on and getattr(args, "pad_mask", 1) == 0:
+        video_on = False                              # without it the video tokens would read the empty chunk's noise
+        print(f"v2 robot mix ({split}): WARNING --pad-mask 0: human video needs --pad-mask 1 and is left out", flush=True)
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
     use_reason = bool(getattr(args, "reasoning", 0))
@@ -1568,6 +1785,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             None if is_multi(fast) else fast)
         sources["bridge"] = W.BridgeV2Source(frames, bfast, augment=augment if split == "train" else None,
                                              reasoning=None, latents=latents, video_past_end=opts.video_past_end)
+        if opts.idle > 0:
+            sources["bridge"] = ThinnedBridge(sources["bridge"], opts.idle)
+            print(f"bridge ({split}): {100 * sources['bridge'].still_share:.1f}% of rows start a near-still chunk with no "
+                  "gripper change and are not sampled", flush=True)
         if use_reason and getattr(args, "reasoning_parquet", None):
             labels["bridge"] = load_reasoning(args.reasoning_parquet)
         elif use_reason:
@@ -1575,6 +1796,12 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     rdir = reason_dir(args)
     for name, src in SOURCES.items():
         if src.kind == "bridge" or (only is not None and name not in only):
+            continue
+        if src.disabled:
+            if (root / name).exists():
+                print(f"v2 robot mix ({split}): WARNING {name} is packed here but disabled, so it is not loaded: {src.disabled}", flush=True)
+            continue
+        if src.role == VIDEO_ONLY and not video_on:   # it would train nothing in a run without video targets
             continue
         if (root / name / "meta" / "stats.json").exists():
             try:
@@ -1586,6 +1813,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                                      past_end=opts.video_past_end,
                                      latent_stats=getattr(args, "latent_stats", "bridge") == "per_source",
                                      wrist=bool(getattr(args, "wrist", 0)))
+            if not len(sources[name]):                # a store whose every chunk is near still
+                del sources[name]
+                continue
             lab = rdir / name / "label-off" / "reasoning.parquet"
             if use_reason and lab.exists():
                 labels[name] = load_reasoning(lab)
@@ -1603,21 +1833,34 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         if len(view):
             sources[name + REASON_SUFFIX] = view
     table = parse_mix(os.environ.get("OPI_V2_MIX")) or without_failures(weights or DEFAULT_MIX)
-    absent = [n for n, v in table.items() if v > 0 and n not in sources and (only is None or n in only)
-              and (bridge or n != "bridge") and not (root / n / "meta" / "stats.json").exists()]
+    absent = {}
+    for n, v in table.items():
+        s = n.removesuffix(REASON_SUFFIX)
+        if v > 0 and n not in sources and (only is None or s in only) and (bridge or s != "bridge"):
+            absent[n] = ("no loader for it in this checkout" if s not in SOURCES else
+                         f"disabled: {SOURCES[s].disabled}" if SOURCES[s].disabled else
+                         "no store" if not (root / s / "meta" / "stats.json").exists() else
+                         "no labels" if s != n else
+                         "human video needs --video-all 1 and --pad-mask 1" if group_of(s) == HUMAN and not video_on else
+                         f"no {split} samples")
+    named, table = table, regroup(table, sources)
     if absent:
-        lost = sum(table[n] for n in absent) / sum(table.values())
-        bar = "!" * 100
-        print(f"{bar}\nv2 robot mix ({split}): WARNING no store under {root} for {', '.join(absent)}: {100 * lost:.1f}% of the "
-              f"draws go to the other sources in proportion\n{bar}", flush=True)
-    named, table = table, {n: v for n, v in table.items() if n in sources}
+        bar, tot = "!" * 100, sum(named.values())
+        print(f"{bar}\nv2 robot mix ({split}): WARNING {len(absent)} sources of the mix are missing under {root}:", flush=True)
+        for g in dict.fromkeys(group_of(n) for n in absent):
+            gone = [n for n in absent if group_of(n) == g]
+            alive = [n for n in table if group_of(n) == g and table[n] > 0]
+            print(f"  {g}: {', '.join(f'{n} ({absent[n]})' for n in gone)}: {100 * sum(named[n] for n in gone) / tot:.1f}% of the "
+                  f"draws go to {', '.join(alive) if alive else 'the other groups, in proportion: nothing of this group is here'}",
+                  flush=True)
+        print(bar, flush=True)
     w = dict(table)
     if not any(k.endswith(REASON_SUFFIX) for k in w):
         w = with_reasoning(w, labelled_in(sources))
     for line in mix_warnings(sources, {**named, **w}):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
-    mix.table = table
+    mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]
     if opts.describe():
         print(f"v2 load-time options: {opts.describe()}", flush=True)
@@ -1629,6 +1872,25 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             for n, s in zip(mix.names, mix.sets))
               + f"; {100 * wrist_draw_share(mix):.1f}% of draws before dropout", flush=True)
     return mix
+
+
+def check_drift(phases: dict, allow: bool = False) -> str:
+    """For train.py at start: the share table of each phase's mix ({"main mix": V2Mix, "cool-down": V2Mix}) as text;
+    SystemExit with the tables when a share is too high (V2Mix.drift), unless allow (--allow-mix-drift)."""
+    text, bad = [], []
+    for name, mix in phases.items():
+        lines, problems = mix.drift()
+        text += [f"v2 mix check, {name}: real shares of the draws against the approved mix"] + ["  " + x for x in lines]
+        bad += [f"  - {name}: {p}" for p in problems]
+    text = "\n".join(text)
+    if not bad:
+        return text + "\nv2 mix check: no share is too high"
+    why = "\n".join(bad)
+    if not allow:
+        raise SystemExit(f"{text}\nv2: the mix has drifted from the approved one:\n{why}\nPack the missing stores (or merge "
+                         "their loaders). To train on this mix on purpose: --allow-mix-drift.")
+    bar = "!" * 100
+    return f"{text}\n{bar}\nWARNING --allow-mix-drift: training on a mix that has drifted from the approved one:\n{why}\n{bar}"
 
 
 def mix_warnings(sources: dict, weights: dict[str, float]) -> list[str]:
@@ -1662,7 +1924,7 @@ def source(split, args=None, fast=None, augment=None, latents=None):
 def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
     """train.py --v2-data v2_frames:source_cooldown: the cool-down's mix from the first step (a short run that
     continues a finished one; within a run train.py moves to it by itself, --cooldown-frac)."""
-    mix = build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX).cooldown()
+    mix = build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX).cooldown()       # and its target
     for line in mix.describe():
         print(f"v2 robot mix ({split}, cool-down): {line}", flush=True)
     return mix
@@ -1706,7 +1968,9 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             idx = np.arange(j, j + bf.chunk_len)
             a = bf.action[s + np.minimum(idx, L - 1)]
             return (bf.norm.action(a) if bf.norm is not None else a).astype(np.float32), idx < L
-        pools["widowx"] = [(1.0, bridge_chunk, np.arange(len(bf)), np.ones(7, bool), bf.chunk_len)]
+        idle = (options if options is not None else LoadOptions.from_env()).idle
+        rows = np.flatnonzero(~bridge_still(bf, idle)) if idle > 0 else np.arange(len(bf))
+        pools["widowx"] = [(1.0, bridge_chunk, rows, np.ones(7, bool), bf.chunk_len)]
     except Exception as e:                            # no Bridge store here (a laptop test)
         print(f"chunks: Bridge left out ({type(e).__name__})", flush=True)
     out = {}

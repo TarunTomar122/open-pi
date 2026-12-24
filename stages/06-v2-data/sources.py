@@ -21,6 +21,21 @@ CHUNK = 8                  # model steps in a chunk, as in v1 (vla.CHUNK)
 ACT_DIM = 7                # the shared action width: 6 arm numbers and the gripper in slot 6
 STATE_DIM = 7              # the shared state width, same slots
 GRIPPER = 6                # the gripper slot: 1 = open, 0 = closed, on every robot
+
+
+def gripper_slots(width: int) -> list[int]:
+    """The gripper slots of a robot stored at this width: every arm is 7 slots with its gripper last, so
+    [6] at 7 (one arm) and [6, 13] at 14 (two arms, left first)."""
+    return list(range(GRIPPER, width, 7))
+
+
+def arm_slots(dim_mask) -> list[int]:
+    """The used slots that are not a gripper: 0-5, 0-4 for SO-100 (slot 5 is padding), 0-5 and 7-12 for
+    two arms."""
+    grips = gripper_slots(len(dim_mask))
+    return [k for k, used in enumerate(dim_mask) if used and k not in grips]
+
+
 N_PAST = 5                 # past frames, 1 s apart (decisions.md, section 13)
 PAST_SECONDS = (5, 4, 3, 2, 1)
 IMAGE_SIZE = 256
@@ -37,6 +52,7 @@ EMBODIMENTS = {
     "franka_molmoact": 6,   # Franka (MolmoAct Household 15 Hz, Tabletop 20 Hz), deltas of the measured pose
     "franka_fmb": 7,        # Franka (FMB), deltas of the measured pose, 10 Hz
     "franka_hydra": 8,      # Franka (Stanford Hydra), deltas of the measured pose, 10 Hz
+    "human_hand": 20,       # human hands on video (role video_only): no state, no action
 }
 
 # The robot tag the model writes into its prompt ("Robot: <tag>", stages/02-base-vla/V2.md). Statistics
@@ -85,7 +101,8 @@ class Source:
     # demonstrations. family: the source key the value expert and the advantage ranks use (droid_fail
     # ranks with droid). raw_from: another source's raw download (droid_fail reads droid's).
     # stats_from: whose normalisation it uses, so V cannot tell a failure by its scaling ("bridge_v1":
-    # v1's Bridge statistics). redistribute False: never upload the raw or packed data anywhere.
+    # v1's Bridge statistics). role "video_only": human video, which trains the video loss and nothing
+    # else (human_video.py). redistribute False: never upload the raw or packed data anywhere.
     role: str = "bc"
     family: str = ""
     raw_from: str = ""
@@ -93,9 +110,15 @@ class Source:
     redistribute: bool = True
     attribution: str = ""
     # The value-loss domain (v2.OutcomeBalance), written to the store's info.json: "real" (failures weighted
-    # up to 40% of the value weight), "sim" (50%), "soar_paired" (SOAR's half wins, half failures: 50%, on its
-    # own, since the weight that lifts the rare failures of "real" would turn its wins down).
+    # up to 40% of the value weight), "sim" (50%), "<x>_paired" (SOAR's, RoboArena's and
+    # RoboColosseum's half wins, half failures: 50%, each on its own, since the weight that lifts the rare failures of "real" would turn its wins down).
     domain: str = "real"
+    # The video targets' offsets in seconds when they are this source's own (human hands move faster than
+    # robots); empty: the run's (OPI_V2_VIDEO_SECONDS). As many targets as the run has.
+    future_seconds: tuple = ()
+    # Why no run may train on this source, though its code stays for the record ("": it may). build_mix never
+    # loads a disabled source, even when its store is there or $OPI_V2_MIX names it.
+    disabled: str = ""
 
     @property
     def key_family(self) -> str:
@@ -221,7 +244,8 @@ TAGS["soar"] = "widowx"
 if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["soar"] = "widowx"
 
-# Simulated practice runs, half wins and half failures on 8 tasks (tools/sim_practice on main). Value
+# Simulated practice runs, half wins and half failures on 8 tasks (tools/sim_practice on main), at 0 in the
+# mix: real paired failure sets now cover the value expert, and simulator pictures are another domain. Value
 # expert and the low-q policy only, like droid_fail; its store's info.json says domain "sim" and sim_data.
 SOURCES["sim_practice"] = Source(
     "sim_practice", "sim", "tarat122/open-pi-sim-practice", "main", "private: ManiSkill assets, treated as "
@@ -230,6 +254,32 @@ SOURCES["sim_practice"] = Source(
 TAGS["sim_practice"] = "widowx"
 if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["sim_practice"] = "widowx"
+
+
+# Policy rollouts in pairs (paired.py): a win and a failure of the same scene, first of the same start and task.
+# Value expert only (kind "paired": the loader marks every sample value_only), each a balance domain of its own
+# at 50/50, ranked within itself (family). They borrow the statistics of the demonstrations on the same robot,
+# so V cannot tell them apart by scaling.
+ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION = "RoboColosseum/RoboColosseum-25K", "92ce78c1e34068547a8a7759736671081373316b"
+ROBOCOLOSSEUM_ATTRIBUTION = (
+    "RoboColosseum 25K (Nguyen, Wang et al., 'RoboColosseum: Evaluating Physical Intelligence at Scale In-The-Wild', "
+    "arXiv 2611.02497), Apache-2.0, open track. Only trials of open-weight robot policies (model_kind vla); evaluator "
+    "ids, notes, sites and times are dropped, scene labels replaced by numbers.")
+EMBODIMENTS.setdefault("yam_bimanual", 9)             # defined with the YAM sources; the same number
+SOURCES["robocolosseum_franka"] = Source(
+    "robocolosseum_franka", "paired", ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION, "Apache-2.0", "franka_droid",
+    "observation.images.left_image", 15, 3, 8, "delta_eef", 0.0, role="value", stats_from="droid",
+    attribution=ROBOCOLOSSEUM_ATTRIBUTION, domain="robocolosseum_franka_paired")
+SOURCES["robocolosseum_yam"] = Source(
+    "robocolosseum_yam", "paired", ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION, "Apache-2.0", "yam_bimanual",
+    "observation.images.head_image", 30, 6, 8, "joint_abs", 0.0, role="value", stats_from="yam_molmoact",
+    attribution=ROBOCOLOSSEUM_ATTRIBUTION, domain="robocolosseum_yam_paired")
+SOURCES["roboarena_paired"] = Source(
+    "roboarena_paired", "paired", SOURCES["roboarena_fail"].repo, SOURCES["roboarena_fail"].revision, ROBOARENA_LICENCE,
+    "franka_droid", "video_left", 15, 3, 8, "delta_eef", 0.0, role="value", stats_from="droid",
+    attribution=ROBOARENA_ATTRIBUTION, domain="roboarena_paired")
+TAGS.update(robocolosseum_franka="franka", robocolosseum_yam="yam", roboarena_paired="franka")
+SPLIT_TAGS.update(robocolosseum_franka="franka_droid", robocolosseum_yam="yam_molmoact", roboarena_paired="franka_droid")
 
 
 # Bridge's teleoperated train episodes that have no instruction of their own, with one written by a vision
@@ -244,6 +294,73 @@ SOURCES["bridge_ivy"] = Source(
     SOURCES["bridge"].camera, 5, 1, 8, "delta_eef", 0.0, family="demo", stats_from="bridge_v1",
     attribution=IVY_ATTRIBUTION)
 TAGS["bridge_ivy"] = SPLIT_TAGS["bridge_ivy"] = "widowx"
+
+
+# Human video (human_video.py): no robot, no action, no value; its rows train the video loss only, with the
+# instruction as text context. Packed at 5 Hz, video targets 0.6 and 1.2 s ahead. No store here ever goes to a
+# public repository: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, holoassist is kept with them.
+HUMAN_SECONDS = (0.6, 1.2)
+SSV2_LICENCE = "Qualcomm Data License Agreement - Research Use (28 Jul 2022): internal non-profit research, no redistribution"
+SSV2_ATTRIBUTION = ("Something-Something v2 (Goyal et al., 'The \"something something\" video database for learning and "
+                    "evaluating visual common sense', arXiv 1706.04261; Mahdisoltani et al., arXiv 1804.09235), Qualcomm "
+                    "Technologies. Never redistributed.")
+EGODEX_LICENCE = "CC BY-NC-ND 4.0 (Apple)"
+EGODEX_ATTRIBUTION = ("EgoDex (Hoque, Huang, Yoon, Sivapurapu, Zhang, 'EgoDex: Learning Dexterous Manipulation from Large-Scale "
+                      "Egocentric Video', arXiv 2505.11709), Apple, CC BY-NC-ND 4.0, read from the archives of apple/ml-egodex. "
+                      "The packed copy is adapted material: private use only.")
+SOURCES["ssv2"] = Source(
+    "ssv2", "human_video", "https://www.qualcomm.com/developer/software/something-something-v-2-dataset", "v2", SSV2_LICENCE,
+    "human_hand", "video", 5, 1, 8, "none", 19.4, role="video_only", redistribute=False, attribution=SSV2_ATTRIBUTION,
+    future_seconds=HUMAN_SECONDS, disabled="its licence forbids public weights and combining it with other data (24 Dec 2026)")
+SOURCES["egodex"] = Source(
+    "egodex", "human_video", "https://ml-site.cdn-apple.com/datasets/egodex", "part1-5 and extra, 2025", EGODEX_LICENCE,
+    "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
+    attribution=EGODEX_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+# Registered before they are packed (branch v2-human2): v2_frames skips them while they have no store. The licences
+# are the datasets' own pages, read on 24 Dec 2026. The revision, camera, rate and step below are placeholders
+# until that branch sets them; the loader takes each episode's rate from its store.
+EPIC_LICENCE = "CC BY-NC 4.0"
+EPIC_ATTRIBUTION = ("EPIC-KITCHENS-100 (Damen et al., 'Rescaling Egocentric Vision: Collection, Pipeline and Challenges for "
+                    "EPIC-KITCHENS-100', IJCV 2022, arXiv 2006.13256), CC BY-NC 4.0. The packed copy is private.")
+HOLOASSIST_LICENCE = "CDLA-Permissive-2.0"
+HOLOASSIST_ATTRIBUTION = ("HoloAssist (Wang, Kwon et al., 'HoloAssist: an Egocentric Human Interaction Dataset for Interactive AI "
+                          "Assistants in the Real World', ICCV 2023), CDLA-Permissive-2.0.")
+SOURCES["epic_kitchens"] = Source(
+    "epic_kitchens", "human_video", "https://epic-kitchens.github.io", "EPIC-KITCHENS-100", EPIC_LICENCE,
+    "human_hand", "egocentric", 50, 10, 8, "none", 0.0, role="video_only", redistribute=False,
+    attribution=EPIC_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+SOURCES["holoassist"] = Source(
+    "holoassist", "human_video", "https://holoassist.github.io", "2023", HOLOASSIST_LICENCE,
+    "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
+    attribution=HOLOASSIST_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+# EgoDex instructions that say nothing or name another task than the video (checked by eye at the source, 24 Dec):
+# "description unavailable" (487 clips of our slice), and two wordings whose clips all show a toy screwdriver, hammer
+# or saw, in the folders dry_hands and insert_remove_airpods (306 clips; 40 of 40 looked at). Their other wordings fit.
+HUMAN_BAD_TEXT = re.compile(r"^description unavailable|^dry hands (?:with|using a) towel|\bairpods (?:from|into) ears", re.I)
+for _n in ("ssv2", "egodex", "epic_kitchens", "holoassist"):
+    TAGS[_n] = SPLIT_TAGS[_n] = "human_hand"
+
+
+# Two YAM arms (I2RT), 14 numbers (convert.yam): absolute joint targets in degrees and grippers in 0 ... 100, the
+# arm targets served relative to the state (convert.RELATIVE). yam_modal.py packs both, yam.py holds the rules:
+# the annotated part of ABC-130k with the annotators' "mistake" segments not sampled, and an evenly spaced slice
+# of MolmoAct2-BimanualYAM with its per-episode instructions. The bases stand at different angles in the two
+# sets, so each store has its own statistics.
+EMBODIMENTS["yam_bimanual"] = 9          # 6 to 8 are the Tier-1 Franka arms
+ABC_ATTRIBUTION = ("ABC-130k (XDOF, xdof/ABC-130k), Apache-2.0, read from the LeRobot copy "
+                   "lerobot/abc_130k_v3_train; subtask labels from the same copy.")
+MOLMOACT2_YAM_ATTRIBUTION = ("MolmoAct2-BimanualYAM Dataset (Fang, Duan et al., 'MolmoAct2: Action Reasoning Models for "
+                             "Real-world Deployment', arXiv 2605.02881, Ai2), Apache-2.0; per-episode instructions from "
+                             "the same repository.")
+SOURCES["yam_abc"] = Source(
+    "yam_abc", "yam", "lerobot/abc_130k_v3_train", "68651e4929d9fb00f798937b2d62617cab5c771d", "Apache-2.0",
+    "yam_bimanual", "observation.images.top", 30, 6, 8, "joint_abs", 0.0, attribution=ABC_ATTRIBUTION)
+SOURCES["yam_molmoact"] = Source(
+    "yam_molmoact", "yam", "allenai/MolmoAct2-BimanualYAM-Dataset", "e9f21ae15074330839f2ac25ed4b49d76dfa1f9c",
+    "Apache-2.0", "yam_bimanual", "observation.images.top", 30, 6, 8, "joint_abs", 0.0,
+    attribution=MOLMOACT2_YAM_ATTRIBUTION)
+TAGS["yam_abc"] = TAGS["yam_molmoact"] = "yam"
+SPLIT_TAGS["yam_abc"], SPLIT_TAGS["yam_molmoact"] = "yam_abc", "yam_molmoact"
 
 
 def source_step(src: Source, fps: float | None = None) -> int:

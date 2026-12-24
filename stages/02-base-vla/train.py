@@ -937,6 +937,9 @@ def parse_args(argv=None):
     wg.add_argument("--pad-mask", type=int, default=None,
                     help="1: padded action steps are no attention key (action and value experts) and video "
                          "targets past the episode's end weigh 0 (default 1 with --recipe v2, else 0)")
+    wg.add_argument("--action-latent", type=int, default=None, choices=[0, 1],
+                    help="1: the action tokens read the clean latent of the current frame, never a noisy or future one "
+                         "(V2.md, section 5g; default 1 with --recipe v2 and video on every robot, else 0)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
     ug = ap.add_argument_group("run v2's upgrades of 24 Dec (V2.md, section 5d; each off outside --recipe v2, "
@@ -968,9 +971,12 @@ def parse_args(argv=None):
                          "uniform: every kept frame equally often")
     ug.add_argument("--cooldown-frac", type=float, default=None,
                     help="the last part of the run (of --steps) on the v2 loader's cool-down mix: the same robot shares, "
-                         "failures at 4%%, more reasoning (v2_frames.V2Mix.cooldown); the learning rates fall over the same "
+                         "value pool at 4%%, human video at 3%%, more reasoning (v2_frames.V2Mix.cooldown); the learning rates fall over the same "
                          "steps unless --decay-frac says otherwise. 0: none. 0.12 under --recipe v2")
     ug.add_argument("--cooldown-wrist-dropout", type=float, default=0.05, help="--wrist-dropout during the cool-down")
+    ug.add_argument("--allow-mix-drift", action="store_true",
+                    help="start although the v2 loader's shares have drifted from the approved mix (a source above 1.5 "
+                         "times its share or a group above 1.25 times: stores missing; v2_frames.check_drift)")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -1045,6 +1051,14 @@ def parse_args(argv=None):
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
         a.video = True
+    # The clean current-frame latent as an input of the actions (V2.md, section 5g): it needs the video
+    # parts' clean tokens, and a latent for every robot, as the policy server gives it one.
+    can = (bool(a.video) and not a.no_video_context and a.stage == "2b" and v2_settings(a) is not None and (a.v2_data == "bridge" or bool(a.video_all)))
+    if a.action_latent is None:
+        a.action_latent = int(a.recipe == "v2" and can)
+    if a.action_latent and not can:
+        ap.error("--action-latent 1 needs a run-v2 stage 2b with --video, its clean current-frame tokens (no "
+                 "--no-video-context) and, with a v2 loader, --video-all 1")
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
         ap.error("the v2 flags belong to stage 2b")
     a.crop_scale, a.crop_ratio = tuple(a.crop_scale), tuple(a.crop_ratio)
@@ -1147,7 +1161,7 @@ def settle_latent_stats(a, src, vsrc, on, enc_id, was_args=None):
     A missing or mismatched file stops the run, or with --smoke falls back to the training statistics
     with a warning. The statistics used go into the run's arguments (a.latent_stats_used, so into every
     checkpoint) and a resume with others is refused. Returns {source: (mean, std)}."""
-    import hashlib
+    from video_encoder import stats_hash
     own, bad = {}, []
     for mix in (src, vsrc):
         for name, s_ in zip(getattr(mix, "names", []), getattr(mix, "sets", [])):
@@ -1168,8 +1182,7 @@ def settle_latent_stats(a, src, vsrc, on, enc_id, was_args=None):
         if not a.smoke:
             sys.exit(msg)
         print(f"WARNING {msg}; those sources use the training statistics (--smoke)", flush=True)
-    used = {n: hashlib.sha256(json.dumps([np.round(m, 6).tolist(), np.round(s_, 6).tolist()]).encode()).hexdigest()[:12]
-            for n, (m, s_) in sorted(own.items())}
+    used = {n: stats_hash(m, s_) for n, (m, s_) in sorted(own.items())}
     if was_args is not None and "latent_stats_used" in was_args and was_args["latent_stats_used"] != used:
         sys.exit(f"the checkpoint was made with other per-source latent statistics ({was_args['latent_stats_used']}, "
                  f"now {used}); use a new --run-id")
@@ -1189,14 +1202,14 @@ def cooldown_start(a) -> int | None:
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
-              "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance"):
+              "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
-        # Nor (before 24 Dec) an expert width: it had the default one.
+        # Nor (before 24 Dec) an expert width: it had the default one; nor action_latent: it was off.
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
-                               "action_negatives": 0.0, "frame_importance": False}.get(k, getattr(a, k)))
+                               "action_negatives": 0.0, "frame_importance": False, "action_latent": 0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     if float(was_args.get("cooldown_frac") or 0.0) != float(a.cooldown_frac):
@@ -1341,6 +1354,7 @@ def train(a, dist):
         import video_encoder as VE
         venc = VE.VideoEncoder(a.video_encoder if a.video_encoder != "auto" else ("tiny" if a.tiny else "wan"), device,
                                paths=paths, dtype=a.video_encoder_dtype, chunk=a.video_encode_chunk)
+        vla.latent_encoder = venc      # validation's action passes need the clean latent too (v2.clean_ready)
     step, ema_state, was_args = 0, None, None
     if resume and dist.on:
         meta, ck, first = MG.load(shard_dir, dist)
@@ -1460,6 +1474,11 @@ def train(a, dist):
             from load_options import check_quality
             warned = check_quality(src.quality_problems + vsrc.quality_problems)
             print(warned or "v2 quality filters: all on", flush=True)
+        if hasattr(src, "drift"):
+            # Missing stores hand their shares to the ones that are here: refuse a mix far from the approved one.
+            from v2_frames import check_drift
+            phases = {"main mix": src, **({"cool-down": src.cooldown()} if cooldown_start(a) is not None else {})}
+            print(check_drift(phases, a.allow_mix_drift), flush=True)
         if hasattr(src, "fast_report"):
             # Every behaviour-cloning source needs FAST codes: without them the LM gets no action signal
             # there (the action expert reads it behind a stop-gradient). OPI_V2_ALLOW_NO_FAST=1 only warns.
@@ -1662,7 +1681,8 @@ def train(a, dist):
             notes += (" Video prediction (π1, section 3.3): in the same pass the action expert also predicts the Wan 2.1 "
                       "latents of the frames 1 and 2 seconds ahead, by flow matching, at a loss weight of "
                       f"{a.video_weight:g}. Video tokens see the action tokens, never the other way round, so the robot "
-                      "runs without them. Everything else is the plain stage-2b run, step for step.")
+                      + ("runs without them; the actions read only the clean latent of the current frame. "
+                         if a.action_latent else "runs without them. ") + "Everything else is the plain stage-2b run, step for step.")
     if a.overfit:
         data_text = f"{a.overfit} fixed examples (an overfitting check)"
     log = MG.Quiet() if not dist.main else RunLogger(page_out, a.run_id, a.steps, publish=not a.no_publish, publish_every_hours=a.publish_every_min / 60, info={
@@ -1833,7 +1853,8 @@ def train(a, dist):
         print(f"video: weight {a.video_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "
               f"teacher layer {vla.video.teacher_layer}, EMA {a.ema_decay}), schedule shift {a.video_shift:g}, second-time "
               f"share {a.video_mask_ratio:g}, clean current frame {'on' if not a.no_video_context else 'off'}, adaptive norm "
-              f"on actions {'on' if a.action_adarms else 'off'}, expert recomputed {'yes' if vla.expert.checkpoint else 'no'}",
+              f"on actions {'on' if a.action_adarms else 'off'}, actions read the clean current frame "
+              f"{'yes' if a.action_latent else 'no'}, expert recomputed {'yes' if vla.expert.checkpoint else 'no'}",
               flush=True)
 
     # ---- training

@@ -10,12 +10,15 @@ Rules, each one a reason in the lists (an episode can have several):
   blank_frames        more than 10% of its frames have a pixel spread (std) under 5
   frozen_video        more than 2 s of identical frames (the same JPEG bytes) while the arm moves
   no_motion           behaviour-cloning sources: the arm hardly moves (end-effector path under 2 cm;
-                      SO-100: every joint spans under 3 units, degrees or the newer -100 ... 100)
+                      SO-100 and YAM: every joint, of both arms, spans under 3 units, degrees or the
+                      newer -100 ... 100)
   gripper_never_moves behaviour-cloning sources, instructions that pick, put, place, stack, grasp,
-                      grab, lift or take: the gripper (command or state) never changes
+                      grab, lift or take: the gripper (command or state; on YAM both) never changes
   short               under 1.5 s
   action_spike        an action more than 8 robust SDs from its key's median (SO-100: a jump of the
-                      joint target between rows); robust SD = max(1.4826 MAD, (p99 - p01) / 4.65)
+                      joint target between rows); robust SD = max(1.4826 MAD, (p99 - p01) / 4.65).
+                      Two arms (YAM): only a jump that the measured arm does not follow (unfollowed);
+                      their fast real motions pass 8 SDs in 30% of yam_abc's long episodes
   label_<rule>        the community sets' instruction rules (sources.label_problem), the default
                       text "Grasp a lego block and put it in the bin" included (label_template);
                       other sources: an empty instruction only
@@ -56,7 +59,7 @@ import pyarrow.parquet as pq  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from sources import MIN_GRIPPER_SPAN, SOURCES, label_problem  # noqa: E402
+from sources import MIN_GRIPPER_SPAN, SOURCES, gripper_slots, label_problem  # noqa: E402
 
 FORMAT = "open-pi v2 filter 1"
 BLANK_STD, BLANK_SHARE = 5.0, 0.10
@@ -94,12 +97,17 @@ def joint_robot(info: dict) -> bool:
     return info.get("action") == "joint_abs"
 
 
+def joint_arm(width: int) -> list[int]:
+    """The arm slots of a joint robot stored at this width: 0-4 for SO-100, 0-5 and 7-12 for two arms (YAM)."""
+    return [0, 1, 2, 3, 4] if width == 7 else [k for k in range(width) if k not in gripper_slots(width)]
+
+
 def spike_values(state, action, joint: bool) -> np.ndarray:
     """The numbers the spike rule looks at, per row: end-effector deltas as they are; SO-100's change
     of joint target from the previous row (its absolute targets differ from set to set)."""
     if joint:
-        a = action[:, :5].astype(np.float64)
-        return np.diff(a, axis=0) if len(a) > 1 else np.zeros((0, 5))
+        a = action[:, joint_arm(action.shape[1])].astype(np.float64)
+        return np.diff(a, axis=0) if len(a) > 1 else np.zeros((0, a.shape[1]))
     return action[:, :6].astype(np.float64)
 
 
@@ -138,6 +146,25 @@ def sample_job(job):
     return out
 
 
+FOLLOW_ROWS, FOLLOW_SHARE = 3, 0.25
+
+
+def unfollowed(state, action) -> np.ndarray:
+    """bool [n - 1, arm slots], as spike_values of a joint robot: the measured joint makes under a quarter of the
+    commanded jump within the next 3 rows, so the jump is a glitch and not a fast motion. A jump with no
+    row after it to judge by does not count."""
+    arm = joint_arm(action.shape[1])
+    S, d = state[:, arm], np.diff(action[:, arm], axis=0)
+    n = len(S)
+    best = np.zeros_like(d)
+    for i in range(1, FOLLOW_ROWS + 1):
+        j = np.minimum(np.arange(n - 1) + i, n - 1)
+        best = np.maximum(best, (S[j] - S[:-1]) / np.where(np.abs(d) > 1e-6, d, np.inf))
+    out = best < FOLLOW_SHARE
+    out[max(0, n - 1 - FOLLOW_ROWS + 1):] = False
+    return out
+
+
 def robust(v: np.ndarray) -> dict:
     med = np.median(v, 0)
     mad = np.median(np.abs(v - med), 0)
@@ -150,9 +177,10 @@ def robust(v: np.ndarray) -> dict:
 def still_rows(state, action, joint: bool) -> np.ndarray:
     """still[k] for k = 1 .. n-1: True if nothing moved from row k-1 to row k (arm and gripper)."""
     ds = np.abs(np.diff(state, axis=0))
-    da = np.abs(np.diff(action[:, 6:7], axis=0))[:, 0]
+    g = gripper_slots(state.shape[1])                # one gripper, or both of a two-arm robot
+    da = np.abs(np.diff(action[:, g], axis=0)).max(1)
     if joint:
-        return (ds[:, :5].max(1) < JOINT["still_joint"]) & (ds[:, 6] < JOINT["still_grip"]) & (da < JOINT["still_grip"])
+        return (ds[:, joint_arm(state.shape[1])].max(1) < JOINT["still_joint"]) & (ds[:, g].max(1) < JOINT["still_grip"]) & (da < JOINT["still_grip"])
     pos = np.linalg.norm(np.diff(state[:, :3], axis=0), axis=1)
     rot = np.abs((np.diff(state[:, 3:6], axis=0) + np.pi) % (2 * np.pi) - np.pi).max(1)
     return (pos < EEF["still_pos"]) & (rot < EEF["still_rot"]) & (ds[:, 6] < EEF["still_grip"]) & (da < EEF["still_grip"])
@@ -169,7 +197,7 @@ def idle_ends(still: np.ndarray) -> tuple[int, int]:
 
 def arm_motion(state, joint: bool) -> float:
     if joint:
-        return float((state[:, :5].max(0) - state[:, :5].min(0)).max()) if len(state) else 0.0
+        return float(np.ptp(state[:, joint_arm(state.shape[1])], axis=0).max()) if len(state) else 0.0
     return float(np.linalg.norm(np.diff(state[:, :3], axis=0), axis=1).sum()) if len(state) > 1 else 0.0
 
 
@@ -221,7 +249,8 @@ def episode_job(job):
             if frozen > FROZEN_S:
                 reasons.append("frozen_video")
             motion = arm_motion(S, joint)
-            gspan = float(max(np.ptp(A[:, 6]), np.ptp(S[:, 6]))) if n else 0.0
+            g = gripper_slots(S.shape[1])
+            gspan = float(max(np.ptp(A[:, g], axis=0).max(), np.ptp(S[:, g], axis=0).max())) if n else 0.0
             if bc and motion < th["path"]:
                 reasons.append("no_motion")
             if bc and GRASP.search(m["text"].lower()) and gspan < th["grip_span"]:
@@ -232,7 +261,10 @@ def episode_job(job):
             spike = 0.0
             v = spike_values(S, A, joint)
             if st is not None and len(v):
-                spike = float((np.abs(v - np.array(st["median"])) / np.array(st["sd"])).max())
+                z = np.abs(v - np.array(st["median"])) / np.array(st["sd"])
+                if joint and A.shape[1] > 7:
+                    z = np.where(unfollowed(S, A), z, 0.0)
+                spike = float(z.max())
                 if spike > SPIKE_SD:
                     reasons.append("action_spike")
             p = label_problem(m["text"], m["set"]) if community else ("empty" if not m["text"].strip() else None)
@@ -391,7 +423,7 @@ def main():
     a = ap.parse_args()
     low_priority(a.nice)
     root, out = Path(a.data).expanduser(), Path(a.out).expanduser()
-    names = a.sources.split(",") if a.sources else [n for n, s in SOURCES.items() if s.kind != "bridge"]
+    names = a.sources.split(",") if a.sources else [n for n, s in SOURCES.items() if s.kind != "bridge" and s.role != "video_only"]
     rows_by = {}
     for name in names:
         store = root / name

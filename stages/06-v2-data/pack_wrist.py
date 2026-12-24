@@ -125,6 +125,9 @@ def wrist_frames(job: dict, frames: list[int]) -> tuple[dict[int, np.ndarray], s
     if not job.get("camera"):
         return {}, "no wrist camera"
     try:
+        if "unit" in job:                            # a unit of paired.py's plan names its own files
+            import paired
+            return paired.wrist_frames(job["unit"], frames)
         if job["source"] == "roboarena_fail":
             import roboarena
             p = Path(job["video"])
