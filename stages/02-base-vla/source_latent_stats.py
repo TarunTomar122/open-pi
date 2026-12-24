@@ -108,6 +108,7 @@ def main(argv=None):
     names = [n for n, s in SOURCES.items() if s.kind != "bridge"] if a.sources == "all" else a.sources.split(",")
     ref = None
     if a.compare:
+        sys.path.insert(0, str(HERE))              # stage 1 has a train.py too, and its folder is on the path by now
         import train as TR
         from latents import LatentCache
         ref = TR.latent_stats(LatentCache(paths=Paths()), 4096, a.seed)
