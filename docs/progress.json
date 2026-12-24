@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-23",
+  "updated": "2026-12-24",
   "current": 2,
   "next": "v1: 2b reached 5,000 steps and got its first official SimplerEnv score, 8% on the 4 WidowX tasks. It now trains on toward 30,000, with step 10,000 due on 23 December. Stage 3 trains alongside it.",
   "current_run": null,
@@ -529,7 +529,7 @@
             },
             "status": "now",
             "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; on to 30,000, next check at 15,000 about 09:30 on 24 Dec",
-            "progress": 0.39,
+            "progress": 0.47,
             "name": "2b · learn to act"
           },
           {
@@ -565,7 +565,7 @@
               "pass": "enough wins and fails on each task to train a value head on",
               "text": "The best v1 model plays our practice scenes in the simulator. Every win and every fail becomes training data for the value model."
             },
-            "status": "ready",
+            "status": "done",
             "name": "Practice runs in the simulator",
             "progress": 1.0
           }
@@ -610,8 +610,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.35,
-            "status_note": "official SimplerEnv score at step 10,000: 23% (spoon 33%, carrot 25%, stack 21%, eggplant 13%), 27% with adaptive ensembling, against 26% (28%) for 2b at the same step: a tie, but it grasps the object more often on all 4 tasks. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; training on to 30,000 on a Modal H100 (step 10,475), next check at 15,000 about 10:00 on 24 Dec; side by side on the run page's Comparison tab",
+            "progress": 0.44,
+            "status_note": "official SimplerEnv score at step 10,000: 23% (spoon 33%, carrot 25%, stack 21%, eggplant 13%), 27% with adaptive ensembling, against 26% (28%) for 2b at the same step: a tie, but it grasps the object more often on all 4 tasks. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; training on to 30,000 on a Modal H100 (step 13,225), next check at 15,000 about 10:00 on 24 Dec; side by side on the run page's Comparison tab",
             "name": "3 · imagine the future (video)"
           }
         ]
@@ -825,19 +825,19 @@
       },
       {
         "name": "New robot sets",
-        "status": "ready",
+        "status": "done",
         "note": "all six are packed, filtered and public on Hugging Face: Stanford Hydra (9.5 h), FMB (26 h), MolmoAct Tabletop (7 h) and Household (18 h), ArmnetBench (3.5 h of wins, 11 h of failures) and RoboArena (64 h of failures for the value expert). 6,644 SO-100 episodes carry Ai2's checked task text. SOAR is in too, for the value expert only: 5,519 WidowX successes paired with 5,519 failures, used with approval and never shared",
         "progress": 1.0
       },
       {
         "name": "Wrist-camera views",
-        "status": "ready",
+        "status": "done",
         "progress": 1.0,
         "note": "optional second camera for the robots that have one. Done and public for DROID, Hydra, FMB, MolmoAct, ArmnetBench, RoboArena, Taco Play and about 40% of SO-100 frames. Fractal and BC-Z have no wrist camera"
       },
       {
         "name": "Video check with Ivy",
-        "status": "ready",
+        "status": "done",
         "note": "Interlatent's Ivy watched clips and wrote 3,881 new instructions for Bridge tries that had none, checked 5 clips from each of the 403 SO-100 sets (26 sets had wrong text and are dropped), confirmed 88% of 1,000 DROID successes and three quarters of our failures",
         "progress": 1.0
       },
