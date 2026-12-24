@@ -9,7 +9,16 @@ Every source of the mix was merged that day. These checks ran on Modal on the fu
 | Quality filter lists | Made again for all 23 robot sources. The SO-100 lists came out the same as before, and so did all 928 calibration verdicts. |
 | `train.py --smoke` | 24 steps of the tiny model on every real store, with wrist views, reasoning and the cool-down. No guard was switched off: all filters on, every source at its exact share, FAST codes on all sampled chunks. It tests the code and the data, not learning or the 4B model's memory. |
 
-The filter's spike rule drops more failures than wins in RoboColosseum: 102 of 758 against 48 of 758 (Franka), 55 of 518 against 30 of 518 (YAM). 2 of 44 YAM groups and 4 of 269 RoboArena groups are left with one outcome.
+**The spike rule and the judge** (changed later on 24 December). The rule that drops an episode for a sudden jump is now off on every store that trains the value expert alone (`sources.value_only`, read from the store, not a list of names): real failures hold collisions and jerks, and the judge must see them. It had dropped more failures than wins. Nothing else had dropped an episode of these four sets, so all of them stay, and every pair is whole again:
+
+| Set | Wins kept, before and now | Failures kept, before and now |
+|---|---|---|
+| robocolosseum_franka | 710, now 758 | 656, now 758 |
+| robocolosseum_yam | 488, now 518 | 463, now 518 |
+| roboarena_paired | 1,153, now 1,169 | 1,151, now 1,169 |
+| soar | 5,484, now 5,519 | 5,473, now 5,519 |
+
+`droid_fail` (3,074 of 3,186 kept) and `armnetbench_fail` (1,455 of 1,532) keep the rule: under the v2 recipe (`--fail-policy low_q`) their failures also train the policy at a low quality level. For these two the rule alone drops 41 and 77 failures. The smoke run and the latent statistics used the lists from before this change.
 
 ## Hours
 
@@ -40,14 +49,14 @@ Packed, then as the loader serves them after the filters (`stages/06-v2-data/hou
 | | egodex | 149.3 | 144.5 | 2.9 | 85.8% |
 | | holoassist | 68.0 | 66.7 | 1.3 | 65.7% |
 | | epic_kitchens | 62.6 | 61.3 | 1.3 | 74.0% |
-| **Judge (value only)** | | **136.7** | **127.3** | **2.4** | |
-| paired wins and failures | soar | 62.7 | 60.7 | 1.1 | 97.7% |
-| | robocolosseum_franka | 22.3 | 19.7 | 0.3 | 99.0% |
-| | roboarena_paired | 15.0 | 13.7 | 0.3 | 97.5% |
-| | robocolosseum_yam | 7.6 | 6.5 | 0.1 | 90.7% |
-| failures alone | droid_fail | 17.2 | 15.7 | 0.3 | 96.5% |
+| **Judge** | | **136.7** | **130.8** | **2.4** | |
+| value only: paired wins and failures | soar | 62.7 | 61.2 | 1.1 | 97.7% |
+| | robocolosseum_franka | 22.3 | 21.8 | 0.3 | 99.0% |
+| | roboarena_paired | 15.0 | 13.9 | 0.3 | 97.5% |
+| | robocolosseum_yam | 7.6 | 7.1 | 0.1 | 90.9% |
+| failures alone, also the policy at low quality | droid_fail | 17.2 | 15.7 | 0.3 | 96.5% |
 | | armnetbench_fail | 11.9 | 11.0 | 0.2 | 98.3% |
-| **All** | | **3,398.0** | **3,198.2** | **66.7** | |
+| **All** | | **3,398.0** | **3,201.7** | **66.7** | |
 
 Clean BC is what the policy learns to copy. A sum can differ from its rows by 0.1 from rounding.
 
