@@ -68,8 +68,9 @@ Tests:
                   or future, bit for bit; which samples have one; the policy server without the denoiser
   image-text      (24 Dec) --text-ratio, the 2b-v2 mix with the grounding pool, and v2_stage_reads' draws
                   against the steps that take a batch; a missing pool set stops the run
-  ViT head text   the v2 loader's Bridge samples carry their cached instruction embedding; train.py stops
-                  when the cache is missing, incomplete or dropped by the loader
+  ViT head text   every robot's samples carry the cached embedding of the instruction they show (phrasings and
+                  paraphrases too); train.py stops when a source's cache is missing, incomplete or dropped by
+                  the loader; a source without instructions keeps the null vector; text_embed.py's files
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
 from __future__ import annotations
@@ -1130,7 +1131,7 @@ def test_v2_old_behaviour():
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
-               "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b"]
+               "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--text-weight", "0.1"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -2195,7 +2196,7 @@ def test_wrist_off_identical():
         subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
-        out, text = {}, ["--text-every", "1", "--mix", "2b"]      # the image-text stream of that code
+        out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1"]      # the image-text stream of that code
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
@@ -3106,6 +3107,8 @@ def test_image_text_ratio():
     v2 = ["--stage", "2b", "--recipe", "v2"]
     got = lambda *x: (lambda a: (a.text_every, a.mix))(T.parse_args([*x]))
     assert got(*v2) == (4, "2b-v2") and T.parse_args(v2).text_ratio == 0.25
+    weight = lambda *x: T.parse_args([*x]).text_weight
+    assert weight(*v2) == 0.3 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
     assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
     assert got(*v2, "--text-every", "3")[0] == 3 and got(*v2, "--text-batch", "128", "--text-ratio", "0.25")[0] == 2
     assert got("--stage", "2b") == (1, "2b") and got("--stage", "2a", "--recipe", "v2") == (1, "2a")
@@ -3197,8 +3200,8 @@ def test_vit_text_required():
             assert seen[True] and seen[False], seen          # the made-up cache leaves one instruction out
             drops = [b.get(int(np.flatnonzero([b.get(k)["has_text"] for k in range(len(b))])[0]), d)["has_text"] for d in range(200)]
             assert 60 < sum(drops) < 140
-            line = T.vit_text_report(mix)
-            assert "cached embeddings on bridge (" in line and "null vector on the" in line, line
+            line = T.vit_text_report(mix, smoke=True)
+            assert "cached embeddings on bridge, " in line and "null vector" not in line, line
         b.base.text = None
         _refused(lambda: T.vit_text_report(mix), "bridge", "--no-vit-head-text")
         a.vit_head_text = False
@@ -3235,6 +3238,97 @@ def test_vit_text_required():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_vit_text_every_source():
+    """--vit-head-text beyond Bridge: a V2Source gives the embedding of the text it shows, whichever phrasing or
+    paraphrase the draw picks; text_embed.py's files are what the loader reads; a store that has instructions and lacks
+    the files or a row stops the run, one without instructions gives no embedding."""
+    import types
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import train as T
+    smoke_data.make_v2_root(DATA)
+    sys.path[:0] = [str(smoke_data.V2_DATA)]
+    import test_v2_fixes as TF
+    import text_embed as E
+    import v2_frames as F
+    keep = {k: os.environ.get(k) for k in ("OPI_V2_LABELS", "OPI_V2_IDLE", "OPI_V2_PARAPHRASES", *NO_FILTERS)}
+    os.environ.update(NO_FILTERS, OPI_V2_LABELS="off", OPI_V2_IDLE="off")
+    tmp = Path(tempfile.mkdtemp(prefix="opi-vittext2-"))
+    try:
+        # the smoke stores: every source, the reasoning views' bases included
+        a = types.SimpleNamespace(data_root=str(DATA), video_all=0, reasoning=0, seed=3, smoke=True, vit_head_text=True, vit_text_dropout=0.0)
+        mix = F.build_mix("train", a, weights=F.DEFAULT_MIX)
+        assert {"bridge", "droid", "fractal", "so100_v1"} <= set(mix.names)
+        assert "(100.0% of the draws)" in T.vit_text_report(mix, smoke=True) and "null vector" not in T.vit_text_report(mix, smoke=True)
+
+        # three phrasings on DROID, paraphrases on Fractal, a video-only store without a text
+        v2 = tmp / "datasets" / "v2"
+        para = tmp / "para.json"
+        para.write_text(json.dumps({"pick coke can": ["grab the coke can", "take the can of coke"]}))
+        os.environ["OPI_V2_PARAPHRASES"] = str(para)
+        TF.make_store(v2, "droid", [TF.eef_episode(12, text="Pick up the cup.") for _ in range(2)])
+        TF.make_store(v2, "fractal", [TF.eef_episode(12, robot="google_robot", fps=3.0, step=1, text="pick coke can") for _ in range(2)])
+        TF.make_store(v2, "taco_play", [TF.eef_episode(12, text="") for _ in range(2)])
+        p = v2 / "droid" / "meta" / "episodes.parquet"
+        three = ["Pick up the cup.", "Lift the cup", "Get the cup off the table"]
+        t = pq.read_table(p)
+        t = t.set_column(t.schema.get_field_index("instructions"), "instructions", pa.array([three, three[:1] + ["", "Lift the cup"]]))
+        pq.write_table(t, p)
+        table = lambda n: v2 / n / "meta" / f"{F.TEXT_TABLE}.npy"
+        for n in ("droid", "fractal", "taco_play"):
+            table(n).unlink(), table(n).with_suffix(".parquet").unlink()
+        vec = lambda x: np.random.default_rng(list(x.encode())).normal(0, 1, 768).astype(np.float32)
+        from p7_text import write_table
+        out = E.build(tmp, None, lambda ts: np.stack([vec(x) for x in ts]), write_table)
+        assert (out["droid"]["rows"], out["fractal"]["rows"], out["taco_play"]["rows"]) == (3, 3, 0) and not table("taco_play").exists()
+        build = lambda n, **k: F.V2Source(f := F.V2Frames(n, root=v2), text=F.require_text_rows(f), **k)
+        for n, want in (("droid", {*three, ""}), ("fractal", {"pick coke can", "grab the coke can", "take the can of coke"})):
+            s, seen = build(n), set()
+            for d in range(120):
+                x = s.get(d % len(s), d)
+                seen.add(x["instruction"])
+                assert x["has_text"] == bool(x["instruction"]) and x["text_emb"].shape == (768,)
+                assert np.array_equal(x["text_emb"], vec(x["instruction"]) if x["instruction"] else np.zeros(768, np.float32))
+            assert seen == want, (n, seen)
+        half = build("fractal", text_dropout=0.5, text_seed=3)
+        on = [half.get(0, d)["has_text"] for d in range(200)]
+        assert 60 < sum(on) < 140 and on == [half.get(0, d)["has_text"] for d in range(200)] and half.get(0)["has_text"]
+        none = build("taco_play")
+        assert none.text is None and "text_emb" not in none.get(0)
+        plain = F.V2Source(F.V2Frames("droid", root=v2))
+        assert "text_emb" not in plain.get(0)
+        one = lambda **s: types.SimpleNamespace(names=list(s), sets=list(s.values()), share={n: 1 / len(s) for n in s})
+        assert "null vector on taco_play" in T.vit_text_report(one(droid=build("droid"), taco_play=none))
+        _refused(lambda: T.vit_text_report(one(droid=plain)), "droid", "--no-vit-head-text")
+        lacks = build("droid")
+        lacks.text_row.pop("Lift the cup")
+        _refused(lambda: T.vit_text_report(one(droid=lacks)), "droid")
+
+        # a new paraphrase, a wrong table, a missing file
+        para.write_text(json.dumps({"pick coke can": ["fetch the coke can"]}))
+        _refused(lambda: build("fractal"), "1 of fractal's 2 instructions have no cached embedding", "fetch the coke can", "text_embed.py")
+        assert len(F.require_text_rows(F.V2Frames("fractal", root=v2), smoke=True)[0]) == 1        # --smoke only warns
+        good = np.load(table("droid"))
+        np.save(table("droid"), good[:2])
+        _refused(lambda: build("droid"), "not one row of 768 each")
+        np.save(table("droid"), good * np.nan)
+        _refused(lambda: build("droid"), "not finite")
+        table("droid").unlink()
+        a.data_root = str(tmp)
+        _refused(lambda: F.build_mix("train", a, weights=F.DEFAULT_MIX, bridge=False), "droid needs its cached instruction embeddings")
+
+        # Bridge's own rows must come out the same before anything is written
+        meta = DATA / "datasets" / "bridge_jpeg" / "meta"
+        bt = pq.read_table(meta / f"{F.TEXT_TABLE}.parquet")
+        rows = dict(zip(bt["instruction"].to_pylist(), np.load(meta / f"{F.TEXT_TABLE}.npy")))
+        assert E.check_bridge(meta, lambda ts: np.stack([rows[x] for x in ts]))["worst_relative_difference"] == 0
+        _refused(lambda: E.check_bridge(meta, lambda ts: np.stack([rows[x] * 1.05 for x in ts])), "not Bridge's")
+    finally:
+        for k, v in keep.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
     vid = V.video_settings(dict(video=True))
@@ -3261,7 +3355,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
-         test_image_text_ratio, test_vit_text_required,
+         test_image_text_ratio, test_vit_text_required, test_vit_text_every_source,
          test_v1_unchanged]
 
 

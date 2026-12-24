@@ -54,6 +54,32 @@ def local_or_hub(paths, repo):
     return str(p) if (p / "config.json").exists() else repo
 
 
+def encode_texts(texts, src, device, batch=256):
+    """float32 [len(texts), 768]: SigLIP 2 base's projected text features of these sentences, in lower case and
+    padded (or cut) to 64 tokens. src: the weights' folder or Hub id. The v2 stores' embeddings
+    (stages/06-v2-data/text_embed.py) come from this function too, so every robot's are made alike."""
+    from transformers import AutoModel, AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(src)
+    model = AutoModel.from_pretrained(src, dtype=torch.float32).to(device).eval()
+    out = []
+    with torch.inference_mode():
+        for i in range(0, len(texts), batch):
+            b = tok([t.lower() for t in texts[i:i + batch]], padding="max_length", max_length=64,
+                    truncation=True, return_tensors="pt").to(device)
+            out.append(model.get_text_features(**b).float().cpu().numpy())
+    return (np.concatenate(out) if out else np.zeros((0, 768))).astype(np.float32)
+
+
+def write_table(meta, texts, emb):
+    """text_siglip2_base.npy (one row per sentence) and .parquet (sentence -> row) in a store's meta folder."""
+    import io
+    buf = io.BytesIO()
+    np.save(buf, emb.astype(np.float32))
+    atomic_write_bytes(meta / "text_siglip2_base.npy", buf.getvalue())
+    write_parquet(pa.table({"row": pa.array(range(len(texts)), pa.int32()), "instruction": pa.array(texts, pa.string())}),
+                  meta / "text_siglip2_base.parquet")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--batch", type=int, default=256)
@@ -61,32 +87,17 @@ def main():
     paths = Paths()
     banner("P7 text embeddings and token counts", paths)
     checks = Checks("p7_text", paths)
-    from transformers import AutoModel, AutoTokenizer
+    from transformers import AutoTokenizer
 
     et = pq.read_table(paths.store_meta / "episode_table.parquet", columns=["instruction", "has_instruction"])
     texts = sorted({t for t, h in zip(et["instruction"].to_pylist(), et["has_instruction"].to_pylist()) if h})
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"{len(texts)} distinct instructions, on {device}", flush=True)
 
-    src = local_or_hub(paths, SIGLIP)
-    tok = AutoTokenizer.from_pretrained(src)
-    model = AutoModel.from_pretrained(src, dtype=torch.float32).to(device).eval()
     t0 = time.time()
-    out = []
-    with torch.inference_mode():
-        for i in range(0, len(texts), args.batch):
-            batch = tok([t.lower() for t in texts[i:i + args.batch]], padding="max_length", max_length=64,
-                        truncation=True, return_tensors="pt").to(device)
-            f = model.get_text_features(**batch)
-            out.append(f.float().cpu().numpy())
-    emb = np.concatenate(out) if out else np.zeros((0, 768), np.float32)
+    emb = encode_texts(texts, local_or_hub(paths, SIGLIP), device, args.batch)
     secs = time.time() - t0
-    import io
-    buf = io.BytesIO()
-    np.save(buf, emb.astype(np.float32))
-    atomic_write_bytes(paths.store_meta / "text_siglip2_base.npy", buf.getvalue())
-    write_parquet(pa.table({"row": pa.array(range(len(texts)), pa.int32()), "instruction": texts}),
-                  paths.store_meta / "text_siglip2_base.parquet")
+    write_table(paths.store_meta, texts, emb)
     checks.check("one finite embedding per distinct instruction", emb.shape == (len(texts), 768) and np.isfinite(emb).all(),
                  dict(shape=list(emb.shape), seconds=round(secs, 1), device=device))
     if len(texts) > 1:   # different sentences should not collapse to one vector

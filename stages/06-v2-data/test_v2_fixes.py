@@ -146,6 +146,7 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
         jpeg_size=pa.array([where[m][1] for m in names], pa.int32()),
         pixel_std=pa.array(cols["pixel_std"], pa.float32()))), d / "data" / "shard-0000.parquet")
     pq.write_table(pa.Table.from_pylist(rows), d / "meta" / "episodes.parquet")
+    make_text_table(d)
     emb = src.embodiment
     info = dict(source=source, embodiment=emb, horizon=src.horizon, action=src.action, dim_mask=C.DIM_MASK[emb],
                 state_angles=C.STATE_ANGLES[emb], gripper_state=C.GRIPPER_STATE[emb],
@@ -155,6 +156,20 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
         with redirect_stdout(io.StringIO()):
             stats_v2.build(d)
     return Path(root)
+
+
+def make_text_table(store: Path, leave_out=()):
+    """The ViT head's instruction embeddings of a store (text_embed.py's two files): random numbers, one row for
+    every text the loader can show but those in leave_out."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    d = Path(store)
+    texts = [t for t in F.shown_texts(pq.read_table(d / "meta" / "episodes.parquet")["instructions"].to_pylist(),
+                                      F.load_paraphrases(d.name)) if t not in leave_out]
+    np.save(d / "meta" / f"{F.TEXT_TABLE}.npy", np.random.default_rng(7).normal(0, 1, (len(texts), 768)).astype(np.float32))
+    pq.write_table(pa.table({"row": pa.array(range(len(texts)), pa.int32()), "instruction": pa.array(texts, pa.string())}),
+                   d / "meta" / f"{F.TEXT_TABLE}.parquet")
 
 
 def make_wrist(store: Path, frames: dict, std: dict | None = None, order_seed: int = 0, shard: int = 0) -> Path:
