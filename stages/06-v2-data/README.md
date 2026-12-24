@@ -111,7 +111,7 @@ wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the 
 
 `yam_abc` takes up to 5 hours of every task: episodes with subtask labels first, then episodes without, which `episodes.parquet` marks with `has_subtasks` = false. **Nobody marked the mistakes in the unlabelled episodes, so those mistakes stay in the training data.** In the labelled ones they are about 7% of the time. `OPI_V2_UNLABELLED=0` leaves the unlabelled episodes out and a number between 0 and 1 draws that share of their rows; it is off by default (1), so every episode is used.
 
-The spike rule of `filter_v2.py` differs on two arms: a jump of the command counts only when the measured arm does not follow it. With the one-arm rule, 30% of the first `yam_abc` episodes and 16% of `yam_molmoact`'s would leave for one fast motion, and the arm really made 95% and 99% of those motions. Now 0.8% of the full `yam_abc` leaves for it (264 of 33,133 episodes).
+The spike rule of `filter_v2.py` differs on two arms: a jump of the command counts only when the measured arm does not follow it. With the one-arm rule, 30% of the first `yam_abc` episodes and 16% of `yam_molmoact`'s would leave for one fast motion, and the arm really made 95% and 99% of those motions. Now 0.8% of the full `yam_abc` leaves for it (264 of 33,133 episodes). The rule is off on every store that trains the value expert alone (`sources.value_only`: `soar` and the paired sets), one arm or two, since real failures hold collisions and jerks.
 
 The main frames are the top camera.
 

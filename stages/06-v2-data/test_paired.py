@@ -196,6 +196,34 @@ def arms(source):
     return yam if SOURCES[source].embodiment == "yam_bimanual" else lambda e, k: e
 
 
+def test_spikes_kept():
+    """filter_v2.py's spike rule: off on every store that trains the value expert alone (the paired sources and any
+    whose info.json says value_only), wins and failures alike, the other rules still on; on for demonstrations and
+    for failures that also train the policy at a low quality level (droid_fail, armnetbench_fail)."""
+    import filter_v2 as Fl
+    tmp = Path(tempfile.mkdtemp(prefix="opi-pspike-"))
+
+    def lists(name, flag=None):
+        two = arms(name)
+        eps = [two(eef_episode(40, success=k % 2 == 0), k) for k in range(6)] + [two(eef_episode(6, success=False), 6)]
+        for k in (2, 3):                              # a win and a failure with a jump the arm does not follow
+            eps[k]["action"][20, 1] += 5.0 if eps[k]["action"].shape[1] == 7 else 500.0
+        make_store(tmp, name, eps)
+        p = tmp / name / "meta" / "info.json"
+        info = json.load(open(p))
+        if flag is not None:
+            json.dump(dict(info, value_only=flag), open(p, "w"))
+        with redirect_stdout(io.StringIO()):
+            rows = {r["episode"]: r for r in Fl.run_source(tmp / name, 1)}
+        assert rows[2]["max_spike_sd"] > 8 and rows[3]["max_spike_sd"] > 8 and "short" in rows[6]["reasons"], (name, rows)
+        return [k for k, r in rows.items() if "action_spike" in r["reasons"]]
+    for name in PAIRED:
+        assert lists(name) == [], name
+    assert lists("soar", True) == []
+    assert lists("droid") == [2, 3] and lists("droid_fail") == [2, 3]
+    assert lists("droid_fail", True) == []            # the store's property decides, not its name
+
+
 def test_store():
     tmp = Path(tempfile.mkdtemp(prefix="opi-pst-"))
     d = store(tmp, "robocolosseum_franka", val=(3,))
