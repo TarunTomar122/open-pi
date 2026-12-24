@@ -2195,7 +2195,7 @@ def test_wrist_off_identical():
         subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
-        out, text = {}, ["--text-every", "1", "--mix", "2b"]      # the image-text stream of that code
+        out, text = {}, ["--text-every", "1", "--mix", "2b", "--pack", "0"]      # that code's image-text stream and padded LM
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"

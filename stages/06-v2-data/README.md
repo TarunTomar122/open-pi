@@ -294,6 +294,8 @@ Caps: 2 h a person, 2 h a scene and half an hour a task text for the real part; 
 
 Task texts are rewritten as orders ("The worker picks up a cup" to "pick up a cup"). Windows whose text cannot be rewritten are left out.
 
+**Checks (24 December).** All 247 shards packed with no failed window. The training targets drawn back onto the pictures sit on the wrists in all three sources; EgoDex's own tracking is a few centimetres off in some clips. FAST passes on every hand tag (worst error 0.112, limit 0.15). `train.py --smoke` with the launch recipe and every store runs through with its guards on. Known text noise: the second verb of a list sometimes keeps its s ("pick up the pieces and fits them"). About 5.5% of the hand poses have a pitch over 75°, where roll and yaw of the *state* are ill-defined; the relative targets are not affected.
+
 **Files.** `pose/shard-XXXX.parquet` beside `data/` has a row per row of `data/`: both wrists and the head in the world, and whether each hand is there. `data/` holds zeros. EgoDex was packed before its poses, so its `pose/` folder also holds the `info.json` and `stats.json` that go with them. The three sources share one set of statistics (`stats_v2.human_pose_stats`): change one and it must be made again.
 
 **Copies.** The release's bucket still changes. The windows we use are kept as cut (not re-encoded) in `raw/v2/human1m/copies` on the packing volume, each with its file's path, size and hash in the bucket and its own SHA-256.
