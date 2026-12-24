@@ -70,6 +70,42 @@ FINEART_TASKS = {
 }
 
 
+def fineart_fps(rate: float) -> float:
+    """An episode's own rate, from its rows and its video's length: 597 of the 40,543 run at 90 Hz (rows and
+    video), although the dataset's info says 30 for all."""
+    for fps in (30.0, 90.0):
+        if abs(rate - fps) < 0.5:
+            return fps
+    raise ValueError(f"an episode of {rate:.1f} rows per second")
+
+
+def fineart_problem(label: dict, length: int, fps: float) -> str:
+    """Why an episode is left out, or "" (label: its row of labels.parquet, from label_file)."""
+    if not label["texts"]:
+        return "no subtasks"
+    if not label["finite"] or label["rows"] != length:
+        return "bad numbers"
+    # Some episodes pair a whole 30 fps video with only the first third of its 90 Hz rows, so states and pictures
+    # drift apart. Such an episode moves a third as far per row, and its rows end away from home or still moving.
+    peak = float(np.mean([x for i, x in enumerate(label["step"]) if i % 7 < 5]))
+    if fps < 60 and peak < 0.04 and (label["end_gap"] >= 1.0 or label["end_motion"] > 0.1):
+        return "rows cover a third of the video"
+    return ""
+
+
+def sync(imgs, state: np.ndarray) -> tuple[float, float]:
+    """How well the picture's motion follows the joints' (correlation over the 5 Hz rows), with the rows as stored,
+    and as if they were 90 Hz rows beside a 30 fps video."""
+    g = np.stack([im[::4, ::4].mean(-1) for im in imgs]).astype(np.float32)
+    pic = np.abs(np.diff(g, axis=0)).mean((1, 2))
+    arm = np.abs(np.diff(state[:, np.arange(14) % 7 < 6], axis=0)).sum(1)
+    # not the first pair: the opening frames change with the camera's exposure
+    pic, arm = (np.convolve(x[1:], np.ones(5) / 5, "same") for x in (pic, arm))
+    n = np.arange(len(pic))
+    corr = lambda a, b: float(np.corrcoef(a, b)[0, 1]) if a.std() > 1e-6 and b.std() > 1e-6 else 0.0
+    return corr(pic, arm), corr(np.interp(n / 3, n, pic), arm)
+
+
 def task_text(raw: str) -> str:
     t = " ".join(normalise_instruction(raw or "").replace("&", " and ").split())
     t = FINEART_TASKS.get(t, t)
@@ -149,7 +185,7 @@ def agibot_index(task: str, tables: list, meta: dict) -> tuple[list[dict], dict]
 
 # ---------- which episodes ----------
 def pick_fineart(eps: list[dict], cap: float = HOURS_PER_TASK) -> list[dict]:
-    """eps: episode_index, task (as the source names it), length, subtasks. At most `cap` hours of a task."""
+    """eps: episode_index, task (as the source names it), length, fps, subtasks. At most `cap` hours of a task."""
     by: dict[str, list[dict]] = {}
     for e in eps:
         if e["subtasks"]:
@@ -157,7 +193,7 @@ def pick_fineart(eps: list[dict], cap: float = HOURS_PER_TASK) -> list[dict]:
     out = []
     for es in by.values():
         es = sorted(es, key=lambda e: e["episode_index"])
-        h = sum(e["length"] for e in es) / yam.FPS / 3600
+        h = sum(e["length"] / e["fps"] for e in es) / 3600
         out += es if h <= cap else [es[i] for i in yam.even(len(es), max(1, round(len(es) * cap / h)))]
     return sorted(out, key=lambda e: e["episode_index"])
 
@@ -202,12 +238,12 @@ def pick_agibot(rows: list[dict], hours: float = AGIBOT_HOURS, seed: int = 0) ->
 
 
 def make_units(name: str, eps: list[dict]) -> list[dict]:
-    """pack_v2's units, episodes numbered in this order. eps: src_episode, length, instructions, data, video, t0,
+    """pack_v2's units, episodes numbered in this order. eps: src_episode, length, fps (if not the source's), instructions, data, video, t0,
     wrist [(left video, t0), (right video, t0)], extra, and for agibot its task."""
     import pack_v2
     src = SOURCES[name]
     units = [dict(set="", robot=src.embodiment, camera=src.camera, src_episode=e["src_episode"], length=e["length"],
-                  fps=float(src.fps), step=src.step, instructions=e["instructions"], data=e["data"], video=e["video"],
+                  fps=float(e.get("fps", src.fps)), step=round(e.get("fps", src.fps) / 5), instructions=e["instructions"], data=e["data"], video=e["video"],
                   t0=e["t0"], wrist=e["wrist"], extra=e.get("extra", {})) for e in eps]
     pack_v2._finish_units(src, units)
     for i, (u, e) in enumerate(zip(units, eps)):
@@ -260,6 +296,10 @@ def pack_episode(job):
         state, action = numbers(name, t, u["step"])
         frames = convert.grid(u["length"], u["step"])
         imgs, short = yam.decode(f"{u['root']}/{u['video']}", u["t0"], u["length"], u["fps"], shown(name, frames), IMAGE_SIZE)
+        if name == "fineart" and len(imgs) >= 50:
+            now, third = sync(imgs, state)
+            if third > 0.45 and third > now + 0.3:
+                raise ValueError(f"states do not follow the video ({now:.2f}, {third:.2f} as 90 Hz rows)")
     except Exception as e:
         return dict(episode=u["episode"], error=f"{type(e).__name__}: {str(e)[:200]}")
     jpegs, std = pack_v2.encode_frames(imgs)

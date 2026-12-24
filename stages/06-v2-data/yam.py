@@ -77,13 +77,13 @@ def instructions(source: str, raw_task: str, annotation: str = "") -> list[str]:
 
 
 # ---------- the subtask labels of ABC-130k ----------
-def segments(starts, texts, length: int) -> tuple[list[int], list[str], list[int]]:
+def segments(starts, texts, length: int, fps: float = FPS, step: int = STEP) -> tuple[list[int], list[str], list[int]]:
     """(subtask_rows, subtasks, skip_rows) in 5 Hz rows from the labels' start times in seconds: label k holds
-    from its start to the next label's (the last to the end). A row stands for STEP native frames; a row that
+    from its start to the next label's (the last to the end). A row stands for `step` native frames; a row that
     a mistake touches at all is skipped. Neighbouring mistakes are joined."""
-    n = -(-length // STEP)
+    n = -(-length // step)
     order = np.argsort(np.asarray(starts, np.float64), kind="stable")
-    t = [float(starts[i]) * FPS / STEP for i in order] + [float(n)]
+    t = [float(starts[i]) * fps / step for i in order] + [float(n)]
     rows, names, skip = [], [], []
     for k, i in enumerate(order):
         text = " ".join(str(texts[i]).split())

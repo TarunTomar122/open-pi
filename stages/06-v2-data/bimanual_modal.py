@@ -233,7 +233,10 @@ def label_file(name: str) -> list[dict]:
     for a, b in zip(cuts[:-1].tolist(), cuts[1:].tolist()):
         lab = [x for x in t["language_persistent"][a].as_py() or [] if x["style"] == "subtask" and x["content"]]
         s, x = S[a:b], A[a:b]
-        out.append(dict(episode_index=int(ep[a]), rows=b - a, starts=[float(v["timestamp"]) for v in lab], texts=[v["content"] for v in lab],
+        arm = s[:, np.arange(14) % 7 < 6]
+        speed = np.abs(np.diff(arm[::6], axis=0)).sum(1)          # radians, all joints, in 6 rows
+        out.append(dict(episode_index=int(ep[a]), rows=b - a, end_gap=float(np.abs(arm[-1] - arm[0]).max()),
+                        end_motion=float(np.abs(arm[-60:] - arm[-1]).max()), speed=float(speed.mean()) if len(speed) else 0.0, starts=[float(v["timestamp"]) for v in lab], texts=[v["content"] for v in lab],
                         next_state=float(np.abs(x[:-1] - s[1:]).max()) if b - a > 1 else 0.0, finite=bool(np.isfinite(s).all() and np.isfinite(x).all()),
                         low=s.min(0).tolist(), high=s.max(0).tolist(), step=np.abs(np.diff(s, axis=0)).max(0).tolist() if b - a > 1 else [0.0] * 14))
     os.remove(f"{RAW}/{name}")
@@ -242,14 +245,17 @@ def label_file(name: str) -> list[dict]:
 
 def _fineart_episodes() -> list[dict]:
     import pyarrow.parquet as pq
-    cols = [f"videos/{c}/{x}" for c in FINEART_CAMS for x in ("chunk_index", "file_index", "from_timestamp")]
+    cols = [f"videos/{c}/{x}" for c in FINEART_CAMS for x in ("chunk_index", "file_index", "from_timestamp", "to_timestamp")]
     t = pq.read_table(_save("fineart", "meta/episodes/chunk-000/file-000.parquet", RAW),
                       columns=["episode_index", "tasks", "length", "data/chunk_index", "data/file_index"] + cols)
+    import bimanual as B
     out = []
     for r in t.to_pylist():
         v = [(f"videos/{c}/chunk-{r[f'videos/{c}/chunk_index']:03d}/file-{r[f'videos/{c}/file_index']:03d}.mp4",
               float(r[f"videos/{c}/from_timestamp"])) for c in FINEART_CAMS]
-        out.append(dict(episode_index=int(r["episode_index"]), task=r["tasks"][0] if r["tasks"] else "", length=int(r["length"]),
+        cam = f"videos/{FINEART_CAMS[0]}/"
+        fps = r["length"] / (r[cam + "to_timestamp"] - r[cam + "from_timestamp"])
+        out.append(dict(episode_index=int(r["episode_index"]), fps=B.fineart_fps(fps), task=r["tasks"][0] if r["tasks"] else "", length=int(r["length"]),
                         data=f"data/chunk-{r['data/chunk_index']:03d}/file-{r['data/file_index']:03d}.parquet",
                         video=v[0][0], t0=v[0][1], wrist=v[1:]))
     return out
@@ -294,11 +300,11 @@ def plan_remote(source: str, hours: float) -> dict:
         good = []
         for e in eps:
             r = lab[e["episode_index"]]
-            bad = "no subtasks" if not r["texts"] else "bad numbers" if not r["finite"] or r["rows"] != e["length"] else ""
+            bad = B.fineart_problem(r, e["length"], e["fps"])
             if bad:
                 why[bad] = why.get(bad, 0) + 1
                 continue
-            rows, names, _ = yam.segments(r["starts"], r["texts"], e["length"])
+            rows, names, _ = yam.segments(r["starts"], r["texts"], e["length"], e["fps"], round(e["fps"] / 5))
             good.append(dict(e, src_episode=e["episode_index"], subtasks=names, instructions=[B.task_text(e["task"])],
                              extra=dict(subtask_rows=rows, subtasks=names)))
         picked = B.pick_fineart(good, hours or B.HOURS_PER_TASK)

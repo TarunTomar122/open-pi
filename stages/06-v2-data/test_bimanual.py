@@ -15,6 +15,7 @@ Run from the repo root:
   smooth      a hand that turns through the branch cut is stored without a jump
   idle        AgiBot's idle filter sees either hand's motion and either gripper, 0.5 cm like 2 degrees
   picks       the hours cap, every task kept, no stride that hits one step only, what is left out
+  rates       FineART's 90 Hz episodes; rows that cover only a third of the video are found and left out
   tasks       FineART's repaired task names are ones the loader keeps
   pack        made-up videos and tables through packing, sidecar, statistics and loader
 """
@@ -172,10 +173,11 @@ def test_idle():
 
 
 def test_picks():
-    ep = lambda i, task, length=10800, sub=("x",): dict(episode_index=i, task=task, length=length, subtasks=list(sub))
+    ep = lambda i, task, length=10800, sub=("x",), fps=30.0: dict(episode_index=i, task=task, length=length, fps=fps, subtasks=list(sub))
     eps = [ep(i, "a") for i in range(100)] + [ep(100 + i, "b") for i in range(20)] + [ep(200, "c", sub=())]
     p = B.pick_fineart(eps, 4.0)
     assert [sum(e["task"] == t for e in p) for t in "abc"] == [40, 20, 0]
+    assert len(B.pick_fineart([ep(i, "a", 32400, fps=90.0) for i in range(100)], 4.0)) == 40       # hours by the episode's own rate
     r = lambda i, task, **kw: {**dict(task=task, episode_index=i, length=150, text="pick up the cup", dex=0.0, finite=True, not_unit=0.0,
                                       base_speed=0.0, step_cm=[1, 1], step_deg=[3, 3]), **kw}
     assert B.agibot_problem(r(0, "1")) == ""
@@ -194,6 +196,34 @@ def test_picks():
     shards = B.make_shards(units, 3000)
     assert all(len({u["extra"]["source_task"] for u in s}) == 1 for s in shards) and sum(map(len, shards)) == len(units)
     assert all(sum(u["n_rows"] for u in s) <= 3050 for s in shards) and [u["episode"] for s in shards for u in s] == list(range(len(units)))
+
+
+def test_rates():
+    """FineART's 90 Hz episodes, and those whose rows cover a third of the video."""
+    assert B.fineart_fps(30.0) == 30.0 and B.fineart_fps(89.99) == 90.0
+    try:
+        B.fineart_fps(45.0)
+        raise AssertionError("45 rows per second passed")
+    except ValueError:
+        pass
+    u = [dict(src_episode=i, length=900, instructions=["t"], data="d", video="v", t0=0.0, wrist=[], fps=f) for i, f in enumerate((30.0, 90.0))]
+    assert [(x["fps"], x["step"], x["n_rows"]) for x in B.make_units("fineart", u)] == [(30.0, 6, 150), (90.0, 18, 50)]
+    assert Y.segments([0.0, 4.0], ["a", "b"], 900, 90.0, 18)[0] == [0, 20] == Y.segments([0.0, 4.0], ["a", "b"], 300)[0]
+    lab = lambda peak, gap, move, **kw: {**dict(texts=["x"], finite=True, rows=900, step=[peak] * 14, end_gap=gap, end_motion=move), **kw}
+    p = B.fineart_problem
+    assert p(lab(0.02, 1.8, 0.0), 900, 30.0) and p(lab(0.02, 0.2, 0.3), 900, 30.0)
+    assert not p(lab(0.02, 1.8, 0.3), 900, 90.0) and not p(lab(0.07, 1.8, 0.3), 900, 30.0) and not p(lab(0.02, 0.2, 0.0), 900, 30.0)
+    assert p(lab(0.07, 0, 0, texts=[]), 900, 30.0) == "no subtasks" and p(lab(0.07, 0, 0), 901, 30.0) == "bad numbers"
+    # a picture whose brightness follows the joints, beside all its rows and beside the first third at 90 Hz
+    r = np.random.default_rng(0)
+    speed = np.repeat(r.uniform(0, 3, 60), 45)                       # 2700 rows at 90 Hz
+    x = np.cumsum(speed)
+    pics = [np.full((64, 64, 3), v, np.float32) for v in x[::3]]     # the whole video, every third row
+    state = lambda v: np.repeat(v[:, None], 14, 1)
+    now, third = B.sync(pics, state(x[::3]))
+    assert now > 0.95 and third < 0.6
+    now, third = B.sync(pics, state(x[:900]))
+    assert third > 0.9 and now < 0.6
 
 
 def test_tasks():
