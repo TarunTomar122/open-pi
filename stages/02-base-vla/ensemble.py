@@ -49,6 +49,7 @@ DEFAULTS = {  # method: (horizon, alpha, tau), from the papers' WidowX settings 
     "vote": dict(horizon=8, alpha=None, tau=0.5),
 }
 GRIPPER_RULE = "majority of the candidates (open if > 0.5), a tie goes to the newest"
+GRIPPER_RULES = {"vote": GRIPPER_RULE, "newest": "the newest candidate's (open if > 0.5)"}
 ARM = slice(0, 6)
 EPS = 1e-7    # as CogACT's AdaptiveEnsembler
 
@@ -72,7 +73,8 @@ def cosine_to_newest(arm: np.ndarray) -> np.ndarray:
     return (arm @ ref) / (np.linalg.norm(arm, axis=1) * np.linalg.norm(ref) + EPS)
 
 
-def blend(cands: np.ndarray, method: str, alpha: float | None = None, tau: float | None = None):
+def blend(cands: np.ndarray, method: str, alpha: float | None = None, tau: float | None = None,
+          gripper: str = "vote"):
     """One action [7] from the candidates [n, 7] for one step (oldest first, newest last), and
     what was done: the arm weights over the candidates and, for vote, whether M won."""
     cands = np.asarray(cands, np.float64)
@@ -94,6 +96,10 @@ def blend(cands: np.ndarray, method: str, alpha: float | None = None, tau: float
     opens = cands[:, 6] > 0.5
     k = int(opens.sum())
     out[6] = 1.0 if 2 * k > n else 0.0 if 2 * k < n else float(opens[-1])
+    if gripper == "newest":      # no lag: a close or release acts on the step the newest chunk asks for it
+        out[6] = float(opens[-1])
+    elif gripper != "vote":
+        raise ValueError(gripper)
     info["weights"] = w
     return out, info
 
@@ -106,6 +112,7 @@ class Ensembler:
     alpha: float | None = None
     tau: float | None = None
     chunk: int = 8
+    gripper: str = "vote"         # vote (the default) or newest (GRIPPER_RULES)
     chunks: list = field(default_factory=list)      # (query step, chunk [8, 7]), oldest first
 
     def reset(self):
@@ -125,4 +132,4 @@ class Ensembler:
         return np.stack(got)
 
     def act(self, step: int):
-        return blend(self.candidates(step), self.method, self.alpha, self.tau)
+        return blend(self.candidates(step), self.method, self.alpha, self.tau, self.gripper)

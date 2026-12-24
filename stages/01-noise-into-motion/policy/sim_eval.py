@@ -385,7 +385,7 @@ def fit_gif(frames, rec, meta, path: Path, widths, max_bytes):
 
 
 # ---------- Run page ----------
-ENSEMBLE_KEYS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau")
+ENSEMBLE_KEYS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau", "gripper_rule")
 
 
 def same_ensemble(a: dict, b: dict) -> bool:

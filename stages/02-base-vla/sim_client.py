@@ -227,14 +227,15 @@ def ensemble_label(args) -> str:
     if args.ensemble == "none":
         return f"act {args.act_steps} of 8"
     knob = f"alpha {args.alpha:g}" if args.ensemble == "adaptive" else f"tau {args.vote_tau:g}"
-    return f"{args.ensemble} ensemble, a call every {args.query_every} step(s), {args.ensemble_horizon} chunks, {knob}"
+    g = ", newest gripper" if getattr(args, "ensemble_gripper", "vote") == "newest" else ""
+    return f"{args.ensemble} ensemble, a call every {args.query_every} step(s), {args.ensemble_horizon} chunks, {knob}{g}"
 
 
 def ensemble_record(args, episodes) -> dict:
     """The ensemble setting for results.json and the run page's eval line (none: chunked execution)."""
     d = dict(ensemble=args.ensemble, query_every=args.query_every, alpha=args.alpha)
     if args.ensemble != "none":
-        d.update(ensemble_horizon=args.ensemble_horizon, gripper_rule=E.GRIPPER_RULE)
+        d.update(ensemble_horizon=args.ensemble_horizon, gripper_rule=E.GRIPPER_RULES[getattr(args, "ensemble_gripper", "vote")])
         if args.ensemble == "vote":
             d["vote_tau"] = args.vote_tau
             won = [e["ensemble"]["newest_set_won"] for e in episodes if "newest_set_won" in e.get("ensemble", {})]
@@ -246,7 +247,8 @@ def check_ensemble(args):
     """Fill the ensemble defaults (ensemble.DEFAULTS) and refuse settings that do not go together;
     the ensembler, or None for chunked execution."""
     if args.ensemble == "none":
-        if any(v is not None for v in (args.ensemble_horizon, args.alpha, args.vote_tau)) or args.query_every != 1:
+        if any(v is not None for v in (args.ensemble_horizon, args.alpha, args.vote_tau)) or args.query_every != 1 \
+                or getattr(args, "ensemble_gripper", "vote") != "vote":
             sys.exit("--query-every, --ensemble-horizon, --alpha and --vote-tau need --ensemble adaptive or vote")
         if args.act_steps == 1:
             print("warning: --act-steps 1 without an ensemble is open-loop 1-step replanning (the known-bad "
@@ -268,7 +270,8 @@ def check_ensemble(args):
     except ValueError as e:
         sys.exit(str(e))
     args.act_steps = None
-    return E.Ensembler(args.ensemble, args.ensemble_horizon, alpha=args.alpha, tau=args.vote_tau)
+    return E.Ensembler(args.ensemble, args.ensemble_horizon, alpha=args.alpha, tau=args.vote_tau,
+                       gripper=getattr(args, "ensemble_gripper", "vote"))
 
 
 def check_suite(args):
@@ -346,6 +349,8 @@ def main():
     ap.add_argument("--ensemble-horizon", type=int, default=None,
                     help="chunks blended per step, the newest counted (default: adaptive 7, vote 8)")
     ap.add_argument("--alpha", type=float, default=None, help="adaptive: the temperature on the cosine (default 0.1)")
+    ap.add_argument("--ensemble-gripper", default="vote", choices=("vote", "newest"),
+                    help="with an ensemble, the gripper: a majority vote of the candidates (default) or the newest one's")
     ap.add_argument("--vote-tau", type=float, default=None, help="vote: the cosine threshold of the majority (default 0.5)")
     ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
                     help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
@@ -392,6 +397,7 @@ def main():
     tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + ("-dry-run" if args.dry_run else "")
     if ens is not None:   # its own folder and its own run page line, next to the chunked one
         tag += f"-{args.ensemble}" + (f"-q{args.query_every}" if args.query_every != 1 else "")
+        tag += "-gnewest" if getattr(args, "ensemble_gripper", "vote") == "newest" else ""
     if wins:
         tag += "-wins"
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)

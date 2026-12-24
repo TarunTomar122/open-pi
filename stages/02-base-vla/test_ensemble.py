@@ -339,8 +339,22 @@ def test_page():
         check((fresh / "samples" / "index.json").read_text() == idx, "page: MERGE of an ensemble run keeps the clips")
 
 
+def test_newest_gripper():
+    """--ensemble-gripper newest: the arm blend is unchanged, the gripper is the newest candidate's."""
+    import numpy as np
+    import ensemble as E
+    c = np.zeros((5, 7)); c[:, 0] = [0.1, 0.2, 0.3, 0.4, 0.5]; c[:, 6] = [1, 1, 1, 1, 0]
+    v, _ = E.blend(c, "adaptive", alpha=0.1)
+    n, _ = E.blend(c, "adaptive", alpha=0.1, gripper="newest")
+    assert v[6] == 1.0 and n[6] == 0.0 and np.allclose(v[:6], n[:6])
+    ens = E.Ensembler("adaptive", 7, alpha=0.1, gripper="newest")
+    ens.add(0, np.tile(np.r_[np.zeros(6), 1.0], (8, 1))); ens.add(1, np.zeros((8, 7)))
+    assert ens.act(1)[0][6] == 0.0
+
+
+
 if __name__ == "__main__":
-    for fn in (test_adaptive, test_vote, test_gripper, test_window, test_client, test_page):
+    for fn in (test_adaptive, test_vote, test_gripper, test_window, test_newest_gripper, test_client, test_page):
         n = len(FAILS)
         fn()
         print(f"{fn.__name__[5:]:10s} {'ok' if len(FAILS) == n else 'FAILED'}", flush=True)

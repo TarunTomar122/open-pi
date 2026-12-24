@@ -476,7 +476,7 @@ import json, os, shutil, sys
 from pathlib import Path
 mine, fresh, tag = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 step = int(tag[4:10])
-ENS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau")   # as sim_eval.same_ensemble
+ENS = ("ensemble", "query_every", "alpha", "ensemble_horizon", "vote_tau", "gripper_rule")   # as sim_eval.same_ensemble
 def same_ensemble(a, b):
     if a.get("ensemble", "none") == "none" and b.get("ensemble", "none") == "none":
         return True
