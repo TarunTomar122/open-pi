@@ -303,8 +303,8 @@ def pack_shard(src, out: Path, k: int, units: list[dict], workers: int, packer=N
         "episode": pa.array(cols["episode"], pa.int32()),
         "row": pa.array(cols["row"], pa.int32()),
         "frame": pa.array(cols["frame"], pa.int32()),
-        "state": vec(cols["state"], STATE_DIM) if cols["state"] else pa.array([], pa.list_(pa.float32(), STATE_DIM)),
-        "action": vec(cols["action"], ACT_DIM) if cols["action"] else pa.array([], pa.list_(pa.float32(), ACT_DIM)),
+        "state": vec(cols["state"], len(cols["state"][0])) if cols["state"] else pa.array([], pa.list_(pa.float32(), STATE_DIM)),
+        "action": vec(cols["action"], len(cols["action"][0])) if cols["action"] else pa.array([], pa.list_(pa.float32(), ACT_DIM)),
         "jpeg_offset": pa.array([where[n][0] for n in cols["name"]], pa.int64()),
         "jpeg_size": pa.array([where[n][1] for n in cols["name"]], pa.int32()),
         "pixel_std": pa.array(cols["pixel_std"], pa.float32()),
@@ -346,7 +346,8 @@ def finalize(src, out: Path, plan: dict):
                              src_episode=u["src_episode"], length=u["length"],
                              fps=u["fps"], step=u["step"], n_rows=n, shard=k, split=u["split"],
                              stats_key=u["stats_key"], instruction=u["instructions"][0],
-                             instructions=u["instructions"], success=bool(u.get("success", True))))
+                             instructions=u["instructions"], success=bool(u.get("success", True)),
+                             **u.get("extra", {})))
     write_parquet(pa.Table.from_pylist(rows), out / "meta" / "episodes.parquet")
     bad = sum(len(r["bad_episodes"]) for r in reports)
     frames = sum(r["frames"] for r in reports)
@@ -380,7 +381,7 @@ def parse_ranges(spec: str | None, n: int) -> list[int]:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind not in ("bridge", "bridge_ivy")])
+    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind not in ("bridge", "bridge_ivy", "yam")])
     ap.add_argument("--raw", help="default $OPI_DATA/raw/v2")
     ap.add_argument("--out", help="default $OPI_DATA/datasets/v2")
     ap.add_argument("--workers", type=int, default=3)

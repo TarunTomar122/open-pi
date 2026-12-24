@@ -17,7 +17,8 @@ The score of row t of an episode of T rows (the paper's section 3, our reading w
         stage annotations; its main setting fits a mixture on 5% hand-annotated episodes)
   each min-max normalised within the episode (a constant one counts 0), then
   I = 0.6 AVI + 0.2 VAC + 0.2 TPI, times (1 + G), G the episode's min-max normalised change of the
-  commanded gripper (slot 6, 0 ... 1 after normalisation): the paper's gripper factor.
+  commanded gripper (slot 6, 0 ... 1 after normalisation; the larger change of the two on a two-arm
+  robot, slots 6 and 13): the paper's gripper factor.
 Retention (the paper's pruner, retain()): K = max(4, floor(r T)) rows per episode, r = 0.2. Kept
 always (tier 2): the first and last rows and every gripper transition (the commanded gripper
 crosses 0.5); then (tier 1) the rows whose action change is in the episode's top decile, by score;
@@ -53,7 +54,7 @@ W_AVI, W_VAC, W_TPI = 0.6, 0.2, 0.2          # Eq. 6
 AVI_K, AVI_LAMBDA = 3, 0.1                   # Eq. 1
 VAC_FRAMES, VAC_CLIP_Q, VAC_EPS = 16, 0.95, 0.01   # appendix A.2; eps (per step, normalised units) is ours
 TPI_SIGMA2 = 0.2                             # the fallback prior
-GRIP_SLOT, GRIP_LEVEL = 6, 0.5
+GRIP_LEVEL = 0.5                             # the gripper slots: sources.gripper_slots (6, and 13 with two arms)
 RATIO, K_MIN = 0.2, 4                        # r (section 4); K_min is not in the paper
 THUMB = 16                                   # thumbnail side (grey)
 VERSION = 1
@@ -114,7 +115,7 @@ def sample_rows(T: int, n: int = VAC_FRAMES) -> np.ndarray:
 def episode_scores(a: np.ndarray, grip: np.ndarray | None = None, idx: np.ndarray | None = None,
                    feats: np.ndarray | None = None) -> dict:
     """The components, the score and the tier of every row of one episode. a [T, D]: the normalised
-    actions (used numbers only); grip [T]: the commanded gripper (0 ... 1) or None; feats: the visual
+    actions (used numbers only); grip [T] or [T, arms]: the commanded gripper (0 ... 1) or None; feats: the visual
     features of rows idx, or None (VAC then counts 0)."""
     a = np.asarray(a, np.float64)
     T = len(a)
@@ -122,10 +123,10 @@ def episode_scores(a: np.ndarray, grip: np.ndarray | None = None, idx: np.ndarra
     g = np.zeros(T)
     trans = np.zeros(T, bool)
     if grip is not None and T > 1:
-        gr = np.asarray(grip, np.float64)
-        g = minmax(np.r_[0.0, np.abs(np.diff(gr))])
+        gr = np.asarray(grip, np.float64).reshape(T, -1)
+        g = minmax(np.r_[0.0, np.abs(np.diff(gr, axis=0)).max(1)])
         hi = gr > GRIP_LEVEL
-        trans[1:] = hi[1:] != hi[:-1]
+        trans[1:] = (hi[1:] != hi[:-1]).any(1)
     score = (W_AVI * c_avi + W_VAC * c_vac + W_TPI * c_tpi) * (1.0 + g)
     tier = np.zeros(T, np.int8)
     ch = action_change(a)
@@ -243,7 +244,7 @@ def _thumbs(jobs):
 
 
 def score_rows(ep, actions, grip, locs, store, visual=True, workers=1, log=None) -> dict:
-    """Every component per row for rows sorted by episode. actions [N, D] normalised; grip [N] or
+    """Every component per row for rows sorted by episode. actions [N, D] normalised; grip [N], [N, arms] or
     None; locs [N, 3] (shard or chunk, offset, size) of each row's JPEG in store (with .read)."""
     N = len(ep)
     starts = np.flatnonzero(np.r_[True, ep[1:] != ep[:-1]])
@@ -300,6 +301,7 @@ def score_v2_source(name: str, root=None, visual=True, workers=1) -> tuple[Path,
     """A packed v2 source (V2Frames, every split, no load-time option): its stored rows' scores in
     <store>/<name>/meta/frame_importance.parquet."""
     from load_options import LoadOptions
+    from sources import gripper_slots
     from v2_frames import V2Frames
     ep_l, row_l, a_l, g_l, loc_l = [], [], [], [], []
     store = None
@@ -318,7 +320,7 @@ def score_v2_source(name: str, root=None, visual=True, workers=1) -> tuple[Path,
         ep_l.append(fr.ep)
         row_l.append(fr.frame)
         a_l.append(A[:, dims])
-        g_l.append(A[:, GRIP_SLOT] if fr.dim_mask[GRIP_SLOT] else np.zeros(len(A), np.float32))
+        g_l.append(A[:, gripper_slots(A.shape[1])])          # every robot uses its gripper slots
         loc_l.append(np.c_[fr.shard, fr.offset, fr.size])
         out_dir = fr.dir / "meta"
     if store is None:
@@ -357,7 +359,7 @@ def score_bridge(data_root=None, visual=True, workers=1) -> tuple[Path, dict]:
     ep, row, A, loc = (np.concatenate(x) for x in (ep_l, row_l, a_l, loc_l))
     order = np.lexsort((row, ep))
     ep, row, A, loc = ep[order], row[order], A[order], loc[order]
-    out = score_rows(ep, A, A[:, GRIP_SLOT], loc, fr.store, visual, workers)
+    out = score_rows(ep, A, A[:, 6], loc, fr.store, visual, workers)
     info = dict(version=VERSION, source="bridge", rows=int(len(ep)), episodes=int(len(np.unique(ep))), visual=bool(visual),
                 weights=[W_AVI, W_VAC, W_TPI], seconds_decode=round(out["seconds_decode"], 2),
                 seconds_score=round(out["seconds_score"], 2), decoded=int(out["decoded"]))

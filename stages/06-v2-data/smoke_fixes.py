@@ -27,24 +27,27 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "02-base-vla"))
 sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 from load_options import LoadOptions  # noqa: E402
-from sources import SOURCES  # noqa: E402
+from sources import SOURCES, gripper_slots  # noqa: E402
 from v2_frames import FAST_MAX, V2Frames, V2Mix, V2Source  # noqa: E402
 
 
 def check(s: dict, f: V2Frames) -> list[str]:
     bad = []
+    D = len(f.dim_mask)
+    G = gripper_slots(D)
+    arm = [k for k in range(D) if k not in G]
     want = dict(image=((256, 256, 3), np.uint8), past_images=((5, 256, 256, 3), np.uint8), past_valid=((5,), bool),
-                state=((7,), np.float32), state_dim_mask=((7,), bool), actions=((8, 7), np.float32),
-                action_mask=((8,), bool), action_dim_mask=((7,), bool), prev_action=((7,), np.float32))
+                state=((D,), np.float32), state_dim_mask=((D,), bool), actions=((8, D), np.float32),
+                action_mask=((8,), bool), action_dim_mask=((D,), bool), prev_action=((D,), np.float32))
     for k, (shape, dt) in want.items():
         x = s.get(k)
         if x is None or x.shape != shape or x.dtype != dt:
             bad.append(f"{k} {getattr(x, 'shape', None)} {getattr(x, 'dtype', None)}")
-    if not np.isfinite(s["actions"]).all() or np.abs(s["actions"][:, :6]).max() > 1 + 1e-6:
+    if not np.isfinite(s["actions"]).all() or np.abs(s["actions"][:, arm]).max() > 1 + 1e-6:
         bad.append("actions outside -1 ... 1")
-    if not np.isfinite(s["state"]).all() or np.abs(s["state"][:6]).max() > 1 + 1e-6:
+    if not np.isfinite(s["state"]).all() or np.abs(s["state"][arm]).max() > 1 + 1e-6:
         bad.append("state outside -1 ... 1")
-    if not (0 <= s["actions"][:, 6].min() and s["actions"][:, 6].max() <= 1):
+    if not (0 <= s["actions"][:, G].min() and s["actions"][:, G].max() <= 1):
         bad.append("gripper outside 0 ... 1")
     if s["action_mask"][f.horizon:].any():
         bad.append("a step past the horizon is valid")

@@ -543,7 +543,7 @@ def test_no_video_skip():
 
 def test_fast_refit():
     """One shared FAST tokenizer refit on mixed made-up robots (widths 7, 6 and 14, smooth motion):
-    each passes the per-robot check (largest round-trip error < 0.15, < 2% of chunks over 48 codes).
+    each passes the per-robot check (largest round-trip error < 0.15, < 2% of chunks over the cap of 48 codes).
     A rare robot with unusual chunks fails the shared tokenizer and gets its own, which passes;
     MultiFast then encodes and decodes each robot at its own width."""
     import pickle
@@ -1410,6 +1410,50 @@ def test_instruction_dropout():
     return dict(dropped_share=round(share, 3), demonstrations=n_demo, samples=len(keys))
 
 
+def test_action_negatives_two_arms():
+    """perturb_actions on a two-arm robot (14 numbers, grippers in slots 6 and 13): both grippers stay in
+    0 ... 1 and each is edited sometimes, nothing past slot 13 moves. A one-arm batch gives the numbers
+    of the code before the two-arm change, bit for bit (git commit 05f1a54; skipped without history)."""
+    import ast
+    import subprocess
+    g = lambda s=3: torch.Generator().manual_seed(s)
+    B = 256
+    A = torch.randn(B, 8, 32, generator=g(1)) * 0.5
+    for k in (6, 13):
+        A[:, :, k] = (A[:, :1, k] > 0).float()             # a gripper held open or closed over the chunk
+    two = torch.zeros(B, 32, dtype=torch.bool)
+    two[:, :14] = True
+    sm = torch.ones(B, 8, dtype=torch.bool)
+    seen = {}
+    for std in (1e-9, W.NEG_STD):
+        out = W.perturb_actions(A, two, sm, g(), std=std, min_change=0.0)
+        d = out - A
+        assert float(d[:, :, 14:].abs().max()) == 0.0
+        for k in (6, 13):
+            assert 0.0 <= float(out[:, :, k].min()) and float(out[:, :, k].max()) <= 1.0, k
+            seen[k] = float((d[:, :, k].abs().amax(1) > 0.05).float().mean())
+            assert seen[k] > 0.2, seen
+    root = Path(__file__).resolve().parents[2]
+    old = subprocess.run(["git", "-C", str(root), "show", "05f1a54:stages/02-base-vla/v2.py"], capture_output=True, text=True)
+    if old.returncode:
+        return dict(grippers_edited=seen, one_arm="skipped: no git history")
+    want = {"perturb_actions", "_u", "_either"}
+    ns = dict(torch=torch, NEG_STD=W.NEG_STD, NEG_MIN=W.NEG_MIN)
+    body = [n for n in ast.parse(old.stdout).body if (isinstance(n, ast.FunctionDef) and n.name in want)
+            or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("GRIP_SLOT", "NEG_OTHER"))]
+    exec(compile(ast.Module(body, []), "v2.py@05f1a54", "exec"), ns)
+    one = two.clone()
+    one[:, 7:] = False
+    one[::4, 5] = False                                    # SO-100's padding slot
+    one[1::4, 6] = False                                   # no gripper
+    sm[::3, 5:] = False
+    oth = [(i + 4) % B for i in range(B)]
+    for s in range(5):
+        a, b = (f(A, one, sm, g(s), other=oth) for f in (ns["perturb_actions"], W.perturb_actions))
+        assert torch.equal(a, b), s
+    return dict(grippers_edited=seen, one_arm="identical")
+
+
 def test_action_negatives():
     """--action-negatives: V2Samples marks about the given share of the value samples (never a
     wrong-instruction negative); perturb_actions is reproducible from its seed, moves every chunk
@@ -2262,7 +2306,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
-         test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
+         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_video_all_run,

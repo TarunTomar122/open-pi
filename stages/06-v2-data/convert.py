@@ -7,6 +7,10 @@ Only numpy here. Every robot ends up with 7 numbers of state and 7 of action per
   3, 4, 5   roll, pitch, yaw                                                 wrist flex, wrist roll, (unused, masked)
   6         gripper, 1 = open, 0 = closed                                    gripper (min-max scaled per set, 1 = open)
 
+A two-arm robot (YAM) has 14: the left arm in 0-6 and the right in 7-13, each six joints and its gripper.
+Joints are in degrees and grippers in 0 ... 100 (100 = open), about SO-100's units, so the joint
+thresholds of filter_v2.py and of OPI_V2_IDLE fit both.
+
 Action slots 0-5 are end-effector changes over one model step for the end-effector robots, and
 absolute joint targets for SO-100 (as in its own data, and as SmolVLA trains it).
 
@@ -37,16 +41,21 @@ DIM_MASK = {
     "franka_taco": [True] * 7,
     "franka_droid": [True] * 7,
     "so100": [True, True, True, True, True, False, True],
+    "yam_bimanual": [True] * 14,
 }
 # Slots that hold an angle in the state (centred on their circular mean before scaling).
 STATE_ANGLES = {"widowx_bridge": [3, 4, 5], "google_fractal": [3, 4, 5], "google_bcz": [3, 4, 5],
-                "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": []}
+                "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": [], "yam_bimanual": []}
 # How the gripper slot is scaled: "none" when the source already gives 1 = open, 0 = closed in its
 # action; "minmax" maps the 1st-99th percentile range to 0 ... 1.
 GRIPPER_ACTION = {"widowx_bridge": "none", "google_fractal": "none", "google_bcz": "none", "franka_taco": "none",
-                  "franka_droid": "none", "so100": "minmax"}
+                  "franka_droid": "none", "so100": "minmax", "yam_bimanual": "minmax"}
 GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bcz": "minmax",
-                 "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax"}
+                 "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax", "yam_bimanual": "minmax"}
+# Embodiments stored with absolute joint targets whose arm targets the loader always serves as the target
+# minus the chunk's first state (grippers stay absolute), scaled with the "relative" entries of
+# stats.json: on YAM the current state alone explains about 79% of the variance of the absolute targets.
+RELATIVE = frozenset({"yam_bimanual"})
 # SO-100 / SO-101: a larger value means wider jaws on almost every set; the sets of
 # sources.GRIPPER_LOW_OPEN_OWNERS are turned over by the loader after scaling (v2_frames.Normaliser),
 # and a set whose gripper does not move takes the range of its robot type (stats_v2).
@@ -84,9 +93,9 @@ def window_last(a: np.ndarray, step: int) -> np.ndarray:
     return a[np.minimum(grid(L, step) + step - 1, L - 1)]
 
 
-def _out(state, action):
+def _out(state, action, state_dim=STATE_DIM, act_dim=ACT_DIM):
     s, a = np.asarray(state, np.float32), np.asarray(action, np.float32)
-    assert s.shape[1] == STATE_DIM and a.shape[1] == ACT_DIM, (s.shape, a.shape)
+    assert s.shape[1] == state_dim and a.shape[1] == act_dim, (s.shape, a.shape)
     if not (np.isfinite(s).all() and np.isfinite(a).all()):
         raise ValueError("non-finite state or action")
     return s, a
@@ -154,3 +163,12 @@ def so100(state6: np.ndarray, action6: np.ndarray, step: int):
     pad = lambda X: np.concatenate([X[:, :5], np.zeros((len(X), 1)), X[:, 5:6]], 1)
     f = grid(len(S), step)
     return _out(pad(S)[f], pad(window_last(A, step)))
+
+
+def yam(state14: np.ndarray, action14: np.ndarray, step: int):
+    """Two YAM arms: six joints in radians and a gripper (0 = closed, 1 = open) per arm, left then right.
+    Joints to degrees, grippers to 0 ... 100. Action = the absolute targets (the leader arms' positions),
+    the last one in the window; the loader makes the arm targets relative (RELATIVE)."""
+    unit = np.where(np.arange(14) % 7 == 6, 100.0, 180.0 / np.pi)
+    S, A = np.asarray(state14, np.float64) * unit, np.asarray(action14, np.float64) * unit
+    return _out(S[grid(len(S), step)], window_last(A, step), 14, 14)

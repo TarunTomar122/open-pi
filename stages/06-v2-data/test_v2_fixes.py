@@ -127,7 +127,7 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
                              instruction=e["text"], instructions=[e["text"]], success=bool(e["success"])))
     with tarfile.open(tar_path, "r") as tar:
         where = {m.name: (m.offset_data, m.size) for m in tar.getmembers()}
-    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), 7)
+    vec = lambda X: pa.FixedSizeListArray.from_arrays(pa.array(np.asarray(X, np.float32).reshape(-1)), len(X[0]))
     pq.write_table(pa.table(dict(
         episode=pa.array(cols["episode"], pa.int32()), row=pa.array(cols["row"], pa.int32()),
         frame=pa.array(cols["frame"], pa.int32()), state=vec(cols["state"]), action=vec(cols["action"]),
