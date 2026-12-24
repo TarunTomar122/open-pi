@@ -389,6 +389,13 @@ TAGS["fineart"] = SPLIT_TAGS["fineart"] = "aloha"
 TAGS["agibot"] = SPLIT_TAGS["agibot"] = "agibot"
 
 
+def value_only(name: str, info: dict) -> bool:
+    """Whether a store's samples train the value expert and nothing else (info: its meta/info.json). Narrower than
+    role "value": droid_fail's and armnetbench_fail's failures also train the policy at a low quality level
+    (train.py --fail-policy low_q)."""
+    return bool(info.get("value_only", False)) or SOURCES[name].kind == "paired"
+
+
 def source_step(src: Source, fps: float | None = None) -> int:
     """Native frames per model step: the source's own, or for a community set from its own rate."""
     if src.kind == "community" and fps is not None:

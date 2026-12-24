@@ -98,7 +98,7 @@ sys.path.insert(0, str(HERE))
 from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import (CHUNK, EMBODIMENTS, HUMAN_BAD_TEXT, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
-                     gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of)
+                     gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
 VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
@@ -528,7 +528,7 @@ class V2Frames:
         self.video_only = self.role == VIDEO_ONLY      # human video: the video loss and nothing else
         self.family = self.info.get("family", SOURCES[source].key_family)
         # soar and the paired sources: no policy or video target at all
-        self.value_only = bool(self.info.get("value_only", False)) or SOURCES[source].kind == "paired"
+        self.value_only = value_only(source, self.info)
         self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, <x>_paired
         if source == "soar" and self.domain != SOURCES[source].domain:
             print(f"{source} ({split}): WARNING its info.json says domain {self.domain}; {SOURCES[source].domain} is used "

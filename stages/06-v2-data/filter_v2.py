@@ -18,7 +18,9 @@ Rules, each one a reason in the lists (an episode can have several):
   action_spike        an action more than 8 robust SDs from its key's median (SO-100: a jump of the
                       joint target between rows); robust SD = max(1.4826 MAD, (p99 - p01) / 4.65).
                       Two arms (YAM): only a jump that the measured arm does not follow (unfollowed);
-                      their fast real motions pass 8 SDs in 30% of yam_abc's long episodes
+                      their fast real motions pass 8 SDs in 30% of yam_abc's long episodes.
+                      Not on stores that train the value expert alone (sources.value_only): real failures
+                      hold collisions and jerks, and it must see them. Their max_spike_sd is still written
   label_<rule>        the community sets' instruction rules (sources.label_problem), the default
                       text "Grasp a lego block and put it in the bin" included (label_template);
                       other sources: an empty instruction only
@@ -59,7 +61,7 @@ import pyarrow.parquet as pq  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from sources import MIN_GRIPPER_SPAN, SOURCES, gripper_slots, label_problem  # noqa: E402
+from sources import MIN_GRIPPER_SPAN, SOURCES, gripper_slots, label_problem, value_only  # noqa: E402
 
 FORMAT = "open-pi v2 filter 1"
 BLANK_STD, BLANK_SHARE = 5.0, 0.10
@@ -227,7 +229,7 @@ def frozen_seconds(store: Path, d: dict, a: int, b: int, hz: float, joint: bool,
 
 
 def episode_job(job):
-    store, shard, meta, stats, joint, community, bc, keep_idle = job
+    store, shard, meta, stats, joint, community, bc, spikes, keep_idle = job
     low_priority()
     store = Path(store)
     d = read_shard(store, shard)
@@ -265,7 +267,7 @@ def episode_job(job):
                 if joint and A.shape[1] > 7:
                     z = np.where(unfollowed(S, A), z, 0.0)
                 spike = float(z.max())
-                if spike > SPIKE_SD:
+                if spikes and spike > SPIKE_SD:
                     reasons.append("action_spike")
             p = label_problem(m["text"], m["set"]) if community else ("empty" if not m["text"].strip() else None)
             if p:
@@ -298,6 +300,7 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
     joint = joint_robot(info)
     community = src.kind == "community"
     bc = info.get("role", src.role) == "bc"
+    spikes = not value_only(name, info)              # every store whose actions the policy can learn keeps the spike rule
     et = pq.read_table(store / "meta" / "episodes.parquet").to_pylist()
     shards = sorted({r["shard"] for r in et})
     key_of = {r["episode"]: r["stats_key"] for r in et}
@@ -318,7 +321,7 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
             meta_by.setdefault(r["shard"], {})[r["episode"]] = dict(
                 hz=float(r["fps"]) / int(r["step"]), text=r.get("instruction") or "", set=r.get("set") or "",
                 key=r["stats_key"])
-        jobs = [(str(store), s, meta_by[s], stats, joint, community, bc, keep_idle) for s in shards]
+        jobs = [(str(store), s, meta_by[s], stats, joint, community, bc, spikes, keep_idle) for s in shards]
         found = [x for res in run(episode_job, jobs) for x in res]
     finally:
         if pool:
