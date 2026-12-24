@@ -166,7 +166,7 @@ def check_store(root: Path, n: int = 200):
             s = src.get(int(i), int(rng.integers(1 << 20)))
             v, e = s["value"], by_ep[s["episode"]]
             assert s["image"].shape == (256, 256, 3) and s["past_images"].shape == (5, 256, 256, 3) and s["image"].std() > 2
-            assert v["bc"] is False and v["success"] is e["success"] and v["key"] == "widowx/soar" and v["domain"] == "real"
+            assert v["bc"] is False and v["success"] is e["success"] and v["key"] == "widowx/soar" and v["domain"] == "soar_paired"
             assert v["ep_len"] == e["n_rows"] and s["fps"] == 5.0 and 0 < v["t_ref"] < 60
             assert np.isfinite(s["actions"]).all() and np.abs(s["actions"]).max() <= 1 and np.isfinite(s["state"]).all()
             assert not s.get("has_wrist", False) and not s.get("has_video", False) and s["codes"] is None
