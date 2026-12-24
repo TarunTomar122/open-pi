@@ -967,17 +967,17 @@ def test_so100_sets():
     idle, _, _ = load(idle=1.0)
     assert (both.frame[both.sample_rows][np.isin(both.ep[both.sample_rows], [loose])] % 2 == 0).all()
     assert len(both.sample_rows) <= len(idle.sample_rows)
-    # the committed file: every kept set of so100_v1 and _v2, once, with the rule of its verdict
+    # the committed file: every kept set of so100_v1, _v2 and _v3, once, with the rule of its verdict
     import csv
     rows = list(csv.DictReader(open(Q.FILE, newline="")))
-    n = {v: sum(r["verdict"] == v for r in rows) for v in Q.RULE}
-    assert n == {"label_ok": 319, "label_loose": 48, "label_wrong": 26, "unclear": 10}, n
+    count = lambda *src: {v: sum(r["verdict"] == v and r["source"] in src for r in rows) for v in Q.RULE}
+    assert count("so100_v1", "so100_v2") == {"label_ok": 319, "label_loose": 48, "label_wrong": 26, "unclear": 10}
+    assert count("so100_v3") == {"label_ok": 429, "label_loose": 79, "label_wrong": 14, "unclear": 3}, count("so100_v3")
     assert all(r["rule"] == Q.RULE[r["verdict"]] for r in rows)
     keys = [(r["source"], r["set"]) for r in rows]
     kept = {(r["source"], r["set"]) for r in manifest_rows()}
     assert len(set(keys)) == len(keys) and set(keys) <= kept
-    assert len(Q.load_rules("ivy", "so100_v1")) + len(Q.load_rules("ivy", "so100_v2")) == len(rows)
-    assert Q.load_rules("ivy", "so100_v3") == {}
+    assert sum(len(Q.load_rules("ivy", s)) for s in ("so100_v1", "so100_v2", "so100_v3")) == len(rows)
     os.environ["OPI_V2_SO100_SETS"] = "ivy"
     try:
         assert LoadOptions.from_env().so100_sets == "ivy"
