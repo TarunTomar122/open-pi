@@ -53,7 +53,8 @@ EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka":
                    # one tag per source and rate (the v2 loader's OPI_V2_TAGS=split, sources.SPLIT_TAGS)
                    "google_robot_fractal": "google robot fractal 3hz", "google_robot_bcz": "google robot bc-z",
                    "franka_taco": "franka taco play", "franka_droid": "franka droid",
-                   "yam_abc": "yam two arms abc", "yam_molmoact": "yam two arms molmoact"}
+                   "yam_abc": "yam two arms abc", "yam_molmoact": "yam two arms molmoact",
+                   "aloha": "aloha two arms", "agibot": "agibot two arms"}
 TAG_CAP = 16                # tokens of "Robot: <tag>\n"; every tag above fits (8 cut the longer split tags)
 # The optional wrist camera (V2.md, section 5e): its current frame only, as its own block after the
 # external one, "[end] Wrist camera: [start] [n_image tokens] [end]", or no token at all without one.

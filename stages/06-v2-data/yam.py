@@ -246,7 +246,7 @@ def wrist_episode(job):
     return u["episode"], list(zip(rows, jpegs, std)), cuts, ""
 
 
-def pack_wrist_shard(name: str, store: Path, k: int, units: list[dict], workers: int) -> dict:
+def pack_wrist_shard(name: str, store: Path, k: int, units: list[dict], workers: int, worker=wrist_episode) -> dict:
     """wrist/shard-XXXX.tar and .parquet for one data shard, in the format of the other stores' wrist sidecars
     (one row per data row in the same order; offset -1, size 0 and std 0 where there is no view). units: the
     plan's units of the shard, each with wrist: [(left video, t0), (right video, t0)]."""
@@ -272,7 +272,7 @@ def pack_wrist_shard(name: str, store: Path, k: int, units: list[dict], workers:
     tmp = tar_path.with_name(tar_path.name + f".tmp{os.getpid()}")
     pool = ProcessPoolExecutor(workers) if workers > 1 else None
     with tarfile.open(tmp, "w", format=tarfile.USTAR_FORMAT) as tar:
-        for e, items, cut, bad in (pool.map(wrist_episode, work) if pool else map(wrist_episode, work)):
+        for e, items, cut, bad in (pool.map(worker, work) if pool else map(worker, work)):
             if bad:
                 why[str(e)] = bad
             c = f"{cut[0]}/{cut[1]}"

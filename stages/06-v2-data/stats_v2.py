@@ -40,10 +40,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 from common import atomic_write_json, data_root  # noqa: E402
-from convert import RELATIVE, wrap  # noqa: E402
+from convert import RELATIVE, ROTATIONS, wrap  # noqa: E402
 from sources import MIN_GRIPPER_SPAN, SOURCES, arm_slots, gripper_low_open, gripper_slots  # noqa: E402
 
 MIN_ROWS = 500
+POSE_SLOTS = [f"{a}_{j}" for a in ("left", "right") for j in ("x", "y", "z", "roll", "pitch", "yaw", "gripper")]
 YAM_SLOTS = [f"{a}_{j}" for a in ("left", "right") for j in ("joint_1", "joint_2", "joint_3", "joint_4", "joint_5",
                                                              "joint_6", "gripper")]
 
@@ -142,7 +143,8 @@ def build(store: Path) -> dict:
                  gripper_state=info["gripper_state"], gripper_static=static,
                  gripper_low_open=sorted(k for k in by_key if gripper_low_open(k)),
                  slot_names=["x", "y", "z", "roll", "pitch", "yaw", "gripper"] if info["action"] == "delta_eef"
-                 else YAM_SLOTS if info["embodiment"] == "yam_bimanual"
+                 else POSE_SLOTS if info["embodiment"] in ROTATIONS
+                 else YAM_SLOTS if len(info["dim_mask"]) == 14
                  else ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "(unused)", "gripper"],
                  normalise="slots 0-5: p01..p99 to -1..1, clipped (angle state slots centred first); gripper: "
                            "unchanged if gripper_* is 'none', else p01..p99 to 0..1, clipped",
@@ -150,9 +152,12 @@ def build(store: Path) -> dict:
     if info["embodiment"] in RELATIVE:                # the arm targets as served: target - state
         from v2_frames import relative_stats
         slots = arm_slots(info["dim_mask"])
-        rel = relative_stats(store, horizon=int(info["horizon"]), slots=slots)
+        rot = ROTATIONS.get(info["embodiment"], ())
+        rel = relative_stats(store, horizon=int(info["horizon"]), slots=slots, rotations=rot)
         stats["relative"] = dict(slots=slots, keys={k or source: dict(p01=lo.tolist(), p99=hi.tolist())
                                                     for k, (lo, hi) in sorted(rel.items())})
+        if rot:                                       # these triples are R_state^T R_target, not a difference
+            stats["relative"]["rotations"] = list(rot)
         stats["normalise"] = ("arm states: p01..p99 to -1..1, clipped; arm actions: target minus the state of the chunk's "
                               "first row, 'relative' p01..p99 to -1..1, clipped; grippers (slots 6 and 13): absolute, "
                               "p01..p99 to 0..1, clipped")

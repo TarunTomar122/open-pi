@@ -141,7 +141,11 @@ def column(t: pa.Table, name: str) -> np.ndarray:
 
 
 # ---------- video ----------
-def _resize(frame: np.ndarray, size: int | None) -> np.ndarray:
+def _resize(frame: np.ndarray, size) -> np.ndarray:
+    """size: None, the side of a square, or (width, height)."""
+    if isinstance(size, tuple):
+        from PIL import Image
+        return np.asarray(Image.fromarray(frame).resize(size, Image.Resampling.BICUBIC))
     if size is None or frame.shape[:2] == (size, size):
         return frame
     from PIL import Image

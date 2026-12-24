@@ -210,6 +210,26 @@ TAGS["yam_abc"] = TAGS["yam_molmoact"] = "yam"
 SPLIT_TAGS["yam_abc"], SPLIT_TAGS["yam_molmoact"] = "yam_abc", "yam_molmoact"
 
 
+# Two more two-arm robots (bimanual_modal.py packs both, bimanual.py holds the rules), the YAM layout: the left arm in
+# slots 0-6, the right in 7-13, arm targets served relative to the state. FineART: joints in degrees. AgiBot's arms
+# have seven joints each, which do not fit six slots, so it is stored as end-effector poses in the robot's base
+# frame: x, y, z in centimetres and roll, pitch, yaw in degrees (convert.agibot, convert.ROTATIONS).
+EMBODIMENTS["aloha_bimanual"], EMBODIMENTS["agibot_g1"] = 10, 11
+FINEART_ATTRIBUTION = ("FineART (Choghari et al., 'FineART: Fine-Grained Annotated Robotic Trajectory Dataset and Vision-"
+                       "Language-Action Model for Bimanual Manipulation', arXiv 2609.36416; Scale AI and Hugging Face LeRobot), "
+                       "CC BY 4.0, read from lerobot/FineART. Changes: a selection of episodes, 5 Hz, resized frames, new units.")
+AGIBOT_ATTRIBUTION = ("AgiBot World Beta (AgiBot World Colosseum contributors, arXiv 2503.06669), CC BY-NC-SA 4.0, read from "
+                      "the LeRobot copy OpenWAM/AgiBotWorld-Beta. Non-commercial, share alike: private, never redistributed.")
+SOURCES["fineart"] = Source(
+    "fineart", "bimanual", "lerobot/FineART", "15746b76ddc21ffd38d73888fefe2e7a1496385b", "CC BY 4.0", "aloha_bimanual",
+    "observation.images.cam_high", 30, 6, 8, "joint_abs", 0.0, attribution=FINEART_ATTRIBUTION)
+SOURCES["agibot"] = Source(
+    "agibot", "bimanual", "OpenWAM/AgiBotWorld-Beta", "35e1dd2f0f007f19da18a3a1efa97fd71703d69a", "CC BY-NC-SA 4.0",
+    "agibot_g1", "observation.images.head", 15, 3, 8, "joint_abs", 0.0, redistribute=False, attribution=AGIBOT_ATTRIBUTION)
+TAGS["fineart"] = SPLIT_TAGS["fineart"] = "aloha"
+TAGS["agibot"] = SPLIT_TAGS["agibot"] = "agibot"
+
+
 def source_step(src: Source, fps: float | None = None) -> int:
     """Native frames per model step: the source's own, or for a community set from its own rate."""
     if src.kind == "community" and fps is not None:

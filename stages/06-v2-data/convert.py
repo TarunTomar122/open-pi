@@ -42,20 +42,28 @@ DIM_MASK = {
     "franka_droid": [True] * 7,
     "so100": [True, True, True, True, True, False, True],
     "yam_bimanual": [True] * 14,
+    "aloha_bimanual": [True] * 14,
+    "agibot_g1": [True] * 14,
 }
 # Slots that hold an angle in the state (centred on their circular mean before scaling).
 STATE_ANGLES = {"widowx_bridge": [3, 4, 5], "google_fractal": [3, 4, 5], "google_bcz": [3, 4, 5],
-                "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": [], "yam_bimanual": []}
+                "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": [], "yam_bimanual": [],
+                "aloha_bimanual": [], "agibot_g1": []}
 # How the gripper slot is scaled: "none" when the source already gives 1 = open, 0 = closed in its
 # action; "minmax" maps the 1st-99th percentile range to 0 ... 1.
 GRIPPER_ACTION = {"widowx_bridge": "none", "google_fractal": "none", "google_bcz": "none", "franka_taco": "none",
-                  "franka_droid": "none", "so100": "minmax", "yam_bimanual": "minmax"}
+                  "franka_droid": "none", "so100": "minmax", "yam_bimanual": "minmax",
+                  "aloha_bimanual": "minmax", "agibot_g1": "minmax"}
 GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bcz": "minmax",
-                 "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax", "yam_bimanual": "minmax"}
+                 "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax", "yam_bimanual": "minmax",
+                 "aloha_bimanual": "minmax", "agibot_g1": "minmax"}
 # Embodiments stored with absolute joint targets whose arm targets the loader always serves as the target
 # minus the chunk's first state (grippers stay absolute), scaled with the "relative" entries of
 # stats.json: on YAM the current state alone explains about 79% of the variance of the absolute targets.
-RELATIVE = frozenset({"yam_bimanual"})
+RELATIVE = frozenset({"yam_bimanual", "aloha_bimanual", "agibot_g1"})
+# Of those, the ones stored as end-effector poses (centimetres, and roll, pitch, yaw in degrees): the first slot
+# of each roll, pitch, yaw triple. Their relative rotation is R_state^T R_target, not a difference of angles.
+ROTATIONS = {"agibot_g1": (3, 10)}
 # SO-100 / SO-101: a larger value means wider jaws on almost every set; the sets of
 # sources.GRIPPER_LOW_OPEN_OWNERS are turned over by the loader after scaling (v2_frames.Normaliser),
 # and a set whose gripper does not move takes the range of its robot type (stats_v2).
@@ -74,6 +82,44 @@ def quat_xyzw_to_rpy(q: np.ndarray) -> np.ndarray:
     pitch = np.arcsin(np.clip(2 * (w * y - z * x), -1, 1))
     yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
     return np.stack([roll, pitch, yaw], -1)
+
+
+def rpy_to_matrix(rpy) -> np.ndarray:
+    """Roll, pitch, yaw in radians (fixed x, then y, then z) to rotation matrices, R = Rz Ry Rx."""
+    r, p, y = np.moveaxis(np.asarray(rpy, np.float64), -1, 0)
+    cr, sr, cp, sp, cy, sy = np.cos(r), np.sin(r), np.cos(p), np.sin(p), np.cos(y), np.sin(y)
+    return np.stack([np.stack([cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr], -1),
+                     np.stack([sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr], -1),
+                     np.stack([-sp, cp * sr, cp * cr], -1)], -2)
+
+
+def matrix_to_rpy(R) -> np.ndarray:
+    R = np.asarray(R, np.float64)
+    return np.stack([np.arctan2(R[..., 2, 1], R[..., 2, 2]), np.arcsin(np.clip(-R[..., 2, 0], -1, 1)),
+                     np.arctan2(R[..., 1, 0], R[..., 0, 0])], -1)
+
+
+def relative_target(target, state, rotations=()) -> np.ndarray:
+    """target - state, slot by slot; for each triple of `rotations` (its first position in the last axis, roll,
+    pitch, yaw in degrees) the rotation from the state to the target in the state's own axes, R_state^T R_target,
+    as roll, pitch, yaw in degrees: right across +-180, where a difference of angles is not."""
+    t, s = np.broadcast_arrays(np.asarray(target, np.float64), np.asarray(state, np.float64))
+    d = t - s
+    for k in rotations:
+        Rs, Rt = (rpy_to_matrix(np.radians(x[..., k: k + 3])) for x in (s, t))
+        d[..., k: k + 3] = np.degrees(matrix_to_rpy(np.swapaxes(Rs, -1, -2) @ Rt))
+    return d
+
+
+def absolute_target(rel, state, rotations=()) -> np.ndarray:
+    """relative_target's inverse; the angles come out within 180 degrees of the state's."""
+    d, s = np.broadcast_arrays(np.asarray(rel, np.float64), np.asarray(state, np.float64))
+    t = d + s
+    for k in rotations:
+        Rs, Rd = (rpy_to_matrix(np.radians(x[..., k: k + 3])) for x in (s, d))
+        a = np.degrees(matrix_to_rpy(Rs @ Rd))
+        t[..., k: k + 3] = s[..., k: k + 3] + (a - s[..., k: k + 3] + 180) % 360 - 180
+    return t
 
 
 def grid(L: int, step: int) -> np.ndarray:
@@ -172,3 +218,55 @@ def yam(state14: np.ndarray, action14: np.ndarray, step: int):
     unit = np.where(np.arange(14) % 7 == 6, 100.0, 180.0 / np.pi)
     S, A = np.asarray(state14, np.float64) * unit, np.asarray(action14, np.float64) * unit
     return _out(S[grid(len(S), step)], window_last(A, step), 14, 14)
+
+
+FINGER_M = 0.04                 # the ALOHA gripper's jaw position when open, metres
+
+
+def aloha(state14: np.ndarray, action14: np.ndarray, step: int):
+    """FineART's two ALOHA arms (Trossen), left then right, each: six joints in radians, then the jaw position in
+    metres (0 = closed, 0.04 = open). The source names slots 5 and 12 "gripper": they are the sixth joint (the
+    wrist's roll, -3.14 ... 3.14); the gripper is "gripper_finger", slots 6 and 13. Joints to degrees, grippers to
+    0 ... 100. The source's action at a frame is the measured state of the next frame, so the last one in the window
+    is the state at the next grid row; the loader makes the arm targets relative (RELATIVE)."""
+    unit = np.where(np.arange(14) % 7 == 6, 100.0 / FINGER_M, 180.0 / np.pi)
+    S, A = np.asarray(state14, np.float64) * unit, np.asarray(action14, np.float64) * unit
+    return _out(S[grid(len(S), step)], window_last(A, step), 14, 14)
+
+
+# Each angle of an AgiBot hand is stored within 180 degrees of its centre (roll, pitch, yaw of the left hand, then
+# of the right): the branch cut lies where the data has almost no hands, so an angle rarely jumps by 360.
+AGIBOT_CENTER = np.array([-135.0, 0.0, -160.0, -135.0, 0.0, 0.0])
+AGIBOT_GRIPPER = (0.1235, 0.035)     # the measured gripper value closed and open: it grows as the jaws close (seen on video)
+
+
+def agibot(state_ee18, action_ee18, grip2, step: int):
+    """AgiBot G1, left arm then right, each: the hand's x, y, z in the robot's base frame (metres), the first two
+    columns of its rotation matrix, and a measured gripper value (larger = more closed). Out: centimetres, roll, pitch, yaw in degrees,
+    gripper 0 ... 100 (100 = open), 7 numbers per arm.
+
+    The action the original data records is a copy of the state, useless as a target. This copy's action already is
+    the state of the next frame (checked on every row of all 211 tasks), so it is used as it is, the last in the
+    window: the pose at the next grid row. Shifting it again would aim a frame too far. The gripper target is the
+    measured gripper at the same frame as the arm's target, so state and target share one scale.
+    Angles run on without jumps within an episode; the episode's median lies within 180 degrees of the centre."""
+    S, A, G = (np.asarray(x, np.float64) for x in (state_ee18, action_ee18, grip2))
+    L, f = len(S), grid(len(S), step)
+    shut, wide = AGIBOT_GRIPPER
+    nxt = np.minimum(f + step, L - 1)
+    st, ac = np.zeros((len(f), 14)), np.zeros((len(f), 14))
+    for arm in (0, 1):
+        out, src = 7 * arm, 9 * arm
+        rpy = []
+        for X in (S, A):
+            x, y = X[:, src + 3: src + 6], X[:, src + 6: src + 9]
+            rpy.append(np.degrees(matrix_to_rpy(np.stack([x, y, np.cross(x, y)], -1))))
+        s = np.unwrap(rpy[0], period=360, axis=0)
+        c = AGIBOT_CENTER[3 * arm: 3 * arm + 3]
+        s -= 360 * np.round((np.median(s, 0) - c) / 360)
+        a = s + (rpy[1] - s + 180) % 360 - 180           # the target next to its own frame's state
+        st[:, out: out + 3], ac[:, out: out + 3] = 100 * S[f, src: src + 3], 100 * window_last(A[:, src: src + 3], step)
+        st[:, out + 3: out + 6], ac[:, out + 3: out + 6] = s[f], window_last(a, step)
+        g = 100 * (G[:, arm] - shut) / (wide - shut)
+        st[:, out + 6], ac[:, out + 6] = g[f], g[nxt]
+    return _out(st, ac, 14, 14)
