@@ -459,7 +459,7 @@ SETS += [
     Set("v2-holoassist", False, "HoloAssist's licence (CDLA-Permissive-2.0) allows sharing, with the licence text",
         [Part("datasets/v2/holoassist", exclude=V2_EXCLUDE)], "cdla-permissive-2.0",
         "open-π1: v2 human video, HoloAssist actions",
-        "About 65 hours of people handling objects, filmed from their own head: labelled fine-grained actions cut out of "
+        "68 hours of people handling objects, filmed from their own head: labelled fine-grained actions cut out of "
         "HoloAssist's recordings (furniture, printers, cameras, coffee machines, computers and more), each clip with a short "
         "instruction. No robot, no action: run v2 trains only its video prediction on it. Frames are 256 × 256 JPEG at quality "
         "90 at 5 Hz (`frames/`, the 16:9 picture squeezed to a square), with their offsets, time (`frame`, the native frame number) and "
