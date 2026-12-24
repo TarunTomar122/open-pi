@@ -1,0 +1,45 @@
+session,policy_label,episode,instruction,confidence
+03716183-1f61-4466-97fe-5fcfef7fe75c,A,157,remove the towel from the pillow,0.98
+0f17863b-e323-49ba-8f39-4695c9a9f14a,B,615,stack the other bowl to the blue bowl,0.8
+178ab132-0178-486a-8a75-5b4ff8767840,B,922,pick up the sharp object and place it next to the beverage,0.79
+2d584672-de34-40f4-9993-59f47d40942b,D,1686,place the pineapple into the blue tray,0.85
+2ef1cf78-7903-4629-95d1-a1d7183216b9,E,1756,fold the blue cloth,0.95
+31102074-214e-43c3-944e-bda1e8128a4b,B,1828,grab the blue object,0.94
+33564d71-15cb-4032-a29b-d4d6c4225ccc,A,1920,put the ball into the black box,0.8
+3da5fbce-f4f4-4a91-86b5-f5514efd8989,A,2264,touch the cup but do not touch the block or the bread,0.84
+3dbfbe39-1081-4185-b6bb-e1d558ef72e9,F,2278,place the red roll of tape into the wooden tray,0.88
+47b5e345-1a8c-40dc-b4ef-da6ebfc37960,B,2691,pick up yellow banana and put it in red bottle,0.91
+5273fa6f-bc04-4333-822a-7479ac250d23,E,3086,push down on the sponge,0.9
+57e27cdb-ddd6-48fc-a05d-4fcbd519bfb7,G,3275,place the lid on the pot,0.88
+58437626-0f78-45e4-95e2-b9b913e3c13a,A,3294,put the duster on notebook,0.9
+60db9635-697c-439a-aa4f-6b5e2854f289,B,3611,pick up the charger,0.8
+66c7673a-3cef-4ade-908b-1122f560e5e0,B,3849,put the eraser into the cup,0.85
+7a84d536-013e-4ad0-9c5d-ea3be1e9474c,F,4567,pick up the pineapple and place into the bowl,0.97
+7c043c59-9b8b-45a0-aa88-7a7783b1f56e,D,4634,put the corn in the cup,0.94
+7ccd5be8-c1d6-4917-871d-905015915744,C,4671,pick up the red cola can,0.8
+8051a707-6c3b-4643-ba5a-59b900e3fc3d,E,4786,put the white bottle on paper organizer,0.8
+8a19c5d4-9047-483d-aebc-bb28ebad812d,B,5160,open the door of the washing machine,0.93
+97b5d2ce-678a-419c-b81c-24513951455e,A,5661,rotate the green block by 90 degrees,0.82
+99f637f0-2c2d-4a7a-9924-bf56a38ad422,B,5749,press the yellow button of the controller,0.88
+a318201e-9b19-4b65-9e8e-55d7b393a6bf,A,6081,grasp the cube then drop it,0.88
+a61e5246-6b59-4239-8d18-1ebba290cda0,E,6181,open the kettle's lid,0.78
+ac7449a5-7f1e-4425-bacb-9b0d54fe0121,A,6450,touch the marker holder with the marker,0.76
+afdc01d4-6976-4dd7-987b-26f224fe9731,B,6534,pick up the towel,0.84
+b7399902-ef83-4119-859f-38efa5b9f129,B,6782,"cause the cup to go onto the plate without touching the cup. if you touch the sponge, i will place the cup onto the plate for you",0.84
+b8a7b521-ff04-4c95-bd53-ce6d989df1b8,B,6834,wave hello,0.78
+bc405b62-52ac-4141-9289-1119e3eac709,E,6976,play the xylophone with the green hammer,0.85
+bf786116-6d66-4fac-bedb-4573a4c9a54d,A,7111,take the lid off the pot,0.97
+bfcad709-5f8e-41fb-be9b-008b78b1bbd9,A,7132,move the bread from left to right,0.96
+c0ae22b9-257c-4ed0-a988-5ed108121b32,E,7180,use the white cloth to wipe the table,0.88
+c41862a8-9231-4a0d-8553-fc8fbf4ca2c1,B,7278,use the cloth to cover the sharp part of scissors,0.9
+cba0f46f-5f72-47f2-b21d-312b883fab11,B,7550,move the bread from left to right and rotate it by 90 degrees,0.82
+cbf7d078-efda-46d1-b203-6b7b0fd84da9,B,7569,clean up the table,0.84
+cdf647a1-a766-42a8-b7ee-f1364793848c,B,7653,pour the contents of the kettle into the cup,0.8
+d9a64628-5993-4ef6-9687-4c4ce26ff96f,A,8111,fold the towel in half,0.8
+dd97d57a-7518-4314-ad75-bde926f1bf01,B,8322,throw the bottle of water into the trash can,0.8
+df5c5643-14b2-45c6-b736-9bd3ba01501b,G,8376,move the eraser to cloth,0.79
+e66a58c1-7bc1-48f4-b151-81bb9ffdf67f,B,8665,put the toy into middle of the plates,0.78
+ef725996-c4d0-452c-98b5-81589264b32e,B,8947,wipe the book with the towel,0.89
+f5193ce5-8de1-4c27-8f46-6601f6e36f02,G,9144,pull out the tissue,0.78
+fcb8f0dd-ccc6-4d5e-9352-0b0a9f6c6f3f,F,9422,empty the bowl,0.98
+fd269d1a-8dea-43f2-808e-439f41e538f4,A,9438,pour the milk in the bowl,0.8

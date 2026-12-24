@@ -17,6 +17,8 @@ Run from the repo root:
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
                  told to, and with trims serves the trimmed episode numbered from 0
   soar domain    SOAR is the value domain "soar_paired", also from a store packed before that
+  paraphrases    Fractal and BC-Z: 30% of training draws show a paraphrase, the value task stays
+  roboarena done the 44 rollouts called failures whose task was done never load
   reason rows    reasoning text stays on its own picture with trims, idle chunks and half-weight sets; the
                  views pass the FAST report; chains of another packing are left out
   filters on     every quality filter is on by default, and a mix with one off or without its file is
@@ -1011,6 +1013,77 @@ def test_soar_domain():
             s = V2Source(V2Frames("soar", "train", root=tmp, options=opts())).get(0)
         assert s["value"]["domain"] == "soar_paired" and s["value"]["key"] == "widowx/soar"
         assert ("info.json says domain real" in buf.getvalue()) == (domain == "real")
+
+
+def test_paraphrases():
+    """Fractal and BC-Z show a paraphrase in 30% of their training draws, each about equally often, by the
+    draw number alone; the original stays without a draw (validation), without the file or the key, and on
+    other robots; the value task and its typical time never change."""
+    import v2_frames as F
+    tmp = Path(tempfile.mkdtemp(prefix="opi-para-"))
+    texts = ["pick coke can", "move apple near sponge"]
+    p = tmp / "p.json"
+    p.write_text(json.dumps({texts[0]: ["grab the coke can", "take the can of coke", "pick up the coke can"], "close top drawer": ["x"]}))
+    for name in ("fractal", "bc_z", "droid"):
+        make_store(tmp, name, [eef_episode(20, text=texts[k % 2], robot="google_robot") for k in range(4)])
+
+    def source(name, **env):
+        buf = io.StringIO()
+        with clean_env(**env), redirect_stdout(buf):
+            return F.V2Source(F.V2Frames(name, "train", root=tmp, options=opts())), buf.getvalue()
+    for name in ("fractal", "bc_z"):
+        src, log = source(name, OPI_V2_PARAPHRASES=str(p))
+        assert "50.0% of episodes" in log
+        n = {}
+        for d in range(3000):
+            s = src.get(0, d)
+            n[s["instruction"]] = n.get(s["instruction"], 0) + 1
+            assert s["value"]["task"] == "pick coke can" and s["value"]["t_ref"] == src.get(0)["value"]["t_ref"]
+        assert set(n) == {texts[0], "grab the coke can", "take the can of coke", "pick up the coke can"}, n
+        assert abs(n[texts[0]] / 3000 - 0.7) < 0.03 and all(abs(v / 3000 - 0.1) < 0.025 for k, v in n.items() if k != texts[0]), n
+        assert src.get(0, 5)["instruction"] == src.get(0, 5)["instruction"] and src.get(0)["instruction"] == texts[0]
+        assert {src.get(25, d)["instruction"] for d in range(50)} == {texts[1]}                  # no key: the original
+        assert src.other_instruction(0, 3) == texts[1]
+    for name, env in (("droid", {"OPI_V2_PARAPHRASES": str(p)}), ("fractal", {"OPI_V2_PARAPHRASES": str(tmp / "none.json")}),
+                      ("fractal", {"OPI_V2_PARAPHRASES": "off"})):
+        src, log = source(name, **env)
+        assert {src.get(0, d)["instruction"] for d in range(50)} == {texts[0]}, (name, env)
+        assert ("WARNING no paraphrases" in log) == ("none.json" in str(env))
+
+
+def test_roboarena_done():
+    """The RoboArena rollouts whose task was done (roboarena_done.csv, 44) never load, by session and policy
+    label whatever their episode number; a store that does not hold them is a quality problem."""
+    import csv
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    rows = list(csv.DictReader(open(F.ROBOARENA_DONE, newline="")))
+    keys = [(r["session"], r["policy_label"]) for r in rows]
+    assert len(rows) == len(set(keys)) == 44 and all(r["instruction"] for r in rows)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-ra-"))
+    make_store(tmp, "roboarena_fail", [eef_episode(12, success=False) for _ in range(47)])
+    p = tmp / "roboarena_fail" / "meta" / "episodes.parquet"
+    # the 44 at other episode numbers, the other policy of one of their sessions, and two of another session
+    other = (keys[0][0], "B" if keys[0][1] == "A" else "A")
+    assert other not in keys
+    who = [("s", "A")] + keys[:20] + [other] + keys[20:] + [("s", "B")]
+
+    def load(who):
+        t = pq.read_table(p)
+        t = t.select([c for c in t.column_names if c not in ("session", "policy_label")])
+        if who:
+            t = t.append_column("session", pa.array([w[0] for w in who])).append_column("policy_label", pa.array([w[1] for w in who]))
+        pq.write_table(t, p)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            return F.V2Frames("roboarena_fail", "train", root=tmp, options=opts()), buf.getvalue()
+    fr, log = load(who)
+    assert sorted(fr.ep_start) == [0, 21, 46] and "44 episodes left out" in log and not fr.quality_problems
+    fr, log = load([("s", str(k)) for k in range(44)] + keys[:3])
+    assert len(fr.ep_start) == 44 and "41 of the 44" in fr.quality_problems[0] and "WARNING" in log
+    fr, _ = load(None)                                        # a store without the columns
+    assert len(fr.ep_start) == 47 and "44 of the 44" in fr.quality_problems[0]
 
 
 def bridge_v1_store(root: Path, eps: list[dict]):

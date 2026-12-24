@@ -19,7 +19,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   past_valid        bool [5]                False before the episode start (or before the start of a
                                             chained predecessor, if `prev` links one)
   past_seconds      float32 [5]             5, 4, 3, 2, 1
-  instruction       str                     DROID has up to 3 phrasings; the draw number picks one
+  instruction       str                     DROID has up to 3 phrasings; the draw number picks one. Fractal
+                                            and BC-Z: a paraphrase in 30% of training draws (PARAPHRASES)
   embodiment        str                     widowx, google_robot, franka, so100, so101 (with
                                             OPI_V2_TAGS=split one per source: sources.SPLIT_TAGS)
   state             float32 [7]             normalised with this source's own statistics (per set
@@ -74,6 +75,7 @@ without a repack.
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -163,6 +165,12 @@ WRIST_BLANK_STD = 5.0
 # Community sets whose "wrist" camera films the whole board from beside the arm, not the gripper (the
 # Chojins and bensprenger chess games, Tier-1 eye check 23 Dec): their wrist views are ignored at load time.
 WRIST_DENY_SET = re.compile(r"/chess_game_")
+ROBOARENA_DONE = HERE / "roboarena_done.csv"      # rollouts called failures whose task was done (V2Frames._deny_done)
+# Other wordings of the Google robot's instructions (Fractal and BC-Z have few, each repeated thousands of
+# times): {"<instruction as stored>": [paraphrases]}, made by paraphrase/paraphrase.py. A training draw takes
+# one with probability PARAPHRASE_P, by its own random stream; $OPI_V2_PARAPHRASES=off, or another file.
+PARAPHRASES = HERE / "paraphrase" / "google_paraphrases.json"
+PARAPHRASED, PARAPHRASE_P, PARAPHRASE_STREAM = ("fractal", "bc_z"), 0.3, 6161
 WRIST_AUG_SEED = 1_000_003       # stages/02-base-vla/v2.WRIST_AUG_SEED: the wrist view's own colour draw
 
 
@@ -401,6 +409,18 @@ def store_root(args=None) -> Path:
     return Path(root) / "datasets" / "v2"
 
 
+def load_paraphrases(source: str) -> dict[str, list[str]]:
+    """The paraphrases of a source's instructions ({} for a source outside PARAPHRASED, or without the file)."""
+    path = (os.environ.get("OPI_V2_PARAPHRASES") or "").strip()
+    if source not in PARAPHRASED or path.lower() in ("off", "0", "no"):
+        return {}
+    path = Path(path).expanduser() if path else PARAPHRASES
+    if not path.exists():
+        print(f"{source}: WARNING no paraphrases at {path}: every draw keeps the original instruction", flush=True)
+        return {}
+    return {k: [t for t in v if t.strip()] for k, v in json.loads(path.read_text()).items() if v}
+
+
 class V2Frames:
     """Every grid row of one packed source's episodes in a split, as one flat list of samples.
 
@@ -458,6 +478,7 @@ class V2Frames:
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         all_eps = et
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
+        et = self._deny_done(et, all_eps, split)
         et = self._set_rules(et, split)
         self.label_drops: dict[str, int] = {}
         if SOURCES[source].kind == "community" and label_mode(labels) != "off" and len(et):
@@ -561,6 +582,11 @@ class V2Frames:
         self.task = {e: _task(t[0] if t else "") for e, t in self.instructions.items()}
         self.t_ref = self._reference_times(all_eps)
         self._texts = None
+        self.paraphrases = load_paraphrases(source)
+        if self.paraphrases:
+            have = sum(any(t in self.paraphrases for t in texts) for texts in self.instructions.values())
+            print(f"{source} ({split}): paraphrases for the instructions of {100 * have / len(eps):.1f}% of episodes; a training "
+                  f"draw takes one with probability {PARAPHRASE_P:g}", flush=True)
         self.sample_rows = None                       # the rows samples come from (None: every row)
         self.norm_of = {}
         if normalise:
@@ -590,6 +616,27 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(~still if full is None else ~still & full)
             print(f"{source} ({split}): {100 * still.mean():.1f}% of rows start a near-still chunk with no gripper "
                   f"change and are not sampled", flush=True)
+
+    def _deny_done(self, et, all_eps, split):
+        """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
+        docs/pilots/2026-12-24-ivy-labels.md): they would teach V that a finished task is a failure, so they
+        leave, always. The list names a rollout by its session and policy label, so it holds after a
+        repack."""
+        if self.source != "roboarena_fail":
+            return et
+        with open(ROBOARENA_DONE, newline="") as f:
+            done = {(r["session"], r["policy_label"]) for r in csv.DictReader(f)}
+        key = lambda t: (list(zip(t["session"].to_pylist(), t["policy_label"].to_pylist()))
+                         if {"session", "policy_label"} <= set(t.column_names) else [None] * len(t))
+        lost = len(done - set(key(all_eps)))
+        if lost:
+            self.quality_problems.append(f"{self.source}: {lost} of the {len(done)} rollouts in {ROBOARENA_DONE.name} are "
+                                         "not in the store (they could not be left out)")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
+        keep = [k not in done for k in key(et)]
+        print(f"{self.source} ({split}): {len(keep) - sum(keep)} episodes left out, their task was done "
+              f"({ROBOARENA_DONE.name})", flush=True)
+        return et.filter(pa.array(keep, pa.bool_()))
 
     def _calibration(self, et, split):
         """so100_calib.py's verdicts ($OPI_V2_SO100_CALIB) on a community store: the sets marked flip
@@ -852,6 +899,7 @@ class V2Frames:
             state, state_mask = np.zeros_like(self.state[i]), np.zeros_like(state_mask)
         rows, ok = self.past(i)
         texts = self.instructions[ep]
+        text = texts[0] if draw is None else self.reworded(texts[draw % len(texts)], draw)
         return dict(
             image=self.image(i),
             past_images=np.stack([self.image(int(j)) for j in rows]),
@@ -862,7 +910,7 @@ class V2Frames:
             actions=np.asarray(actions, np.float32),
             action_mask=mask,
             action_dim_mask=self.dim_mask.copy(),
-            instruction=texts[0] if draw is None else texts[draw % len(texts)],
+            instruction=text,
             embodiment=self.tag[ep],
             embodiment_id=self.embodiment_id,
             source=self.source,
@@ -875,6 +923,16 @@ class V2Frames:
             future_seconds=self.future_seconds.copy(),
             **({"future_images": self.future_images(i)} if self.opts.future_images else {}),
         )
+
+    def reworded(self, text: str, draw: int) -> str:
+        """The instruction a training draw shows: with probability PARAPHRASE_P one of its paraphrases, if it
+        has any. Only the shown text changes: the value task, its typical time (t_ref) and the choice of a
+        wrong instruction go by the original."""
+        other = self.paraphrases.get(text)
+        if not other:
+            return text
+        g = np.random.default_rng((int(draw), PARAPHRASE_STREAM))
+        return other[int(g.integers(len(other)))] if g.random() < PARAPHRASE_P else text
 
     def future_images(self, i: int) -> np.ndarray:
         """The video target frames of sample i, future_seconds later (clamped to the last row):
