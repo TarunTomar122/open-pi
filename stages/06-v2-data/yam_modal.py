@@ -256,7 +256,7 @@ def extend_remote(cap: float) -> dict:
 
 
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=12288, timeout=3000, retries=1,
-              max_containers=20)
+              max_containers=8)          # more run into the Hub's request limit
 def shard(source: str, k: int) -> dict:
     _code()
     import pack_v2
@@ -294,7 +294,7 @@ def wrist_plan_remote(source: str) -> int:
 
 
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=3600, retries=1,
-              max_containers=20)
+              max_containers=5)          # more run into the Hub's request limit
 def wrist_shard(source: str, k: int) -> dict:
     _code()
     import yam
@@ -344,11 +344,18 @@ def finish_remote(source: str) -> dict:
     pack_v2.atomic_write_json(out / "meta" / "info.json", info)
     st = stats_v2.build(out)
     fr = V2Frames(source, "train", root=out.parent, options=LoadOptions())
+    import collections
+
+    import filter_v2
+    lists = filter_v2.run_source(out, 4)              # what the quality filter would drop, by reason
+    quality = collections.Counter(r for x in lists for r in x["reasons"])
+    quality["any"] = sum(bool(x["reasons"]) for x in lists)
     still, cut = fr.still_chunks(), fr.sample_rows is not None and len(fr.sample_rows) or len(fr)
     vol.commit()
     return dict(episodes=info["episodes"], rows=info["frames"], jpeg_gb=info["jpeg_gb"], bad=info["bad_episodes"],
                 blank=info["frames_std_below_2"], short=info["short_videos"], train_rows=len(fr), idle=round(float(still.mean()), 4),
-                rows_outside_mistakes=round(cut / len(fr), 4), inside=st["inside_share"])
+                rows_outside_mistakes=round(cut / len(fr), 4),
+                quality_filter=dict(quality), inside=st["inside_share"])
 
 
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=2.0, memory=4096, timeout=8 * 3600)

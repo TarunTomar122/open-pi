@@ -147,11 +147,13 @@ SETS: list[Set] = [
         optional=True),
     Set("v2-yam-abc", False, "its source is Apache-2.0", [Part("datasets/v2/yam_abc", exclude=["meta/plan.json"])], "apache-2.0",
         "open-π1: v2 robot store, two YAM arms, ABC-130k",
-        "About 55 hours of ABC-130k (two I2RT YAM arms), top and wrist cameras: episodes with subtask labels only, spread over "
-        "176 tasks. " + YAM_LAYOUT + " The source's 224 × 224 videos hold a wide picture between black bars; the bars are "
+        "About 900 hours of ABC-130k (two I2RT YAM arms), top and wrist cameras: up to 5 hours of each of its tasks (196 "
+        "after merging duplicates), episodes with subtask labels first (about 530 hours), then episodes without. " + YAM_LAYOUT + " The source's 224 × 224 videos hold a wide picture between black bars; the bars are "
         "cut and the picture resized. `meta/episodes.parquet` keeps the subtask labels (`subtask_rows`, `subtasks`) and "
         "`skip_rows`, the 5 Hz rows of the segments the annotators marked \"mistake\" (start and end pairs): the frames "
-        "are here, but our loader never draws a training chunk that touches one.",
+        "are here, but our loader never draws a training chunk that touches one. `has_subtasks` is false on the "
+        "unlabelled episodes: nobody marked the mistakes in those, so they are still in. In the labelled episodes "
+        "mistakes are about 6% of the time.",
         YAM_BUILT, "ABC-130k (XDOF, `xdof/ABC-130k`), Apache-2.0, read from the LeRobot copy `lerobot/abc_130k_v3_train`, "
         "which also has the subtask labels. Changes: a selection of episodes, 5 Hz, cropped and resized "
         "frames, new units. Please cite ABC-130k.", optional=True),

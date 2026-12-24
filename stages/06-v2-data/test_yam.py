@@ -190,6 +190,22 @@ def test_filters():
     x = base.copy()
     x[20:, 12] += 90
     assert F.spike_values(x, x, True).shape == (n - 1, 12) and np.abs(F.spike_values(x, x, True)).max() > 80
+    # a fast motion the arm follows is no spike, a jump of the command alone is
+    rng = np.random.default_rng(0)
+    s = np.cumsum(rng.normal(0, 1, (60, 14)), 0)
+    s[30:, 9] += 80
+    a = np.r_[s[1:], s[-1:]]
+    assert not F.unfollowed(s, a)[29, 7] and np.abs(np.diff(a[:, 9]))[28] > 70 and not F.unfollowed(s, a)[28, 7]
+    a[45, 3] += 80
+    u = F.unfollowed(s, a)
+    assert u.shape == (59, 12) and u[44, 3] and not u[-2:].any()
+    eps = [yam_episode(*walk(80, i)) for i in range(12)]
+    eps[2]["state"][40:, 9] += 80                                # a real, fast motion of the right arm
+    eps[2]["action"][39:, 9] += 80
+    eps[3]["action"][40, 9] += 80                                # a glitch
+    root = yam_store(eps)
+    rows = {r["episode"]: r["reasons"] for r in quiet(F.run_source, root / "yam_abc", 1)}
+    assert "action_spike" in str(rows[3]) and all("action_spike" not in str(v) for k, v in rows.items() if k != 3), rows
     # FrameSkip: closing the right gripper alone is a transition
     a = np.zeros((60, 14))
     a[:, 0] = np.linspace(0, 0.3, 60)
