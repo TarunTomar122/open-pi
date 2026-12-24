@@ -26,7 +26,7 @@ shared byte-pair vocabulary of 1,024 codes on a mix of every robot's normalised 
 each chunk at its own width (FAST's cosine transform runs along time, so a 6-number and a 14-number
 chunk share one vocabulary, as FAST+ does). Then we check it on every robot's held-out chunks: the
 largest round-trip error must stay under 0.15 (normalised units) and the share of chunks with more
-than 32 codes (left out of the FAST loss) under 2%. Only a robot that fails gets its own tokenizer,
+than 48 codes (left out of the FAST loss) under 2%. Only a robot that fails gets its own tokenizer,
 fitted on its chunks alone and checked the same way; the model tells the robots apart by the
 embodiment tag in the prompt. The result is a folder with the shared tokenizer, any per-robot
 ones, and tokenizers.json, which maps each robot to its tokenizer and holds every check.
@@ -60,7 +60,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fast_tokens as FT  # noqa: E402
 
-MAX_ERROR, MAX_LONG = 0.15, 0.02        # the per-robot check: round-trip error, share over 32 codes
+MAX_ERROR, MAX_LONG = 0.15, 0.02        # the per-robot check: round-trip error, share over the cap (FT.MAX_CODES)
 
 
 # ---------- Chunks ----------
@@ -69,8 +69,8 @@ def synthetic_chunks(split="train", n=20_000, seed=0, robots=None):
     and a two-arm-like robot), and "odd", whose chunks are a few fixed high-frequency patterns,
     which a vocabulary fitted mostly on smooth motion codes poorly and its own vocabulary codes well."""
     rng = np.random.default_rng((seed, 0 if split == "train" else 1))
-    robots = robots or dict(arm7=7, arm6=6, bimanual14=14, odd=7)
-    patterns = np.random.default_rng(123).uniform(-1.0, 1.0, (4, FT.CHUNK, 7))      # the same in both splits
+    robots = robots or dict(arm7=7, arm6=6, bimanual14=14, odd=11)
+    patterns = np.random.default_rng(123).uniform(-1.0, 1.0, (4, FT.CHUNK, 11))      # the same in both splits
     out = {}
     for name, d in robots.items():
         if name == "odd":
@@ -134,11 +134,11 @@ def roundtrip(proc, chunks):
     return dict(chunks=int(len(chunks)), dim=int(D), max_error=float(err.max()), p99_chunk_max_error=float(np.quantile(per, 0.99)),
                 mean_error=float(err.mean()), decode_failures=int(buf.getvalue().count("Error decoding tokens")),
                 codes_mean=float(lens.mean()), codes_p95=float(np.quantile(lens, 0.95)), codes_max=int(lens.max()),
-                share_over_32=float(np.mean(lens > FT.MAX_CODES)))
+                share_over_cap=float(np.mean(lens > FT.MAX_CODES)))
 
 
 def passes(c, max_error=MAX_ERROR, max_long=MAX_LONG):
-    return c["max_error"] < max_error and c["share_over_32"] < max_long and c["decode_failures"] == 0
+    return c["max_error"] < max_error and c["share_over_cap"] < max_long and c["decode_failures"] == 0
 
 
 def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=None, max_error=MAX_ERROR,
@@ -156,14 +156,14 @@ def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=No
         c = roundtrip(shared, val[name])
         r = dict(dim=int(val[name].shape[-1]), steps=int(val[name].shape[1]), tokenizer="shared", check_shared=c,
                  passes=passes(c, max_error, max_long))
-        log(f"{name}: shared max error {c['max_error']:.3f}, over 32 codes {c['share_over_32']:.1%}, "
+        log(f"{name}: shared max error {c['max_error']:.3f}, over {FT.MAX_CODES} codes {c['share_over_cap']:.1%}, "
             f"mean codes {c['codes_mean']:.1f} -> {'pass' if r['passes'] else 'fail'}")
         if not r["passes"]:
             own = fit(mix({name: train[name]}, n_fit, None, seed), scale, vocab)
             own.save_pretrained(str(out / f"robot-{name}"))
             c2 = roundtrip(own, val[name])
             r.update(tokenizer=f"robot-{name}", check_own=c2, passes=passes(c2, max_error, max_long))
-            log(f"{name}: own max error {c2['max_error']:.3f}, over 32 codes {c2['share_over_32']:.1%}, "
+            log(f"{name}: own max error {c2['max_error']:.3f}, over {FT.MAX_CODES} codes {c2['share_over_cap']:.1%}, "
                 f"mean codes {c2['codes_mean']:.1f} -> {'pass' if r['passes'] else 'FAIL: needs another scale or a look'}")
         man["robots"][name] = r
     man["seconds"] = round(time.time() - t0, 1)

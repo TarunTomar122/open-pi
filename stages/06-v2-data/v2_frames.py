@@ -126,7 +126,7 @@ FAILURE_MIX = {"droid_fail": 0.055, "soar": 0.035, "roboarena_fail": 0.015, "arm
 FAILURE_MIX_FINISH = {"droid_fail": 0.018, "soar": 0.012, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
-FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
+FAST_MAX = 48                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
 # A chunk counts as near still (OPI_V2_IDLE) when, over its valid steps, the arm moves less than this
 # (end-effector robots: metres and radians of the measured pose, and the commanded translation;
 # SO-100: joint units) and the gripper changes by less than IDLE_GRIP of its range. OPI_V2_IDLE=<x>

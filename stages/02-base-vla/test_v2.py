@@ -543,7 +543,7 @@ def test_no_video_skip():
 
 def test_fast_refit():
     """One shared FAST tokenizer refit on mixed made-up robots (widths 7, 6 and 14, smooth motion):
-    each passes the per-robot check (largest round-trip error < 0.15, < 2% of chunks over 32 codes).
+    each passes the per-robot check (largest round-trip error < 0.15, < 2% of chunks over 48 codes).
     A rare robot with unusual chunks fails the shared tokenizer and gets its own, which passes;
     MultiFast then encodes and decodes each robot at its own width."""
     import pickle
@@ -564,7 +564,7 @@ def test_fast_refit():
             assert dec.shape == (50, 8, c.shape[-1])
             errs[k] = round(float(np.abs(dec - c[:50]).max()), 3)
         assert max(errs.values()) < R.MAX_ERROR, errs
-    short = lambda c: {x: round(c[x], 3) for x in ("max_error", "share_over_32", "codes_mean")}
+    short = lambda c: {x: round(c[x], 3) for x in ("max_error", "share_over_cap", "codes_mean")}
     return dict({k: dict(tokenizer=v["tokenizer"], shared=short(v["check_shared"]),
                          **({"own": short(v["check_own"])} if "check_own" in v else {})) for k, v in rb.items()},
                 multifast_max_error=errs)
