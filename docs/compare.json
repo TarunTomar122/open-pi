@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-23T13:45:00Z",
+  "updated": "2026-12-24T00:50:00Z",
   "a": {
     "id": "s2b-qwen3-1",
     "name": "Stage 2b",
@@ -12,7 +12,7 @@
   },
   "setup": "Both runs train the same model on the same Bridge data with the same settings, step for step. The one difference: Stage 3's action expert also learns to predict the camera frames 1 and 2 seconds ahead. The robot never waits for those frames; at test time both models only output moves. We test both checkpoints the same way: EMA weights, the same simulator machine, the 24 standard SimplerEnv layouts of each of the 4 WidowX tasks, seed 0, so 96 tries each.",
   "noise": "With 24 tries per task, one or two wins either way is noise. The same Stage 2b checkpoint scored spoon 6, carrot 2, stack 0, eggplant 0 on our first test machine and spoon 6, carrot 1, stack 0, eggplant 1 on this one.",
-  "next": "Stage 2b at 10,000 steps: 26% (28% with ensembling), up from 8%. Stage 3 reaches 10,000 about 23:30 on 23 Dec; the side-by-side check goes here then, and the next at 15,000.",
+  "next": "Both runs at 10,000 steps: a tie, 26% against 23% (28% against 27% with ensembling), with Stage 3 grasping more often. Next side-by-side check at 15,000, about 10:00 on 24 Dec.",
   "checkpoints": [
     {
       "step": 5000,
@@ -106,6 +106,97 @@
             "task": "Eggplant in basket",
             "a": 0,
             "b": 2
+          }
+        ]
+      }
+    },
+    {
+      "step": 10000,
+      "verdict": "Still a tie on the score: Stage 2b wins 25 tries and Stage 3 wins 22, within the noise of 24 tries a task. The signs that lean toward Stage 3 are the same as at 5,000 and stronger: it grasps the object more often on all 4 tasks, the eggplant most (46% against 25%) and the carrot next (50% against 29%), but it does not yet turn those grasps into more wins. Held-out action error and gripper accuracy are about equal.",
+      "tasks": [
+        {
+          "task": "Spoon on towel",
+          "a": {
+            "wins": 12,
+            "grasp": 0.5
+          },
+          "b": {
+            "wins": 8,
+            "grasp": 0.625
+          }
+        },
+        {
+          "task": "Carrot on plate",
+          "a": {
+            "wins": 6,
+            "grasp": 0.292
+          },
+          "b": {
+            "wins": 6,
+            "grasp": 0.5
+          }
+        },
+        {
+          "task": "Stack the blocks",
+          "a": {
+            "wins": 5,
+            "grasp": 0.583
+          },
+          "b": {
+            "wins": 5,
+            "grasp": 0.667
+          }
+        },
+        {
+          "task": "Eggplant in basket",
+          "a": {
+            "wins": 2,
+            "grasp": 0.25
+          },
+          "b": {
+            "wins": 3,
+            "grasp": 0.458
+          }
+        }
+      ],
+      "episodes": 24,
+      "heldout": [
+        {
+          "label": "Action error on held-out Bridge (lower is better)",
+          "a": 0.2463,
+          "b": 0.244,
+          "fmt": "3"
+        },
+        {
+          "label": "Gripper open or closed right",
+          "a": 0.81,
+          "b": 0.807,
+          "fmt": "pct"
+        }
+      ],
+      "ensemble": {
+        "title": "With adaptive action ensembling",
+        "note": "The same tests with adaptive action ensembling. It helps both runs, and the tie stays: 27 wins against 26. Neither run gets the eggplant in the basket this way.",
+        "tasks": [
+          {
+            "task": "Spoon on towel",
+            "a": 8,
+            "b": 12
+          },
+          {
+            "task": "Carrot on plate",
+            "a": 11,
+            "b": 7
+          },
+          {
+            "task": "Stack the blocks",
+            "a": 8,
+            "b": 7
+          },
+          {
+            "task": "Eggplant in basket",
+            "a": 0,
+            "b": 0
           }
         ]
       }

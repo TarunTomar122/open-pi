@@ -610,8 +610,8 @@
               "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
             },
             "status": "now",
-            "progress": 0.31,
-            "status_note": "official SimplerEnv score at step 5,000: 9% (spoon 17%, carrot 4%, stack 8%, eggplant 8%), against 8% for 2b at the same step, a tie (14% against 15% with action ensembling), with the pilot's first stacking wins; it predicts the next frame 2.8 times better than copying it and keeps 2a's skills; now training on to 30,000 on a Modal H100 (step 9,325), next check at 10,000 about 23:30 on 23 Dec; side by side on the run page's Comparison tab",
+            "progress": 0.35,
+            "status_note": "official SimplerEnv score at step 10,000: 23% (spoon 33%, carrot 25%, stack 21%, eggplant 13%), 27% with adaptive ensembling, against 26% (28%) for 2b at the same step: a tie, but it grasps the object more often on all 4 tasks. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; training on to 30,000 on a Modal H100 (step 10,475), next check at 15,000 about 10:00 on 24 Dec; side by side on the run page's Comparison tab",
             "name": "3 · imagine the future (video)"
           }
         ]
