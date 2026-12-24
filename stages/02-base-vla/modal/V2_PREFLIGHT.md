@@ -104,6 +104,7 @@ The subtask cost about 28 ms a token (11.7 s for 400 tokens, minus the chunk). I
 ## For the A/B runs
 
 - On 8 x H100: 7.3 s a step, about **490 steps an hour** after about 3.5 minutes of start-up (with the cache and local reads); with the EMA on the CPU, about 340. With fewer GPUs each GPU runs 8 / N micro-batches a step: about 245 steps an hour on 4 and 120 on 2 (estimates from the 1-GPU micro-batch time, not measured). On 1 GPU the whole model and a GPU EMA copy do not fit in 80 GB; use the CPU EMA there.
+- The runs here were measured before the value-only sets lost the spike rule (merged afterwards). That change alters the loader code and the filter lists, so the stored mix cache and read pack on the runs volume (`v2-preflight/mix-cache`, `v2-preflight/reads`) no longer match and must be made again (`::loader --local`, then `::pack`).
 - `--action-latent` and a chunk of 16 change the loader's arguments, so the mix cache is rebuilt once (7 to 10 minutes on CPU), and the staged reads must be made again with the A/B's own flags and `--steps`.
 - No quality path below step 3,000.
 - Bridge's cached ViT text embeddings are not on the volume, so its samples get the null vector in the ViT head.
