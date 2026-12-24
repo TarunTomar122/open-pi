@@ -215,7 +215,7 @@ The order on the box: the quality lists (above), `smoke_fixes.py`, `fast_refit.p
 ### Launch checklist (on the training machine)
 
 1. Copy the packed stores to `$OPI_DATA/datasets/v2`. `robocolosseum_yam` needs `yam_molmoact` beside it, whose statistics it borrows. `agibot` (about 275 GB) is on the Modal volume only: copy it from `open-pi-data/derived/bimanual/agibot/stage`.
-2. Copy `derived/v2-quality/so100_calib.json` and `derived/v2-quality/filter/so100_v3.csv` from the Modal volume to the same paths under `$OPI_DATA`. This calibration file covers `so100_v1`, `_v2` and `_v3` and **replaces the old one**: with the old file every `so100_v3` set counts as unknown and is not turned over. ArmnetBench needs no file.
+2. Copy `derived/v2-quality/so100_calib.json` and `derived/v2-quality/filter/so100_v3.csv` from the public `open-pi-v2-so100-v3` repository (`so100_modal.py` puts them there) to the same paths under `$OPI_DATA`. This calibration file covers `so100_v1`, `_v2` and `_v3` and **replaces the old one**: with the old file every `so100_v3` set counts as unknown and is not turned over. ArmnetBench needs no file.
 3. Run `filter_v2.py` for every other source that has no list yet, and `smoke_fixes.py`.
 4. Refit FAST (`fast_refit.py`) with every source of the final mix there, `fineart` and `agibot` included. A tokenizer fitted before a source joined, or before ArmnetBench's shoulder_lift was turned over, is out of date.
 5. Start `train.py`. The launch guard prints each source's real share and stops if a missing store pushes another too far up.
