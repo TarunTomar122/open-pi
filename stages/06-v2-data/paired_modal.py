@@ -287,6 +287,12 @@ def pack(source: str, work: str):
 
 
 @app.local_entrypoint()
+def check(source: str):
+    """The last step of pack alone, for a store whose shards are all there."""
+    print(json.dumps(finish.remote(source), indent=1), flush=True)
+
+
+@app.local_entrypoint()
 def views(source: str, work: str):
     """How much every episode's two views change (paired.view_motion), to <folder>/<source>.views.json."""
     n = len(json.load(open(Path(work) / f"{source}.plan.json"))["shards"])

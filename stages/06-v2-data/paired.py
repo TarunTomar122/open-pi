@@ -63,6 +63,10 @@ MAX_PARTIAL = 0.75
 MIN_SECONDS = 4.0
 PAIR_BY = ("same_policy", "start", "scene_task", "scene_policy")
 DONE = HERE / "roboarena_done.csv"
+# RoboArena sessions whose main camera shows no robot and no task (a blurred cloth, the ceiling, the chairs), found
+# with view_motion and looked at. Their pairs leave the finished store.
+BLIND = {"2362b3c9-60d0-481b-9bc8-8ac7f0c109e6", "bd973959-ea32-4353-a475-dbae99bace95", "e4f4e6ca-6f0a-44c3-9de4-9a9173372bb3",
+         "0a25f1d8-f70c-4665-a1d2-9ef150eaf466", "abf5d28a-ab1f-411a-9d7f-9311319b1478"}
 FOLDER = {"robocolosseum_franka": "open-track/franka", "robocolosseum_yam": "open-track/bimanual-yam"}
 WRIST_KEYS = {"robocolosseum_franka": ("observation.images.head_image",),
               "robocolosseum_yam": ("observation.images.left_image", "observation.images.right_image")}
@@ -387,6 +391,7 @@ def check_store(store: Path) -> dict:
     assert not bad and "@" not in json.dumps(e) + json.dumps(info), f"personal fields: {bad}"
     if "session" in t.column_names:
         assert not {(r["session"], r["policy_label"]) for r in e} & done_list(), "a done rollout is in the store"
+        assert not {r["session"] for r in e} & BLIND, "a session with a blind camera is in the store"
     return dict(pairs=len(by), groups=len(group), val=sum(r["split"] == "val" for r in e))
 
 
@@ -417,7 +422,10 @@ def view_motion(store: Path, k: int, n: int = 12) -> list[dict]:
 
 
 def drop_halves(table: pa.Table) -> pa.Table:
-    """Without the partner of an episode that would not pack: a pair stays whole or leaves."""
+    """Without the rollouts of BLIND sessions, and without the partner of any episode that is gone (these, or
+    one that would not pack): a pair stays whole or leaves."""
+    if "session" in table.column_names:
+        table = table.filter(pa.array([s not in BLIND for s in table["session"].to_pylist()], pa.bool_()))
     n = Counter(table["pair"].to_pylist())
     return table.filter(pa.array([n[p] == 2 for p in table["pair"].to_pylist()], pa.bool_()))
 

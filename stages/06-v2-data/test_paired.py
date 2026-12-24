@@ -192,6 +192,8 @@ def test_store():
     good = pq.read_table(p)
     half = good.filter(pa.array([k != 5 for k in range(24)]))
     assert P.drop_halves(half)["episode"].to_pylist() == [k for k in range(24) if k not in (4, 5)]
+    blind = store(Path(tempfile.mkdtemp(prefix="opi-pst-")), "roboarena_paired", who=[(f"s{k}", "A") for k in range(23)] + [(min(P.BLIND), "A")])
+    assert P.drop_halves(pq.read_table(blind / "meta" / "episodes.parquet"))["episode"].to_pylist() == list(range(22))
     col = lambda c, v: good.set_column(good.column_names.index(c), c, pa.array(v))
     split = good["split"].to_pylist()
     for name, bad in dict(half=half, split=col("split", ["val"] + split[1:]), win=col("success", [True] * 24),
