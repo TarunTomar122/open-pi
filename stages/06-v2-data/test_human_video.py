@@ -18,6 +18,9 @@ Run from the repo root:
   zip          an archive (plain and zip64 fields, stored and deflated) read by ranged requests over HTTP,
                and a damaged file refused
   egodex       the slice (every task, the common cap, the same picks again), the text rule and the 5 Hz grid
+  segments     (human_segments.py) which actions of a long recording become clips, their texts, the plan (a recording stays
+               in one shard and one split), a tar read by ranged requests, and a recording at a varying frame rate
+               packed and read back by the loader
   ssv2         which templates stay, and a small folder packed by the command line and read by the loader
 The model side (no action and no value loss from these rows, a mixed batch) is test_human_video in
 stages/02-base-vla/test_v2.py.
@@ -312,6 +315,98 @@ def test_ssv2():
                 assert any(x in s["instruction"].lower() for x in ("red cup", "towel"))
                 got += 1
         assert got == (17 - 6) + (15 - 6), got
+
+
+def tar_of(files):
+    import tarfile
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w", format=tarfile.PAX_FORMAT) as t:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime = len(data), 1.5         # a fractional time forces a pax header
+            t.addfile(info, io.BytesIO(data))
+    return b.getvalue()
+
+
+def test_segments():
+    import hashlib
+    from fractions import Fraction
+
+    import av
+
+    import human_segments as S
+    # texts
+    assert S.epic_text("still washing pan", "wash") == "wash pan" and S.epic_text("put down plate", "put-down") == "put down plate"
+    assert S.epic_text("continue bringing cup", "bring") == "bring cup" and S.epic_text("stir", "stir") == ""
+    a = {"Verb": "insert", "Noun": "hex_socket_head", "Adjective": ["third"], "adverbial": "right hand"}
+    assert S.holo_text(a) == "insert the third hex socket screw with the right hand"
+    assert S.holo_text({"Verb": "turn_on", "Noun": "dslr", "Adjective": "descriptive_- other"}) == "turn on the dslr camera"
+    assert S.holo_text({"Verb": "grab", "Noun": "none"}) == ""
+    # spans: 1.2 s is stretched to 2 s, shorter and very long ones are out
+    assert S.span(3, 4.1) is None and S.span(3, 4.5) == (3, 5) and S.span(3, 9) == (3, 9) and S.span(0, 61) is None
+    row = lambda k, n, a, b, cls=0: dict(video_id=f"P{k:02d}_01", narration_id=f"P{k:02d}_01_{n}", start_timestamp=f"00:01:{a:05.2f}",
+                                         stop_timestamp=f"00:01:{b:05.2f}", narration="take cup", verb="take", verb_class=str(cls),
+                                         noun_class="1", participant_id=f"P{k:02d}")
+    info = {f"P{k:02d}_01": dict(fps="50") for k in range(200)}
+    rows = [row(k, n, 5 * n, 5 * n + 3) for k in range(200) for n in range(6)] + [row(0, 7, 1, 1.5), row(0, 8, 1, 4, cls=72)]
+    clips = S.epic_clips(rows, info)
+    assert len(clips) == 1200 and clips[1]["start"] == 65.0 and clips[1]["stop"] == 68.0 and clips[1]["clip"] == "P00_01/1"
+    assert abs(S.union_hours([dict(recording="a", start=0, stop=10), dict(recording="a", start=5, stop=20)]) * 3600 - 20) < 1e-9
+    where = lambda names: {n: dict(url="", offset=0, size=1, md5="") for n in names}
+    shards, videos, rep = S.make_plan("epic_kitchens", clips[::-1], where, 0, 400)
+    units = [u for s in shards for u in s]
+    assert [u["episode"] for u in units] == list(range(1200)) and len(videos) == 200 and len(shards) > 5 and rep["hours"] == 1.0
+    of = lambda key: {u["recording"]: set() for u in units} | {r: {key(i, u) for i, s in enumerate(shards) for u in s if u["recording"] == r} for r in videos}
+    assert all(len(x) == 1 for x in of(lambda i, u: i).values()) and all(len(x) == 1 for x in of(lambda i, u: u["split"]).values())
+    assert {u["split"] for u in units} == {"train", "val"}
+    assert S.make_plan("epic_kitchens", clips, where, 0, 400)[0] == shards
+    assert abs(S.make_plan("epic_kitchens", clips, where, 0.5, 400)[2]["hours"] - 0.5) < 0.05
+    with tempfile.TemporaryDirectory() as tmp:
+        # a recording of 20 s at a varying rate: frame at time t is grey 10 t
+        root = Path(tmp)
+        times = np.cumsum(np.r_[0, np.tile([1 / 30, 1 / 20, 1 / 25], 160)])
+        times = times[times < 20]
+        with av.open(str(root / "rec.mp4"), "w") as c:
+            s = c.add_stream("libx264", rate=30)
+            s.codec_context.width, s.codec_context.height, s.codec_context.pix_fmt = 160, 96, "yuv420p"
+            s.codec_context.time_base = s.time_base = Fraction(1, 30000)
+            for t in times:
+                fr = av.VideoFrame.from_ndarray(np.full((96, 160, 3), int(round(10 * t)) + 20, np.uint8), format="rgb24")
+                fr.pts, fr.time_base = int(round(t * 30000)), Fraction(1, 30000)
+                c.mux(s.encode(fr))
+            c.mux(s.encode())
+        imgs, got = S.decode_span(root / "rec.mp4", 7.03, 10.23)
+        assert len(imgs) == 17 and np.abs(got - (7.03 + np.arange(17) / 5)).max() <= 0.026
+        assert np.abs(np.array([i.mean() for i in imgs]) - 20 - 10 * got).max() < 2.5
+        assert len(S.decode_span(root / "rec.mp4", 19.0, 22.0)[0]) in (5, 6)          # the recording ends before the clip
+        data = (root / "rec.mp4").read_bytes()
+        big = tar_of({"note.txt": b"x" * 700, "one/Export_py/Video_pitchshift.mp4": data, "two/" + "n" * 120 + "/v.mp4": data[:999]})
+        with server({"/v.tar": big, "/rec.MP4": data}) as url:
+            idx = S.tar_index(f"{url}/v.tar")
+            assert [v[1] for v in idx.values()] == [700, len(data), 999] and list(idx)[2].startswith("two/n")
+            off, size = idx["one/Export_py/Video_pitchshift.mp4"]
+            assert big[off:off + size] == data
+            videos = {"one": dict(url=f"{url}/v.tar", offset=off, size=size, md5=""),
+                      "P01_01": dict(url=f"{url}/rec.MP4", offset=0, size=size, md5=hashlib.md5(data).hexdigest())}
+            try:
+                S.download({**videos["one"], "md5": "0" * 32}, root / "x.mp4")
+                raise AssertionError("a wrong checksum was accepted")
+            except IOError as e:
+                assert "checksum" in str(e)
+            for name, rec in (("holoassist", "one"), ("epic_kitchens", "P01_01")):
+                mk = lambda k, a, b: dict(clip=f"{rec}/{k}", recording=rec, task="t", set="s", start=a, stop=b, seconds=b - a,
+                                          action_seconds=b - a, text="dry hands with towel", fps=25.0)
+                plan = S.make_plan(name, [mk(0, 1.0, 4.0), mk(1, 5.0, 7.0), mk(2, 19.0, 21.0)], lambda names: videos, 0, 100)[0]
+                store = root / "v2" / name
+                rep = S.pack_shard(name, store, 0, plan[0], videos, 1)
+                assert rep["episodes"] == 2 and "shorter than 2 s" in rep["bad_episodes"][0]["error"], rep
+                info = H.finalize(name, store, dict(shards=plan))
+                assert info["hours_grid"] == round((16 + 11) / 5 / 3600, 2) and info["redistribute"] is (name == "holoassist")
+                src = F.V2Source(F.V2Frames(name, plan[0][0]["split"], root=root / "v2", options=LoadOptions()), latents=object(), video="frames")
+                assert len(src) == (16 - 6) + (11 - 6)          # "dry hands with towel" is wrong in EgoDex only
+                for k in range(len(src)):
+                    grey = src.get(k)["video_frames"].reshape(3, -1).mean(1)
+                    assert np.abs(np.diff(grey) - 6).max() < 2 and src.get(k)["instruction"], grey
 
 
 def main():

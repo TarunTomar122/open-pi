@@ -303,8 +303,9 @@ TAGS["bridge_ivy"] = SPLIT_TAGS["bridge_ivy"] = "widowx"
 
 
 # Human video (human_video.py): no robot, no action, no value; its rows train the video loss only, with the
-# instruction as text context. Packed at 5 Hz, video targets 0.6 and 1.2 s ahead. No store here ever goes to a
-# public repository: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, holoassist is kept with them.
+# instruction as text context. Packed at 5 Hz, video targets 0.6 and 1.2 s ahead. Only
+# holoassist's licence lets its store go to a public repository: ssv2 and egodex may not be passed on, epic_kitchens is
+# non-commercial.
 HUMAN_SECONDS = (0.6, 1.2)
 SSV2_LICENCE = "Qualcomm Data License Agreement - Research Use (28 Jul 2022): internal non-profit research, no redistribution"
 SSV2_ATTRIBUTION = ("Something-Something v2 (Goyal et al., 'The \"something something\" video database for learning and "
@@ -322,9 +323,8 @@ SOURCES["egodex"] = Source(
     "egodex", "human_video", "https://ml-site.cdn-apple.com/datasets/egodex", "part1-5 and extra, 2025", EGODEX_LICENCE,
     "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
     attribution=EGODEX_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
-# Registered before they are packed (branch v2-human2): v2_frames skips them while they have no store. The licences
-# are the datasets' own pages, read on 24 Dec 2026. The revision, camera, rate and step below are placeholders
-# until that branch sets them; the loader takes each episode's rate from its store.
+# Clips cut out of long recordings (human_segments.py). The licences are the datasets' own pages, read on 24 Dec 2026.
+# Their stores hold 5 Hz clips (fps 5, step 1 per episode); fps and step here are the usual native rate.
 EPIC_LICENCE = "CC BY-NC 4.0"
 EPIC_ATTRIBUTION = ("EPIC-KITCHENS-100 (Damen et al., 'Rescaling Egocentric Vision: Collection, Pipeline and Challenges for "
                     "EPIC-KITCHENS-100', IJCV 2022, arXiv 2006.13256), CC BY-NC 4.0. The packed copy is private.")
@@ -332,12 +332,12 @@ HOLOASSIST_LICENCE = "CDLA-Permissive-2.0"
 HOLOASSIST_ATTRIBUTION = ("HoloAssist (Wang, Kwon et al., 'HoloAssist: an Egocentric Human Interaction Dataset for Interactive AI "
                           "Assistants in the Real World', ICCV 2023), CDLA-Permissive-2.0.")
 SOURCES["epic_kitchens"] = Source(
-    "epic_kitchens", "human_video", "https://epic-kitchens.github.io", "EPIC-KITCHENS-100", EPIC_LICENCE,
-    "human_hand", "egocentric", 50, 10, 8, "none", 0.0, role="video_only", redistribute=False,
+    "epic_kitchens", "human_video", "https://epic-kitchens.github.io", "train and validation, annotations ea8b404", EPIC_LICENCE,
+    "human_hand", "egocentric", 60, 12, 8, "none", 0.0, role="video_only", redistribute=False,
     attribution=EPIC_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
 SOURCES["holoassist"] = Source(
-    "holoassist", "human_video", "https://holoassist.github.io", "2023", HOLOASSIST_LICENCE,
-    "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
+    "holoassist", "human_video", "https://holoassist.github.io", "2023, annotations trainval v1.1", HOLOASSIST_LICENCE,
+    "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only",
     attribution=HOLOASSIST_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
 # EgoDex instructions that say nothing or name another task than the video (checked by eye at the source, 24 Dec):
 # "description unavailable" (487 clips of our slice), and two wordings whose clips all show a toy screwdriver, hammer

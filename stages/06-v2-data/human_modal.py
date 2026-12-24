@@ -1,5 +1,6 @@
-"""Pack the EgoDex slice (human_video.py) on Modal CPU containers, onto the volume only: its licence allows
-no public copy, and the private Hub quota has no room for it.
+"""Pack human video on Modal CPU containers, onto the volume: the EgoDex slice (human_video.py; its licence
+allows no public copy, and the private Hub quota has no room for it), EPIC-KITCHENS-100 (non-commercial: the same)
+and HoloAssist (both human_segments.py). HoloAssist alone also goes to a public repository (upload).
 
 Run from the repo root with MODAL_ENVIRONMENT set:
   modal run stages/06-v2-data/human_modal.py::plan --archives test --hours 0.5 --store egodex_pilot   # a pilot
@@ -9,6 +10,12 @@ Run from the repo root with MODAL_ENVIRONMENT set:
   modal run --detach stages/06-v2-data/human_modal.py::shards                 # a done shard is skipped
   modal run stages/06-v2-data/human_modal.py::finish --sheet sheet.jpg
   modal run stages/06-v2-data/human_modal.py::latents                         # meta/latent_stats.json
+EPIC-KITCHENS-100 and HoloAssist (`<source>_pilot` is a pilot store of any source; --hours 0: every usable clip):
+  modal run stages/06-v2-data/human_modal.py::plan_segments --store epic_kitchens_pilot --recordings 4
+  modal run stages/06-v2-data/human_modal.py::plan_segments --store epic_kitchens --hours 0
+  modal run stages/06-v2-data/human_modal.py::plan_segments --store holoassist --hours 65
+  then shards, finish and latents as above, with --store <name>
+  modal run --detach stages/06-v2-data/human_modal.py::upload                 # holoassist to the Hub, with hf_backup.py
 Start a detached run with nohup and a log file, never inside a timeout. CPU containers only, each with a
 timeout; they stop when their work is done. The clips are read straight from Apple's archives by ranged
 requests and never stored.
@@ -36,9 +43,12 @@ image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "av==19.1.0", "h5py==3.16.0")
          .env({"PYTHONUNBUFFERED": "1"}))
 if modal.is_local():
+    hub_image = image.pip_install("huggingface_hub==2.8.0").env({"OPI_DATA": f"{DATA}/open-pi-data"})
     image = (image.add_local_dir(HERE, CODE, ignore=_skip)
              .add_local_file(HERE.parent / "00-set-the-table" / "data" / "common.py",
                              "/opt/opi/stages/00-set-the-table/data/common.py"))
+    hub_image = (hub_image.add_local_file(HERE.parent / "00-set-the-table" / "data" / "hf_backup.py", "/opt/opi/stages/00-set-the-table/data/hf_backup.py")
+                 .add_local_file(HERE.parents[1] / "tools" / "leak_patterns.txt", "/opt/opi/tools/leak_patterns.txt"))
     latent_image = (modal.Image.debian_slim(python_version="3.12")          # source_latent_stats.py's packages, torch for the CPU
                     .pip_install("torch==2.14.1", "torchvision==0.29.1", index_url="https://download.pytorch.org/whl/cpu")
                     .pip_install("transformers==4.57.6", "numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "scipy==1.18.1",
@@ -49,7 +59,11 @@ if modal.is_local():
                     .add_local_dir(HERE.parent / "01-noise-into-motion" / "policy", "/opt/opi/stages/01-noise-into-motion/policy", ignore=_skip)
                     .add_local_dir(HERE.parent / "00-set-the-table", "/opt/opi/stages/00-set-the-table", ignore=_skip))
 else:
-    latent_image = image
+    latent_image = hub_image = image
+
+
+def source_of(store: str) -> str:
+    return store.removesuffix("_pilot")
 
 
 def _plan(store: str) -> dict:
@@ -79,12 +93,47 @@ def plan_remote(store: str, archives: list[str], hours: float) -> dict:
     return rep
 
 
+@app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=8192, timeout=2400)
+def plan_segments_remote(store: str, hours: float, recordings: int) -> dict:
+    sys.path.insert(0, CODE)
+    import human_segments as S
+    import pack_v2
+    source = source_of(store)
+    src, out = S.SOURCES[source], Path(ROOT) / store
+    if list((out / "reports").glob("shard-*.json")):
+        raise SystemExit(f"{store} has packed shards: remove it to plan again")
+    clips, where = S.load(source)
+    # EPIC's videos are 1.8 GB each, so its shards are half the size
+    shards, videos, rep = S.make_plan(source, clips, where, hours, pack_v2.SHARD_FRAMES // (2 if source == "epic_kitchens" else 1), recordings)
+    pack_v2.atomic_write_json(out / "meta" / "videos.json", videos)
+    pack_v2.atomic_write_json(out / "meta" / "plan.json", dict(format=pack_v2.FORMAT, source=source, repo=src.repo, revision=src.revision,
+                                                               episodes=rep["picked"], report=rep, shards=shards))
+    vol.commit()
+    return rep
+
+
 @app.function(image=image, volumes={DATA: vol}, cpu=4.0, memory=8192, timeout=3600, retries=1, max_containers=20)
 def shard(store: str, k: int) -> dict:
+    return _shard(store, k)
+
+
+# EPIC's videos come from Bristol at about 15 MB/s a connection to a UK container and 1.5 to a US one (24 Dec), and the
+# download is most of the time: little CPU is reserved for it, and 8 containers of 2 connections go easy on the server.
+@app.function(image=image, volumes={DATA: vol}, cpu=(0.5, 8.0), memory=(2048, 8192), timeout=3600, retries=1, max_containers=8, region="uk")
+def shard_uk(store: str, k: int) -> dict:
+    return _shard(store, k, streams=2)
+
+
+def _shard(store: str, k: int, streams: int = 4) -> dict:
     units = _plan(store)["shards"][k]
+    import human_segments as S
     import human_video as H
     t0 = time.time()
-    rep = H.pack_shard("egodex", Path(ROOT) / store, k, units, WORKERS)
+    source, out = source_of(store), Path(ROOT) / store
+    if source in S.SEGMENTED:
+        rep = S.pack_shard(source, out, k, units, json.load(open(out / "meta" / "videos.json")), WORKERS, streams)
+    else:
+        rep = H.pack_shard(source, out, k, units, WORKERS)
     vol.commit()
     why: dict[str, int] = {}
     for b in rep["bad_episodes"]:
@@ -113,14 +162,17 @@ def finish_remote(store: str, rows: int) -> tuple[dict, bytes]:
     import human_video as H
     from load_options import LoadOptions
     from v2_frames import V2Frames, V2Source
-    out = Path(ROOT) / store
-    info = H.finalize("egodex", out, plan)
-    link = Path("/tmp/stores/egodex")                 # a pilot store under its source's name
+    out, source = Path(ROOT) / store, source_of(store)
+    info = H.finalize(source, out, plan)
+    link = Path("/tmp/stores") / source                 # a pilot store under its source's name
     link.parent.mkdir(exist_ok=True)
     os.symlink(out, link)
     got = {}
     for split in ("train", "val"):
-        got[split] = V2Frames("egodex", split, root=link.parent, options=LoadOptions())
+        try:
+            got[split] = V2Frames(source, split, root=link.parent, options=LoadOptions())
+        except ValueError as e:                       # a pilot too small for a val clip
+            print(split, e, flush=True)
     f = got["train"]
     secs = {s: round(len(x) / 5 / 3600, 2) for s, x in got.items()}
     n_tasks = lambda x: len({t for t in x.task.values()})
@@ -158,6 +210,33 @@ def latents_remote(store: str, n: int):
     return json.load(open(f"{ROOT}/{store}/meta/latent_stats.json"))
 
 
+@app.function(image=hub_image, volumes={DATA: vol}, cpu=2.0, memory=8192, timeout=3 * 3600,
+              secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
+def upload_remote() -> str:
+    """The holoassist store to its public repository with hf_backup.py sync, which scans it for leaks first and
+    compares every file's size at the end."""
+    import subprocess
+    import urllib.request
+    patterns = os.environ.get("OPI_PRIVATE_PATTERNS_TEXT", "").strip()
+    if not patterns:
+        raise RuntimeError("no private patterns in the opi-private secret: nothing may be pushed")
+    Path("/tmp/patterns.txt").write_text(patterns + "\n")
+    text = urllib.request.urlopen("https://raw.githubusercontent.com/spdx/license-list-data/main/text/CDLA-Permissive-2.0.txt", timeout=60).read()
+    if b"makes available the text of this agreement" not in text:
+        raise RuntimeError("that is not the CDLA-Permissive-2.0 text")
+    (Path(ROOT) / "holoassist" / "meta" / "LICENSE-CDLA-Permissive-2.0.txt").write_bytes(text)
+    vol.commit()
+    p = subprocess.run([sys.executable, "/opt/opi/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", "v2-holoassist"],
+                       capture_output=True, text=True, env={**os.environ, "OPI_LEAK_PATTERNS": "/tmp/patterns.txt"})
+    print(p.stdout, p.stderr[-2000:], flush=True)
+    return p.stdout[-1500:]
+
+
+@app.local_entrypoint()
+def upload():
+    print(upload_remote.remote())
+
+
 @app.local_entrypoint()
 def latents(store: str = "egodex", n: int = 512):
     print(json.dumps(latents_remote.remote(store, n)))
@@ -169,10 +248,15 @@ def plan(store: str = "egodex", archives: str = "part1,part2,part3,part4,part5,e
 
 
 @app.local_entrypoint()
+def plan_segments(store: str, hours: float = 0.0, recordings: int = 0):
+    print(json.dumps(plan_segments_remote.remote(store, hours, recordings), indent=1))
+
+
+@app.local_entrypoint()
 def shards(store: str = "egodex", first: int = 0, last: int = -1):
     n = n_shards.remote(store)
     ks, bad = list(range(first, n if last < 0 else last + 1)), 0
-    for r in shard.starmap([(store, k) for k in ks], return_exceptions=True):
+    for r in (shard_uk if source_of(store) == "epic_kitchens" else shard).starmap([(store, k) for k in ks], return_exceptions=True):
         bad += isinstance(r, Exception)
         print(f"shard failed: {type(r).__name__} {str(r)[:300]}" if isinstance(r, Exception) else json.dumps(r), flush=True)
     print(f"{store}: {len(ks) - bad} of {len(ks)} shards done", flush=True)

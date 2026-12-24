@@ -109,7 +109,7 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # is the main one: the WidowX the simulator tests gets no more than its share. A source that is not here gives
 # its share to its own group first, and only a group with nothing here gives its share to the other groups
 # (regroup), so a missing YAM store does not feed Bridge. Every name is here whether or not this checkout has its
-# store: epic_kitchens and holoassist (branch v2-human2: in SOURCES, not packed; like egodex role video_only:
+# store. egodex, epic_kitchens and holoassist have the role video_only (human_video.py, human_segments.py:
 # video targets, no actions, no value). roboarena_paired and robocolosseum_* hold wins and failures in pairs,
 # each set its own balance domain. build_mix warns loudly about each one that is missing.
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
@@ -793,8 +793,8 @@ class V2Frames:
         reason is in $OPI_V2_FILTER_IGNORE), and with $OPI_V2_TRIM the idle ends of the rest are
         returned as {episode: (trim_start, trim_end)}."""
         self.filter_drops: dict[str, int] = {}
-        if self.video_only:                           # the rules read robot motion; only known wrong texts leave
-            keep = [not HUMAN_BAD_TEXT.search(t or "") for t in et["instruction"].to_pylist()]
+        if self.video_only:                           # the rules read robot motion; only EgoDex's known wrong texts leave
+            keep = [self.source != "egodex" or not HUMAN_BAD_TEXT.search(t or "") for t in et["instruction"].to_pylist()]
             if not all(keep):
                 self.filter_drops["wrong_text"] = len(keep) - sum(keep)
                 print(f"{self.source}: {len(keep) - sum(keep):,} of {len(keep):,} clips left out for their instruction "

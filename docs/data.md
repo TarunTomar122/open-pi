@@ -849,8 +849,8 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | FineART (in the v2 mix since 24 Dec) | CC BY 4.0 | Public with credit, packed. |
 | Something-Something v2 (not used) | Research use only (Qualcomm's data licence agreement, 28 July 2022) | Not used: the licence forbids public weights and combining it with other data. It was in the v2 mix for part of 24 Dec but was never downloaded. |
 | Weights of run v2 | to be decided | Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset: AgiBot World, EgoDex and EPIC-KITCHENS-100, in this table; SOAR states no data licence. |
-| EPIC-KITCHENS-100 (in the v2 mix since 24 Dec, as video only; not packed yet) | CC BY-NC 4.0 | Private, raw and packed. |
-| HoloAssist (in the v2 mix since 24 Dec, as video only; not packed yet) | CDLA-Permissive-2.0 | Permissive; our copy stays private with the other human video. |
+| EPIC-KITCHENS-100 (in the v2 mix since 24 Dec, as video only) | CC BY-NC 4.0 [the dataset's own page and annotation repository] | Private, raw and packed: credit, no commercial use. The packed copy stays on the packing volume. |
+| HoloAssist (in the v2 mix since 24 Dec, as video only) | CDLA-Permissive-2.0 [the project page] | Free to use, change and share, if the licence text goes with the data. Our packed copy is public, with the text in `meta/`; the raw videos are not kept. |
 | EgoDex (in the v2 mix since 24 Dec, as video only) | CC BY-NC-ND | Private, raw and packed; "ND" forbids sharing derived works. |
 
 The code in this repository is Apache-2.0 (decisions.md section 7). That licence covers our code only, not any data or weights it touches.
@@ -1011,6 +1011,7 @@ The prepared data used to live in one place, the data root on the cluster's shar
 | `tarat122/open-pi-checks` | `derived/checks/`, `versions.json`, `logs/` | private | the sheets show web photos; logs are internal |
 | `tarat122/open-pi-raw-bridge-data`, `tarat122/open-pi-raw-bridge-videos` | R1 as downloaded (`raw/ipec/`, split in two to stay under 100,000 files per repository) | public | CC BY 4.0 |
 | `tarat122/open-pi-raw-labels` | R2 and R3 as downloaded | private | the steering labels state no licence |
+| `tarat122/open-pi-v2-holoassist` | the v2 store `datasets/v2/holoassist/`: 68 h of human video cut to labelled actions, 24.9 GB | public | HoloAssist, CDLA-Permissive-2.0 |
 | `tarat122/open-pi-bridge-sessions` | P14: the Bridge session index, at the repository root (restore into `derived/sessions/`) | public | Bridge, CC BY 4.0 |
 | `tarat122/open-pi-reasoning`, `tarat122/open-pi-sim`, `tarat122/open-pi-bridge-objects` | P13, D5 and the object data, once they exist | private | steering-label input; non-commercial renders; not yet checked |
 

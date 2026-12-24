@@ -468,6 +468,25 @@ SETS += [
     v2_wrist("so100_v2", "apache-2.0", "SO-100/101 community sets v2",
              "Community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v2`, each under its own repository's "
              "licence (apache-2.0 for every set we keep); the wrist view only for the sets `so100_wrist.csv` lists."),
+    Set("v2-holoassist", False, "HoloAssist's licence (CDLA-Permissive-2.0) allows sharing, with the licence text",
+        [Part("datasets/v2/holoassist", exclude=V2_EXCLUDE)], "cdla-permissive-2.0",
+        "open-π1: v2 human video, HoloAssist actions",
+        "68 hours of people handling objects, filmed from their own head: labelled fine-grained actions cut out of "
+        "HoloAssist's recordings (furniture, printers, cameras, coffee machines, computers and more), each clip with a short "
+        "instruction. No robot, no action: run v2 trains only its video prediction on it. Frames are 256 × 256 JPEG at quality "
+        "90 at 5 Hz (`frames/`, the 16:9 picture squeezed to a square), with their offsets, time (`frame`, the native frame number) and "
+        "pixel spread (`data/`; `state` and `action` are zeros), the clip table with the instructions (`meta/episodes.parquet`), "
+        "the statistics of the frames' Wan 2.1 latents (`meta/latent_stats.json`) and the build reports (`reports/`). No audio.\n\n"
+        "**Changed from the original:** cut to actions, 5 frames a second, resized. The instruction is put together from the "
+        "dataset's verb, adjective, noun and hand labels. Actions under 1.2 s or over 60 s, actions that only look, point, touch "
+        "or hold, and actions marked \"hand not visible\" are left out; the most repeated verb and noun pairs are capped.",
+        f"[`human_segments.py`]({V2_CODE}/human_segments.py), run by [`human_modal.py`]({V2_CODE}/human_modal.py).",
+        "HoloAssist (Wang, Kwon, Rad, Pan, Chakraborty, Andrist, Bohus, Feniello, Tekin, Frujeri, Joshi, Pollefeys, 'HoloAssist: "
+        "an Egocentric Human Interaction Dataset for Interactive AI Assistants in the Real World', ICCV 2023, "
+        "<https://holoassist.github.io>), Microsoft and ETH Zurich, under the [Community Data License Agreement - Permissive, "
+        "Version 2.0](https://cdla.dev/permissive-2-0/). The full licence text is in "
+        "`datasets/v2/holoassist/meta/LICENSE-CDLA-Permissive-2.0.txt`; keep it with the data when you share it. Please cite "
+        "HoloAssist.", optional=True),
     # packed on Modal; so100_modal.py's `card` writes its card, which lists every set with its licence
     Set("v2-so100-v3", False, "every kept set states apache-2.0 at its original repository (read again on 24 December 2026)",
         [Part("datasets/v2/so100_v3", exclude=V2_EXCLUDE)], "apache-2.0",
@@ -485,9 +504,9 @@ BY_NAME = {s.name: s for s in SETS}
 # redistribute=False). A future set for datasets/v2 must exclude soar_fail/* too.
 NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*",  # soar: never redistributed
                  # Human video: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, and the private Hub quota has no
-                 # room for EgoDex's store, so it stays on the packing volume and the box. human_modal.py makes it again.
+                 # room for their stores, so they stay on the packing volume and the box. human_modal.py makes them again.
                  "raw/v2/ssv2/*", "datasets/v2/ssv2/*", "datasets/v2/egodex/*",
-                 "raw/v2/epic_kitchens/*", "datasets/v2/epic_kitchens/*", "raw/v2/holoassist/*", "datasets/v2/holoassist/*",
+                 "raw/v2/epic_kitchens/*", "datasets/v2/epic_kitchens/*",
                  # agibot: non-commercial, share alike, and larger than the private quota; bimanual_modal.py makes it again
                  "datasets/v2/agibot/*"]
 
