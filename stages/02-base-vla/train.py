@@ -971,6 +971,9 @@ def parse_args(argv=None):
                          "value pool at 4%%, human video at 3%%, more reasoning (v2_frames.V2Mix.cooldown); the learning rates fall over the same "
                          "steps unless --decay-frac says otherwise. 0: none. 0.12 under --recipe v2")
     ug.add_argument("--cooldown-wrist-dropout", type=float, default=0.05, help="--wrist-dropout during the cool-down")
+    ug.add_argument("--allow-mix-drift", action="store_true",
+                    help="start although the v2 loader's shares have drifted from the approved mix (a source above 1.5 "
+                         "times its share or a group above 1.25 times: stores missing; v2_frames.check_drift)")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -1460,6 +1463,11 @@ def train(a, dist):
             from load_options import check_quality
             warned = check_quality(src.quality_problems + vsrc.quality_problems)
             print(warned or "v2 quality filters: all on", flush=True)
+        if hasattr(src, "drift"):
+            # Missing stores hand their shares to the ones that are here: refuse a mix far from the approved one.
+            from v2_frames import check_drift
+            phases = {"main mix": src, **({"cool-down": src.cooldown()} if cooldown_start(a) is not None else {})}
+            print(check_drift(phases, a.allow_mix_drift), flush=True)
         if hasattr(src, "fast_report"):
             # Every behaviour-cloning source needs FAST codes: without them the LM gets no action signal
             # there (the action expert reads it behind a stop-gradient). OPI_V2_ALLOW_NO_FAST=1 only warns.

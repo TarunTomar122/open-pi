@@ -1329,7 +1329,7 @@ def _v2_loader_run(extra, run_id, gpus=1, **more_env):
     env = {**ENV, "PYTHONPATH": os.pathsep.join(filter(None, [str(smoke_data.V2_DATA), ENV.get("PYTHONPATH")])),
            "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off", "OPI_V2_RESEARCH_UNFILTERED": "1", **NO_FILTERS, **more_env}
     cmd = [sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
-           "--quality-start", "2", "--v2-data", "v2_frames:source", "--run-id", run_id] + \
+           "--quality-start", "2", "--v2-data", "v2_frames:source", "--run-id", run_id, "--allow-mix-drift"] + \
           (["--gpus", str(gpus)] if gpus > 1 else []) + [str(x) for x in extra]
     p = subprocess.run(cmd, cwd=V.REPO, env=env, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
@@ -1401,6 +1401,24 @@ def test_filters_refused():
                        capture_output=True, text=True)
     assert p.returncode != 0 and "the quality filters are not all on" in p.stderr, p.stderr[-2000:]
     assert "OPI_V2_TRIM is off" in p.stderr and "droid: no filter list" in p.stderr, p.stderr[-2000:]
+
+
+def test_mix_drift_refused():
+    """train.py stops at start, with the table of shares for the main mix and the cool-down, when missing stores
+    push a source or a group far above its share (v2_frames.check_drift); --allow-mix-drift starts it with a warning."""
+    smoke_data.make_v2_root(DATA)
+    env = {k: v for k, v in ENV.items() if not k.startswith("OPI_V2_")}
+    env.update(PYTHONPATH=str(smoke_data.V2_DATA), OPI_V2_ALLOW_NO_FAST="1", OPI_V2_LABELS="off",
+               OPI_V2_RESEARCH_UNFILTERED="1", **NO_FILTERS)
+    cmd = [sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
+           "--v2-data", "v2_frames:source", "--run-id", "v2-drift", "--steps", "2"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=env, capture_output=True, text=True)
+    assert p.returncode != 0 and "the mix has drifted" in p.stderr and "--allow-mix-drift" in p.stderr, p.stderr[-2000:]
+    assert "main mix: group WidowX gets" in p.stderr and "cool-down: group WidowX gets" in p.stderr, p.stderr[-3000:]
+    assert "yam_abc" in p.stderr and "missing" in p.stderr and "== step" not in p.stdout
+    shutil.rmtree(OUT / "v2-drift", ignore_errors=True)
+    out = _v2_loader_run(["--steps", "2"], "v2-drift")
+    assert "WARNING --allow-mix-drift" in out
 
 
 def test_video_all_run():
@@ -2414,7 +2432,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_cooldown_run, test_video_all_run,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
          test_wrist_off_identical, test_wrist_loader_run,
          test_v1_unchanged]

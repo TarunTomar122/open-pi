@@ -110,8 +110,8 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
 # The value pool (stage 5; docs/pilots/2026-12-21-real-failures.md) trains V, Q and the low-q policy only, SOAR (used
 # with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves the pool out. At 0:
-# roboarena_fail, which roboarena_paired replaces, and sim_practice, whose ManiSkill objects are CC BY-NC 4.0
-# (the public v2 weights stay Apache-2.0).
+# roboarena_fail, which roboarena_paired replaces, and sim_practice, left out on merit: the real paired failure
+# sets now cover the value expert, and simulator pictures are a different domain.
 HUMAN, VALUE_POOL = "Human video", "Value pool"
 MIX_GROUPS = {
     "Franka": {"droid": 0.1575, "molmoact_household": 0.025, "fmb": 0.02, "molmoact_tabletop": 0.0075,
@@ -152,6 +152,9 @@ REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb":
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
+# The launch guard (V2Mix.drift, train.py): a run does not start when a source gets more than DRIFT_SOURCE times
+# its share of DEFAULT_MIX, or a group more than DRIFT_GROUP times, unless --allow-mix-drift says so.
+DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
 # Failures that FrameSkip prunes as it prunes the successes they are ranked against (24 Dec): left whole, the
 # value expert would see failures mostly at idle and transit rows and successes at the busy ones, and could
 # tell them apart by that. SOAR holds both outcomes and is left whole; so are the practice runs.
@@ -1207,6 +1210,7 @@ class V2Mix:
         self.raw = np.r_[0, np.cumsum(self.L)]
         self.span = int(self.offsets[-1] + self.raw[-1])             # one past the last index get() takes
         self.sources, self.table = dict(sources), dict(weights)      # for cooldown(); build_mix sets the table
+        self.target = dict(weights)                    # the shares drift() compares with; build_mix: DEFAULT_MIX
 
     def __len__(self):
         return int(self.offsets[-1])
@@ -1219,7 +1223,39 @@ class V2Mix:
             w = with_reasoning(w, labelled_in(self.sources), reason_share(cooldown=True))
         m = V2Mix(self.sources, w)
         m.table, m.quality_problems = dict(self.table), list(self.quality_problems)
+        m.target = cooldown_weights(self.target)
         return m
+
+    def drift(self) -> tuple[list[str], list[str]]:
+        """(table, problems): each source's real share of the draws (its slots in the pool, its reasoning view
+        included) and each group's, beside its target share. A problem is a source above DRIFT_SOURCE times its
+        target or a group above DRIFT_GROUP times: what missing stores do to the ones that are left."""
+        def by(shares, key):
+            out: dict[str, float] = {}
+            for n, v in shares.items():
+                out[key(n)] = out.get(key(n), 0.0) + v
+            return out
+        tot = sum(self.target.values())
+        want = by({n: v / tot for n, v in self.target.items()}, lambda n: n.removesuffix(REASON_SUFFIX))
+        real = by(self.share, lambda n: n.removesuffix(REASON_SUFFIX))
+        lines, problems = [f"{'':24}{'target':>8}{'real':>8}{'ratio':>8}"], []
+
+        def row(name, t, r, limit, what):
+            ratio = r / t if t > 0 else float("inf") if r > 0 else 1.0
+            over = ratio > limit + 1e-3                # the pool's slots round the shares a little
+            shown = "missing" if r == 0 and t > 0 else "-" if t == r == 0 else f"{ratio:.2f}x"
+            lines.append(f"{name:24}{100 * t:7.2f}%{100 * r:7.2f}%{shown:>8}" + ("  <- too high" if over else ""))
+            if over:
+                problems.append(f"{what} gets {100 * r:.2f}% of the draws, "
+                                + (f"{ratio:.2f}x its target {100 * t:.2f}% (limit {limit:g}x)" if t > 0 else "and its target is 0"))
+        names = list(want) + [n for n in real if n not in want]
+        gw, gr = by(want, group_of), by(real, group_of)
+        for g in dict.fromkeys(group_of(n) for n in names):
+            row(g, gw.get(g, 0.0), gr.get(g, 0.0), DRIFT_GROUP, f"group {g}")
+            for n in names:
+                if group_of(n) == g:
+                    row("  " + n, want.get(n, 0.0), real.get(n, 0.0), DRIFT_SOURCE, n)
+        return lines, problems
 
     def describe(self) -> list[str]:
         """Log lines: every source's share of the draws and rows, and the shares by group."""
@@ -1719,7 +1755,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     for line in mix_warnings(sources, {**named, **w}):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
-    mix.table = table
+    mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]
     if opts.describe():
         print(f"v2 load-time options: {opts.describe()}", flush=True)
@@ -1731,6 +1767,25 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             for n, s in zip(mix.names, mix.sets))
               + f"; {100 * wrist_draw_share(mix):.1f}% of draws before dropout", flush=True)
     return mix
+
+
+def check_drift(phases: dict, allow: bool = False) -> str:
+    """For train.py at start: the share table of each phase's mix ({"main mix": V2Mix, "cool-down": V2Mix}) as text;
+    SystemExit with the tables when a share is too high (V2Mix.drift), unless allow (--allow-mix-drift)."""
+    text, bad = [], []
+    for name, mix in phases.items():
+        lines, problems = mix.drift()
+        text += [f"v2 mix check, {name}: real shares of the draws against the approved mix"] + ["  " + x for x in lines]
+        bad += [f"  - {name}: {p}" for p in problems]
+    text = "\n".join(text)
+    if not bad:
+        return text + "\nv2 mix check: no share is too high"
+    why = "\n".join(bad)
+    if not allow:
+        raise SystemExit(f"{text}\nv2: the mix has drifted from the approved one:\n{why}\nPack the missing stores (or merge "
+                         "their loaders). To train on this mix on purpose: --allow-mix-drift.")
+    bar = "!" * 100
+    return f"{text}\n{bar}\nWARNING --allow-mix-drift: training on a mix that has drifted from the approved one:\n{why}\n{bar}"
 
 
 def mix_warnings(sources: dict, weights: dict[str, float]) -> list[str]:
@@ -1764,7 +1819,7 @@ def source(split, args=None, fast=None, augment=None, latents=None):
 def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
     """train.py --v2-data v2_frames:source_cooldown: the cool-down's mix from the first step (a short run that
     continues a finished one; within a run train.py moves to it by itself, --cooldown-frac)."""
-    mix = build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX).cooldown()
+    mix = build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX).cooldown()       # and its target
     for line in mix.describe():
         print(f"v2 robot mix ({split}, cool-down): {line}", flush=True)
     return mix

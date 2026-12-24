@@ -221,7 +221,8 @@ TAGS["soar"] = "widowx"
 if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["soar"] = "widowx"
 
-# Simulated practice runs, half wins and half failures on 8 tasks (tools/sim_practice on main). Value
+# Simulated practice runs, half wins and half failures on 8 tasks (tools/sim_practice on main), at 0 in the
+# mix: real paired failure sets now cover the value expert, and simulator pictures are another domain. Value
 # expert and the low-q policy only, like droid_fail; its store's info.json says domain "sim" and sim_data.
 SOURCES["sim_practice"] = Source(
     "sim_practice", "sim", "tarat122/open-pi-sim-practice", "main", "private: ManiSkill assets, treated as "

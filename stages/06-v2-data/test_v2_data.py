@@ -621,6 +621,46 @@ def test_regroup():
     assert F.regroup(base, ["sim_practice", "bridge"])["sim_practice"] == 0.0        # at 0 it does not hold its group
 
 
+def test_mix_drift():
+    """The launch guard: the approved mix passes in both phases, with reasoning views counted in their source; a source
+    above 1.5 times or a group above 1.25 times its share stops the run unless it is allowed; a missing source that
+    leaves the others under the limits passes; $OPI_V2_MIX does not move the target."""
+    import v2_frames as F
+
+    def mix(names, labelled=(), table=None):
+        src = {n: FakeSource(10, 12, n) for n in names}
+        t = F.regroup(table or F.DEFAULT_MIX, src)
+        src.update({n + "+reason": F.ReasonView(src[n], fake_labels(range(4), 12)) for n in labelled})
+        m = F.V2Mix(src, F.with_reasoning(t, list(labelled)))
+        m.table, m.target = t, dict(F.DEFAULT_MIX)
+        return m
+    every = [n for n, v in F.DEFAULT_MIX.items() if v > 0]
+    m = mix(every, F.REASON_MIX)
+    text = F.check_drift({"main mix": m, "cool-down": m.cooldown()})
+    assert "no share is too high" in text and "too high\n" not in text.replace("no share is too high", "")
+    line = next(x for x in text.splitlines() if x.split()[:1] == ["bridge"])
+    assert line.split()[1:] == ["8.50%", "8.50%", "1.00x"], line                  # source and view together
+    # hydra gone: the other Franka sets rise by 2%; the run may start
+    assert "missing" in F.check_drift({"main mix": mix([n for n in every if n != "hydra"])})
+    # both YAM sets gone: fineart and agibot at 1.9 times, their group as it was
+    m = mix([n for n in every if not n.startswith("yam")])
+    _, bad = m.drift()
+    assert len(bad) == 2 and bad[0].startswith("fineart gets 10.4") and "1.90x" in bad[0] and bad[1].startswith("agibot"), bad
+    # two groups gone: every group at 1.43 times, no source above 1.5
+    m = mix([n for n in every if F.group_of(n) not in ("Bimanual", "Human video")])
+    _, bad = m.drift()
+    assert len(bad) == 5 and all(b.startswith("group ") and "1.43x" in b for b in bad), bad
+    try:
+        F.check_drift({"main mix": m})
+        raise AssertionError("a drifted mix was let through")
+    except SystemExit as e:
+        assert "group Franka gets 31.4" in str(e) and "--allow-mix-drift" in str(e) and "target" in str(e)
+    assert "WARNING --allow-mix-drift" in F.check_drift({"main mix": m}, allow=True)
+    # another table is a drift too, and a source at 0 in the approved mix may not come back unseen
+    _, bad = mix(every + ["roboarena_fail"], table={**F.DEFAULT_MIX, "roboarena_fail": 0.01}).drift()
+    assert any(b.startswith("roboarena_fail") and "its target is 0" in b for b in bad), bad
+
+
 def test_subsampled_mix():
     """A source too large for the pool (MAX_POOL) at its share: its slots walk its rows at a stride, its TD
     partners are still the rows 4 later (not lost), and FrameSkip's kept rows are the exact ones; the
