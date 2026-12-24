@@ -65,6 +65,9 @@ def test_sets_file():
     assert Q.load_rules(str(d / "out.csv"), "so100_v3") == {"a/ok": "keep", "a/bad": "drop", "a/loose": "half"}
     assert Q.load_rules(str(d / "out.csv"), "so100_v1") == {"b/x": "keep"}
     assert (d / "out.csv").read_text().startswith(old)
+    with open(Q.FILE, newline="") as f:                       # the changes made by eye are in the committed file
+        got = {r["set"]: r["verdict"] for r in csv.DictReader(f) if r["source"] == "so100_v3"}
+    assert all(got.get(s) == v for s, v in A.HAND.items()), [s for s, v in A.HAND.items() if got.get(s) != v]
 
 
 def test_frames():

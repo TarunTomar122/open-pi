@@ -7,7 +7,7 @@
 
 It asks Ivy's question (with a warning not to be strict about colours, names and unseen details: without it the
 model called a third of the sets that Ivy had passed loose) about up to 5 episodes of a set, 8 frames each, and gives a set the verdict that more
-than half of its episodes agree on (set_verdict, Ivy's rule). so100_sets.py turns verdicts into what the
+than half of its episodes agree on (set_verdict, Ivy's rule), unless we changed it by eye (HAND). so100_sets.py turns verdicts into what the
 loader does.
 
   uv run stages/06-v2-data/so100_audit.py ask --frames <folder> --out <answers.jsonl>       (resumable)
@@ -36,6 +36,26 @@ from pathlib import Path
 MODEL = "Qwen/Qwen3.5-397B-A17B-FP8"
 CFG = Path("~/.config/open-pi").expanduser()
 FITS = ("yes", "partly", "no", "unclear")
+# Verdicts changed after looking at the frames (24 December 2026). All 31 sets the model called wrong were looked at:
+# 16 are. The others, and three found on the way:
+HAND = {
+    # the text is right: the board's squares are where it says, and the stacked dish is lifted and set down
+    **{f"kyomangold/so100_ttt_{x}": "label_ok" for x in ("A1_v2", "A2_v2", "B1", "A3", "A3_v2")},
+    **{f"lt-s/rsj2025_train_lift_the_stacked_{x}": "label_ok" for x in (
+        "blue_dish_and_set_it_down_on_the_table", "red_dish_and_set_it_down_on_the_table",
+        "red_dish_and_set_it_down_on_the_table_flip")},
+    # true but vague: which block, which object
+    "LeRobot-worldwide-hackathon/160-LegoBot-lego_pixelart_stage_1_v1": "label_loose",
+    "LeRobot-worldwide-hackathon/160-LegoBot-lego_pixelart_stage_1_v2": "label_loose",
+    "LeRobot-worldwide-hackathon/lego_pixelart_stage_1_v3": "label_loose",
+    "sincostangerines/stack_cubes_30": "label_loose", "sincostangerines/stack_cubes_p1": "label_loose",
+    "yangfengzzz/pick_usb_to_bin": "label_loose",
+    # left and right (and top and bottom) as the robot sees them; the camera faces the robot
+    "charleyong/so100_tic_tac_toe_autoend": "label_loose", "danaaubakirova/svla_so100_task5_v3_clean": "label_loose",
+    "lerobot/svla_so100_sorting": "label_loose",
+    # the camera packed as the scene view sits on the gripper (so100_cameras.csv missed it): left out as "unclear"
+    "mtitg/so100_set_screw": "unclear", "tenkau/SO101-Stack3Blocks": "unclear", "EGLima/pen_task_v3": "unclear",
+}
 QUESTION = """Images in time order from one short episode of a small SO-100 / SO-101 robot arm, recorded by a hobbyist with LeRobot. The dataset's stored task text is: "TASK"
 Many of these texts are wrong: the recording tool's default was left in, or the text is only a project name. Look at which object the arm moves, from where to where, and compare that with the text.
 Reply with JSON only: {"does": "<what the arm really does, one short lower-case imperative such as 'put the red block in the box'>", "why": "<a few words>", "fits": "yes"|"partly"|"no"|"unclear", "completed": "yes"|"no"|"unclear", "confidence": 0-1}
@@ -139,7 +159,7 @@ def build_sets(rows: list[dict]) -> list[dict]:
     for (source, s), x in sorted(by.items()):
         fits = [r["fits"] for r in x]
         out.append(dict(set=source, repo=s, episodes_in_set=x[0]["episodes_in_set"], episodes_checked=len(x),
-                        verdict=set_verdict(fits), **{f"fits_{k}": fits.count(k) for k in FITS},
+                        verdict=HAND.get(s, set_verdict(fits)), **{f"fits_{k}": fits.count(k) for k in FITS},
                         stored_instructions=" | ".join(sorted({r["text"] for r in x})),
                         all_descriptions=" | ".join(str(r["does"]) for r in x), label_source=x[0]["label_source"], model=x[0]["model"]))
     return out
