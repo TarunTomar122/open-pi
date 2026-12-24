@@ -953,15 +953,16 @@ class Pruned:
     source's own sample i; index N + i is sample snap[i], the kept frame a pruned step draws instead
     (frame_importance.py, the source's frame_importance()). A TD partner is always the partner of the
     frame drawn, in the first range (never pruned), so V and Q bootstrap from the true next state.
+    N is the source's `span` where it takes indices past its length (V2Mix), else its length.
     Everything else is the source's (__getattr__)."""
 
     def __init__(self, src, snap):
         self.src, self.snap = src, np.asarray(snap)
-        self.N = len(src)
-        assert len(self.snap) == self.N
+        self.N = getattr(src, "span", len(src))
+        assert len(self.snap) == len(src)
 
     def __len__(self):
-        return self.N
+        return len(self.src)
 
     def base(self, i):
         i = int(i)

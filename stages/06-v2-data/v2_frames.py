@@ -8,7 +8,8 @@ Three layers, no PyTorch needed here:
              get(i, draw) and partner(i)
   V2Mix      several sources, Bridge included (through the model side's BridgeV2Source), as one
              weighted pool for v2.PairedNumbered
-and source() / source_finish(), the functions train.py calls with --v2-data v2_frames:source.
+and source() / source_cooldown(), the functions train.py calls with --v2-data v2_frames:source (train.py
+moves from the main mix to its cool-down by itself, V2Mix.cooldown).
 
 One V2Source sample, for grid row r of an episode with n rows (a grid row is one model step:
 0.2 s, or 0.333 s for Fractal; convert.py):
@@ -95,37 +96,29 @@ VALUE_N = 4                      # the TD partner: 4 model steps later (stages/0
 FUTURE_SECONDS = (1, 2)
 LATENT_SHAPE = (3, 16, 32, 32)
 LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistics (V2Source latent_stats)
-# The recommended robot mix (shares of robot samples; docs/pilots/2026-12-21-v2-data.md, section 5),
-# and the Bridge-heavy finish (decisions.md, section 14). A missing source's share is spread over the rest.
-# 24 Dec: the Tier-1 sets (sources.py on v2-tier1: MolmoAct Household and Tabletop, FMB, Hydra,
-# ArmnetBench) get 15% of the main mix by n^0.43 on their estimated rows (V2.md, section 5e), taken
-# from DROID, Fractal, BC-Z, Taco Play and SO-100 alike; Bridge keeps 30%. ArmnetBench wins are
-# only ~63k rows of one booth, so they get 1% (not 3%) and DROID takes the 2% back (23 Dec). A source named here that
-# this checkout does not know, or that is not packed, gets no draws and the rest is renormalised.
-# bridge_ivy (24 Dec, bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one
-# written by Ivy (GPT 6.1 Sol). It takes 1/15 of Bridge's share in both mixes (30% -> 28 + 2, 80% -> 74.7 +
-# 5.3), about two thirds of Bridge's draws per row (125k rows). TO REVIEW: OpenAI's terms on training with its models' output. To
-# switch it off, give its share back to bridge here (0.30 and 0; 0.80 and 0 when finishing), or name a mix
-# without it in $OPI_V2_MIX.
-DEFAULT_MIX = {"bridge": 0.28, "bridge_ivy": 0.02, "droid": 0.19, "fractal": 0.13, "bc_z": 0.06, "taco_play": 0.03,
-               "so100_v1": 0.05, "so100_v2": 0.05, "so100_v3": 0.06,
-               "molmoact_household": 0.05, "molmoact_tabletop": 0.025, "fmb": 0.025, "hydra": 0.02, "armnetbench": 0.01}
-FINISH_MIX = {"bridge": 0.747, "bridge_ivy": 0.053, "droid": 0.045, "fractal": 0.035, "bc_z": 0.02, "taco_play": 0.01,
-              "so100_v1": 0.02, "so100_v2": 0.02, "so100_v3": 0.02,
-              "molmoact_household": 0.01, "molmoact_tabletop": 0.005, "fmb": 0.005, "hydra": 0.005, "armnetbench": 0.005}
-# Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md): their share of all robot draws,
-# taken from the other sources in proportion. They train V, Q and the low-q policy only; the value
-# loss weights them up to about 40% of the real value weight (v2.OutcomeBalance). Off with
-# $OPI_V2_FAILURES=off, or a share of 0 in $OPI_V2_MIX.
-# 24 Dec: the Tier-1 failures join at the same 12% in all: RoboArena's (ranked with droid; check auroc
-# with and without it before it trains V for real, README) and ArmnetBench's (ranked with armnetbench).
-# SOAR is in from 23 Dec (used with approval, never redistributed), value only and in success/failure pairs
-# by match group (tools/soar on main). sim_practice (simulated wins and failures, tools/sim_practice on main)
+# The robot mix (24 Dec, the user's decision): shares of ALL robot draws, failures included. No arm is the main
+# one: v2 is for several robots, and the WidowX the simulator tests gets no more than its share. By robot:
+# Franka 29.25%, Google 22%, WidowX 16%, SO-100/101 14.75%, YAM 6%, failures 12%. A source that is not packed
+# gives its share to all the others in proportion, with a loud warning (build_mix); that holds for YAM too,
+# whose stores come from their own branch.
+# bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
+# Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
+# share back to bridge here, or name a mix without it in $OPI_V2_MIX.
+# The failures (stage 5; docs/pilots/2026-12-21-real-failures.md) train V, Q and the low-q policy only, SOAR (used
+# with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves them out. sim_practice
 # is packed but 0% here: its ManiSkill objects are CC BY-NC 4.0, and the public v2 weights stay Apache-2.0.
-# It is kept for research-only runs (with it: droid_fail 4.5, soar 3.5, sim_practice 2, roboarena_fail 1,
-# armnetbench_fail 1; set it through $OPI_V2_MIX).
-FAILURE_MIX = {"droid_fail": 0.055, "soar": 0.035, "roboarena_fail": 0.015, "armnetbench_fail": 0.015}
-FAILURE_MIX_FINISH = {"droid_fail": 0.018, "soar": 0.012, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
+DEFAULT_MIX = {
+    "droid": 0.18, "fmb": 0.035, "molmoact_household": 0.035, "hydra": 0.02, "molmoact_tabletop": 0.015,
+    "taco_play": 0.0075,                                                                        # Franka 29.25
+    "fractal": 0.15, "bc_z": 0.07,                                                              # Google 22
+    "bridge": 0.14, "bridge_ivy": 0.02,                                                         # WidowX 16
+    "so100_v1": 0.045, "so100_v2": 0.045, "so100_v3": 0.05, "armnetbench": 0.0075,              # SO-100/101 14.75
+    "yam_abc": 0.03, "yam_molmoact": 0.03,                                                      # YAM 6
+    "droid_fail": 0.045, "soar": 0.035, "roboarena_fail": 0.025, "armnetbench_fail": 0.015, "sim_practice": 0.0}  # 12
+# The cool-down (train.py --cooldown-frac, the last 12% of the steps by default, while the learning rate falls)
+# keeps the same robot shares, with the failures at 4% of all draws in all and more reasoning
+# (cooldown_weights, COOLDOWN_MIX). It replaces the finish at 80% Bridge.
+COOLDOWN_FAILURES = 0.04
 # Reasoning draws by robot (the user's decision, 23 December 2026): of the robot samples that carry
 # reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
 # Stanford Hydra, FMB and MolmoAct Household and Tabletop, split by their chain counts, 570, 1,000, 310
@@ -135,13 +128,17 @@ FAILURE_MIX_FINISH = {"droid_fail": 0.018, "soar": 0.012, "roboarena_fail": 0.00
 # robot shares hold however many episodes each source has labelled. A source without labels gives
 # its share to the other sources of its robot, and a robot with none to the other robots in
 # proportion (reason_weights). REASON_SHARE is the share of all robot draws that carry reasoning
-# ($OPI_V2_REASON_SHARE overrides it); it is taken from the demonstration sources only, so the
-# failure sources keep their shares.
+# ($OPI_V2_REASON_SHARE overrides it), REASON_SHARE_COOLDOWN in the cool-down ($OPI_V2_REASON_SHARE_COOLDOWN).
+# A source's reasoning draws come out of its own share of the mix, so every source and robot keeps exactly
+# its share of DEFAULT_MIX (24 Dec; before, they came on top and took WidowX to about 20%). At most
+# REASON_CAP of a source's share can carry reasoning; what does not fit (ArmnetBench: 10% of the reasoning
+# would be three times its 0.75% of the mix) goes to the other labelled sources, its robot's first.
 REASON_MIX = {"bridge": 0.35, "droid": 0.25, "hydra": 0.0285, "fmb": 0.05, "molmoact_household": 0.0155,
               "molmoact_tabletop": 0.006, "fractal": 0.20, "armnetbench": 0.10}
 REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
                 "molmoact_tabletop": "franka", "fractal": "google_robot", "armnetbench": "so100/so101"}
-REASON_SHARE = 0.25
+REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
+REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
 # Failures that FrameSkip prunes as it prunes the successes they are ranked against (24 Dec): left whole, the
 # value expert would see failures mostly at idle and transit rows and successes at the busy ones, and could
@@ -1071,7 +1068,9 @@ class V2Mix:
     row j * L_k // n_k: when n_k >= L_k every row has at least one slot (a source with a larger share
     than its size repeats rows), so the partner of a slot is the first slot of row + 4. N is the
     smallest pool that gives every source at least one slot per row, up to MAX_POOL; a source that
-    would still need more is subsampled at a fixed stride (and its partners fall back to -1)."""
+    would still need more is subsampled at a fixed stride. The rows its stride skips have no slot, so an
+    index past the pool names a row directly (len(self) + raw[k] + row, up to span): the TD partner and
+    FrameSkip's kept row of a subsampled source are given that way, and are always the true ones."""
 
     def __init__(self, sources: dict, weights: dict[str, float], max_pool: int = MAX_POOL):
         self.names = [n for n in sources if weights.get(n, 0) > 0]
@@ -1085,11 +1084,39 @@ class V2Mix:
         self.share = dict(zip(self.names, (self.n / self.n.sum()).tolist()))
         self.subsampled = [n for n, a, b in zip(self.names, self.n, self.L) if a < b]
         self.quality_problems: list[str] = []          # build_mix: quality filters off or missing (check_quality)
+        self.raw = np.r_[0, np.cumsum(self.L)]
+        self.span = int(self.offsets[-1] + self.raw[-1])             # one past the last index get() takes
+        self.sources, self.table = dict(sources), dict(weights)      # for cooldown(); build_mix sets the table
 
     def __len__(self):
         return int(self.offsets[-1])
 
+    def cooldown(self) -> "V2Mix":
+        """The mix of the run's last phase, over the same sources: cooldown_weights of this mix's table (the
+        robots' shares unchanged, failures at 4%), with REASON_SHARE_COOLDOWN of the draws on reasoning."""
+        w = cooldown_weights(self.table)
+        if not any(k.endswith(REASON_SUFFIX) for k in self.table):
+            w = with_reasoning(w, labelled_in(self.sources), reason_share(cooldown=True))
+        m = V2Mix(self.sources, w)
+        m.table, m.quality_problems = dict(self.table), list(self.quality_problems)
+        return m
+
+    def describe(self) -> list[str]:
+        """Log lines: every source's share of the draws and rows, and the shares by robot."""
+        by: dict[str, float] = {}
+        for n in self.names:
+            by[robot_of(n)] = by.get(robot_of(n), 0.0) + self.share[n]
+        reason = sum(self.share[n] for n in self.names if n.endswith(REASON_SUFFIX))
+        return [", ".join(f"{n} {100 * self.share[n]:.1f}% of draws, {len(s):,} rows" for n, s in zip(self.names, self.sets))
+                + f"; pool {len(self):,}" + (f" (at a stride: {', '.join(self.subsampled)})" if self.subsampled else ""),
+                "by robot: " + ", ".join(f"{r} {100 * v:.1f}%" for r, v in sorted(by.items(), key=lambda x: -x[1]))
+                + f"; {100 * reason:.1f}% of draws on reasoning samples"]
+
     def locate(self, i: int) -> tuple[int, int]:
+        if i >= len(self):                            # a row by its own number (the class text)
+            r = i - len(self)
+            k = int(np.searchsorted(self.raw, r, side="right") - 1)
+            return k, int(r - self.raw[k])
         k = int(np.searchsorted(self.offsets, i, side="right") - 1)
         j = i - int(self.offsets[k])
         return k, int(j * int(self.L[k]) // int(self.n[k]))
@@ -1151,8 +1178,9 @@ class V2Mix:
     def frame_importance(self, ratio: float = 0.2, mode: str = "snap"):
         """FrameSkip over the pool (v2.Pruned): (int [len(self)], pool slot -> the slot to draw instead,
         {source: info}). Each source keeps its slots, so the mix's shares are unchanged; a slot of a
-        source with an importance_map moves to the first slot of the row that map gives."""
-        out = np.arange(len(self), dtype=np.int64 if len(self) >= 2 ** 31 else np.int32)
+        source with an importance_map moves to the first slot of the row that map gives (a subsampled
+        source: to that row itself, an index past the pool)."""
+        out = np.arange(len(self), dtype=np.int64 if self.span >= 2 ** 31 else np.int32)
         info = {}
         for k, (name, src) in enumerate(zip(self.names, self.sets)):
             fn = getattr(src, "importance_map", None)
@@ -1162,17 +1190,19 @@ class V2Mix:
                 continue
             a, n, L = int(self.offsets[k]), int(self.n[k]), int(self.L[k])
             rows = (np.arange(n, dtype=np.int64) * L) // n
-            to = np.minimum(-(-np.asarray(m, np.int64)[rows] * n // L), n - 1)       # the first slot of the new row
-            out[a:a + n] = a + to
+            to = np.asarray(m, np.int64)[rows]
+            stay = to == rows
+            to = a + np.minimum(-(-to * n // L), n - 1) if n >= L else len(self) + self.raw[k] + to
+            out[a:a + n] = np.where(stay, out[a:a + n], to)       # else the first slot of the new row
         return out, info
 
     def partner(self, i: int) -> int:
         k, row = self.locate(int(i))
-        if self.n[k] < self.L[k]:
-            return -1
         p = self.sets[k].partner(row)
         if p < 0:
             return -1
+        if self.n[k] < self.L[k]:                                # subsampled: the row itself
+            return len(self) + int(self.raw[k]) + int(p)
         slot = -(-p * int(self.n[k]) // int(self.L[k]))          # the first slot of row p
         return int(self.offsets[k]) + slot
 
@@ -1201,17 +1231,42 @@ def mix_weights(samples: dict[str, float], alpha: float = 0.43, floor: dict[str,
     return {**fixed, **share}
 
 
-def with_failures(weights: dict[str, float], failures: dict[str, float] | None = None) -> dict[str, float]:
-    """The mix with the real-failure sources added at their shares of all draws (FAILURE_MIX), the
-    others scaled down to make room; unchanged with $OPI_V2_FAILURES=off or when it names them already.
-    A failure store that is not packed drops out of V2Mix, and the rest is renormalised."""
-    failures = FAILURE_MIX if failures is None else failures
-    if os.environ.get("OPI_V2_FAILURES", "on").strip().lower() in ("off", "0", "no") or \
-            any(k in weights for k in failures):
-        return dict(weights)
+def is_failure(name: str) -> bool:
+    """A value-only source of real or simulated failures (SOAR's and the practice runs' wins included)."""
+    return name in SOURCES and SOURCES[name].role != "bc"
+
+
+def robot_of(name: str) -> str:
+    """The robot a source's share counts towards in DEFAULT_MIX's table; its value-only sources: failures."""
+    name = name.removesuffix(REASON_SUFFIX)
+    if is_failure(name):
+        return "failures"
+    if name.startswith("yam"):
+        return "YAM"
+    if name not in SOURCES:
+        return "?"
+    tag = tag_of(name)
+    return {"widowx": "WidowX", "franka": "Franka", "google_robot": "Google"}.get(tag, "SO-100/101")
+
+
+def without_failures(weights: dict[str, float]) -> dict[str, float]:
+    """The mix, or with $OPI_V2_FAILURES=off the mix without its value-only sources."""
+    off = os.environ.get("OPI_V2_FAILURES", "on").strip().lower() in ("off", "0", "no")
+    return {k: v for k, v in weights.items() if not (off and is_failure(k))}
+
+
+def cooldown_weights(weights: dict[str, float], failures: float = COOLDOWN_FAILURES) -> dict[str, float]:
+    """A mix for the cool-down phase: the failure sources scaled down to `failures` of all draws together
+    (left alone if they hold less), every other source up by one factor, so the robots keep their shares of
+    the demonstrations. Sums to 1."""
     tot = sum(weights.values())
-    room = 1.0 - sum(failures.values())
-    return {**{k: v / tot * room for k, v in weights.items()}, **failures}
+    fail = sum(v for k, v in weights.items() if is_failure(k)) / tot
+    new = min(fail, failures)
+    f = {True: new / fail if fail else 0.0, False: (1 - new) / (1 - fail) if fail < 1 else 0.0}
+    return {k: v / tot * f[is_failure(k)] for k, v in weights.items()}
+
+
+COOLDOWN_MIX = cooldown_weights(DEFAULT_MIX)
 
 
 def reason_weights(available, mix: dict[str, float] | None = None, robot: dict[str, str] | None = None) -> dict[str, float]:
@@ -1234,29 +1289,51 @@ def reason_weights(available, mix: dict[str, float] | None = None, robot: dict[s
     return out
 
 
-def reason_share() -> float:
-    v = os.environ.get("OPI_V2_REASON_SHARE")
-    return float(v) if v else REASON_SHARE
+def reason_share(cooldown: bool = False) -> float:
+    v = os.environ.get("OPI_V2_REASON_SHARE_COOLDOWN" if cooldown else "OPI_V2_REASON_SHARE")
+    return float(v) if v else REASON_SHARE_COOLDOWN if cooldown else REASON_SHARE
+
+
+def labelled_in(sources) -> list[str]:
+    """The sources of a mix that have a reasoning view."""
+    return [n.removesuffix(REASON_SUFFIX) for n in sources if n.endswith(REASON_SUFFIX)]
 
 
 def with_reasoning(weights: dict[str, float], labelled, share: float | None = None,
                    mix: dict[str, float] | None = None) -> dict[str, float]:
-    """The mix with "<source>+reason" views for the labelled sources at `share` of all draws, split by
-    reason_weights; the demonstration sources make room in proportion, the value-only failure
-    sources keep their shares. Unchanged when no labelled source is in the reasoning mix."""
+    """The mix with "<source>+reason" views at `share` of all draws, split by reason_weights, each taken out
+    of its own source's share: source and view together keep the source's share, so no robot's changes. At
+    most REASON_CAP of a source goes to its view; the excess goes to the labelled sources with room, the same
+    robot's first (when none has room, fewer than `share` of the draws carry reasoning). Sums to 1."""
     share = reason_share() if share is None else share
-    rw = reason_weights(labelled, mix)
-    if not rw or share <= 0:
-        return dict(weights)
     tot = sum(weights.values())
     w = {k: v / tot for k, v in weights.items()}
-    fail = {k: v for k, v in w.items() if k in SOURCES and SOURCES[k].role != "bc"}
-    bc = {k: v for k, v in w.items() if k not in fail}
-    room = 1.0 - sum(fail.values())
-    if share >= room:
-        raise ValueError(f"reasoning share {share} leaves no room for the demonstrations")
-    scale = (room - share) / max(sum(bc.values()), 1e-12)
-    return {**{k: v * scale for k, v in bc.items()}, **fail, **{s + REASON_SUFFIX: share * v for s, v in rw.items()}}
+    rw = reason_weights([s for s in labelled if w.get(s, 0) > 0], mix)
+    if not rw or share <= 0:
+        return dict(weights)
+    cap = {s: REASON_CAP * w[s] for s in rw}
+    got = {s: min(share * v, cap[s]) for s, v in rw.items()}
+
+    def spill(extra: float, names) -> float:
+        """Give `extra` to the names with room, by their shares of the reasoning; what is left over."""
+        while extra > 1e-12:
+            room = [s for s in names if cap[s] - got[s] > 1e-12]
+            if not room:
+                break
+            part, extra0, extra = sum(rw[s] for s in room), extra, 0.0
+            for s in room:
+                give = extra0 * rw[s] / part
+                take = min(give, cap[s] - got[s])
+                got[s] += take
+                extra += give - take
+        return extra
+
+    left = 0.0
+    for r in dict.fromkeys(REASON_ROBOT.get(s, s) for s in rw):
+        mine = [s for s in rw if REASON_ROBOT.get(s, s) == r]
+        left += spill(sum(share * rw[s] - got[s] for s in mine), mine)
+    spill(left, list(rw))
+    return {**{k: v - got.get(k, 0.0) for k, v in w.items()}, **{s + REASON_SUFFIX: v for s, v in got.items()}}
 
 
 def reason_index(rows) -> dict[int, list]:
@@ -1411,8 +1488,11 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     Reasoning (with --reasoning): Bridge's labels from --reasoning-parquet, every other source's from
     reason_dir()/<source>/label-off/reasoning.parquet when it exists. The labelled rows of each source
     become a view "<source>+reason" (ReasonView) and take REASON_SHARE of the draws, split by robot
-    as REASON_MIX says (with_reasoning); the plain sources then carry no reasoning. An $OPI_V2_MIX
-    that names a "+reason" view is used as given."""
+    as REASON_MIX says, each out of its source's own share (with_reasoning); the plain sources then carry no
+    reasoning. An $OPI_V2_MIX that names a "+reason" view is used as given.
+
+    A weighted source that is not packed under the store is left out with a loud warning, and its share goes
+    to all the others in proportion."""
     root = Path(root) if root is not None else store_root(args)
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
@@ -1464,17 +1544,27 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                   "their episode's (labels made for another packing of the store?)", flush=True)
         if len(view):
             sources[name + REASON_SUFFIX] = view
-    w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
+    table = parse_mix(os.environ.get("OPI_V2_MIX")) or without_failures(weights or DEFAULT_MIX)
+    absent = [n for n, v in table.items() if v > 0 and n not in sources and (only is None or n in only)
+              and (bridge or n != "bridge") and not (root / n / "meta" / "stats.json").exists()]
+    if absent:
+        lost = sum(table[n] for n in absent) / sum(table.values())
+        bar = "!" * 100
+        print(f"{bar}\nv2 robot mix ({split}): WARNING no store under {root} for {', '.join(absent)}: {100 * lost:.1f}% of the "
+              f"draws go to the other sources in proportion\n{bar}", flush=True)
+    named, table = table, {n: v for n, v in table.items() if n in sources}
+    w = dict(table)
     if not any(k.endswith(REASON_SUFFIX) for k in w):
-        w = with_reasoning(w, [n[:-len(REASON_SUFFIX)] for n in sources if n.endswith(REASON_SUFFIX)])
-    for line in mix_warnings(sources, w):
+        w = with_reasoning(w, labelled_in(sources))
+    for line in mix_warnings(sources, {**named, **w}):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
+    mix.table = table
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]
     if opts.describe():
         print(f"v2 load-time options: {opts.describe()}", flush=True)
-    print(f"v2 robot mix ({split}): " + ", ".join(f"{n} {100 * mix.share[n]:.1f}% of draws, {len(sources[n]):,} rows"
-                                                    for n in mix.names) + f"; pool {len(mix):,}", flush=True)
+    for line in mix.describe():
+        print(f"v2 robot mix ({split}): {line}", flush=True)
     if getattr(args, "wrist", 0):
         print(f"v2 wrist views ({split}): " + ", ".join(
             f"{n} {100 * wrist_share_of(s):.1f}% of rows" if hasattr(s.f, "wrist_share") else f"{n} none"
@@ -1484,12 +1574,14 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
 
 
 def mix_warnings(sources: dict, weights: dict[str, float]) -> list[str]:
-    """What the mix would leave out silently: a packed source without a weight (it gets no draws: name
-    it in DEFAULT_MIX, FAILURE_MIX or $OPI_V2_MIX) and a weighted name that is no source (a typo)."""
-    out = [f"{n} is packed but has no weight in the mix: it gets no draws" for n in sources if weights.get(n, 0) <= 0]
+    """What the mix would leave out silently: a packed source it does not name (it gets no draws: name it in
+    DEFAULT_MIX or $OPI_V2_MIX, at 0 to leave it out on purpose, as sim_practice is) and a weighted name that
+    is no source (a typo)."""
+    out = [f"{n} is packed but has no weight in the mix: it gets no draws" for n in sources
+           if n not in weights and DEFAULT_MIX.get(n) != 0]
     known = set(SOURCES) | {"bridge"}
     out += [f"{n} in the mix is not a source this checkout knows" for n in weights if n not in known and weights[n] > 0
-            and n not in DEFAULT_MIX and n not in FINISH_MIX and n not in FAILURE_MIX]
+            and n not in DEFAULT_MIX and n.removesuffix(REASON_SUFFIX) not in known]
     return out
 
 
@@ -1509,9 +1601,13 @@ def source(split, args=None, fast=None, augment=None, latents=None):
     return build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX)
 
 
-def source_finish(split, args=None, fast=None, augment=None, latents=None):
-    """train.py --v2-data v2_frames:source_finish: the Bridge-heavy finish (about 80% Bridge)."""
-    return build_mix(split, args, fast, augment, latents, weights=with_failures(FINISH_MIX, FAILURE_MIX_FINISH))
+def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
+    """train.py --v2-data v2_frames:source_cooldown: the cool-down's mix from the first step (a short run that
+    continues a finished one; within a run train.py moves to it by itself, --cooldown-frac)."""
+    mix = build_mix(split, args, fast, augment, latents, weights=DEFAULT_MIX).cooldown()
+    for line in mix.describe():
+        print(f"v2 robot mix ({split}, cool-down): {line}", flush=True)
+    return mix
 
 
 def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None):

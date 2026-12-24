@@ -224,11 +224,13 @@ DEFAULTS = {
 }
 # Run v2: 2a as pi1 (v2 starts from the same 2a checkpoint); 2b is pi1's 2b (its schedule, the two
 # clips, the evaluation EMA, the instruction-conditioned ViT head, the crop) with every v2 piece on.
+# The last 12% of the steps are a cool-down (24 Dec): the rates fall to a tenth while the robot draws keep
+# the same shares per robot with fewer failures and more reasoning and wrist views (V2.md, section 5e).
 # The quality token stays at q = 0 until step 3,000, so the value expert has 3,000 steps to settle
 # before q means anything (the LM reaches its full rate at step 500).
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], history=5, history_tokens=16, reasoning=1, value=1, quality=1,
-                             act_dim=32, quality_start=3000)}
+                             act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
 # recipe: the run is as before.
@@ -964,6 +966,11 @@ def parse_args(argv=None):
     ug.add_argument("--fi-draw", default="snap", choices=["snap", "uniform"],
                     help="snap: a drawn frame moves forward to the next kept frame of its episode (FrameSkip); "
                          "uniform: every kept frame equally often")
+    ug.add_argument("--cooldown-frac", type=float, default=None,
+                    help="the last part of the run (of --steps) on the v2 loader's cool-down mix: the same robot shares, "
+                         "failures at 4%%, more reasoning (v2_frames.V2Mix.cooldown); the learning rates fall over the same "
+                         "steps unless --decay-frac says otherwise. 0: none. 0.12 under --recipe v2")
+    ug.add_argument("--cooldown-wrist-dropout", type=float, default=0.05, help="--wrist-dropout during the cool-down")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -997,9 +1004,14 @@ def parse_args(argv=None):
         a.page_out = a.page_out or str(V.REPO / "outputs" / "smoke" / "run-page")
         if a.stage == "2b" and a.init is None:
             a.init = "none"
+    if a.cooldown_frac is not None and a.decay_frac is None:
+        a.decay_frac = a.cooldown_frac
     for k, v in DEFAULTS[a.recipe][a.stage].items():
         if getattr(a, k) is None:
             setattr(a, k, v)
+    a.cooldown_frac = a.cooldown_frac or 0.0
+    if not 0.0 <= a.cooldown_frac < 1.0 or not 0.0 <= a.cooldown_wrist_dropout < 1.0:
+        ap.error("--cooldown-frac and --cooldown-wrist-dropout must be in [0, 1)")
     if a.recipe == "v2" and a.stage == "2b":      # stage 5's guards (v2.STAGE5_V2; V2.md, section 5b)
         import v2 as W
         for k, v in W.STAGE5_V2.items():
@@ -1168,6 +1180,12 @@ def settle_latent_stats(a, src, vsrc, on, enc_id, was_args=None):
     return own
 
 
+def cooldown_start(a) -> int | None:
+    """The first step (0-based) of the cool-down phase (Schedule.cooldown's rounding), or None without one
+    (an overfitting check keeps its fixed samples)."""
+    return int(round(a.steps * (1 - a.cooldown_frac))) if a.cooldown_frac > 0 and a.steps and not a.overfit else None
+
+
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
@@ -1181,6 +1199,12 @@ def check_resume_args(a, was_args):
                                "action_negatives": 0.0, "frame_importance": False}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
+    if float(was_args.get("cooldown_frac") or 0.0) != float(a.cooldown_frac):
+        sys.exit(f"the checkpoint was made with cooldown_frac={was_args.get('cooldown_frac') or 0}, not {a.cooldown_frac}; "
+                 "use a new --run-id")
+    if a.cooldown_frac and was_args.get("steps") not in (None, a.steps):
+        print(f"WARNING --steps {a.steps}, the checkpoint's was {was_args['steps']}: the cool-down now starts at step "
+              f"{cooldown_start(a)}", flush=True)
     # the wrist camera (24 Dec): a checkpoint without the setting had none; its dropout only matters with it
     if int(was_args.get("wrist") or 0) != int(a.wrist or 0) or (
             a.wrist and float(was_args.get("wrist_dropout") or 0.0) != float(a.wrist_dropout)):
@@ -1409,6 +1433,7 @@ def train(a, dist):
     text_loader = loader(text_ds, RankSlice(Numbered(text_inner(tpos), tpos), a.text_batch, dist.rank, dist.world),
                          a.text_micro_batch, workers, device)
     text_it = iter(text_loader)
+    cool_at, cooling = None, False          # run v2's cool-down phase: its first step, and whether it has begun
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
     swap = None
     video_val_loader = None
@@ -1443,24 +1468,42 @@ def train(a, dist):
             if fast_problems and os.environ.get("OPI_V2_ALLOW_NO_FAST") != "1":
                 raise SystemExit("v2: FAST check failed: " + "; ".join(fast_problems) + ". Run fast_refit.py on every "
                                  "source and pass its folder with --fast-dir (V2.md, section 2)")
-        pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
-        if a.frame_importance:
-            # FrameSkip (V2.md, section 5d): every frame for --fi-warmup steps, then 5 of each 6 steps draw
-            # each behaviour-cloning episode's kept frames (v2.Pruned's second index range)
-            src, fi_lines = W.importance_view(src, a.fi_ratio, a.fi_draw)
-            print("\n".join(fi_lines) + f"\nframe importance: every frame for {a.fi_warmup} steps, then 1 full-frame step "
-                  f"in each {a.fi_cycle}", flush=True)
-            if a.fi_warmup >= a.steps:
-                print(f"WARNING frame importance: --fi-warmup {a.fi_warmup} >= --steps {a.steps}: no step is pruned", flush=True)
-            sampler = W.PairedImportance(pool, a.seed, src.partner, step * a.batch, a.batch, a.fi_warmup, a.fi_cycle,
-                                         N=len(src))
-        else:
-            sampler = W.PairedNumbered(pool, a.seed, src.partner, step * a.batch)
-        robot_loader = DataLoader(W.V2Samples(src, prompter, v2s, seed=a.seed), batch_size=a.micro_batch,
-                                  sampler=RankSlice(sampler, a.batch, dist.rank, dist.world),
-                                  collate_fn=W.collate, drop_last=True, num_workers=workers,
-                                  **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {}))
-        robot_it = iter(robot_loader)
+        mix = src
+
+        def robot_stream(src, at, settings):
+            """(the source the draws come from, a batch iterator over it from step `at` on)."""
+            pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
+            if a.frame_importance:
+                # FrameSkip (V2.md, section 5d): every frame for --fi-warmup steps, then 5 of each 6 steps draw
+                # each behaviour-cloning episode's kept frames (v2.Pruned's second index range)
+                src, fi_lines = W.importance_view(src, a.fi_ratio, a.fi_draw)
+                print("\n".join(fi_lines) + f"\nframe importance: every frame for {a.fi_warmup} steps, then 1 full-frame step "
+                      f"in each {a.fi_cycle}", flush=True)
+                if a.fi_warmup >= a.steps:
+                    print(f"WARNING frame importance: --fi-warmup {a.fi_warmup} >= --steps {a.steps}: no step is pruned", flush=True)
+                sampler = W.PairedImportance(pool, a.seed, src.partner, at * a.batch, a.batch, a.fi_warmup, a.fi_cycle, N=src.N)
+            else:
+                sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch)
+            return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch,
+                                        sampler=RankSlice(sampler, a.batch, dist.rank, dist.world),
+                                        collate_fn=W.collate, drop_last=True, num_workers=workers,
+                                        **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {})))
+
+        cool_at = cooldown_start(a)
+        if cool_at is not None and not hasattr(mix, "cooldown"):
+            print(f"cool-down: from step {cool_at}, the learning rates only (--v2-data {a.v2_data} has no cool-down mix)",
+                  flush=True)
+            cool_at = None
+
+        def cooldown_stream(at):
+            """The cool-down phase (V2.md, section 5e): the same sources reweighted, fewer wrist views dropped."""
+            cool = mix.cooldown()
+            print(f"== cool-down from step {cool_at} of {a.steps}: " + "\n   ".join(cool.describe())
+                  + (f"\n   wrist dropout {a.cooldown_wrist_dropout:g}" if a.wrist else ""), flush=True)
+            return robot_stream(cool, at, dict(v2s, wrist_dropout=a.cooldown_wrist_dropout) if a.wrist else v2s)
+
+        cooling = cool_at is not None and step >= cool_at          # a run resumed inside the phase
+        src, robot_it = cooldown_stream(step) if cooling else robot_stream(src, step, v2s)
         val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
         val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
                                 batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers)
@@ -1825,6 +1868,9 @@ def train(a, dist):
             text_step = (step + 1) % a.text_every == 0
             losses_now = {}
             if a.stage == "2b":
+                if cool_at is not None and step >= cool_at and not cooling:
+                    robot_it = None                      # ends the main mix's workers first
+                    cooling, (_, robot_it) = True, cooldown_stream(step)
                 rb = take(robot_it, a.batch // dist.world // a.micro_batch)
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_flow = count(rb, "action_mask", lambda t: t.float())

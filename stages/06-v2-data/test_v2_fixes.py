@@ -837,13 +837,11 @@ def test_wrist():
     assert not F.WRIST_DENY_SET.search("bensprenger/left_arm_yellow_brick_in_box_v0")
     # 4. the mix: the Tier-1 sets are named; a packed source without a weight, or a typo, is reported
     tier1 = ("molmoact_household", "molmoact_tabletop", "fmb", "hydra", "armnetbench")
-    assert all(F.DEFAULT_MIX[k] > 0 and F.FINISH_MIX[k] > 0 for k in tier1)
-    assert abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9 and abs(sum(F.FINISH_MIX.values()) - 1) < 1e-9
-    assert abs(sum(F.FAILURE_MIX.values()) - 0.12) < 1e-9 and F.FAILURE_MIX["roboarena_fail"] > 0
-    assert F.FAILURE_MIX["armnetbench_fail"] > 0 and abs(sum(F.FAILURE_MIX_FINISH.values()) - 0.04) < 1e-9
+    assert all(F.DEFAULT_MIX[k] > 0 and F.COOLDOWN_MIX[k] > 0 for k in tier1)
+    assert abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9 and abs(sum(F.COOLDOWN_MIX.values()) - 1) < 1e-9
     warn = F.mix_warnings({"droid": 1, "fractal": 1}, {"droid": 0.5, "drold": 0.5})
     assert any(w.startswith("fractal is packed") for w in warn) and any(w.startswith("drold in the mix") for w in warn)
-    assert F.mix_warnings({"droid": 1}, F.with_failures(F.DEFAULT_MIX)) == []
+    assert F.mix_warnings({"droid": 1, "sim_practice": 1}, F.DEFAULT_MIX) == []          # 0 on purpose: no warning
 
 
 # ---------- 24 Dec: Ivy's labels ----------
@@ -1101,15 +1099,15 @@ def test_bridge_ivy():
     finally:
         B.pack_episode = keep
     assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
-    # the mixes: 1/15 of Bridge's share; a mix without it, or a share of 0, gives it no draws
-    for mix, total in ((F.DEFAULT_MIX, 0.30), (F.FINISH_MIX, 0.80)):
-        assert abs(mix["bridge"] + mix["bridge_ivy"] - total) < 1e-9
-        assert abs(mix["bridge_ivy"] - total / 15) < 5e-4
+    # the mix: 2 of WidowX's 16 points; a mix without it, or a share of 0, gives it no draws
+    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.16) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.02
     make_store(v2, "droid", [eef_episode(40)])
     old = os.environ.pop("OPI_V2_MIX", None)
     try:
         with redirect_stdout(io.StringIO()):
-            m = build_mix("train", root=v2, bridge=False)
+            log = io.StringIO()
+            with redirect_stdout(log):
+                m = build_mix("train", root=v2, bridge=False)
             off = build_mix("train", root=v2, bridge=False, weights={**F.DEFAULT_MIX, "bridge": 0.30, "bridge_ivy": 0})
             os.environ["OPI_V2_MIX"] = "droid=1"
             env = build_mix("train", root=v2, bridge=False)
@@ -1117,7 +1115,11 @@ def test_bridge_ivy():
         os.environ.pop("OPI_V2_MIX", None)
         if old is not None:
             os.environ["OPI_V2_MIX"] = old
-    assert abs(m.share["bridge_ivy"] - 0.02 / 0.21) < 0.01 and off.names == env.names == ["droid"], m.share
+    # a source without a store: a loud warning (YAM too), and its share goes to the others in proportion
+    loud = next(x for x in log.getvalue().splitlines() if "WARNING no store under" in x)
+    assert "yam_abc, yam_molmoact" in loud and "fractal" in loud and "bridge_ivy" not in loud and "sim_practice" not in loud
+    assert "66.0% of the draws go to the other sources" in loud, loud
+    assert abs(m.share["bridge_ivy"] - 0.02 / 0.20) < 0.01 and off.names == env.names == ["droid"], m.share
     assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}
 
 

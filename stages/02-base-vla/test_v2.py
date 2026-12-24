@@ -69,6 +69,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1073,7 +1074,8 @@ def test_v2_old_behaviour():
             os.symlink(V.REPO / d, ref / d)
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
-               "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge"]
+               "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
+               "--cooldown-frac", "0"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -1285,15 +1287,69 @@ def test_video_all_sources():
     return dict(offsets=offsets, video_n=o["video_n"])
 
 
-def _v2_loader_run(extra, run_id, gpus=1):
+def _v2_loader_run(extra, run_id, gpus=1, **more_env):
     env = {**ENV, "PYTHONPATH": os.pathsep.join(filter(None, [str(smoke_data.V2_DATA), ENV.get("PYTHONPATH")])),
-           "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off", "OPI_V2_RESEARCH_UNFILTERED": "1", **NO_FILTERS}
+           "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off", "OPI_V2_RESEARCH_UNFILTERED": "1", **NO_FILTERS, **more_env}
     cmd = [sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
            "--quality-start", "2", "--v2-data", "v2_frames:source", "--run-id", run_id] + \
           (["--gpus", str(gpus)] if gpus > 1 else []) + [str(x) for x in extra]
     p = subprocess.run(cmd, cwd=V.REPO, env=env, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
     return p.stdout
+
+
+def test_cooldown_run():
+    """train.py --recipe v2 with the v2 loader: the cool-down's mix and its lower rates begin at the same
+    step; the steps before it are those of a run without one, and a run stopped inside the phase and
+    resumed there gives the same losses. DROID has reasoning labels here, so the cool-down's reasoning share
+    shows in the mix and the views run through training. Without --cooldown-frac the recipe takes the last 12%."""
+    import train as T
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2"])
+    assert (a.cooldown_frac, a.decay_frac, a.cooldown_wrist_dropout, a.wrist_dropout) == (0.12, 0.12, 0.05, 0.15)
+    a.steps = 5000
+    sched = T.Schedule(a)
+    assert T.cooldown_start(a) == 4400 and sched.cooldown(4400) == 1.0 and sched.cooldown(4402) < 1.0
+    assert abs(sched.cooldown(4999) - 0.1) < 1e-9
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--cooldown-frac", "0"])
+    assert T.cooldown_start(a) is None and a.decay_frac == 0.0
+    assert T.parse_args(["--stage", "2b"]).cooldown_frac == 0.0
+    smoke_data.make_v2_root(DATA)
+    ids = ("v2cool-none", "v2cool-straight", "v2cool-resumed")
+    page = OUT / "run-page"
+    for r in ids:
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(page / "runs" / r, ignore_errors=True)
+    base = ["--steps", "6", "--val-every", "3", "--wrist", "1", "--frame-importance", "--fi-warmup", "1"]
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import test_v2_fixes as TF
+    tmp = Path(tempfile.mkdtemp(prefix="opi-coolreason-"))
+    lab = tmp / "droid" / "label-off"
+    lab.mkdir(parents=True)
+    texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
+    pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]),
+                   lab / "reasoning.parquet")
+    run_ = lambda extra, rid: _v2_loader_run(extra, rid, OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
+                                              OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
+    none = run_(base + ["--cooldown-frac", "0"], ids[0])
+    cool = base + ["--cooldown-frac", "0.5"]
+    out = run_(cool, ids[1])
+    first = run_(cool + ["--stop-at", "4"], ids[2])
+    again = run_(cool, ids[2])
+    shutil.rmtree(tmp, ignore_errors=True)
+    share = [float(x) for x in re.findall(r"([\d.]+)% of draws on reasoning samples", out)]
+    assert max(share) > min(x for x in share if x > 0) > 10 and "droid+reason" in out, share
+    assert "== cool-down" not in none
+    for o in (out, first, again):
+        assert o.count("== cool-down from step 3 of 6") == 1 and "wrist dropout 0.05" in o, o[-3000:]
+    assert "resumed from step 4" in again
+    m = [metrics(page, r) for r in ids]
+    for s_ in range(1, 7):
+        assert m[1][s_] == m[2][s_], (s_, m[1][s_], m[2][s_])
+        assert s_ > 3 or m[0][s_]["loss"] == m[1][s_]["loss"], (s_, m[0][s_], m[1][s_])
+    assert m[0][6]["loss"] != m[1][6]["loss"] and any("reason" in m[1][s_]["loss"] for s_ in range(1, 7))
+    return dict(step6=m[1][6]["loss"])
 
 
 def test_filters_refused():
@@ -2320,7 +2376,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_filters_refused, test_video_all_run,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_filters_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
          test_wrist_off_identical, test_wrist_loader_run,
          test_v1_unchanged]
@@ -2340,7 +2396,7 @@ def main():
             report[t.__name__] = dict(pass_=True, seconds=round(time.time() - t0, 1), **(res or {}))
         except AssertionError as e:
             ok = False
-            report[t.__name__] = dict(pass_=False, error=repr(e)[:1500])
+            import traceback; report[t.__name__] = dict(pass_=False, error=repr(e)[:1500], at=traceback.format_exc()[-600:])
         print(t.__name__, json.dumps(report[t.__name__], default=str), flush=True)
     print("PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
