@@ -7,7 +7,7 @@ and action (convert.yam: degrees and 0 ... 100, the left arm first).
                 episodes.parquet says which with has_subtasks. The segments labelled "mistake" go to
                 skip_rows, and the loader never draws a chunk that touches one; labelled episodes that are
                 mostly mistakes are left out. In the unlabelled episodes nobody marked the mistakes, so
-                they stay in (about 6% of the time, by the labelled ones). The other labels are kept as
+                they stay in (about 7% of the time, by the labelled ones). The other labels are kept as
                 subtask_rows and subtasks. The first 25 shards came from an earlier, smaller pick
                 (pick_abc: labelled only, hours after the square root of the task's).
                 The 224 x 224 videos hold a wide picture between black bars: the bars are cut and the
@@ -185,7 +185,7 @@ def pick_files(eps: list[dict], hours: float) -> list[dict]:
 # ---------- one episode ----------
 def bars(imgs) -> int:
     """Rows of black above and below the picture of a letterboxed episode, 0 if there are none. The pictures
-    come in two shapes at least (4:3 with bars of 28 rows of 224, 16:9 with 49), so they are measured; the wrist
+    come in several shapes (bars of 28, 42 and 49 rows of 224, a few of 22 to 27), so they are measured; the wrist
     cameras of an episode have the same bars as its top camera."""
     dark = np.max([im.mean((1, 2)) for im in imgs[:: max(1, len(imgs) // 8)]], axis=0) < DARK
     if dark.all():

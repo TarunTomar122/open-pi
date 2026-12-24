@@ -161,7 +161,7 @@ SETS: list[Set] = [
         "`skip_rows`, the 5 Hz rows of the segments the annotators marked \"mistake\" (start and end pairs): the frames "
         "are here, but our loader never draws a training chunk that touches one. `has_subtasks` is false on the "
         "unlabelled episodes: nobody marked the mistakes in those, so they are still in. In the labelled episodes "
-        "mistakes are about 6% of the time.",
+        "mistakes are about 7% of the time.",
         YAM_BUILT, "ABC-130k (XDOF, `xdof/ABC-130k`), Apache-2.0, read from the LeRobot copy `lerobot/abc_130k_v3_train`, "
         "which also has the subtask labels. Changes: a selection of episodes, 5 Hz, cropped and resized "
         "frames, new units. Please cite ABC-130k.", optional=True),
