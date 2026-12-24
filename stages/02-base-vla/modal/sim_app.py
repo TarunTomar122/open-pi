@@ -55,6 +55,11 @@ DATA = "/data"                               # the opi-data volume: the pinned L
 HF_HOME = f"{DATA}/hf-home"
 RUNS = "/runs"                               # the opi-runs volume (app.py), for fetch_volume only
 SIM = "/sim"                                 # the opi-sim volume (above)
+PRACTICE = "/practice"                       # the opi-sim-practice volume (tools/sim_practice), for run_gates only
+BRIDGE_ROOT = f"{DATA}/open-pi-data"         # the full data root and the SOAR store of app.py, for run_gates only
+SOAR = f"{DATA}/stage4/soar"
+PRACTICE_STORE = f"{PRACTICE}/store/datasets/v2/sim_practice"
+VALUE_GATES = "stages/02-base-vla/value_gates.py"
 WORK = "/opi"                                # local disk
 LIBDIR = "/usr/lib/x86_64-linux-gnu"
 DRIVER = "620.70.10"                         # the L40S hosts' driver on 23 Dec 2026
@@ -69,6 +74,7 @@ app = modal.App("open-pi-sim")
 data_vol = modal.Volume.from_name("opi-data", version=2)
 sim_vol = modal.Volume.from_name("opi-sim", create_if_missing=True, version=2)
 runs_vol = modal.Volume.from_name("opi-runs", version=2)
+practice_vol = modal.Volume.from_name("opi-sim-practice", version=2)
 secrets = [modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")]
 
 
@@ -333,7 +339,7 @@ def fetch(path: str, page: bool = True, force: bool = False) -> dict:
     return dict(path=str(dest), size_gb=round(dest.stat().st_size / 1e9, 2), **info)
 
 
-@app.function(image=image, volumes={SIM: sim_vol, RUNS: runs_vol}, cpu=4, memory=8192, timeout=3600)
+@app.function(image=image, volumes={SIM: sim_vol, RUNS: runs_vol.read_only()}, cpu=4, memory=8192, timeout=3600)
 def fetch_volume(path: str) -> dict:
     """CPU: a checkpoint of a run whose weights stay on the opi-runs volume (app.py run --private), for
     example s4-qwen3-1/out/weights-step022000.pt, into ckpt/<run id>/. The run's copy is only read."""
@@ -491,6 +497,34 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
         summary = {"runs": runs}
     return dict(exit=rc, exits=codes, label=label, renderer=renderer, minutes=round((time.time() - t0) / 60, 1),
                 **summary)
+
+
+@app.function(image=image, gpu=GPU, volumes={SIM: sim_vol, DATA: data_vol.read_only(), PRACTICE: practice_vol.read_only()},
+              cpu=8, memory=65536, timeout=45 * 60, single_use_containers=True)
+def run_gates(ckpt: str, label: str, ema: bool = True, extra: list[str] | None = None) -> dict:
+    """GPU: value_gates.py on a checkpoint in the opi-sim volume. The report stays in evals/<label>/ there."""
+    t0 = time.time()
+    # value_gates.py needs exactly the policy server's packages, which the image already holds.
+    found = sorted(Path(UV_CACHE).glob("environments-v2/sim-server-*/bin/python"))
+    if not found:
+        raise RuntimeError("the image has no policy server environment")
+    dest = Path(SIM) / "evals" / label
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    env = dict(os.environ, HF_HOME=HF_HOME, HF_HUB_OFFLINE="1", OPI_DATA=BRIDGE_ROOT)
+    cmd = [str(found[0]), VALUE_GATES, "--ckpt", ckpt, *(["--ema"] if ema else []), "--soar", SOAR,
+           "--practice", PRACTICE_STORE, "--out", str(dest / "value-gates.json"), *(extra or [])]
+    say("running " + " ".join(cmd[1:]))
+    p = subprocess.Popen(cmd, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    with open(dest / "gates.log", "w") as log:
+        for line in p.stdout:
+            sys.stdout.write(line)
+            log.write(line)
+    rc = p.wait()
+    sim_vol.commit()
+    f = dest / "value-gates.json"
+    return dict(exit=rc, label=label, minutes=round((time.time() - t0) / 60, 1),
+                report=json.loads(f.read_text()) if f.exists() else None)
 
 
 MERGE = r"""
@@ -696,6 +730,24 @@ def evaluate(ckpt: str, ema: bool = False, publish: bool = False, label: str = "
         raise SystemExit("the eval failed; nothing was published")
     if publish:
         print(publish_remote.remote(label, run_id))
+
+
+@app.local_entrypoint()
+def gates(ckpt: str, raw: bool = False, label: str = "", step: int = -1, minutes: int = 0, extra: str = ""):
+    """The value expert's four checks (value_gates.py) on a checkpoint of the opi-runs volume, e.g.
+    --ckpt s4-qwen3-1/out/weights-step024000.pt, with its EMA weights unless --raw. Everything stays
+    in the opi-sim volume (evals/<label>/)."""
+    run_id = ckpt.split("/")[0]
+    label = label or re.sub(r"[^a-z0-9-]+", "-", f"{run_id}-{Path(ckpt).stem}-gates-{'raw' if raw else 'ema'}".lower())
+    got = fetch_volume.remote(ckpt)
+    print(json.dumps(got))
+    if step >= 0 and got["step"] != step:
+        raise SystemExit(f"{ckpt} is at step {got['step']}, not {step}; nothing checked")
+    fn = run_gates.with_options(timeout=minutes * 60) if minutes else run_gates
+    res = fn.remote(got["path"], label, ema=not raw, extra=extra.split() if extra else None)
+    print(json.dumps(res, indent=1))
+    if res["exit"] != 0:
+        raise SystemExit("the checks did not finish")
 
 
 @app.local_entrypoint()

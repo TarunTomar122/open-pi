@@ -326,6 +326,32 @@ def test_best_of(p):
     print("best of 8: the pick is the chunk its own noise gives alone")
 
 
+def test_gates():
+    """value_gates.py reads the SOAR store and a practice store (the same layout, another source name) and
+    gives a verdict on all four checks, for a small random model."""
+    import shutil
+    practice = OUT / "practice"
+    shutil.rmtree(practice, ignore_errors=True)
+    shutil.copytree(SOAR, practice)
+    (practice / "meta/info.json").write_text(json.dumps(dict(source="sim_practice")))
+    st = json.loads((practice / "meta/stats.json").read_text())
+    (practice / "meta/stats.json").write_text(json.dumps(dict(keys=dict(sim_practice=st["keys"]["soar"]))))
+    a = dict(stage="2b", lm="qwen3", tiny=True, value=True)
+    m = V.build("qwen3", "2b", weights="random", tiny=True, value=V.value_settings(a))
+    ck, rep = OUT / "gates.pt", OUT / "value-gates.json"
+    ema = {k: v.detach().float() for k, v in m.named_parameters() if v is not m.lm.word_table}
+    torch.save(dict(model=m.state_dict(), step=3, args=a, ema=ema, ema_info=dict(decay=0.999)), ck)
+    rep.unlink(missing_ok=True)
+    r = subprocess.run([sys.executable, str(Path(__file__).parent / "value_gates.py"), "--ckpt", str(ck), "--ema", "--soar", str(SOAR),
+                        "--practice", str(practice), "--data-root", str(DATA), "--frames", "8", "--per-episode", "3", "--n", "3",
+                        "--batch", "4", "--device", "cpu", "--out", str(rep)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    d = json.loads(rep.read_text())
+    assert set(d["gates"]) == {"soar", "practice", "instruction", "chunks"} and all(type(v) is bool for v in d["gates"].values()), d
+    assert d["practice"]["successes"] == d["practice"]["failures"] == 4 and d["weights"].startswith("EMA"), d
+    print("gates: value_gates.py reads both stores and gives a verdict on all four checks")
+
+
 def test_private():
     """hf_runs.py stops before it touches the Hub."""
     hub = Path(__file__).parent / "box" / "hf_runs.py"
@@ -355,6 +381,7 @@ def main():
     test_order()
     test_schedule()
     test_best_of(p)
+    test_gates()
     test_branch()
     test_two_ranks()
     test_private()
@@ -362,6 +389,12 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["gates"]:
+        import smoke_data
+        smoke_data.make_root(DATA)
+        make_soar()
+        test_gates()
+        sys.exit()
     if sys.argv[1:] == ["ranks"]:      # after a full run: only the two-rank test
         test_two_ranks()
         test_private()

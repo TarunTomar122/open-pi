@@ -132,6 +132,7 @@ The cluster's stage-3 node cannot run the simulator: its split GPU slices have n
 | `sim_app.py::smoke` | 1 L40S, about 2 min | random weights, 2 carrot episodes: preflight, server and client |
 | `sim_app.py::get --ckpt RUN/out/FILE` | CPU | fetches a checkpoint from the run repository into the `opi-sim` volume |
 | `sim_app.py::evaluate --ckpt RUN/out/FILE --ema [--publish]` | CPU, 1 L40S, CPU | fetch, the eval, then with `--publish` the push of the results to the run folder on the Hub |
+| `sim_app.py::gates --ckpt RUN/out/FILE` | one L40S, about 3 minutes | the value expert's four checks (`value_gates.py`) on a checkpoint of the `opi-runs` volume, with its EMA weights; the report stays in the `opi-sim` volume |
 | `sim_app.py::publish --label L --run-id RUN` | CPU | the push alone, for an eval already in the volume |
 | `sim_app.py::first_frame` | CPU | preflight's first frame of a task through the CPU renderer, for a side-by-side |
 | `sim_app.py::vulkan_check --icd nvidia\|lavapipe` | 1 L40S, 1 min | what the Vulkan loader and SAPIEN see |
