@@ -1,4 +1,4 @@
-# Pilot: reasoning labels on DROID and Fractal (23 December 2026)
+# Pilot: reasoning labels on DROID, Fractal and the long-horizon sets (23 and 24 December 2026)
 
 We labelled 50 DROID and 50 Fractal episodes three times while fixing the prompt, to check the fail rate, the token use and the quality before the full run of 5,000 DROID and 4,000 Fractal chains. The method is in [reasoning.md, section 7](../reasoning.md#7-the-v2-robot-sets); the code is `stages/00-set-the-table/data/reason_v2.py`.
 
@@ -140,6 +140,50 @@ We kept the note for the full run. We also stopped the check from flagging "open
   - 9 Fractal chains split "place X into the drawer" into a pick-up and a place. Their pick-up step names a place ("from the counter") that the next step lacks, so the merge check missed them.
 - **Loose count.** A looser regex ("hold", "carry", "grasped" on an open row, no denial) flags 726 DROID and 714 Fractal rows. In a sample of 30, none says the gripper holds something now: "Close the gripper to hold it", "hold position", "the black bowl holds five rings", or the next subtask ("Carry the apple over to the sponge").
 
+## Hydra, FMB, MolmoAct and ArmnetBench (23 and 24 December)
+
+The last 2,915 chains: all 570 Stanford Hydra episodes, 1,000 FMB multi-stage episodes, 310 MolmoAct Household and 120 MolmoAct Tabletop episodes, and all 915 ArmnetBench SO-101 successes. Same prompt, checks and limits as the DROID and Fractal run, at 40 requests at once.
+
+**What changed for these sets.**
+- The gripper is scaled to 0 = closed, 1 = open from each set's `meta/stats.json`: Hydra stores metres and ArmnetBench degrees.
+- The SO-101 jaws open only part-way (about 14 of 39 degrees), so they count as open from 0.15 of the range, and the hint is the command alone.
+- Hydra chains are long: about 76 keyframes, 13k to 15k tokens in and 6k to 7k out per reply, 4 to 7 minutes a reply. Chains of 40 or more keyframes get up to three repair turns.
+
+**Pilot 8** (6 chains a set) gave 29 of 30 valid chains. Hydra plans followed the task's real steps ("open the toaster oven door", "put the bread inside", "close the door", "turn the knob").
+
+**The first start.** After two hours, 18% of Hydra chains had failed, almost all on `done` flags out of order: the operator did the steps in another order than the plan, and the repair turns sent back the same reply. We changed three things and restarted:
+- the prompt asks for the plan in the order the video does the steps;
+- the check reports the order fault once and says to reorder the plan;
+- a plan of more than five steps is told to merge neighbouring steps.
+
+`label --retry-failed` then gave every failed chain a fresh set of tries. After the main run we ran two such passes, which recovered 84 and then 17 chains.
+
+| | Hydra | FMB | MolmoAct Household | MolmoAct Tabletop | ArmnetBench |
+|---|---|---|---|---|---|
+| Valid chains | 559 of 570 (98.1%) | 1,000 of 1,000 | 309 of 310 | 117 of 120 | 915 of 915 |
+| Valid on the first reply | 103 (18%) | 636 (64%) | 210 (68%) | 75 (63%) | 578 (63%) |
+| Rows (task steps) | 44,394 (22,540) | 27,253 (14,262) | 4,214 (2,301) | 1,359 (749) | 16,519 (8,837) |
+| Plan steps 1 / 2 / 3 / 4 / 5 | 1 / 25 / 269 / 165 / 99 | 0 / 996 / 3 / 1 / 0 | 176 / 109 / 22 / 0 / 2 | 67 / 35 / 12 / 3 / 0 | 849 / 66 / 0 / 0 / 0 |
+| Task rows with the gripper open or closing | 10,883 | 4,649 | 1,090 | 377 | 2,801 |
+| Open-but-holds rows (the check) | 0 | 0 | 0 | 0 | 0 |
+| Done at the end | 506 (91%) | 964 (96%) | 293 (95%) | 111 (95%) | 858 (94%) |
+| Motion names a hint direction / says close or open | 95% / 94% | 95% / 96% | 97% / 88% | 98% / 85% | 89% / 89% |
+| Tokens in / out | 32.3M / 12.8M | 11.5M / 3.5M | 2.5M / 0.6M | 1.1M / 0.2M | 8.7M / 2.4M |
+| Tokens in / out per chain | 56.6k / 22.5k | 11.5k / 3.5k | 8.2k / 1.9k | 9.0k / 1.8k | 9.5k / 2.6k |
+
+All five sets: 2,900 of 2,915 chains valid (99.5%), 93,739 rows, 56.1M tokens in and 19.5M out.
+
+- **Time:** about 8.8 hours in all, the restart and the two retry passes included. No quota error came. The endpoint gave 34 rate limits, 20 dropped connections (19 of them on long Hydra replies) and one HTTP 503, all retried.
+- **Plans.**
+  - Hydra has only three instructions ("make a cup of coffee with the keurig machine", "make a piece of toast with the oven", "place dishes in the dish rack"), so the instruction check counts one part. The labeller still writes the steps the video shows: 558 of 559 plans have 2 to 5 steps, such as "put the coffee pod in the keurig machine", "close the lid of the keurig machine", "put the white mug under the spout".
+  - All 1,000 FMB instructions have several parts, and all 1,000 plans have 2 or more steps.
+  - MolmoAct instructions are free text, and 43% of the plans have 2 or more steps.
+  - ArmnetBench repeats a few single-part tasks ("put the eye drops into the basket"), so 93% of its plans have one step.
+- **Done flags.** Not one valid row ticks a plan step before an earlier one, so the order check holds on every set.
+- **Motion on SO-101.** Its motion is in joint words, which the direction count does not read, so for ArmnetBench both shares count only the rows where the gripper closes or opens.
+- **Failures.** 15 chains failed. Of the 11 on Hydra, 4 still tick steps out of order, 4 have a subtask that shares no word with an open plan step (one of them also has a held claim), 2 claim a held object on an open or closing keyframe, and 1 has a plan of more than five steps. A Hydra chain is valid on the first reply only 18% of the time: its 76 keyframes give one reply many chances for a single fault, and most such chains pass after one or two repairs.
+- **Loose count.** The looser regex flags 271 Hydra, 79 FMB, 50 MolmoAct Household, 16 MolmoAct Tabletop and 106 ArmnetBench task rows on open or closing keyframes. In a sample of 40, most are a plan ("Close the gripper to hold it"), a denial the regex misses ("no hold yet"), or "holds position". A few on `closing` keyframes read as a claim: "the closed gripper holds the left leg of the shorts again" (MolmoAct Tabletop) and "Hold the towel and prepare to lift".
+
 ## Time and tokens for the full run (estimate before it)
 
 | | Chains | Tokens in | Tokens out |
@@ -160,4 +204,4 @@ All under `derived/reason-v2/` of the data root:
 
 ## Next
 
-The 3,000 Stanford Hydra, FMB, MolmoAct and ArmnetBench chains once those sets are packed (README's ready command). The labels are on Hugging Face: `open-pi-reasoning-v2` (public) and `open-pi-reasoning-v2-runs` (private).
+All 11,676 v2 chains are labelled: 4,815 DROID, 3,946 Fractal and the 2,900 above. The labels are on Hugging Face: `open-pi-reasoning-v2` (public) and `open-pi-reasoning-v2-runs` (private). Training reads them from `derived/reason-v2/<source>/label-off/reasoning.parquet`.
