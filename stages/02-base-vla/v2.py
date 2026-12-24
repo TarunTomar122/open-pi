@@ -1112,14 +1112,16 @@ class BridgeV2Source:
         if sc is None:
             return None, dict(pruned=False, why=f"no {FI.FILE}")
         f = self.f
-        keep, missing = FI.keep_rows(sc, f.ep, f.frame, ratio)
+        tail = FI.tail_rows(f.ep, V.CHUNK)          # the episode's last chunk stays put (frame_importance.py)
+        keep, missing = FI.keep_rows(sc, f.ep, f.frame, ratio, tail=tail)
         kf = np.zeros(len(f), bool)
         if self.reason:
             marks = {(e, fr) for e, rows in self.reason.items() for fr, _ in rows}
             kf = np.fromiter(((int(e), int(j)) in marks for e, j in zip(f.ep, f.frame)), bool, len(f))
         fixed = np.isin(f.ep, np.array(sorted(set(self.outcomes) | self.real_failures), np.int64))
         keep |= kf | fixed
-        m = FI.snap_forward(f.ep, keep) if mode == "snap" else FI.uniform_map(keep)
+        keep &= ~tail
+        m = FI.snap_forward(f.ep, keep) if mode == "snap" else FI.uniform_map(keep, tail)
         m = np.where(kf | fixed, np.arange(len(f)), m)
         return m, dict(pruned=True, kept=round(float(keep.mean()), 4), reasoning_keyframes=int(kf.sum()),
                        episodes_without_scores=int(missing))

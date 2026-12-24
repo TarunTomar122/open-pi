@@ -1600,6 +1600,8 @@ def test_frame_importance_sampler():
             if (int(f.ep[i]), int(f.frame[i])) in marks or int(f.ep[i]) == int(eps[0]):
                 assert m[i] == i
             assert f.ep[m[i]] == f.ep[i]
+        tail = FI.tail_rows(f.ep, V.CHUNK)                       # the end of an episode stays put, and nothing moves there
+        assert (m[tail] == np.flatnonzero(tail)).all() and not tail[m[~tail]].any()
         view, lines = W.importance_view(src, 0.2)
         assert "top 20%" in lines[0] and view.get(len(src) + 3, 5)["instruction"] == src.get(int(m[3]), 5)["instruction"]
         ids = ("v2fi-straight", "v2fi-resumed")

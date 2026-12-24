@@ -957,7 +957,7 @@ def parse_args(argv=None):
     ug.add_argument("--frame-importance", action="store_true",
                     help="FrameSkip (arXiv 2605.13757) on behaviour-cloning sources: after --fi-warmup steps on every "
                          "frame, 5 of each 6 steps draw only the top --fi-ratio frames of each episode (scores from "
-                         "stages/06-v2-data/frame_importance.py); never value-only sources, TD partners or reasoning steps")
+                         "stages/06-v2-data/frame_importance.py); never SOAR or practice runs, the last chunk of an episode, TD partners or reasoning steps")
     ug.add_argument("--fi-ratio", type=float, default=0.2, help="share of each episode's frames kept (FrameSkip's r)")
     ug.add_argument("--fi-warmup", type=int, default=5000, help="steps on every frame first (FrameSkip: 5,000)")
     ug.add_argument("--fi-cycle", type=int, default=6, help="one full-frame step in every n (FrameSkip: 1 in 6)")

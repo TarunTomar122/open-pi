@@ -27,6 +27,8 @@ Run from the repo root:
                  every sample moves forward within its episode to a kept row; value-only sources and
                  stores without scores are left alone; idle-filtered samples); V2Mix keeps every
                  source's slots; the time per row and per thumbnail, and the estimate for 15M rows
+  frame importance ends  the last chunk of an episode is drawn as without FrameSkip, on successes and on the
+                 failures ranked against them alike; SOAR and the practice runs are left whole
   wrist          the wrist sidecar (wrist/shard-XXXX.parquet and .tar): joined on (episode, row as
                  packed) before the filters, the sort and OPI_V2_TRIM, in any row order; missing,
                  size-0 and near-blank rows have no view; an incomplete sidecar warns; a store
@@ -1178,8 +1180,10 @@ def test_frame_importance():
     assert FI.retain(d["score"][:5], d["tier"][:5], 0.2).sum() == 4
     ep = np.array([0, 0, 0, 0, 1, 1, 1, 2, 2])
     k = np.array([0, 1, 0, 0, 0, 0, 1, 0, 0], bool)
-    assert FI.snap_forward(ep, k).tolist() == [1, 1, 1, 1, 6, 6, 6, 7, 8]
+    assert FI.snap_forward(ep, k).tolist() == [1, 1, 2, 3, 6, 6, 6, 7, 8]          # nothing kept ahead: it stays
     assert FI.uniform_map(np.array([1, 0, 0, 1, 0, 0], bool)).tolist() == [0, 0, 0, 3, 3, 3]
+    assert FI.uniform_map(np.array([1, 0, 1, 0, 0, 0], bool), np.array([0, 0, 0, 0, 1, 1], bool)).tolist() == [0, 0, 2, 2, 4, 5]
+    assert FI.tail_rows(ep, 2).tolist() == [False, False, True, True, False, False, True, False, True]
     # a store, scored and read back
     tmp = Path(tempfile.mkdtemp(prefix="opi-fi-"))
     eps = [episode(60) for _ in range(4)] + [episode(40, split="val")]
@@ -1191,15 +1195,18 @@ def test_frame_importance():
     keep, missing = fr.importance_keep(0.2)
     assert missing == 0 and len(keep) == len(fr) == 240
     per = np.bincount(fr.ep[keep])
-    assert (per >= 12).all() and (per <= 16).all(), per
+    assert (per >= 10).all() and (per <= 14).all(), per                   # 20% of the 52 rows before the last chunk
+    tail = fr.importance_tail()
+    assert tail.sum() == 4 * 8 and not (keep & tail).any()
     src = V2Source(fr)
     m, inf = src.importance_map(0.2, "snap")
     assert inf["pruned"] and abs(inf["kept"] - keep.mean()) < 1e-3
     for i in range(len(src)):
         j = int(m[i])
-        assert fr.ep[j] == fr.ep[i] and keep[j] and (j >= i or not keep[i:fr.ep_start[int(fr.ep[i])] + 60].any())
+        assert fr.ep[j] == fr.ep[i] and j >= i and (keep[j] or j == i), (i, j)
+        assert keep[j] or not keep[i:fr.ep_start[int(fr.ep[i])] + 60].any()
     mu, _ = src.importance_map(0.2, "uniform")
-    assert keep[mu].all() and len(np.unique(mu)) == keep.sum()
+    assert (mu[tail] == np.flatnonzero(tail)).all() and keep[mu[~tail]].all() and len(np.unique(mu[~tail])) == keep.sum()
     fr.role = "value"
     assert src.importance_map(0.2)[0] is None
     fr.role = "bc"
@@ -1222,12 +1229,64 @@ def test_frame_importance():
         if name == "droid":
             assert (snap[a_:b_] == np.arange(a_, b_)).all()
         else:
-            rows = [mix.locate(int(i))[1] for i in snap[a_:b_]]
-            assert keep[rows].all()
+            rows = np.array([mix.locate(int(i))[1] for i in snap[a_:b_]])
+            own = np.array([mix.locate(int(i))[1] for i in range(a_, b_)])
+            assert (keep[rows] | (rows == own)).all() and keep[rows].mean() > 0.7
     b = FI.bench(n=100)
     est = FI.estimate(15e6, 55.0, b["seconds_per_row"], b["seconds_per_decode"], 8)
     print(f"  frame importance: {b['seconds_per_row'] * 1e6:.1f} us a row, {b['seconds_per_decode'] * 1e3:.2f} ms a "
           f"thumbnail; 15M rows (55 a episode) on 8 processes: {est['hours']} h", flush=True)
+
+
+def test_frame_importance_ends():
+    """FrameSkip leaves the end of an episode alone: with the change that made the old rule fail (a long
+    reach after the last interesting row), a pruned step draws the last row as often as a full step does
+    (1 in 45 here, not 1 in 4), and every row of the last chunk about once; rows before it still move to
+    kept rows. The failures of PRUNED_FAILURES are pruned like the successes; SOAR and the practice runs
+    are not. On Bridge the same rule holds (stages/02-base-vla/test_v2.py)."""
+    import frame_importance as FI
+    from v2_frames import PRUNED_FAILURES, V2Frames, V2Source
+    assert set(PRUNED_FAILURES) == {"droid_fail", "roboarena_fail", "armnetbench_fail"}
+    rng = np.random.default_rng(0)
+    T, E = 45, 40
+    x = np.zeros((E, T))
+    for k in range(E):                                       # the motion ends about 12 rows before the episode does
+        x[k, :T - 12] = np.cumsum(rng.random(T - 12) * 0.02)
+        x[k, T - 12:] = x[k, T - 13] + 0.0005 * np.arange(1, 13)
+    eps = []
+    for k in range(E):
+        g = np.where(np.arange(T) < 15 + k % 5, 1.0, 0.0)
+        s = np.c_[x[k], np.zeros((T, 5)), g]
+        eps.append(episode(T, s, np.c_[np.diff(s[:, :6], axis=0, append=s[-1:, :6]), g], robot="franka", fps=15.0, step=3))
+    tmp = Path(tempfile.mkdtemp(prefix="opi-ends-"))
+    kept = {}
+    for name in ("droid", "droid_fail", "roboarena_fail", "soar", "sim_practice"):
+        make_store(tmp, name, [dict(e, success=name in ("droid",)) for e in eps])
+        with redirect_stdout(io.StringIO()):
+            FI.score_v2_source(name, tmp, visual=False)
+            fr = V2Frames(name, "train", root=tmp, options=opts())
+        src = V2Source(fr)
+        for mode in ("snap", "uniform"):
+            m, info = src.importance_map(0.2, mode)
+            if name in ("soar", "sim_practice"):
+                assert m is None and info["why"] == "value only"
+                continue
+            draws = np.bincount(m, minlength=len(fr)).reshape(E, T)      # a full epoch of draws
+            assert draws[:, -1].mean() <= 1.01 and abs(info["last_row_draws"] - 1 / T) < 0.002, (name, mode, info)
+            assert (draws[:, -8:] == 1).all()                            # the last chunk: each row once, no pile-up
+            head = fr.frame < T - 8
+            assert (fr.frame[m[head]] < T - 8).all() and (m[head] != np.flatnonzero(head)).mean() > 0.4
+            if mode == "snap":
+                kept[name] = info["kept"]
+        if name == "droid":                                              # the paper's rule, as it was
+            sc = FI.read_scores(fr.dir / "meta" / FI.FILE)
+            keep, _ = FI.keep_rows(sc, fr.ep, fr.stored_row, 0.2)
+            old = np.bincount(FI.snap_forward(fr.ep, keep), minlength=len(fr)).reshape(E, T)[:, -1].sum() / len(fr)
+            assert old > 0.15, old
+    assert len(set(kept.values())) == 1, kept                            # the same rows, the same retention
+    # a short episode still has rows to keep: at most half of it is its end
+    ep = np.repeat([0, 1], [6, 40])
+    assert FI.tail_rows(ep, 8).sum() == 3 + 8
 
 
 def main():

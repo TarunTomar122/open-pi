@@ -143,6 +143,10 @@ REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb":
                 "molmoact_tabletop": "franka", "fractal": "google_robot", "armnetbench": "so100/so101"}
 REASON_SHARE = 0.25
 REASON_SUFFIX = "+reason"
+# Failures that FrameSkip prunes as it prunes the successes they are ranked against (24 Dec): left whole, the
+# value expert would see failures mostly at idle and transit rows and successes at the busy ones, and could
+# tell them apart by that. SOAR holds both outcomes and is left whole; so are the practice runs.
+PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
@@ -759,14 +763,20 @@ class V2Frames:
         return still & (grip < IDLE_GRIP)
 
     def importance_keep(self, ratio: float):
-        """FrameSkip (frame_importance.py): (bool per row, kept at ratio r within each episode as loaded,
-        number of episodes without scores, which keep every row), or (None, 0) without
-        meta/frame_importance.parquet."""
+        """FrameSkip (frame_importance.py): (bool per row, kept at ratio r within each episode as loaded, its
+        last chunk's worth of rows never (importance_tail), number of episodes without scores, which keep
+        every row), or (None, 0) without meta/frame_importance.parquet."""
         import frame_importance as FI
         sc = FI.read_scores(self.dir / "meta" / FI.FILE)
         if sc is None:
             return None, 0
-        return FI.keep_rows(sc, self.ep, self.stored_row, ratio)
+        return FI.keep_rows(sc, self.ep, self.stored_row, ratio, tail=self.importance_tail())
+
+    def importance_tail(self) -> np.ndarray:
+        """bool per row: the end of its episode, where the chunk (horizon rows) runs out. FrameSkip leaves
+        these draws alone and never moves another one here."""
+        import frame_importance as FI
+        return FI.tail_rows(self.ep, self.horizon)
 
     def other_instruction(self, i: int, draw: int = 0):
         """Another instruction of this source, for a wrong-instruction negative (v2.V2Samples), or None."""
@@ -976,20 +986,23 @@ class V2Source:
 
     def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
         """FrameSkip (train.py --frame-importance): (int64 [len(self)], sample -> the sample to draw
-        instead, info), or (None, info) to draw every sample as it is: a value-only source (its
-        failures are what V should see) or a store without scores. mode "snap": the next kept sample
-        of the episode (frame_importance.snap_forward); "uniform": every kept sample equally often."""
+        instead, info), or (None, info) to draw every sample as it is: a store without scores, or a value-only
+        source outside PRUNED_FAILURES. mode "snap": the next kept sample of the episode, or the sample itself
+        after the last one (frame_importance.snap_forward); "uniform": every kept sample equally often.
+        The last horizon rows of an episode always stay themselves."""
         import frame_importance as FI
         f = self.f
-        if f.role != "bc":
+        if f.role != "bc" and f.source not in PRUNED_FAILURES:
             return None, dict(pruned=False, why="value only")
         keep, missing = f.importance_keep(ratio)
         if keep is None:
             return None, dict(pruned=False, why=f"no {FI.FILE}")
         rows = self.rows if self.rows is not None else np.arange(len(f))
-        k = keep[rows]
-        m = FI.snap_forward(f.ep[rows], k) if mode == "snap" else FI.uniform_map(k)
-        return m, dict(pruned=True, kept=round(float(k.mean()), 4), episodes_without_scores=int(missing))
+        k, tail = keep[rows], f.importance_tail()[rows]
+        m = FI.snap_forward(f.ep[rows], k) if mode == "snap" else FI.uniform_map(k, tail & ~k)
+        last = f.frame[rows] == f.row_len[rows] - 1
+        return m, dict(pruned=True, kept=round(float(k.mean()), 4), last_row_draws=round(float(last[m].mean()), 4),
+                       episodes_without_scores=int(missing))
 
     def _codes(self, actions, robot, dim_mask):
         return fast_codes(self.fast, np.asarray(actions)[: self.f.fast_steps], robot, dim_mask) if self.fast else None
