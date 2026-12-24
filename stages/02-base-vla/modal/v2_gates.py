@@ -1,0 +1,276 @@
+"""The gates before run v2's launch, on the full stores of every source, on Modal (stages/06-v2-data/README.md,
+"Launch checklist"):
+
+  modal run --detach stages/02-base-vla/modal/v2_gates.py::pull      # CPU: the stores that are not in the volume yet
+  modal run --detach stages/02-base-vla/modal/v2_gates.py::filters   # CPU: the quality lists and the SO-100 calibration
+  modal run --detach stages/02-base-vla/modal/v2_gates.py::latents   # 1 x L4: every source's Wan latent statistics
+  modal run --detach stages/02-base-vla/modal/v2_gates.py::fast      # CPU: the FAST refit, checked robot by robot and source by source
+  modal run --detach stages/02-base-vla/modal/v2_gates.py::hours     # CPU: the hours table
+  modal run --detach stages/02-base-vla/modal/v2_gates.py::smoke     # 1 x L4: train.py --smoke, every guard on
+
+Run them in this order: each reads what the ones before it wrote. The results are under open-pi-data/v2-gates/derived in
+the opi-data volume (v2-quality, fast/v2-scale10-v1024, reports); latent_stats.json goes into each store's meta folder.
+Nothing is sent to Hugging Face. Start a detached run with nohup and a log file, never inside a timeout.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import modal
+
+HERE = Path(__file__).resolve().parent
+LOCAL_REPO = HERE.parents[2] if modal.is_local() else HERE
+REPO = "/root/open-pi"
+TRAIN = "stages/02-base-vla/train.py"
+DATA = "/data"
+BASE = f"{DATA}/open-pi-data"                 # the sets the stage-3 app and the packers left in the volume
+GATES = f"{BASE}/v2-gates"                    # what this app adds: the pulled stores and the results
+ROOT = "/opi/data"                            # a container's data root: links into the volume
+OWNER = "tarat122"
+VENV = "/opt/venv/train/bin/python"
+TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
+
+# stores the volume already holds whole (the ones in datasets/v2 for droid, fractal, bc_z, taco_play, so100_v1 and _v2 are
+# one-shard slices of the first smoke test, so those are pulled)
+IN_VOLUME = {
+    "yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc",
+    "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact",
+    "fineart": "derived/bimanual/fineart/stage/datasets/v2/fineart",
+    "agibot": "derived/bimanual/agibot/stage/datasets/v2/agibot",
+    "roboarena_paired": "derived/paired/roboarena_paired/stage/datasets/v2/roboarena_paired",
+    "robocolosseum_franka": "derived/paired/robocolosseum_franka/stage/datasets/v2/robocolosseum_franka",
+    "robocolosseum_yam": "derived/paired/robocolosseum_yam/stage/datasets/v2/robocolosseum_yam",
+    "so100_v3": "datasets/v2/so100_v3", "egodex": "datasets/v2/egodex",
+    "epic_kitchens": "datasets/v2/epic_kitchens", "holoassist": "datasets/v2/holoassist"}
+# store -> the Hub repositories that make it up (the store, then its wrist views)
+PULL = {
+    "droid": ["v2-droid", "v2-droid-wrist"], "droid_fail": ["v2-droid-fail", "v2-droid-fail-wrist"],
+    "fractal": ["v2-fractal"], "bc_z": ["v2-bc-z"], "taco_play": ["v2-taco-play", "v2-taco-play-wrist"],
+    "so100_v1": ["v2-so100-v1", "v2-so100-v1-wrist"], "so100_v2": ["v2-so100-v2", "v2-so100-v2-wrist"],
+    "armnetbench": ["v2-armnetbench"], "armnetbench_fail": ["v2-armnetbench-fail"], "bridge_ivy": ["v2-bridge-ivy"],
+    "fmb": ["v2-fmb"], "hydra": ["v2-hydra"], "molmoact_household": ["v2-molmoact-household"],
+    "molmoact_tabletop": ["v2-molmoact-tabletop"], "soar": ["soar-private"], "reasoning": ["reasoning-v2", "reasoning"]}
+COMMUNITY = ["so100_v1", "so100_v2", "so100_v3"]      # one filter run: duplicates are looked for across them
+STORES = [s for s in [*IN_VOLUME, *PULL] if s != "reasoning"]
+
+app = modal.App("open-pi-v2-gates")
+vol = modal.Volume.from_name("opi-data", create_if_missing=False, version=2)
+secrets = [modal.Secret.from_name("opi-hf")]
+
+
+def _code_ignore(p: Path) -> bool:
+    s = p.as_posix()
+    return "__pycache__" in s or s.endswith((".pyc", ".jpg", ".png", ".gif", ".mp4"))
+
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("git", "curl", "ca-certificates", "build-essential", "rsync", "libgl1", "libglib2.0-0")
+    .pip_install("uv==0.12.13")
+    .env({"UV_LINK_MODE": "copy", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+          "HF_XET_HIGH_PERFORMANCE": "1", "TOKENIZERS_PARALLELISM": "false"})
+    .add_local_file(LOCAL_REPO / TRAIN, f"{REPO}/{TRAIN}", copy=True)
+    .run_commands(f"cd {REPO} && uv venv -q /opt/venv/train --python 3.12 && uv export -q --script {TRAIN} --no-hashes "
+                  f"> /tmp/req.txt && uv pip install -q --python {VENV} -r /tmp/req.txt "
+                  f"--extra-index-url {TORCH_INDEX} --index-strategy unsafe-best-match",
+                  f"{VENV} -c 'import torch, numpy, transformers, diffusers'")
+    .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages", ignore=_code_ignore)
+)
+hub_image = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub==2.8.0").env(
+    {"HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONUNBUFFERED": "1"})
+
+
+def store_dir(name: str) -> Path:
+    return Path(BASE) / IN_VOLUME[name] if name in IN_VOLUME else Path(GATES) / "datasets" / "v2" / name
+
+
+def view() -> dict:
+    """The container's data root: links to every whole store, the Bridge sets and the derived folders."""
+    root = Path(ROOT)
+    (root / "datasets" / "v2").mkdir(parents=True, exist_ok=True)
+    (root / "derived").mkdir(exist_ok=True)
+
+    def link(to: Path, at: Path):
+        if to.exists() and not at.is_symlink():
+            at.symlink_to(to)
+    for s in STORES:
+        link(store_dir(s), root / "datasets" / "v2" / s)
+    for d in (Path(BASE) / "datasets").iterdir():
+        if d.name != "v2":
+            link(d, root / "datasets" / d.name)
+    for sub in ("v2-quality", "fast", "reports"):
+        (Path(GATES) / "derived" / sub).mkdir(parents=True, exist_ok=True)
+    for base in (GATES, BASE):                    # ours first
+        for d in (Path(base) / "derived").iterdir():
+            link(d, root / "derived" / d.name)
+    e = {k: v for k, v in os.environ.items() if not k.startswith("OPI_V2_")}
+    e.update(OPI_DATA=ROOT, HF_HOME=f"{DATA}/hf-home", HF_XET_CACHE="/opi/xet-cache", OPI_SET_CURRENT="0",
+             PYTHONWARNINGS="ignore", HF_HUB_OFFLINE="1", PYTHONPATH=f"{REPO}/stages/06-v2-data:{REPO}/stages/02-base-vla")
+    return e
+
+
+def sh(cmd: list[str], e: dict, name: str) -> tuple[int, str]:
+    """Run cmd from the repository root, stream it, keep its output in derived/reports/<name>.log."""
+    print("$ " + " ".join(cmd).replace(REPO + "/", ""), flush=True)
+    t0, lines = time.time(), []
+    p = subprocess.Popen(cmd, cwd=REPO, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    for line in p.stdout:
+        print(line, end="", flush=True)
+        lines.append(line)
+    rc = p.wait()
+    print(f"exit {rc} after {time.time() - t0:.0f} s", flush=True)
+    f = Path(GATES) / "derived" / "reports" / f"{name}.log"
+    f.write_text("".join(lines) + f"\nexit {rc}\n")
+    return rc, "".join(lines)
+
+
+# ---------- the stores ----------
+@app.function(image=hub_image, volumes={DATA: vol}, secrets=secrets, cpu=4.0, memory=16384, timeout=3 * 3600,
+              ephemeral_disk=512 * 1024, retries=1, max_containers=8)
+def pull_one(name: str) -> str:
+    from huggingface_hub import HfApi, snapshot_download
+    dst = store_dir(name) if name != "reasoning" else Path(GATES) / "derived"
+    stamp = Path(GATES) / "pulled" / f"{name}.json"
+    if stamp.exists():
+        return f"{name}: already pulled"
+    t0, tmp, want = time.time(), Path("/tmp/pull"), {}
+    for repo in PULL[name]:
+        rid = f"{OWNER}/open-pi-{repo}"
+        allow = {"reasoning": ["derived/reason/label-off/reasoning.parquet"],
+                 "reasoning-v2": ["derived/reason-v2/*/label-off/reasoning.parquet"]}.get(repo)
+        info = HfApi().dataset_info(rid, files_metadata=True)
+        snapshot_download(rid, repo_type="dataset", revision=info.sha, local_dir=tmp / repo, allow_patterns=allow, max_workers=8)
+        shutil.rmtree(tmp / repo / ".cache", ignore_errors=True)
+        size = {s.rfilename: s.size for s in info.siblings}
+        src = tmp / repo / ("derived" if name == "reasoning" else "" if repo == "soar-private" else f"datasets/v2/{name}")
+        for p in sorted(src.rglob("*")):
+            rel = p.relative_to(src)
+            if not p.is_file() or (repo == "soar-private" and len(rel.parts) == 1):
+                continue
+            assert p.stat().st_size == size[p.relative_to(tmp / repo).as_posix()], p
+            q = dst / rel
+            q.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, q)
+            want[rel.as_posix()] = p.stat().st_size
+        shutil.rmtree(tmp / repo)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps(dict(files=len(want), bytes=sum(want.values()))))
+    vol.commit()
+    return f"{name}: {len(want)} files, {sum(want.values()) / 1e9:.1f} GB in {time.time() - t0:.0f} s"
+
+
+@app.local_entrypoint()
+def pull(only: str = ""):
+    for r in pull_one.map(only.split(",") if only else list(PULL), return_exceptions=True):
+        print(r, flush=True)
+
+
+# ---------- gate 3: the quality lists ----------
+@app.function(image=image, volumes={DATA: vol}, cpu=8.0, memory=49152, timeout=3 * 3600, max_containers=10)
+def filter_one(names: list[str]) -> str:
+    e = view()
+    out = Path("/opi/filter")
+    if names == COMMUNITY:
+        rc, _ = sh([VENV, "stages/06-v2-data/so100_calib.py", "--data", f"{ROOT}/datasets/v2", "--out", "/opi/calib.json"], e, "so100-calib")
+        if rc:
+            raise RuntimeError("so100_calib failed")
+        shutil.copyfile("/opi/calib.json", Path(GATES) / "derived" / "v2-quality" / "so100_calib.json")
+    rc, text = sh([VENV, "stages/06-v2-data/filter_v2.py", "--data", f"{ROOT}/datasets/v2", "--out", str(out), "--sources",
+                   ",".join(names), "--workers", "8", "--nice", "0"], e, f"filter-{names[0]}")
+    if rc:
+        raise RuntimeError(f"filter_v2 failed on {names}")
+    dst = Path(GATES) / "derived" / "v2-quality" / "filter"
+    dst.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        shutil.copyfile(out / f"{n}.csv", dst / f"{n}.csv")
+    shutil.copyfile(out / "summary.json", Path(GATES) / "derived" / "reports" / f"filter-{names[0]}.json")
+    vol.commit()
+    return text[-2500:]
+
+
+@app.local_entrypoint()
+def filters(only: str = ""):
+    human = {"egodex", "epic_kitchens", "holoassist"}
+    jobs = [COMMUNITY] + [[s] for s in STORES if s not in human and s not in COMMUNITY]
+    if only:
+        jobs = [j for j in jobs if j[0] in only.split(",")]
+    for j, r in zip(jobs, filter_one.map(jobs, return_exceptions=True)):
+        print(f"=== {','.join(j)}\n{r}", flush=True)
+
+
+# ---------- gate 2: latent statistics ----------
+@app.function(image=image, gpu="L4", volumes={DATA: vol}, cpu=6.0, memory=65536, timeout=2 * 3600, single_use_containers=True)
+def latents_remote(sources: str, force: bool) -> str:
+    e = view()
+    cmd = [VENV, "stages/02-base-vla/source_latent_stats.py", "--sources", sources or ",".join(STORES), "--compare"]
+    rc, text = sh(cmd + (["--force"] if force else []), e, "latent-stats")
+    vol.commit()
+    have = {s: (store_dir(s) / "meta" / "latent_stats.json").exists() for s in STORES}
+    return text[-9000:] + f"\nexit {rc}; without statistics: {[s for s, ok in have.items() if not ok]}"
+
+
+@app.local_entrypoint()
+def latents(sources: str = "", force: bool = False):
+    print(latents_remote.remote(sources, force))
+
+
+# ---------- gate 1: FAST ----------
+@app.function(image=image, volumes={DATA: vol}, cpu=8.0, memory=131072, timeout=4 * 3600, single_use_containers=True)
+def fast_remote(by_source: int) -> str:
+    e = view()
+    rc, text = sh([VENV, "stages/02-base-vla/fast_refit.py", "--chunks", "v2_frames:chunks", "--by-source", str(by_source),
+                   "--out", "/opi/fast"], e, "fast-refit")
+    if (Path("/opi/fast") / "tokenizers.json").exists():
+        shutil.copytree("/opi/fast", Path(GATES) / "derived" / "fast" / "v2-scale10-v1024", dirs_exist_ok=True)
+    vol.commit()
+    return text[-9000:] + f"\nexit {rc}"
+
+
+@app.local_entrypoint()
+def fast(by_source: int = 5000):
+    print(fast_remote.remote(by_source))
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=4.0, memory=65536, timeout=2 * 3600, single_use_containers=True)
+def hours_remote() -> str:
+    e = view()
+    rc, text = sh([VENV, "stages/06-v2-data/hours.py", "--data", f"{ROOT}/datasets/v2", "--out", f"{GATES}/derived/reports/hours.json"],
+                  e, "hours")
+    vol.commit()
+    return "\n".join(x for x in text.splitlines() if re.search(r"^(source|=|\w+ +([\d,]+ +[\d.]+|not packed|\())", x)) + f"\nexit {rc}"
+
+
+@app.local_entrypoint()
+def hours():
+    print(hours_remote.remote())
+
+
+# ---------- gate 4: train.py --smoke on the full recipe ----------
+@app.function(image=image, gpu="L4", volumes={DATA: vol}, cpu=8.0, memory=131072, timeout=2 * 3600, single_use_containers=True)
+def smoke_remote(steps: int) -> str:
+    """The tiny model on every real store with the launch recipe. No --allow-mix-drift and no research switch: the
+    filter, drift and FAST guards must pass as they would at launch. The smoke.json stamp keeps train.py from
+    writing its made-up data into the root (smoke_data.make_root)."""
+    e = view()
+    version = int(re.search(r"^VERSION = (\d+)", Path(f"{REPO}/stages/02-base-vla/smoke_data.py").read_text(), re.M)[1])
+    (Path(ROOT) / "smoke.json").write_text(json.dumps(dict(version=version, n_train_eps=24, n_val_eps=4, ep_len=16,
+                                                           n_records=160, n_heldout=24, seed=0)))
+    rc, text = sh([VENV, TRAIN, "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", "qwen3", "--device", "cuda", "--run-id",
+                   "v2-gate-smoke", "--data-root", ROOT, "--v2-data", "v2_frames:source", "--fast-dir",
+                   f"{GATES}/derived/fast/v2-scale10-v1024", "--reasoning-parquet", f"{ROOT}/derived/reason/label-off/reasoning.parquet",
+                   "--wrist", "1", "--video-encoder", "wan", "--steps", str(steps), "--batch", "32", "--micro-batch", "16",
+                   "--out", "/opi/run", "--page-out", "/opi/page"], e, "smoke")
+    vol.commit()
+    return text[-14000:] + f"\nexit {rc}"
+
+
+@app.local_entrypoint()
+def smoke(steps: int = 24):
+    print(smoke_remote.remote(steps))
