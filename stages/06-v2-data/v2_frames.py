@@ -95,7 +95,7 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, wrap  # noqa: E402
+from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import (CHUNK, EMBODIMENTS, HUMAN_BAD_TEXT, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of)
@@ -109,9 +109,9 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # is the main one: the WidowX the simulator tests gets no more than its share. A source that is not here gives
 # its share to its own group first, and only a group with nothing here gives its share to the other groups
 # (regroup), so a missing YAM store does not feed Bridge. Every name is here whether or not this checkout has its
-# loader: fineart and agibot (branch v2-bimanual), epic_kitchens and holoassist (v2-human2: in SOURCES, not
-# packed; like egodex role video_only: video targets, no actions, no value). roboarena_paired and
-# robocolosseum_* hold wins and failures in pairs, each set its own balance domain. build_mix warns loudly about each one that is missing.
+# store: epic_kitchens and holoassist (branch v2-human2: in SOURCES, not packed; like egodex role video_only:
+# video targets, no actions, no value). roboarena_paired and robocolosseum_* hold wins and failures in pairs,
+# each set its own balance domain. build_mix warns loudly about each one that is missing.
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
 # Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
@@ -315,14 +315,15 @@ class Normaliser:
         if "relative" in stats:
             r = stats["relative"]["keys"]
             r = r.get(key) or r[stats["source"]]
-            self.set_relative(r["p01"], r["p99"], stats["relative"]["slots"])
+            self.set_relative(r["p01"], r["p99"], stats["relative"]["slots"], stats["relative"].get("rotations", ()))
 
-    def set_relative(self, lo, hi, slots=(0, 1, 2, 3, 4)):
+    def set_relative(self, lo, hi, slots=(0, 1, 2, 3, 4), rotations=()):
         """Relative targets (SO-100 with OPI_V2_SO100_RELATIVE): the arm slots of an action become the target
         minus the current state, scaled with these p01 ... p99 (relative_stats); the gripper stays
         absolute."""
         self.rel = (np.asarray(lo, np.float32), np.asarray(hi, np.float32))
         self.rel_slots = list(slots)
+        self.rel_rot = [self.rel_slots.index(k) for k in rotations]      # convert.ROTATIONS, as positions in rel_slots
 
     @staticmethod
     def _scale(x, lo, hi):
@@ -354,7 +355,8 @@ class Normaliser:
         if self.rel is not None:
             if state is None:
                 raise ValueError("relative targets need the state")
-            arm = a[..., self.rel_slots] - np.asarray(state, np.float32)[..., self.rel_slots]
+            s = np.asarray(state, np.float32)[..., self.rel_slots]
+            arm = relative_target(a[..., self.rel_slots], s, self.rel_rot) if self.rel_rot else a[..., self.rel_slots] - s
         a[..., self.arm] = self._scale(a[..., self.arm], self.a_lo[self.arm], self.a_hi[self.arm])
         if self.rel is not None:
             a[..., self.rel_slots] = self._scale(arm, *self.rel)
@@ -378,7 +380,8 @@ class Normaliser:
                 raise ValueError("relative targets need the state")
             lo, hi = self.rel
             r = self.rel_slots
-            arm = (np.clip(a[..., r], -1, 1) + 1) / 2 * (hi - lo) + lo + np.asarray(state, np.float32)[..., r]
+            arm, s = (np.clip(a[..., r], -1, 1) + 1) / 2 * (hi - lo) + lo, np.asarray(state, np.float32)[..., r]
+            arm = absolute_target(arm, s, self.rel_rot) if self.rel_rot else arm + s
         k = self.arm
         a[..., k] = (np.clip(a[..., k], -1, 1) + 1) / 2 * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k]
         if arm is not None:
@@ -395,7 +398,7 @@ REL_ROWS = 20_000              # rows per statistics key sampled for the relativ
 
 
 def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, min_rows: int = 500,
-                   seed: int = 0, slots=(0, 1, 2, 3, 4)) -> dict[str, tuple]:
+                   seed: int = 0, slots=(0, 1, 2, 3, 4), rotations=()) -> dict[str, tuple]:
     """{stats key: (p01, p99)} of target - state on the arm slots (default SO-100's, 0-4), over the valid steps of
     the chunks of the store's train episodes (every one, whatever the filters, so train and val get
     the same numbers); "" is the store pooled, for keys with fewer than min_rows rows. Computed at
@@ -406,6 +409,8 @@ def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, mi
     rng = np.random.default_rng(seed)
     by: dict[str, list] = {}
     steps, slots = min(chunk_len, horizon), list(slots)
+    rot = [slots.index(k) for k in rotations]
+    diff = (lambda a, s: relative_target(a, s, rot)) if rot else (lambda a, s: a - s)
     for shard in sorted(set(et["shard"].to_pylist())):
         t = pq.read_table(store / "data" / f"shard-{shard:04d}.parquet", columns=["episode", "row", "state", "action"])
         t = t.filter(pc.is_in(t["episode"], pa.array(sorted(train)))).sort_by([("episode", "ascending"), ("row", "ascending")])
@@ -421,7 +426,7 @@ def relative_stats(store: Path, chunk_len: int = CHUNK, horizon: int = CHUNK, mi
             rows = np.flatnonzero(keys == k)
             if len(rows) > REL_ROWS // 4:
                 rows = rng.choice(rows, REL_ROWS // 4, replace=False)
-            vals = np.concatenate([(A[np.minimum(rows + j, last[rows])] - S[rows])[rows + j <= last[rows]]
+            vals = np.concatenate([diff(A[np.minimum(rows + j, last[rows])], S[rows])[rows + j <= last[rows]]
                                    for j in range(steps)])
             by.setdefault(k, []).append(vals)
     out = {}
@@ -890,6 +895,9 @@ class V2Frames:
         # each row's gripper range in raw units (1 where the source already gives 0 ... 1)
         eps, first = np.unique(self.ep, return_index=True)
         span = {}
+        for r in ROTATIONS.get(self.info.get("embodiment"), ()):      # positions in cm: 0.5 cm counts as 2 degrees (IDLE_POS)
+            S[:, r - 3: r] *= IDLE_JOINT / (100 * IDLE_POS)
+            A[:, r - 3: r] *= IDLE_JOINT / (100 * IDLE_POS)
         arm, G = arm_slots(self.dim_mask), gripper_slots(S.shape[1])      # both arms and both grippers of a two-arm robot
         for e in eps.tolist():
             n = self.norm_of.get(e)

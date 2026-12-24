@@ -174,6 +174,18 @@ SETS: list[Set] = [
         "Real-world Deployment', arXiv 2605.02881), Apache-2.0, read from `allenai/MolmoAct2-BimanualYAM-Dataset`. "
         "Changes: a selection of episodes, 5 Hz, resized frames, new units. Please cite MolmoAct2.",
         optional=True),
+    Set("v2-fineart", False, "its source is CC BY 4.0", [Part("datasets/v2/fineart", exclude=["meta/plan.json"])], "cc-by-4.0",
+        "open-π1: v2 robot store, two ALOHA arms, FineART",
+        "About 448 hours of FineART (two Trossen ALOHA arms), the camera from above and both wrist cameras: 11,071 episodes of 149 tasks, "
+        "at most 4 hours of each. " + YAM_LAYOUT + " `meta/episodes.parquet` keeps the annotators' subtasks (`subtask_rows`, "
+        "`subtasks`) and each episode's own rate (`fps`: some run at 90 Hz). We left out 498 of the source's 40,543 "
+        "episodes: their rows cover only the first third of their video, so pictures and joints do not match. The first "
+        "picture of nearly every source video is black; the next one stands for it.",
+        f"[`bimanual.py`]({GH}/blob/main/stages/06-v2-data/bimanual.py) and "
+        f"[`bimanual_modal.py`]({GH}/blob/main/stages/06-v2-data/bimanual_modal.py).",
+        "FineART (Scale AI and Hugging Face LeRobot; Choghari et al., 2026, arXiv 2609.36416), CC BY 4.0, read from "
+        "`lerobot/FineART`. Changes: a selection of episodes, 5 Hz, resized frames, new units, "
+        "repaired task names. Please cite FineART.", optional=True),
     Set("bridge-labels", True, "subtask text comes from the steering labels, which state no licence",
         [Part("datasets/bridge_jpeg/labels")], "other",
         "open-π1: Bridge subtask labels (private)",
@@ -475,7 +487,9 @@ NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v
                  # Human video: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, and the private Hub quota has no
                  # room for EgoDex's store, so it stays on the packing volume and the box. human_modal.py makes it again.
                  "raw/v2/ssv2/*", "datasets/v2/ssv2/*", "datasets/v2/egodex/*",
-                 "raw/v2/epic_kitchens/*", "datasets/v2/epic_kitchens/*", "raw/v2/holoassist/*", "datasets/v2/holoassist/*"]
+                 "raw/v2/epic_kitchens/*", "datasets/v2/epic_kitchens/*", "raw/v2/holoassist/*", "datasets/v2/holoassist/*",
+                 # agibot: non-commercial, share alike, and larger than the private quota; bimanual_modal.py makes it again
+                 "datasets/v2/agibot/*"]
 
 
 # ---------------------------------------------------------------- helpers
