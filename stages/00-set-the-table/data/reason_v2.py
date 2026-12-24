@@ -1,0 +1,1276 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "requests==2.34.2"]
+# ///
+"""P13 for run v2: π1-style reasoning labels on the v2 robot sets (docs/reasoning.md, section 7).
+
+The Bridge pipeline (p13_*.py) reads Bridge's frame store, ECoT's hints, the steering subtasks and an
+OWLv2 pass. The v2 sets (stages/06-v2-data, packed by pack_v2.py) have none of those, so this script
+builds everything from the packed store itself, datasets/v2/<source>/:
+
+  meta/info.json        the embodiment (robot), the camera, the gripper conversion
+  meta/episodes.parquet the robot tag, the instruction(s), the rate (fps / step), rows, shard, split
+  data/shard-*.parquet  per grid row: state, action, the JPEG's place in frames/shard-*.tar
+
+What the labeller gets per keyframe (no detector, no ECoT, no steering labels):
+  - the 256 x 256 frame of the main camera;
+  - the gripper in this frame: open, closing, closed or opening, from the command in force and the
+    measured jaw opening (the command leads the frames by up to 1.3 s), and on robots whose measured
+    opening is reliable for it (DROID), whether the jaws stopped part-way (they hold something);
+  - the arm's motion over the next 0.8 s in the robot's own frame, as words (forward, left, up,
+    rotate, tilt, close gripper), from the measured end-effector pose (joint robots: joint words).
+
+Coordinates: the chains here are HINT-FREE. There is no GPU for a detector and a CPU detector does
+not fit the two-core limit (about 270,000 keyframes), so the labeller's {name} mentions stay bare
+names, and every row says hints = "none". The text is otherwise the same format as Bridge's.
+
+Chains: the v2 sets have no recording-session table, so every chain is one episode (chain_len 1).
+The plan has one step for a single-part task and two to five for a task with several parts
+("pick up the marker and put it in the cup", "open the drawer, then ..."), ticked off in order; the
+memory carries the plan flags and the object states across the episode's task steps.
+
+Cadence, in seconds as on Bridge: a motion step every round(0.8 s x rate) rows and a task step every
+two motion steps, plus the last row if it is at least 0.6 s after the previous task step. DROID
+(5 rows a second) gets Bridge's 4 and 8 rows; Fractal (3 a second) gets 2 and 4 (0.67 s, 1.33 s).
+
+Commands (outputs under derived/reason-v2/<source>/ of the data root):
+  chains  pick the episodes and write chains.parquet, keyframes.parquet (with the hints) and
+          chains.json. --n episodes per source (default SELECT below); the order is fixed by --seed,
+          so --n 50 gives the first 50 of the full list.
+  label   label every chain without a valid reply yet, for several sources in one pool of --workers
+          requests (default 48, at most 64), interleaved. Resumable. Run folder label-<run>/ of each
+          source: attempts.jsonl, replies.jsonl, expect.json, status.json; and
+          derived/reason-v2/status-<run>.json for all sources together. It stops at once on a quota
+          error (HTTP 402, or a 403 / 429 whose text speaks of quota, credit, budget or billing),
+          drops to --min-workers (32) when rate-limit errors pile up (20 in 10 minutes), pauses after
+          8 failures in a row, and stops when a third of the chains fail (60 tried or more).
+  build   reasoning.parquet (one row per keyframe, the columns stages/02-base-vla/v2.load_reasoning
+          reads, plus source, robot, hints) and quality.json, from a run's replies.
+  sheet   a contact sheet of --chains chains per source (their task keyframes with the text), one
+          page per chain and one combined, plus chains.json with the filled text, under
+          derived/reason-v2/<out>/.
+  status  print every source's status.json for a run.
+
+The key and the endpoint come from ~/.config/open-pi/elm_key and elm_base_url (or $OPI_LLM_KEY,
+$OPI_LLM_BASE_URL) and are never printed, logged or written: error texts are scrubbed of both.
+
+Needs numpy, pyarrow, Pillow and requests (the v2 training environment has all four). Run on the
+box, CPU only, nice'd and pinned to two cores:
+  nice -n 19 taskset -c 10,11 python reason_v2.py chains --source droid --n 5000
+  nice -n 19 taskset -c 10,11 python reason_v2.py label --sources droid,fractal --run pilot --max-chains 50
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import base64
+import io
+import json
+import os
+import random
+import re
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reason_format as rf  # noqa: E402
+from common import atomic_write_json, data_root, write_parquet  # noqa: E402
+
+MODEL = "Qwen/Qwen3.5-397B-A17B-FP8"
+MAX_TOKENS = 14000
+TIMEOUT = 900
+TRIES = 5
+LONG_KEYFRAMES = 40              # a chain this long (or longer) gets up to three repair turns, not one:
+LONG_TRIES = 4                   # on DROID, chains of 40+ keyframes failed 12 to 21% after one repair
+WORKERS = 48
+MIN_WORKERS = 32
+MAX_WORKERS = 64
+CFG = Path("~/.config/open-pi").expanduser()
+MOTION_S, LAST_GAP_S, AHEAD_S = 0.8, 0.6, 0.8
+HINTS = "none"                   # no coordinate hints on the v2 sets (module notes)
+
+# Episodes to label per source, and the length window (seconds). DROID: a uniform draw; Fractal:
+# round-robin over its instructions, since its 87k episodes repeat a few hundred templated tasks.
+# The 2k Franka slice is long-horizon (the user's note, 23 December 2026): every Stanford Hydra
+# episode (570, 41 to 125 s), 1,000 FMB multi-stage episodes (the pack keeps only those: 4,563 of
+# them, 10 to 77 s, one per object and board) and 430 MolmoAct Household and Tabletop episodes, in
+# proportion to the two sets (7,529 and 2,959 episodes). ArmnetBench: every packed episode (915, all
+# successful; its failures are packed apart as armnetbench_fail). Source names are the store's.
+# match (optional): a regex an episode's `set` column (or, where that is empty, its instruction) must
+# contain.
+SELECT = {
+    "droid": dict(n=5000, min_s=4.0, max_s=40.0, by="random"),
+    "fractal": dict(n=4000, min_s=3.0, max_s=40.0, by="instruction"),
+    "hydra": dict(n=None, min_s=3.0, max_s=180.0, by="random"),
+    "fmb": dict(n=1000, min_s=3.0, max_s=180.0, by="instruction"),
+    "molmoact_household": dict(n=310, min_s=3.0, max_s=60.0, by="instruction"),
+    "molmoact_tabletop": dict(n=120, min_s=3.0, max_s=60.0, by="instruction"),
+    "armnetbench": dict(n=None, min_s=3.0, max_s=60.0, by="instruction"),
+}
+DEFAULT_SELECT = dict(n=1000, min_s=3.0, max_s=60.0, by="instruction")
+
+# What the labeller is told about each robot (by meta/info.json's embodiment). moves: how the arm's
+# motion is put into words ("eef": x, y, z, roll, pitch, yaw in the robot's base frame; "joint":
+# SO-100 / SO-101 joint readings, in degrees: joint_min is the change that counts). open_at: the
+# scaled gripper value from which it counts as open (SO-101 opens only as far as a task needs: 13.7 of
+# 39 degrees for a ring, about 0.34; shut is about 1 degree). measured=False: the hint is the command
+# alone (SO-101's jaws stop on objects at any opening, and follow the command within a row). jaws: the measured gripper opening is reliable enough to say that
+# the jaws stopped part-way (DROID: 0 = shut, 1 = open; Fractal reads fully shut on a held can too).
+PROFILES = {
+    "franka_droid": dict(
+        robot="a Franka Panda arm with a two-finger gripper (the DROID dataset)",
+        scene="recorded by many labs in homes, offices, kitchens and labs: tables, counters, sinks, shelves, "
+              "drawers, beds, toys and household objects",
+        camera="one fixed camera stands beside or in front of the robot, so the arm can enter the image from any side",
+        moves="eef", jaws=True),
+    "google_fractal": dict(
+        robot="a Google mobile manipulator, one arm with a two-finger gripper (the RT-1 Fractal dataset)",
+        scene="office kitchens: counters, drawers of a cabinet, cans, bottles, fruit, chips bags, sponges, bowls",
+        camera="the camera is on the robot's head and looks down at the counter from behind the arm",
+        moves="eef", jaws=False),
+    "franka_hydra": dict(
+        robot="a Franka Panda arm with a two-finger gripper (the Stanford HYDRA dataset)",
+        scene="a kitchen mock-up with long tasks of many steps: a Keurig coffee machine with mugs and coffee pods, "
+              "a toaster oven with bread and plates, a sink area with dishes and a dish rack",
+        camera="one fixed camera views the workspace", moves="eef", jaws=False),
+    "franka_fmb": dict(
+        robot="a Franka Panda arm with a two-finger gripper (the Functional Manipulation Benchmark)",
+        scene="a tabletop with a board that has shaped holes and coloured plastic pieces (round, square, star, arch, "
+              "hexagon and other shapes); a piece is picked up, often put down and grasped again or turned to a "
+              "new orientation, and then inserted into its hole in the board",
+        camera="a fixed camera views the table from the side", moves="eef", jaws=False),
+    "franka_molmoact": dict(
+        robot="a Franka arm with a two-finger gripper (the MolmoAct dataset)",
+        scene="homes and tabletops: drawers, doors, boxes, pillows, dishwashers, towels, toys and household objects",
+        camera="one fixed camera views the workspace", moves="eef", jaws=False),
+    "franka": dict(
+        robot="a Franka Panda arm with a two-finger gripper",
+        scene="tabletop manipulation",
+        camera="one fixed camera views the workspace",
+        moves="eef", jaws=False),
+    "so100": dict(
+        robot="a small low-cost SO-100 or SO-101 arm with a two-finger gripper",
+        scene="desks and tabletops with small objects",
+        camera="one fixed camera views the desk",
+        moves="joint", jaws=False, joint_min=4.0, open_at=0.15, measured=False),
+}
+
+
+def profile_for(embodiment: str) -> dict:
+    if embodiment in PROFILES:
+        return PROFILES[embodiment]
+    return PROFILES["so100"] if embodiment.startswith("so10") else PROFILES["franka"]
+
+
+def out_root(root: Path | None = None) -> Path:
+    return Path(root or data_root()) / "derived" / "reason-v2"
+
+
+def store(source: str, root: Path | None = None) -> Path:
+    return Path(root or data_root()) / "datasets" / "v2" / source
+
+
+# ---------------------------------------------------------------- cadence and hints
+
+def cadence(rate: float) -> tuple[int, int, int]:
+    """(motion every, task every, last-frame gap) in rows for a store row rate (rows per second)."""
+    m = max(1, round(MOTION_S * rate))
+    return m, 2 * m, max(1, round(LAST_GAP_S * rate))
+
+
+def keyframes(n: int, rate: float):
+    """(task rows, motion rows) of an episode of n rows; as reason_format.keyframes on Bridge."""
+    m, t, gap = cadence(rate)
+    task = list(range(0, n, t))
+    if n - 1 - task[-1] >= gap:
+        task.append(n - 1)
+    motion = sorted(set(range(0, n, m)) | set(task))
+    return task, motion
+
+
+def sid(row: int) -> str:
+    return f"e1f{row:02d}"
+
+
+def _wrap(a):
+    return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
+
+
+def eef_words(d: np.ndarray, grip_from: float, grip_to: float, move_min=0.015, rot_min=0.2) -> list[str]:
+    """Words for an end-effector change d (dx, dy, dz in metres, droll, dpitch, dyaw in radians) in the
+    robot's base frame (x forward, y left, z up), and the gripper command before and after."""
+    w = []
+    p = np.asarray(d[:3], float)
+    big = np.abs(p).max()
+    if big >= move_min:
+        for k, (pos, neg) in enumerate((("forward", "backward"), ("left", "right"), ("up", "down"))):
+            if abs(p[k]) >= max(move_min, 0.4 * big):
+                w.append(pos if p[k] > 0 else neg)
+    if abs(d[5]) >= rot_min:
+        w.append("rotate counterclockwise" if d[5] > 0 else "rotate clockwise")
+    if max(abs(d[3]), abs(d[4])) >= rot_min:
+        w.append("tilt")
+    if grip_from >= 0.5 > grip_to:
+        w.append("close gripper")
+    elif grip_from < 0.5 <= grip_to:
+        w.append("open gripper")
+    return w
+
+
+JOINTS = ("shoulder pan", "shoulder lift", "elbow", "wrist flex", "wrist roll")
+
+
+def joint_words(d: np.ndarray, grip_from: float, grip_to: float, min_change=0.08) -> list[str]:
+    """Words for an SO-100 / SO-101 joint change (radians or the set's units, scaled by its spread)."""
+    w = [f"{name} {'+' if d[k] > 0 else '-'}" for k, name in enumerate(JOINTS) if abs(d[k]) >= min_change]
+    if grip_from >= 0.5 > grip_to:
+        w.append("close gripper")
+    elif grip_from < 0.5 <= grip_to:
+        w.append("open gripper")
+    return w
+
+
+def moves_ahead(state: np.ndarray, action: np.ndarray, r: int, rate: float, kind: str,
+                joint_min: float = 0.08) -> list[str]:
+    """The motion over the next AHEAD_S seconds in two halves, each a short phrase ("forward, down" /
+    "down, close gripper"); "stop" where nothing moves, "end" after the episode's last row."""
+    n = len(state)
+    half = max(1, round(AHEAD_S * rate / 2))
+    out = []
+    a = r
+    for _ in range(2):
+        b = min(a + half, n - 1)
+        if b <= a:
+            out.append("end")
+            break
+        d = state[b, :6] - state[a, :6]
+        g0 = action[a - 1, 6] if a > 0 else action[a, 6]      # the command in force at row a
+        if kind == "eef":
+            d[3:6] = _wrap(d[3:6])
+            w = eef_words(d, g0, action[b - 1, 6])
+        else:
+            w = joint_words(d, g0, action[b - 1, 6], joint_min)
+        out.append(", ".join(w) if w else "stop")
+        a = b
+    return out
+
+
+OPEN_JAWS = 0.8        # measured opening (1 = open) at or above which the jaws count as open
+SHUT_JAWS = 0.6        # below this, with the command open, the jaws have not opened yet
+RECENT_S = 1.5         # a close command this recent may not have reached the jaws yet
+CLOSING = "closing (commanded to close; the jaws are still open in this frame)"
+OPENING = "opening (commanded to open; the jaws are not open yet in this frame)"
+PART_WAY = ", jaws stopped part-way (probably holding something)"
+
+
+def gripper_command(action: np.ndarray, r: int) -> str:
+    """The command in force at row r: "open" or "closed"."""
+    return "open" if action[max(r - 1, 0), 6] >= 0.5 else "closed"
+
+
+def gripper_text(state: np.ndarray, action: np.ndarray, r: int, rate: float, jaws: bool, measured: bool = True) -> str:
+    """The gripper as this frame shows it, from the command in force and the measured jaw opening
+    (slot 6 of the state, 1 = open, on every v2 set). The command leads the frames: after a close
+    command Fractal's jaws shut about four rows (1.3 s) later and DROID's about two (0.4 s), and the
+    measured opening tracks the images. So:
+      "open"     commanded open and the jaws open: the gripper holds nothing;
+      CLOSING    commanded closed within the last RECENT_S, the jaws still open in this frame;
+      "closed"   commanded closed, the jaws closed or closing on something; on robots whose measured
+                 opening is reliable for it (jaws=True, DROID) PART_WAY is added when they stopped
+                 part-way (they hold something);
+      OPENING    commanded open, the jaws not open yet: it is letting go.
+    Nothing is said when the jaws shut fully: an empty grip and a thin or soft object (a handle, a
+    chips bag, a cloth) both shut them, and the pilot's "holding nothing" note made the labeller call
+    real grasps failed."""
+    cmd = action[max(r - 1, 0), 6]
+    if not measured:
+        return "open" if cmd >= 0.5 else "closed"
+    o = float(state[r, 6])
+    if cmd >= 0.5:
+        return OPENING if o < SHUT_JAWS else "open"
+    recent = action[max(r - 1 - max(1, round(RECENT_S * rate)), 0):max(r - 1, 0), 6]
+    if o >= OPEN_JAWS and (recent >= 0.5).any():
+        return CLOSING
+    s = "closed"
+    held = r >= 2 and (action[max(r - 2, 0):r, 6] < 0.5).all()
+    if jaws and held and 0.08 <= o <= 0.9:
+        s += PART_WAY
+    return s
+
+
+def holds_nothing(gripper: str) -> bool:
+    """The gripper field says the jaws are open in this frame, so nothing can be held."""
+    return gripper == "open" or gripper == CLOSING
+
+
+# The instruction's parts: an action verb after "and", "then", "after that", ... or a semicolon.
+VERBS = ("pick|put|place|move|take|remove|open|close|shut|push|pull|turn|rotate|pour|cover|uncover|fold|unfold|"
+         "wipe|stack|unstack|insert|drop|lift|slide|flip|hang|press|set|knock|grab|bring|return|throw|toss|plug|"
+         "unplug|transfer|empty|fill|clean|sweep|hand|carry|store|scoop|stir|release|position|drag|straighten|"
+         "arrange|reposition|tidy|sort|stand|lay|load|unload|swap|switch|twist|spread|hold|use|go|get")
+_PART = re.compile(rf"(?:,\s*|\s+)(?:and\s+then|and|then|after\s+that|next|finally)\s+(?:then\s+)?(?:{VERBS})\b|;", re.I)
+
+
+def instruction_parts(text: str) -> int:
+    """How many actions in sequence the instruction names (1 for "put the cup in the sink", 2 for
+    "pick up the cup and put it in the sink" or "move the hanger, then cover it")."""
+    return 1 + len(_PART.findall(str(text or "")))
+
+
+# ---------------------------------------------------------------- picking episodes
+
+def gripper_scales(src: Path) -> dict:
+    """{stats key: ((state lo, hi) or None, (action lo, hi) or None)}: the 1st and 99th percentiles of the
+    gripper slot (6) from meta/stats.json, for the slots the set marks "minmax". The packs keep the
+    gripper in the robot's own units (Stanford Hydra: metres, 0 to 0.081; ArmnetBench: degrees, 0.5 to
+    39), and the hints need 0 = closed and 1 = open, as DROID and Fractal already have (their percentiles
+    are 0 and 1, so the scaling changes nothing there). Larger is open on every v2 set (no set is listed
+    in gripper_low_open)."""
+    p = src / "meta" / "stats.json"
+    if not p.exists():
+        return {}
+    st = json.load(open(p))
+    out = {}
+    for key, v in st.get("keys", {}).items():
+        pair = []
+        for field, mode in (("state", st.get("gripper_state")), ("action", st.get("gripper_action"))):
+            q = v.get(field) or {}
+            ok = mode == "minmax" and "p01" in q and q["p99"][6] - q["p01"][6] > 1e-6
+            pair.append((float(q["p01"][6]), float(q["p99"][6])) if ok else None)
+        out[key] = tuple(pair)
+    return out
+
+
+def scale_gripper(S: np.ndarray, A: np.ndarray, scales) -> None:
+    """Map the gripper slot of state S and action A (in place) to 0 = closed, 1 = open."""
+    for M, sc in zip((S, A), scales or (None, None)):
+        if sc:
+            M[:, 6] = (M[:, 6] - sc[0]) / (sc[1] - sc[0])
+
+
+def norm_instr(t: str) -> str:
+    return " ".join(str(t or "").lower().replace(".", " ").split())
+
+
+def pick_episodes(et: list[dict], sel: dict, seed: int) -> list[dict]:
+    """The episodes to label, in labelling order (the first k of the list are the first k chains)."""
+    ok = [e for e in et if e.get("instruction") and norm_instr(e["instruction"])
+          and sel["min_s"] <= (e["n_rows"] - 1) / (e["fps"] / e["step"]) <= sel["max_s"]]
+    if sel.get("match"):
+        m = re.compile(sel["match"], re.I)
+        ok = [e for e in ok if m.search(e.get("set") or e["instruction"])]
+    n = len(ok) if sel.get("n") is None else sel["n"]
+    rng = random.Random(seed)
+    rng.shuffle(ok)
+    if sel["by"] == "random":
+        return ok[:n]
+    groups = collections.OrderedDict()
+    for e in ok:
+        groups.setdefault(norm_instr(e["instruction"]), []).append(e)
+    keys = list(groups)
+    out, k = [], 0
+    while len(out) < n and any(groups.values()):
+        g = groups[keys[k % len(keys)]]
+        if g:
+            out.append(g.pop())
+        k += 1
+    return out
+
+
+def cmd_chains(args):
+    src = store(args.source, args.root)
+    info = json.load(open(src / "meta" / "info.json"))
+    scales = gripper_scales(src)
+    prof = profile_for(info["embodiment"])
+    et = pq.read_table(src / "meta" / "episodes.parquet").to_pylist()
+    sel = dict(SELECT.get(args.source, DEFAULT_SELECT))
+    if args.n:
+        sel["n"] = args.n
+    eps = pick_episodes(et, sel, args.seed)
+    order = {e["episode"]: k for k, e in enumerate(eps)}
+    by_shard = collections.defaultdict(list)
+    for e in eps:
+        by_shard[e["shard"]].append(e["episode"])
+    rows = []
+    t0 = time.time()
+    for n_done, shard in enumerate(sorted(by_shard)):
+        t = pq.read_table(src / "data" / f"shard-{shard:04d}.parquet",
+                          columns=["episode", "row", "state", "action", "jpeg_offset", "jpeg_size"])
+        t = t.filter(pc.is_in(t["episode"], pa.array(by_shard[shard], pa.int32()))).sort_by(
+            [("episode", "ascending"), ("row", "ascending")])
+        ep_col = t["episode"].to_numpy()
+        st = t["state"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)
+        ac = t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), -1)
+        off, size = t["jpeg_offset"].to_numpy(), t["jpeg_size"].to_numpy()
+        meta = {e["episode"]: e for e in eps if e["shard"] == shard}
+        for ep in by_shard[shard]:
+            idx = np.flatnonzero(ep_col == ep)
+            e = meta[ep]
+            rate = e["fps"] / e["step"]
+            S, A = st[idx].astype(np.float64), ac[idx].astype(np.float64)
+            scale_gripper(S, A, scales.get(e.get("stats_key") or args.source))
+            if prof.get("open_at"):              # so that 0.5 means "open" on this robot too
+                S[:, 6] *= 0.5 / prof["open_at"]
+                A[:, 6] *= 0.5 / prof["open_at"]
+            task, motion = keyframes(len(idx), rate)
+            tset = set(task)
+            for r in motion:
+                rows.append(dict(
+                    chain_id=f"{args.source}-{ep}", chain_len=1, position=0, order=order[ep], source=args.source,
+                    robot=e["tag"], embodiment=info["embodiment"], episode_index=int(ep), split=e["split"],
+                    frame=int(r), step_id=sid(r), is_task=r in tset, length=int(len(idx)), rate=float(rate),
+                    instruction=e["instruction"], instructions=list(e.get("instructions") or [e["instruction"]]),
+                    shard=int(shard), image_offset=int(off[idx[r]]), image_size=int(size[idx[r]]),
+                    gripper=gripper_text(S, A, r, rate, prof["jaws"], prof.get("measured", True)),
+                    gripper_cmd=gripper_command(A, r),
+                    moves=moves_ahead(S, A, r, rate, prof["moves"], prof.get("joint_min", 0.08)), hints=HINTS))
+        if n_done % 20 == 0:
+            print(f"   shard {n_done + 1}/{len(by_shard)}, {len(rows):,} keyframes, {time.time() - t0:.0f} s", flush=True)
+    rows.sort(key=lambda r: (r["order"], r["frame"]))
+    d = out_root(args.root) / args.source
+    write_parquet(pa.Table.from_pylist(rows), d / "keyframes.parquet")
+    chains = [dict(chain_id=f"{args.source}-{e['episode']}", order=k, episode_index=e["episode"],
+                   instruction=e["instruction"], n_rows=e["n_rows"], split=e["split"]) for k, e in enumerate(eps)]
+    write_parquet(pa.Table.from_pylist(chains), d / "chains.parquet")
+    n_task = sum(r["is_task"] for r in rows)
+    atomic_write_json(d / "chains.json", dict(
+        source=args.source, embodiment=info["embodiment"], robot=eps[0]["tag"] if eps else None, select=sel,
+        seed=args.seed, chains=len(chains), keyframes=len(rows), task_steps=n_task, hints=HINTS,
+        distinct_instructions=len({norm_instr(e["instruction"]) for e in eps}),
+        mean_seconds=round(float(np.mean([(e["n_rows"] - 1) / (e["fps"] / e["step"]) for e in eps])), 2) if eps else 0,
+        cadence_rows=dict(zip(("motion", "task", "last_gap"), cadence(eps[0]["fps"] / eps[0]["step"]))) if eps else None))
+    print(f"{args.source}: {len(chains):,} chains, {len(rows):,} keyframes ({n_task:,} task steps) -> {d}", flush=True)
+
+
+# ---------------------------------------------------------------- the request
+
+RULES = """You write reasoning labels for a robot dataset that teaches a small vision-language-action model to think before it acts.
+
+THE DATA. {robot}, {scene}; {camera}. You get the keyframes of one episode with its instruction (some episodes have several phrasings of the same instruction, written by different people). Each keyframe comes with hints computed from the robot's own joint readings: the gripper as this frame shows it (open, closing, closed or opening){jaws}, and how the arm moves over the next second. There are no object positions in the hints. Trust the images first, then the hints. Instructions can be wrong or vague.
+
+THE FORMAT copies pi-1 (Physical Intelligence, 2026), section 3.5, "Multi-level embodied reasoning". In its words:
+- Memory: "a plan section, in which the model keeps track of open and completed subtasks", and "a textual object memory, which lists task-relevant objects and summaries of their task-relevant state (e.g., fridge: both doors closed)". The model is conditioned "on the last inference's memory outputs" and trained "to predict an updated memory and plan, discarding any information that is no longer task relevant".
+- Task-level reasoning: "It first describes the scene in terms of the task: where each relevant object is, what state it is in, and what each gripper holds. It then checks whether the most recent subtask was carried out and whether the active plan step is complete, citing visual evidence for each judgment. It also corrects the memory and plan wherever they disagree with the observation. Finally, it picks the next subtask after checking its preconditions, such as whether the target object is within reach and a gripper is free, and commits to it as a short language command."
+- Motion-level reasoning: "it first describes the task-relevant state of the manipulated objects and their spatial and contact relations to the robot. It then states the goal for the next few seconds as a desired change in that state. Finally, it describes the motion of each hand" that achieves this goal.
+- Effort: the model "predicts a reasoning-effort token that switches between fast, low-reasoning steps and slower, high-reasoning steps".
+Our robot has one arm and one gripper; ignore any base or torso.
+
+RULES FOR ALL TEXT
+1. Never write a number or a coordinate anywhere, not even as a digit. Refer to an object only as {{name}}, with braces, using a name from your "objects" list, and to the gripper as {{gripper}}. Use braces in "think" and "motion" for every object you mention. Never use braces in "subtask", "memory" or "chain_task".
+2. "objects": the task-relevant objects of the episode, lower case, 1 to 4 words each, each name once: the objects the instruction acts on and the places they go, plus any object the robot touches or must avoid. Name only objects you can see in the frames, with a short plain name a person would use ("red cup", "top drawer", "blue towel"). Never invent an object the frames do not show. Never list the robot, the arm, the gripper, the table, the counter, the floor or a wall.
+3. Write each step as the robot at that moment: use what the frames up to that keyframe show and that keyframe's hints. "think" describes the current frame. Never mention what happens later, except that a motion step's goal and gripper motion describe the next one to two seconds, which the move hints give you.
+4. Places: in "think", say where things are in the image (left, right, top, bottom, near the camera, far from it) or relative to other objects. Motion directions: in "motion", describe the gripper's motion with the words of the "move" hints, which are exact and computed from the robot's joint readings in the robot's own frame{frame}. The camera may show these mirrored or turned; copy the hint's direction words, not what the image seems to show. When the hint says "stop", the arm holds still.
+5. Gripper: the gripper hint says what this frame shows. "open": the jaws are open and hold nothing. "closing": the robot was just told to close, but the jaws are still open in this frame, so they hold nothing yet. "closed": the jaws are shut or shutting on something. "opening": the robot was just told to open and is letting go. "think" must agree with the hint: on an "open" or "closing" keyframe never write that the gripper holds, grasps or carries an object, even when the move hint says "close gripper" (that close comes after this frame); say the fingers are around, above or beside it. A closed gripper holds an object only when the frame shows the object between the fingers or lifted with them. When the hint says the jaws stopped part-way, the gripper probably holds something. A closed gripper without that note may be empty, may pinch something thin or soft (a handle, a bag, a cloth, a cable) or may push with closed fingers: look at the frame. A closed, empty gripper is often used on purpose to push or press (drawers, doors, buttons, switches, lids).
+6. These episodes are demonstrations that the people who recorded them marked successful, so most steps work. The operator may adjust the gripper or grasp again; call a step failed only when the frames clearly show it (the object did not move, slipped or fell), never from the gripper hint alone. Never search for or "locate" an object that is in view. Never write a question: state the most likely reading of the frames.
+7. Plain words, short sentences, present tense, no filler. Write every field in English. Write a name that holds digits in words ("seven up can", not the digit).
+8. Every subtask uses the first open plan step's own object or verb words ("press the switch to turn on the light", not "touch the switch", for "turn on the light").
+
+TASK STEPS (one per task-step id)
+- "effort": "high" at the episode's first step, when the subtask changes, and after anything unexpected (a missed grasp, a slip, an object knocked over). Otherwise "low".
+- "think": with high effort, two to four sentences, at most 70 words: (a) where the task-relevant objects are and what the gripper holds; (b) whether the last subtask worked, citing what the image shows ("the {{cup}} sits between the fingers, clear of the {{shelf}}"); (c) the preconditions of the next subtask (within reach, gripper free or holding the right object); (d) the choice. With low effort, one sentence of at most 20 words that confirms the ongoing subtask goes on ("{{gripper}} still carries the {{cup}} toward the {{sink}}; keep going.").
+- "subtask": a short command, lower case, at most 12 words ("grasp the cup on the shelf"). It carries out the first open plan step: the step itself or a finer piece of it (reach, grasp, lift, carry, place, release, push, pull, open, close, fold, wipe, turn). It must share an object or verb with that step. Write exactly "done" only once every plan step is done, and keep it done: after that, every later subtask is "done".
+- "memory": the memory after this step's check. The subtask is the command the robot carries out next.
+  - "event": one sentence of at most 20 words on what happened since the previous task step ("Picked up the cup from the shelf."). At the first step, say what the scene shows at the start.
+  - "done": one true or false per plan step, in plan order. The steps are done in order: mark a step true only when the image shows its goal reached and every earlier step is already true, and never set a step back to false. If a step visibly fails, leave it false.
+  - "objects": at most 6 lines, one per task-relevant object, each state at most 10 words: where it is, held or not, open or closed, folded or flat. Use only names from the "objects" list, never the gripper. Drop an object once it no longer matters.
+
+MOTION STEPS (one per motion-step id)
+- "motion": three short parts, at most 45 words in all: (a) the state of the manipulated object and its contact with the gripper ("the {{cup}} stands on the {{shelf}}; the open {{gripper}} is just above it, no contact yet"); (b) the goal for the next one to two seconds as a change in that state ("get the fingers around the handle"); (c) the gripper's motion, from the move hints ("move down and slightly left, then close gripper").
+
+THE EPISODE
+- "instruction_matches_video": false if the instruction plainly describes something the video does not show (another object, another place, or a question rather than a task).
+- "task_done_at_end": true if the last keyframe shows the instruction's goal reached.
+- "plan": the task's steps in the order the video does them (which may differ from the instruction's order), each a short clean command of at most 15 words, plain and correctly spelled, in English, no numbers, that names its object (never "it", "them" or "there"). Give one step per part of the task. Two to five steps when it has more than one part: several actions in sequence ("pick up the marker and put it in the cup" -> "pick up the marker", "put the marker in the cup"; "move the hanger to the right, then cover the hanger with the blanket" -> "move the hanger to the right", "cover the hanger with the blanket"; "open the bin and drop the can into it" -> two steps), or several objects handled one after another (two cups put in the sink one by one -> one step per cup). Exactly one step for a truly single-step task, one action on one object ("put the marker in the cup", "open the top drawer", "knock the can over", "move the orange near the sponge"): its reach, grasp, lift, carry and release are subtasks, not plan steps, so never add a "pick up" step before it. If the instruction does not match the video, plan what the robot does instead.
+- "chain_task": the whole task as one command, the steps joined by "then" when there are several (at most 60 words).
+
+EXAMPLE (the shape only, not its content) for the instruction "pick up the marker and put it in the cup", which names two actions and so gets two plan steps; "put the marker in the cup" would get the single step "put the marker in the cup"
+{example}
+
+THE REPLY is the JSON object only (no code fence, no text before or after it), written compactly on one line without indentation, with exactly the task-step ids and motion-step ids listed at the end of the request, in that order. It follows this JSON schema:
+"""
+
+EXAMPLE = {
+    "chain_task": "pick up the marker, then put the marker in the cup",
+    "plan": ["pick up the marker", "put the marker in the cup"], "objects": ["marker", "cup"],
+    "episodes": [{"episode": 1, "instruction_matches_video": True, "task_done_at_end": True}],
+    "task_steps": [
+        {"id": "e1f00", "effort": "high",
+         "think": "The {marker} lies on the table in front of the robot and the {cup} stands to its right. The open {gripper} holds nothing, and the {marker} is within reach. Reach for the {marker} first.",
+         "subtask": "reach for the marker",
+         "memory": {"event": "A marker lies on the table and a cup stands to its right.", "done": [False, False],
+                    "objects": [{"name": "marker", "state": "on the table"}, {"name": "cup", "state": "upright, empty"}]}},
+        {"id": "e1f08", "effort": "high",
+         "think": "The open {gripper} is just above the {marker}, so the reach worked. The fingers are empty and on both sides of it. Grasp it now.",
+         "subtask": "grasp the marker",
+         "memory": {"event": "Reached the marker.", "done": [False, False],
+                    "objects": [{"name": "marker", "state": "on the table, between the open fingers"}, {"name": "cup", "state": "upright, empty"}]}},
+        {"id": "e1f16", "effort": "high",
+         "think": "The {marker} is between the closed fingers and lifted off the table, so the pick-up is done. The {cup} is still upright and empty. Carry the {marker} over the {cup} and drop it in.",
+         "subtask": "put the marker in the cup",
+         "memory": {"event": "Picked up the marker.", "done": [True, False],
+                    "objects": [{"name": "marker", "state": "held above the table"}, {"name": "cup", "state": "upright, empty"}]}},
+        {"id": "e1f24", "effort": "low", "think": "The {gripper} still carries the {marker} toward the {cup}; keep going.",
+         "subtask": "put the marker in the cup",
+         "memory": {"event": "Carried the marker toward the cup.", "done": [True, False],
+                    "objects": [{"name": "marker", "state": "held near the cup"}, {"name": "cup", "state": "upright, empty"}]}},
+        {"id": "e1f30", "effort": "high",
+         "think": "The {marker} stands inside the {cup} and the open {gripper} is above it, so the task is done.",
+         "subtask": "done",
+         "memory": {"event": "Put the marker in the cup.", "done": [True, True],
+                    "objects": [{"name": "marker", "state": "in the cup"}, {"name": "cup", "state": "holds the marker"}]}}],
+    "motion_steps": [
+        {"id": "e1f00", "motion": "The {marker} lies on the table; the open {gripper} is high above it, no contact. Goal: bring the fingers to the marker. Move forward and down."},
+        {"id": "e1f04", "motion": "The open {gripper} nears the {marker}, no contact yet. Goal: fingers on both sides of it. Move down."},
+        {"id": "e1f08", "motion": "The open {gripper} surrounds the {marker}. Goal: hold it. Close gripper."},
+        {"id": "e1f12", "motion": "The {marker} is held in the closed {gripper}. Goal: lift it clear of the table. Move up."},
+        {"id": "e1f16", "motion": "The held {marker} is above the table. Goal: bring it over the {cup}. Move right and up."},
+        {"id": "e1f20", "motion": "The held {marker} moves toward the {cup}. Goal: reach the cup's opening. Move right."},
+        {"id": "e1f24", "motion": "The held {marker} is over the {cup}. Goal: let it drop in. Move down, then open gripper."},
+        {"id": "e1f28", "motion": "The {marker} rests in the {cup}; the {gripper} opens. Goal: clear the cup. Move up."},
+        {"id": "e1f30", "motion": "The {marker} rests in the {cup}; the open {gripper} no longer touches it. Goal: stay clear. Stop."}],
+}
+
+
+def system_prompt(embodiment: str) -> str:
+    p = profile_for(embodiment)
+    frame = (" (forward is away from the robot's base, left is the robot's left, up is away from the table)"
+             if p["moves"] == "eef" else " (joint names with + or - for the direction of each joint)")
+    jaws = (", and whether the jaws stopped part-way on something" if p["jaws"] else "")
+    text = RULES.format(robot=p["robot"][0].upper() + p["robot"][1:], scene=p["scene"], camera=p["camera"],
+                        frame=frame, jaws=jaws, example=json.dumps(EXAMPLE, separators=(",", ":")))
+    return text + json.dumps(rf.REPLY_SCHEMA, separators=(",", ":"))
+
+
+class Frames:
+    """JPEG bytes from a source's frames/shard-*.tar by offset. One file per shard, shared by every
+    thread: os.pread reads at an offset without moving a file position, so the threads need no lock to
+    read. (One file per shard and thread ran past the open-file limit: 32 threads x 261 shards.)"""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self._fds = {}
+        self._lock = threading.Lock()
+
+    def jpeg(self, shard: int, offset: int, size: int) -> bytes:
+        fd = self._fds.get(shard)
+        if fd is None:
+            with self._lock:
+                fd = self._fds.get(shard)
+                if fd is None:
+                    fd = self._fds[shard] = os.open(self.folder / f"shard-{shard:04d}.tar", os.O_RDONLY)
+        data = os.pread(fd, size, offset)
+        if len(data) != size:
+            raise IOError(f"short read in shard {shard}")
+        return data
+
+
+def tries_for(expect: dict) -> int:
+    """Replies a chain may get: the first and its repairs."""
+    return LONG_TRIES if len(expect["motion_ids"]) >= LONG_KEYFRAMES else 2
+
+
+def expect_for(krs) -> dict:
+    """What a reply must have (reason_format.validate), and what check() needs: the instruction's parts and
+    the task steps whose gripper hint says the jaws are open."""
+    krs = sorted(krs, key=lambda r: r["frame"])
+    return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
+                episodes=1, names=[], plan_range=[1, 5], ordered=True,
+                parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
+                open_rows={r["step_id"]: r["gripper"] for r in krs if r["is_task"] and holds_nothing(r["gripper"])})
+
+
+# "held" / "grasped" (said of an object) always count; "holds" / "carries" only with the gripper as the
+# subject ("the bowl holds the soup" is no claim about the gripper).
+_HOLDS = re.compile(r"\b(?:held|grasped|gripped|carried|clutched)\b|"
+                    r"(?:gripper\}?|fingers|jaws|\barm)\W+(?:\w+\W+){0,3}?(?:holds|holding|grips|gripping|carries|carrying|clutches)\b",
+                    re.I)
+_NOT_HELD = re.compile(r"\b(?:nothing|no|no longer|not|never|yet|opening|opens|empty|releas\w*|let go|lets go|dropped|free|without|"
+                       r"before|until|once|earlier|previously|about to|ready to|will|opened|after (?:clos|grasp)\w*)\b|n't|"
+                       r"\bhold(?:s|ing)? (?:\w+ )?(?:still|steady|position|pose)\b", re.I)
+
+
+# On an "open" keyframe the jaws are not closing either: the close the move hint announces comes later.
+_SHUT = re.compile(r"(?:gripper\}?|fingers|jaws)\s+(?:(?:is|are|has|have|now|still|already|being|stays?|remains?|"
+                   r"begins?|starts?|slowly|fully)\s+)*(?:closed|shut|closing|closes)\b|"
+                   r"\bstopped part-way\b|\bclosed \{?gripper\b|\bfirm(?:ly)? (?:hold|grip)\b", re.I)
+
+
+def held_claims(text: str, gripper: str = "closing") -> list[str]:
+    """The sentences of a text that say something is held (and do not deny it), and on an "open" keyframe
+    also those that say the jaws are closing, closed or shut."""
+    pats = (_HOLDS, _SHUT) if gripper == "open" else (_HOLDS,)
+    return [x.strip() for x in re.split(r"(?<=[.;!?])\s+", text or "")
+            if any(p.search(x) for p in pats) and not _NOT_HELD.search(x)]
+
+
+_PICK = re.compile(r"(?:pick(?:\s+up)?|grasp|grab|take|lift|get|reach(?:\s+for)?)\b", re.I)
+
+
+def v2_errors(reply: dict, expect: dict) -> list[str]:
+    """Run v2's checks on top of reason_format.validate: a task with several parts gets a plan of several
+    steps that name their objects, a single-part task does not split a pick-up from the place, and "think" never says the gripper holds something on a keyframe
+    whose jaws are open."""
+    err = []
+    plan = reply.get("plan") or []
+    parts = expect.get("parts", 1)
+    if parts >= 2 and len(plan) < 2:
+        err.append(f"plan: the instruction names {parts} actions in sequence, so the plan needs one step per part "
+                   f"(two to five steps), in order")
+    if parts == 1:          # a single-part task: picking an object up to put it somewhere is not a step of its own
+        for a, b in zip(plan, plan[1:]):
+            m = _PICK.match(str(a).strip())
+            obj = rf.content_words(str(a).strip()[m.end():]) if m else set()
+            if obj and obj <= rf.content_words(str(b)):
+                err.append(f"plan steps {a!r} and {b!r}: the instruction is a single action, so picking the object up "
+                           f"is part of the next step (its grasp is a subtask); merge them into one step that names the object "
+                           f"(\"put the bowl on the stack\", not \"pick up the bowl and place it on the stack\")")
+    for t in plan:
+        if re.search(r"\b(?:it|them|there)\b", str(t), re.I):
+            err.append(f"plan step {t!r}: name the object instead of 'it', 'them' or 'there'")
+    for st in reply.get("task_steps", []):
+        g = (expect.get("open_rows") or {}).get(st.get("id"))
+        claims = held_claims(st.get("think", ""), g) if g else []
+        if claims:
+            err.append(f"{st.get('id')} think: the gripper hint here is {g.split(' (')[0]!r}, so the jaws are open in "
+                       f"this frame and hold nothing; describe this frame (the fingers around, above or beside the "
+                       f"object) and never say the gripper holds, grasps or carries anything"
+                       + (" or that it is closing or closed" if g == "open" else "") + f": {claims[0][:120]!r}")
+    return err
+
+
+def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
+    """(fixes, errors) of a parsed reply: reason_format's slip fixes and checks, then v2_errors."""
+    fixes = rf.normalise(reply, later_episodes=False)
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect)
+
+
+OPEN_NOTE = " (nothing held in this frame)"   # pilot 7: fewer replies that narrate the coming close
+
+
+def grip_line(gripper: str) -> str:
+    """The gripper hint as the request shows it: an "open" keyframe says that nothing is held."""
+    return gripper + OPEN_NOTE if gripper == "open" else gripper
+
+
+def build_messages(cid: str, krs, frames: Frames, system: str):
+    krs = sorted(krs, key=lambda r: r["frame"])
+    r0 = krs[0]
+    rate, L = r0["rate"], r0["length"]
+    others = [t for t in r0["instructions"] if t and norm_instr(t) != norm_instr(r0["instruction"])]
+    head = [f"Chain {cid}: one episode (episode 1 in your reply), {L} frames at {rate:g} frames a second "
+            f"({(L - 1) / rate:.1f} s).",
+            f"Instruction: \"{r0['instruction']}\"."]
+    if others:
+        head.append("Other phrasings of the same instruction: " + "; ".join(f"\"{t}\"" for t in others) + ".")
+    head.append("Known objects: none from the hints; name the task-relevant objects you see.")
+    content = [{"type": "text", "text": "\n".join(head)}]
+    for r in krs:
+        kind = "task and motion step" if r["is_task"] else "motion step"
+        mv = r["moves"]
+        move = " / then ".join(mv) if mv else "end"
+        text = (f"{r['step_id']} | frame {r['frame']}, {r['frame'] / rate:.1f} s | {kind}\n"
+                f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}")
+        content.append({"type": "text", "text": text})
+        data = base64.standard_b64encode(frames.jpeg(r["shard"], r["image_offset"], r["image_size"])).decode()
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
+    e = expect_for(krs)
+    content.append({"type": "text", "text": "Task-step ids, in order: " + ", ".join(e["task_ids"])
+                    + "\nMotion-step ids, in order: " + ", ".join(e["motion_ids"]) + "\nWrite the JSON reply."})
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
+
+
+def body_for(messages) -> dict:
+    return dict(model=MODEL, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7, top_p=0.8,
+                chat_template_kwargs={"enable_thinking": False})
+
+
+def parse_reply(text: str):
+    if not text:
+        raise ValueError("empty reply")
+    a, z = text.find("{"), text.rfind("}")
+    if a < 0 or z < a:
+        raise ValueError("no JSON object in the reply")
+    return json.loads(text[a:z + 1])
+
+
+QUOTA = re.compile(r"quota|insufficient|credit|budget|billing|exceeded your|spend limit|out of tokens", re.I)
+
+
+def is_quota(status: int, text: str) -> bool:
+    """A quota or budget error, as opposed to a transient rate limit."""
+    return status == 402 or (status in (403, 429) and bool(QUOTA.search(text or "")))
+
+
+class Endpoint:
+    """A small client for an OpenAI-compatible /chat/completions endpoint (requests, one session per
+    thread). The key and the base URL stay inside this object; every error text is scrubbed of both."""
+
+    def __init__(self):
+        key = os.environ.get("OPI_LLM_KEY") or (CFG / "elm_key").read_text()
+        base = os.environ.get("OPI_LLM_BASE_URL") or (CFG / "elm_base_url").read_text()
+        self._key, self._base = key.strip(), base.strip().rstrip("/")
+        if not self._key or not self._base:
+            raise SystemExit("no endpoint: write the key and base URL to ~/.config/open-pi/elm_key and elm_base_url")
+        self._local = threading.local()
+
+    def scrub(self, text) -> str:
+        return str(text).replace(self._key, "<key>").replace(self._base, "<endpoint>")
+
+    def chat(self, body: dict):
+        import requests
+        s = getattr(self._local, "s", None)
+        if s is None:
+            s = self._local.s = requests.Session()
+            s.headers["Authorization"] = f"Bearer {self._key}"
+        t0 = time.time()
+        try:
+            r = s.post(self._base + "/chat/completions", json=body, timeout=TIMEOUT)
+        except Exception as e:
+            return 0, self.scrub(f"{type(e).__name__}: {e}")[:300], time.time() - t0
+        if r.status_code != 200:
+            return r.status_code, self.scrub(r.text)[:300], time.time() - t0
+        try:
+            return 200, r.json(), time.time() - t0
+        except ValueError:
+            return 0, "reply is not JSON", time.time() - t0
+
+
+# ---------------------------------------------------------------- labelling
+
+def read_jsonl(p: Path) -> list[dict]:
+    out = []
+    if p.exists():
+        for line in open(p):
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return out
+
+
+def best_replies(attempts: list[dict]) -> dict:
+    """Per chain: the latest valid attempt, else the latest reply."""
+    best = {}
+    for a in attempts:
+        if a["type"] != "reply":
+            continue
+        old = best.get(a["chain_id"])
+        if old is None or not (old["errors"] == [] and a["errors"]):
+            best[a["chain_id"]] = a
+    return best
+
+
+def write_replies(d: Path, attempts: list[dict]) -> dict:
+    best = best_replies(attempts)
+    with open(d / "replies.jsonl.tmp", "w") as f:
+        for cid in sorted(best):
+            a = best[cid]
+            f.write(json.dumps(dict(chain_id=cid, round=a["try"], raw=a["raw"], reply=a["reply"], errors=a["errors"],
+                                    fixes=a.get("fixes", []), model=MODEL, mode="off", hints=HINTS)) + "\n")
+    os.replace(d / "replies.jsonl.tmp", d / "replies.jsonl")
+    return best
+
+
+def usage_of(a) -> tuple[int, int]:
+    u = a.get("usage") or {}
+    return int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
+
+
+class SourceRun:
+    """One source's run folder: its chains, the attempts so far and its counters."""
+
+    def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None,
+                 retry_failed: bool = False):
+        self.source, self.dir = source, out_root(root) / source / f"label-{run}"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        kf = pq.read_table(out_root(root) / source / "keyframes.parquet").to_pylist()
+        self.by_chain = collections.defaultdict(list)
+        for r in kf:
+            self.by_chain[r["chain_id"]].append(r)
+        self.chains = sorted(self.by_chain, key=lambda c: self.by_chain[c][0]["order"])
+        if ids:
+            self.chains = [c for c in self.chains if c in ids]
+        if max_chains:
+            self.chains = self.chains[:max_chains]
+        self.embodiment = kf[0]["embodiment"]
+        self.system = system_prompt(self.embodiment)
+        self.frames = Frames(store(source, root) / "frames")
+        self.attempts = read_jsonl(self.dir / "attempts.jsonl")
+        self.expects = {c: expect_for(self.by_chain[c]) for c in self.chains}
+        atomic_write_json(self.dir / "expect.json", self.expects)
+        for a in self.attempts:                 # check stored replies again under the current rules
+            if a["type"] == "reply" and a.get("reply") and a["chain_id"] in self.expects:
+                fixes, errs = check(a["reply"], self.expects[a["chain_id"]])
+                a["fixes"] = (a.get("fixes") or []) + fixes
+                if a.get("finish_reason") not in ("stop", None):
+                    errs = [f"finish reason {a.get('finish_reason')}"] + errs
+                a["errors"] = errs
+        best = best_replies(self.attempts)
+        self.done = {c for c, a in best.items() if not a["errors"]}
+        self.tried = collections.Counter(a["chain_id"] for a in self.attempts if a["type"] == "reply")
+        if retry_failed:                      # a fresh first reply and its repairs for every failed chain
+            for c in [c for c in self.tried if c not in self.done]:
+                self.tried[c] = 0
+        self.failed = {c for c in self.tried if c not in self.done and c in self.expects
+                       and self.tried[c] >= tries_for(self.expects[c])}
+        self.tok_in = sum(usage_of(a)[0] for a in self.attempts)
+        self.tok_out = sum(usage_of(a)[1] for a in self.attempts)
+        self.f = open(self.dir / "attempts.jsonl", "a")
+        self.job_done = 0
+
+    def todo(self):
+        return [c for c in self.chains if c not in self.done and c not in self.failed]
+
+    def status(self, t_job, workers, stop, final=False) -> dict:
+        tried = len(self.done) + len(self.failed)
+        hours = (time.time() - t_job) / 3600
+        rate = self.job_done / hours if hours > 0.05 else None
+        left = len(self.chains) - tried
+        st = dict(updated=time.strftime("%Y-%m-%d %H:%M:%S"), source=self.source, model=MODEL, mode="off", hints=HINTS,
+                  chains_total=len(self.chains), chains_done=len(self.done), chains_failed=len(self.failed),
+                  chains_left=left, fail_rate=round(len(self.failed) / max(1, tried), 4),
+                  tokens_in=self.tok_in, tokens_out=self.tok_out,
+                  tokens_in_per_chain=round(self.tok_in / max(1, tried)), tokens_out_per_chain=round(self.tok_out / max(1, tried)),
+                  workers=workers, job_chains_done=self.job_done, job_hours=round(hours, 2),
+                  chains_per_hour=round(rate, 1) if rate else None, eta_hours=round(left / rate, 1) if rate else None,
+                  stopped=stop, final=final)
+        atomic_write_json(self.dir / "status.json", st)
+        return st
+
+
+def cmd_label(args):
+    sources = [s for s in args.sources.split(",") if s]
+    ids = {c for c in (args.ids or "").split(",") if c} or None
+    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids, args.retry_failed) for s in sources}
+    top = out_root(args.root)
+    if (top / f"STOP-{args.run}").exists():
+        print(f"{top / f'STOP-{args.run}'} exists: not labelling.")
+        return
+    ep = Endpoint()
+    lock = threading.Lock()
+    t_job = time.time()
+    state = dict(stop=None, in_a_row=0, pauses=0, workers=max(1, min(args.workers, MAX_WORKERS)),
+                 rate_limits=collections.deque())
+
+    def write_status(final=False):
+        per = {s: r.status(t_job, state["workers"], state["stop"], final) for s, r in runs.items()}
+        tot = {k: sum(p[k] for p in per.values()) for k in ("chains_total", "chains_done", "chains_failed", "chains_left",
+                                                            "tokens_in", "tokens_out", "job_chains_done")}
+        tried = tot["chains_done"] + tot["chains_failed"]
+        atomic_write_json(top / f"status-{args.run}.json", dict(
+            updated=time.strftime("%Y-%m-%d %H:%M:%S"), run=args.run, pid=os.getpid(), **tot,
+            fail_rate=round(tot["chains_failed"] / max(1, tried), 4), workers=state["workers"],
+            job_hours=round((time.time() - t_job) / 3600, 2), stopped=state["stop"], final=final, sources=per))
+
+    def log(run: SourceRun, rec: dict):
+        rec.update(t=round(time.time(), 1), workers=state["workers"])
+        with lock:
+            run.attempts.append(rec)
+            run.f.write(json.dumps(rec) + "\n")
+            run.f.flush()
+            a, b = usage_of(rec)
+            run.tok_in += a
+            run.tok_out += b
+
+    def one(run, cid, messages, tr):
+        delay = 10.0
+        for _ in range(TRIES):
+            if state["stop"]:
+                return None
+            status, res, secs = ep.chat(body_for(messages))
+            if status == 200:
+                return res, secs
+            log(run, {"chain_id": cid, "try": tr, "type": "http_error", "status": status, "error": res,
+                      "seconds": round(secs, 1), "raw": None, "reply": None, "errors": [f"http {status}"]})
+            if is_quota(status, res):
+                with lock:
+                    state["stop"] = state["stop"] or f"quota error (HTTP {status}): {res[:160]}"
+                return None
+            if status == 429:
+                with lock:
+                    now = time.time()
+                    state["rate_limits"].append(now)
+                    while state["rate_limits"] and now - state["rate_limits"][0] > 600:
+                        state["rate_limits"].popleft()
+                    if len(state["rate_limits"]) >= 20 and state["workers"] > args.min_workers:
+                        state["workers"] = args.min_workers
+                        print(f"   {len(state['rate_limits'])} rate limits in 10 minutes: down to {args.min_workers} workers",
+                              flush=True)
+            if status in (400, 401, 404):
+                return None
+            time.sleep(delay + random.random() * delay)
+            delay = min(delay * 2, 300)
+        return None
+
+    def label(run: SourceRun, cid: str):
+        messages = build_messages(cid, run.by_chain[cid], run.frames, run.system)
+        expect = run.expects[cid]
+        base, tries = messages, tries_for(expect)
+        for tr in range(run.tried[cid], tries):
+            got = one(run, cid, messages, tr)
+            if got is None:
+                return None
+            res, secs = got
+            ch = res["choices"][0]
+            text = ch["message"].get("content") or ""
+            reply, errors, fixes = None, [], []
+            try:
+                reply = parse_reply(text)
+                fixes, errors = check(reply, expect)
+            except (ValueError, json.JSONDecodeError, AttributeError, TypeError) as e:
+                errors = [f"not valid JSON: {type(e).__name__}: {str(e)[:120]}"]
+            if ch.get("finish_reason") not in ("stop", None):
+                errors = [f"finish reason {ch.get('finish_reason')}"] + errors
+            log(run, {"chain_id": cid, "try": tr, "type": "reply", "seconds": round(secs, 1),
+                      "usage": res.get("usage") or {}, "finish_reason": ch.get("finish_reason"), "raw": text,
+                      "reply": reply, "errors": errors, "fixes": fixes,
+                      "keyframes": len(expect["motion_ids"]), "task_steps": len(expect["task_ids"])})
+            if not errors:
+                return True
+            if tr < tries - 1:                # the repair turn answers the latest reply only
+                messages = base + [{"role": "assistant", "content": text},
+                                       {"role": "user", "content": "Your reply has these problems:\n"
+                                        + "\n".join(f"- {e}" for e in errors[:40])
+                                        + "\nWrite the whole JSON reply again with every problem fixed."}]
+        return False
+
+    # Interleave the sources so that both advance together.
+    queues = {s: r.todo() for s, r in runs.items()}
+    order = []
+    while any(queues.values()):
+        for s in sources:
+            if queues[s]:
+                order.append((s, queues[s].pop(0)))
+    print(f"label {args.run}: " + "; ".join(f"{s} {len(r.chains):,} chains, {len(r.done):,} done, {len(r.failed):,} failed"
+                                            for s, r in runs.items()) + f"; {len(order):,} to do, {state['workers']} workers",
+          flush=True)
+    write_status()
+    no_reply = collections.Counter()
+    since = 0
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        it = iter(order)
+        futs = {}
+
+        def feed():
+            while len(futs) < state["workers"] and not state["stop"]:
+                nxt = next(it, None)
+                if nxt is None:
+                    return
+                futs[pool.submit(label, runs[nxt[0]], nxt[1])] = nxt
+
+        feed()
+        while futs:
+            fut = next(as_completed(futs))
+            s, cid = futs.pop(fut)
+            run = runs[s]
+            try:
+                ok = fut.result()
+            except Exception as e:              # a bug or a bad frame: count it as no reply
+                print(f"   {cid}: {type(e).__name__}: {ep.scrub(e)[:200]}", flush=True)
+                ok = None
+            pause = False
+            with lock:
+                if ok:
+                    run.done.add(cid)
+                    run.job_done += 1
+                    state["in_a_row"], state["pauses"] = 0, 0
+                elif ok is False:
+                    run.failed.add(cid)
+                    state["in_a_row"] += 1
+                else:
+                    no_reply[cid] += 1
+                    state["in_a_row"] += 1
+                done_n = sum(len(r.done) for r in runs.values())
+                fail_n = sum(len(r.failed) for r in runs.values())
+                if done_n + fail_n >= 60 and fail_n > (done_n + fail_n) / 3:
+                    state["stop"] = state["stop"] or f"{fail_n} of {done_n + fail_n} chains failed"
+                pause = state["in_a_row"] >= 8 and not state["stop"]
+            since += 1
+            if since % 10 == 0:
+                write_status()
+            if since % 100 == 0:
+                for r in runs.values():
+                    write_replies(r.dir, r.attempts)
+                print(f"   {done_n:,} done, {fail_n:,} failed | " + ", ".join(
+                    f"{x}: {r.tok_in:,} in, {r.tok_out:,} out" for x, r in runs.items())
+                    + f" | {(time.time() - t_job) / 3600:.2f} h, {state['workers']} workers", flush=True)
+            if pause:
+                state["pauses"] += 1
+                state["in_a_row"] = 0
+                if state["pauses"] > 4:
+                    state["stop"] = "8 chains in a row failed after 4 pauses of 15 minutes"
+                else:
+                    print(f"   8 chains in a row failed: pausing 15 minutes (pause {state['pauses']})", flush=True)
+                    write_status()
+                    time.sleep(900)
+            feed()
+    for r in runs.values():
+        r.f.close()
+        write_replies(r.dir, r.attempts)
+    write_status(final=True)
+    print(f"label {args.run}: " + "; ".join(f"{s} {len(r.done):,} of {len(r.chains):,} valid, {len(r.failed):,} failed, "
+                                            f"{r.tok_in:,} in, {r.tok_out:,} out" for s, r in runs.items())
+          + (f"; STOPPED: {state['stop']}" if state["stop"] else ""), flush=True)
+
+
+# ---------------------------------------------------------------- building the dataset
+
+DIRS = ("forward", "backward", "left", "right", "up", "down", "rotate", "tilt", "close", "open", "stop")
+
+
+def build_rows(root: Path, source: str, run: str):
+    """Reasoning rows of every chain with a valid reply, and the replies."""
+    base = out_root(root) / source
+    kf = pq.read_table(base / "keyframes.parquet").to_pylist()
+    replies = {x["chain_id"]: x for x in read_jsonl(base / f"label-{run}" / "replies.jsonl")}
+    by_chain = collections.defaultdict(list)
+    for r in kf:
+        by_chain[r["chain_id"]].append(r)
+    rows = []
+    for cid in sorted(by_chain, key=lambda c: by_chain[c][0]["order"]):
+        rep = replies.get(cid)
+        if rep is None or rep["errors"] or rep["reply"] is None:
+            continue
+        y = rep["reply"]
+        task = {s["id"]: s for s in y["task_steps"]}
+        motion = {s["id"]: s["motion"] for s in y["motion_steps"]}
+        e1 = y["episodes"][0]
+        mem_prev, sub_prev, first = None, None, True
+        for r in sorted(by_chain[cid], key=lambda r: r["frame"]):
+            row = dict(chain_id=cid, source=source, robot=r["robot"], embodiment=r["embodiment"], chain_len=1, position=0,
+                       episode_index=r["episode_index"], split=r["split"], frame=r["frame"], rate=r["rate"],
+                       step_id=r["step_id"], is_task=r["is_task"], instruction=r["instruction"],
+                       chain_task=y["chain_task"], plan=list(y["plan"]), objects=y["objects"],
+                       instruction_matches_video=bool(e1["instruction_matches_video"]),
+                       task_done_at_end=bool(e1["task_done_at_end"]), gripper=r["gripper"],
+                       gripper_cmd=r.get("gripper_cmd"), moves=r["moves"],
+                       image_shard=r["shard"], image_offset=r["image_offset"], image_size=r["image_size"],
+                       hints=HINTS, model=rep.get("model"), mode=rep.get("mode"), round=rep["round"],
+                       raw_reply=rep["raw"] if first else None)
+            first = False
+            if r["is_task"]:
+                s = task[r["step_id"]]
+                mem = rf.expand_memory(y, s["memory"])
+                row.update(memory_in=rf.render_memory(mem_prev), effort=s["effort"], think=rf.fill(s["think"], {})[0],
+                           think_raw=s["think"], subtask=s["subtask"].strip().lower(),
+                           memory_out=rf.render_memory(mem), memory_json=json.dumps(mem))
+                mem_prev, sub_prev = mem, s["subtask"].strip().lower()
+            else:
+                row.update(memory_in=None, effort=None, think=None, think_raw=None, subtask=None, memory_out=None,
+                           memory_json=None)
+            m = motion[r["step_id"]]
+            row.update(latest_subtask=sub_prev, motion=rf.fill(m, {})[0], motion_raw=m, points="[]")
+            rows.append(row)
+    return rows, replies
+
+
+def quality(rows, replies, attempts) -> dict:
+    q = collections.Counter()
+    words = collections.defaultdict(list)
+    for r in rows:
+        if r["is_task"]:
+            q[f"effort {r['effort']}"] += 1
+            words["think"].append(rf.words(r["think"]))
+            words["subtask"].append(rf.words(r["subtask"]))
+            words["memory"].append(rf.words(r["memory_out"]))
+        words["motion"].append(rf.words(r["motion"]))
+        want = {d for m in r["moves"] for d in DIRS if re.search(rf"\b{d}", m)} - {"stop"}
+        if want:
+            got = {d for d in DIRS if re.search(rf"\b{d}", r["motion"].lower())}
+            q["motion: rows with a hint direction"] += 1
+            q["motion: names one of them"] += bool(want & got)
+            g = {"close", "open"} & {d for d in DIRS if re.search(rf"\b{d} gripper", " ".join(r["moves"]))}
+            if g:
+                q["motion: rows where the gripper closes or opens"] += 1
+                q["motion: says so"] += bool(g & got)
+    for r in rows:
+        if r["is_task"] and held_claims(r["think_raw"], r["gripper"]):
+            q["think says held: rows with the gripper hint open or closing"] += holds_nothing(r["gripper"])
+            q["think says held: rows with the gripper command open"] += r.get("gripper_cmd") == "open"
+    chains = {r["chain_id"]: r for r in rows}
+    plans = collections.Counter(len(r["plan"]) for r in chains.values())
+    multi = [r for r in chains.values() if instruction_parts(r["instruction"]) >= 2]
+    out = dict(plan_steps={str(k): plans[k] for k in sorted(plans)},
+               multi_part_instructions=len(multi),
+               multi_part_plan_steps=dict(collections.Counter(str(len(r["plan"])) for r in multi)),
+               task_rows_open_or_closing=sum(r["is_task"] and holds_nothing(r["gripper"]) for r in rows),
+               chains=len(chains), rows=len(rows), task_steps=sum(r["is_task"] for r in rows),
+               instruction_mismatch=sum(not r["instruction_matches_video"] for r in chains.values()),
+               task_done_at_end=sum(r["task_done_at_end"] for r in chains.values()),
+               mean_objects=round(float(np.mean([len(r["objects"]) for r in chains.values()])), 2) if chains else 0,
+               mean_words={k: round(float(np.mean(v)), 1) for k, v in words.items()}, **dict(q))
+    if q["motion: rows with a hint direction"]:
+        out["motion: direction share"] = round(q["motion: names one of them"] / q["motion: rows with a hint direction"], 3)
+    if q["motion: rows where the gripper closes or opens"]:
+        out["motion: gripper share"] = round(q["motion: says so"] / q["motion: rows where the gripper closes or opens"], 3)
+    tried = len(replies)
+    first_ok = sum(1 for a in attempts if a["type"] == "reply" and a["try"] == 0 and not a["errors"])
+    errs = collections.Counter()
+    for a in attempts:
+        if a["type"] == "reply" and a["try"] == 0:
+            for e in a["errors"]:
+                errs[re.sub(r"e\d+f\d+", "<id>", re.sub(r"'[^']*'|\"[^\"]*\"", "<text>", e))[:90]] += 1
+    tin = sum(usage_of(a)[0] for a in attempts)
+    tout = sum(usage_of(a)[1] for a in attempts)
+    out.update(chains_tried=tried, valid=len(chains), first_try_valid=first_ok,
+               fail_rate=round(1 - len(chains) / max(1, tried), 4), tokens_in=tin, tokens_out=tout,
+               tokens_in_per_chain=round(tin / max(1, tried)), tokens_out_per_chain=round(tout / max(1, tried)),
+               http_errors=collections.Counter(str(a.get("status")) for a in attempts if a["type"] == "http_error"),
+               fixes=sum(len(a.get("fixes") or []) for a in best_replies(attempts).values()),
+               top_problems_first_try=errs.most_common(8))
+    secs = [a["seconds"] for a in attempts if a["type"] == "reply"]
+    if secs:
+        out["median_seconds_per_reply"] = round(float(np.median(secs)), 1)
+    return out
+
+
+def cmd_build(args):
+    for s in args.sources.split(","):
+        d = out_root(args.root) / s / f"label-{args.run}"
+        rows, replies = build_rows(args.root, s, args.run)
+        if rows:
+            write_parquet(pa.Table.from_pylist(rows), d / "reasoning.parquet")
+        q = quality(rows, replies, read_jsonl(d / "attempts.jsonl"))
+        atomic_write_json(d / "quality.json", q)
+        print(f"{s}: {q['valid']:,} of {q['chains_tried']:,} chains valid ({q['fail_rate']:.1%} failed), "
+              f"{q['rows']:,} rows -> {d / 'reasoning.parquet'}", flush=True)
+        print(json.dumps({k: v for k, v in q.items() if k != "top_problems_first_try"}, indent=1, default=str))
+
+
+# ---------------------------------------------------------------- contact sheets
+
+def _font(size):
+    from PIL import ImageFont
+    for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"):
+        if Path(p).exists():
+            return ImageFont.truetype(p, size)
+    return ImageFont.load_default()
+
+
+def _wrap_text(draw, text, font, width):
+    lines = []
+    for para in str(text).split("\n"):
+        line = ""
+        for w in para.split():
+            t = (line + " " + w).strip()
+            if draw.textlength(t, font=font) <= width:
+                line = t
+            else:
+                lines.append(line)
+                line = w
+        lines.append(line)
+    return lines
+
+
+def chain_page(rows, frames: Frames, max_cols=6):
+    """One chain: a header, then its task keyframes (frame, effort, subtask, think, the motion text of
+    the same keyframe and the memory) side by side, in rows of max_cols."""
+    from PIL import Image, ImageDraw
+    task = [r for r in rows if r["is_task"]]
+    if len(task) > 2 * max_cols:                    # keep the first, the last and an even spread
+        keep = np.unique(np.round(np.linspace(0, len(task) - 1, 2 * max_cols)).astype(int))
+        task = [task[k] for k in keep]
+    W, f, fb = 300, _font(12), _font(13)
+    r0 = rows[0]
+    probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    head = (f"{r0['chain_id']}  ({r0['robot']}, {len(rows)} keyframes, {r0['rate']:g} rows/s)\n"
+            f"instruction: {r0['instruction']}\nchain task: {r0['chain_task']}   objects: {', '.join(r0['objects'])}\n"
+            f"plan: " + " | ".join(f"{k + 1}. {t}" for k, t in enumerate(r0.get("plan") or [])) + "\n"
+            f"instruction matches video: {r0['instruction_matches_video']}   done at end: {r0['task_done_at_end']}")
+    head_lines = _wrap_text(probe, head, fb, max_cols * W - 10)
+    cells = []
+    for r in task:
+        text = (f"[{r['step_id']}, {r['frame'] / r['rate']:.1f} s] effort {r['effort']}\n"
+                f"SUBTASK: {r['subtask']}\nTHINK: {r['think']}\nMOTION: {r['motion']}\n"
+                f"HINT: grip {r['gripper']}; move {' / '.join(r['moves'])}\n"
+                f"MEMORY: " + " | ".join(x for x in r["memory_out"].split("\n")[1:-1]))
+        cells.append((r, _wrap_text(probe, text, f, W - 8)))
+    n_rows = (len(cells) + max_cols - 1) // max_cols
+    text_h = max((len(c[1]) for c in cells), default=0) * 15 + 6
+    H = 10 + len(head_lines) * 17 + n_rows * (256 + text_h + 8)
+    page = Image.new("RGB", (max_cols * W, H), "white")
+    d = ImageDraw.Draw(page)
+    y = 5
+    for line in head_lines:
+        d.text((5, y), line, fill="black", font=fb)
+        y += 17
+    for k, (r, lines) in enumerate(cells):
+        x, yy = (k % max_cols) * W, y + (k // max_cols) * (256 + text_h + 8)
+        im = Image.open(io.BytesIO(frames.jpeg(r["image_shard"], r["image_offset"], r["image_size"]))).convert("RGB")
+        page.paste(im.resize((256, 256)), (x + 22, yy))
+        for i, line in enumerate(lines):
+            d.text((x + 4, yy + 258 + 15 * i), line, fill="black", font=f)
+    return page
+
+
+def cmd_sheet(args):
+    from PIL import Image
+    dst = out_root(args.root) / args.out
+    (dst / "sheets").mkdir(parents=True, exist_ok=True)
+    pages, dump = [], []
+    for s in args.sources.split(","):
+        rows, replies = build_rows(args.root, s, args.run)
+        by = collections.defaultdict(list)
+        for r in rows:
+            by[r["chain_id"]].append(r)
+        ids = list(by)
+        random.Random(args.seed).shuffle(ids)
+        frames = Frames(store(s, args.root) / "frames")
+        for cid in ids[:args.chains]:
+            page = chain_page(by[cid], frames)
+            page.save(dst / "sheets" / f"{cid}.jpg", quality=88)
+            pages.append(page)
+        for cid in ids:
+            dump.append(dict(chain_id=cid, source=s, reply=replies[cid]["reply"], fixes=replies[cid].get("fixes", []),
+                             rows=[{k: v for k, v in r.items() if k not in ("raw_reply",)} for r in by[cid]]))
+        failed = [dict(chain_id=c, source=s, errors=x["errors"], raw=x["raw"]) for c, x in replies.items() if x["errors"]]
+        dump += [dict(failed=True, **f) for f in failed]
+    if pages:
+        W = max(p.width for p in pages)
+        sheet = Image.new("RGB", (W, sum(p.height + 12 for p in pages)), (90, 90, 90))
+        y = 0
+        for p in pages:
+            sheet.paste(p, (0, y))
+            y += p.height + 12
+        sheet.save(dst / "contact_sheet.jpg", quality=85)
+    with open(dst / "chains.json", "w") as fh:
+        json.dump(dump, fh, indent=1, default=str)
+    print(f"{len(pages)} chain pages -> {dst / 'sheets'}; contact sheet {dst / 'contact_sheet.jpg'}; "
+          f"{len(dump)} chains -> {dst / 'chains.json'}", flush=True)
+
+
+def cmd_status(args):
+    p = out_root(args.root) / f"status-{args.run}.json"
+    print(p.read_text() if p.exists() else f"no {p}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("command", choices=("chains", "label", "build", "sheet", "status"))
+    ap.add_argument("--root", type=Path, default=None, help="data root (default $OPI_DATA or ~/open-pi-data)")
+    ap.add_argument("--source", default="droid", help="chains: the source")
+    ap.add_argument("--sources", default="droid,fractal", help="label, build, sheet: comma-separated sources")
+    ap.add_argument("--n", type=int, default=None, help="chains: episodes to pick (default SELECT)")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--run", default="off", help="the run folder label-<run>")
+    ap.add_argument("--max-chains", type=int, default=None, help="label: only the first N chains of each source")
+    ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")
+    ap.add_argument("--retry-failed", action="store_true", help="label: give failed chains a fresh set of tries")
+    ap.add_argument("--workers", type=int, default=WORKERS)
+    ap.add_argument("--min-workers", type=int, default=MIN_WORKERS, help="label: the count to drop to on rate limits")
+    ap.add_argument("--chains", type=int, default=5, help="sheet: chains per source")
+    ap.add_argument("--out", default="pilot", help="sheet: folder under derived/reason-v2/")
+    args = ap.parse_args()
+    dict(chains=cmd_chains, label=cmd_label, build=cmd_build, sheet=cmd_sheet, status=cmd_status)[args.command](args)
+
+
+if __name__ == "__main__":
+    main()

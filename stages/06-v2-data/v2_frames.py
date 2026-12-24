@@ -35,7 +35,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   action_dim_mask   bool [7]
   codes             None                    FAST codes come later from a tokenizer refit on the mix
   prev_action       float32 [7]             row r - 1's action, normalised (row 0: its own)
-  reason            None                    no reasoning labels outside Bridge yet
+  reason            None                    on a plain source; set only by a ReasonView of the source's
+                                            labelled rows (reason_v2.py), drawn by REASON_MIX
   value             dict                    episode, frame (= r), ep_len (= n), success (True for
                                             demonstrations, False for droid_fail and soar_fail), bc
                                             (False for value-only sources), key ("<tag>/<family>":
@@ -124,6 +125,23 @@ FINISH_MIX = {"bridge": 0.747, "bridge_ivy": 0.053, "droid": 0.045, "fractal": 0
 # armnetbench_fail 1; set it through $OPI_V2_MIX).
 FAILURE_MIX = {"droid_fail": 0.055, "soar": 0.035, "roboarena_fail": 0.015, "armnetbench_fail": 0.015}
 FAILURE_MIX_FINISH = {"droid_fail": 0.018, "soar": 0.012, "roboarena_fail": 0.005, "armnetbench_fail": 0.005}
+# Reasoning draws by robot (the user's decision, 23 December 2026): of the robot samples that carry
+# reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
+# Stanford Hydra, FMB and MolmoAct Household and Tabletop, split by their chain counts, 570, 1,000, 310
+# and 120; the keys are the store's source names), 20% Google robot
+# (Fractal) and 10% SO-100/101 (ArmnetBench). These draws come from views of each
+# source's labelled rows ("<source>+reason" in V2Mix); every other draw carries no reasoning, so the
+# robot shares hold however many episodes each source has labelled. A source without labels gives
+# its share to the other sources of its robot, and a robot with none to the other robots in
+# proportion (reason_weights). REASON_SHARE is the share of all robot draws that carry reasoning
+# ($OPI_V2_REASON_SHARE overrides it); it is taken from the demonstration sources only, so the
+# failure sources keep their shares.
+REASON_MIX = {"bridge": 0.35, "droid": 0.25, "hydra": 0.0285, "fmb": 0.05, "molmoact_household": 0.0155,
+              "molmoact_tabletop": 0.006, "fractal": 0.20, "armnetbench": 0.10}
+REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
+                "molmoact_tabletop": "franka", "fractal": "google_robot", "armnetbench": "so100/so101"}
+REASON_SHARE = 0.25
+REASON_SUFFIX = "+reason"
 T_REF_MIN_EPISODES = 5
 MAX_POOL = 64_000_000
 FAST_MAX = 32                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
@@ -1160,6 +1178,138 @@ def with_failures(weights: dict[str, float], failures: dict[str, float] | None =
     return {**{k: v / tot * room for k, v in weights.items()}, **failures}
 
 
+def reason_weights(available, mix: dict[str, float] | None = None, robot: dict[str, str] | None = None) -> dict[str, float]:
+    """Shares of the reasoning draws for the sources in `available` that have labels: REASON_MIX, with
+    a missing source's share given to the present sources of the same robot (in proportion to their
+    own shares), and a robot with no labelled source dropped and the rest scaled up. Sums to 1 (empty
+    when no source in REASON_MIX is available)."""
+    mix, robot = dict(REASON_MIX if mix is None else mix), dict(REASON_ROBOT if robot is None else robot)
+    have = [s for s in mix if s in set(available) and mix[s] > 0]
+    by_robot: dict[str, float] = {}
+    for s, w in mix.items():
+        by_robot[robot.get(s, s)] = by_robot.get(robot.get(s, s), 0.0) + w
+    live = {r for r in (robot.get(s, s) for s in have)}
+    total = sum(by_robot[r] for r in live)
+    out = {}
+    for s in have:
+        r = robot.get(s, s)
+        inside = sum(mix[x] for x in have if robot.get(x, x) == r)
+        out[s] = by_robot[r] / total * mix[s] / inside
+    return out
+
+
+def reason_share() -> float:
+    v = os.environ.get("OPI_V2_REASON_SHARE")
+    return float(v) if v else REASON_SHARE
+
+
+def with_reasoning(weights: dict[str, float], labelled, share: float | None = None,
+                   mix: dict[str, float] | None = None) -> dict[str, float]:
+    """The mix with "<source>+reason" views for the labelled sources at `share` of all draws, split by
+    reason_weights; the demonstration sources make room in proportion, the value-only failure
+    sources keep their shares. Unchanged when no labelled source is in the reasoning mix."""
+    share = reason_share() if share is None else share
+    rw = reason_weights(labelled, mix)
+    if not rw or share <= 0:
+        return dict(weights)
+    tot = sum(weights.values())
+    w = {k: v / tot for k, v in weights.items()}
+    fail = {k: v for k, v in w.items() if k in SOURCES and SOURCES[k].role != "bc"}
+    bc = {k: v for k, v in w.items() if k not in fail}
+    room = 1.0 - sum(fail.values())
+    if share >= room:
+        raise ValueError(f"reasoning share {share} leaves no room for the demonstrations")
+    scale = (room - share) / max(sum(bc.values()), 1e-12)
+    return {**{k: v * scale for k, v in bc.items()}, **fail, **{s + REASON_SUFFIX: share * v for s, v in rw.items()}}
+
+
+def reason_index(rows) -> dict[int, list]:
+    """Reasoning rows (reasoning.parquet as dicts) -> {episode: [(frame, row)] sorted by frame}."""
+    by: dict[int, list] = {}
+    for r in rows:
+        by.setdefault(int(r["episode_index"]), []).append((int(r["frame"]), r))
+    return {e: sorted(v, key=lambda x: x[0]) for e, v in by.items()}
+
+
+def reason_at(rows, j):
+    """The reasoning dict of frame (grid row) j, as stages/02-base-vla/v2.reason_at builds it: the
+    keyframe's own text at a keyframe (role "task" or "motion"), else the latest keyframe's as
+    context; the input memory at a motion or context frame is the latest task step's output."""
+    if not rows:
+        return None
+    last_task, here = None, None
+    for fr, r in rows:
+        if fr > j:
+            break
+        if r["is_task"]:
+            last_task = r
+        here = (fr, r)
+    if here is None:
+        return None
+    fr, r = here
+    role = ("task" if r["is_task"] else "motion") if fr == j else "context"
+    if role == "task":
+        return dict(role=role, memory_in=r["memory_in"], effort=r["effort"], think=r["think"], subtask=r["subtask"],
+                    memory_out=r["memory_out"], motion=r["motion"], latest_subtask=r["subtask"])
+    mem = last_task["memory_out"] if last_task is not None else None
+    sub = r.get("latest_subtask") or (last_task["subtask"] if last_task is not None else "")
+    return dict(role=role, memory_in=mem, motion=r["motion"], latest_subtask=sub)
+
+
+REASON_COLUMNS = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
+                  "latest_subtask"]
+
+
+def load_reasoning(path) -> list[dict]:
+    return pq.read_table(path, columns=REASON_COLUMNS).to_pylist()
+
+
+class ReasonView:
+    """The rows of a source (V2Source, or the model side's BridgeV2Source) that have reasoning labels,
+    as a source of their own for V2Mix: get() is the base sample with `reason` set from the labels,
+    partner() maps the base partner into the view (-1 if that row has no labels). Rows count from an
+    episode's first keyframe; frame = the grid row, as reason_v2.py and P13 write it."""
+
+    def __init__(self, base, reasoning):
+        self.base = base
+        self.index = reason_index(reasoning)
+        f = base.f
+        ep, fr = np.asarray(f.ep), np.asarray(f.frame)
+        first = {e: rs[0][0] for e, rs in self.index.items()}
+        start = np.array([first.get(int(e), 1 << 30) for e in ep])
+        self.rows = np.flatnonzero(fr >= start).astype(np.int64)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def other_instruction(self, i: int, draw: int = 0):
+        fn = getattr(self.base, "other_instruction", None)
+        return fn(int(self.rows[i]), draw) if fn is not None else None
+
+    def partner(self, i: int) -> int:
+        p = self.base.partner(int(self.rows[i]))
+        if p < 0:
+            return -1
+        k = int(np.searchsorted(self.rows, p))
+        return k if k < len(self.rows) and self.rows[k] == p else -1
+
+    def get(self, i: int, draw=None) -> dict:
+        row = int(self.rows[i])
+        s = self.base.get(row, draw)
+        f = self.base.f
+        s["reason"] = reason_at(self.index.get(int(f.ep[row])), int(f.frame[row]))
+        return s
+
+
+def reason_dir(args=None) -> Path:
+    """Where reason_v2.py writes the v2 sets' labels: $OPI_V2_REASON_DIR, else
+    <data root>/derived/reason-v2 (each source's labels in <source>/label-off/reasoning.parquet)."""
+    d = os.environ.get("OPI_V2_REASON_DIR")
+    if d:
+        return Path(d)
+    return store_root(args).parent.parent / "derived" / "reason-v2"
+
+
 def parse_mix(text: str | None) -> dict[str, float] | None:
     """"bridge=0.3,droid=0.2" -> {"bridge": 0.3, "droid": 0.2}."""
     if not text:
@@ -1179,11 +1329,18 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     fitted on chunks() below) gives codes on every robot it knows. $OPI_V2_MIX overrides the weights,
     $OPI_V2_SOURCES limits the sources. In a run with video (latents given), Bridge's targets come
     from the latent cache and, with args.video_all (train.py --video-all 1), every other source's as
-    frames for the model side's encoder; without it they have no video, as before."""
+    frames for the model side's encoder; without it they have no video, as before.
+
+    Reasoning (with --reasoning): Bridge's labels from --reasoning-parquet, every other source's from
+    reason_dir()/<source>/label-off/reasoning.parquet when it exists. The labelled rows of each source
+    become a view "<source>+reason" (ReasonView) and take REASON_SHARE of the draws, split by robot
+    as REASON_MIX says (with_reasoning); the plain sources then carry no reasoning. An $OPI_V2_MIX
+    that names a "+reason" view is used as given."""
     root = Path(root) if root is not None else store_root(args)
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
-    sources = {}
+    use_reason = bool(getattr(args, "reasoning", 0))
+    sources, labels = {}, {}
     opts = LoadOptions.from_env()
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
@@ -1192,13 +1349,13 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
                               future=tuple(int(round(5 * x)) for x in opts.video_seconds))
-        reasoning = None
-        if getattr(args, "reasoning", 0) and getattr(args, "reasoning_parquet", None):
-            reasoning = W.load_reasoning(args.reasoning_parquet)
         bfast = RobotFast(fast, "widowx") if is_multi(fast) and "widowx" in fast.manifest.get("robots", {}) else (
             None if is_multi(fast) else fast)
         sources["bridge"] = W.BridgeV2Source(frames, bfast, augment=augment if split == "train" else None,
-                                             reasoning=reasoning, latents=latents, video_past_end=opts.video_past_end)
+                                             reasoning=None, latents=latents, video_past_end=opts.video_past_end)
+        if use_reason and getattr(args, "reasoning_parquet", None):
+            labels["bridge"] = load_reasoning(args.reasoning_parquet)
+    rdir = reason_dir(args)
     for name, src in SOURCES.items():
         if src.kind == "bridge" or (only is not None and name not in only):
             continue
@@ -1212,7 +1369,16 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                                      past_end=opts.video_past_end,
                                      latent_stats=getattr(args, "latent_stats", "bridge") == "per_source",
                                      wrist=bool(getattr(args, "wrist", 0)))
+            lab = rdir / name / "label-off" / "reasoning.parquet"
+            if use_reason and lab.exists():
+                labels[name] = load_reasoning(lab)
+    for name, rows in labels.items():
+        view = ReasonView(sources[name], rows)
+        if len(view):
+            sources[name + REASON_SUFFIX] = view
     w = parse_mix(os.environ.get("OPI_V2_MIX")) or with_failures(weights or DEFAULT_MIX)
+    if not any(k.endswith(REASON_SUFFIX) for k in w):
+        w = with_reasoning(w, [n[:-len(REASON_SUFFIX)] for n in sources if n.endswith(REASON_SUFFIX)])
     for line in mix_warnings(sources, w):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)

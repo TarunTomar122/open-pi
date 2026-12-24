@@ -99,6 +99,44 @@ The download goes through `huggingface_hub`. The IPEC copy is about 106,000 smal
 
 For a laptop test, `p12_download.py --sample 300` fetches only the first 300 rows of each source (by streaming Parquet batches and by HTTP range requests into the Visual Genome zips), in the same layout as the full download, and `p12_bridge.py --partial` and `p12_check.py --partial` skip the count checks. `p12_verify.py --max-records 400 --partial` checks 400 random box questions on a laptop's CPU or GPU. `p12_bridge_big.py --partial` scales its targets down to the frames present, and `p12_verify.py --set big --max-episodes 150 --partial --workers 0 --simulate-track` checks the boxes of 150 episodes (on a Mac, reading workers hang, so use `--workers 0`).
 
+**P13 for run v2, `reason_v2.py`.** π1-style reasoning labels (docs/reasoning.md, section 7) on the v2 robot sets, read straight from the packed store (`datasets/v2/<source>/`): the robot tag and the instructions from `meta/episodes.parquet`, the main camera's frames from `frames/shard-*.tar`, and the hints (the gripper as the frame shows it, from the command and the measured jaws; the part-way jaw note on DROID; the arm's motion over the next second in words) from the state and action columns. The chains are single episodes and hint-free (no detector points), with a plan of 1 step for a single-part task and 2 to 5 steps, ticked off in order, for a task with several parts. `label --ids a,b,c` labels only the named chains. It needs only numpy, pyarrow, Pillow and requests, so the v2 training environment runs it; keep it to two cores and low priority on a shared machine. Outputs go to `derived/reason-v2/<source>/`: `chains.parquet`, `keyframes.parquet`, `chains.json`, and per run `label-<run>/` with `attempts.jsonl`, `replies.jsonl`, `status.json`, `reasoning.parquet` and `quality.json`; `derived/reason-v2/status-<run>.json` sums every source of a run. `test_reason_v2.py` tests it on a made-up store.
+
+```
+PY=<python with numpy, pyarrow, Pillow, requests>
+cd <data root>/derived/reason-v2          # the code in code/: reason_v2.py, reason_format.py, common.py
+nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source droid          # 5,000 episodes
+nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source fractal        # 4,000, round-robin over instructions
+nohup nice -n 19 taskset -c 10,11 $PY code/reason_v2.py label --sources droid,fractal --run off --workers 48 \
+    > label-off.log 2>&1 < /dev/null &
+$PY code/reason_v2.py status --run off
+$PY code/reason_v2.py build --sources droid,fractal --run off                    # reasoning.parquet, quality.json
+$PY code/reason_v2.py sheet --sources droid,fractal --run off --chains 5 --out sheet-off
+```
+
+The remaining 3,000 chains come from five packed sets (source names as in `datasets/v2/`):
+- **2,000 Franka chains, the long-horizon slice.**
+  - `hydra`: all 570 Stanford Hydra episodes (41 to 125 s).
+  - `fmb`: 1,000 FMB episodes. The pack keeps only the multi-stage ones, 4,563 of them, so the pick is round-robin over its 15 objects.
+  - `molmoact_household` and `molmoact_tabletop`: 310 and 120 MolmoAct episodes, in proportion to the two sets.
+- **915 SO-101 chains**: every packed ArmnetBench episode, all successful (its failures are packed apart as `armnetbench_fail`).
+
+`reason_v2.SELECT` holds the selection. What differs from DROID and Fractal:
+- **The gripper is scaled to 0 = closed, 1 = open** from each set's `meta/stats.json` (1st and 99th percentiles). Hydra keeps it in metres and ArmnetBench in degrees.
+- **SO-101 counts as open from 0.15 of its range**, since it opens only as far as a task needs. Its hint is the command alone, and its motion is in joint words with a 4 degree threshold.
+- **FMB's gripper state is a copy of the command**, so its hint never says closing or opening.
+- **Chains of 40 or more keyframes get up to three repair turns.** A Hydra chain has about 76 keyframes.
+
+```
+for s in hydra fmb molmoact_household molmoact_tabletop armnetbench; do nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source $s; done
+(ulimit -n 4096; nohup nice -n 19 taskset -c 10,11 $PY code/reason_v2.py label --sources hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench \
+    --run off --workers 40 > label-off-more.log 2>&1 < /dev/null &)
+$PY code/reason_v2.py build --sources hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench --run off
+```
+
+In training, Hydra, FMB and the two MolmoAct sets share Franka's 10% of the reasoning draws in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
+
+If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training.
+
 ## Choices that differ from docs/data.md
 
 - **Frames are stored in tar files, not inside one Parquet file per episode.** The shared filesystem is slow with many small files. One tar per chunk (54 files of about 0.75 GB) plus one Parquet table per chunk holds the same data; the table stores each frame's byte offset in the tar, so reading a frame is one seek and one read.

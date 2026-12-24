@@ -90,11 +90,12 @@ class Set:
     optional: bool = False         # may not exist yet; skipped quietly
     redact: tuple[str, ...] = ()   # JSON keys whose values the public copy replaces with "removed"
     base: str = ""                 # repo paths are relative to this folder (default: the data root)
-    own_card: bool = True          # False: the repository's README was written by hand; leave it
+    own_card: bool = True          # False: the repository's README is a file of the set (or written by hand)
+    repo_name: str = ""            # the repository's name, if not open-pi-<name>
 
     @property
     def repo(self) -> str:
-        return f"{USER}/open-pi-{self.name}"
+        return f"{USER}/{self.repo_name or 'open-pi-' + self.name}"
 
 
 WEB = ["aokvqa", "clevr", "ln", "sat", "vg", "visual7w", "vqav2", "vsr"]
@@ -263,6 +264,35 @@ SETS: list[Set] = [
         "reasoning tables.",
         f"Step P13 ({script('p13_keyframes.py')}, {script('p13_label.py')}, {script('p13_check.py')}).",
         "Inputs include the steering labels (no licence), so private.", optional=True),
+    Set("reasoning-public", False, "our reasoning text (Apache-2.0) with Bridge references (CC BY 4.0) and ECoT points (MIT); no steering strings",
+        [Part("derived/reason_public")], "apache-2.0",
+        "open-π1: Bridge reasoning",
+        "The public export of the reasoning labels: one row per keyframe with the memory, task-level and "
+        "motion-level reasoning written by Qwen 3.5 397B, the filled points, and references to the Bridge frame.",
+        f"{script('reason_public.py')}, from the private `reasoning` set.",
+        "Text: Apache-2.0. Bridge references and instructions: CC BY 4.0. Points: ECoT (MIT). The card "
+        "(README.md, written by reason_public.py) has the full credits.",
+        optional=True, base="derived/reason_public", own_card=False, repo_name="open-pi-bridge-reasoning"),
+    Set("reasoning-v2", False, "our reasoning text (Apache-2.0) on DROID and Fractal episodes (CC BY 4.0)",
+        [Part("derived/reason-v2", include=[
+            "status-off.json", "*/chains.parquet", "*/chains.json", "*/keyframes.parquet",
+            "*/label-off/reasoning.parquet", "*/label-off/replies.jsonl", "*/label-off/quality.json",
+            "*/label-off/status.json", "*/label-off/expect.json"],
+            exclude=["code/*", "pilot*/*", "gripcheck/*", "*.log", "*.pid"])], "apache-2.0",
+        "open-π1: reasoning labels on the v2 robot sets",
+        "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID and "
+        "Fractal episodes of run v2, written by Qwen 3.5 397B without coordinate hints: per source the chosen "
+        "chains, the keyframes with their gripper and motion hints, the checked replies and `reasoning.parquet` "
+        "(one row per keyframe), with `quality.json`. Frames are referenced by their place in the v2 packed store.",
+        f"{script('reason_v2.py')} (docs/reasoning.md, section 7).",
+        "Text: Apache-2.0 (written by Qwen 3.5 397B, Apache-2.0). Instructions: DROID (Khazatsky et al., 2024) "
+        "and Fractal / RT-1 (Brohan et al., 2022, through Open X-Embodiment), both CC BY 4.0.", optional=True),
+    Set("reasoning-v2-runs", True, "labelling logs and pilots, kept private (raw attempts, error texts)",
+        [Part("derived/reason-v2", exclude=["code/*", "gripcheck/*", "*.log", "*.pid"])], "other",
+        "open-π1: reasoning v2 runs (private)",
+        "Everything of `derived/reason-v2`: every attempt, the pilot runs and their contact sheets.",
+        f"{script('reason_v2.py')}.",
+        "As `reasoning-v2`; private because the raw attempts keep endpoint error texts.", optional=True),
     Set("sim", True, "renders of simulator assets treated as non-commercial",
         [Part("datasets/sim_rollouts"), Part("datasets/sim_value_holdout")], "other",
         "open-π1: simulator rollouts (private)",
@@ -558,6 +588,8 @@ TEXT_EXT = {".json", ".jsonl", ".csv", ".txt", ".md", ".yaml", ".yml", ".tsv", "
 
 
 def scan_text(text: str, pats) -> list[tuple[str, int]]:
+    # Our own Hub links (huggingface.co/[datasets/]<USER>/...) are public by design: mask them first.
+    text = re.sub(r"(huggingface\.co/(?:datasets/|models/)?)" + re.escape(USER) + r"/", r"\1HUB_USER/", text)
     return [(label, i) for label, i, p in pats if p.search(text)]
 
 
@@ -720,7 +752,8 @@ def cmd_sync(api, sets, root, args):
 def verify_set(api, s: Set, root: Path) -> dict:
     loc = local_files(s, root)
     rem = remote_files(api, s) or {}
-    rem = {k: v for k, v in rem.items() if k not in ("README.md", ".gitattributes")}
+    # A set whose README is one of its own files (own_card False) counts it like any other file.
+    rem = {k: v for k, v in rem.items() if k != ".gitattributes" and (k != "README.md" or not s.own_card)}
     missing = sorted(set(loc) - set(rem))
     extra = sorted(set(rem) - set(loc))
     wrong = sorted(r for r in set(loc) & set(rem) if hub_size(s, root, r, loc[r][0]) != rem[r])
