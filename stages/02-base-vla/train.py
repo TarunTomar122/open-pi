@@ -937,7 +937,7 @@ def parse_args(argv=None):
                          "targets past the episode's end weigh 0 (default 1 with --recipe v2, else 0)")
     wg.add_argument("--action-latent", type=int, default=None, choices=[0, 1],
                     help="1: the action tokens read the clean latent of the current frame, never a noisy or future one "
-                         "(V2.md, section 5f; default 1 with --recipe v2 and video on every robot, else 0)")
+                         "(V2.md, section 5g; default 1 with --recipe v2 and video on every robot, else 0)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
     ug = ap.add_argument_group("run v2's upgrades of 24 Dec (V2.md, section 5d; each off outside --recipe v2, "
@@ -1036,7 +1036,7 @@ def parse_args(argv=None):
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
         a.video = True
-    # The clean current-frame latent as an input of the actions (V2.md, section 5f): it needs the video
+    # The clean current-frame latent as an input of the actions (V2.md, section 5g): it needs the video
     # parts' clean tokens, and a latent for every robot, as the policy server gives it one.
     can = (bool(a.video) and not a.no_video_context and a.stage == "2b" and v2_settings(a) is not None and (a.v2_data == "bridge" or bool(a.video_all)))
     if a.action_latent is None:

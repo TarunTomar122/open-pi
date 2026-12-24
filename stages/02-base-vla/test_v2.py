@@ -62,7 +62,7 @@ Tests:
   serving v2      sim_server.py on a v2 checkpoint: the training sample and v2.act's chunk; Best-of-N;
                   guidance; the reasoning cadence; sim_client's frame buffer over HTTP; v1 refuses
                   the v2 flags
-  action latent   (V2.md, section 5f) the actions read the clean current-frame latent and nothing noisy
+  action latent   (V2.md, section 5g) the actions read the clean current-frame latent and nothing noisy
                   or future, bit for bit; which samples have one; the policy server without the denoiser
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
@@ -2245,7 +2245,7 @@ def test_serve_wrist():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-# ---------- the actions read the clean current-frame latent (V2.md, section 5f) ----------
+# ---------- the actions read the clean current-frame latent (V2.md, section 5g) ----------
 S_LAT = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
                                   pad_mask=1, action_latent=1))
 

@@ -68,7 +68,7 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                              main one; never centre-cropped. Without it the sample has no wrist block,
                              as training's samples without a wrist view; a checkpoint without the
                              wrist camera refuses it
-              A checkpoint trained with --action-latent 1 (V2.md, section 5f) also reads the Wan latent of
+              A checkpoint trained with --action-latent 1 (V2.md, section 5g) also reads the Wan latent of
               the current frame, which the server encodes itself:
                 --clean-latent auto|skip   auto (default): as trained; skip: without it (no VAE needed)
               and, for a robot other than the simulator's WidowX (a physical SO-100, say):
@@ -293,7 +293,7 @@ class Policy:
 
     def setup_latent(self, args, mode):
         """The clean current-frame latent the actions of an --action-latent checkpoint read (V2.md,
-        section 5f): the frozen encoder the run trained with, on the current picture alone. No future
+        section 5g): the frozen encoder the run trained with, on the current picture alone. No future
         frame and no video denoising. mode "auto" follows training (on if the checkpoint has the route);
         "skip" hides the latent, as in training's samples without one, for a machine without the VAE."""
         self.latent, self.latent_stats = False, None

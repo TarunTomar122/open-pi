@@ -385,7 +385,7 @@ class ActionExpert(nn.Module):
         their adaptive-RMSNorm conditioning. They go after the action tokens and look at the prefix,
         the action tokens and each other. Action tokens never look at a noisy (future) token.
         video["n_clean"] = 0: nor at the clean current-frame tokens, so the action velocity does not
-        depend on any video token. video["n_clean"] = 64 (--action-latent, V2.md section 5f): the
+        depend on any video token. video["n_clean"] = 64 (--action-latent, V2.md section 5g): the
         first 64 video rows are the clean current frame, and the action tokens read them, except in
         samples whose video["clean_ok"] [B] is False (no latent). The clean rows then read only the
         prefix and each other: if they read the noisy rows, the future would reach the actions
@@ -499,7 +499,7 @@ class VideoParts(nn.Module):
         super().__init__()
         if action_latent and not context:
             raise ValueError("action_latent needs the clean current-frame tokens (not --no-video-context)")
-        self.action_latent = bool(action_latent)      # the action tokens read the clean tokens (V2.md, section 5f)
+        self.action_latent = bool(action_latent)      # the action tokens read the clean tokens (V2.md, section 5g)
         self.width, self.n_layers = width, n_layers
         self.context, self.action_adarms, self.shift, self.mask_ratio = context, action_adarms, shift, mask_ratio
         self.student_layer, self.teacher_layer = max(1, round(0.3 * n_layers)), max(1, round(0.7 * n_layers))
@@ -897,7 +897,7 @@ class VLA(nn.Module):
             vl["selfflow_sum"] = self.self_flow(teacher, kv, b, vd, tau, x_tau, extra)
         return v, vl
 
-    # -- the clean current-frame latent as an input of the actions (--action-latent; V2.md, section 5f)
+    # -- the clean current-frame latent as an input of the actions (--action-latent; V2.md, section 5g)
     def clean_route(self) -> bool:
         return self.video is not None and self.video.action_latent and not self.skip_clean_latent
 

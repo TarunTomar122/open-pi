@@ -50,7 +50,7 @@ Tests:
                  finishes (one vision call on every process, so no FSDP unit waits for ever) and every
                  gradient equals the one-process gradient of the 4 rows; train.py --wrist 1 with the v2
                  loader on 2 processes against 1: the noise-free terms agree at every step
-  latent         (V2.md, section 5f) a sharded step where only process 0 has clean current-frame latents
+  latent         (V2.md, section 5g) a sharded step where only process 0 has clean current-frame latents
                  for the actions to read: it finishes and gives the one-process gradients
   overfit        train.py --smoke --stage 2b --overfit 4 for 20 steps on 1 and 2 processes: the FAST,
                  ViT-head and image-text losses are the same at every step and fall, and so does the
