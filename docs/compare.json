@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-24T00:50:00Z",
+  "updated": "2026-12-24T12:00:00Z",
   "a": {
     "id": "s2b-qwen3-1",
     "name": "Stage 2b",
@@ -12,7 +12,7 @@
   },
   "setup": "Both runs train the same model on the same Bridge data with the same settings, step for step. The one difference: Stage 3's action expert also learns to predict the camera frames 1 and 2 seconds ahead. The robot never waits for those frames; at test time both models only output moves. We test both checkpoints the same way: EMA weights, the same simulator machine, the 24 standard SimplerEnv layouts of each of the 4 WidowX tasks, seed 0, so 96 tries each.",
   "noise": "With 24 tries per task, one or two wins either way is noise. The same Stage 2b checkpoint scored spoon 6, carrot 2, stack 0, eggplant 0 on our first test machine and spoon 6, carrot 1, stack 0, eggplant 1 on this one.",
-  "next": "Both runs at 10,000 steps: a tie, 26% against 23% (28% against 27% with ensembling), with Stage 3 grasping more often. Next side-by-side check at 15,000, about 10:00 on 24 Dec.",
+  "next": "Both runs at 15,000 steps: Stage 3 32% against 27% for Stage 2b, a lead inside the noise (30% each with ensembling). Both now train on to 30,000 with a learning-rate cool-down over the last 30%. Next side-by-side check at 20,000.",
   "checkpoints": [
     {
       "step": 5000,
@@ -192,6 +192,97 @@
             "task": "Stack the blocks",
             "a": 8,
             "b": 7
+          },
+          {
+            "task": "Eggplant in basket",
+            "a": 0,
+            "b": 0
+          }
+        ]
+      }
+    },
+    {
+      "step": 15000,
+      "verdict": "Stage 3 is ahead on the plain score for the first time, 31 wins against 26 (32% against 27%), but that is still inside the noise of 24 tries a task. It wins more on the spoon, carrot and stack; Stage 2b wins more on the eggplant, 4 against 1. The grasp lead Stage 3 had at 10,000 is gone: both runs now grasp about as often. Held-out action error is slightly lower for Stage 3 and gripper accuracy is the same.",
+      "tasks": [
+        {
+          "task": "Spoon on towel",
+          "a": {
+            "wins": 10,
+            "grasp": 0.625
+          },
+          "b": {
+            "wins": 14,
+            "grasp": 0.625
+          }
+        },
+        {
+          "task": "Carrot on plate",
+          "a": {
+            "wins": 7,
+            "grasp": 0.458
+          },
+          "b": {
+            "wins": 9,
+            "grasp": 0.375
+          }
+        },
+        {
+          "task": "Stack the blocks",
+          "a": {
+            "wins": 5,
+            "grasp": 0.792
+          },
+          "b": {
+            "wins": 7,
+            "grasp": 0.833
+          }
+        },
+        {
+          "task": "Eggplant in basket",
+          "a": {
+            "wins": 4,
+            "grasp": 0.375
+          },
+          "b": {
+            "wins": 1,
+            "grasp": 0.375
+          }
+        }
+      ],
+      "episodes": 24,
+      "heldout": [
+        {
+          "label": "Action error on held-out Bridge (lower is better)",
+          "a": 0.2445,
+          "b": 0.2417,
+          "fmt": "3"
+        },
+        {
+          "label": "Gripper open or closed right",
+          "a": 0.8,
+          "b": 0.8,
+          "fmt": "pct"
+        }
+      ],
+      "ensemble": {
+        "title": "With adaptive action ensembling",
+        "note": "With adaptive ensembling it is an exact tie, 29 wins each (30%). When the gripper also follows the newest chunk, Stage 2b reaches 35% and Stage 3 32%. Neither run gets the eggplant in the basket with plain adaptive ensembling.",
+        "tasks": [
+          {
+            "task": "Spoon on towel",
+            "a": 12,
+            "b": 11
+          },
+          {
+            "task": "Carrot on plate",
+            "a": 11,
+            "b": 9
+          },
+          {
+            "task": "Stack the blocks",
+            "a": 6,
+            "b": 9
           },
           {
             "task": "Eggplant in basket",

@@ -611,7 +611,7 @@
             },
             "status": "now",
             "progress": 0.51,
-            "status_note": "official SimplerEnv score at step 10,000: 23% (spoon 33%, carrot 25%, stack 21%, eggplant 13%), 27% with adaptive ensembling, against 26% (28%) for 2b at the same step: a tie, but it grasps the object more often on all 4 tasks. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; training on to 30,000 on a Modal H100 (step 15,275); the step 15,000 check is running, and at about 12:15 on 24 Dec it restarts with the same learning-rate cool-down as 2b; side by side on the run page's Comparison tab",
+            "status_note": "official SimplerEnv score at step 15,000: 32% (spoon 58%, carrot 38%, stack 29%, eggplant 4%), 30% with adaptive ensembling, against 27% (30%) for 2b at the same step: ahead, but inside the noise, and both now grasp about as often. It predicts the next frame 3.3 times better than copying it and keeps 2a's skills; restarted at 11:41 on 24 Dec on a Modal H100 with the same learning-rate cool-down as 2b, resuming from its last checkpoint, on to 30,000; side by side on the run page's Comparison tab",
             "name": "3 · imagine the future (video)"
           }
         ]
