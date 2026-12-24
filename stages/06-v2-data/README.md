@@ -24,6 +24,9 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `epic_kitchens` | human hands, video only (`human_hand`) | EPIC-KITCHENS-100 | CC BY-NC 4.0: private | to be set | not packed yet (branch v2-human2) |
 | `holoassist` | human hands, video only (`human_hand`) | HoloAssist | CDLA-Permissive-2.0 | to be set | not packed yet (branch v2-human2) |
 | `ssv2` | human hands, video only (`human_hand`) | Something-Something v2, from Qualcomm's site after a login and a signed licence | Qualcomm research licence: internal non-profit research, never redistributed | 19.4 GB | **not used**: the licence forbids public weights (see "Human video") |
+| `robocolosseum_franka` | Franka on DROID's platform (`franka`; split `franka_droid`), value only, wins and failures in pairs | `RoboColosseum/RoboColosseum-25K`, open track, left exterior camera | Apache-2.0 | about 73 GB of its files | 15.5 GB with the wrist views |
+| `robocolosseum_yam` | two YAM arms (`yam`; split `yam_molmoact`), value only, wins and failures in pairs | the same, top camera | Apache-2.0 | about 112 GB of its files | 5.9 GB with the wrist views |
+| `roboarena_paired` | Franka on DROID's platform (`franka`; split `franka_droid`), value only, wins and failures in pairs; replaces `roboarena_fail` | `RoboArena/DataDump_07-17-2026`, left exterior camera (else right) | MIT | about 4 GB | 10.4 GB with the wrist views |
 
 The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../../docs/pilots/2026-12-21-real-failures.md)) feed the value expert and low-quality policy steps only: they are never positive demonstrations, never shape the FAST tokenizer, and borrow their statistics (`droid_fail` from `droid`, `soar_fail` from v1's Bridge) so V cannot tell a failure by its scaling. DROID's failures carry almost no instruction, so `droid_task_map.py` recovers the task the operator typed from DROID's raw metadata; only free text becomes an instruction. SOAR has no stated data licence: we record its attribution (`sources.SOAR_ATTRIBUTION`) and never redistribute it (`redistribute=False`; the HF backup skips it).
 
@@ -57,12 +60,13 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `frame_importance.py` | FrameSkip's per-frame scores (action change, visual-action coherence, progress, gripper) in one CPU pass, written to each store's `meta/frame_importance.parquet` for `train.py --frame-importance` (stage 2's V2.md, section 5d); `--estimate N` times the pass for N rows |
 | `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
+| `paired.py`, `paired_modal.py` | the paired value stores ("Paired rollouts"): which rollouts, how a win gets its failure, the packing of one, and the check of a finished store; and the CPU containers that pack and upload them |
 | `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
 | `human_video.py`, `human_modal.py` | human video (below): which EgoDex and Something-Something v2 clips are packed, their instructions and the packing worker; the second runs EgoDex on Modal CPU containers |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; all four on synthetic data), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; all but the first on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -213,6 +217,10 @@ People using their hands, role `video_only` (`human_video.py`). The mix gives th
   39 of the 174 templates are left out: pretending, failing or trying, showing something to the camera, and camera motion. While `epic_kitchens` and `holoassist` are missing, their share of the mix goes to `egodex` (`v2_frames.regroup`), which then has twice its own share, so train.py refuses to start without `--allow-mix-drift`.
 
 `human_modal.py` holds the commands that made `egodex` (plan, shards, finish, latents).
+
+## Paired rollouts
+
+`robocolosseum_franka`, `robocolosseum_yam` and `roboarena_paired` hold one win and one failure of the same scene, for the value expert only ([the note](../../docs/pilots/2026-12-24-paired-rollouts.md): numbers, pairing, shortcuts, checks). Each is a balance domain of its own at 50/50. `paired_modal.py` packs them on CPU containers; `fetch_v2.sh` and `pack_v2.py` do not. Copy the finished stores from `open-pi-v2-robocolosseum` and `open-pi-v2-roboarena-paired`, then run `filter_v2.py --sources robocolosseum_franka,robocolosseum_yam,roboarena_paired` like for every store. The YAM store has 14 slots ("Two arms" above) and borrows `yam_molmoact`'s statistics, so copy that store first.
 
 ## Wrist sidecars
 

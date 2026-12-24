@@ -977,6 +977,46 @@ def test_soar_paired_balance():
     return {k: {a: round(b_, 3) for a, b_ in x.items()} for k, x in out.items()}
 
 
+def test_paired_domains_balance():
+    """The approved value pool with all four paired sources in one mix, on the mix's own draws (the draws with a
+    value target): each paired domain gets half its weight for its failures and half for its wins, whatever the
+    filters left of them, while the real failures keep their 40%, and no domain changes another's share. The
+    names are the ones the data sources write."""
+    sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from sources import SOURCES
+    assert {s.domain for s in SOURCES.values()} == {"real", "sim", *W.PAIRED_DOMAINS}
+    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)       # of the draws
+    p = dict(demo=78, droid_fail=4, soar=3.5, roboarena_paired=1.5, robocolosseum_franka=1, robocolosseum_yam=1, armnetbench_fail=1)
+    n = sum(p.values())
+    rng, bal = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5)
+    tot = {}
+    for step in range(2500):
+        src = rng.choice(list(p), 256, p=[v / n for v in p.values()])
+        succ = [s == "demo" or (s in wins and rng.random() < wins[s]) for s in src]
+        dom = [SOURCES[s].domain if s in wins else "real" for s in src]
+        bal.update(dom, succ, [True] * 256)
+        w = bal.weights(dom, succ, [True] * 256)
+        assert abs(w.mean() - 1) < 1e-5
+        if step < 200:
+            continue
+        for d, ok, x in zip(dom, succ, w):
+            c = tot.setdefault(d, [0.0, 0.0])
+            c[0] += x * (not ok)
+            c[1] += x
+    share = {d: f / a for d, (f, a) in tot.items()}
+    assert set(share) == {"real", *W.PAIRED_DOMAINS}
+    assert all(abs(share[d] - 0.5) < 0.02 for d in W.PAIRED_DOMAINS) and abs(share["real"] - 0.4) < 0.02, share
+    off = W.OutcomeBalance()
+    assert not off.active() and all(off.target[d] == 0 for d in W.PAIRED_DOMAINS)
+    # every paired domain has its own diagnostics
+    k = len(W.PAIRED_DOMAINS)
+    v = np.tile(np.r_[np.linspace(0, 1, 20), np.linspace(0, -1, 20)], k)
+    d = W.anti_cheat_diagnostics(v, np.tile(np.arange(20), 2 * k), np.full(40 * k, 20), np.tile(np.arange(40) < 20, k), np.full(40 * k, 5.0),
+                                 np.repeat(W.PAIRED_DOMAINS, 40), np.repeat([f"x/{q}" for q in W.PAIRED_DOMAINS], 40), np.repeat(np.arange(2 * k), 20))
+    assert all(d[f"{q}_auroc"] > 0.9 and d[f"{q}_fail_share"] == 0.5 for q in W.PAIRED_DOMAINS), d
+    return {q: round(x, 3) for q, x in share.items()}
+
+
 def test_stage5_wrong_instruction():
     """Wrong-instruction negatives: with the share at 1 every value sample takes another instruction
     of its own source, aims at the failure return, has no policy target and no video target, forms
@@ -2573,7 +2613,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
-         test_stage5_balance, test_soar_paired_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
+         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,

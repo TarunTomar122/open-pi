@@ -1070,7 +1070,8 @@ def test_soar_domain():
     """SOAR's value domain is "soar_paired": in sources.py (pack_v2.finalize writes it to info.json), and in the
     loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""
     from v2_frames import V2Frames, V2Source
-    assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real"} == {"soar": "soar_paired", "sim_practice": "sim"}
+    assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real" and s.kind != "paired"} == {
+        "soar": "soar_paired", "sim_practice": "sim"}             # the paired sources: test_paired.py
     assert "domain=src.domain" in (HERE / "pack_v2.py").read_text()
     tmp = Path(tempfile.mkdtemp(prefix="opi-soar-"))
     make_store(tmp, "soar", [eef_episode(30, robot="widowx", fps=5.0, step=1, success=k % 2 == 0) for k in range(4)])

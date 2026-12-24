@@ -125,6 +125,8 @@ def list_units(src, raw: Path, max_episodes: int | None, task_map: dict | None =
     for DROID episodes without one; keep_unlabelled: pack a value-only DROID episode with no instruction
     at all (empty text; tests only, since V would learn "no instruction = failure")."""
     task_map = task_map or {}
+    if src.kind == "paired":
+        raise SystemExit(f"{src.name}: planned by paired.py and packed by paired_modal.py")
     if src.kind in TIER1_KINDS:
         import tier1
         units, report = tier1.list_units(src, raw, max_episodes)

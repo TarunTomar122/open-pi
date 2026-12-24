@@ -43,7 +43,7 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   value             dict                    episode, frame (= r), ep_len (= n), success (True for
                                             demonstrations, False for droid_fail and soar_fail), bc
                                             (False for value-only sources), key ("<tag>/<family>":
-                                            droid_fail ranks with droid), domain ("real", or "soar_paired" or "sim"), task (the
+                                            droid_fail ranks with droid), domain ("real", "sim" or "<x>_paired"), task (the
                                             instruction), t_ref (typical successful length in seconds
                                             of the same source and task), fps, time
   fps               float                   the grid rate the rows and actions are spaced at: 5.0, or
@@ -110,8 +110,8 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # its share to its own group first, and only a group with nothing here gives its share to the other groups
 # (regroup), so a missing YAM store does not feed Bridge. Every name is here whether or not this checkout has its
 # loader: fineart and agibot (branch v2-bimanual), epic_kitchens and holoassist (v2-human2: in SOURCES, not
-# packed; like egodex role video_only: video targets, no actions, no value), roboarena_paired and
-# robocolosseum_* (v2-value; wins and failures in pairs, each set its own balance domain). build_mix warns loudly about each one that is missing.
+# packed; like egodex role video_only: video targets, no actions, no value). roboarena_paired and
+# robocolosseum_* hold wins and failures in pairs, each set its own balance domain. build_mix warns loudly about each one that is missing.
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
 # Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
@@ -508,8 +508,9 @@ class V2Frames:
         self.role = self.info.get("role", SOURCES[source].role)
         self.video_only = self.role == VIDEO_ONLY      # human video: the video loss and nothing else
         self.family = self.info.get("family", SOURCES[source].key_family)
-        self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
-        self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, soar_paired
+        # soar and the paired sources: no policy or video target at all
+        self.value_only = bool(self.info.get("value_only", False)) or SOURCES[source].kind == "paired"
+        self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, <x>_paired
         if source == "soar" and self.domain != SOURCES[source].domain:
             print(f"{source} ({split}): WARNING its info.json says domain {self.domain}; {SOURCES[source].domain} is used "
                   "(correct the store's meta/info.json)", flush=True)
@@ -684,13 +685,14 @@ class V2Frames:
         docs/pilots/2026-12-24-ivy-labels.md): they would teach V that a finished task is a failure, so they
         leave, always. The list names a rollout by its session and policy label, so it holds after a
         repack."""
-        if self.source != "roboarena_fail":
+        if self.source not in ("roboarena_fail", "roboarena_paired"):
             return et
         with open(ROBOARENA_DONE, newline="") as f:
             done = {(r["session"], r["policy_label"]) for r in csv.DictReader(f)}
         key = lambda t: (list(zip(t["session"].to_pylist(), t["policy_label"].to_pylist()))
                          if {"session", "policy_label"} <= set(t.column_names) else [None] * len(t))
-        lost = len(done - set(key(all_eps)))
+        # roboarena_paired never packed them (paired.py), so there is nothing to miss
+        lost = len(done - set(key(all_eps))) if self.source == "roboarena_fail" else 0
         if lost:
             self.quality_problems.append(f"{self.source}: {lost} of the {len(done)} rollouts in {ROBOARENA_DONE.name} are "
                                          "not in the store (they could not be left out)")

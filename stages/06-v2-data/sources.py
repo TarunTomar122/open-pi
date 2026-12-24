@@ -110,8 +110,8 @@ class Source:
     redistribute: bool = True
     attribution: str = ""
     # The value-loss domain (v2.OutcomeBalance), written to the store's info.json: "real" (failures weighted
-    # up to 40% of the value weight), "sim" (50%), "soar_paired" (SOAR's half wins, half failures: 50%, on its
-    # own, since the weight that lifts the rare failures of "real" would turn its wins down).
+    # up to 40% of the value weight), "sim" (50%), "<x>_paired" (SOAR's, RoboArena's and
+    # RoboColosseum's half wins, half failures: 50%, each on its own, since the weight that lifts the rare failures of "real" would turn its wins down).
     domain: str = "real"
     # The video targets' offsets in seconds when they are this source's own (human hands move faster than
     # robots); empty: the run's (OPI_V2_VIDEO_SECONDS). As many targets as the run has.
@@ -254,6 +254,32 @@ SOURCES["sim_practice"] = Source(
 TAGS["sim_practice"] = "widowx"
 if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["sim_practice"] = "widowx"
+
+
+# Policy rollouts in pairs (paired.py): a win and a failure of the same scene, first of the same start and task.
+# Value expert only (kind "paired": the loader marks every sample value_only), each a balance domain of its own
+# at 50/50, ranked within itself (family). They borrow the statistics of the demonstrations on the same robot,
+# so V cannot tell them apart by scaling.
+ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION = "RoboColosseum/RoboColosseum-25K", "92ce78c1e34068547a8a7759736671081373316b"
+ROBOCOLOSSEUM_ATTRIBUTION = (
+    "RoboColosseum 25K (Nguyen, Wang et al., 'RoboColosseum: Evaluating Physical Intelligence at Scale In-The-Wild', "
+    "arXiv 2611.02497), Apache-2.0, open track. Only trials of open-weight robot policies (model_kind vla); evaluator "
+    "ids, notes, sites and times are dropped, scene labels replaced by numbers.")
+EMBODIMENTS.setdefault("yam_bimanual", 9)             # defined with the YAM sources; the same number
+SOURCES["robocolosseum_franka"] = Source(
+    "robocolosseum_franka", "paired", ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION, "Apache-2.0", "franka_droid",
+    "observation.images.left_image", 15, 3, 8, "delta_eef", 0.0, role="value", stats_from="droid",
+    attribution=ROBOCOLOSSEUM_ATTRIBUTION, domain="robocolosseum_franka_paired")
+SOURCES["robocolosseum_yam"] = Source(
+    "robocolosseum_yam", "paired", ROBOCOLOSSEUM_REPO, ROBOCOLOSSEUM_REVISION, "Apache-2.0", "yam_bimanual",
+    "observation.images.head_image", 30, 6, 8, "joint_abs", 0.0, role="value", stats_from="yam_molmoact",
+    attribution=ROBOCOLOSSEUM_ATTRIBUTION, domain="robocolosseum_yam_paired")
+SOURCES["roboarena_paired"] = Source(
+    "roboarena_paired", "paired", SOURCES["roboarena_fail"].repo, SOURCES["roboarena_fail"].revision, ROBOARENA_LICENCE,
+    "franka_droid", "video_left", 15, 3, 8, "delta_eef", 0.0, role="value", stats_from="droid",
+    attribution=ROBOARENA_ATTRIBUTION, domain="roboarena_paired")
+TAGS.update(robocolosseum_franka="franka", robocolosseum_yam="yam", roboarena_paired="franka")
+SPLIT_TAGS.update(robocolosseum_franka="franka_droid", robocolosseum_yam="yam_molmoact", roboarena_paired="franka_droid")
 
 
 # Bridge's teleoperated train episodes that have no instruction of their own, with one written by a vision
