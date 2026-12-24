@@ -113,7 +113,7 @@ $PY code/reason_v2.py build --sources droid,fractal --run off                   
 $PY code/reason_v2.py sheet --sources droid,fractal --run off --chains 5 --out sheet-off
 ```
 
-The remaining 3,000 chains come from five packed sets (source names as in `datasets/v2/`):
+The last 2,915 chains come from five packed sets (source names as in `datasets/v2/`):
 - **2,000 Franka chains, the long-horizon slice.**
   - `hydra`: all 570 Stanford Hydra episodes (41 to 125 s).
   - `fmb`: 1,000 FMB episodes. The pack keeps only the multi-stage ones, 4,563 of them, so the pick is round-robin over its 15 objects.
@@ -130,8 +130,11 @@ The remaining 3,000 chains come from five packed sets (source names as in `datas
 for s in hydra fmb molmoact_household molmoact_tabletop armnetbench; do nice -n 19 taskset -c 10,11 $PY code/reason_v2.py chains --source $s; done
 (ulimit -n 4096; nohup nice -n 19 taskset -c 10,11 $PY code/reason_v2.py label --sources hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench \
     --run off --workers 40 > label-off-more.log 2>&1 < /dev/null &)
+# when it ends, the same label command with --retry-failed gives failed chains a fresh set of tries
 $PY code/reason_v2.py build --sources hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench --run off
 ```
+
+The run of 24 December labelled 2,900 of the 2,915 chains (559 Hydra, 1,000 FMB, 309 and 117 MolmoAct, 915 ArmnetBench) after two retry passes; the [pilot report](../../../docs/pilots/2026-12-23-reasoning-v2-pilot.md) has the numbers.
 
 In training, Hydra, FMB and the two MolmoAct sets share Franka's 10% of the reasoning draws in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
 
