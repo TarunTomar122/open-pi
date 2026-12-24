@@ -472,7 +472,8 @@ def test_wrist_run():
     two = [r for r in two if "fast" in r.get("loss", {})]
     assert len(one) == len(two) == 4, (len(one), len(two))
     for r1, r2 in zip(one, two):
-        for k in ("fast", "vit", "value", "text"):
+        assert ("text" in r1["loss"]) == ("text" in r2["loss"]) == (r1["step"] % 4 == 0)      # --text-ratio 0.25
+        for k in ("fast", "vit", "value", *(["text"] if "text" in r1["loss"] else [])):
             assert abs(r1["loss"][k] - r2["loss"][k]) <= 2e-4, (r1["step"], k, r1["loss"], r2["loss"])
     return dict(step4_one=one[-1]["loss"], step4_two=two[-1]["loss"])
 
@@ -552,7 +553,8 @@ def test_video_all():
     assert [r["video_share"] for r in one] == [r["video_share"] for r in two], ([r["video_share"] for r in one],
                                                                              [r["video_share"] for r in two])
     for r1, r2 in zip(one, two):
-        for k in ("fast", "vit", "value", "text"):
+        assert ("text" in r1["loss"]) == ("text" in r2["loss"]) == (r1["step"] % 4 == 0)      # --text-ratio 0.25
+        for k in ("fast", "vit", "value", *(["text"] if "text" in r1["loss"] else [])):
             assert abs(r1["loss"][k] - r2["loss"][k]) <= 2e-4, (r1["step"], k, r1["loss"], r2["loss"])
     assert any("video" in r["loss"] for r in two)
     m1, m2 = metrics(ids[0]), metrics(ids[1])

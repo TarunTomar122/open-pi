@@ -165,9 +165,9 @@ import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 import multigpu as MG  # noqa: E402
 from batches import (ImageAug, Numbered, RankSlice, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
-                     load_text_table, make_prompter, regroup_by_length, robot_example, to_device)
+                     make_prompter, regroup_by_length, require_text_table, robot_example, to_device)
 from common import Paths, n_cpus  # noqa: E402
-from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights  # noqa: E402
+from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights, pool_sets  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
 
 sys.path.insert(0, str(V.REPO / "tools"))
@@ -226,11 +226,13 @@ DEFAULTS = {
 # clips, the evaluation EMA, the instruction-conditioned ViT head, the crop) with every v2 piece on.
 # The last 12% of the steps are a cool-down (24 Dec): the rates fall to a tenth while the robot draws keep
 # the same shares per robot with fewer failures and more reasoning and wrist views (V2.md, section 5e).
+# One image-text example for every 4 robot samples (--text-ratio 0.25: a batch on every 4th step) from the mix
+# with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
 # The quality token stays at q = 0 until step 3,000, so the value expert has 3,000 steps to settle
 # before q means anything (the LM reaches its full rate at step 500).
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
-                  "2b": dict(DEFAULTS["pi1"]["2b"], history=5, history_tokens=16, reasoning=1, value=1, quality=1,
-                             act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12)}
+                  "2b": dict(DEFAULTS["pi1"]["2b"], text_ratio=0.25, text_every=None, mix="2b-v2", history=5,
+                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
 # recipe: the run is as before.
@@ -784,6 +786,9 @@ def parse_args(argv=None):
     ap.add_argument("--d7-glob", default=D7_GLOB, help="extra Bridge grounding shards under derived/imagetext ('' = none)")
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--micro-batch", type=int, default=64, help="robot examples per forward pass")
+    ap.add_argument("--text-ratio", type=float, default=None,
+                    help="2b: image-text examples per robot sample, by leaving out whole image-text batches: 0.25 is one "
+                         "batch every 4 steps. It sets --text-every, so give one or the other (0.25 with --recipe v2)")
     ap.add_argument("--text-batch", type=int, default=0, help="image-text examples per text step (default --batch)")
     ap.add_argument("--text-micro-batch", type=int, default=0, help="default --micro-batch")
     ap.add_argument("--text-max-len", type=int, default=None,
@@ -1014,8 +1019,11 @@ def parse_args(argv=None):
             a.init = "none"
     if a.cooldown_frac is not None and a.decay_frac is None:
         a.decay_frac = a.cooldown_frac
+    if a.text_ratio is not None and (a.text_every is not None or a.stage != "2b"):
+        ap.error("--text-ratio sets --text-every: give one of them" if a.stage == "2b" else "--text-ratio belongs to stage 2b")
+    given_every = a.text_every is not None
     for k, v in DEFAULTS[a.recipe][a.stage].items():
-        if getattr(a, k) is None:
+        if getattr(a, k) is None and not (k == "text_ratio" and given_every) and not (k == "text_every" and a.text_ratio is not None):
             setattr(a, k, v)
     a.cooldown_frac = a.cooldown_frac or 0.0
     if not 0.0 <= a.cooldown_frac < 1.0 or not 0.0 <= a.cooldown_wrist_dropout < 1.0:
@@ -1069,6 +1077,14 @@ def parse_args(argv=None):
     if a.high_text_weight:
         a.text_weight = 0.3
     a.text_batch = a.text_batch or a.batch
+    if a.text_ratio is not None:
+        every = a.text_batch / (a.batch * a.text_ratio) if a.text_ratio > 0 else 0
+        a.text_every = round(every)
+        if a.text_every < 1 or abs(every - a.text_every) > 1e-6 * every:
+            ap.error(f"--text-ratio {a.text_ratio:g} with batches of {a.batch} robot and {a.text_batch} image-text samples is an "
+                     f"image-text batch every {every:g} steps, which must be a whole number (1, 0.5, 0.25, 0.2, ...)")
+    if a.text_every < 1:
+        ap.error("--text-every must be at least 1")
     # Crop and colour jitter on the robot training frames: 2b only, and not in the overfitting check.
     a.image_aug = a.stage == "2b" and not a.no_image_aug and not a.overfit
     a.text_micro_batch = a.text_micro_batch or a.micro_batch
@@ -1195,10 +1211,49 @@ def settle_latent_stats(a, src, vsrc, on, enc_id, was_args=None):
     return own
 
 
+def text_steps(step: int, every: int) -> int:
+    """How many of a run's first `step` steps have an image-text batch: every `every`-th one, the last of each group."""
+    return step // every
+
+
+def text_records(a, root):
+    """The training image-text records of the run's mix, with the sets of the grounding pool it draws on. A missing set
+    stops the run (with --smoke, whose made-up data has none, it warns)."""
+    pool = pool_sets(a.mix)
+    try:
+        return ImageTextRecords("train", root=root, d7_glob=a.d7_glob or None, pool=pool)
+    except FileNotFoundError as e:
+        if not pool or not str(e).startswith("the image-text mix needs"):
+            raise
+        if not a.smoke:
+            raise SystemExit(f"--mix {a.mix}: {e}")
+        print(f"WARNING --mix {a.mix}: {e}; without it here (--smoke)", flush=True)
+    return ImageTextRecords("train", root=root, d7_glob=a.d7_glob or None)
+
+
 def cooldown_start(a) -> int | None:
     """The first step (0-based) of the cool-down phase (Schedule.cooldown's rounding), or None without one
     (an overfitting check keeps its fixed samples)."""
     return int(round(a.steps * (1 - a.cooldown_frac))) if a.cooldown_frac > 0 and a.steps and not a.overfit else None
+
+
+def vit_text_report(*mixes) -> str:
+    """For --vit-head-text: which sources of the robot mixes give the ViT head their instruction's cached embedding, and
+    their share of the draws. SystemExit if Bridge is in a mix without its embeddings: the loader dropped them."""
+    lines = []
+    for mix in mixes:
+        names, sets = getattr(mix, "names", ["bridge"]), getattr(mix, "sets", [mix])
+        has = [n for n, s in zip(names, sets) if getattr(getattr(s, "base", s), "text", None) is not None]
+        lost = [n for n in names if n.split("+")[0] == "bridge" and n not in has]
+        if lost:
+            raise SystemExit(f"--vit-head-text: {', '.join(lost)} came from the loader without the cached instruction embeddings "
+                             "(meta/text_siglip2_base.npy), so the ViT head would train on its null vector there. Hand them to "
+                             "the source as v2_frames.build_mix does, or pass --no-vit-head-text")
+        share = getattr(mix, "share", {"bridge": 1.0})
+        rest = [n for n in names if n not in has]
+        lines.append(f"cached embeddings on {', '.join(has) or 'no source'} ({100 * sum(share[n] for n in has):.1f}% of the draws)"
+                     + (f", the null vector on the {len(rest)} other sources, which have none" if rest else ""))
+    return "ViT head instruction: " + lines[0]
 
 
 def check_resume_args(a, was_args):
@@ -1428,9 +1483,9 @@ def train(a, dist):
         fit_info = json.loads((folder / "fit.json").read_text())
         print(f"FAST: {folder.name}, round trip on validation chunks: {json.dumps(fit_info['check'])}", flush=True)
         codes_dir = None if a.fast_codes == "none" else Path(a.fast_codes or FC.default_dir(paths, folder))
-    text_recs = ImageTextRecords("train", root=it_root, d7_glob=a.d7_glob or None)
+    text_recs = text_records(a, it_root)
     print(f"image-text records: {len(text_recs)} (Bridge boxes checked by a second detector: {text_recs.bridge_verified}; "
-          f"extra D7 shards: {len(text_recs.d7_files)})", flush=True)
+          f"extra D7 shards: {len(text_recs.d7_files)}; grounding pool shards: {len(text_recs.pool_files)})", flush=True)
     print(f"image-text mix {a.mix}: {json.dumps(mix_counts(text_recs, a.mix))}", flush=True)
     text_ds = TextSamples(text_recs, prompter, a.text_max_len, seed=a.seed, shuffle_turns=not a.overfit)
     if a.stage == "2a" and not a.steps:
@@ -1444,7 +1499,7 @@ def train(a, dist):
     else:
         w = mix_weights(text_recs, a.mix)
         text_inner = lambda start: ResumableWeighted(w, a.seed, start)
-    text_steps_done = step // a.text_every
+    text_steps_done = text_steps(step, a.text_every)
     tpos = text_steps_done * a.text_batch
     text_loader = loader(text_ds, RankSlice(Numbered(text_inner(tpos), tpos), a.text_batch, dist.rank, dist.world),
                          a.text_micro_batch, workers, device)
@@ -1460,16 +1515,13 @@ def train(a, dist):
         tf_ = BridgeFrames("train", root=a.data_root)
         train_codes = FC.load_checked(codes_dir, tf_, fast, "train", seed=a.seed) if codes_dir and a.v2_data == "bridge" else None
         # The ViT head's instruction (--vit-head-text): Bridge frames get the cached SigLIP 2 text
-        # embedding as in v1; a v2 loader gives its own optional text_emb / has_text, and any robot
-        # sample without one gets the head's null vector (v2.collate).
-        text_table = load_text_table(paths) if a.vit_head_text and a.v2_data == "bridge" else None
-        if a.vit_head_text:
-            print("ViT head instruction: " + (f"{len(text_table):,} cached text embeddings for Bridge; text dropout "
-                                              f"{a.vit_text_dropout:g} in training" if text_table is not None else
-                                              "no cached Bridge text embeddings here (stage 0, P7) or a v2 loader; "
-                                              "samples without text_emb get the null vector"), flush=True)
+        # embedding as in v1, here or in the v2 loader (v2_frames.build_mix); a missing cache stops the run.
+        # The other sources have no such cache: their samples get the head's null vector (v2.collate).
+        text_table = require_text_table(tf_, a.smoke) if a.vit_head_text and a.v2_data == "bridge" else None
         src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, cache, text=text_table)
         vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, cache, text=text_table)
+        if a.vit_head_text:
+            print(vit_text_report(src, vsrc) + f"; text dropout {a.vit_text_dropout:g} in training", flush=True)
         if hasattr(src, "quality_problems"):
             # The v2 loader's quality filters must all be on (load_options.py): stop here if one is off or
             # its file is missing. OPI_V2_RESEARCH_UNFILTERED=1 (research only) prints a loud warning instead.
@@ -1578,20 +1630,12 @@ def train(a, dist):
             have = np.flatnonzero(np.isin(train_frames.ep, cache.episodes("train")))
             pool = have[np.array(fixed_subset(len(have), a.overfit, a.seed))]
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
-        text_table = load_text_table(paths) if a.vit_head_text else None
-        text_kw = dict(text=text_table, text_seed=a.seed)
+        text_table = require_text_table(train_frames, a.smoke) if a.vit_head_text else None
         if a.vit_head_text:
-            if text_table is None:
-                print("WARNING: no instruction text embeddings (stage 0, P7: meta/text_siglip2_base.npy); the ViT head "
-                      "gets its null vector for every frame", flush=True)
-            else:
-                eps_u, first = np.unique(train_frames.ep, return_index=True)
-                row = np.array([train_frames.text_row.get(train_frames.episode_instruction[int(e)], -1) for e in eps_u])
-                ok = (row >= 0) & (row < len(text_table))
-                share = float(np.repeat(ok, np.diff(np.r_[first, len(train_frames.ep)])).mean())
-                print(f"ViT head instruction: {len(text_table):,} cached text embeddings; {share:.2%} of the training "
-                      f"frames have one (the rest get the null vector); text dropout {a.vit_text_dropout:g} in training",
-                      flush=True)
+            require_text_table(val_frames, a.smoke)
+            print(f"ViT head instruction: {len(text_table):,} cached text embeddings; text dropout {a.vit_text_dropout:g} in "
+                  "training", flush=True)
+        text_kw = dict(text=text_table, text_seed=a.seed)
         train_codes = FC.load_checked(codes_dir, train_frames, fast, "train", seed=a.seed) if codes_dir else None
         # Numbered: each draw carries its number, which seeds its crop and colour jitter, so a resumed
         # run sees the same pictures.
@@ -1888,7 +1932,7 @@ def train(a, dist):
             for g in opt.param_groups:
                 g["lr"] = sched.lr(g["name"], step)
             opt.zero_grad(set_to_none=True)
-            text_step = (step + 1) % a.text_every == 0
+            text_step = text_steps(step + 1, a.text_every) > text_steps(step, a.text_every)
             losses_now = {}
             if a.stage == "2b":
                 if cool_at is not None and step >= cool_at and not cooling:

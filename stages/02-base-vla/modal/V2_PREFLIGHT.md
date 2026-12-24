@@ -56,7 +56,17 @@ At 7.3 s a step with the EMA on the GPUs, and 97% of the time training (restarts
 | fineart | 5.50% | 7,602,773 | 0.3 |
 | yam_abc | 7.50% | 14,836,742 | 0.2 |
 
-The image-text stream (256 a step at weight 0.1) would see bridge_grounding 7.4 times, captions 25, robot_grounding 42, vqa 48 and spatial_small **about 220 times** (28,397 records at 15%). That last one is worth a look before launch.
+The image-text stream was 256 examples on every step, at weight 0.1. The recipe now takes an image-text batch on every 4th step (`--text-ratio 0.25`) and draws it with the `2b-v2` mix, whose spatial bucket adds RefSpatial's 2D part to VSR and CLEVR. Passes over 161,000 steps (`v2_imagetext_pool.py::passes`, counted on the full data):
+
+| Bucket | Share | Records before | Passes before | Records now | Passes now |
+|---|---|---|---|---|---|
+| bridge_grounding | 40% | 2,219,701 | 7.4 | 2,219,701 | 1.9 |
+| robot_grounding | 20% | 196,349 | 42.0 | 196,349 | 10.5 |
+| spatial (small before, large now) | 15% | 28,397 | **217.7** | 483,790 | **3.2** |
+| vqa | 13% | 112,426 | 47.7 | 112,426 | 11.9 |
+| captions | 12% | 199,829 | 24.7 | 199,829 | 6.2 |
+
+With the ratio alone, the small spatial bucket would still be seen 54 times. The speeds and the memory above were measured with image-text on every step; steps without it are shorter, so 161,000 steps is now a low estimate. The loss weight is still 0.1 on the steps that have image-text, so its pull over the run is about a quarter of what it was.
 
 ## Serving on 1 x H100
 
@@ -107,6 +117,7 @@ The subtask cost about 28 ms a token (11.7 s for 400 tokens, minus the chunk). I
 - The runs here were measured before the value-only sets lost the spike rule (merged afterwards). That change alters the loader code and the filter lists, so the stored mix cache and read pack on the runs volume (`v2-preflight/mix-cache`, `v2-preflight/reads`) no longer match and must be made again (`::loader --local`, then `::pack`).
 - `--action-latent` and a chunk of 16 change the loader's arguments, so the mix cache is rebuilt once (7 to 10 minutes on CPU), and the staged reads must be made again with the A/B's own flags and `--steps`.
 - No quality path below step 3,000.
-- Bridge's cached ViT text embeddings are not on the volume, so its samples get the null vector in the ViT head.
+- **Bridge's samples had the null vector in the ViT head during these runs, and that is fixed.** The cached instruction embeddings were on the volume all along (`datasets/bridge_jpeg/meta/text_siglip2_base.npy` and `.parquet`: 19,460 rows, every Bridge episode with an instruction covered). `train.py` read them only for `--v2-data bridge`, and the v2 loader never passed them on. It does now, and `train.py` stops when they are missing. The other sources have no such cache and still get the null vector.
+- The image-text change needs `derived/grounding` (RefSpatial's 2D part, 12.9 GB) in the data root. It is on the data volume (`v2_imagetext_pool.py::pull`). The reads must be packed again, as the image-text draws are others.
 - The v2 branch's sim_client has no `--ensemble` option yet (ensemble.py is now on the branch).
 - The value expert scores every chunk even with best-of-1 (55 ms of the 448).

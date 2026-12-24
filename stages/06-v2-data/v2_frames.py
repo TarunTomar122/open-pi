@@ -1816,6 +1816,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     as REASON_MIX says, each out of its source's own share (with_reasoning); the plain sources then carry no
     reasoning. An $OPI_V2_MIX that names a "+reason" view is used as given.
 
+    With args.vit_head_text, Bridge's samples carry the cached embedding of their instruction for the ViT head
+    (batches.require_text_table: a missing cache stops the run). The other sources have no such cache.
+
     A weighted source that is not here (no store, or no loader for it in this checkout) is left out with a loud
     warning, and its share goes to its own group first (regroup)."""
     root = Path(root) if root is not None else store_root(args)
@@ -1835,10 +1838,16 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
                               future=tuple(int(round(5 * x)) for x in opts.video_seconds))
+        text = None
+        if getattr(args, "vit_head_text", False):
+            from batches import require_text_table
+            text = require_text_table(frames, smoke=getattr(args, "smoke", False))
         bfast = RobotFast(fast, "widowx") if is_multi(fast) and "widowx" in fast.manifest.get("robots", {}) else (
             None if is_multi(fast) else fast)
         sources["bridge"] = W.BridgeV2Source(frames, bfast, augment=augment if split == "train" else None,
-                                             reasoning=None, latents=latents, video_past_end=opts.video_past_end)
+                                             reasoning=None, latents=latents, video_past_end=opts.video_past_end,
+                                             text=text, text_seed=getattr(args, "seed", 0),
+                                             text_dropout=getattr(args, "vit_text_dropout", 0.0) if split == "train" else 0.0)
         if opts.idle > 0:
             sources["bridge"] = ThinnedBridge(sources["bridge"], opts.idle)
             print(f"bridge ({split}): {100 * sources['bridge'].still_share:.1f}% of rows start a near-still chunk with no "

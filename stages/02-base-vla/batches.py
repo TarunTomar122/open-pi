@@ -259,6 +259,28 @@ def load_text_table(paths):
     return t
 
 
+def require_text_table(frames, smoke=False):
+    """load_text_table for a run whose ViT head reads the instruction (--vit-head-text): SystemExit when the
+    cache is missing, or when an instruction of these Bridge frames has no row in it. Without this such frames
+    would train the head on its null vector and nothing would say so. smoke: the made-up data leaves one
+    instruction out on purpose, so missing rows only warn."""
+    meta = frames.paths.store_meta
+    fix = ("Copy text_siglip2_base.npy and text_siglip2_base.parquet there, or build them with stages/00-set-the-table/data/"
+           "p7_text.py (a CPU is enough), or train without them (--no-vit-head-text)")
+    table = load_text_table(frames.paths)
+    if table is None:
+        raise SystemExit(f"--vit-head-text: Bridge needs its cached instruction embeddings and {meta} does not have them "
+                         f"(text_siglip2_base.npy and .parquet). {fix}")
+    texts = sorted(set(frames.episode_instruction.values()))
+    none = [t for t in texts if not 0 <= frames.text_row.get(t, -1) < len(table)]
+    if none:
+        msg = f"--vit-head-text: {len(none):,} of Bridge's {len(texts):,} instructions have no cached embedding in {meta}, e.g. {none[0]!r}"
+        if not smoke:
+            raise SystemExit(f"{msg}. {fix}")
+        print(f"WARNING {msg}; their frames get the null vector (--smoke)", flush=True)
+    return table
+
+
 class RobotSamples(Dataset):
     """BridgeFrames samples as robot examples. fast: a fast_tokens.Fast, or None (no FAST tokens).
     codes: the precomputed FAST codes of these frames (fast_codes.FastCodes), used instead of

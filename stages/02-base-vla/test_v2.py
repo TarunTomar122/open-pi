@@ -66,6 +66,10 @@ Tests:
                   batch with robot rows; train.py with them in the mix
   action latent   (V2.md, section 5g) the actions read the clean current-frame latent and nothing noisy
                   or future, bit for bit; which samples have one; the policy server without the denoiser
+  image-text      (24 Dec) --text-ratio, the 2b-v2 mix with the grounding pool, and v2_stage_reads' draws
+                  against the steps that take a batch; a missing pool set stops the run
+  ViT head text   the v2 loader's Bridge samples carry their cached instruction embedding; train.py stops
+                  when the cache is missing, incomplete or dropped by the loader
   counts          parameter counts at full size (meta build) and the step-cost estimate
 """
 from __future__ import annotations
@@ -1126,7 +1130,7 @@ def test_v2_old_behaviour():
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
-               "--cooldown-frac", "0", "--action-latent", "0"]
+               "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -2191,9 +2195,9 @@ def test_wrist_off_identical():
         subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
-        out = {}
-        for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0"]),
-                                   ("on", HERE, ["--wrist", "1", "--action-latent", "0"])):
+        out, text = {}, ["--text-every", "1", "--mix", "2b"]      # the image-text stream of that code
+        for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
+                                   ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
             o, page = tmp / "out" / rid, tmp / "page"
             txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
@@ -3073,6 +3077,164 @@ def test_serve_action_latent():
 
 
 # ---------- sizes ----------
+# ---------- the image-text stream (V2.md, section 2) ----------
+def _refused(fn, *words):
+    """fn() must stop with SystemExit (or an argparse error) that names every word."""
+    import contextlib
+    import io
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            fn()
+    except SystemExit as e:
+        text = err.getvalue() + str(e)
+        assert all(w in text for w in words), text[-1500:]
+        return text
+    raise AssertionError(f"not refused: {words}")
+
+
+def test_image_text_ratio():
+    """--text-ratio (0.25 under --recipe v2) and the 2b-v2 mix, on the made-up records plus a made-up pool set: the
+    steps that take a batch, a resume's place in the stream, v2_stage_reads.text_draws, the shares, the refusals."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+    import imagetext_loader as IT
+    import train as T
+    sys.path.insert(0, str(HERE / "modal"))
+    import v2_stage_reads as R
+    v2 = ["--stage", "2b", "--recipe", "v2"]
+    got = lambda *x: (lambda a: (a.text_every, a.mix))(T.parse_args([*x]))
+    assert got(*v2) == (4, "2b-v2") and T.parse_args(v2).text_ratio == 0.25
+    assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
+    assert got(*v2, "--text-every", "3")[0] == 3 and got(*v2, "--text-batch", "128", "--text-ratio", "0.25")[0] == 2
+    assert got("--stage", "2b") == (1, "2b") and got("--stage", "2a", "--recipe", "v2") == (1, "2a")
+    for bad in ("0.3", "0", "-1", "2"):
+        _refused(lambda: T.parse_args([*v2, "--text-ratio", bad]), "whole number")
+    _refused(lambda: T.parse_args([*v2, "--text-ratio", "0.5", "--text-every", "2"]), "give one of them")
+    _refused(lambda: T.parse_args(["--stage", "2a", "--text-ratio", "0.5"]), "belongs to stage 2b")
+
+    tmp = Path(tempfile.mkdtemp(prefix="opi-pool-"))
+    try:
+        (tmp / "derived").mkdir()
+        (tmp / "derived" / "imagetext").symlink_to(DATA / "derived" / "imagetext")
+        a = T.parse_args([*v2, "--batch", "8", "--micro-batch", "4", "--data-root", str(tmp)])
+        _refused(lambda: T.text_records(a, tmp), "refspatial2d", "--mix 2b")
+        rec = tmp / IT.POOL_RECORDS
+        rec.mkdir(parents=True)
+        t = pq.read_table(DATA / "derived" / "imagetext" / "index.parquet")
+        t = t.filter(pc.equal(t["split"], "train")).slice(0, 60)
+        put = lambda c, v: t.set_column(t.schema.get_field_index(c), c, pa.array(v))
+        for c, v in (("id", [f"pool-{i}" for i in range(60)]), ("source", ["refspatial2d"] * 60), ("group", ["C"] * 60),
+                     ("split", ["train"] * 55 + ["heldout"] * 5)):
+            t = put(c, v)
+        t = t.append_column("image_key", pa.array(["k"] * 60))           # the pool's records have more columns
+        pq.write_table(t, rec / "refspatial2d-000.parquet")
+        recs = T.text_records(a, tmp)
+        plain = IT.ImageTextRecords("train", root=tmp)
+        assert len(recs) == len(plain) + 55 and recs[len(recs) - 1]["image"].shape == (256, 256, 3)
+        n = IT.mix_counts(recs, a.mix)
+        small = IT.mix_counts(plain, "2b")["spatial_small"]["records"]
+        assert n["spatial_large"]["records"] == small + 55 and n["spatial_large"]["share"] == IT.MIXES["2b-v2"]["spatial_large"]
+        assert not (IT.mix_weights(recs, "2b") > 0)[recs.source == "refspatial2d"].any()       # v1's mix is as it was
+        pq.write_table(put("source", ["gqa"] * 60), rec / "refspatial2d-001.parquet")
+        try:
+            T.text_records(a, tmp)
+            raise RuntimeError("a wrong set was taken")
+        except ValueError as e:
+            assert "expected only refspatial2d" in str(e)
+
+        # train.py's stream, run straight and resumed at every step, against the staged draws
+        w = IT.mix_weights(recs, a.mix)
+        def stream(at):
+            pos = T.text_steps(at, a.text_every) * a.text_batch
+            return iter(T.Numbered(T.ResumableWeighted(w, a.seed, pos), pos))
+        def used(at, to):
+            it, out = stream(at), []
+            for s_ in range(at, to):
+                if T.text_steps(s_ + 1, a.text_every) > T.text_steps(s_, a.text_every):
+                    out.append([next(it) for _ in range(a.text_batch)])
+            return out
+        whole = used(0, 21)
+        assert len(whole) == 5
+        for cut in range(22):
+            assert used(0, cut) + used(cut, 21) == whole, cut
+        flat = [x for b in whole for x in b]
+        assert R.text_draws(recs, a, 21) == flat and R.text_draws(recs, a, 21, 3)[:len(flat)] == flat
+        assert len(R.text_draws(recs, a, 21, 3)) == (5 + 3) * a.text_batch
+        return dict(shares={k: v["share"] for k, v in n.items()})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_vit_text_required():
+    """--vit-head-text on Bridge: the v2 loader's samples carry the cached instruction embedding (plain, thinned and
+    the same row's), and train.py stops when the cache is missing, lacks an instruction, or was dropped by the loader."""
+    import types
+    import train as T
+    from batches import require_text_table
+    from loader import BridgeFrames
+    smoke_data.make_v2_root(DATA)
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import v2_frames as F
+    keep = {k: os.environ.get(k) for k in ("OPI_V2_LABELS", *NO_FILTERS)}
+    os.environ.update(NO_FILTERS, OPI_V2_LABELS="off")
+    tmp = Path(tempfile.mkdtemp(prefix="opi-vittext-"))
+    try:
+        a = types.SimpleNamespace(data_root=str(DATA), video_all=0, reasoning=0, seed=3, smoke=True, vit_head_text=True,
+                                  vit_text_dropout=0.5)
+        table = np.load(DATA / "datasets" / "bridge_jpeg" / "meta" / "text_siglip2_base.npy")
+        for idle in ("off", "4"):
+            os.environ["OPI_V2_IDLE"] = idle
+            mix = F.build_mix("train", a, weights=F.DEFAULT_MIX)
+            b = mix.sets[mix.names.index("bridge")]
+            seen = {True: 0, False: 0}
+            for k in range(len(b)):
+                s = b.get(k)
+                row = b.f.text_row.get(s["instruction"], -1)
+                assert s["has_text"] == (row >= 0) and np.array_equal(s["text_emb"], table[row] if row >= 0 else 0 * table[0])
+                seen[bool(s["has_text"])] += 1
+            assert seen[True] and seen[False], seen          # the made-up cache leaves one instruction out
+            drops = [b.get(int(np.flatnonzero([b.get(k)["has_text"] for k in range(len(b))])[0]), d)["has_text"] for d in range(200)]
+            assert 60 < sum(drops) < 140
+            line = T.vit_text_report(mix)
+            assert "cached embeddings on bridge (" in line and "null vector on the" in line, line
+        b.base.text = None
+        _refused(lambda: T.vit_text_report(mix), "bridge", "--no-vit-head-text")
+        a.vit_head_text = False
+        assert "text_emb" not in F.build_mix("train", a, weights=F.DEFAULT_MIX).sets[0].get(0)
+        a.vit_head_text = True
+
+        # a root of links to the same data without the cache, then with an incomplete one
+        for d in ("datasets/v2", "datasets/bridge_latents", "derived", "datasets/bridge_jpeg/data", "datasets/bridge_jpeg/frames", "smoke.json"):
+            (tmp / d).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / d).symlink_to(DATA / d)
+        meta = tmp / "datasets" / "bridge_jpeg" / "meta"
+        meta.mkdir()
+        for f in (DATA / "datasets" / "bridge_jpeg" / "meta").iterdir():
+            if not f.name.startswith("text_siglip2_base"):
+                (meta / f.name).symlink_to(f)
+        a.data_root = str(tmp)
+        _refused(lambda: F.build_mix("train", a, weights=F.DEFAULT_MIX), "Bridge needs its cached instruction embeddings", "p7_text.py")
+        env = {**ENV, "PYTHONPATH": str(smoke_data.V2_DATA), "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off",
+               "OPI_V2_RESEARCH_UNFILTERED": "1", **NO_FILTERS}
+        for data in ("bridge", "v2_frames:source"):
+            p = subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
+                                "--v2-data", data, "--run-id", "v2-notext", "--steps", "2", "--data-root", str(tmp), "--out",
+                                str(tmp / "out"), "--page-out", str(tmp / "page"), "--allow-mix-drift"], cwd=V.REPO, env=env,
+                               capture_output=True, text=True)
+            assert p.returncode != 0 and "Bridge needs its cached instruction embeddings" in p.stderr, (data, p.stderr[-2000:])
+        for n in ("npy", "parquet"):
+            (meta / f"text_siglip2_base.{n}").symlink_to(DATA / "datasets" / "bridge_jpeg" / "meta" / f"text_siglip2_base.{n}")
+        frames = BridgeFrames("train", root=tmp)
+        assert require_text_table(frames, smoke=True).shape == table.shape
+        _refused(lambda: require_text_table(frames), "have no cached embedding")
+    finally:
+        for k, v in keep.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_counts():
     full = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32))
     vid = V.video_settings(dict(video=True))
@@ -3099,6 +3261,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
+         test_image_text_ratio, test_vit_text_required,
          test_v1_unchanged]
 
 

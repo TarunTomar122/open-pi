@@ -75,6 +75,14 @@ def _job(args):
     return out
 
 
+def text_draws(recs, a, steps, ahead=0) -> list:
+    """The image-text draws of the first `steps` steps, in train.py's order: only every --text-every-th step takes a
+    batch. ahead: batches more, since the workers read past the last one used."""
+    import train as T
+    text = T.Numbered(T.ResumableWeighted(T.mix_weights(recs, a.mix), a.seed, 0), 0)
+    return list(islice(iter(text), (T.text_steps(steps, a.text_every) + ahead) * a.text_batch))
+
+
 def reads(argv, steps) -> set:
     sys.path.insert(0, str(HERE.parent))
     import fast_refit
@@ -88,7 +96,7 @@ def reads(argv, steps) -> set:
     cache, aug = LatentCache(paths=paths), T.ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio)
     fast = fast_refit.MultiFast(a.fast_dir)
     src, vsrc = (W.make_source(a, s, T.BridgeFrames, fast, None, g, cache) for s, g in (("train", aug), ("val", None)))
-    recs = T.ImageTextRecords("train", root=paths.root, d7_glob=a.d7_glob or None)
+    recs = T.text_records(a, paths.root)
     got = record()
     VF.V2Source._codes = lambda self, *x: None         # only the reads matter
     aug.__class__.__call__ = lambda self, x, draw: x
@@ -112,8 +120,7 @@ def reads(argv, steps) -> set:
     if cool_at < steps:
         streams["cool"] = src.cooldown()
         jobs += parts("cool", order(streams["cool"], cool_at, steps + ahead))
-    text = T.Numbered(T.ResumableWeighted(T.mix_weights(recs, a.mix), a.seed, 0), 0)
-    jobs += parts("text", list(islice(iter(text), (steps + ahead) * a.text_batch)))
+    jobs += parts("text", text_draws(recs, a, steps, ahead))
     _job.streams, _job.got = streams, got
     print(f"PACK {len(jobs) * 256:,} draws to list", flush=True)
     import multiprocessing as mp

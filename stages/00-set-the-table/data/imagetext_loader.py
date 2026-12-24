@@ -18,6 +18,10 @@ from. Buckets a mix leaves out get weight 0.
 Bridge grounding (D7) can come in any number of Parquet shards in the record format: every file
 matching d7_glob (default records/d7/*.parquet under derived/imagetext) is added to the index's
 rows. A record id that is already there is skipped, so a shard may repeat the first 250,000.
+
+A bucket with "pool" also draws on sets of the packed grounding pool, which lie beside derived/imagetext in the
+same record format (derived/grounding/records/<set>-*.parquet). pool_sets(mix) names the sets a mix needs and
+ImageTextRecords(pool=...) loads them; a set that is not there is an error, never a smaller bucket.
 """
 from __future__ import annotations
 
@@ -41,6 +45,8 @@ BUCKETS = {
     "spatial_small": dict(groups=("C",), sources=("vsr", "clevr")),   # R17: VSR and CLEVR
     "spatial_sat": dict(groups=("C",), sources=("sat",)),             # R16: SAT, generic spatial QA on synthetic rooms
     "spatial": dict(groups=("C",)),                                   # all of C (the old mixes)
+    # VSR, CLEVR and RefSpatial's 2D part (points, relations and depth order on 457,694 photos), for long runs
+    "spatial_large": dict(groups=("C",), sources=("vsr", "clevr", "refspatial2d"), pool=("refspatial2d",)),
     "vqa": dict(groups=("D",)),                                       # R13 VQAv2, R17 A-OKVQA and Visual7W
     "captions": dict(groups=("E",)),                                  # R14 Localized Narratives
     "robot_grounding": dict(groups=("F",)),                           # varied robot and simulated scenes (RoboPoint, RefSpatial, LIBERO)
@@ -52,11 +58,16 @@ MIXES = {
     # their share (21 Dec research round; it was vqa 0.30, captions 0.30).
     "2a": dict(bridge_grounding=0.40, vqa=0.12, captions=0.48),
     "2b": dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12),
+    # Run v2's 2b: the 2b shares with the large spatial bucket. VSR and CLEVR alone (28,397 records) would be seen
+    # hundreds of times in a 14-day run.
+    "2b-v2": dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_large=0.15, vqa=0.13, captions=0.12),
     "2a-old": "records",
     "2b-old": dict(bridge_grounding=0.40, visual_genome=0.20, spatial=0.10, vqa=0.15, captions=0.15),
 }
 STAGE_2B_MIX = dict(A=0.40, B=0.20, C=0.10, D=0.15, E=0.15)   # the old 2b shares by group, for group_weights()
 D7_GLOB = "records/d7/*.parquet"
+POOL_RECORDS = "derived/grounding/records"      # under the data root; the image tars are in derived/grounding/images
+POOL_GROUPS = dict(refspatial2d="C")            # the pool's sets that a bucket uses, and their group
 COLUMNS = ["id", "source", "group", "task", "split", "turns", "image_tar", "image_offset", "image_size"]
 
 
@@ -66,6 +77,26 @@ def bucket_mask(rec, bucket: str) -> np.ndarray:
     if "sources" in b:
         m &= np.isin(rec.source, b["sources"])
     return m
+
+
+def pool_sets(mix) -> tuple[str, ...]:
+    """The sets of the grounding pool that a mix (a name in MIXES or a dict) draws on."""
+    mix = MIXES[mix] if isinstance(mix, str) else mix
+    return () if mix == "records" else tuple(sorted({s for b in mix for s in BUCKETS[b].get("pool", ())}))
+
+
+def pool_files(root, sets) -> dict:
+    """{record file: its set} for these sets of the grounding pool; FileNotFoundError if one is not there."""
+    out, missing = {}, []
+    for s in sets:
+        files = sorted((root / POOL_RECORDS).glob(f"{s}-*.parquet"))
+        missing += [] if files else [s]
+        out.update({f: s for f in files})
+    if missing:
+        raise FileNotFoundError(f"the image-text mix needs {', '.join(missing)} of the grounding pool, and {root / POOL_RECORDS} "
+                                "has no such record files. Copy derived/grounding (images and records) there "
+                                "(stages/02-base-vla/modal/v2_imagetext_pool.py), or pick a mix without it (--mix 2b)")
+    return out
 
 
 def mix_weights(rec, mix) -> np.ndarray:
@@ -129,10 +160,10 @@ class ImageTextRecords:
     If p12_verify.py has written records/bridge_verified.parquet, its rows replace the Bridge rows
     of the index (the second detector dropped the box records it could not confirm). The Bridge
     rows of the index differ from bridge.parquet in nothing else, so p12_check.py need not rerun.
-    verified_bridge=False reads the index as it is."""
+    verified_bridge=False reads the index as it is. pool: sets of the grounding pool to add (pool_sets(mix))."""
 
     def __init__(self, split: str = "train", root=None, sources=None, groups=None, tasks=None, index=None,
-                 verified_bridge: bool = True, d7_glob: str | None = D7_GLOB):
+                 verified_bridge: bool = True, d7_glob: str | None = D7_GLOB, pool=()):
         self.paths = paths = Paths(root)
         t = pq.read_table(index or paths.imagetext / "index.parquet")
         verified = paths.imagetext / "records" / "bridge_verified.parquet"
@@ -143,14 +174,18 @@ class ImageTextRecords:
         # Extra Bridge grounding shards (D7): any number of files, added row by row; ids already
         # present are skipped, so the first copy of a record wins.
         self.d7_files = sorted(paths.imagetext.glob(d7_glob)) if d7_glob and index is None else []
-        if self.d7_files:
+        self.pool_files = pool_files(paths.root, pool)
+        if self.d7_files or self.pool_files:
             t = t.select(COLUMNS)          # a shard needs only the columns the loader reads
             seen = set(t["id"].to_pylist())
             parts = [t]
-            for f in self.d7_files:
-                x = pq.read_table(f).select(t.schema.names).cast(t.schema)
-                if set(x["group"].unique().to_pylist()) - {"A"}:
+            for f in [*self.d7_files, *self.pool_files]:
+                x = pq.read_table(f, columns=t.schema.names).select(t.schema.names).cast(t.schema)
+                s = self.pool_files.get(f)
+                if s is None and set(x["group"].unique().to_pylist()) - {"A"}:
                     raise ValueError(f"{f.name}: a D7 shard may hold only group A (Bridge grounding) records")
+                if s is not None and (set(x["group"].unique().to_pylist()) - {POOL_GROUPS[s]} or set(x["source"].unique().to_pylist()) - {s}):
+                    raise ValueError(f"{f.name}: expected only {s} records of group {POOL_GROUPS[s]}")
                 keep = np.array([i not in seen for i in x["id"].to_pylist()], bool)
                 x = x.filter(pa.array(keep))
                 seen.update(x["id"].to_pylist())

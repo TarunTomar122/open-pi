@@ -297,8 +297,8 @@ def cmd_restore(a):
     download(hf, wanted + d7, root)
     # 2. The image tar files those records point to, for the mix's training buckets and every held-out record.
     sys.path.insert(0, str(REPO / "stages" / "00-set-the-table" / "data"))
-    from imagetext_loader import ImageTextRecords, mix_weights
-    train = ImageTextRecords("train", root=root)
+    from imagetext_loader import ImageTextRecords, mix_weights, pool_sets
+    train = ImageTextRecords("train", root=root, pool=pool_sets(a.mix))
     w = mix_weights(train, a.mix)
     codes = set(train.tar_code[w > 0].tolist())
     tars = {train.tar_names[c] for c in codes}

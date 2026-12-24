@@ -61,7 +61,7 @@ def main():
     paths = T.Paths(a.data_root)
     fast = fast_refit.MultiFast(a.fast_dir)
     prompter = T.make_prompter(a.lm, T.V.PROJECTOR_TOKENS[a.projector])
-    recs = T.ImageTextRecords("train", root=paths.root, d7_glob=a.d7_glob or None)
+    recs = T.text_records(a, paths.root)
     print(f"BENCH image-text records after {time.time() - t0:.0f} s, {rss():.1f} GB", flush=True)
     aug = T.ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio)
     cache = LatentCache(paths=paths)
