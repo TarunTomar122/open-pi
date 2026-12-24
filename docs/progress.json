@@ -711,7 +711,7 @@
             "to": 6,
             "cls": "side",
             "title": "Reasoning labels",
-            "sub": "~24k chains · open 397B model",
+            "sub": "~26k chains · open 397B model",
             "detail": {
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
@@ -739,7 +739,7 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "done",
-            "status_note": "14,264 of 15,024 labelled; final checks running",
+            "status_note": "14,264 Bridge and 11,661 multi-robot chains labelled and public",
             "name": "Reasoning dataset"
           },
           {
@@ -848,9 +848,8 @@
       },
       {
         "name": "Multi-robot reasoning chains",
-        "status": "now",
-        "progress": 0.85,
-        "note": "14,264 Bridge chains, plus 4,815 DROID and 3,946 Fractal chains (97% passed our checks) are out and public; 3,000 from FMB, Hydra, MolmoAct and SO-101 are next"
+        "status": "done",
+        "note": "14,264 Bridge chains plus 11,661 from the other robots (4,815 DROID, 3,946 Fractal, 1,000 FMB, 559 Hydra, 426 MolmoAct and 915 SO-101), all public; 99.5% of the last batch passed our checks"
       },
       {
         "name": "Shared action tokenizer and statistics",
