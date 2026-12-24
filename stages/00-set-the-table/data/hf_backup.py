@@ -393,6 +393,13 @@ SETS += [
     v2_wrist("so100_v2", "apache-2.0", "SO-100/101 community sets v2",
              "Community SO-100/101 sets of `HuggingFaceVLA/community_dataset_v2`, each under its own repository's "
              "licence (apache-2.0 for every set we keep); the wrist view only for the sets `so100_wrist.csv` lists."),
+    # packed on Modal; so100_modal.py's `card` writes its card, which lists every set with its licence
+    Set("v2-so100-v3", False, "every kept set states apache-2.0 at its original repository (read again on 24 December 2026)",
+        [Part("datasets/v2/so100_v3", exclude=V2_EXCLUDE)], "apache-2.0",
+        "open-π1: v2 robot store, SO-100/101 community sets, aggregation v3",
+        "The kept sets of `HuggingFaceVLA/community_dataset_v3`, with Ai2's relabels and the wrist sidecar.",
+        f"[`so100_modal.py`]({V2_CODE}/so100_modal.py).", "Each set belongs to its uploader; see the list in the card.",
+        optional=True, own_card=False),
 ]
 BY_NAME = {s.name: s for s in SETS}
 # Files no set holds, on purpose: model weights (on the Hub at pinned revisions), the group-F raw
