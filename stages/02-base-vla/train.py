@@ -1429,6 +1429,12 @@ def train(a, dist):
                                               "samples without text_emb get the null vector"), flush=True)
         src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, cache, text=text_table)
         vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, cache, text=text_table)
+        if hasattr(src, "quality_problems"):
+            # The v2 loader's quality filters must all be on (load_options.py): stop here if one is off or
+            # its file is missing. OPI_V2_RESEARCH_UNFILTERED=1 (research only) prints a loud warning instead.
+            from load_options import check_quality
+            warned = check_quality(src.quality_problems + vsrc.quality_problems)
+            print(warned or "v2 quality filters: all on", flush=True)
         if hasattr(src, "fast_report"):
             # Every behaviour-cloning source needs FAST codes: without them the LM gets no action signal
             # there (the action expert reads it behind a stop-gradient). OPI_V2_ALLOW_NO_FAST=1 only warns.

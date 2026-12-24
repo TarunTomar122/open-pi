@@ -61,6 +61,10 @@ sys.path.insert(0, str(HERE))
 import convert as C  # noqa: E402
 from sources import SOURCES, set_camera, source_step  # noqa: E402
 
+# The test stores have no filter lists or calibration check, and these tests look at every row: the quality
+# filters (on by default) are off here. test_v2_fixes.py tests them.
+for _k in ("OPI_V2_FILTER", "OPI_V2_TRIM", "OPI_V2_IDLE", "OPI_V2_SO100_CALIB", "OPI_V2_SO100_SETS"):
+    os.environ[_k] = "off"
 SAMPLE = Path(os.environ["OPI_V2_SAMPLE"]).expanduser() if os.environ.get("OPI_V2_SAMPLE") else None
 _STORE = {}
 

@@ -89,6 +89,8 @@ DATA = V.REPO / "outputs" / "smoke" / "data"
 OUT = V.REPO / "outputs" / "smoke"
 LM = "qwen3"
 ENV = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
+# The made-up v2 stores have no filter lists: the quality filters (on by default) are off on them.
+NO_FILTERS = {k: "off" for k in ("OPI_V2_FILTER", "OPI_V2_TRIM", "OPI_V2_IDLE", "OPI_V2_SO100_CALIB", "OPI_V2_SO100_SETS")}
 S_ALL = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
                                   pad_mask=1))
 _CACHE = {}
@@ -1127,7 +1129,7 @@ def _v2_loader_mix(video_all=1, split="train", seconds=None):
     smoke_data.make_v2_root(DATA)
     sys.path.insert(0, str(smoke_data.V2_DATA))
     import v2_frames as F
-    env = {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off"}
+    env = {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **NO_FILTERS}
     if seconds:
         env["OPI_V2_VIDEO_SECONDS"] = ",".join(str(x) for x in seconds)
     old = {k: os.environ.get(k) for k in env}
@@ -1248,13 +1250,26 @@ def test_video_all_sources():
 
 def _v2_loader_run(extra, run_id, gpus=1):
     env = {**ENV, "PYTHONPATH": os.pathsep.join(filter(None, [str(smoke_data.V2_DATA), ENV.get("PYTHONPATH")])),
-           "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off"}
+           "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off", "OPI_V2_RESEARCH_UNFILTERED": "1", **NO_FILTERS}
     cmd = [sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
            "--quality-start", "2", "--v2-data", "v2_frames:source", "--run-id", run_id] + \
           (["--gpus", str(gpus)] if gpus > 1 else []) + [str(x) for x in extra]
     p = subprocess.run(cmd, cwd=V.REPO, env=env, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
     return p.stdout
+
+
+def test_filters_refused():
+    """train.py stops at start, naming each one, when the v2 loader's quality filters are off or have no
+    files (load_options.check_quality), whatever else the run asks for."""
+    smoke_data.make_v2_root(DATA)
+    env = {k: v for k, v in ENV.items() if not k.startswith("OPI_V2_")}
+    env.update(PYTHONPATH=str(smoke_data.V2_DATA), OPI_V2_ALLOW_NO_FAST="1", OPI_V2_TRIM="0")
+    p = subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
+                        "--v2-data", "v2_frames:source", "--run-id", "v2-unfiltered", "--steps", "2"], cwd=V.REPO, env=env,
+                       capture_output=True, text=True)
+    assert p.returncode != 0 and "the quality filters are not all on" in p.stderr, p.stderr[-2000:]
+    assert "OPI_V2_TRIM is off" in p.stderr and "droid: no filter list" in p.stderr, p.stderr[-2000:]
 
 
 def test_video_all_run():
@@ -1605,7 +1620,7 @@ def test_latent_stats_per_source():
         # the script and the files
         enc = VE.VideoEncoder("tiny", "cpu")
         assert VE.encoder_id(enc) == "tiny"
-        os.environ["OPI_V2_LABELS"] = "off"
+        os.environ.update(NO_FILTERS, OPI_V2_LABELS="off")
         for n in names:
             path, d = SLS.write_source(n, root, enc, n=96)
             r = VE.read_stats(path)
@@ -1700,7 +1715,8 @@ def test_latent_stats_per_source():
     finally:
         for f in files:
             f.unlink(missing_ok=True)
-        os.environ.pop("OPI_V2_LABELS", None)
+        for k in ("OPI_V2_LABELS", *NO_FILTERS):
+            os.environ.pop(k, None)
 
 
 # ---------- serving run v2 (sim_server.py, sim_client.py; V2.md, section 5d) ----------

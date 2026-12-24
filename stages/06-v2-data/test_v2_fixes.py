@@ -16,6 +16,8 @@ Run from the repo root:
                  short, spike, label, duplicate across community sources), with 2 worker processes;
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
                  told to, and with trims serves the trimmed episode numbered from 0
+  filters on     every quality filter is on by default, and a mix with one off or without its file is
+                 refused (check_quality) unless OPI_V2_RESEARCH_UNFILTERED=1
   frame importance  FrameSkip's scores (frame_importance.py): the four signals on a made-up episode,
                  retention (count, first, last, gripper transitions, the sharpest change), snapping
                  and the uniform map; a scored store read back by the loader (V2Frames, V2Source:
@@ -185,6 +187,84 @@ def opts(**kw) -> LoadOptions:
 
 
 # ---------- task 1: SO-100 calibration ----------
+class clean_env:
+    """No OPI_V2_ variable but the given ones, for the length of the with block."""
+
+    def __init__(self, **env):
+        self.env = env
+
+    def __enter__(self):
+        self.old = {k: v for k, v in os.environ.items() if k.startswith("OPI_V2_")}
+        for k in self.old:
+            os.environ.pop(k)
+        os.environ.update(self.env)
+
+    def __exit__(self, *_):
+        for k in [k for k in os.environ if k.startswith("OPI_V2_")]:
+            os.environ.pop(k)
+        os.environ.update(self.old)
+
+
+def test_filters_on():
+    """Every quality filter is on without any variable, its files found under the data root; build_mix
+    reports each one that is off or without its file, and check_quality stops on any."""
+    import filter_v2
+    import load_options as LO
+    import so100_calib as K
+    from v2_frames import build_mix
+    data = Path(tempfile.mkdtemp(prefix="opi-on-"))
+    root = data / "datasets" / "v2"
+    make_store(root, "droid", [eef_episode(40, still_start=12) for _ in range(3)])
+    make_store(root, "so100_v1", [episode(40, set_name="u/one") for _ in range(3)])
+    lists, calib = data / LO.DEFAULT_FILTER, data / LO.DEFAULT_CALIB
+
+    def mix(**env):
+        buf = io.StringIO()
+        with clean_env(**env), redirect_stdout(buf):
+            m = build_mix("train", root=root, bridge=False, weights={"droid": 0.5, "so100_v1": 0.5})
+        return m, buf.getvalue()
+
+    with clean_env():
+        o = LoadOptions.from_env()
+        assert o.filter_dir and o.trim and o.idle == 1.0 and o.calib and o.so100_unsure == "drop" and o.so100_sets == "ivy"
+        assert not o.switched_off()
+        r = o.resolved(root)
+        assert (r.filter_dir, r.calib) == (str(lists), str(calib))
+    m, log = mix()                                    # on, but nothing has made the files yet
+    text = "\n".join(m.quality_problems)
+    assert "droid: no filter list" in text and "so100_v1: no filter list" in text and "so100_v1: no calibration" in text, text
+    try:
+        LO.check_quality(m.quality_problems, {})
+        raise AssertionError("a run without its filter lists was let through")
+    except SystemExit as e:
+        assert "droid: no filter list" in str(e) and "filter_v2.py" in str(e)
+    for name in ("droid", "so100_v1"):
+        with redirect_stdout(io.StringIO()):
+            filter_v2.write_lists(lists, name, filter_v2.run_source(root / name, 1))
+    json.dump(dict(format=K.FORMAT, slots=[1], sets={"so100_v1/u/one": dict(verdict="keep")}), open(calib, "w"))
+    m, log = mix()
+    assert m.quality_problems == [] and LO.check_quality([], {}) == "", m.quality_problems
+    fr = m.sets[m.names.index("droid")].f
+    assert fr.trims and fr.sample_rows is not None    # the trims and the idle chunks act without a variable
+    for name, value in (("OPI_V2_FILTER", "off"), ("OPI_V2_TRIM", "0"), ("OPI_V2_IDLE", "0"), ("OPI_V2_SO100_CALIB", "off"),
+                        ("OPI_V2_SO100_SETS", "off"), ("OPI_V2_LABELS", "off"), ("OPI_V2_FILTER_IGNORE", "short"),
+                        ("OPI_V2_SO100_UNSURE", "keep")):
+        m, _ = mix(**{name: value})
+        assert len(m.quality_problems) == 1 and name in m.quality_problems[0], (name, m.quality_problems)
+        try:
+            LO.check_quality(m.quality_problems, {})
+            raise AssertionError(f"{name}={value} was let through")
+        except SystemExit:
+            pass
+    loud = LO.check_quality(m.quality_problems, {LO.UNFILTERED: "1"})
+    assert "WARNING" in loud and "OPI_V2_SO100_UNSURE" in loud and "research only" in loud
+    # a list made before the store was packed again does not pass silently
+    keep = (lists / "droid.csv").read_text().splitlines()
+    (lists / "droid.csv").write_text("\n".join(keep[:-1]) + "\n")
+    m, _ = mix()
+    assert len(m.quality_problems) == 1 and "1 of 3 train episodes are not in the filter list" in m.quality_problems[0]
+
+
 def calib_store() -> Path:
     """Three community sets: "a/old" (shoulder_lift and elbow_flex rise together, the larger set),
     "b/new" (shoulder_lift counts the other way, 90 units off), "c/still" (no shoulder motion)."""
@@ -273,7 +353,7 @@ def test_calib():
         assert o.so100_unsure == "drop" and "so100_unsure='drop'" in o.describe()
         os.environ["OPI_V2_SO100_UNSURE"] = "keep"
         assert LoadOptions.from_env().so100_unsure == "keep"
-        os.environ.pop("OPI_V2_SO100_CALIB")
+        os.environ["OPI_V2_SO100_CALIB"] = "off"
         try:
             LoadOptions.from_env()
             raise AssertionError("OPI_V2_SO100_UNSURE without a verdict file was accepted")

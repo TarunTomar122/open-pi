@@ -67,10 +67,10 @@ def main():
     ap.add_argument("--fast-dir", default=None, help="a fast_refit.py folder, for the FAST coverage report")
     a = ap.parse_args()
     root = Path(a.data).expanduser()
-    opts = LoadOptions.from_env()
+    opts = LoadOptions.from_env().resolved(root)
     print(f"load-time options: {opts.describe() or 'none (the defaults)'}", flush=True)
     unsure = set()
-    if opts.calib and opts.so100_unsure == "drop":
+    if opts.calib and Path(opts.calib).exists() and opts.so100_unsure == "drop":
         from so100_calib import load_verdicts
         unsure = {k for k, v in load_verdicts(opts.calib).items() if v == "unsure"}
     fast = None
@@ -127,6 +127,9 @@ def main():
         if problems:
             print("FAST problems (train.py would stop): " + "; ".join(problems))
             failed.append("fast")
+    problems = opts.switched_off() + [p for s in built.values() for p in s.f.quality_problems]
+    if problems:
+        print("quality filters not all on (train.py would stop): " + "; ".join(problems))
     if failed:
         raise SystemExit(f"smoke check FAILED: {', '.join(failed)}")
     print("smoke check passed")

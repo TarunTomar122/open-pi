@@ -68,7 +68,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   latents, has_video, video_valid           video "zeros" (the earlier behaviour, --video-all 0):
                                             zeros and False (latents exist for Bridge only)
   source, episode, frame, index             bookkeeping
-The load-time options (load_options.py, all off by default) change some of these without a repack.
+The load-time options (load_options.py; the quality filters are on by default) change some of these
+without a repack.
 """
 from __future__ import annotations
 
@@ -409,16 +410,18 @@ class V2Frames:
              episode's start come from the end of its predecessor
     labels:  community sets only: "off", "drop" or "strict" (sources.label_mode; default
              $OPI_V2_LABELS, else "drop"): episodes whose instruction is unusable are left out
-    options: load_options.LoadOptions (default: from the environment, every fix off)
+    options: load_options.LoadOptions (default: from the environment, the quality filters on)
     """
 
     def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
                  chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=None,
                  prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None):
-        self.opts = options if options is not None else LoadOptions.from_env()
+        root = Path(root if root is not None else store_root())
+        self.opts = (options if options is not None else LoadOptions.from_env()).resolved(root)
+        self.quality_problems: list[str] = []         # filters that could not run here (train.py refuses to start)
         if future_seconds is None:
             future_seconds = self.opts.video_seconds
-        self.dir = Path(root if root is not None else store_root()) / source
+        self.dir = root / source
         self.info = json.load(open(self.dir / "meta" / "info.json"))
         emb = self.info["embodiment"]
         if (self.info.get("gripper_state"), self.info.get("gripper_action")) != (GRIPPER_STATE[emb], GRIPPER_ACTION[emb]):
@@ -592,6 +595,10 @@ class V2Frames:
         self.calib: dict[str, int] = {}
         if not self.opts.calib or SOURCES[self.source].kind != "community":
             return et
+        if not Path(self.opts.calib).exists():
+            self.quality_problems.append(f"{self.source}: no calibration check at {self.opts.calib} (run so100_calib.py)")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}; every set kept as it is", flush=True)
+            return et
         from so100_calib import load_flips, load_verdicts
         verdict = load_verdicts(self.opts.calib)
         self.calib_turn = load_flips(self.opts.calib)
@@ -609,6 +616,7 @@ class V2Frames:
                  else f"{c['unsure_sets']} unsure sets kept (OPI_V2_SO100_UNSURE=keep)")
               + f" ({self.opts.calib})", flush=True)
         if c["unknown"]:
+            self.quality_problems.append(f"{self.source}: {c['unknown']} sets are not in {self.opts.calib}")
             print(f"{self.source} ({split}): WARNING {c['unknown']} sets are not in {self.opts.calib} (packed after "
                   "it was made?); they are kept as they are. Run so100_calib.py again.", flush=True)
         return et.filter(pa.array(keep, pa.bool_())) if drop and unsure else et
@@ -623,6 +631,7 @@ class V2Frames:
         from filter_v2 import read_lists
         lists = read_lists(self.opts.filter_dir, self.source)
         if lists is None:
+            self.quality_problems.append(f"{self.source}: no filter list in {self.opts.filter_dir} (run filter_v2.py)")
             print(f"{self.source}: WARNING no filter list in {self.opts.filter_dir}; every episode kept", flush=True)
             return et, {}
         ign = self.opts.filter_ignore
@@ -638,6 +647,11 @@ class V2Frames:
                 self.filter_drops[w] = self.filter_drops.get(w, 0) + 1
             keep.append(not why)
         n0 = len(et)
+        new = sum(int(e) not in lists for e in et["episode"].to_pylist())
+        if new:
+            self.quality_problems.append(f"{self.source}: {new:,} of {n0:,} {split} episodes are not in the filter list (packed "
+                                         "after it was made?)")
+            print(f"{self.source}: WARNING {self.quality_problems[-1]}; they are kept. Run filter_v2.py again.", flush=True)
         et = et.filter(pa.array(keep, pa.bool_()))
         trims = {}
         if self.opts.trim:
@@ -1049,6 +1063,7 @@ class V2Mix:
         self.offsets = np.r_[0, np.cumsum(self.n)]
         self.share = dict(zip(self.names, (self.n / self.n.sum()).tolist()))
         self.subsampled = [n for n, a, b in zip(self.names, self.n, self.L) if a < b]
+        self.quality_problems: list[str] = []          # build_mix: quality filters off or missing (check_quality)
 
     def __len__(self):
         return int(self.offsets[-1])
@@ -1341,7 +1356,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     only = set(only.split(",")) if only else None
     use_reason = bool(getattr(args, "reasoning", 0))
     sources, labels = {}, {}
-    opts = LoadOptions.from_env()
+    opts = LoadOptions.from_env().resolved(root)
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
@@ -1382,6 +1397,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     for line in mix_warnings(sources, w):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
+    mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]
     if opts.describe():
         print(f"v2 load-time options: {opts.describe()}", flush=True)
     print(f"v2 robot mix ({split}): " + ", ".join(f"{n} {100 * mix.share[n]:.1f}% of draws, {len(sources[n]):,} rows"

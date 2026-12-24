@@ -82,7 +82,8 @@ def say(*a):
 
 def env(**extra) -> dict:
     e = dict(os.environ, OPI_DATA=OPI_DATA, HF_HOME=HF_HOME, HF_XET_CACHE=f"{WORK}/xet-cache",
-             PYTHONPATH=f"{REPO}/stages/06-v2-data", OPI_SET_CURRENT="0", PYTHONWARNINGS="ignore")
+             PYTHONPATH=f"{REPO}/stages/06-v2-data", OPI_SET_CURRENT="0", PYTHONWARNINGS="ignore",
+             OPI_V2_RESEARCH_UNFILTERED="1")          # a one-shard slice has no filter lists; never a main run
     e.update(extra)
     return e
 
