@@ -52,7 +52,7 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   future_frames     int [F]                 rows of the video targets, future_seconds later
                                             (clamped to the last row)
   future_valid      bool [F]                False for a target past the episode's end
-  future_seconds    float32 [F]             1, 2 (OPI_V2_VIDEO_SECONDS, e.g. 0.8, 1.6)
+  future_seconds    float32 [F]             0.8, 1.6 (OPI_V2_VIDEO_SECONDS)
   future_images     uint8 [F, 256, 256, 3]  only with OPI_V2_FUTURE_IMAGES: the target frames
   has_wrist         bool                    only with V2Source(wrist=True) (train.py --wrist 1): whether
                                             this row has a usable wrist view in the store's sidecar
@@ -643,7 +643,7 @@ class V2Frames:
         self.past_seconds = np.array(sorted(past_seconds, reverse=True), np.float32)        # 5, 4, 3, 2, 1
         self.past_rows = {e: np.round(self.past_seconds * v).astype(np.int64) for e, v in self.fps.items()}
         # Video targets: future_seconds later in real time, at each episode's own grid rate (Fractal's
-        # 3 Hz included); $OPI_V2_VIDEO_SECONDS sets them (default 1 and 2 s, Bridge's t + 5 and t + 10).
+        # 3 Hz included); $OPI_V2_VIDEO_SECONDS sets them (default 0.8 and 1.6 s, Bridge's t + 4 and t + 8).
         self.future_seconds = np.array(future_seconds, np.float32)
         self.future_rows = {e: np.round(np.array(future_seconds) * v).astype(np.int64) for e, v in self.fps.items()}
         self.prev = prev or {}

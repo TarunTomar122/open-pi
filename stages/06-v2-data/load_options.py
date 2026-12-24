@@ -24,8 +24,9 @@ LoadOptions() itself, without from_env, has everything off.
                                 probability p; "so100_v1=0.2,so100_v2=0.2" sets it per source
   OPI_V2_IDLE=1                 (default on) every robot source, wins and failures alike: leave out samples whose chunk is near still
                                 and whose gripper does not change (a number scales the arm thresholds)
-  OPI_V2_VIDEO_SECONDS=0.8,1.6  the video targets' offsets in seconds (default 1, 2: frames t + 5
-                                and t + 10 at 5 Hz, as the Bridge latent cache has them)
+  OPI_V2_VIDEO_SECONDS=1,2      the video targets' offsets in seconds (default 0.8, 1.6: frames t + 4
+                                and t + 8 at 5 Hz, both inside the 8-step action chunk; 1, 2 was the
+                                default before 24 Dec and is what the v1 Bridge latent cache holds)
   OPI_V2_VIDEO_PAST_END=drop    a sample whose video target falls past the episode's end gets
                                 has_video False (Bridge, and every source with train.py --video-all
                                 1); the default keeps the clamped copy, weighted 0 by video_valid
@@ -127,7 +128,7 @@ class LoadOptions:
                    filter_ignore=frozenset(x.strip() for x in (e("OPI_V2_FILTER_IGNORE") or "").split(",") if x.strip()),
                    trim=_on("OPI_V2_TRIM", True), tags=tags, fast_steps=steps, so100_relative=_on("OPI_V2_SO100_RELATIVE"),
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
-                   video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "1,2"), video_past_end=past_end,
+                   video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
                    unlabelled=unlabelled)
 
