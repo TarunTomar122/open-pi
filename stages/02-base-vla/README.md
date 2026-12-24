@@ -131,7 +131,7 @@ By default the client executes 4 of each chunk of 8 and then calls again (`--ens
 - **adaptive** is CogACT's adaptive ensemble (arXiv 2411.19650, eq. 4-5; code `sim_cogact/adaptive_ensemble.py`). Each candidate gets weight exp(α · cos(candidate, newest)), normalised, over the newest 7 chunks (CogACT's WidowX window, the newest counted), with α = 0.1 (CogACT's default). At α = 0.1 the weights differ by at most 22%, so this is close to a plain mean of the window. `test_ensemble.py` checks it against CogACT's code.
 - **vote** is VOTE's ensemble voting (arXiv 2507.05116, eq. 8-10). The candidates split into M (cosine to the newest > τ = 0.5) and N (the rest), and the action is the mean of the larger set. A tie goes to N, as eq. 8 has it. The window is 8 chunks.
 - **Cosine.** It is taken on the 6 arm numbers (metres and radians). The papers include the gripper, but its 0 ... 1 opening is about 100 times a step's motion and would make every cosine about 1.
-- **Gripper.** It stays a binary decision. Each candidate votes open (> 0.5) or closed, the majority wins, and a tie goes to the newest. There is no unblended "first action of each new chunk" mode, which would be open-loop 1-step replanning.
+- **Gripper.** It stays a binary decision. Each candidate votes open (> 0.5) or closed, the majority wins, and a tie goes to the newest. There is no unblended "first action of each new chunk" mode, which would be open-loop 1-step replanning. `--ensemble-gripper newest` (tag `-gnewest`) takes the newest prediction's gripper instead of the vote, so a close or a release acts at once.
 
 The setting goes into `results.json` (`ensemble`, `query_every`, `alpha`, `ensemble_horizon`, `vote_tau`, plus `vote_newest_set_won`, the share of steps where the newest prediction's set won). It also goes into the tag (`step005000-quick-ema-adaptive`, and `-q2` for `--query-every 2`) and into the run page's eval line, which sits next to the chunked line rather than replacing it (tools/RUN_FORMAT.md). A call every step is 4 times the calls, so a run takes 1.5 to 2.1 times as long. On the Modal L40S that was 16 s against 10.7 s per practice episode, and 28 against 13 minutes for the official test. The tests are `uv run stages/02-base-vla/test_ensemble.py`.
 
@@ -163,6 +163,25 @@ Then the official test (4 tasks × 24 layouts × seed 0) with the best setting. 
 | **mean** | **0.083** | **0.146** |
 
 `--ensemble adaptive` (α 0.1, 7 chunks, a call every step) is the recommended setting for SimplerEnv numbers from here. The default stays `none`, so earlier results reproduce, and a report should always say which was used.
+
+### Other inference-only options
+
+Four more settings change how a trained checkpoint is run, with no retraining. All are off by default, and they combine with each other and with `--ensemble`. We added them on 24 Dec to test two failure patterns of 2b at step 15,000: the predicted wrist turn flips direction between calls on objects turned by 90°, and the gripper opens and closes 5 to 7 times per try on the eggplant. No results yet.
+
+| Option | What it does | Tag |
+|---|---|---|
+| `--noise episode` | one draw of the flow's starting noise per episode (the draw of call 0), reused on every call. The default, `fresh`, draws again on every call | `-nepisode` |
+| `--noise zero` | all-zero starting noise. Every seed is then the same run, so it takes one seed only | `-nzero` |
+| `--gripper-hysteresis LO HI`, e.g. `0.4 0.6` | the gripper closes only below LO and opens only above HI, else it keeps its last state | `-gh0.4-0.6` |
+| `--center-crop 0.9` | the policy sees the middle 90% of the frame's area, resized back, close to the 80 to 100% training crops | `-crop0.9` |
+| `--max-steps N`, e.g. `120` | every task runs N steps, instead of 60 (120 for the eggplant) | `-steps120` |
+
+- **Gripper convention.** The gripper number is an opening, 0 closed and 1 open, in Bridge, in the policy's output and in the simulator's state. Without hysteresis, a step opens the gripper above 0.5 and closes it otherwise. The simulator itself takes +1 for open and -1 for closed.
+- **What the hysteresis reads.** Without an ensemble, the opening of the prediction being executed. With `--ensemble-gripper newest`, the newest prediction's opening. With the vote, the share of predictions that vote open. Each episode starts from the opening the simulator reports.
+- **The crop belongs to the server.** `sim_eval.sh CKPT --center-crop 0.9` passes it to `sim_server.py` and everything else to the client. The client reads the crop back from the server, so the tag says what the server did.
+- **`--max-steps` is not the official protocol.** The published 60-step rule gives the only score we compare. A run with `--max-steps` has `quick-steps120` as its protocol name and never goes on the run page, and `sim_app.py` refuses it with `--publish`. The eggplant's official limit is already 120.
+
+`results.json` always has the four keys `noise`, `gripper_hysteresis`, `center_crop` and `max_steps`. The run page's eval line has only those that are set, and such a run gets its own line and leaves the plain run's line and clips alone. `box/run.sh eval` refuses these options, because its folder and key name only the plain settings. The tests are in `test_ensemble.py`, and `modal/README.md` has the commands for running two settings side by side.
 
 ### The gate
 

@@ -195,3 +195,20 @@ modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt s2b-qwen
 ```
 
 The results are in `../README.md` (Test-time action ensembling). In short, adaptive scored 22/192 on practice against 8/192 for none and 11/192 for vote, and 0.146 against 0.083 on the official test. The chunked rerun matched the 23 Dec baseline layout for layout. That shows a second server on the card changes no result, and that this setup repeats exactly. The four containers (smoke, two practice runs, official test) ran 119 minutes in all. At $3.26 an hour for the L40S, 16 cores and 64 GiB, that is about $6.5. The results stay in the volume under `evals/<label>/`. To put the adaptive test on the run page, run it alone with `--extra "--ensemble adaptive" --publish`.
+
+### The other inference options, two per container
+
+The options of `../README.md` (Other inference-only options) go into `--variants` like any other client argument. `sim_eval.sh` gives each variant's `--center-crop` to that variant's own server. Give every app its own `--label`: the default label depends only on the checkpoint, and a run replaces the folder of its label.
+
+```bash
+E="--ensemble adaptive --ensemble-gripper newest"
+test_pair() {   # LABEL VARIANTS MINUTES
+  modal run --detach stages/02-base-vla/modal/sim_app.py::evaluate --ckpt "$CKPT" --ema --step 15000 --label "$1" --variants "$2" --minutes "$3"
+}
+test_pair s2b-15k-test-nepisode-nzero "$E --noise episode;$E --noise zero" 60
+test_pair s2b-15k-test-gh-crop "$E --gripper-hysteresis 0.4 0.6;$E --center-crop 0.9" 60
+test_pair s2b-15k-test-plain-nepisode-combo "--noise episode;$E --noise episode --gripper-hysteresis 0.4 0.6" 60
+test_pair s2b-15k-test-steps120 "$E --max-steps 120;$E --noise episode --gripper-hysteresis 0.4 0.6 --max-steps 120" 90
+```
+
+With adaptive, the official test took 28 minutes at 60 and 120 steps. With 120 steps on every task it has 1.6 times the steps, so about 45 minutes. To choose between settings, use the practice layouts (`--extra "--suite practice --layouts 24 --seed 0"`, about 53 minutes a pair), as for the ensemble; the 24 test layouts are for the final score.
