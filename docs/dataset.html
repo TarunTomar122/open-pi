@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>open-π1 · the v2 dataset</title>
-<meta name="description" content="1,290 hours of robot recordings for open-π1 v2. Please check them before we train.">
-<meta property="og:title" content="The open-π1 v2 dataset">
-<meta property="og:description" content="1,290 hours of robot recordings for open-π1 v2. Please check them before we train.">
+<title>open-π1 · main run dataset</title>
+<meta name="description" content="About 1,300 hours of robot recordings for the open-π1 main run. Is that enough, and can you help us with data?">
+<meta property="og:title" content="open-π1 main run dataset">
+<meta property="og:description" content="About 1,300 hours of robot recordings for the open-π1 main run. Is that enough, and can you help us with data?">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/dataset/card.jpg">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="The open-π1 v2 dataset">
-<meta name="twitter:description" content="1,290 hours of robot recordings for open-π1 v2. Please check them before we train.">
+<meta name="twitter:title" content="open-π1 main run dataset">
+<meta name="twitter:description" content="About 1,300 hours of robot recordings for the open-π1 main run. Is that enough, and can you help us with data?">
 <meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/dataset/card.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,6 +23,10 @@
 .wx { --c: #257de0; } .fr { --c: #f47230; } .gr { --c: #00b894; } .so { --c: #f2a600; }
 .runpage main .wrap { max-width: 940px; }
 header { padding-top: 44px; }
+.qs { margin: 18px 0 0; padding: 0 0 0 26px; max-width: 720px; font-family: var(--display); font-size: 25px; line-height: 1.32; }
+.qs li { padding: 5px 0 5px 4px; } .qs li::marker { color: #9a4a1f; }
+.qs span { display: block; font-family: "Source Sans 3", sans-serif; font-size: 16.5px; color: #5f5a52; margin-top: 2px; }
+.ans { margin: 16px 0 0; font-size: 19px; } .ans a { font-weight: 600; }
 main section { padding-top: 60px; }
 main section > p { max-width: 680px; margin-top: 10px; }
 .small { font-size: 15px; line-height: 1.45; color: #5f5a52; }
@@ -64,12 +68,6 @@ th:last-child, td:last-child { padding-right: 0; }
 #cmp tr.us td { background: #fffefb; } #cmp tr.us .hb { background: #1f1d1a; }
 #cmp tr.us td:first-child { box-shadow: -12px 0 0 #fffefb; } #cmp tr.us td:last-child { box-shadow: 12px 0 0 #fffefb; }
 
-.find { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 30px 44px; }
-.find h3 { font-family: var(--display); font-weight: 400; font-size: 24px; line-height: 1.22; margin: 0 0 5px; text-wrap: balance; }
-.find p { font-size: 17px; line-height: 1.5; margin: 0; }
-.ask { margin: 14px 0 0 20px; padding: 0; max-width: 660px; } .ask li { padding: 3px 0; }
-.btn { display: inline-block; margin-top: 22px; background: #1f1d1a; color: #fbf9f4; text-decoration: none; border-radius: 8px; padding: 11px 20px; font-weight: 600; font-size: 17px; }
-.btn:hover { background: #000; color: #fff; } .btn:focus-visible { outline: 2px solid #1f1d1a; outline-offset: 3px; }
 
 @media (max-width: 760px) {
   main section { padding-top: 48px; }
@@ -78,7 +76,7 @@ th:last-child, td:last-child { padding-right: 0; }
   .chain li.s img { grid-row: 1 / span 9; align-self: start; }
   .chain li.s > :not(img) { grid-column: 2; }
   .chain li.s h3:first-of-type { margin-top: 0; }
-  .futs, .find { grid-template-columns: 1fr; }
+  .futs { grid-template-columns: 1fr; }
   table, tbody { display: block; } thead { display: none; }
   tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; padding: 11px 0; border-bottom: 1px solid #e4e1d7; }
   td, #sets td:first-child, #cmp td.h { border: 0; padding: 0; width: auto; }
@@ -100,8 +98,13 @@ th:last-child, td:last-child { padding-right: 0; }
     <span class="links"><a href="run.html">live run</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
   <header>
-    <h1 class="title">Please check our v2 dataset</h1>
-    <p class="lede">open-π1 is a small open robot model. Version 2 will learn from about 1,290 hours of robot recordings, and training has not started yet. This is everything we plan to use. <a href="#check">Tell us what looks wrong</a>.</p>
+    <h1 class="title">open-π1 main run dataset</h1>
+    <p class="lede">open-π1 is a small open robot model. Its main run will learn from the roughly 1,300 hours of robot recordings below. Training has not started yet, and we want to ask you two things.</p>
+    <ol class="qs">
+      <li>Can a 5.4B model work with about 1,300 hours, or are we underestimating how much data it needs? <span>Compare us with <a href="#compare">MolmoAct2 and π0</a>.</span></li>
+      <li>Can you help us with data? <span>Robot recordings, compute to process them, or an open dataset we missed.</span></li>
+    </ol>
+    <p class="ans">Tell us on <a href="https://x.com/tarat_211">X</a>, on <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/">LinkedIn</a> or at <a href="mailto:tomartarun2001@gmail.com?subject=open-%CF%801%20dataset">tomartarun2001@gmail.com</a>.</p>
   </header>
 
   <section id="sets" style="padding-top:34px">
@@ -171,7 +174,7 @@ th:last-child, td:last-child { padding-right: 0; }
     <table id="cmp">
       <thead><tr><th>Model</th><th>Size</th><th>Robot data</th><th>Can you get the data?</th></tr></thead>
       <tbody>
-        <tr class="us"><td><b>open-π1 v2</b></td><td class="sz">5.4B</td><td class="h">1,289 hours<span class="hb" style="width:12.9%"></span></td><td class="o">Yes, all but SOAR</td></tr>
+        <tr class="us"><td><b>open-π1 main run</b></td><td class="sz">5.4B</td><td class="h">1,289 hours<span class="hb" style="width:12.9%"></span></td><td class="o">Yes, all but SOAR</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2605.02881">MolmoAct2</a></td><td class="sz">5.4B</td><td class="h">about 1,230 hours in its 3 main sets<span class="hb" style="width:12.3%"></span><small>720 of them with two arms. It also uses 4 public sets</small></td><td class="o">Yes</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2607.01586">VLAFlow</a></td><td class="sz">about 5.3B</td><td class="h">5,018 hours<span class="hb" style="width:50.2%"><i style="width:70%"></i></span><small>3,512 of them (light) are edited copies that show another robot</small></td><td class="o">Yes, it uses public sets</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2410.24164">π0</a></td><td class="sz">3.3B</td><td class="h">about 10,000 hours, plus public sets<span class="hb" style="width:100%"></span></td><td class="o">No, only the public sets</td></tr>
@@ -180,27 +183,6 @@ th:last-child, td:last-child { padding-right: 0; }
       </tbody>
     </table>
     <p class="small">Size is the number of parameters, in billions. We took the numbers from each paper. Two are our own count: MolmoAct2’s hours (720 + 184 + 329, the last from its frame count at 15 frames a second) and the sizes of MolmoAct2 and VLAFlow (from their weights). Many of these models share the same public sets, such as Bridge, RT-1 and DROID.</p>
-  </section>
-
-  <section id="found">
-    <h2>What we found in our data</h2>
-    <ul class="find">
-      <li><h3>Many hours, few tasks</h3><p>The Google robot has 39% of our hours but only 681 different instructions. Franka has about 52,000. So we show the model less Google robot data: 18% of training.</p></li>
-      <li><h3>One test task has no example</h3><p>We test on four WidowX tasks. Bridge has 332 recordings of putting a carrot on a plate, 144 of a spoon on a towel, 31 of a green block on a yellow one, and none of an eggplant in a yellow basket.</p></li>
-      <li><h3>Some labels are wrong</h3><p>An AI model checked a sample for us. In 26 of the 403 SO-100 sets the instruction did not match the video, so we drop them. It also looked at 1,000 of DROID’s “successes” and said 7% were not finished. Those are still in.</p></li>
-      <li><h3>Some WidowX recordings were never checked</h3><p>In 8,647 Bridge recordings a script moved the arm, and nobody noted if it worked. We only use still pictures from them. All our labelled WidowX failures come from SOAR.</p></li>
-    </ul>
-  </section>
-
-  <section id="check">
-    <h2>What we would like you to check</h2>
-    <ul class="ask">
-      <li>Do the instructions match the videos?</li>
-      <li>Is the reasoning text true for its picture? It sometimes says the gripper holds an object too early or too late.</li>
-      <li>Would you change how much of training each set gets?</li>
-      <li>Is there an open dataset we should add, or one we should remove?</li>
-    </ul>
-    <a class="btn" href="https://github.com/TarunTomar122/open-pi/issues/new?title=v2%20dataset%3A%20">Tell us on GitHub</a>
   </section>
 
   <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. The numbers on this page are in <a href="dataset.json">dataset.json</a>, and <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">data.md</a> has the details. <a href="index.html">Back to the open-π1 page</a>.</footer>
