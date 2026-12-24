@@ -488,7 +488,7 @@ MOTION STEPS (one per motion-step id)
 THE EPISODE
 - "instruction_matches_video": false if the instruction plainly describes something the video does not show (another object, another place, or a question rather than a task).
 - "task_done_at_end": true if the last keyframe shows the instruction's goal reached.
-- "plan": the task's steps in order, each a short clean command of at most 15 words, plain and correctly spelled, in English, no numbers, that names its object (never "it", "them" or "there"). Give one step per part of the task. Two to five steps when it has more than one part: several actions in sequence ("pick up the marker and put it in the cup" -> "pick up the marker", "put the marker in the cup"; "move the hanger to the right, then cover the hanger with the blanket" -> "move the hanger to the right", "cover the hanger with the blanket"; "open the bin and drop the can into it" -> two steps), or several objects handled one after another (two cups put in the sink one by one -> one step per cup). Exactly one step for a truly single-step task, one action on one object ("put the marker in the cup", "open the top drawer", "knock the can over", "move the orange near the sponge"): its reach, grasp, lift, carry and release are subtasks, not plan steps, so never add a "pick up" step before it. If the instruction does not match the video, plan what the robot does instead.
+- "plan": the task's steps in the order the video does them (which may differ from the instruction's order), each a short clean command of at most 15 words, plain and correctly spelled, in English, no numbers, that names its object (never "it", "them" or "there"). Give one step per part of the task. Two to five steps when it has more than one part: several actions in sequence ("pick up the marker and put it in the cup" -> "pick up the marker", "put the marker in the cup"; "move the hanger to the right, then cover the hanger with the blanket" -> "move the hanger to the right", "cover the hanger with the blanket"; "open the bin and drop the can into it" -> two steps), or several objects handled one after another (two cups put in the sink one by one -> one step per cup). Exactly one step for a truly single-step task, one action on one object ("put the marker in the cup", "open the top drawer", "knock the can over", "move the orange near the sponge"): its reach, grasp, lift, carry and release are subtasks, not plan steps, so never add a "pick up" step before it. If the instruction does not match the video, plan what the robot does instead.
 - "chain_task": the whole task as one command, the steps joined by "then" when there are several (at most 60 words).
 
 EXAMPLE (the shape only, not its content) for the instruction "pick up the marker and put it in the cup", which names two actions and so gets two plan steps; "put the marker in the cup" would get the single step "put the marker in the cup"
@@ -787,7 +787,8 @@ def usage_of(a) -> tuple[int, int]:
 class SourceRun:
     """One source's run folder: its chains, the attempts so far and its counters."""
 
-    def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None):
+    def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None,
+                 retry_failed: bool = False):
         self.source, self.dir = source, out_root(root) / source / f"label-{run}"
         self.dir.mkdir(parents=True, exist_ok=True)
         kf = pq.read_table(out_root(root) / source / "keyframes.parquet").to_pylist()
@@ -815,6 +816,9 @@ class SourceRun:
         best = best_replies(self.attempts)
         self.done = {c for c, a in best.items() if not a["errors"]}
         self.tried = collections.Counter(a["chain_id"] for a in self.attempts if a["type"] == "reply")
+        if retry_failed:                      # a fresh first reply and its repairs for every failed chain
+            for c in [c for c in self.tried if c not in self.done]:
+                self.tried[c] = 0
         self.failed = {c for c in self.tried if c not in self.done and c in self.expects
                        and self.tried[c] >= tries_for(self.expects[c])}
         self.tok_in = sum(usage_of(a)[0] for a in self.attempts)
@@ -845,7 +849,7 @@ class SourceRun:
 def cmd_label(args):
     sources = [s for s in args.sources.split(",") if s]
     ids = {c for c in (args.ids or "").split(",") if c} or None
-    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids) for s in sources}
+    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids, args.retry_failed) for s in sources}
     top = out_root(args.root)
     if (top / f"STOP-{args.run}").exists():
         print(f"{top / f'STOP-{args.run}'} exists: not labelling.")
@@ -1259,6 +1263,7 @@ def main():
     ap.add_argument("--run", default="off", help="the run folder label-<run>")
     ap.add_argument("--max-chains", type=int, default=None, help="label: only the first N chains of each source")
     ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")
+    ap.add_argument("--retry-failed", action="store_true", help="label: give failed chains a fresh set of tries")
     ap.add_argument("--workers", type=int, default=WORKERS)
     ap.add_argument("--min-workers", type=int, default=MIN_WORKERS, help="label: the count to drop to on rate limits")
     ap.add_argument("--chains", type=int, default=5, help="sheet: chains per source")

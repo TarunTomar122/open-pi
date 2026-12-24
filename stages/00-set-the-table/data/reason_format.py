@@ -145,7 +145,8 @@ def validate(reply: dict, expect: dict) -> list[str]:
     if expect.get("plan_range"):
         lo, hi = expect["plan_range"]
         if not lo <= len(plan) <= hi:
-            err.append(f"plan: need {lo} to {hi} steps")
+            err.append(f"plan: need {lo} to {hi} steps" + ("; merge the smallest neighbouring steps into one"
+                                                           if len(plan) > hi else ""))
     elif len(plan) != expect["episodes"]:
         err.append(f"plan: need exactly one step per episode, {expect['episodes']} in all")
     for t in plan:
@@ -174,7 +175,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
             if norm_name(m) not in known:
                 err.append(f"{where}: {{{m}}} is not in the objects list")
 
-    prev_done, older_done, first = None, None, True
+    prev_done, older_done, first, out_of_order = None, None, True, []
     for s in reply.get("task_steps", []):
         sid = s.get("id")
         eff = s.get("effort")
@@ -196,7 +197,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
             err.append(f"{sid} memory done: need one true or false for each of the {len(plan)} plan steps")
             done = (list(done) + [False] * len(plan))[:len(plan)]
         elif expect.get("ordered") and any(d and not all(done[:i]) for i, d in enumerate(done)):
-            err.append(f"{sid} memory done: the plan steps are done in order; a step is true only when every earlier step is true")
+            out_of_order.append(sid)
         objs = mem.get("objects", [])
         if len(objs) > LIMITS["objects"]:
             err.append(f"{sid} memory objects: at most {LIMITS['objects']} lines")
@@ -225,6 +226,11 @@ def validate(reply: dict, expect: dict) -> list[str]:
                 err.append(f"{sid}: the subtask {sub!r} shares no object or verb with any open plan step")
         elif s_norm != DONE_SUBTASK:
             err.append(f"{sid}: every plan step is done, so the subtask must be {DONE_SUBTASK!r}")
+    if out_of_order:
+        err.append(f"memory done at {', '.join(out_of_order[:3])}" + (f" and {len(out_of_order) - 3} more task steps"
+                   if len(out_of_order) > 3 else "") + ": the plan steps must be done in plan order (a step is true "
+                   "only when every earlier step is true). If the video does a later step first, reorder the plan "
+                   "so its steps follow the order the video shows, and tick them off in that order")
     for s in reply.get("motion_steps", []):
         check_text(f"{s.get('id')} motion", s.get("motion", ""), "motion")
     return err

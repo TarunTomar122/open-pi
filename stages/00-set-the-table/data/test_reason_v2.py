@@ -131,7 +131,7 @@ def test_plan_parts_and_held_checks():
     y["task_steps"][1]["memory"]["done"] = [False, True]
     y["task_steps"][1]["think"] = "The {gripper} holds the {marker}."
     errs = V.check(y, e)[1]
-    assert any("done in order" in x for x in errs) and any("e1f08 think: the gripper hint here is 'open'" in x for x in errs)
+    assert any("done in plan order" in x and "reorder the plan" in x for x in errs) and any("e1f08 think: the gripper hint here is 'open'" in x for x in errs)
     # A single-part task keeps its pick-up inside the one step; two objects may still be two steps.
     y = json.loads(json.dumps(ex))
     one = dict(e, parts=1)
