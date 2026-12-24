@@ -204,4 +204,4 @@ All under `derived/reason-v2/` of the data root:
 
 ## Next
 
-All 11,676 v2 chains are labelled: 4,815 DROID, 3,946 Fractal and the 2,900 above. The labels are on Hugging Face: `open-pi-reasoning-v2` (public) and `open-pi-reasoning-v2-runs` (private). Training reads them from `derived/reason-v2/<source>/label-off/reasoning.parquet`.
+All 11,661 v2 chains are labelled: 4,815 DROID, 3,946 Fractal and the 2,900 above. The labels are on Hugging Face: `open-pi-reasoning-v2` (public) and `open-pi-reasoning-v2-runs` (private). Training reads them from `derived/reason-v2/<source>/label-off/reasoning.parquet`.
