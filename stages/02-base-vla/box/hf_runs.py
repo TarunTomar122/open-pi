@@ -27,7 +27,7 @@ Hugging Face. run.sh calls it.
 Layout in the run repository:  <run id>/out/...  (the run's output folder: ckpt/latest.pt,
 final.pt, gate-baseline.json, gate-*.json, results.json),  <run id>/run-page/...  and
 <run id>/logs/... . After a large file is replaced, the history is squashed so old copies do not
-pile up. OPI_RUNS_CAP_GB (default 250) caps the repository's size.
+pile up. OPI_RUNS_CAP_GB (default 500) caps the repository's size.
 
 The run repository is public, so nothing private may go up. The uploaded copy of each file is
 cleaned; the file on the machine is left as it is:
@@ -394,11 +394,11 @@ def remote_sizes(hf) -> dict[str, int]:
 
 
 def fit_cap(hf, stats: dict, remote: dict) -> list[str]:
-    """Keep the repository under OPI_RUNS_CAP_GB (default 250) after this push. In order: remove
+    """Keep the repository under OPI_RUNS_CAP_GB (default 500) after this push. In order: remove
     the old copies of large files this push replaces (the copy on this machine is newer); then the
     oldest eval-step weights (<run>/out/eval-ckpt/*), keeping the newest of each run. Returns the
     files that still do not fit; they wait for a later push."""
-    limit = float(os.environ.get("OPI_RUNS_CAP_GB", 250)) * 1e9
+    limit = float(os.environ.get("OPI_RUNS_CAP_GB", 500)) * 1e9
     new = sum(v[0] for v in stats.values())
 
     def used():

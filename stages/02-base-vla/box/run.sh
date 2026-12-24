@@ -36,7 +36,7 @@
 #   RUN_2A=s2a-qwen3-1  RUN_2B=s2b-qwen3-1  RUN_3=s2b-video-qwen3-1   MIN_SR=0.05  MIN_SR_FROM=10000
 #   MICRO_BATCH= (empty: 64 at 75 GB or more, 32 at 45 GB, 16 at 30 GB)   COMPILE=0   BENCH_STEPS=30
 #   CKPT_MIN=30  BACKUP_MIN=30   SETS=...  OPI_DATA=~/open-pi-data  OPI_RUNS_REPO=<user>/open-pi-runs
-#   OPI_RUNS_CAP_GB=250  TORCH_INDEX= (empty: the index train.py names)
+#   OPI_RUNS_CAP_GB=500  TORCH_INDEX= (empty: the index train.py names)
 # The Hugging Face token sits in ~/.config/open-pi/hf_token (mode 600). It is never printed.
 set -uo pipefail
 JOB="${OPI_JOB_DIR:-$HOME/opi-job}"

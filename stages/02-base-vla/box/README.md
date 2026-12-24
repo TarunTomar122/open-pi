@@ -71,7 +71,7 @@ Approximate sizes:
 | video `latest.pt` | ~31 GB |
 | a bf16 eval copy | ~5 GB |
 
-The repository is capped at `OPI_RUNS_CAP_GB` (default 250 GB). Before a large upload that would go over the cap, the job takes these steps in order:
+The repository is capped at `OPI_RUNS_CAP_GB` (default 500 GB; two runs side by side, each with a latest.pt of 31 to 36 GB and their bf16 eval copies, passed 250 GB on 24 Dec). Before a large upload that would go over the cap, the job takes these steps in order:
 
 1. It deletes the remote files the upload replaces.
 2. It deletes the oldest bf16 eval copies, keeping the newest one of each run.
