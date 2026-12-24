@@ -4,7 +4,7 @@ Every source of the mix was merged that day. These checks ran on Modal on the fu
 
 | Gate | Result |
 |---|---|
-| FAST refit, cap 48 | One shared tokenizer passes for all 8 robots and for each of the 16 sources checked apart (5,000 held-out chunks each; `bridge_ivy` has no validation split). Largest round-trip error 0.120 (limit 0.15). Most chunks over 48 codes: 0.22%, `yam_abc` (limit 2%). |
+| FAST refit, cap 48 | One shared tokenizer passes for all 8 robots and for each of the 17 sources checked apart (5,000 held-out chunks each; `bridge_ivy` has no validation split). Largest round-trip error 0.120 (limit 0.15). Most chunks over 48 codes: 0.22%, `yam_abc` (limit 2%). |
 | Latent statistics | All 26 sources besides Bridge have theirs, from the run's Wan encoder. The three human-video files are the ones made when those stores were packed. |
 | Quality filter lists | Made again for all 23 robot sources. The SO-100 lists came out the same as before, and so did all 928 calibration verdicts. |
 | `train.py --smoke` | 24 steps of the tiny model on every real store, with wrist views, reasoning and the cool-down. No guard was switched off: all filters on, every source at its exact share, FAST codes on all sampled chunks. It tests the code and the data, not learning or the 4B model's memory. |
