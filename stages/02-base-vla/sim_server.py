@@ -8,8 +8,10 @@
 #   "pyarrow==26.0.1",
 #   "pillow==13.0.0",
 #   "scipy==1.18.1",
+#   "diffusers==0.39.0",
 # ]
 #
+# # diffusers: the Wan VAE that encodes the current frame for a --action-latent checkpoint (as train.py).
 # [[tool.uv.index]]
 # name = "pytorch-cu126"
 # url = "https://download.pytorch.org/whl/cu126"
@@ -66,6 +68,9 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                              main one; never centre-cropped. Without it the sample has no wrist block,
                              as training's samples without a wrist view; a checkpoint without the
                              wrist camera refuses it
+              A checkpoint trained with --action-latent 1 (V2.md, section 5f) also reads the Wan latent of
+              the current frame, which the server encodes itself:
+                --clean-latent auto|skip   auto (default): as trained; skip: without it (no VAE needed)
               and, for a robot other than the simulator's WidowX (a physical SO-100, say):
                 --robot TAG          the robot tag of the prompt (default widowx), as the v2 loader
                                      wrote it (so100, so101, franka_droid, ...)
@@ -131,16 +136,13 @@ from loader import Normaliser  # noqa: E402
 def video_settings(a: dict):
     """The VideoParts settings a stage-3 (--video) checkpoint was built with; train.video_settings
     on the saved arguments."""
-    if not a.get("video"):
-        return None
-    return dict(context=not a.get("no_video_context", False), action_adarms=a.get("action_adarms", False),
-                shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1))
+    return V.video_settings(a)
 
 
 # The v2 parts a random --v2 model gets (as test_v2.py's S_ALL): history, reasoning, value, quality.
 RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1)
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
-                robot_store=None, stats_key=None, so100_relative=None)
+                robot_store=None, stats_key=None, so100_relative=None, clean_latent=None)
 
 
 class RobotNorm:
@@ -211,7 +213,8 @@ def load_model(args):
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name == "ckpt" else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
-                     video=bool(a.get("video")), weights=which)
+                     video=bool(a.get("video")), weights=which,
+                     latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used")})
 
 
 class Policy:
@@ -286,6 +289,41 @@ class Policy:
                                stats_key=rn.key if rn is not None else None, horizon=self.horizon,
                                dim_mask=self.dim_mask.tolist(), relative=bool(rn is not None and rn.relative))
 
+        self.setup_latent(args, given.get("clean_latent", "auto"))
+
+    def setup_latent(self, args, mode):
+        """The clean current-frame latent the actions of an --action-latent checkpoint read (V2.md,
+        section 5f): the frozen encoder the run trained with, on the current picture alone. No future
+        frame and no video denoising. mode "auto" follows training (on if the checkpoint has the route);
+        "skip" hides the latent, as in training's samples without one, for a machine without the VAE."""
+        self.latent, self.latent_stats = False, None
+        route = self.vla.video is not None and self.vla.video.action_latent
+        self.vla.skip_clean_latent = route and mode == "skip"
+        self.info["v2"]["clean_latent"] = "none" if not route else ("skipped" if mode == "skip" else "read")
+        if not self.vla.clean_route():
+            return
+        import video_encoder as VE
+        tr = self.info.get("latent") or {}
+        kind = tr.get("video_encoder") or "auto"
+        kind = kind if kind != "auto" else ("tiny" if self.info["tiny"] else "wan")
+        try:
+            enc = VE.VideoEncoder(kind, self.device, paths=Paths(args.data_root))
+        except (ImportError, SystemExit) as e:
+            raise SystemExit(f"this checkpoint's actions read the current frame's Wan latent, and its encoder is not "
+                             f"here ({e}). Fetch it (stages/00-set-the-table/data/p8_latents.py --fetch), or serve "
+                             "without the latent (--clean-latent skip; only samples without a latent trained that way)")
+        if isinstance(self.norm, RobotNorm) and tr.get("latent_stats") == "per_source":
+            # this robot's latents were normalised with its store's own statistics in training
+            f = Path(args.robot_store) / "meta" / VE.STATS_FILE
+            st = VE.read_stats(f)
+            if st is None:
+                raise SystemExit(f"no {f}: the run normalised this robot's latents with it (source_latent_stats.py)")
+            want = (tr.get("latent_stats_used") or {}).get(Path(args.robot_store).resolve().name)
+            if want is not None and want != VE.stats_hash(st["mean"], st["std"]):
+                raise SystemExit(f"{f} is not the file the checkpoint was trained with")
+            self.latent_stats = np.stack([st["mean"], st["std"]]).astype(np.float32)
+        self.vla.latent_encoder, self.latent = enc, True
+
     def noises(self, noise):
         """[N, chunk, D]: the client's noise in the first 7 numbers of the first chunk; the padded
         numbers and the other N - 1 noises from a generator keyed on the client's noise, so a run
@@ -310,6 +348,7 @@ class Policy:
                 raise ValueError(f"wrist_image must be {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
                                  f"{wrist_image.shape} {wrist_image.dtype}")
         t0 = time.time()
+        whole = image                # the clean latent is of the whole frame, as training encodes the stored one
         if self.crop < 1:            # the external view only: the wrist view is never cropped (nor in training)
             image = center_crop(image, self.crop)
             past_images = np.stack([center_crop(f, self.crop) for f in past_images])
@@ -324,6 +363,10 @@ class Policy:
                    action_dim_mask=dm.copy(), codes=None, reason=None, value=None, fps=5.0)
         if wrist_image is not None:
             raw.update(wrist_image=wrist_image, has_wrist=True)
+        if self.latent:
+            raw.update(video_frames=whole[None], has_video=False)          # the current frame, no target
+            if self.latent_stats is not None:
+                raw["video_stats"] = self.latent_stats
         rs, role = None, None
         if self.reasoning == "on":
             if int(step) == 0 or episode not in self.episodes:
@@ -501,6 +544,9 @@ def main():
     g2.add_argument("--stats-key", default=None, help="the store's statistics entry (per set for SO-100)")
     g2.add_argument("--so100-relative", action="store_true", default=None,
                     help="arm targets relative to the state (as OPI_V2_SO100_RELATIVE trained)")
+    g2.add_argument("--clean-latent", default=None, choices=["auto", "skip"],
+                    help="the current frame's Wan latent as an input of the actions: auto (default) as the checkpoint "
+                         "was trained; skip = serve without it (no VAE needed)")
     args = ap.parse_args()
     torch.set_num_threads(max(1, args.threads))
     policy = Policy(args)
@@ -512,7 +558,7 @@ def main():
         print(f"== run v2 | {v['history']} past frames at {v['past_seconds']} s | q {v['quality']} | reasoning {v['reasoning']} | "
               f"best of {v['best_of']} ({v['best_of_pick']}) | cfg {v['cfg_scale']} | robot {v['embodiment']}"
               + (f" ({v['stats_key']}, horizon {v['horizon']})" if v["stats_key"] else "")
-              + f" | wrist camera {'accepted' if v['wrist'] else 'no'}", flush=True)
+              + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}", flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
     policy.calls = policy.nonfinite_calls = 0
