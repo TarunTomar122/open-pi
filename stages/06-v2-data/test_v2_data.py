@@ -571,8 +571,8 @@ def test_robot_mix():
     for k, v in F.DEFAULT_MIX.items():
         f = {"Value pool": 4 / 12, "Human video": 3 / 10}.get(F.group_of(k), 93 / 78)
         assert abs(F.COOLDOWN_MIX[k] - f * v) < 1e-9, k
-    small = F.cooldown_weights({"droid": 0.97, "ssv2": 0.01, "soar": 0.02})          # already under the caps: left alone
-    assert abs(small["ssv2"] - 0.01) < 1e-9 and abs(small["soar"] - 0.02) < 1e-9
+    small = F.cooldown_weights({"droid": 0.97, "egodex": 0.01, "soar": 0.02})          # already under the caps: left alone
+    assert abs(small["egodex"] - 0.01) < 1e-9 and abs(small["soar"] - 0.02) < 1e-9
     # the groups agree with the roles and robots of the sources this checkout has
     from dataclasses import replace
     for n in F.DEFAULT_MIX:
@@ -616,7 +616,7 @@ def test_regroup():
     r = F.regroup(base, two)
     assert abs(sum(r.values()) - 1) < 1e-9
     assert all(abs(r[n] - base[n] / 0.80) < 1e-9 for n in two)
-    r = F.regroup(base, ["bridge", "soar", "ssv2"])
+    r = F.regroup(base, ["bridge", "soar", "egodex"])
     assert abs(r["bridge"] - 0.10 / 0.32) < 1e-9 and abs(r["soar"] - 0.12 / 0.32) < 1e-9
     assert F.regroup(base, ["sim_practice", "bridge"])["sim_practice"] == 0.0        # at 0 it does not hold its group
 
@@ -646,8 +646,10 @@ def test_mix_drift():
     m = mix([n for n in every if not n.startswith("yam")])
     _, bad = m.drift()
     assert len(bad) == 2 and bad[0].startswith("fineart gets 10.4") and "1.90x" in bad[0] and bad[1].startswith("agibot"), bad
-    # ssv2 not packed: egodex has the whole 10%, 2.5 times its share, in both phases
-    m = mix([n for n in every if n != "ssv2"])
+    # human video without holoassist: 1.25 times its share for the other two, within the limit; without epic_kitchens too,
+    # egodex has the whole 10%, 2.5 times its share, in both phases
+    assert "ssv2" not in every and mix([n for n in every if n != "holoassist"]).drift()[1] == []
+    m = mix([n for n in every if n not in ("epic_kitchens", "holoassist")])
     for phase in (m, m.cooldown()):
         _, bad = phase.drift()
         assert len(bad) == 1 and bad[0].startswith("egodex gets") and "2.50x" in bad[0], bad

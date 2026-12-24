@@ -70,7 +70,7 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   latents, has_video, video_valid           video "zeros" (the earlier behaviour, --video-all 0):
                                             zeros and False (latents exist for Bridge only)
   source, episode, frame, index             bookkeeping
-Human video (role video_only: ssv2, egodex; human_video.py) keeps the format and trains the video loss
+Human video (role video_only: egodex, epic_kitchens, holoassist; human_video.py) keeps the format and trains the video loss
 only: state, actions and prev_action are zeros, every mask of them False, codes and value None, reason
 None; its targets are 0.6 and 1.2 s ahead (sources.HUMAN_SECONDS) and always inside the clip. No filter
 list, idle rule, statistics, FAST refit or FrameSkip touches it; clips whose text is known to be wrong
@@ -108,8 +108,8 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # is the main one: the WidowX the simulator tests gets no more than its share. A source that is not here gives
 # its share to its own group first, and only a group with nothing here gives its share to the other groups
 # (regroup), so a missing YAM store does not feed Bridge. Every name is here whether or not this checkout has its
-# loader: yam_* (branch v2-yam), fineart and agibot (v2-bimanual), ssv2 and egodex (v2-human; role video_only:
-# video targets, no actions, no value), roboarena_paired and robocolosseum_* (v2-value; wins and failures in
+# loader: yam_* (branch v2-yam), fineart and agibot (v2-bimanual), epic_kitchens and holoassist (v2-human2: in
+# SOURCES, not packed; like egodex role video_only: video targets, no actions, no value), roboarena_paired and robocolosseum_* (v2-value; wins and failures in
 # pairs, each set its own balance domain). build_mix warns loudly about each one that is missing.
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
 # Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
@@ -126,7 +126,7 @@ MIX_GROUPS = {
     "WidowX": {"bridge": 0.085, "bridge_ivy": 0.015},                                           # 10
     "SO-100/101": {"so100_v1": 0.03, "so100_v2": 0.03, "so100_v3": 0.055, "armnetbench": 0.005},     # 12
     "Bimanual": {"yam_abc": 0.075, "fineart": 0.055, "agibot": 0.05, "yam_molmoact": 0.02},     # 20
-    HUMAN: {"ssv2": 0.06, "egodex": 0.04},                                                      # 10
+    HUMAN: {"egodex": 0.04, "epic_kitchens": 0.04, "holoassist": 0.02},                         # 10
     VALUE_POOL: {"droid_fail": 0.04, "soar": 0.035, "roboarena_paired": 0.015, "robocolosseum_franka": 0.01,
                  "robocolosseum_yam": 0.01, "armnetbench_fail": 0.01,                           # 12
                  "roboarena_fail": 0.0, "sim_practice": 0.0},
@@ -1734,6 +1734,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     for name, src in SOURCES.items():
         if src.kind == "bridge" or (only is not None and name not in only):
             continue
+        if src.disabled:
+            if (root / name).exists():
+                print(f"v2 robot mix ({split}): WARNING {name} is packed here but disabled, so it is not loaded: {src.disabled}", flush=True)
+            continue
         if src.role == VIDEO_ONLY and not video_on:   # it would train nothing in a run without video targets
             continue
         if (root / name / "meta" / "stats.json").exists():
@@ -1771,6 +1775,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         s = n.removesuffix(REASON_SUFFIX)
         if v > 0 and n not in sources and (only is None or s in only) and (bridge or s != "bridge"):
             absent[n] = ("no loader for it in this checkout" if s not in SOURCES else
+                         f"disabled: {SOURCES[s].disabled}" if SOURCES[s].disabled else
                          "no store" if not (root / s / "meta" / "stats.json").exists() else
                          "no labels" if s != n else
                          "human video needs --video-all 1 and --pad-mask 1" if group_of(s) == HUMAN and not video_on else

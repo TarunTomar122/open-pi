@@ -101,6 +101,9 @@ class Source:
     # The video targets' offsets in seconds when they are this source's own (human hands move faster than
     # robots); empty: the run's (OPI_V2_VIDEO_SECONDS). As many targets as the run has.
     future_seconds: tuple = ()
+    # Why no run may train on this source, though its code stays for the record ("": it may). build_mix never
+    # loads a disabled source, even when its store is there or $OPI_V2_MIX names it.
+    disabled: str = ""
 
     @property
     def key_family(self) -> str:
@@ -253,8 +256,8 @@ TAGS["bridge_ivy"] = SPLIT_TAGS["bridge_ivy"] = "widowx"
 
 
 # Human video (human_video.py): no robot, no action, no value; its rows train the video loss only, with the
-# instruction as text context. Packed at 5 Hz, video targets 0.6 and 1.2 s ahead. Both licences are for
-# non-commercial research and forbid passing the data on, so neither store ever goes to a public repository.
+# instruction as text context. Packed at 5 Hz, video targets 0.6 and 1.2 s ahead. No store here ever goes to a
+# public repository: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, holoassist is kept with them.
 HUMAN_SECONDS = (0.6, 1.2)
 SSV2_LICENCE = "Qualcomm Data License Agreement - Research Use (28 Jul 2022): internal non-profit research, no redistribution"
 SSV2_ATTRIBUTION = ("Something-Something v2 (Goyal et al., 'The \"something something\" video database for learning and "
@@ -267,16 +270,33 @@ EGODEX_ATTRIBUTION = ("EgoDex (Hoque, Huang, Yoon, Sivapurapu, Zhang, 'EgoDex: L
 SOURCES["ssv2"] = Source(
     "ssv2", "human_video", "https://www.qualcomm.com/developer/software/something-something-v-2-dataset", "v2", SSV2_LICENCE,
     "human_hand", "video", 5, 1, 8, "none", 19.4, role="video_only", redistribute=False, attribution=SSV2_ATTRIBUTION,
-    future_seconds=HUMAN_SECONDS)
+    future_seconds=HUMAN_SECONDS, disabled="its licence forbids public weights and combining it with other data (24 Dec 2026)")
 SOURCES["egodex"] = Source(
     "egodex", "human_video", "https://ml-site.cdn-apple.com/datasets/egodex", "part1-5 and extra, 2025", EGODEX_LICENCE,
     "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
     attribution=EGODEX_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+# Registered before they are packed (branch v2-human2): v2_frames skips them while they have no store. The licences
+# are the datasets' own pages, read on 24 Dec 2026. The revision, camera, rate and step below are placeholders
+# until that branch sets them; the loader takes each episode's rate from its store.
+EPIC_LICENCE = "CC BY-NC 4.0"
+EPIC_ATTRIBUTION = ("EPIC-KITCHENS-100 (Damen et al., 'Rescaling Egocentric Vision: Collection, Pipeline and Challenges for "
+                    "EPIC-KITCHENS-100', IJCV 2022, arXiv 2006.13256), CC BY-NC 4.0. The packed copy is private.")
+HOLOASSIST_LICENCE = "CDLA-Permissive-2.0"
+HOLOASSIST_ATTRIBUTION = ("HoloAssist (Wang, Kwon et al., 'HoloAssist: an Egocentric Human Interaction Dataset for Interactive AI "
+                          "Assistants in the Real World', ICCV 2023), CDLA-Permissive-2.0.")
+SOURCES["epic_kitchens"] = Source(
+    "epic_kitchens", "human_video", "https://epic-kitchens.github.io", "EPIC-KITCHENS-100", EPIC_LICENCE,
+    "human_hand", "egocentric", 50, 10, 8, "none", 0.0, role="video_only", redistribute=False,
+    attribution=EPIC_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
+SOURCES["holoassist"] = Source(
+    "holoassist", "human_video", "https://holoassist.github.io", "2023", HOLOASSIST_LICENCE,
+    "human_hand", "egocentric", 30, 6, 8, "none", 0.0, role="video_only", redistribute=False,
+    attribution=HOLOASSIST_ATTRIBUTION, future_seconds=HUMAN_SECONDS)
 # EgoDex instructions that say nothing or name another task than the video (checked by eye at the source, 24 Dec):
 # "description unavailable" (487 clips of our slice), and two wordings whose clips all show a toy screwdriver, hammer
 # or saw, in the folders dry_hands and insert_remove_airpods (306 clips; 40 of 40 looked at). Their other wordings fit.
 HUMAN_BAD_TEXT = re.compile(r"^description unavailable|^dry hands (?:with|using a) towel|\bairpods (?:from|into) ears", re.I)
-for _n in ("ssv2", "egodex"):
+for _n in ("ssv2", "egodex", "epic_kitchens", "holoassist"):
     TAGS[_n] = SPLIT_TAGS[_n] = "human_hand"
 
 

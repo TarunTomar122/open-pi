@@ -2,7 +2,8 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "av==19.1.0", "h5py"]
 # ///
-"""Human video for run v2 (role video_only; README, "Human video"): which clips `egodex` and `ssv2` pack,
+"""Human video for run v2 (role video_only; README, "Human video"): which clips `egodex` and `ssv2` pack
+(ssv2 is disabled since 24 Dec: its licence forbids public weights; the packer stays for the record),
 their instructions, and the packing worker. The stores have the layout of every v2 store (pack_v2.py), with
 zeros for state and action; the loader (v2_frames.py) trains the video loss on them and nothing else.
 

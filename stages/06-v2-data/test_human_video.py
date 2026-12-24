@@ -14,6 +14,7 @@ Run from the repo root:
                FAST refit reads the source, and only clips with a known wrong text leave; the filter and score commands skip it by default
   mix          human video needs --video-all 1 and --pad-mask 1; its weight goes to the others when it is
                absent; the cool-down holds it at 3%; it is no failure
+  disabled     ssv2 is never loaded, whatever the store and the mix say
   zip          an archive (plain and zip64 fields, stored and deflated) read by ranged requests over HTTP,
                and a damaged file refused
   egodex       the slice (every task, the common cap, the same picks again), the text rule and the 5 Hz grid
@@ -140,8 +141,11 @@ def test_exempt():
 
 def test_mix():
     assert all(F.group_of(n) == F.HUMAN and not F.is_failure(n) and SOURCES[n].role == "video_only" for n in ("ssv2", "egodex"))
-    c = F.cooldown_weights({"droid": 40.0, "fractal": 40.0, "droid_fail": 10.0, "ssv2": 6.0, "egodex": 4.0})
-    assert abs(c["ssv2"] + c["egodex"] - 0.03) < 1e-9 and abs(c["droid_fail"] - 0.04) < 1e-9 and abs(c["droid"] - 0.465) < 1e-9
+    assert {n: round(v, 9) for n, v in F.MIX_GROUPS[F.HUMAN].items()} == {"egodex": 0.04, "epic_kitchens": 0.04, "holoassist": 0.02}
+    assert [round(F.COOLDOWN_MIX[n], 9) for n in ("egodex", "epic_kitchens", "holoassist")] == [0.012, 0.012, 0.006]
+    assert F.group_of("epic_kitchens") == F.group_of("holoassist") == F.HUMAN and "ssv2" not in F.DEFAULT_MIX
+    c = F.cooldown_weights({"droid": 40.0, "fractal": 40.0, "droid_fail": 10.0, "epic_kitchens": 6.0, "egodex": 4.0})
+    assert abs(c["epic_kitchens"] + c["egodex"] - 0.03) < 1e-9 and abs(c["droid_fail"] - 0.04) < 1e-9 and abs(c["droid"] - 0.465) < 1e-9
     with tempfile.TemporaryDirectory() as tmp, environ(**OFF, OPI_V2_MIX="droid=60,egodex=40", OPI_V2_SOURCES="droid,egodex"):
         human_store(tmp)
         TF.make_store(Path(tmp), "droid", [TF.eef_episode(30)])
@@ -157,6 +161,20 @@ def test_mix():
         assert m.names == ["droid"] and "human video needs --video-all 1" in text
         m, text = mix(pad_mask=0)
         assert m.names == ["droid"] and "human video needs --pad-mask 1" in text
+
+
+def test_disabled():
+    """ssv2 may not be trained on (its licence): never loaded, even with its store here and a mix that names it."""
+    assert "public weights" in SOURCES["ssv2"].disabled and [n for n, s in SOURCES.items() if s.disabled] == ["ssv2"]
+    with tempfile.TemporaryDirectory() as tmp, environ(**OFF, OPI_V2_MIX="droid=60,ssv2=40"):
+        human_store(tmp, "ssv2")
+        TF.make_store(Path(tmp), "droid", [TF.eef_episode(30)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            m = F.build_mix("train", argparse.Namespace(data_root=None, video_all=1, reasoning=0, pad_mask=1), latents=object(),
+                            root=tmp, bridge=False)
+        assert m.names == ["droid"] and "ssv2 is packed here but disabled" in out.getvalue(), out.getvalue()
+        assert "ssv2 (disabled: its licence" in out.getvalue()
 
 
 class Ranged(http.server.BaseHTTPRequestHandler):
