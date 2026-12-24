@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
-# dependencies = ["huggingface_hub==2.8.0"]
+# dependencies = ["huggingface_hub==2.8.0", "numpy==2.5.5"]
 # ///
 """Download a small real sample of every v2 source, for the tests and the decode benchmark.
 

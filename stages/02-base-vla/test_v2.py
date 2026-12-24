@@ -2476,7 +2476,7 @@ def test_serve_wrist():
         with contextlib.redirect_stdout(_io.StringIO()):
             fr = VF.V2Frames("so100_v1", "train", root=store.parent)
         key = "so100_v1/smoke/one"
-        ps = _policy(path, robot="so100", robot_store=str(store), stats_key=key)
+        ps = _policy(path, robot="so100", robot_store=str(store), stats_key=key, so100_calib="off")
         v = ps.info["v2"]
         assert v["embodiment"] == "so100" and v["stats_key"] == key and v["horizon"] == fr.horizon
         assert v["dim_mask"] == fr.dim_mask.tolist()
@@ -2496,6 +2496,113 @@ def test_serve_wrist():
         return dict(parity=max(dw, dn), so100_horizon=v["horizon"])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_serve_calibration():
+    """The loader's action for a sample, sent back by sim_server.py --robot-store, is the raw command: for a
+    community SO-100 set so100_calib.py marks "flip", one it keeps, and ArmnetBench (wins and failures), with
+    absolute and relative targets; the state is the loader's too. Then through the served policy: its chunk
+    in the robot's units, given back to the loader, is the model's chunk. The verdict file is found where the
+    loader finds it; a missing one stops the server."""
+    import contextlib
+    import io as _io
+    import sim_server as SS
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import so100_calib as K
+    import stats_v2
+    import test_v2_fixes as TF
+    import v2_frames as VF
+    from load_options import DEFAULT_CALIB
+    tmp = Path(tempfile.mkdtemp(prefix="opi-servec-"))
+    made = TF.calib_store()                          # a/old keep, b/new flip, c/still unsure
+    quiet = lambda: contextlib.redirect_stdout(_io.StringIO())
+    try:
+        root = tmp / "datasets" / "v2"
+        root.mkdir(parents=True)
+        shutil.move(str(made / "so100_v1"), str(root / "so100_v1"))
+        rng = np.random.default_rng(3)
+        for name, ok in (("armnetbench", True), ("armnetbench_fail", False)):
+            eps = []
+            for k in range(4):
+                t = np.sin(np.linspace(0, 3 * np.pi, 160) + k)
+                s = np.c_[rng.normal(0, 5, 160), -13 - 40 * t, 50 * t, rng.normal(0, 5, (160, 2)), np.zeros(160), 16 + 14 * t]
+                eps.append(TF.episode(160, s, np.r_[s[1:], s[-1:]], robot="so101", success=ok))
+            with quiet():
+                d = TF.make_store(root, name, eps) / name
+            if not ok:                               # the failures borrow the wins' statistics
+                (d / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(d, root)))
+        calib = tmp / DEFAULT_CALIB
+        with TF.clean_env():                         # the loader's own defaults: the file under the data root
+            try:
+                SS.RobotNorm(root / "so100_v1", "so100_v1/b/new")
+                raise AssertionError("served a community set without its calibration check")
+            except SystemExit as e:
+                assert "--so100-calib" in str(e)
+            SS.RobotNorm(root / "armnetbench")       # not a community set: no file needed
+            argv, sys.argv = sys.argv, ["so100_calib.py", "--data", str(root), "--out", str(calib)]
+            calib.parent.mkdir(parents=True)
+            try:
+                with quiet():
+                    K.main()
+            finally:
+                sys.argv = argv
+            cases = {("so100_v1", "so100_v1/a/old"): [], ("so100_v1", "so100_v1/b/new"): [1],
+                     ("armnetbench", "armnetbench"): [1], ("armnetbench_fail", "armnetbench_fail"): [1]}
+            worst, checked = 0.0, 0
+            for relative in (False, True):
+                for (name, key), turn in cases.items():
+                    with quiet():
+                        fr = VF.V2Frames(name, "train", root=root, labels="off",
+                                         options=TF.opts(calib=str(calib), so100_relative=relative))
+                    rn = SS.RobotNorm(root / name, key, relative)
+                    e = next(x for x in fr.ep_start if fr.stats_key[x] == key)
+                    assert rn.turn == fr.norm_of[e].turn == turn, (key, rn.turn, fr.norm_of[e].turn)
+                    slots = np.array(fr.dim_mask, bool)
+                    seen = np.zeros(V.ACT_DIM, bool)
+                    for i in range(fr.ep_start[e], fr.ep_start[e] + 40):
+                        st, x = fr.state[i], fr.chunk(i)[0]
+                        assert np.allclose(rn.state7(st), fr.norm_of[e].state(st), atol=1e-6)
+                        # the first step of the chunk is the row's own recorded command
+                        back, raw = rn.action_inverse(x, st)[0], fr.action[i]
+                        inside = slots & (np.abs(x[0]) < 0.999)         # beyond p01 ... p99 the loader clips
+                        inside[-1] = rn.a_lo[-1] <= raw[-1] <= rn.a_hi[-1]
+                        worst = max(worst, float(np.abs(back - raw)[inside].max()))
+                        seen |= inside
+                        checked += 1
+                    assert seen[slots].all() and worst < 1e-2, (key, relative, seen, worst)
+            # the gap this closes: without the verdicts b/new's shoulder went the other way
+            with quiet():
+                old = SS.RobotNorm(root / "so100_v1", "so100_v1/b/new", calib="off")
+                assert old.turn == [] and SS.RobotNorm(root / "so100_v1", "so100_v1/c/still").turn == []
+            # the served policy
+            m = wake(build())
+            path = tmp / "final.pt"
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2), step=0), path)
+            x = source().get(40)
+            nz = np.random.default_rng(0).standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+            for (name, key), turn in cases.items():
+                ps = _policy(path, robot="so101", robot_store=str(root / name), stats_key=key, so100_calib=str(calib))
+                assert ps.info["v2"]["turned_slots"] == turn
+                with quiet():
+                    fr = VF.V2Frames(name, "train", root=root, labels="off", options=TF.opts(calib=str(calib)))
+                e = next(z for z in fr.ep_start if fr.stats_key[z] == key)
+                st = fr.state[fr.ep_start[e] + 5]
+                o = ps.act_v2(x["image"], st, "pick up the red block", nz, x["past_images"], x["past_valid"], "s", 0)
+                assert np.allclose(o["state_norm"], fr.norm_of[e].state(st), atol=1e-6)
+                again = fr.norm_of[e].action(o["chunk_raw"])
+                want = np.clip(o["chunk_norm"], [-1] * 6 + [0], 1)
+                k = [z for z in range(V.ACT_DIM) if fr.dim_mask[z]]
+                assert np.allclose(again[:, k], want[:, k], atol=1e-4), key
+        for kw in (dict(so100_calib=str(calib)),):
+            try:
+                _policy(path, **kw)
+                raise AssertionError(f"took {kw} without a store")
+            except SystemExit:
+                pass
+        return dict(samples=checked, worst_raw_units=worst)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(made, ignore_errors=True)
 
 
 # ---------- human video (stages/06-v2-data, role video_only) ----------
@@ -2901,7 +3008,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_cooldown_run, test_video_all_run,
-         test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
+         test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_human_video, test_human_video_run,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_v1_unchanged]

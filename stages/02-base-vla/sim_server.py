@@ -80,6 +80,10 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                 --stats-key KEY      the statistics entry of that store (per set for SO-100); needed
                                      when the store holds more than one
                 --so100-relative     arm targets relative to the state, as OPI_V2_SO100_RELATIVE trained
+                --so100-calib FILE   so100_calib.py's verdicts, for a community SO-100 store: a set the
+                                     loader trained with shoulder_lift turned over is turned back here.
+                                     Default as the loader: $OPI_V2_SO100_CALIB, else the file under the
+                                     store's data root; "off" only if the run trained without it
               The state is then the robot's 7 raw numbers in the store's units (convert.py), and
               chunk_raw comes back in the same units.
 
@@ -142,15 +146,17 @@ def video_settings(a: dict):
 # The v2 parts a random --v2 model gets (as test_v2.py's S_ALL): history, reasoning, value, quality.
 RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1)
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
-                robot_store=None, stats_key=None, so100_relative=None, clean_latent=None)
+                robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, clean_latent=None)
 
 
 class RobotNorm:
     """A v2 store's normalisation for a robot other than the WidowX (--robot-store): state in, chunk
     out, through v2_frames.Normaliser with the store's statistics entry (as the v2 loader applies it),
-    and the store's used slots and chunk horizon."""
+    and the store's used slots and chunk horizon. calib: so100_calib.py's verdict file for a community
+    SO-100 store (None: the loader's own choice, "off": none). A set it marks "flip" was trained with
+    shoulder_lift turned over, so its state is turned over and its chunk turned back."""
 
-    def __init__(self, store, key=None, relative=False):
+    def __init__(self, store, key=None, relative=False, calib=None):
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
         store = Path(store)
@@ -166,7 +172,8 @@ class RobotNorm:
         if key not in known:
             raise SystemExit(f"{store}: no statistics entry {key!r}")
         self.key, self.embodiment = key, info["embodiment"]
-        self.n = VF.Normaliser(stats, key)
+        self.n = VF.Normaliser(stats, key, self.turn_of(VF, store, stats["source"], key, calib))
+        self.turn = self.n.turn            # with the source's own (ArmnetBench)
         if relative:
             rel = VF.relative_stats(store, VF.CHUNK, int(info["horizon"]))
             self.n.set_relative(*rel.get(key, rel[""]))
@@ -174,6 +181,30 @@ class RobotNorm:
         self.dim_mask = np.array(info["dim_mask"], bool)
         self.horizon = int(info["horizon"])
         self.a_lo, self.a_hi = self.n.a_lo, self.n.a_hi
+
+    @staticmethod
+    def turn_of(VF, store, source, key, calib):
+        """The slots the loader turned over on this set. A missing verdict file stops the server: the
+        robot's shoulder could move the wrong way."""
+        from load_options import OFF, LoadOptions
+        if VF.SOURCES[source].kind != "community":
+            return ()
+        if calib is None:
+            calib = LoadOptions.from_env().resolved(Path(store).resolve().parent).calib
+        elif calib.lower() in OFF:
+            calib = ""
+        if not calib:
+            print(f"WARNING {source}: no calibration check (off); right only for a run trained without it", flush=True)
+            return ()
+        if not Path(calib).exists():
+            raise SystemExit(f"{source}: no calibration check at {calib}, so whether {key} was trained with shoulder_lift "
+                             "turned over is unknown. Give the run's so100_calib.json (--so100-calib), or off if it "
+                             "trained without one")
+        turns, verdicts = VF.community_turns(source, calib)
+        if verdicts.get(key, "none") not in ("keep", "flip"):
+            print(f"WARNING {key}: the calibration check says {verdicts.get(key, 'nothing')} of this set; served as recorded. "
+                  "Check the direction of shoulder_lift before moving the arm", flush=True)
+        return turns.get(key, ())
 
     def state7(self, s):
         return self.n.state(np.asarray(s, np.float32))
@@ -235,11 +266,12 @@ class Policy:
                                    dtype=torch.bfloat16 if prec == "bf16" else torch.float16))
         self.p = make_prompter(self.info["lm"], self.vla.n_image)
         if getattr(args, "robot_store", None):      # another robot's v2 store (setup_v2 checks it is a v2 checkpoint)
-            self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(getattr(args, "so100_relative", None)))
+            self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(getattr(args, "so100_relative", None)),
+                                  getattr(args, "so100_calib", None))
             stats_file = self.norm.stats_file
         else:
-            if getattr(args, "stats_key", None) or getattr(args, "so100_relative", None):
-                raise SystemExit("--stats-key and --so100-relative need --robot-store")
+            if any(getattr(args, k, None) for k in ("stats_key", "so100_relative", "so100_calib")):
+                raise SystemExit("--stats-key, --so100-relative and --so100-calib need --robot-store")
             stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
             if not stats_file.exists():
                 raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")
@@ -287,7 +319,8 @@ class Policy:
                                quality=self.quality, reasoning=self.reasoning, best_of=self.best_of, best_of_pick=self.pick,
                                cfg_scale=self.cfg, act_dim=self.D, embodiment=self.robot, wrist=self.wrist,
                                stats_key=rn.key if rn is not None else None, horizon=self.horizon,
-                               dim_mask=self.dim_mask.tolist(), relative=bool(rn is not None and rn.relative))
+                               dim_mask=self.dim_mask.tolist(), relative=bool(rn is not None and rn.relative),
+                               turned_slots=list(rn.turn) if rn is not None else [])
 
         self.setup_latent(args, given.get("clean_latent", "auto"))
 
@@ -544,6 +577,8 @@ def main():
     g2.add_argument("--stats-key", default=None, help="the store's statistics entry (per set for SO-100)")
     g2.add_argument("--so100-relative", action="store_true", default=None,
                     help="arm targets relative to the state (as OPI_V2_SO100_RELATIVE trained)")
+    g2.add_argument("--so100-calib", default=None,
+                    help="so100_calib.py's verdict file of the run, or off (default: as the loader finds it)")
     g2.add_argument("--clean-latent", default=None, choices=["auto", "skip"],
                     help="the current frame's Wan latent as an input of the actions: auto (default) as the checkpoint "
                          "was trained; skip = serve without it (no VAE needed)")
@@ -557,7 +592,7 @@ def main():
         v = i["v2"]
         print(f"== run v2 | {v['history']} past frames at {v['past_seconds']} s | q {v['quality']} | reasoning {v['reasoning']} | "
               f"best of {v['best_of']} ({v['best_of_pick']}) | cfg {v['cfg_scale']} | robot {v['embodiment']}"
-              + (f" ({v['stats_key']}, horizon {v['horizon']})" if v["stats_key"] else "")
+              + (f" ({v['stats_key']}, horizon {v['horizon']}, turned slots {v['turned_slots']})" if v["stats_key"] else "")
               + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}", flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)

@@ -845,7 +845,8 @@ The same per-episode Parquet layout as `bridge_jpeg`, in `datasets/sim_rollouts/
 | ShareRobot (not used) | **No licence stated** on the card or in its repository | Not used. |
 | DROID (R33, planned for v2) | CC BY 4.0 (the DROID paper, arXiv 2403.12945, and its data card; an earlier version of this table said Apache-2.0) | Allowed with attribution, in v2. |
 | v2 robot and image-text sets (R31–R43) | see section 12a; several still to check | Until 24 Dec only permissive licences entered v2; since then AgiBot World, EgoDex and EPIC-KITCHENS-100 are in the mix, private (section 12a). The rule of 21 Dec: AgiBot World, Galaxea, EgoDex, EPIC-KITCHENS and the non-commercial parts of RH20T stay out. |
-| AgiBot World (in the v2 mix since 24 Dec) | Non-commercial [the reason it was left out on 21 Dec] | Private, raw and packed. |
+| AgiBot World (in the v2 mix since 24 Dec) | CC BY-NC-SA 4.0 (non-commercial, share alike) | Private, raw and packed. |
+| FineART (in the v2 mix since 24 Dec) | CC BY 4.0 | Public with credit, packed. |
 | Something-Something v2 (not used) | Research use only (Qualcomm's data licence agreement, 28 July 2022) | Not used: the licence forbids public weights and combining it with other data. It was in the v2 mix for part of 24 Dec but was never downloaded. |
 | Weights of run v2 | to be decided | Licence of the trained weights: to be decided; trained partly on non-commercial data, listed per dataset: AgiBot World, EgoDex and EPIC-KITCHENS-100, in this table; SOAR states no data licence. |
 | EPIC-KITCHENS-100 (in the v2 mix since 24 Dec, as video only) | CC BY-NC 4.0 [the dataset's own page and annotation repository] | Private, raw and packed: credit, no commercial use. The packed copy stays on the packing volume. |

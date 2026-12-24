@@ -13,6 +13,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `so100_v1`, `_v2`, `_v3` | SO-100 / SO-101 (`so100`, `so101`) | `HuggingFaceVLA/community_dataset_v1`, `_v2`, `_v3`, the sets of `so100_manifest.csv` marked `keep` | apache-2.0 per set | 58.5, 60.6, 226.5 GB | about 11, 13, 35 GB |
 | `yam_abc` | two YAM arms (`yam`) | `lerobot/abc_130k_v3_train`, top camera, up to 5 h of each task: @HOURS h, @LAB h of them with subtask labels | Apache-2.0 | @DL GB and the wrist videos (on Modal) | @FA GB, wrist @WA GB |
 | `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist 20.3 GB |
+| `fineart` | two ALOHA arms (`aloha`) | `lerobot/FineART`, camera from above, at most 4 h of each task | CC BY 4.0 | about 470 GB (on Modal) | 180.0 GB, wrist 189.6 GB |
+| `agibot` | two AgiBot G1 arms (`agibot`) | `OpenWAM/AgiBotWorld-Beta`, head camera, about 350 h over 192 tasks | CC BY-NC-SA 4.0: non-commercial, private, never redistributed | about 3.9 TB, read as a stream (on Modal) | 127.9 GB, wrist 147.2 GB |
 | `droid_fail` | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 | `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
@@ -58,15 +60,18 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `so100_wrist.csv` | per community set and camera, the wrist audit's verdict (`view`: wrist or scene); `fetch_wrist.py` and `pack_wrist.py` use the `wrist` rows only |
 | `filter_v2.py` | stage-1 filters: per-source keep and drop lists with reasons, and idle-end trims, for `OPI_V2_FILTER` and `OPI_V2_TRIM` |
 | `frame_importance.py` | FrameSkip's per-frame scores (action change, visual-action coherence, progress, gripper) in one CPU pass, written to each store's `meta/frame_importance.parquet` for `train.py --frame-importance` (stage 2's V2.md, section 5d); `--estimate N` times the pass for N rows |
-| `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check, [the note](../../docs/pilots/2026-12-24-ivy-labels.md)) and what the loader does about it, for `OPI_V2_SO100_SETS` |
+| `so100_modal.py` | packs `so100_v3` on Modal CPU containers, from the raw files to the public repository `open-pi-v2-so100-v3` (the steps are in its docstring) |
+| `so100_audit.py` | the text check of `so100_v3`: Ivy's question put to Qwen 3.5 397B; its answers go into `so100_ivy_sets.csv` |
+| `so100_sets.py`, `so100_ivy_sets.csv` | per community set, whether its text fits its video (Ivy's check for v1 and v2, [the note](../../docs/pilots/2026-12-24-ivy-labels.md); `so100_audit.py`'s for v3) and what the loader does about it, for `OPI_V2_SO100_SETS` |
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
 | `paired.py`, `paired_modal.py` | the paired value stores ("Paired rollouts"): which rollouts, how a win gets its failure, the packing of one, and the check of a finished store; and the CPU containers that pack and upload them |
 | `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
 | `human_video.py`, `human_segments.py`, `human_modal.py` | human video (below): which clips are packed, their instructions and the packing workers (the second: clips cut out of long recordings, EPIC-KITCHENS-100 and HoloAssist); the third runs them on Modal CPU containers |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
+| `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; all but the first on synthetic data), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `test_bimanual.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; the eighth: FineART and AgiBot; all but the first on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -124,6 +129,28 @@ A FAST tokenizer fitted on these two alone gives 25.6 (`yam_abc`) and 21.9 (`yam
 
 `yam_modal.py` packs them on Modal CPU containers (its header has the commands). The FAST tokenizer must be refitted with them in the mix.
 
+## Two arms (FineART and AgiBot)
+
+Both stores have the layout of the YAM ones: 14 numbers, the left arm first, grippers in slots 6 and 13 (0 ... 100, 100 = open), arm targets served relative to the chunk's first state, and both wrist cameras in one picture. In both sources the recorded action at a frame is the measured state of the next frame (checked on every row), so nothing is shifted again: the target of a 5 Hz row is the state at the next one.
+
+`fineart`: six joints and a gripper per arm, in degrees.
+
+- The slot the source names `gripper` is the sixth joint, the wrist's roll (-180 to 180 degrees). The gripper is `gripper_finger` (0 to 0.04 m).
+- 597 of the 40,543 episodes run at 90 Hz, rows and video, although the dataset's info says 30 for all. `fps` and `step` in `episodes.parquet` are the episode's own.
+- 496 episodes pair a whole 30 fps video with only the first third of its 90 Hz rows, so pictures and joints drift apart. They are left out. While packing, every episode's picture motion is compared with its joint motion, and one that fits a 90 Hz reading much better is refused (2 more were).
+- The first picture of nearly every video is black (up to three at 90 fps); the next one stands for it.
+- The annotators' subtasks are kept as `subtask_rows` and `subtasks`, as in `yam_abc`. Misspelt and doubled task names are repaired (`FINEART_TASKS`).
+- The source's card mentions success and quality notes, but its files hold none, so every episode counts as a demonstration.
+
+`agibot`: this robot has seven joints per arm, which do not fit 14 numbers, so the store holds each hand's pose in the robot's base frame: x, y, z in centimetres, roll, pitch, yaw in degrees, then the gripper.
+
+- Relative rotations are computed as rotations, never as differences of angles (`convert.ROTATIONS`): the loader serves the transpose of the state's rotation times the target's, as roll, pitch, yaw. Code that turns predictions back into poses must use `convert.absolute_target`.
+- The raw gripper value grows as the jaws close; the store turns it over. The gripper target is the measured state, as for the arms.
+- An episode is one annotated step of a demonstration with its own instruction (median 7.4 s).
+- Left out: 19 tasks with dexterous hands, which have no gripper (67 h: 475, 536, 549, 554, 577, 578, 595, 608, 620, 622, 660, 679, 705, 710, 727, 730, 731, 749, 753); clips in which the base drives (110 h); clips with a jump of the pose (20 h); clips under two seconds (6 h).
+
+Share of train rows that `OPI_V2_IDLE=1` leaves out as near-still: `fineart` 3.8%, `agibot` 4.7%. The FAST tokenizer must be refitted with both in the mix. `agibot` stays on the Modal volume (`open-pi-data/derived/bimanual/agibot/stage`): it is larger than the private quota on the Hub.
+
 ## Training with it
 
 ```
@@ -169,7 +196,7 @@ Fixes that change what the stores serve without packing them again (`load_option
 
 | Variable | What it does |
 |---|---|
-| `OPI_V2_SO100_CALIB=<json>`, `OPI_V2_SO100_UNSURE=keep` | turns shoulder_lift (slot 1) over, after scaling, on the community sets `so100_calib.py` marks `flip`, and leaves out every episode of a set it marks `unsure` (train and val; `OPI_V2_SO100_UNSURE=keep` keeps them). The 90 degree offset of the newer calibration needs nothing, since each set is scaled with its own statistics. On the real stores (23 Dec): 382 keep, 3 flip, 18 unsure |
+| `OPI_V2_SO100_CALIB=<json>`, `OPI_V2_SO100_UNSURE=keep` | turns shoulder_lift (slot 1) over, after scaling, on the community sets `so100_calib.py` marks `flip`, and leaves out every episode of a set it marks `unsure` (train and val; `OPI_V2_SO100_UNSURE=keep` keeps them). The 90 degree offset of the newer calibration needs nothing, since each set is scaled with its own statistics. On the real stores (24 Dec): v1 and v2 382 keep, 3 flip, 18 unsure; v3 300 keep, 216 flip, 9 unsure (every flipped v3 set but two comes from a `so100_follower` or `so101_follower` robot, the newer calibration). Make the file from all three stores at once: the reference sign is the majority's, and `so100_v3` alone is less one-sided (else pass `--reference 1`). `sim_server.py --robot-store` reads the same file and turns the slot back on the way to the arm |
 | `OPI_V2_FILTER=<folder>`, `OPI_V2_FILTER_IGNORE=a,b`, `OPI_V2_TRIM=1` | `filter_v2.py`'s lists: dropped episodes leave (except for the reasons ignored; `label_*` ignores every label rule); with `OPI_V2_TRIM` the idle ends are cut and the episode renumbered from 0 |
 | `OPI_V2_TAGS=split` | one robot tag per source and rate (`sources.SPLIT_TAGS`: `google_robot_fractal`, `google_robot_bcz`, `franka_taco`, `franka_droid`) |
 | `OPI_V2_FAST_STEPS=valid` | FAST codes cover only the source's horizon (Fractal's 5 steps); needs `OPI_V2_TAGS=split`. The flow and ViT losses already skip the padded steps (`action_mask`) |
@@ -177,13 +204,23 @@ Fixes that change what the stores serve without packing them again (`load_option
 | `OPI_V2_STATE_DROPOUT=p` | in training draws the state is zeroed and its mask cleared with probability p (or `so100_v1=0.2,...` per source) |
 | `OPI_V2_IDLE=1` | every robot source, wins and failures alike: samples whose chunk is near still and whose gripper does not change are not drawn |
 | `OPI_V2_UNLABELLED=<0 to 1>` | the share of the rows drawn from episodes marked `has_subtasks` = false (`yam_abc`); 0 leaves them out, default 1 |
-| `OPI_V2_SO100_SETS=ivy` | the per-set text check of `so100_v1` and `so100_v2`: 26 sets with a wrong text and 10 unclear ones leave, 48 with a loose text get half the draws per row, and the sets whose default text ("grasp a lego block and put it in the bin") fits the video are no longer dropped for it (`label_template`). With `off` the loader prints a warning |
+| `OPI_V2_SO100_SETS=ivy` | the per-set text check of `so100_v1` and `so100_v2`: 26 sets with a wrong text and 10 unclear ones leave, 48 with a loose text get half the draws per row, and the sets whose default text ("grasp a lego block and put it in the bin") fits the video are no longer dropped for it (`label_template`). In `so100_v3` (checked with Qwen 3.5 397B, then corrected by eye) 14 wrong sets and 3 whose scene camera sits on the gripper leave, and 79 loose ones get half. With `off` the loader prints a warning |
 | `OPI_V2_PARAPHRASES=off` or `<json>` | the Google instructions' paraphrases (default: `paraphrase/google_paraphrases.json`, in 30% of Fractal's and BC-Z's training draws; a missing file or instruction keeps the original); the value task and typical time follow the original |
 | `OPI_V2_VIDEO_SECONDS=0.8,1.6`, `OPI_V2_VIDEO_PAST_END=drop`, `OPI_V2_FUTURE_IMAGES=1` | video targets in seconds (default 1, 2), no video on a sample whose target falls past the episode's end (Bridge and, with `--video-all 1`, every source), and the target frames themselves |
 
 In a run with video, train.py's `--video-all 1` (on under `--recipe v2`) makes every source here carry its video targets as frames (`video_frames`: the current frame and the targets, not augmented), which the model side encodes with the frozen Wan VAE on each GPU in the step (stages/02-base-vla/V2.md, section 5c); Bridge keeps its latent cache. `--video-all 0` gives the earlier zeros with `has_video` False.
 
 The order on the box: the quality lists (above), `smoke_fixes.py`, `fast_refit.py` once with the same variables as the run, then train with `--fast-dir`.
+
+### Launch checklist (on the training machine)
+
+1. Copy the packed stores to `$OPI_DATA/datasets/v2`. `robocolosseum_yam` needs `yam_molmoact` beside it, whose statistics it borrows. `agibot` (about 275 GB) is on the Modal volume only: copy it from `open-pi-data/derived/bimanual/agibot/stage`.
+2. Copy `derived/v2-quality/so100_calib.json` and `derived/v2-quality/filter/so100_v3.csv` from the public `open-pi-v2-so100-v3` repository (`so100_modal.py` puts them there) to the same paths under `$OPI_DATA`. This calibration file covers `so100_v1`, `_v2` and `_v3` and **replaces the old one**: with the old file every `so100_v3` set counts as unknown and is not turned over. ArmnetBench needs no file.
+3. Run `filter_v2.py` for every other source that has no list yet, and `smoke_fixes.py`.
+4. Refit FAST (`fast_refit.py`) with every source of the final mix there, `fineart` and `agibot` included. A tokenizer fitted before a source joined, or before ArmnetBench's shoulder_lift was turned over, is out of date.
+5. Start `train.py`. The launch guard prints each source's real share and stops if a missing store pushes another too far up.
+
+After training: turn AgiBot predictions back into poses with `convert.absolute_target`, never by adding angles.
 
 ## Tier-1 sets
 
@@ -192,7 +229,7 @@ Added on 23 December (`tier1.py`, `roboarena.py`; licences in `sources.py`, read
 - **MolmoAct** (`molmoact_household` 15 Hz, `molmoact_tabletop` 20 Hz): a single Franka. Its `action.del_ee_action` is exactly the next state minus this one and `abs_ee_action` equals the state, so the action is the measured pose's change over the model step (as DROID's), angles wrapped into (−π, π] (M1). The gripper (0 = open) is turned over. Instructions: the operator's task merged by `tier1.SAME_TASK` and `SAME_VERB` (M2), and Ai2's per-episode annotation as a second phrasing when it is a usable sentence of at most 30 words.
 - **FMB** (`fmb`, 10 Hz): only the clips labelled "Pick up the X object." are packed: they run grasp, regrasp and insert to the end (checked by eye on four of them); the clips labelled "Insert the X object." start with the object in the gripper and are left out (F1; their length, median 4 s, only confirms it, and the plan's report counts the clips whose length argues against their label). Each becomes "pick up the X object and insert it into the board" (F2). IPEC's state slots named roll, pitch, yaw, pad hold the TCP quaternion; the stored action is a clipped teleoperation velocity, so the action is again the measured pose's change.
 - **Stanford Hydra** (`hydra`, 10 Hz): every episode; the commanded deltas run 2 to 3 times the reached ones, so the measured pose's change; the gripper state is the jaw width (0.08 m open). The typo "palce" is fixed (`tier1.TYPOS`).
-- **ArmnetBench** (SO-101, 20 Hz, the newer −100 … 100 calibration): `armnetbench` holds the episodes human evaluators judged `successful` (teleoperation and policy successes), `armnetbench_fail` the `failure` ones, value only, scaled with `armnetbench`'s statistics and ranked with it. The 52 `suboptimal` episodes are in neither. Both carry `policy_type` and `success_class` in the episode table. Successes were end-trimmed by the source at the moment of success, failures run to the time limit; the idle trims of `filter_v2.py` treat both alike.
+- **ArmnetBench** (SO-101, 20 Hz, the newer calibration, which counts from the middle of each joint's range): `armnetbench` holds the episodes human evaluators judged `successful` (teleoperation and policy successes), `armnetbench_fail` the `failure` ones, value only, scaled with `armnetbench`'s statistics and ranked with it. The 52 `suboptimal` episodes are in neither. Both carry `policy_type` and `success_class` in the episode table. Successes were end-trimmed by the source at the moment of success, failures run to the time limit; the idle trims of `filter_v2.py` treat both alike. **Its shoulder_lift counts the other way, and the loader turns it over** (`Source.turn`, always on; `so100_calib.py`'s file covers the community sets only). The same check on every packed row: the lift and elbow correlation is −0.91 over the 62,909 rows of the wins and −0.89 over the 214,074 of the failures, no episode of the 2,447 is above +0.5, and the community sets' reference sign is +. The turn comes after scaling, which gives exactly the numbers of statistics computed after the turn, so the stores and `stats.json` stay as packed (`test_armnet_turn`). Its reasoning texts name the raw direction ("shoulder lift plus"), so `ReasonView` turns those words over too; 111 mentions of a bare "shoulder plus" or "minus" do not say which joint they mean and stay.
 - **RoboArena** (`roboarena_fail`, DROID's platform at 15 Hz): rollouts the evaluator scored `binary_success` 0, value only, with droid's statistics and ranked with droid, like `droid_fail`. The left exterior camera, else the right (per episode in the table). The episode table keeps the policy name, partial success, preference and duration. Its instructions are typed by the evaluator, unlike DROID's crowdsourced ones (the D2 concern), and every one is a policy rollout while every DROID success is teleoperated: check `auroc` with and without it before it trains V for real.
 - **SO-100/101 relabels** (`relabel_so100.py`): Ai2's per-episode instructions replace the community sets' own wherever a set's annotation lists exactly its episodes and the relabel is usable; the original stays as a second phrasing when it is usable too, and in `instruction_orig`. Run `filter_v2.py` on `so100_v1` and `so100_v2` again afterwards: the `label_*` drops shrink.
 
@@ -255,6 +292,7 @@ uv run stages/06-v2-data/sample_fetch.py --out <folder>                       # 
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/test_v2_data.py
 uv run stages/06-v2-data/test_v2_fixes.py                                     # synthetic stores only
 uv run stages/06-v2-data/test_human_video.py                                  # synthetic clips only
+uv run stages/06-v2-data/test_bimanual.py                                     # FineART and AgiBot, made-up data
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer
 ```

@@ -413,7 +413,7 @@ def parse_ranges(spec: str | None, n: int) -> list[int]:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind not in ("bridge", "bridge_ivy", "yam")])
+    ap.add_argument("--source", required=True, choices=[s for s in SOURCES if SOURCES[s].kind not in ("bridge", "bridge_ivy", "yam", "bimanual")])
     ap.add_argument("--raw", help="default $OPI_DATA/raw/v2")
     ap.add_argument("--out", help="default $OPI_DATA/datasets/v2")
     ap.add_argument("--workers", type=int, default=3)

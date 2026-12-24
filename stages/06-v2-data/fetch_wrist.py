@@ -41,6 +41,7 @@ WRIST = {
     "taco_play": ["videos/*/observation.images.rgb_gripper/*"],
     "so100_v1": None,                          # each set's wrist camera of so100_wrist.csv
     "so100_v2": None,
+    "so100_v3": None,
 }
 WRIST_WORDS = ("wrist", "gripper", "hand", "attached_arm")       # camera names that mean a wrist view
 
