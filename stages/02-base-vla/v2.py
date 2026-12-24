@@ -373,11 +373,14 @@ class OutcomeBalance:
     inside each domain and not "simulator picture = bad". The failure rate of each domain is a running
     count (decay per step) over the genuine value samples (not the wrong-instruction negatives); the
     rarer outcome keeps weight 1 and the commoner one is scaled down. A share of 0 leaves that domain
-    unweighted. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
+    unweighted. SOAR is a domain of its own ("soar_paired", when `real` is weighted): its store holds as many
+    successes as failures, and at a target of 0.5 they stay equal in weight whatever the filters took.
+    Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),
+    so SOAR as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
     its size."""
 
     def __init__(self, real=0.0, sim=0.0, decay=0.99):
-        self.target = dict(real=float(real), sim=float(sim))
+        self.target = dict(real=float(real), sim=float(sim), soar_paired=0.5 if real > 0 else 0.0)
         self.decay = decay
         self.counts = {d: [0.0, 0.0] for d in self.target}      # [failures, all]
 
@@ -484,7 +487,7 @@ def task_text(text) -> str:
 
 
 def value_domain(v: dict) -> str:
-    """"real" or "sim" for a value dict: its own `domain`, else "sim" for practice runs (keys with
+    """"real", "sim" or "soar_paired" for a value dict: its own `domain`, else "sim" for practice runs (keys with
     "practice" or "sim") and "real" for everything else."""
     d = v.get("domain")
     if d:
@@ -2079,7 +2082,7 @@ def spearman(a, b):
 def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode, t0=1.0):
     """Checks that V learned success and not a shortcut (V2.md, section 5b), on held-out value samples
     without negatives:
-      <d>_auroc, <d>_auroc_mid   V separating successes from failures within domain d (real, sim), on
+      <d>_auroc, <d>_auroc_mid   V separating successes from failures within domain d (real, sim, soar_paired), on
                                  every frame and half-way through (40 to 60%); target above 0.8 in both
       auroc_<key>                the same within one source key that has both outcomes (DROID's
                                  successes against DROID's failures: same robot, same cameras)
@@ -2096,7 +2099,7 @@ def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode,
     t = frame / np.maximum(fps, 1e-9)
     frac = frame / np.maximum(ep_len - 1, 1)
     mid = (frac >= 0.4) & (frac <= 0.6)
-    for d in ("real", "sim"):
+    for d in ("real", "sim", "soar_paired"):
         m = domain == d
         if not m.any():
             continue

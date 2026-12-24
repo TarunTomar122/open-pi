@@ -92,6 +92,10 @@ class Source:
     stats_from: str = ""
     redistribute: bool = True
     attribution: str = ""
+    # The value-loss domain (v2.OutcomeBalance), written to the store's info.json: "real" (failures weighted
+    # up to 40% of the value weight), "sim" (50%), "soar_paired" (SOAR's half wins, half failures: 50%, on its
+    # own, since the weight that lifts the rare failures of "real" would turn its wins down).
+    domain: str = "real"
 
     @property
     def key_family(self) -> str:
@@ -212,7 +216,7 @@ SOURCES["soar"] = Source(
     "soar", "soar_numpy", "https://rail.eecs.berkeley.edu/datasets/soar_release/soar-dataset-numpy.zip",
     "soar-dataset-numpy.zip 2025-10-10", "no public data licence (code MIT); used with approval, 23 Dec 2026; "
     "never redistributed", "widowx_bridge", "image_0", 5, 1, 8, "delta_eef", 27.2, role="value", family="soar",
-    stats_from="bridge_v1", redistribute=False, attribution=SOAR_ATTRIBUTION)
+    stats_from="bridge_v1", redistribute=False, attribution=SOAR_ATTRIBUTION, domain="soar_paired")
 TAGS["soar"] = "widowx"
 if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["soar"] = "widowx"
@@ -222,7 +226,7 @@ if "SPLIT_TAGS" in globals():
 SOURCES["sim_practice"] = Source(
     "sim_practice", "sim", "tarat122/open-pi-sim-practice", "main", "private: ManiSkill assets, treated as "
     "CC BY-NC 4.0", "widowx_bridge", "3rd_view_camera", 5, 1, 8, "delta_eef", 3.0, role="value", family="practice",
-    stats_from="bridge_v1", redistribute=False)
+    stats_from="bridge_v1", redistribute=False, domain="sim")
 TAGS["sim_practice"] = "widowx"
 if "SPLIT_TAGS" in globals():
     SPLIT_TAGS["sim_practice"] = "widowx"

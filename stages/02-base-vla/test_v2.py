@@ -937,6 +937,43 @@ def test_stage5_balance():
     return {k: round(v, 3) for k, v in share.items()}
 
 
+def test_soar_paired_balance():
+    """SOAR on the launch mix's own draws (88% demonstrations, then droid_fail 4.5, soar 3.5, roboarena_fail
+    2.5 and armnetbench_fail 1.5): as domain "soar_paired" its wins and failures carry half the weight each,
+    also when the filters left 56% wins, and the real failures still get 40% of the real weight; as "real"
+    its failures would carry most of SOAR's weight."""
+    p = dict(demo=0.88, droid_fail=0.045, soar=0.035, roboarena_fail=0.025, armnetbench_fail=0.015)
+    out = {}
+    for soar_domain in ("soar_paired", "real"):
+        rng, bal = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5)
+        tot = {k: [0.0, 0.0] for k in ("soar", "real")}
+        for step in range(700):
+            src = rng.choice(list(p), 256, p=list(p.values()))
+            succ = [s == "demo" or (s == "soar" and rng.random() < 0.56) for s in src]
+            dom = [soar_domain if s == "soar" else "real" for s in src]
+            bal.update(dom, succ, [True] * 256)
+            w = bal.weights(dom, succ, [True] * 256)
+            if step < 100:
+                continue
+            for s, ok, x in zip(src, succ, w):
+                k = "soar" if s == "soar" else "real"
+                tot[k][0] += x * (not ok)
+                tot[k][1] += x
+        out[soar_domain] = {k: f / n for k, (f, n) in tot.items()}
+    new, old = out["soar_paired"], out["real"]
+    assert abs(new["soar"] - 0.5) < 0.02 and abs(new["real"] - 0.4) < 0.02, out
+    assert old["soar"] > 0.75, out
+    # a checkpoint from before the domain existed loads; without the real balance SOAR is unweighted too
+    b = W.OutcomeBalance(0.4, 0.5)
+    b.load_state_dict(dict(counts=dict(real=[1.0, 10.0], sim=[0.0, 0.0])))
+    assert b.counts["soar_paired"] == [0.0, 0.0] and W.OutcomeBalance().target["soar_paired"] == 0.0
+    v = np.r_[np.linspace(0, 1, 20), np.linspace(0, -1, 20)]
+    d = W.anti_cheat_diagnostics(v, np.tile(np.arange(20), 2), np.full(40, 20), np.arange(40) < 20, np.full(40, 5.0),
+                                 ["soar_paired"] * 40, ["widowx/soar"] * 40, np.repeat([0, 1], 20))
+    assert d["soar_paired_auroc"] > 0.9 and d["soar_paired_fail_share"] == 0.5
+    return {k: {a: round(b_, 3) for a, b_ in x.items()} for k, x in out.items()}
+
+
 def test_stage5_wrong_instruction():
     """Wrong-instruction negatives: with the share at 1 every value sample takes another instruction
     of its own source, aims at the failure return, has no policy target and no video target, forms
@@ -2277,11 +2314,11 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
-         test_stage5_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
+         test_stage5_balance, test_soar_paired_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_video_all_run,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_video_all_sources, test_filters_refused, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist,
          test_wrist_off_identical, test_wrist_loader_run,
          test_v1_unchanged]

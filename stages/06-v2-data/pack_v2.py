@@ -384,7 +384,7 @@ def finalize(src, out: Path, plan: dict):
                 image_size=IMAGE_SIZE, jpeg_quality=JPEG_QUALITY, jpeg_subsampling=JPEG_SUBSAMPLING,
                 dim_mask=convert.DIM_MASK[src.embodiment], state_angles=convert.STATE_ANGLES[src.embodiment],
                 gripper_action=convert.GRIPPER_ACTION[src.embodiment], gripper_state=convert.GRIPPER_STATE[src.embodiment],
-                role=src.role, family=src.key_family, stats_from=src.stats_from, redistribute=src.redistribute,
+                role=src.role, family=src.key_family, domain=src.domain, stats_from=src.stats_from, redistribute=src.redistribute,
                 attribution=src.attribution, failures=sum(1 for r in rows if not r["success"]),
                 source_fps=sorted({float(r["fps"]) for r in rows}), steps=sorted({int(r["step"]) for r in rows}),
                 hours_native=round(sum(r["length"] / float(r["fps"]) for r in rows) / 3600, 2),

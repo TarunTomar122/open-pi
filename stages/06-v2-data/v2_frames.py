@@ -40,7 +40,7 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   value             dict                    episode, frame (= r), ep_len (= n), success (True for
                                             demonstrations, False for droid_fail and soar_fail), bc
                                             (False for value-only sources), key ("<tag>/<family>":
-                                            droid_fail ranks with droid), domain ("real"), task (the
+                                            droid_fail ranks with droid), domain ("real", or "soar_paired" or "sim"), task (the
                                             instruction), t_ref (typical successful length in seconds
                                             of the same source and task), fps, time
   fps               float                   the grid rate the rows and actions are spaced at: 5.0, or
@@ -449,7 +449,11 @@ class V2Frames:
         self.role = self.info.get("role", SOURCES[source].role)
         self.family = self.info.get("family", SOURCES[source].key_family)
         self.value_only = bool(self.info.get("value_only", False))      # soar: no policy or video target at all
-        self.domain = self.info.get("domain", "real")                   # sim_practice: "sim" (v2.OutcomeBalance)
+        self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, soar_paired
+        if source == "soar" and self.domain != SOURCES[source].domain:
+            print(f"{source} ({split}): WARNING its info.json says domain {self.domain}; {SOURCES[source].domain} is used "
+                  "(correct the store's meta/info.json)", flush=True)
+            self.domain = SOURCES[source].domain
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         all_eps = et
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")

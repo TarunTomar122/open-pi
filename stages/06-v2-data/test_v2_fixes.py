@@ -16,6 +16,7 @@ Run from the repo root:
                  short, spike, label, duplicate across community sources), with 2 worker processes;
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
                  told to, and with trims serves the trimmed episode numbered from 0
+  soar domain    SOAR is the value domain "soar_paired", also from a store packed before that
   reason rows    reasoning text stays on its own picture with trims, idle chunks and half-weight sets; the
                  views pass the FAST report; chains of another packing are left out
   filters on     every quality filter is on by default, and a mix with one off or without its file is
@@ -991,6 +992,25 @@ def test_reason_rows():
     # labels made for another packing: the chain's instruction is not the episode's
     view = ReasonView(src, reason_rows({0: 50}) + reason_rows({1: 60}, text="Open the drawer."))
     assert view.info["wrong_text"] == 1 and set(cases[0][1].ep[view.frame_rows].tolist()) == {0}
+
+
+def test_soar_domain():
+    """SOAR's value domain is "soar_paired": in sources.py (pack_v2.finalize writes it to info.json), and in the
+    loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""
+    from v2_frames import V2Frames, V2Source
+    assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real"} == {"soar": "soar_paired", "sim_practice": "sim"}
+    assert "domain=src.domain" in (HERE / "pack_v2.py").read_text()
+    tmp = Path(tempfile.mkdtemp(prefix="opi-soar-"))
+    make_store(tmp, "soar", [eef_episode(30, robot="widowx", fps=5.0, step=1, success=k % 2 == 0) for k in range(4)])
+    p = tmp / "soar" / "meta" / "info.json"
+    for domain in (None, "real", "soar_paired"):
+        info = {k: v for k, v in json.load(open(p)).items() if k != "domain"}
+        json.dump(dict(info, **({"domain": domain} if domain else {})), open(p, "w"))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            s = V2Source(V2Frames("soar", "train", root=tmp, options=opts())).get(0)
+        assert s["value"]["domain"] == "soar_paired" and s["value"]["key"] == "widowx/soar"
+        assert ("info.json says domain real" in buf.getvalue()) == (domain == "real")
 
 
 def bridge_v1_store(root: Path, eps: list[dict]):
