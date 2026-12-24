@@ -257,7 +257,7 @@
           "name": "Rerun stage 2b from the same starting point with video added (part of v1), rather than bolting it onto the finished model.",
           "weight": 3,
           "status": "done",
-          "note": "Same 2a start, same recipe and steps as 2b, plus video. It started at 16:41 on 22 December and stopped at step 21,050 on 24 December, when Stage 4 took over from its step 20,800 checkpoint.",
+          "note": "Same 2a start, same recipe and steps as 2b, plus video. It started at 16:41 on 22 December and stopped at step 21,200 on 24 December, when Stage 4 took over from its step 20,800 checkpoint.",
           "date": "2026-12-24"
         },
         {
@@ -456,7 +456,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 4 is training: it continues Stage 3 and adds reasoning and a value expert to the same model. Stage 2b (acting only) trains on beside it. Stage 3 (video) stopped at step 21,050 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
+    "now": "Stage 4 is training: it continues Stage 3 and adds reasoning and a value expert to the same model. Stage 2b (acting only) trains on beside it. Stage 3 (video) stopped at step 21,200 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
     "open": "4",
     "lanes": [
       {
@@ -602,7 +602,7 @@
             "sub": "Wan 2.1 latents, alongside 2b",
             "detail": {
               "title": "Stage 3 · add video prediction",
-              "when": "22 to 24 Dec · alongside 2b · stopped at step 21,050",
+              "when": "22 to 24 Dec · alongside 2b · stopped at step 21,200",
               "from": "The same 2a checkpoint, with 2b's score as the bar to beat.",
               "want": "To train the same recipe for the same number of steps, with one extra target: what the camera will see 1 s and 2 s later. Comparing it with 2b at the same step tells us whether this target helps. The last step we can compare is 20,000, because Stage 4 took over from here.",
               "specs": [
@@ -628,7 +628,7 @@
             },
             "status": "done",
             "progress": 1.0,
-            "status_note": "stopped at step 21,050 on 24 Dec, and Stage 4 continues from its step 20,800 checkpoint. Its last official SimplerEnv test, at step 20,000, gave 31.2%, and 37.5% with adaptive decoding. At step 15,000 it had 32%, against 27% for 2b, a lead inside the noise. The 2b test at 20,000 is still to come",
+            "status_note": "stopped at step 21,200 on 24 Dec, and Stage 4 continues from its step 20,800 checkpoint. Its last official SimplerEnv test, at step 20,000, gave 31.2%, and 37.5% with adaptive decoding. At step 15,000 it had 32%, against 27% for 2b, a lead inside the noise. The 2b test at 20,000 is still to come",
             "name": "3 · imagine the future (video)"
           },
           {
@@ -874,7 +874,7 @@
     "_about": "The run page's step target per run id, when the run was started with a shorter --steps than it will train to (the trainer's own target shows otherwise).",
     "s3-qwen3-1": {
       "total_steps": 30000,
-      "note": "stopped at 21,050 on 24 December; Stage 4 continues from step 20,800"
+      "note": "stopped at 21,200 on 24 December; Stage 4 continues from step 20,800"
     }
   },
   "v2_prep": {

@@ -12,7 +12,7 @@
   },
   "setup": "Both runs train the same model on the same Bridge data with the same settings, step for step. The one difference: Stage 3's action expert also learns to predict the camera frames 1 and 2 seconds ahead. The robot never waits for those frames; at test time both models only output moves. We test both checkpoints the same way: EMA weights, the same simulator machine, the 24 standard SimplerEnv layouts of each of the 4 WidowX tasks, seed 0, so 96 tries each.",
   "noise": "With 24 tries per task, one or two wins either way is noise. The same Stage 2b checkpoint scored spoon 6, carrot 2, stack 0, eggplant 0 on our first test machine and spoon 6, carrot 1, stack 0, eggplant 1 on this one.",
-  "next": "Stage 3 stopped at step 21,050 on 24 December, and Stage 4 continues from its checkpoint at step 20,800. So 20,000 is the last step where we can compare the two runs. Stage 3's test there is done: 31.2%, and 37.5% with adaptive decoding. Stage 2b has not reached 20,000 yet, and we add the side-by-side when its test is done. Stage 4 adds reasoning and a value expert, so it is not part of this comparison.",
+  "next": "Stage 3 stopped at step 21,200 on 24 December, and Stage 4 continues from its checkpoint at step 20,800. So 20,000 is the last step where we can compare the two runs. Stage 3's test there is done: 31.2%, and 37.5% with adaptive decoding. Stage 2b has not reached 20,000 yet, and we add the side-by-side when its test is done. Stage 4 adds reasoning and a value expert, so it is not part of this comparison.",
   "checkpoints": [
     {
       "step": 5000,

@@ -434,7 +434,7 @@ Before any new big stage (v2, or any run that adds a new piece), three steps com
 
 ## 18. Stage 4 in v1 continues stage 3 (24 Dec 2026)
 
-**The decision, in plain words.** On 24 December at 23:43 UTC we stopped stage 3 (`s3-qwen3-1`) at about step 21,050 and started stage 4 (`s4-qwen3-1`) from stage 3's full checkpoint at step 20,800. It runs on 2 H100s and ends at step 30,000, likely around midday on 25 December (about 750 steps an hour). The measured speed will be added here.
+**The decision, in plain words.** On 24 December at 23:43 UTC we stopped stage 3 (`s3-qwen3-1`) at step 21,200 and started stage 4 (`s4-qwen3-1`) from stage 3's full checkpoint at step 20,800. It runs on 2 H100s and ends at step 30,000, likely around midday on 25 December (about 750 steps an hour). The measured speed will be added here.
 
 **What it adds,** all in the same model:
 
