@@ -1,0 +1,44 @@
+"""What a FAST tokenizer was fitted on, written into its tokenizers.json ("fitted_on") and compared with the run at start
+(train.py): the robot tags, the chunk steps FAST covers, the action clip, relative SO-100 targets, and a hash of each
+source's action statistics. A tokenizer fitted under other settings still gives codes, so nothing else would notice
+(V2.md, section 2). Only the standard library is used: the v2 loader and the policy servers import it too."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+SETTINGS = dict(tags="OPI_V2_TAGS", fast_steps="OPI_V2_FAST_STEPS", action_clip="--action-clip",
+                so100_relative="OPI_V2_SO100_RELATIVE")
+
+
+def digest(x) -> str:
+    return hashlib.sha256(json.dumps(x, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def stats_hash(stats: dict) -> str:
+    """A v2 store's stats.json: only what scales an action (the state's part, the counts and the texts may change)."""
+    return digest(dict(keys={k: {q: e["action"][q] for q in ("p01", "p99")} for k, e in stats["keys"].items()},
+                       fallback=stats.get("fallback", {}), relative=stats.get("relative"),
+                       gripper=stats.get("gripper_action")))
+
+
+def bridge_hash(norm) -> str:
+    """Bridge's, from loader.Normaliser."""
+    return digest([norm.a_lo.tolist(), norm.a_hi.tolist()])
+
+
+def problems(fitted: dict | None, run: dict) -> list[str]:
+    """Why a tokenizer fitted on `fitted` must not be used by a run with the settings `run` (dict(tags, fast_steps,
+    action_clip, so100_relative, stats={source: hash}); a setting the run does not have is left out of it)."""
+    if not fitted:
+        return ["tokenizers.json does not say what it was fitted on (made before 25 December)"]
+    out = [f"{name}: fitted with {fitted.get(k)}, the run has {run[k]}" for k, name in SETTINGS.items()
+           if k in run and fitted.get(k) != run[k]]
+    have = fitted.get("stats", {})
+    new = sorted(s for s in run["stats"] if s not in have)
+    other = sorted(s for s in run["stats"] if s in have and have[s] != run["stats"][s])
+    if new:
+        out.append(f"not in the fit: {', '.join(new)}")
+    if other:
+        out.append(f"other action statistics now than in the fit: {', '.join(other)}")
+    return out

@@ -252,6 +252,7 @@ def load_model(args):
                      video=bool(a.get("video")), weights=which,
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
                      action_clip=float(a.get("action_clip") or 1.0),      # the same
+                     tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used")})
 
 

@@ -111,6 +111,8 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_record
+import fast_record  # noqa: E402
 import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
@@ -597,6 +599,7 @@ class V2Frames:
             if len(future_seconds) != len(self.opts.video_seconds):
                 raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
                                    "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
+        self.action_clip, self.action_stats = float(action_clip), None      # fast_settings
         self.dir = root / source
         self.info = json.load(open(H.meta_file(self.dir, "info.json")))
         emb = self.info["embodiment"]
@@ -784,6 +787,7 @@ class V2Frames:
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
+            self.action_stats = fast_record.stats_hash(stats)
             turn = self.calib_turn
             norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip, action_clip) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
@@ -1759,6 +1763,27 @@ class V2Mix:
         fn = getattr(self.sets[k], "other_instruction", None)
         return fn(row, draw) if fn is not None else None
 
+    def fast_settings(self) -> dict:
+        """What this run's FAST codes depend on, to compare with what the tokenizer was fitted on (fast_record.problems):
+        the settings, and the action statistics of every source that gets codes."""
+        out, stats = {}, {}
+        for name, s in zip(self.names, self.sets):
+            f = getattr(s, "f", None)
+            if name.endswith(REASON_SUFFIX) or f is None:            # a view reads its base's frames
+                continue
+            if isinstance(f, V2Frames):
+                if f.role not in ("bc", HUMAN_POSE) or f.video_only:
+                    continue
+                now = fast_options(f.opts, f.action_clip)
+                stats[name] = f.action_stats
+            else:
+                now = dict(action_clip=float(f.norm.action_clip))
+                stats[name] = fast_record.bridge_hash(f.norm)
+            for k, v in now.items():
+                if out.setdefault(k, v) != v:
+                    raise RuntimeError(f"{name}: {k} {v}, another source of the mix has {out[k]}")
+        return dict(out, stats=stats)
+
     def fast_report(self, fast, n: int = 64) -> tuple[list[str], list[str]]:
         """(log lines, problems) for train.py at start: which tokenizer each source's codes come from
         and what share of sampled chunks get codes. A problem (train.py stops on any) is a
@@ -2398,6 +2423,28 @@ def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
     for line in mix.describe():
         print(f"v2 robot mix ({split}, cool-down): {line}", flush=True)
     return mix
+
+
+def fast_options(opts, action_clip) -> dict:
+    return dict(tags=opts.tags, fast_steps=opts.fast_steps, so100_relative=bool(opts.so100_relative), action_clip=float(action_clip))
+
+
+def fast_fitted_on(root=None, data_root=None, options=None, action_clip=ACTION_CLIP) -> dict:
+    """What a tokenizer fitted on chunks() with the same arguments was fitted on (fast_refit.py writes it into
+    tokenizers.json; V2Mix.fast_settings is the run's side)."""
+    root = Path(root) if root is not None else store_root(None if data_root is None else
+                                                          type("A", (), {"data_root": data_root})())
+    stats = {}
+    for name, src in SOURCES.items():
+        if src.kind != "bridge" and src.role in ("bc", HUMAN_POSE) and (root / name / "meta" / "stats.json").exists():
+            stats[name] = fast_record.stats_hash(json.load(open(H.meta_file(root / name, "stats.json"))))
+    try:
+        sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        import loader as L
+        stats["bridge"] = fast_record.bridge_hash(L.Normaliser(L.load_stats(L.Paths(data_root))))
+    except FileNotFoundError:                         # no Bridge store here, as in chunks()
+        pass
+    return dict(fast_options(options if options is not None else LoadOptions.from_env(), action_clip), stats=stats)
 
 
 def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None, by="tag",

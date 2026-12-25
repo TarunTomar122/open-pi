@@ -1436,6 +1436,28 @@ def settle_mix(a, src, was_args=None):
         refuse_change(a, "another robot mix (" + ("; ".join(diff) or "the same row counts, other rows or shares") + ")")
 
 
+def check_fast_record(a, src, fast, was_args=None):
+    """Refuse a FAST tokenizer that was fitted under other settings than this run's (fast_record.py). No switch turns it
+    off: the codes would look fine and mean other motion. The run's side goes into its arguments, so into every
+    checkpoint, where a policy server reads the tags; a resume with other settings is refused too."""
+    import fast_record
+    if hasattr(src, "fast_settings"):
+        run = src.fast_settings()
+    else:                                                      # Bridge alone, or a loader that cannot say
+        norm = getattr(getattr(src, "f", None), "norm", None)
+        run = dict(action_clip=float(a.action_clip), stats=dict(bridge=fast_record.bridge_hash(norm)) if norm is not None else {})
+    bad = fast_record.problems(fast.manifest.get("fitted_on"), run)
+    if bad:
+        raise SystemExit(f"v2: the FAST tokenizer {a.fast_dir} does not fit this run: " + "; ".join(bad) +
+                         ". Refit it with the run's settings (V2.md, section 2)")
+    a.fast_settings = run
+    was = (was_args or {}).get("fast_settings")
+    if was is not None and was != run:
+        refuse_change(a, "other FAST settings (" + "; ".join(fast_record.problems(was, run) or ["fewer sources"]) + ")")
+    print(f"FAST: the tokenizer was fitted on this run's settings: {json.dumps({k: v for k, v in run.items() if k != 'stats'})}, "
+          f"action statistics of {len(run['stats'])} sources", flush=True)
+
+
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
@@ -1747,6 +1769,8 @@ def train(a, dist):
             print(check_drift(phases, a.allow_mix_drift), flush=True)
             print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
         settle_mix(a, src, was_args)
+        if hasattr(fast, "manifest"):
+            check_fast_record(a, src, fast, was_args)
         if hasattr(src, "turn_report"):
             print(src.turn_report(a.turn_deg, a.turn_boost), flush=True)
         if hasattr(src, "fast_report"):

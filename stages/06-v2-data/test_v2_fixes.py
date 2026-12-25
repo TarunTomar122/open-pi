@@ -730,6 +730,40 @@ def test_fractal_fast_valid():
     assert per["google_robot_fractal"].shape == (64, 5, 7) and "google_robot" not in per
 
 
+def test_fast_fitted_on():
+    """What the refit records (fast_fitted_on) and what a mix gives (V2Mix.fast_settings) agree under the same settings;
+    each setting that differs, and a source whose action statistics were made again, is named. Changed state statistics,
+    failure sources and sources the fit had besides do not count."""
+    import fast_record as FR
+    import v2_frames as F
+    root = Path(tempfile.mkdtemp(prefix="opi-fitted-"))
+    rng = np.random.default_rng(0)
+    eps = lambda **kw: [episode(24, None, np.c_[rng.normal(0, 0.05, (24, 6)), np.ones(24)], **kw) for _ in range(3)]
+    make_store(root, "fractal", eps(robot="google_robot", fps=3.0, step=1))
+    make_store(root, "droid", eps())
+    make_store(root, "droid_fail", eps(success=False))
+    make_store(root, "taco_play", eps())
+
+    def run(clip=2.0, **kw):
+        with redirect_stdout(io.StringIO()):
+            s = {n: F.V2Source(F.V2Frames(n, "train", root=root, options=opts(**kw), action_clip=clip)) for n in ("fractal", "droid", "droid_fail")}
+        return F.V2Mix(s, dict(fractal=0.5, droid=0.4, droid_fail=0.1)).fast_settings()
+    launch = dict(tags="split", fast_steps="valid")
+    fit = F.fast_fitted_on(root=root, data_root=root / "none", options=opts(**launch))
+    assert set(fit["stats"]) == {"fractal", "droid", "taco_play"} and fit["action_clip"] == 2 and fit["tags"] == "split", fit
+    assert json.loads(json.dumps(fit)) == fit and set(run(**launch)["stats"]) == {"fractal", "droid"}
+    assert FR.problems(fit, run(**launch)) == []
+    assert [x.split(":")[0] for x in FR.problems(fit, run())] == ["OPI_V2_TAGS", "OPI_V2_FAST_STEPS"]
+    assert FR.problems(fit, run(1.0, **launch)) == ["--action-clip: fitted with 2.0, the run has 1.0"]
+    f = root / "droid" / "meta" / "stats.json"
+    st = json.loads(f.read_text())
+    for part, want in (("state", []), ("action", ["other action statistics now than in the fit: droid"])):
+        for e in st["keys"].values():
+            e[part]["p99"][0] += 0.01
+        f.write_text(json.dumps(st))
+        assert FR.problems(fit, run(**launch)) == want, part
+
+
 def test_bcz_converter():
     """BC-Z: the state's rotation slots are an axis-angle vector, and the action is the measured pose change, whatever
     the stored residuals say. fix_bcz.py gives an old store the numbers of packing again (but the half step after the

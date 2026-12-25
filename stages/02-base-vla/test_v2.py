@@ -4173,6 +4173,73 @@ def test_action_clip():
     return dict(fast_max_error={k: round(v, 3) for k, v in errs.items()})
 
 
+def test_fast_record():
+    """fast_refit.py writes what it was fitted on; train.py takes that tokenizer and refuses one fitted at another clip,
+    on other Bridge statistics or without a record, also with OPI_V2_ALLOW_NO_FAST=1; a resume keeps the settings; the
+    policy server reads the tags from the checkpoint."""
+    import contextlib
+    import io
+    import types
+    import fast_record as FR
+    import fast_refit as R
+    import train as T
+    import v2 as W
+    from loader import BridgeFrames
+    quiet = lambda: contextlib.redirect_stdout(io.StringIO())
+    tmp = Path(tempfile.mkdtemp(prefix="opi-record-"))
+    argv, old = sys.argv, os.environ.get("OPI_V2_ALLOW_NO_FAST")
+    try:
+        sys.argv = ["fast_refit.py", "--chunks", "bridge", "--data-root", str(DATA), "--out", str(tmp / "fast"),
+                    "--fit-chunks", "20000", "--check-chunks", "50", "--max-long", "1.1", "--max-error", "9"]
+        with quiet():
+            try:
+                R.main()
+            except SystemExit as e:
+                assert not e.code, e.code
+        rec = json.loads((tmp / "fast" / "tokenizers.json").read_text())["fitted_on"]
+        assert rec["action_clip"] == 2 and list(rec["stats"]) == ["bridge"], rec
+        a = types.SimpleNamespace(v2_data="bridge", data_root=DATA, action_clip=2.0, state_clip=5.0, reasoning=0, reasoning_parquet=None,
+                                  smoke=False, seed=0, fast_dir=str(tmp / "fast"), allow_resume_changes=False)
+        fast = R.MultiFast(tmp / "fast")
+        src = W.make_source(a, "train", BridgeFrames, fast, None, None, None)
+
+        def refused(f, was=None, **kw):
+            b = types.SimpleNamespace(**{**vars(a), **kw})
+            try:
+                with quiet():
+                    T.check_fast_record(b, src, f, was)
+            except SystemExit as e:
+                return str(e)
+            return None
+        os.environ["OPI_V2_ALLOW_NO_FAST"] = "1"
+        assert refused(fast) is None
+        assert "--action-clip: fitted with 2.0, the run has 1.0" in refused(fast, action_clip=1.0)
+
+        def other(**kw):
+            f = R.MultiFast(tmp / "fast")
+            f.manifest = dict(f.manifest, fitted_on={**rec, **kw} if kw else None)
+            return f
+        assert "does not say" in refused(other())
+        assert "other action statistics now than in the fit: bridge" in refused(other(stats=dict(bridge="0")))
+        assert "not in the fit: bridge" in refused(other(stats={}))
+        with quiet():
+            T.check_fast_record(a, src, fast)
+        assert a.fast_settings == rec
+        assert refused(fast, dict(fast_settings=rec)) is None and refused(fast, {}) is None
+        assert "other FAST settings" in refused(fast, dict(fast_settings=dict(rec, tags="split")))
+        # a v2 mix: the settings that need the loader
+        run = dict(tags="split", fast_steps="valid", action_clip=2.0, so100_relative=False, stats=dict(fractal="x"))
+        assert FR.problems(run, run) == [] and len(FR.problems(dict(run, tags="plain", fast_steps="all"), run)) == 2
+        m = V.build(LM, "2b", weights="random", tiny=True, seed=0)
+        for extra, want in ((dict(fast_settings=run), "split"), ({}, None)):
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **extra), step=1), tmp / "final.pt")
+            assert _policy(tmp / "final.pt").info["tags"] == want
+    finally:
+        sys.argv = argv
+        os.environ.pop("OPI_V2_ALLOW_NO_FAST", None) if old is None else os.environ.__setitem__("OPI_V2_ALLOW_NO_FAST", old)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_weight_decay():
     """--weight-decay reaches the weight matrices of the linear layers and the attention only: no norm, bias,
     embedding or learned token, and the word table is in no group. Without it the groups are as before. A resume keeps
@@ -4478,7 +4545,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_record, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
