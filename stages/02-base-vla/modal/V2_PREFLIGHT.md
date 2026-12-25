@@ -139,6 +139,7 @@ A crash on one GPU used to hang the whole job, because closing the process group
 - `--recipe v2` turns all of this on. `--pack 0` is the old path.
 - The loader has to give about 101 robot samples a second now (256 per 2.54 s). It gave 640 with 24 workers from local disk, and the slowest GPU waited 0.05 s a step.
 - The stored mix cache and read pack were made for the code before the merge above. The loader has changed since (text embeddings, other target frames), so both must be made again before the next run.
+- Done on the merged code: [V2_STABILITY.md](V2_STABILITY.md), three hours of the whole recipe (2.69 s a step, 47.9 GiB).
 - Not measured: the speed over hours, and compiled versions for rare batch shapes that 300 steps did not meet.
 
 ## Serving on 1 x H100
