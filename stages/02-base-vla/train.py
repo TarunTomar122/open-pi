@@ -2003,7 +2003,7 @@ def train(a, dist):
         if v2t is not None:
             import v2 as W
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
-                             view_raws=v2_view_raws)
+                             view_raws=v2_view_raws, one_lm_pass=bool(a.pack))
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
