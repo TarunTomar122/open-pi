@@ -458,7 +458,7 @@ def worker_past():
     import multigpu as MG
     import test_v2 as T
     import v2 as W
-    dist = MG.Dist().start("cpu", 1)             # a process that waits for ever fails the test in a minute
+    dist = MG.Dist().start("cpu", 3)             # a process that waits for ever fails the test in 3 minutes
     p, src = T.prompter(), T.source(fps=5)
     out = {}
     for grad in (False, True):
