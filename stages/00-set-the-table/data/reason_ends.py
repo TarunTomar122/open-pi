@@ -438,6 +438,13 @@ def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> 
     return out
 
 
+def file_hash(path) -> str:
+    """The first 16 hex digits of a label file's SHA-256: a run's checkpoints keep it, and a resume compares (train.settle_labels)."""
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()[:16]
+
+
 def load_clean(path, columns, optional=(), count: collections.Counter | None = None) -> list[dict]:
     """The columns of a reasoning.parquet (the optional ones if it has them) after matching, own_episodes and clean_ends."""
     import pyarrow.parquet as pq

@@ -1603,6 +1603,7 @@ class V2Mix:
         self.sources, self.table = dict(sources), dict(weights)      # for cooldown(); build_mix sets the table
         self.target = dict(weights)                    # the shares drift() compares with; build_mix: DEFAULT_MIX
         self.no_labels: list[str] = []                 # build_mix with --reasoning: sources of REASON_MIX without labels
+        self.label_files: dict[str, str] = {}          # build_mix: {source: hash of its label file}, for a resume
         self.reason_keep: dict[str, float] = {}        # build_mix: the views scaled down for REASON_PASSES, and by how much
 
     def __len__(self):
@@ -2239,7 +2240,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
     use_reason = bool(getattr(args, "reasoning", 0))
-    sources, labels = {}, {}
+    sources, labels, label_files = {}, {}, {}
     opts = LoadOptions.from_env().resolved(root)
     state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
     if bridge and (only is None or "bridge" in only):
@@ -2265,6 +2266,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                   "gripper change and are not sampled", flush=True)
         if use_reason and getattr(args, "reasoning_parquet", None):
             labels["bridge"] = load_reasoning(args.reasoning_parquet)
+            label_files["bridge"] = _reason_ends().file_hash(args.reasoning_parquet)
         elif use_reason:
             print(f"v2 reasoning ({split}): WARNING no labels for bridge (--reasoning-parquet)", flush=True)
     rdir = reason_dir(args)
@@ -2297,6 +2299,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             lab = rdir / name / "label-off" / "reasoning.parquet"
             if use_reason and lab.exists():
                 labels[name] = load_reasoning(lab)
+                label_files[name] = _reason_ends().file_hash(lab)
             elif use_reason and name in REASON_MIX:
                 print(f"v2 reasoning ({split}): WARNING no labels for {name} at {lab}", flush=True)
     for name, rows in labels.items():
@@ -2346,7 +2349,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
     mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
-    mix.reason_keep = keep
+    mix.reason_keep, mix.label_files = keep, label_files
     if use_reason:                                    # a source that is not here at all is reported as missing instead
         mix.no_labels = [n for n in REASON_MIX if n in sources and n + REASON_SUFFIX not in sources]
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]

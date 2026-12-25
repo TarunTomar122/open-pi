@@ -38,6 +38,7 @@ from torch.utils.data import Dataset, Sampler
 import vla as V
 import batches as B
 import reason_format as RF   # noqa: E402  (vla puts the stage-0 data folder on the path)
+import reason_ends as RE   # noqa: E402
 from reason_ends import crop_reason   # noqa: E402
 
 KIND_QUALITY = 5            # the quality token's slot (vla's kinds are 0 ... 4)
@@ -1298,10 +1299,9 @@ def reason_at(rows, j):
 
 def load_reasoning(path):
     """As v2_frames.load_reasoning: "the task is done" is left only on the last task step of a successful episode."""
-    from reason_ends import load_clean                       # in the stage-0 data folder, as reason_format
     cols = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
             "latest_subtask"]
-    return load_clean(path, cols)
+    return RE.load_clean(path, cols)
 
 
 def synthetic_reasoning(frames, episodes=None):
@@ -2312,11 +2312,13 @@ def make_source(a, split, frames_cls, fast, codes, augment, latents, text=None):
             else:      # every fourth episode a practice run (half of them failed), every eighth a real failure
                 outcomes = {int(e): bool(k % 2) for k, e in enumerate(eps[::4])}
                 real_fail = [int(e) for e in eps[2::8]]
-        return BridgeV2Source(frames, fast, codes=codes, augment=augment, reasoning=reasoning, latents=latents,
-                              outcomes=outcomes, real_failures=real_fail, fps=1 if a.smoke else 5,
-                              value_step=getattr(a, "value_step", None) or VALUE_STEP_S, text=text,
-                              text_dropout=getattr(a, "vit_text_dropout", 0.0) if split == "train" else 0.0,
-                              text_seed=a.seed)
+        src = BridgeV2Source(frames, fast, codes=codes, augment=augment, reasoning=reasoning, latents=latents,
+                             outcomes=outcomes, real_failures=real_fail, fps=1 if a.smoke else 5,
+                             value_step=getattr(a, "value_step", None) or VALUE_STEP_S, text=text,
+                             text_dropout=getattr(a, "vit_text_dropout", 0.0) if split == "train" else 0.0,
+                             text_seed=a.seed)
+        src.label_files = {"bridge": RE.file_hash(a.reasoning_parquet)} if a.reasoning and a.reasoning_parquet else {}
+        return src
     import importlib
     mod, fn = a.v2_data.split(":")
     return getattr(importlib.import_module(mod), fn)(split=split, args=a, fast=fast, augment=augment, latents=latents)

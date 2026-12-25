@@ -1794,6 +1794,62 @@ def test_resume_changes_refused():
     assert "resumed from step 2" in _v2_loader_run(cmd, "v2chg")
 
 
+def test_label_files_refused():
+    """The hash of each source's reasoning label file is in the checkpoint: a resume on a changed, added or missing file
+    stops, naming the source, also when the same rows have labels (so the mix is the same); unchanged files go on."""
+    import contextlib
+    import io
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from types import SimpleNamespace
+    import train as T
+    src = lambda **h: SimpleNamespace(label_files=h)
+    a = argparse.Namespace(allow_resume_changes=False)
+    T.settle_labels(a, src(bridge="aa", droid="bb"))
+    assert a.label_files == dict(bridge="aa", droid="bb")
+    was = vars(a)
+    new = lambda allow=False: argparse.Namespace(allow_resume_changes=allow)
+    T.settle_labels(new(), src(droid="bb", bridge="aa"), was)
+    for h, what in ((dict(bridge="aa", droid="cc"), "droid bb, now cc"), (dict(bridge="aa"), "droid bb, now none"),
+                    (dict(bridge="aa", droid="bb", fmb="dd"), "fmb none, now dd")):
+        try:
+            T.settle_labels(new(), src(**h), was)
+            raise AssertionError(f"{h} was let through")
+        except SystemExit as e:
+            assert what in str(e) and "bridge" not in str(e), e
+    for b_, w_ in ((new(True), was), (new(), {})):                    # let through; a checkpoint from before
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.settle_labels(b_, src(bridge="zz"), w_)
+        assert "WARNING" in out.getvalue() and b_.label_files == dict(bridge="zz")
+    # through train.py and v2_frames.build_mix
+    smoke_data.make_v2_root(DATA)
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    tmp = Path(tempfile.mkdtemp(prefix="opi-labelfiles-"))
+    try:
+        lab = tmp / "droid" / "label-off" / "reasoning.parquet"
+        lab.parent.mkdir(parents=True)
+        texts = ["Pick up the red block.", "Put the cup on the plate."]                   # smoke_data.make_v2_root's
+        rows = [r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]
+        pq.write_table(pa.Table.from_pylist(rows), lab)
+        env = dict(OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
+                   OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
+        _fresh("v2lab")
+        cmd = ["--steps", "4", "--val-every", "0"]
+        _v2_loader_run(cmd + ["--stop-at", "2"], "v2lab", **env)
+        kept = torch.load(OUT / "v2lab" / "ckpt" / "latest.pt", weights_only=False)["args"]["label_files"]
+        assert list(kept) == ["droid"] and len(kept["droid"]) == 16, kept
+        same = lab.read_bytes()
+        pq.write_table(pa.Table.from_pylist([dict(r, motion=r["motion"] + " now") for r in rows]), lab)
+        said = _smoke_fail(cmd, "v2lab", **env)
+        assert "other reasoning label files (droid " + kept["droid"] in said and "another robot mix" not in said, said
+        lab.write_bytes(same)
+        assert "resumed from step 2" in _v2_loader_run(cmd, "v2lab", **env)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_video_all_run():
     """train.py --smoke --recipe v2 with the v2 loader (Bridge plus small DROID, Fractal and SO-100
     stores): every source's video targets, the encoder logged per step with its frames, the start-up
@@ -4435,7 +4491,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
-         test_resume_changes_refused, test_cooldown_run, test_video_all_run,
+         test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
