@@ -173,17 +173,23 @@ def cmd_publish(a):
 RAW_COLUMNS = ("raw_reply", "think_raw", "motion_raw", "memory_json")      # the model's own words, with the early ends
 
 
+def clean_rows(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
+    """Whole rows as the loaders clean them (reason_ends.load_clean does the same to the columns it reads from a file)."""
+    from reason_ends import clean_ends, matching, own_episodes
+    count = collections.Counter() if count is None else count
+    return clean_ends(own_episodes(matching(rows, count), count), count)
+
+
 def cmd_export(a):
     """The public copy of every source's labels, as a data root of its own (<root>/derived/reason-v2-clean): the tables
-    after reason_ends.clean_ends without RAW_COLUMNS, and the chains and keyframes. No replies and no first tables."""
-    from reason_ends import clean_ends
+    after clean_rows without RAW_COLUMNS, and the chains and keyframes. No replies and no first tables."""
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     shutil.rmtree(out, ignore_errors=True)
     for p in sorted(src.glob("*/label-off/reasoning.parquet")):
         s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name
         (dst / "label-off").mkdir(parents=True)
         t, count = pq.read_table(p), collections.Counter()
-        rows = clean_ends(t.to_pylist(), count)
+        rows = clean_rows(t.to_pylist(), count)
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
         t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
         write_parquet(t, dst / "label-off" / "reasoning.parquet")
@@ -192,7 +198,7 @@ def cmd_export(a):
                 if at.exists():
                     name = f if at.parent.parent == src else f.replace(".", "-more.")
                     shutil.copyfile(at, dst / name)
-        print(f"{s}: {len(t):,} keyframes, {count['rows changed']:,} rewritten in {count['episodes changed']:,} of {count['episodes']:,} episodes", flush=True)
+        print(f"{s}: {len(t):,} keyframes, {count['rows changed']:,} rewritten in {count['episodes changed']:,} of {count['episodes']:,} episodes; {count['episodes dropped']:,} episodes left out", flush=True)
 
 
 def main():

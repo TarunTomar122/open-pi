@@ -202,7 +202,8 @@ def test_clean_export(root, tmp_path):
     stats = rp.clean_export(raw, dst)
     rows, was = ([r for f in stats["shards"] for r in pq.read_table(d / f).to_pylist()] for d in (dst, raw))
     key = lambda r: (r["chain_id"], r["episode_index"], r["frame"])
-    assert [key(r) for r in rows] == [key(r) for r in was] and stats["rows"] == len(rows)
+    assert [key(r) for r in rows] == [key(r) for r in was if r["instruction_matches_video"] is not False] and stats["rows"] == len(rows)
+    assert {r["chain_len"] for r in rows} == {1} and all(r["memory_out"].count("\n[") == 1 for r in rows if r["is_task"])
     assert not {"think_raw", "motion_raw", "memory_json", "raw_reply"} & set(rows[0]) and stats["columns"] == list(rows[0])
     assert hf_backup.early_ends(raw, stats["shards"]) == ["data"] and hf_backup.early_ends(dst, stats["shards"]) == []
     card = (dst / "README.md").read_text()
