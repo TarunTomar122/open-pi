@@ -338,9 +338,9 @@ class LanguageModel(nn.Module):
     def logits(self, h):
         """Word logits through the LM's own (tied, frozen) output head, with Granite's scaling."""
         out = self.hf.lm_head(h)
-        if self.markers is not None:
-            out = out.index_copy(-1, self.marker_ids, F.linear(h, self.markers.to(h.dtype)).to(out.dtype))
-        return out / self.logits_scaling
+        if self.markers is not None:      # written in place: a copy is 152k numbers a position, 0.6 GB a piece of word_ce
+            out = out.index_copy_(-1, self.marker_ids, F.linear(h, self.markers.to(h.dtype)).to(out.dtype))
+        return out if self.logits_scaling == 1.0 else out / self.logits_scaling
 
     def rope(self, ref, position_ids):
         return self.hf.model.rotary_emb(ref, position_ids)

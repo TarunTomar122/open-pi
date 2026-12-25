@@ -3725,6 +3725,40 @@ def test_packed_lm():
     return dict(tokens=f"{real.numel()} -> {f.T}", worst_loss=worst, worst_grad=diff)
 
 
+def test_logits_in_place():
+    """LanguageModel.logits writes the markers' columns in place and skips the division by 1: the same logits, losses and
+    gradients (of h and of the markers) bit for bit as the copy it made before, in float32 and under bf16 autocast."""
+    import contextlib
+    import torch.nn.functional as F
+    from transformers import AutoModelForCausalLM
+    torch.manual_seed(0)
+    lm = V.LanguageModel(AutoModelForCausalLM.from_config(V.tiny_configs("qwen3-4b")[0]), V.LMS["qwen3-4b"]["own_rows"].values())
+    lm.word_table.requires_grad_(False)
+    lm.init_markers()
+
+    def old(h):
+        out = lm.hf.lm_head(h)
+        out = out.index_copy(-1, lm.marker_ids, F.linear(h, lm.markers.to(h.dtype)).to(out.dtype))
+        return out / lm.logits_scaling
+    h0 = torch.randn(37, lm.width)
+    tgt = torch.randint(0, 151_000, (37,))
+    tgt[:4] = lm.marker_ids
+    new = lm.logits
+    for amp in (contextlib.nullcontext(), torch.autocast("cpu", torch.bfloat16)):
+        got = []
+        for f in (old, new):
+            lm.logits = f
+            h = h0.clone().requires_grad_()
+            lm.markers.grad = None
+            with amp:
+                out = f(h)
+                loss, ok = V.word_ce(lm, h, tgt, piece=16)
+            loss.backward()
+            got.append((out.detach(), loss.detach(), ok, h.grad, lm.markers.grad))
+        assert all(torch.equal(x, y) for x, y in zip(*got)) and bool(got[0][4].any())
+    return dict(loss=float(got[1][1]))
+
+
 def test_one_lm_pass():
     """While the quality token is off, the value expert reads the policy's LM pass (v2.Trainer.one_lm_pass), so the LM
     runs once a micro-batch. Every loss, count and gradient is the two passes' up to rounding (the matrix products run
@@ -4467,7 +4501,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
-         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_one_lm_pass, test_vit_text_every_source,
+         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
