@@ -2,7 +2,7 @@
 
   modal run stages/00-set-the-table/data/reason_modal.py::plan                         # pick the episodes, make the keyframes
   modal run stages/00-set-the-table/data/reason_modal.py::label --run pilot --max-chains 6 --sheet pilot.jpg
-  nohup modal run --detach stages/00-set-the-table/data/reason_modal.py::label &       # the full run; ends by itself
+  modal run --detach stages/00-set-the-table/data/reason_modal.py::label               # the full run; returns at once, ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
   modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
 
@@ -126,7 +126,12 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
 @app.local_entrypoint()
 def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
           name: str = "", hide_notes: bool = False):
-    st, jpg = label_remote.remote(sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes)
+    args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes)
+    if run == "off" and not (max_chains or chains or sheet):
+        # spawned: Modal cancels a .remote call when the process that made it goes away, even in a detached app
+        print("started", label_remote.spawn(*args).object_id, "(see `status`)")
+        return
+    st, jpg = label_remote.remote(*args)
     if sheet:
         Path(sheet).write_bytes(jpg)
     print(st)
