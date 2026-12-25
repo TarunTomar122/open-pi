@@ -543,7 +543,8 @@ def main():
     ap.add_argument("--farm", type=Path, help="run the episodes on other machines' GPUs through Slurm, from this shared folder")
     ap.add_argument("--farm-gpus", type=int, default=8, help="GPUs of one array; two arrays run at a time")
     ap.add_argument("--farm-sims", type=int, default=4, help="simulators on each of them")
-    ap.add_argument("--farm-sbatch", default="-p Teaching --gres=gpu:nvidia_geforce_rtx_2080_ti:1 -c 5 --mem=20000 -t 02:00:00")
+    ap.add_argument("--farm-sbatch", default=os.environ.get("OPI_FARM_SBATCH", "--gres=gpu:1 -c 5 --mem=20000 -t 02:00:00"),
+                    help="what sbatch gets for each farm GPU job (partition, GPU type, nodes to avoid); set $OPI_FARM_SBATCH for your cluster")
     ap.add_argument("--farm-tmp", default="/dev/shm/opi-s5-farm", help="where a farm node keeps the weights")
     ap.add_argument("--farm-wait", type=float, default=900, help="give the farm up after this many seconds without a new episode")
     ap.add_argument("--farm-poll", type=float, default=10)
