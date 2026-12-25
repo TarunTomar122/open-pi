@@ -702,7 +702,7 @@ class Frames:
 
 def tries_for(expect: dict) -> int:
     """Replies a chain may get: the first and its repairs."""
-    return LONG_TRIES if len(expect["motion_ids"]) >= LONG_KEYFRAMES else 2
+    return LONG_TRIES if len(expect["motion_ids"]) >= LONG_KEYFRAMES or expect.get("grippers") else 2
 
 
 def grip_changes(task) -> list[str]:
@@ -825,7 +825,7 @@ def v2_errors(reply: dict, expect: dict) -> list[str]:
     ids = [st.get("id") for st in reply.get("task_steps", [])]
     done = next((k for k, st in enumerate(reply.get("task_steps", [])) if rf.norm_step(st.get("subtask", "")) == rf.DONE_SUBTASK), len(ids))
     after = [i for i in ids[done + 1:] if i in set(expect.get("busy") or [])]
-    if len(after) >= 2:         # two arms: long episodes of many small steps, called done after the first few (the pilot)
+    if len(after) >= 2 and not expect.get("notes"):         # note_errors has the true end. Two arms: long episodes of many small steps, called done after the first few (the pilot)
         err.append(f"the subtask is 'done' from {ids[done]}, but the hints show the grippers still taking, holding or letting go of objects at "
                    f"{', '.join(after[:6])}: the task goes on. Look at those frames again, keep the plan step open until its goal is "
                    f"reached for good, and give those steps their real subtask")

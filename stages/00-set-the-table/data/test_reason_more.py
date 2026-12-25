@@ -116,6 +116,14 @@ def test_note_errors():
     assert len(V.note_errors([st(64, "pick up the hanger"), st(112, "place the trousers on the hanger"), st(120, "done")], notes, 17.5)) == 3
 
 
+def test_fix_number():
+    r = dict(objects=["fake fruits", "bin"], plan=["a"], motion_steps=[dict(motion="lift the {fake fruit} to the {bin}, past the {cup}")],
+             task_steps=[dict(id="e1f0", think="the {fake fruits}", memory=dict(objects=[dict(name="fake fruit", state="held")]))])
+    assert len(V.rf.fix_number(r)) == 2
+    assert r["motion_steps"][0]["motion"] == "lift the fake fruit to the {bin}, past the {cup}" and r["task_steps"][0]["think"] == "the {fake fruits}"
+    assert r["task_steps"][0]["memory"]["objects"][0]["name"] == "fake fruits"
+
+
 def test_pick():
     eps = [dict(episode=k, rows=10, group="ab"[k % 5 == 0]) for k in range(50)]
     got = M.pick(eps, 100, "instruction")
