@@ -1011,7 +1011,7 @@ def parse_args(argv=None):
                     help="rank advantages within their source, or within (source, task) once a task has 32 of them")
     wg.add_argument("--fail-policy", default=None, choices=["bc", "none", "low_q"],
                     help="failures and value-only sources: bc (train the policy as any sample), none (value only), "
-                         "low_q (the policy only at q in (0, --fail-q-max])")
+                         "low_q (the policy only at q in (0, --fail-q-max]; only with the quality token on). Default none with --recipe v2")
     wg.add_argument("--fail-q-max", type=float, default=None)
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
     wg.add_argument("--quality-start", type=int, default=None,

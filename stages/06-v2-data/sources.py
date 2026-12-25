@@ -413,8 +413,8 @@ TAGS["agibot"] = SPLIT_TAGS["agibot"] = "agibot"
 
 def value_only(name: str, info: dict) -> bool:
     """Whether a store's samples train the value expert and nothing else (info: its meta/info.json). Narrower than
-    role "value": droid_fail's and armnetbench_fail's failures also train the policy at a low quality level
-    (train.py --fail-policy low_q)."""
+    role "value": with train.py --fail-policy low_q (not run v2's default) droid_fail's and armnetbench_fail's
+    failures also train the policy, at a low quality level."""
     return bool(info.get("value_only", False)) or SOURCES[name].kind == "paired"
 
 

@@ -122,7 +122,7 @@ def upgrade_settings(a: dict) -> dict:
 STAGE5_OLD = dict(value_fail_share=0.0, value_sim_fail_share=0.0, wrong_instruction=0.0, return_norm="fixed",
                   return_alpha=0.4, return_fail=0.4, adv_key="source", fail_policy="bc", fail_q_max=0.2)
 STAGE5_V2 = dict(value_fail_share=0.4, value_sim_fail_share=0.5, wrong_instruction=0.15, return_norm="per_key",
-                 return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="low_q", fail_q_max=0.2)
+                 return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="none", fail_q_max=0.2)
 
 
 def stage5_settings(a: dict) -> dict:
@@ -527,7 +527,7 @@ def policy_role(v, s) -> tuple[bool, bool]:
     """(policy targets kept, failure trained at a low q) for a sample's value dict under the settings.
     Successes of a behaviour-cloning source keep their targets. A wrong-instruction negative never
     does. A failure (or a value-only source: value['bc'] False): with fail_policy "bc" as before (v2
-    until 21 Dec: every sample trains the policy), "none" value only, "low_q" the policy at a low
+    until 21 Dec: every sample trains the policy), "none" (v2's default since 25 Dec) value only, "low_q" the policy at a low
     quality level only (q in (0, fail_q_max], never 0 or 1), which needs the quality token; without
     it the failure is value only."""
     if v is None:
@@ -621,6 +621,9 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
     tgt = [-100] * len(ids)
 
     policy, fail_q = policy_role(raw.get("value"), s)
+    if not policy and s.get("fail_policy") == "none" and "has_video" in raw:
+        # it feeds the value expert alone: no video target either, whose loss would train the action expert's layers
+        raw = dict(raw, has_video=False, has_clean=False)
     r = raw.get("reason") if s.get("reasoning") and policy else None
     if r is None:
         mode = "none"

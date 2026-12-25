@@ -111,9 +111,9 @@ def main():
                 continue
             i = int(mix.offsets[mix.names.index(name)])
             ex = W.V2Samples(mix, p, dict(s, wrong_instruction=0.0), seed=0)[(i, 5)]
-            assert ex["v_has"] and not ex["v_success"] and ex["v_fail_q"] and ex["v_domain"] == "real", name
+            assert ex["v_has"] and not ex["v_success"] and ex["v_fail_q"] == (s["fail_policy"] == "low_q") and ex["v_domain"] == "real", name
             assert ex["n_codes"] == -1 and not any(t >= 0 for t in ex["reason_tgt"]), name
-            print(f"{name}: a real failure, value data kept, policy only at low q (key {ex['v_key']}, "
+            print(f"{name}: a real failure, value data kept, policy {'only at low q' if ex['v_fail_q'] else 'untouched'} (key {ex['v_key']}, "
                   f"return {ex['v_return']:.3f}, t_ref {mix.get(i)['value']['t_ref']:.1f} s)", flush=True)
         negs = [b for b in [ds[(int(k[0]), 1000 + n)] for n, k in enumerate(keys)] if b["v_neg"]]
         print(f"wrong-instruction negatives: {len(negs)} of {len(keys)} draws (setting {s['wrong_instruction']})",

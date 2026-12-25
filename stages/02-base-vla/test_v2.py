@@ -926,6 +926,21 @@ def test_stage5_roles():
         assert bool(np.asarray(ex["action_mask"]).any()) == keeps, mode
         assert (ex["n_codes"] > 0) == keeps and (any(t >= 0 for t in ex["reason_tgt"]) == keeps), mode
         assert ex["v_has"] and not ex["v_success"] and ex["v_fail_q"] == (mode == "low_q"), mode
+        # under none it has no video target either, and its frames are not encoded for the clean latent
+        rv = dict(raw, video_frames=np.zeros((3, 256, 256, 3), np.uint8), has_video=True, future_seconds=np.array([0.8, 1.6], np.float32))
+        ev = W.v2_example(p, rv, dict(S5, fail_policy=mode, action_latent=1), None)
+        assert ev["has_video"] == ev["has_clean"] == ("video_frames" in ev) == keeps and rv["has_video"], mode
+    # run v2: none, and through the model a batch of failures gives the value loss alone
+    import train as T
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2"]).fail_policy == S5["fail_policy"] == "none"
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2", "--fail-policy", "low_q"]).fail_policy == "low_q"
+    b = W.collate([W.v2_example(p, src.get(i), S5, None) for i in (8, 24)])
+    m = wake(build(S5))
+    o = W.Trainer(m, S5, quality_start=0).robot_loss(b, torch.Generator().manual_seed(1), step=5)
+    assert o["value_n"] == 2 and o["fast_n"] == o["flow_n"] == o["reason_n"] == 0, o
+    (o["value_sum"] + o["fast_sum"] + o["flow_sum"] + o["vit_sum"] + o["reason_sum"]).backward()
+    other = [n for n, x in m.named_parameters() if x.grad is not None and float(x.grad.abs().max()) > 0 and not n.startswith("v2.value")]
+    assert not other, other
     return dict(old=W.STAGE5_OLD, v2=W.STAGE5_V2)
 
 
@@ -1109,14 +1124,14 @@ def test_stage5_wrong_instruction():
     of its own source, aims at the failure return, has no policy target and no video target, forms
     no TD pair and pushes nothing into the advantage buffer; at 0 the sequences are those of before. In a balanced batch
     through Trainer.robot_loss, failures under low_q get q in (0, 0.2]."""
-    p = prompter()
+    p, S = prompter(), dict(S5, fail_policy="low_q")
     eps = np.unique(source().f.ep)
     src = source(outcomes={int(e): bool(k % 2) for k, e in enumerate(eps[::4])}, fps=5)
     keys = [(8, 101), (8 + src.td, 102), (48, 103), (90, 104)]
-    plain = [W.V2Samples(src, p, dict(S5, wrong_instruction=0.0), seed=0)[k] for k in keys]
+    plain = [W.V2Samples(src, p, dict(S, wrong_instruction=0.0), seed=0)[k] for k in keys]
     before = [W.V2Samples(src, p, S_ALL, seed=0)[k] for k in keys]
     assert [x["ids"] for x in plain] == [x["ids"] for x in before]
-    negs = [W.V2Samples(src, p, dict(S5, wrong_instruction=1.0), seed=0)[k] for k in keys]
+    negs = [W.V2Samples(src, p, dict(S, wrong_instruction=1.0), seed=0)[k] for k in keys]
     for x, n in zip(plain, negs):
         assert n["v_neg"] and not n["v_success"] and n["ids"] != x["ids"]
         assert not np.asarray(n["action_mask"]).any() and n["n_codes"] == -1 and all(t < 0 for t in n["reason_tgt"])
@@ -1133,14 +1148,14 @@ def test_stage5_wrong_instruction():
     neg = W.wrong_instruction(raw, "another task")
     assert neg["has_video"] is False and raw["has_video"] is True and "latents" in neg
     # through robot_loss: negatives push nothing, low-q failures get a small q
-    m = build(S5)
-    tr = W.Trainer(m, S5, quality_start=0)
+    m = build(S)
+    tr = W.Trainer(m, S, quality_start=0)
     mixed = W.collate(plain[:2] + negs[2:])
     with torch.no_grad():
         o = tr.robot_loss(mixed, torch.Generator().manual_seed(1), step=5)
     pushed = sum(len(v) for v in tr.buffer.data.values())
     assert pushed == 2, pushed
-    fails = [W.V2Samples(src, p, S5, seed=0)[(int(i), 7)] for i in np.flatnonzero(np.isin(src.f.ep, [e for e, ok in src.outcomes.items() if not ok]))[:4]]
+    fails = [W.V2Samples(src, p, S, seed=0)[(int(i), 7)] for i in np.flatnonzero(np.isin(src.f.ep, [e for e, ok in src.outcomes.items() if not ok]))[:4]]
     bf = W.collate(fails)
     assert bool(bf["v_fail_q"].all())
     seen = []
