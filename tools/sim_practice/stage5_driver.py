@@ -1,6 +1,6 @@
 """Stage 5's rounds on one machine: train, check, keep or drop, practise, and again (docs/evaluation.md, 4.7).
 
-  python3 tools/sim_practice/stage5_driver.py --root DIR --init final.pt --data-root DIR --train-python PY --sim-env FILE [...]
+  PY tools/sim_practice/stage5_driver.py --root DIR --init final.pt --data-root DIR --train-python PY --sim-env FILE [...]
 
 A round: 1,500 training steps from the best weights so far (their evaluation EMA, a fresh optimiser), on half
 Bridge and half practice data; the dev check (300 episodes of the held-out tasks, 189 of the training tasks); the
@@ -13,7 +13,7 @@ learning rate starts from the best weights, and the same check decides whether i
 
 Every part leaves a file when it is done, so the same command goes on where it stopped. A TERM signal stops the
 training after its current step (it saves) and ends the rest. Everything under --root is private (sim_data).
-Only the standard library is used here.
+Run it with the training environment's python (practice_tasks.py needs numpy).
 """
 from __future__ import annotations
 
