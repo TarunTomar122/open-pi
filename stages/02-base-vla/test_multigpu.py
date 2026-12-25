@@ -37,7 +37,7 @@ Tests:
                  action expert) agrees; the output head is still the word table
   value clip     the value expert's own clip (--value-clip) over shards on 2 processes: the norms and
                  clipped gradients of the one-process clip_with_value, in split and joint modes
-  launcher       the launcher waits 300 s for the save after a SIGTERM
+  launcher       the launcher waits 600 s for the save after a SIGTERM
   stop           a SIGTERM to the launcher, data workers running: the run saves, and a resume gives the same steps
   bf16           weights in bf16 with validation on, as on the GPUs
   bad gradient   a NaN in one process's gradient: every process leaves the step out; too many in a row stop the run
@@ -558,12 +558,12 @@ def test_wrist_run():
 
 # ---------- training runs ----------
 def test_launcher_waits_for_the_save():
-    """relaunch gives the processes 300 s after a SIGTERM (torch's launcher: 30 s, less than a 4B save takes),
+    """relaunch gives the processes 600 s after a SIGTERM (torch's launcher: 30 s, less than a 4B save takes),
     unless the environment names another time."""
     from unittest import mock
     import multigpu as MG
     key = "TORCH_ELASTIC_SHUTDOWN_TIMEOUT"
-    for given, want in ((None, "300"), ("60", "60")):
+    for given, want in ((None, "600"), ("60", "60")):
         env = {k: v for k, v in os.environ.items() if k not in (key, "LOCAL_RANK")} | ({key: given} if given else {})
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "execv") as ex:
             MG.relaunch(2, "train.py", ["--smoke"])
