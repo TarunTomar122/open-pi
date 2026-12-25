@@ -477,7 +477,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 4 finished at step 30,000 on 25 December. Reading its runs, we found four things to fix, and a short fixed rerun from stage 3 is now training on a university GPU, to finish around 21:30 UTC. We stopped stage 2b (acting only) at step 27,172, where it scored 37.2% over three test seeds, and the A100 now runs the fixed rerun's tests. Stage 3 (video) stopped at step 21,200 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
+    "now": "Stage 4 finished at step 30,000 on 25 December. Reading its runs, we found four things to fix, and a short fixed rerun from stage 3 is now training on a university GPU, to finish around 22:00 UTC. We stopped stage 2b (acting only) at step 27,172, where it scored 37.2% over three test seeds, and the A100 now runs the fixed rerun's tests. Stage 3 (video) stopped at step 21,200 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
     "open": "4",
     "lanes": [
       {
@@ -736,8 +736,8 @@
               "text": "A short rerun of stage 4 from an earlier stage 3 checkpoint, with the four fixes we found. It tells us whether the fixes work before we use them in the main run."
             },
             "status": "now",
-            "progress": 0.42,
-            "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, before the model began to memorise Bridge. It has the four fixes we found in stage 4: no fake arm motion in the padding, a wider limit for arm poses, reasoning markers with word vectors of their own and no early \"done\" in the reasoning text, plus more examples with big wrist turns and a small weight decay. It runs on a university GPU and should finish around 21:30 UTC on 25 Dec, with its first test at 2,500 steps around 17:40; we test it with reasoning off and on",
+            "progress": 0.48,
+            "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, before the model began to memorise Bridge. It has the four fixes we found in stage 4: no fake arm motion in the padding, a wider limit for arm poses, reasoning markers with word vectors of their own and no early \"done\" in the reasoning text, plus more examples with big wrist turns and a small weight decay. It runs on a university GPU and should finish around 22:00 UTC on 25 Dec, with its first test at 2,500 steps around 18:30; we test it with reasoning off and on",
             "name": "4 · fixed rerun"
           }
         ]
