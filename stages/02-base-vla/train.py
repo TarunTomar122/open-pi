@@ -961,7 +961,8 @@ def parse_args(argv=None):
     vg.add_argument("--video-encoder-dtype", default="auto", choices=["auto", "float16", "bfloat16", "float32"],
                     help="auto: float16 on a GPU, as P8 made the Bridge cache; float32 on the CPU")
     vg.add_argument("--video-encode-chunk", type=int, default=8,
-                    help="frames per encoder call; bounds its working memory (about 0.4 GB a frame in float16)")
+                    help="frames per encoder call; bounds its working memory (0.11 GiB a frame in float16 on an H100). 32 is "
+                         "10 ms a step faster than 8 and moves a latent by one rounding step of float16 at most")
     vg.add_argument("--latent-stats", default=None, choices=["bridge", "per_source"],
                     help="the statistics the frame-borne sources' latents are normalised with: per_source = each "
                          "source's own (its store's meta/latent_stats.json, source_latent_stats.py; Bridge keeps the "

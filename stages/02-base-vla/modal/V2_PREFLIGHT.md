@@ -142,6 +142,25 @@ A crash on one GPU used to hang the whole job, because closing the process group
 - Done on the merged code: [V2_STABILITY.md](V2_STABILITY.md), three hours of the whole recipe (2.69 s a step, 47.9 GiB).
 - Not measured: the speed over hours, and compiled versions for rare batch shapes that 300 steps did not meet.
 
+## Part 2c: the second LM pass (25 December)
+
+Measured on one H100 with the real 4B shapes and random weights (`v2_step_bench.py`): a micro-batch of 32 made-up samples (15,643 real tokens), Wan encoder, forward and backward pass. FSDP, the optimiser, the loader and image-text are not in it, so the shares of a whole step on 8 GPUs are smaller.
+
+| Change, one on top of the other | ms a step | Peak GiB |
+|---|---|---|
+| Before | 1,713 | 54.3 |
+| One LM pass while the quality token is off (`v2.Trainer.one_lm_pass`) | 1,521 | 47.0 |
+| Word logits written in place | 1,520 | 47.0 |
+| Encoder: one finite check for all chunks, no device sync | 1,515 | 47.0 |
+| `--video-encode-chunk 32` (default 8) | 1,503 | 47.0 |
+| `--fuse-vision 1` (default 0) | 1,484 | 46.5 |
+
+The gradient norms of the clip, on an eighth of the model's 1,786 gradients: 31.1 ms before, 4.1 ms with `torch._foreach_norm`. One 2,048-token piece of the word loss: 18.8 ms before, 16.8 ms now.
+
+Up to the encoder's default chunk, every loss was the old path's bit for bit, and the gradients differed from the old path's as much as two runs of the old path do (0.3% of the LM's gradient norm; the backward pass is not deterministic on the GPU). Chunks of 32 move a latent by 0.002 at most (their standard deviation is 0.38). With those and the compiled SigLIP the gradients differ by about 0.85%, which is bf16 rounding.
+
+With `--quality-start` at or past `--steps`, the advantage buffer stays empty: it held up to 171 MB per process, 48 MB of it in each rank's save.
+
 ## Serving on 1 x H100
 
 `sim_server.Policy.act_v2`, one action chunk (8 steps) per call, batch 1, 30 timed calls after warm-up, float32 weights unless noted. The 8-GPU run left no `final.pt` (below), so these are on the random weights of the 1-GPU run. The time does not depend on the weight values, except for the subtask text, whose length the weights decide.
