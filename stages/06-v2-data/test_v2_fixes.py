@@ -1319,6 +1319,38 @@ def test_reason_rows():
     assert view.info["wrong_text"] == 1 and set(cases[0][1].ep[view.frame_rows].tolist()) == {0}
 
 
+def test_mismatched():
+    """V2Frames(mismatched=): those episodes leave, with their times in the value expert's reference; one whose instruction
+    is another one here (labels of another packing) stays, with a warning. reason_ends.mismatched reads a file's flags."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from v2_frames import EmptySplit, V2Frames, _reason_ends
+    root = Path(tempfile.mkdtemp(prefix="opi-mism-"))
+    make_store(root, "droid", [eef_episode(n) for n in (30, 40, 50)])
+    read = lambda **kw: V2Frames("droid", "train", root=root, options=opts(), **kw)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        f0 = read()
+        text = f0.instructions[1][0]
+        f1 = read(mismatched={1: text.upper() + "."})
+        f2 = read(mismatched={1: "something else", 99: text})
+    assert set(f0.ep_len) == {0, 1, 2} and set(f1.ep_len) == {0, 2} == set(f1.t_ref) and f1.mismatched_drops == 1
+    assert len(f0) - len(f1) == 40 and "1 episodes (40 frames) left out" in out.getvalue(), out.getvalue()
+    assert set(f2.ep_len) == {0, 1, 2} and f2.mismatched_drops == 0 and "WARNING 2 episodes labelled" in out.getvalue()
+    try:
+        with redirect_stdout(io.StringIO()):
+            read(mismatched={e: f0.instructions[e][0] for e in (0, 1, 2)})
+        raise AssertionError("an empty split")
+    except EmptySplit:
+        pass
+    p = root / "l.parquet"
+    rows = reason_rows({0: 8, 1: 8, 2: 8})
+    pq.write_table(pa.Table.from_pylist(rows), p)
+    assert _reason_ends().mismatched(p) == {}                        # an older file without the flag
+    pq.write_table(pa.Table.from_pylist([dict(r, instruction_matches_video={0: True, 1: False, 2: None}[r["episode_index"]]) for r in rows]), p)
+    assert _reason_ends().mismatched(p) == {1: TEXT}
+
+
 def test_soar_domain():
     """SOAR's value domain is "soar_paired": in sources.py (pack_v2.finalize writes it to info.json), and in the
     loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""
