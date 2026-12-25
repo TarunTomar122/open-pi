@@ -1682,6 +1682,7 @@ def train(a, dist):
             from v2_frames import check_drift
             phases = {"main mix": src, **({"cool-down": src.cooldown()} if cooldown_start(a) is not None else {})}
             print(check_drift(phases, a.allow_mix_drift), flush=True)
+            print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
         settle_mix(a, src, was_args)
         if hasattr(src, "fast_report"):
             # Every behaviour-cloning source needs FAST codes: without them the LM gets no action signal

@@ -175,6 +175,13 @@ REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb":
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
+# No labelled row is drawn more than REASON_PASSES times on average over the launch run (25 Dec: over 750,000 steps
+# Fractal's 152k labelled rows would have come round 92 times). A view above that is scaled down, by one factor in
+# both phases, and its source's plain samples take the draws, so every source keeps its share (reason_keep). The
+# run is written here and not read from --steps: a short test, a resume and the launch then draw from one mix.
+# $OPI_V2_REASON_PASSES sets another limit; 0 is none (the made-up test stores have a few hundred rows).
+REASON_PASSES = 12.0
+REASON_RUN = dict(steps=750_000, batch=256, cooldown=0.12)
 # The launch guard (V2Mix.drift, train.py): a run does not start when a source gets more than DRIFT_SOURCE times
 # its share of DEFAULT_MIX, or a group more than DRIFT_GROUP times, unless --allow-mix-drift says so.
 DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
@@ -1508,6 +1515,7 @@ class V2Mix:
         self.sources, self.table = dict(sources), dict(weights)      # for cooldown(); build_mix sets the table
         self.target = dict(weights)                    # the shares drift() compares with; build_mix: DEFAULT_MIX
         self.no_labels: list[str] = []                 # build_mix with --reasoning: sources of REASON_MIX without labels
+        self.reason_keep: dict[str, float] = {}        # build_mix: the views scaled down for REASON_PASSES, and by how much
 
     def __len__(self):
         return int(self.offsets[-1])
@@ -1517,8 +1525,9 @@ class V2Mix:
         robots' shares of the demonstrations unchanged, the value pool at 4% and human video at 4.5%), with REASON_SHARE_COOLDOWN of the draws on reasoning."""
         w = cooldown_weights(self.table)
         if not any(k.endswith(REASON_SUFFIX) for k in self.table):
-            w = with_reasoning(w, labelled_in(self.sources), reason_share(cooldown=True))
+            w = scale_reasoning(with_reasoning(w, labelled_in(self.sources), reason_share(cooldown=True)), self.reason_keep)
         m = V2Mix(self.sources, w)
+        m.reason_keep = dict(self.reason_keep)
         m.table, m.quality_problems = dict(self.table), list(self.quality_problems)
         m.target = cooldown_weights(self.target)
         m.no_labels = list(self.no_labels)
@@ -1581,6 +1590,24 @@ class V2Mix:
         problems += [f"{n} has no reasoning labels, and {100 * REASON_MIX[n]:.1f}% of the reasoning draws are to come from it"
                      for n in self.no_labels]
         return lines, problems
+
+    def reason_table(self, steps: int, batch: int, cooldown: float) -> list[str]:
+        """Log lines for train.py: how often each labelled row is drawn in a run of this length (both phases)."""
+        cool = self.cooldown().share if cooldown > 0 else self.share
+        views = [n for n in self.names if n.endswith(REASON_SUFFIX)]
+        if not views:
+            return []
+        limit = reason_limit()
+        lines = [f"v2 reasoning passes over {steps:,} steps of {batch}, the last {cooldown:.0%} as the cool-down "
+                 f"(limit {f'{limit:g}' if limit > 0 else 'off'}):",
+                 f"  {'':22}{'rows':>10}{'main':>8}{'cool':>8}{'passes':>8}"]
+        for n in views:
+            rows = len(self.sources[n])
+            x = view_passes(self.share[n], cool.get(n, 0.0), rows, steps, batch, cooldown)
+            lines.append(f"  {n.removesuffix(REASON_SUFFIX):22}{rows:>10,}{100 * self.share[n]:7.2f}%{100 * cool.get(n, 0.0):7.2f}%{x:8.1f}"
+                         + ("  <- WARNING above the limit" if x > 1.05 * (limit or REASON_PASSES) else ""))
+        lines.append(f"  {'all':22}{'':10}{100 * sum(self.share[n] for n in views):7.2f}%{100 * sum(cool.get(n, 0.0) for n in views):7.2f}%")
+        return lines
 
     def describe(self) -> list[str]:
         """Log lines: every source's share of the draws and rows, and the shares by group."""
@@ -1843,6 +1870,44 @@ def with_reasoning(weights: dict[str, float], labelled, share: float | None = No
     return {**{k: v - got.get(k, 0.0) for k, v in w.items()}, **{s + REASON_SUFFIX: v for s, v in got.items()}}
 
 
+def reason_limit() -> float:
+    v = os.environ.get("OPI_V2_REASON_PASSES")
+    return float(v) if v else REASON_PASSES
+
+
+def view_passes(main: float, cool: float, rows: int, steps: int, batch: int, cooldown: float) -> float:
+    """How often each of a view's rows is drawn: its share of the draws in the main phase and in the cool-down."""
+    return steps * batch * ((1 - cooldown) * main + cooldown * cool) / rows
+
+
+def reason_keep(weights: dict[str, float], rows: dict[str, int], limit: float | None = None) -> dict[str, float]:
+    """{source: factor below 1} for the views (rows: labelled samples of each source) that would be drawn more than
+    `limit` times a row over REASON_RUN, both phases counted. weights: the mix before with_reasoning."""
+    limit = reason_limit() if limit is None else limit
+    if limit <= 0 or not rows:
+        return {}
+    main = with_reasoning(weights, list(rows), reason_share())
+    cool = with_reasoning(cooldown_weights(weights), list(rows), reason_share(cooldown=True))
+    tot = sum(main.values()), sum(cool.values())
+    out = {}
+    for s, n in rows.items():
+        x = view_passes(main.get(s + REASON_SUFFIX, 0.0) / tot[0], cool.get(s + REASON_SUFFIX, 0.0) / tot[1], n, **REASON_RUN)
+        if x > limit:
+            out[s] = limit / x
+    return out
+
+
+def scale_reasoning(weights: dict[str, float], keep: dict[str, float]) -> dict[str, float]:
+    """The mix with the views in `keep` scaled by their factor; each source's plain samples take what its view gives up."""
+    w = dict(weights)
+    for s, f in keep.items():
+        v = w.get(s + REASON_SUFFIX, 0.0)
+        if v > 0:
+            w[s + REASON_SUFFIX] = f * v
+            w[s] += (1 - f) * v
+    return w
+
+
 def reason_index(rows) -> dict[int, list]:
     """Reasoning rows (reasoning.parquet as dicts) -> {episode: [(frame, row)] sorted by frame}."""
     by: dict[int, list] = {}
@@ -2019,7 +2084,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     reason_dir()/<source>/label-off/reasoning.parquet when it exists. The labelled rows of each source
     become a view "<source>+reason" (ReasonView) and take REASON_SHARE of the draws, split by robot
     as REASON_MIX says, each out of its source's own share (with_reasoning); the plain sources then carry no
-    reasoning. An $OPI_V2_MIX that names a "+reason" view is used as given.
+    reasoning. In the training split no view's rows are drawn more than REASON_PASSES times over the launch run
+    (reason_keep), so fewer draws than REASON_SHARE carry reasoning. An $OPI_V2_MIX that names a "+reason" view is used as given.
 
     With args.vit_head_text, every source's samples carry the cached embedding of their instruction for the ViT head
     (Bridge: batches.require_text_table; the others: require_text_rows). A source that has instructions and lacks the
@@ -2127,13 +2193,17 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                   f"draws go to {', '.join(alive) if alive else 'the other groups, in proportion: nothing of this group is here'}",
                   flush=True)
         print(bar, flush=True)
-    w = dict(table)
+    w, keep = dict(table), {}
     if not any(k.endswith(REASON_SUFFIX) for k in w):
         w = with_reasoning(w, labelled_in(sources))
+        if split == "train":                          # validation draws a fixed set once: nothing repeats there
+            keep = reason_keep(table, {s: len(sources[s + REASON_SUFFIX]) for s in labelled_in(sources)})
+            w = scale_reasoning(w, keep)
     for line in mix_warnings(sources, {**named, **w}):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
     mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
+    mix.reason_keep = keep
     if use_reason:                                    # a source that is not here at all is reported as missing instead
         mix.no_labels = [n for n in REASON_MIX if n in sources and n + REASON_SUFFIX not in sources]
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]

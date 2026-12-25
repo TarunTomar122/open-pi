@@ -99,6 +99,7 @@ import smoke_data  # noqa: E402
 DATA = V.REPO / "outputs" / "smoke" / "data"
 OUT = V.REPO / "outputs" / "smoke"
 LM = "qwen3"
+os.environ["OPI_V2_REASON_PASSES"] = "0"      # the made-up stores have a few hundred labelled rows: no limit on them
 ENV = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
 # The made-up v2 stores have no filter lists: the quality filters (on by default) are off on them.
 NO_FILTERS = {k: "off" for k in ("OPI_V2_FILTER", "OPI_V2_TRIM", "OPI_V2_IDLE", "OPI_V2_SO100_CALIB", "OPI_V2_SO100_SETS")}
@@ -1474,6 +1475,15 @@ def test_cooldown_run():
     sched = T.Schedule(a)
     assert T.cooldown_start(a) == 4400 and sched.cooldown(4400) == 1.0 and sched.cooldown(4402) < 1.0
     assert abs(sched.cooldown(4999) - 0.1) < 1e-9
+    # the launch's length (V2.md, section 6b), and the run the loader's limit on reasoning repeats is made for
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import v2_frames as F
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--steps", "750000"])
+    assert dict(steps=a.steps, batch=a.batch, cooldown=a.cooldown_frac) == F.REASON_RUN
+    sched = T.Schedule(a)
+    assert T.cooldown_start(a) == 660_000 and sched.cooldown(659_999) == sched.cooldown(660_000) == 1.0 > sched.cooldown(660_100)
+    assert abs(sched.cooldown(705_000) - 0.55) < 1e-4 and abs(sched.cooldown(749_999) - 0.1) < 1e-9
+    assert [sched.lr("lm", s) for s in (199, 499, 659_999)] == [0.0, 1e-5, 1e-5] and sched.lr("new", 0) == 1e-4
     a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--cooldown-frac", "0"])
     assert T.cooldown_start(a) is None and a.decay_frac == 0.0
     assert T.parse_args(["--stage", "2b"]).cooldown_frac == 0.0

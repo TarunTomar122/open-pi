@@ -551,6 +551,46 @@ def test_reasoning_mix():
         assert abs(got[tag] / tot - want) < 0.01, (tag, got[tag] / tot, want)
 
 
+def test_reason_passes():
+    """The limit on repeats (25 Dec): over the launch run, both phases counted, no labelled row is drawn more than 12
+    times; the views above it come down by one factor in both phases, their own source's plain samples take the draws,
+    and nothing else moves. With the counts of the full stores, and through build_mix's V2Mix."""
+    import v2_frames as F
+    rows = dict(bridge=806_211, fractal=151_614, droid=358_279, molmoact_household=15_313, molmoact_tabletop=4_942, fmb=99_939,
+                hydra=157_873, armnetbench=59_334)                    # the training split, 25 Dec
+    base, cool = F.DEFAULT_MIX, F.COOLDOWN_MIX
+    was = F.with_reasoning(base, list(rows), F.REASON_SHARE), F.with_reasoning(cool, list(rows), F.REASON_SHARE_COOLDOWN)
+    keep = F.reason_keep(base, rows, 12.0)
+    now = [F.scale_reasoning(w, keep) for w in was]
+    passes = lambda w, s: F.view_passes(w[0][s + "+reason"], w[1][s + "+reason"], rows[s], **F.REASON_RUN)
+    assert set(keep) == {s for s in rows if passes(was, s) > 12} >= {"fractal", "droid", "molmoact_household", "molmoact_tabletop", "fmb"}
+    assert passes(was, "fractal") > 80 and F.REASON_RUN == dict(steps=750_000, batch=256, cooldown=0.12)
+    for s in rows:
+        assert abs(passes(now, s) - min(12.0, passes(was, s))) < 1e-9, (s, passes(now, s))
+    for w, before, table in zip(now, was, (base, cool)):
+        assert abs(sum(w.values()) - 1) < 1e-9
+        for k, v in table.items():
+            assert abs(w[k] + w.get(k + "+reason", 0.0) - v) < 1e-12                  # every source's share
+            assert k in keep or w[k] == before[k]                                     # the others as they were
+    # more labels of a source raise its own limit and move no other's; enough of them lift it
+    more = F.reason_keep(base, {**rows, "fractal": 3 * rows["fractal"]}, 12.0)
+    assert abs(more["fractal"] - 3 * keep["fractal"]) < 1e-9 and all(abs(more[s] - keep[s]) < 1e-9 for s in keep if s != "fractal")
+    assert "fractal" not in F.reason_keep(base, {**rows, "fractal": 20 * rows["fractal"]}, 12.0)
+    assert F.reason_keep(base, rows, 0) == {} and F.reason_keep(base, {}, 12.0) == {}
+
+    # as build_mix makes it: the pool's own slots, the cool-down from the same factors, the table train.py prints
+    src = {n: FakeSource(10, 12, n) for n in ("droid", "bridge")}
+    src["droid+reason"] = F.ReasonView(src["droid"], fake_labels(range(4), 12))
+    t = {"droid": 0.5, "bridge": 0.5}
+    m = F.V2Mix(src, F.scale_reasoning(F.with_reasoning(t, ["droid"], 0.25), {"droid": 0.4}))
+    m.table, m.reason_keep = t, {"droid": 0.4}
+    c = m.cooldown()
+    assert abs(m.share["droid+reason"] - 0.1) < 0.01 and abs(c.share["droid+reason"] - 0.35 * 0.4) < 0.01
+    assert c.reason_keep == m.reason_keep and abs(c.share["droid"] + c.share["droid+reason"] - 0.5) < 0.01
+    lines = m.reason_table(750_000, 256, 0.12)
+    assert "750,000 steps of 256" in lines[0] and "WARNING above the limit" in lines[2] and len(lines) == 4, lines
+
+
 def test_robot_mix():
     """The launch mix by group (24 Dec): the table's numbers, and the cool-down: the value pool at 4%, human video at
     4.5%, the demonstrations from 75 to 91.5%, each source by the same factor, WidowX included."""

@@ -22,6 +22,12 @@ The check before the launch (V2_VERIFY.md), about an hour: validation on the 4B 
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify --tag a --no-prepare                              # 8 x H100
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify_clean             # deletes its read pack
 
+The launch recipe's mix cache alone (about 6 minutes on a CPU machine), for runs on Modal; its name covers the paths and
+file times, so the training machine builds its own at its first start:
+
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::cache
+
+The --steps here are the lengths of these checks. The launch run's (750,000 at batch 256) are in V2.md, section 6b.
 The data volume is mounted read-only. Run them in this order.
 pack's --steps must match eight's --steps: the cool-down starts at 88% of --steps, and its reads are only on the
 local disk if pack listed them.
@@ -131,6 +137,9 @@ PACK = f"{RUNS}/v2-preflight/reads"             # the bytes the run's first step
 CACHE = f"{RUNS}/v2-preflight/mix-cache"        # the mix as built once on a CPU machine (mix_cache.py)
 
 
+LAUNCH_CACHE = f"{RUNS}/v2-preflight/launch/mix-cache"
+
+
 def keep(tag: str):
     """The text outputs to the opi-runs volume, v2-preflight/<tag>/."""
     dst = Path(RUNS) / "v2-preflight" / tag
@@ -155,6 +164,16 @@ def loader_remote(workers: str, batches: int, local: bool, tokens: bool) -> str:
                   *(["--from-start"] if local else []), *(["--lengths", f"{WORK}/log/lengths.npz"] if tokens else []), "--", *recipe("--run-id", "v2-preflight-loader")], e, Path(WORK) / "log" / f"loader{'-local' if local else ''}.log", 45 * 60)
     keep("loader")
     return "\n".join(x for x in out.splitlines() if "BENCH" in x) + (out[-3000:] if rc else "")
+
+
+@app.function(image=image, volumes=vols, cpu=32.0, memory=131072, timeout=30 * 60, single_use_containers=True)
+def cache_remote() -> str:
+    """Both mixes of the launch recipe, built once into LAUNCH_CACHE."""
+    e = dict(Gt.view(), OPI_V2_MIX_CACHE=LAUNCH_CACHE)
+    rc, out = sh([VENV, "stages/02-base-vla/modal/v2_loader_bench.py", "--build-only", "--", *recipe("--run-id", "v2-launch-cache")],
+                 e, Path(WORK) / "log" / "cache.log", 25 * 60)
+    keep("launch")
+    return "\n".join(x for x in out.splitlines() if "mix cache" in x or "reasoning samples" in x) + (out[-3000:] if rc else "")
 
 
 @app.function(image=image, volumes=vols, cpu=32.0, memory=131072, ephemeral_disk=512 * 1024, timeout=40 * 60, single_use_containers=True)
@@ -572,6 +591,11 @@ def serve_remote() -> str:
         return serve(e, f"{RUNS}/v2-preflight/eight/final.pt", 13)[1][-9000:]
     finally:
         keep("serve")
+
+
+@app.local_entrypoint()
+def cache():
+    print(cache_remote.remote())
 
 
 @app.local_entrypoint()
