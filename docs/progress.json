@@ -567,7 +567,7 @@
             },
             "status": "now",
             "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; at step 15,000: 27%, 30% with adaptive ensembling and 35% when the gripper follows the newest chunk; resumed at 15,450 with a learning-rate cool-down over the last 30% of the run, on to 30,000 (step 18,925); none of four new test-time tricks beat adaptive ensembling on the practice layouts",
-            "progress": 0.86,
+            "progress": 0.87,
             "name": "2b · learn to act"
           },
           {
@@ -693,9 +693,9 @@
               "pass": "the value checks pass before best-of-N is used; every kept checkpoint gets a simulator score",
               "text": "Stage 4 continues Stage 3 and adds three things to the same model. It learns to write a short plan before it acts, a value expert learns how good each moment and each action is, and best-of-N picks the best of several action chunks. We use best-of-N only if the value expert passes its checks."
             },
-            "status": "now",
-            "progress": 0.97,
-            "status_note": "started at 23:43 UTC on 24 Dec from Stage 3's checkpoint at step 20,800, on 2 H100s; it ends at step 30,000, likely around the evening of 25 Dec. The graft check passed: the first step matches Stage 3 exactly. Results will be posted; weights stay private for now",
+            "status": "done",
+            "progress": 1.0,
+            "status_note": "finished step 30,000 at 12:36 UTC on 25 Dec, on 2 H100s, from Stage 3's checkpoint at step 20,800. Tests on the 30k checkpoint are running. Reading its runs, we found four things to fix in how v1 trains: padding after an episode's end added fake arm motion, extreme arm poses were cut off, the reasoning markers had no word vectors of their own, and the reasoning text said a task was done too early. A short fixed run from Stage 3 is next, and all four fixes go into v2. Weights stay private for now",
             "name": "4 · reason and judge"
           }
         ]
