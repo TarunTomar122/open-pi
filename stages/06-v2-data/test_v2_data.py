@@ -20,7 +20,7 @@ Without OPI_V2_SAMPLE only the synthetic tests run. The packed test store goes t
                  normaliser's inverse gives the action back
   loader         every key and shape of V2.md, section 2; past frames 1 s apart in real time
                  (native frame numbers 1 s x fps apart); Fractal's horizon of 5; SO-100's slot 5
-                 masked; partner() is 4 rows later in the same episode
+                 masked; partner() is 0.8 s (4 rows, Fractal 2) later in the same episode
   mix            shares as asked, every row reachable, partners map to row + 4 of the same episode,
                  a Bridge-like source without fps gets fps and time
   fast hook      chunks() for fast_refit.py: per robot tag, [N, 8, D] at the robot's own width,
@@ -326,10 +326,11 @@ def test_loader():
                 if ok[k]:
                     assert abs((here - nat[k]) - sec * e["fps"]) <= e["step"] / 2 + 1e-9, (name, here, nat, e["fps"])
             p = src.partner(int(i))
+            n = 2 if name == "fractal" else 4               # 0.8 s at 3 and at 5 Hz
             if p >= 0:
-                assert fr.ep[p] == fr.ep[i] and fr.frame[p] == fr.frame[i] + 4
+                assert fr.ep[p] == fr.ep[i] and fr.frame[p] == fr.frame[i] + n
             else:
-                assert fr.frame[i] + 4 >= fr.row_len[i]
+                assert fr.frame[i] + n >= fr.row_len[i]
             if name == "fractal":
                 assert s["fps"] == 3.0 and not s["action_mask"][5:].any()
             if name.startswith("so100"):

@@ -118,7 +118,8 @@ from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, 
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
-VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
+VALUE_N = 4                      # the TD partner on the 5 Hz grid: 4 rows later (td_frames for any rate)
+VALUE_STEP_S = 0.8               # the TD step (stages/02-base-vla/v2.VALUE_STEP_S)
 FUTURE_SECONDS = (1, 2)
 LATENT_SHAPE = (3, 16, 32, 32)
 LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistics (V2Source latent_stats)
@@ -236,6 +237,12 @@ ROBOARENA_DONE = HERE / "roboarena_done.csv"      # rollouts called failures who
 PARAPHRASES = HERE / "paraphrase" / "google_paraphrases.json"
 PARAPHRASED, PARAPHRASE_P, PARAPHRASE_STREAM = ("fractal", "bc_z"), 0.3, 6161
 WRIST_AUG_SEED = 1_000_003       # stages/02-base-vla/v2.WRIST_AUG_SEED: the wrist view's own colour draw
+
+
+def td_frames(fps: float) -> int:
+    """Rows from a sample to its TD partner at this row rate, as stages/02-base-vla/v2.td_frames counts them (4 at 5 Hz, 2 at
+    Fractal's 3 Hz): v2.collate pairs two samples only when they are exactly that far apart."""
+    return max(1, int(round(VALUE_STEP_S * float(fps))))
 
 
 def _task(text) -> str:
@@ -1479,7 +1486,8 @@ class V2Source:
         f, i = self.f, self.row(k)
         if f.video_only or f.human_pose:              # no value, so no TD pair: another random draw instead
             return -1
-        p = i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
+        n = td_frames(f.fps[int(f.ep[i])])
+        p = i + n if int(f.frame[i]) + n < int(f.row_len[i]) else -1
         return int(self.pos_of[p]) if p >= 0 and self.rows is not None else p
 
     def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
@@ -1580,7 +1588,7 @@ class V2Mix:
     """Several sources as one pool of indices for v2.PairedNumbered, which permutes range(len(mix))
     and pairs each draw with partner(). Source k gets n_k = share_k * N slots, and slot j of it is
     row j * L_k // n_k: when n_k >= L_k every row has at least one slot (a source with a larger share
-    than its size repeats rows), so the partner of a slot is the first slot of row + 4. N is the
+    than its size repeats rows), so the partner of a slot is the first slot of its row's partner. N is the
     smallest pool that gives every source at least one slot per row, up to MAX_POOL; a source that
     would still need more is subsampled at a fixed stride. The rows its stride skips have no slot, so an
     index past the pool names a row directly (len(self) + raw[k] + row, up to span): the TD partner and

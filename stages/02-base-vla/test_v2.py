@@ -520,6 +520,37 @@ def test_value_seconds():
                 reward=round(ref[1][0], 4), value_sum=sums)
 
 
+def test_td_partner_rates():
+    """The v2 loader's TD partner sits as many rows on as v2.collate looks for, at each source's own rate: Fractal's 3 Hz
+    samples (2 rows; until 25 Dec the loader gave 4) bootstrap from the next state like the 5 Hz ones, plain and in the mix."""
+    import contextlib
+    import io
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    smoke_data.make_v2_root(DATA)
+    import v2_frames as F
+    from load_options import LoadOptions
+    assert F.VALUE_STEP_S == W.VALUE_STEP_S and all(F.td_frames(hz) == W.td_frames(hz) for hz in (3, 3.0, 5, 10, 15, 30))
+    p, out, srcs = prompter(), {}, {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        for name in ("fractal", "droid", "so100_v1"):
+            srcs[name] = F.V2Source(F.V2Frames(name, "train", root=DATA / "datasets" / "v2", labels="off", options=LoadOptions()))
+    mix = F.V2Mix(srcs, dict(fractal=0.5, droid=0.3, so100_v1=0.2))
+    for s_ in (*srcs.values(), mix):
+        for i in range(0, len(s_), max(1, len(s_) // 40)):
+            j = s_.partner(i)
+            a = s_.get(i)
+            n = W.td_frames(a["fps"])
+            assert (j >= 0) == (a["value"]["frame"] + n < a["value"]["ep_len"]), (a["source"], i, j)
+            if j < 0:
+                continue
+            b = W.collate([W.v2_example(p, x, S5, None) for x in (a, s_.get(j))])
+            assert b["v_next"].tolist() == [1, -1], (a["source"], a["value"]["frame"])
+            assert abs(float(b["v_reward"][0]) + 0.4 * (n / a["fps"]) / a["value"]["t_ref"]) < 1e-6
+            out[a["source"]] = n
+    assert out == dict(fractal=2, droid=4, so100_v1=4), out
+    return dict(rows=out)
+
+
 def test_history_pool_deterministic():
     """train.py --deterministic pools the past frames another way (the usual one's backward pass on a GPU changes from run
     to run): the same tokens and gradients, to rounding."""
@@ -4425,7 +4456,7 @@ def _rows_of(sd):
 
 
 TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
