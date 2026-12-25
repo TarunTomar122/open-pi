@@ -14,10 +14,12 @@ The stability run (V2_STABILITY.md), three hours of the whole recipe; the same -
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::prepare --steps 3800     # CPU: the mix cache and the read pack, on several machines
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::long --steps 3800        # 8 x H100, then final.pt checked there and again on a CPU machine
 
-The check before the launch (V2_VERIFY.md), about an hour: validation on the 4B model, and a stop and resume on 8 GPUs
-that must give the run without them bit for bit:
+The check before the launch (V2_VERIFY.md), about an hour: validation on the 4B model, a real stop, and a resume on
+8 GPUs that must give the run without it bit for bit (--deterministic):
 
-  modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify --tag a           # CPU preparation, then 8 x H100
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify --tag a --no-gpus # CPU: the mix cache and the read pack
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify_tiny              # 2 x L4: the same steps, tiny model
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify --tag a --no-prepare                              # 8 x H100
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify_clean             # deletes its read pack
 
 The data volume is mounted read-only. Run them in this order.
@@ -416,80 +418,124 @@ def launcher_pid(mark: str):
             pass
 
 
+def verify_run(e: dict, cmd: list, gpus: int, at: dict, t0: float, budget_min: float, tag: str) -> dict:
+    """a      from step 0 to at["stop"], with validation, saving at at["save"] on the way
+    b      back to that save, and at at["term"] a SIGTERM to the launcher, as a machine that is taken away gives: a real stop with
+           a save. Its first step must log what a's did; the later ones differ in the last digits, as two runs of one
+           command do on a GPU
+    ref    on from b's save to at["stop"] with --deterministic, saving at at["again"] on the way
+    again  back to that save, to at["stop"]: every step must log what ref's did, and the last checkpoint must be ref's bit for bit
+           on every GPU (compare_ckpts.py)"""
+    import re
+    logs, run = Path(WORK) / "log", Path(WORK) / "runs" / "v2-verify"
+    ck, metrics = run / "ckpt", Path(WORK) / "page" / "runs" / "v2-verify" / "metrics.jsonl"
+    r, left = dict(ok=False, set_up_minutes=round((time.time() - t0) / 60, 1)), lambda: budget_min * 60 - (time.time() - t0)
+    cmd = [*cmd, "--gpus", str(gpus), "--log-every", "1", "--out", str(run), "--page-out", f"{WORK}/page", "--run-id", "v2-verify",
+           "--ckpt-every-min", "100000", "--keep-ckpts", "2", "--stop-at", str(at["stop"])]
+    exact = ["--deterministic", "--latent-check-frames", "0", "--val-every", "0"]
+    keys = ("lr", "grad_norm", "grad_norm_backbone", "grad_norm_expert", "grad_norm_value", "grad_norm_video_parts", "advantage_std", "quality_mean")
+
+    def phase(name, *extra, watch=None, env=()):
+        t = time.time()
+        rc, out = sh([*cmd, *extra], dict(e, **dict(env)), logs / f"verify-{name}.log", left(), watch=watch or Trouble(stall=1500))
+        rows = {}
+        for x in map(json.loads, open(metrics)) if metrics.exists() else ():
+            if x.get("loss"):
+                rows[x["step"]] = dict(x["loss"], step_s=x.get("step_s"), **{k: x.get(k) for k in keys})
+        r[name] = dict(exit=rc, minutes=round((time.time() - t) / 60, 1), step=torch_step(ck / "sharded"),
+                       resumed=re.findall(rf"resumed from step (\d+) \({gpus} GPUs\)", out),
+                       guards=[x[10:210] for x in out.splitlines() if "the step is left out" in x or "could not be read" in x],
+                       validations=[x[10:] for x in out.splitlines() if "held-out answers" in x])
+        keep(tag)
+        return rows
+
+    def back_to(step):
+        """The save before the last one becomes the last one."""
+        (ck / "sharded").rename(run / "reference")
+        (ck / f"sharded-step{step:07d}").rename(ck / "sharded")
+
+    def against(x, y, lo, hi):
+        """Steps lo to hi of two runs: which differ in any logged number, and the largest relative difference of a loss or norm."""
+        num = lambda d: {k: v for k, v in d.items() if k != "step_s" and v is not None}
+        odd = [s for s in range(lo, hi + 1) if s not in x or s not in y or num(x[s]) != num(y[s])]
+        far = [abs(x[s][k] - y[s][k]) / max(abs(x[s][k]), 1e-3) for s in range(lo, hi + 1) if s in x and s in y for k in num(x[s]) if y[s].get(k) is not None]
+        return dict(steps=[lo, hi], differ=odd, largest_relative=round(max(far), 6) if far else None)
+    try:
+        with Watch():
+            a = phase("a", "--ckpt-at", str(at["save"]))
+            if r["a"]["exit"] or r["a"]["step"] != at["stop"]:
+                return r
+            steps = sorted(v["step_s"] for s, v in a.items() if s > at["save"] - 19 and s != at["save"] + 1)      # not the save's own
+            r["step_s"] = dict(steps=len(steps), mean=round(sum(steps) / len(steps), 3), median=steps[len(steps) // 2])
+            back_to(at["save"])
+            shutil.rmtree(run / "reference")
+            trouble, sent = Trouble(stall=1500), {}
+
+            def at_step(line):
+                if line and not sent and f"] step {at['term']:6d} |" in line:
+                    pid = launcher_pid("OPI_SH_MARK=")
+                    if pid:
+                        sent.update(at=time.time())
+                        os.kill(pid, signal.SIGTERM)
+                return trouble(line)
+            b = phase("b", "--latent-check-frames", "0", "--val-every", "0", watch=at_step)
+            stopped = r["b"]["step"]
+            r["b"]["seconds_from_signal_to_end"] = round(time.time() - sent["at"], 1) if sent else None
+            if not at["save"] < stopped < at["again"]:
+                return r
+            r["b_first_step_as_a"] = against(a, b, at["save"] + 1, at["save"] + 1)
+            r["b_later_steps_as_a"] = against(a, b, at["save"] + 2, stopped)
+            det = dict(CUBLAS_WORKSPACE_CONFIG=":4096:8", TORCHINDUCTOR_MAX_AUTOTUNE_GEMM="0")
+            ref = phase("ref", *exact, "--ckpt-at", str(at["again"]), env=det)
+            if r["ref"]["exit"] or r["ref"]["step"] != at["stop"]:
+                return r
+            r["ref_as_a"] = against(a, ref, stopped + 1, at["stop"])
+            back_to(at["again"])
+            again = phase("again", *exact, env=det)
+        r["again_as_ref"] = against(ref, again, at["again"] + 1, at["stop"])
+        r["example"] = dict(ref=ref.get(at["stop"]), again=again.get(at["stop"]))
+        rc, out = sh([VENV, "stages/02-base-vla/compare_ckpts.py", "--a", str(run / "reference"), "--b", str(ck / "sharded"),
+                      "--report", str(logs / "verify-ckpts.json")], e, logs / "verify-compare.log", min(left(), 12 * 60))
+        r["checkpoint_same"] = rc == 0
+        r["ok"] = (rc == 0 and r["again"]["exit"] == 0 and r["again"]["step"] == at["stop"] and not r["again_as_ref"]["differ"]
+                   and not r["b_first_step_as_a"]["differ"])
+        return r
+    finally:
+        r["gpu_hours"] = round((time.time() - t0) * gpus / 3600, 2)
+        say(json.dumps(r))
+        (logs / "verify.json").write_text(json.dumps(r, indent=1) + "\n")
+        keep(tag)
+
+
 @app.function(image=image, gpu="H100!:8", volumes=vols, cpu=64.0, memory=409600, ephemeral_disk=900 * 1024, timeout=90 * 60,
               retries=0, single_use_containers=True, max_containers=1)
-def verify_remote(steps: int, save_at: int, term_at: int, stop_at: int, workers: int, tag: str) -> dict:
-    """A: from step 0 to stop_at without a stop, saving at save_at on the way. B: back to that save, and a SIGTERM to the
-    launcher at term_at, as a machine that is taken away gives: a real stop with a save. C: the same command again, to
-    stop_at. B's and C's steps must be A's, and C's last checkpoint A's, bit for bit (compare_ckpts.py)."""
-    import re
+def verify_remote(steps: int, at: dict, workers: int, tag: str) -> dict:
+    """verify_run on the 4B recipe. One start for each tag, as long_remote."""
     t0, mark = time.time(), Path(VERIFY) / f"started-{tag}"
     runs_vol.reload()
     if mark.exists():
         return dict(ok=False, why=f"{mark.name} exists: this run was started before")
     mark.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
     runs_vol.commit()
-    logs, run = Path(WORK) / "log", Path(WORK) / "runs" / "v2-verify"
-    ck, metrics = run / "ckpt", Path(WORK) / "page" / "runs" / "v2-verify" / "metrics.jsonl"
-    r, left = dict(ok=False), lambda: 80 * 60 - (time.time() - t0)
-    cmd = [VENV, TRAIN, *long_recipe(steps, *VAL, "--gpus", "8", "--workers", str(workers), "--log-every", "1", "--out", str(run),
-                                     "--page-out", f"{WORK}/page", "--run-id", "v2-verify", "--ckpt-every-min", "100000",
-                                     "--keep-ckpts", "2", "--ckpt-at", str(save_at), "--stop-at", str(stop_at))]
+    e = gpu_env(cache=f"{VERIFY}/mix-cache", reads=f"{VERIFY}/reads", workers=64)
+    return verify_run(e, [VENV, TRAIN, *long_recipe(steps, *VAL, "--workers", str(workers))], 8, at, t0, 80, "verify")
 
-    def losses():
-        out = {}
-        for x in map(json.loads, open(metrics)):
-            if x.get("loss"):
-                out[x["step"]] = {k: x.get(k) for k in ("loss", "lr", "grad_norm", "grad_norm_backbone", "grad_norm_expert", "grad_norm_value",
-                                                        "grad_norm_video_parts", "advantage_std", "quality_mean")}
-        return out
-    step_of = lambda: torch_step(ck / "sharded")
-    try:
-        e = gpu_env(cache=f"{VERIFY}/mix-cache", reads=f"{VERIFY}/reads", workers=64)
-        r["set_up_minutes"] = round((time.time() - t0) / 60, 1)
-        with Watch():
-            rc, out = sh(cmd, e, logs / "verify-a.log", left(), watch=Trouble(stall=1500))
-            keep("verify")
-            r["a"] = dict(exit=rc, saved=sorted(p.name for p in ck.glob("*")))
-            if rc:
-                return r
-            a = losses()
-            (ck / "sharded").rename(run / "reference")
-            (ck / f"sharded-step{save_at:07d}").rename(ck / "sharded")
-            trouble, sent = Trouble(stall=1500), {}
 
-            def at_step(line):
-                if line and not sent and f"] step {term_at:6d} |" in line:
-                    pid = launcher_pid("OPI_SH_MARK=")
-                    if pid:
-                        sent.update(pid=pid, at=time.time())
-                        os.kill(pid, signal.SIGTERM)
-                return trouble(line)
-            rc, out = sh(cmd, e, logs / "verify-b.log", left(), watch=at_step)
-            b, at = losses(), step_of()
-            r["b"] = dict(exit=rc, term_sent=bool(sent), seconds_to_end=round(time.time() - sent["at"], 1) if sent else None,
-                          stopped_at=at, resumed=re.findall(r"resumed from step \d+ \(8 GPUs\)", out))
-            keep("verify")
-            rc, out = sh(cmd, e, logs / "verify-c.log", left(), watch=Trouble(stall=1500))
-            c = losses()
-            r["c"] = dict(exit=rc, stopped_at=step_of(), resumed=re.findall(r"resumed from step \d+ \(8 GPUs\)", out))
-        differ = lambda x, lo, hi: [s for s in range(lo, hi + 1) if s not in x or s not in a or x[s] != a[s]]
-        r["steps_that_differ"] = dict(b=differ(b, save_at + 1, at), c=differ(c, at + 1, stop_at))
-        r["steps_compared"] = dict(b=at - save_at, c=stop_at - at)
-        r["examples"] = [dict(step=s, a=a.get(s), again=x.get(s)) for x, s in ((b, save_at + 1), (c, at + 1), (c, stop_at))]
-        (logs / "verify.json").write_text(json.dumps(r, indent=1) + "\n")
-        keep("verify")
-        rc, out = sh([VENV, "stages/02-base-vla/compare_ckpts.py", "--a", str(run / "reference"), "--b", str(ck / "sharded"),
-                      "--report", str(logs / "verify-ckpts.json")], e, logs / "verify-compare.log", min(left(), 12 * 60))
-        r["checkpoint_same"] = rc == 0
-        r["ok"] = (rc == 0 and r["c"]["exit"] == 0 and r["c"]["stopped_at"] == stop_at and save_at < at < stop_at
-                   and not any(r["steps_that_differ"].values()))
-        return r
-    finally:
-        r["gpu_hours"] = round((time.time() - t0) / 450, 2)
-        say(json.dumps(r))
-        (logs / "verify.json").write_text(json.dumps(r, indent=1) + "\n")
-        keep("verify")
+@app.function(image=image, gpu="L4:2", volumes=vols, cpu=16.0, memory=131072, ephemeral_disk=512 * 1024, timeout=60 * 60, retries=0,
+              single_use_containers=True, max_containers=1)
+def verify_tiny_remote() -> dict:
+    """The rehearsal: the same steps with the tiny model on the full stores, read from the volume, on 2 x L4."""
+    import re
+    t0 = time.time()
+    e = gpu_env(local=False, cache=f"{VERIFY}/mix-cache")
+    version = int(re.search(r"^VERSION = (\d+)", Path(f"{REPO}/stages/02-base-vla/smoke_data.py").read_text(), re.M)[1])
+    (Path(Gt.ROOT) / "smoke.json").write_text(json.dumps(dict(version=version, n_train_eps=24, n_val_eps=4, ep_len=16,
+                                                              n_records=160, n_heldout=24, seed=0)))
+    cmd = [VENV, TRAIN, *long_recipe(20, "--val-every", "7", "--workers", "6")]
+    cmd[cmd.index("qwen3-4b")] = "qwen3"
+    cmd += ["--smoke", "--device", "cuda", "--batch", "32", "--micro-batch", "16", "--video-encoder", "wan", "--val-samples", "64",
+            "--val-batch", "32", "--gate-vqa", "32", "--gate-box", "32", "--latent-check-frames", "0"]
+    return verify_run(e, cmd, 2, dict(save=8, term=10, again=13, stop=16), t0, 55, "verify-tiny")
 
 
 def torch_step(folder: Path) -> int:
@@ -550,15 +596,19 @@ def long(tag: str, steps: int = 3800, workers: int = 4):
 
 
 @app.local_entrypoint()
-def verify(tag: str, steps: int = 300, save_at: int = 220, term_at: int = 230, stop_at: int = 250, workers: int = 4, parts: int = 8,
-           prepare: bool = True, gpus: bool = True):
+def verify(tag: str, steps: int = 300, workers: int = 4, parts: int = 8, prepare: bool = True, gpus: bool = True):
     if prepare:
         n = list_remote.remote(steps, parts, VERIFY, VAL)
         for line in copy_remote.map(range(n), kwargs=dict(folder=VERIFY), order_outputs=False):
             print(line, flush=True)
         print(f"prepared {n} parts", flush=True)
     if gpus:
-        print(json.dumps(verify_remote.remote(steps, save_at, term_at, stop_at, workers, tag), indent=1), flush=True)
+        print(json.dumps(verify_remote.remote(steps, dict(save=220, term=228, again=240, stop=250), workers, tag), indent=1), flush=True)
+
+
+@app.local_entrypoint()
+def verify_tiny():
+    print(json.dumps(verify_tiny_remote.remote(), indent=1), flush=True)
 
 
 @app.local_entrypoint()

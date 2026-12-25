@@ -38,6 +38,7 @@ Tests:
   value clip     the value expert's own clip (--value-clip) over shards on 2 processes: the norms and
                  clipped gradients of the one-process clip_with_value, in split and joint modes
   launcher       the launcher waits 300 s for the save after a SIGTERM
+  stop           a SIGTERM to the launcher, data workers running: the run saves, and a resume gives the same steps
   bf16           weights in bf16 with validation on, as on the GPUs
   bad gradient   a NaN in one process's gradient: every process leaves the step out; too many in a row stop the run
                  without a save; --keep-ckpts 2 keeps the checkpoint before, and a run goes on from it
@@ -499,6 +500,33 @@ def test_launcher_waits_for_the_save():
             assert not ex.called
 
 
+def test_stop_from_outside():
+    """A SIGTERM to the launcher, with data workers running, as from a machine that is taken away: torch passes it to every
+    process of the job, the workers too; the run ends its step, saves and says so, and a resume gives the steps of a
+    run without the stop."""
+    import signal
+    ids = ("mg-term", "mg-term-straight")
+    fresh(*ids)
+    base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "40", "--val-every", "0", "--gpus", "2",
+            "--workers", "2", "--log-every", "1"]
+    cmd = [sys.executable, "-u", str(HERE / "train.py")] + base + ["--run-id", ids[0]]
+    p = subprocess.Popen(cmd, cwd=V.REPO, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    out = []
+    for line in p.stdout:
+        out.append(line)
+        if line.startswith("step      5 |"):
+            p.send_signal(signal.SIGTERM)          # relaunch replaced the process: this is torch's launcher
+    p.wait()
+    out = "".join(out)
+    at = torch.load(OUT / ids[0] / "ckpt" / "sharded" / "meta.pt", weights_only=False)["step"]
+    assert 5 <= at < 40 and f"stopping at step {at} (signal 15)" in out and "killed by signal" not in out, out[-4000:]
+    assert f"resumed from step {at} (2 GPUs)" in run(base + ["--run-id", ids[0]])
+    run(base + ["--run-id", ids[1]])
+    a, b = metrics(ids[0]), metrics(ids[1])
+    assert len(b) == 40 and all(a[s] == b[s] for s in b), [s for s in b if a.get(s) != b[s]]
+    return dict(stopped_at=at)
+
+
 def test_bf16_validation():
     """Weights in bf16, as on the GPUs, with validation on: every other test here keeps fp32, and the copycat report once
     ran outside autocast, which stopped such a run at its first validation."""
@@ -719,7 +747,7 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_launcher_waits_for_the_save, test_bf16_validation,
+TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_video_all,
          test_wrist_run, test_latent_fsdp, test_overfit]
 

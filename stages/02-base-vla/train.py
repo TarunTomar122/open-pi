@@ -521,8 +521,15 @@ def set_trainable(vla, groups, table, sched, s):
 
 
 # ---------- Data ----------
+def stay_through_a_stop(_):
+    """For every DataLoader worker: the stop signal is for the training process, which ends its step and saves. torch's
+    launcher (and Slurm) send it to the workers too, and a worker that dies of it stops the run before the save. The
+    workers end when their loader closes or their parent is gone."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
 def loader(ds, sampler, batch, workers, device):
-    kw = dict(num_workers=workers, collate_fn=collate, pin_memory=device == "cuda")
+    kw = dict(num_workers=workers, collate_fn=collate, pin_memory=device == "cuda", worker_init_fn=stay_through_a_stop)
     if workers > 0:
         kw.update(persistent_workers=True, prefetch_factor=2)
     return DataLoader(ds, batch_size=batch, sampler=sampler, drop_last=True, **kw)
@@ -897,6 +904,9 @@ def parse_args(argv=None):
                     "(step_profile.py), then the waits for the GPU and one traced step; 0 = off")
     ap.add_argument("--profile-steps", type=int, default=10)
     ap.add_argument("--stop-at", type=int, default=0, help="save and stop at this step (resume tests)")
+    ap.add_argument("--deterministic", action="store_true",
+                    help="only operations that give the same bits on every run (slower), and an error at one that cannot: for the check that a "
+                         "resumed run equals one that was not stopped. Without it two runs of the same command differ in the last digits")
     ap.add_argument("--ckpt-at", type=int, default=0, help="also save at this step and go on (resume tests)")
     ap.add_argument("--overfit", type=int, default=0, help="train on this many fixed examples per stream")
     ap.add_argument("--fetch", action="store_true", help="download the pinned weights and tokenizer (and the FAST code), "
@@ -1435,6 +1445,10 @@ def train(a, dist):
     workers = a.workers if a.workers >= 0 else (max(1, min(3, (n_cpus() - 1) // 2)) if device == "cuda" else 0)
     if device == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
+        if a.deterministic:
+            os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+            torch.use_deterministic_algorithms(True)      # not warn_only: that leaves the attention's backward pass as it was
+            torch.backends.cudnn.benchmark = False
         torch.backends.cudnn.allow_tf32 = True
     torch.manual_seed(a.seed)
 
@@ -1695,7 +1709,7 @@ def train(a, dist):
                 sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch)
             return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch,
                                         sampler=RankSlice(sampler, a.batch, dist.rank, dist.world),
-                                        collate_fn=W.collate, drop_last=True, num_workers=workers,
+                                        collate_fn=W.collate, drop_last=True, num_workers=workers, worker_init_fn=stay_through_a_stop,
                                         **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {})))
 
         cool_at = cooldown_start(a)
@@ -1715,7 +1729,7 @@ def train(a, dist):
         src, robot_it = cooldown_stream(step) if cooling else robot_stream(src, step, v2s)
         val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
         val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
-                                batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers)
+                                batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
         v2_val_raws = [W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
         if a.wrist:
             # the view checks (v2.view_report): the copycat samples plus up to 32 held-out samples with a
@@ -1787,7 +1801,7 @@ def train(a, dist):
         val_codes = FC.load_checked(codes_dir, val_frames, fast, "val", seed=a.seed) if codes_dir else None
         val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast, codes=val_codes, **text_kw),
                                                         val_idx),
-                                batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
+                                batch_size=a.val_batch, collate_fn=collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
         if a.swap_check > 0:
             swap = SwapCheck(val_frames, val_idx, prompter, a.swap_check, a.seed)
             print(f"swap check: {swap.n} validation frames"
@@ -1799,7 +1813,7 @@ def train(a, dist):
             vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
             video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache,
                                                                                codes=vval_codes), vidx),
-                                          batch_size=a.val_batch, collate_fn=collate, num_workers=workers)
+                                          batch_size=a.val_batch, collate_fn=collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
             cached = np.isin(train_frames.ep, cache.episodes("train"))
             print(f"video: {int(cached.sum()):,} of {len(train_frames):,} training frames ({cached.mean():.1%}) have "
                   f"cached latents; latent mean {vla.video.lat_mean.cpu().numpy().round(3).tolist()}, std "

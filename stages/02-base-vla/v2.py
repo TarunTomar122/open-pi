@@ -247,7 +247,11 @@ class V2Parts(nn.Module):
             return tok
         P, N, H = tok.shape
         g, s = int(round(math.sqrt(N))), int(round(math.sqrt(n)))
-        x = F.adaptive_avg_pool2d(tok.view(P, g, g, H).permute(0, 3, 1, 2), s)
+        x = tok.view(P, g, g, H).permute(0, 3, 1, 2)
+        if torch.are_deterministic_algorithms_enabled() and g % s == 0:       # train.py --deterministic: the pooling's
+            x = x.unflatten(3, (s, -1)).unflatten(2, (s, -1)).mean((3, 5))    # backward pass on a GPU is not
+        else:
+            x = F.adaptive_avg_pool2d(x, s)
         return x.permute(0, 2, 3, 1).reshape(P, s * s, H)
 
     def quality_embed(self, q):

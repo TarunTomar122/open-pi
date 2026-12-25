@@ -59,6 +59,7 @@ Tests:
   latent stats    per-source Wan latent statistics (--latent-stats per_source): the map, the script, the
                   loader's video_stats, encode_video, the start-up check against each source's own, the
                   refusals (missing, another encoder, a resume with others); bridge = the old run
+  history pool    train.py --deterministic pools the past frames another way: the same tokens and gradients
   serving v2      sim_server.py on a v2 checkpoint: the training sample and v2.act's chunk; Best-of-N;
                   guidance; the reasoning cadence; sim_client's frame buffer over HTTP; v1 refuses
                   the v2 flags
@@ -510,6 +511,26 @@ def test_value_seconds():
     assert src.partner(i) == i + W.td_frames(src.fps)
     return dict(td_frames={hz: W.td_frames(hz) for hz in (5, 15, 30)}, ret_20s=round(ref[0][0], 4),
                 reward=round(ref[1][0], 4), value_sum=sums)
+
+
+def test_history_pool_deterministic():
+    """train.py --deterministic pools the past frames another way (the usual one's backward pass on a GPU changes from run
+    to run): the same tokens and gradients, to rounding."""
+    from types import SimpleNamespace
+    worst = 0.0
+    for n, k in ((256, 16), (64, 16)):
+        tok, w = torch.randn(3, n, 12, requires_grad=True), torch.randn(3, k, 12)
+        res = []
+        for exact in (False, True):
+            torch.use_deterministic_algorithms(exact)
+            try:
+                x = W.V2Parts.pool(SimpleNamespace(history_tokens=k), tok)
+                res.append((x.detach(), torch.autograd.grad((x * w).sum(), tok)[0]))
+            finally:
+                torch.use_deterministic_algorithms(False)
+        worst = max(worst, *(float((a - b).abs().max()) for a, b in zip(*res)))
+    assert worst < 1e-6, worst
+    return dict(worst=worst)
 
 
 def test_no_video_skip():
@@ -3923,7 +3944,7 @@ def test_stage_reads_parts():
 
 
 TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
