@@ -1510,7 +1510,7 @@ def test_cooldown_run():
     sched = T.Schedule(a)
     assert T.cooldown_start(a) == 660_000 and sched.cooldown(659_999) == sched.cooldown(660_000) == 1.0 > sched.cooldown(660_100)
     assert abs(sched.cooldown(705_000) - 0.55) < 1e-4 and abs(sched.cooldown(749_999) - 0.1) < 1e-9
-    assert [sched.lr("lm", s) for s in (199, 499, 659_999)] == [0.0, 1e-5, 1e-5] and sched.lr("new", 0) == 1e-4
+    assert [sched.lr("lm", s) for s in (199, 499, 659_999)] == [0.0, 1e-5, 1e-5] and sched.lr("new", 299) == 1e-4
     a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--cooldown-frac", "0"])
     assert T.cooldown_start(a) is None and a.decay_frac == 0.0
     assert T.parse_args(["--stage", "2b"]).cooldown_frac == 0.0
@@ -1535,7 +1535,7 @@ def test_cooldown_run():
                                               OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
     none = run_(base + ["--cooldown-frac", "0"], ids[0])
     cool = base + ["--cooldown-frac", "0.5"]
-    out = run_(cool, ids[1])
+    out = run_(cool + ["--workers", "1"], ids[1])          # with data workers, which the switch replaces
     first = run_(cool + ["--stop-at", "4"], ids[2])
     again = run_(cool, ids[2])
     shutil.rmtree(tmp, ignore_errors=True)
@@ -2534,7 +2534,8 @@ def test_wrist_off_identical():
     Trainer.robot_loss as with the wrist camera off; a sample with a wrist view under settings
     without it is the sample without one. (2) train.py --smoke --recipe v2 (Bridge, no wrist view)
     with --wrist 0 and with --wrist 1 gives the same losses, validation numbers and final weights,
-    bit for bit, as the code before the wrist camera ($OPI_WRIST_REF, default BEFORE_WRIST)."""
+    bit for bit, as the code before the wrist camera ($OPI_WRIST_REF, default BEFORE_WRIST), with the settings whose
+    rules changed on 25 Dec (failures in the policy, outcome weights, action negatives) the same or off in all three."""
     src = source()
     p = prompter()
     m0, mw = build(S_ALL), build(S_WRIST)
@@ -2571,12 +2572,13 @@ def test_wrist_off_identical():
             os.symlink(V.REPO / d, ref / d)
         out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
                          "--weight-decay", "0", "--state-clip", "1"]
+        same = ["--fail-policy", "low_q", "--value-fail-share", "0", "--value-sim-fail-share", "0", "--action-negatives", "0"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
             o, page = tmp / "out" / rid, tmp / "page"
             txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
-                       "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
+                       "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + same + extra,
                       root=root)
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
             if which == "on":
