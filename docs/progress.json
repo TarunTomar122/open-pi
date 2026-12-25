@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-25T00:30:00Z",
+  "updated": "2026-12-25T03:00:00Z",
   "current": 4,
-  "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it, and its 20,000-step test gives the last side-by-side with Stage 3.",
+  "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -263,8 +263,8 @@
         {
           "name": "Compare it with plain 2b in the simulator, including harder scenes, and write the stage 3 note.",
           "weight": 1,
-          "status": "doing",
-          "note": "Compared at 5,000, 10,000 and 15,000 steps, with no gap larger than the noise. Stage 3's last test, at 20,000 steps, gave 31.2%, and 37.5% with adaptive decoding. The last side-by-side comes when 2b is tested at 20,000."
+          "status": "done",
+          "note": "Compared at 5,000, 10,000, 15,000 and 20,000 steps, with no gap larger than the noise. At 20,000: Stage 2b 34% against Stage 3 31% plain, and 32% against 38% with adaptive ensembling. Stage 3's held-out action error is lower (0.225 against 0.238). Video did not hurt and may help a little."
         }
       ],
       "short": "Video prediction"
