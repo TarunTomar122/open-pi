@@ -7,6 +7,9 @@ of a successful episode may say so. On every other step (`clean_ends`, which bot
 - the episode's last plan step stays open ([ ]) in the memory (Bridge's chains of several episodes: the episode's own step),
   and in the memory the next step reads;
 - the subtask is that plan step instead of "done";
+- once the task was first called done, "think", the memory's event and the motion's goal say what the arm still does: "let go and move
+  clear of the <object>" when the row's motion moves it ("keep hold of the <object>" where the step is only to pick it up), "hold
+  position" only when it is still;
 - a sentence, or part of one, that says the task, the plan or every step is done is taken out of "think" and of the memory's event,
   and so is any other "done" from the step on that first called the task done; a text with nothing left names the open step;
 - "stop" becomes "hold still": the arm may rest for a moment, and nothing says that it is over.
@@ -52,7 +55,7 @@ def _parts(text: str) -> list[tuple[str, str]]:
     """[(what joins it to the part before, a part of a sentence)]."""
     got, join = [], ""
     for x in re.split(r"((?<=[.!?])\s+|\s*;\s*|,?\s+(?:so|and|as|with|which means|meaning)\s+(?=(?:the\s+|this\s+|that\s+|now\s+)?(?:whole\s+|entire\s+)?"
-                      r"(?:task|job|plan|instruction|goal|every|all|everything|no|nothing|final|it\s+is|is|episode|sequence)\b)|,\s+|:\s+|\s+(?=after\b|following\b))", text):
+                      r"(?:task|job|plan|instruction|goal|every|all|everything|no|nothing|final|it\s+is|is|episode|sequence)\b)|,\s+(?!\d+\))|:\s+|\s+(?=after\b|following\b))", text):
         if x is None:
             continue
         if re.fullmatch(r"\s*|\s*;\s*|,?\s+(?:so|and|as|with|which means|meaning)\s+|,\s+|:\s+", x):
@@ -93,6 +96,56 @@ def still(text: str) -> str:
     return re.sub(r"\b(holds? still)(?:(?:,? then|,? and|,)\s+holds? still)+\b", r"\1", text, flags=re.I)
 
 
+_GOAL = re.compile(r"(.*?)(?:\bGoal:\s*(.*?[.;]|.*$)(.*))?", re.S)
+_ARMS = re.compile(r"\b(?:left|right)\s+(?:arm|gripper|hand|wrist)s?\b|\b(?:no|without|not|stops?|stopped)\s+(?:\w+\s+)?(?:motion|movement|moving)\b", re.I)
+_MOVE = re.compile(r"\b(?:mov(?:e|es|ing)|lift(?:s|ing)?|rais(?:e|es|ing)|lower(?:s|ing)?|ris(?:e|es|ing)|retract\w*|retreat\w*|withdraw\w*|return(?:s|ing)?|rotat(?:e|es|ing)|"
+                   r"tilt(?:s|ing)?|turn(?:s|ing)?|twist\w*|swing\w*|slid(?:e|es|ing)|push\w*|pull\w*|flex|roll|pan|elbow|shoulder|descend\w*|ascend\w*|back|backwards?|"
+                   r"forwards?|left|right|up|upwards?|down|downwards?|away|plus|minus|clockwise|counterclockwise|release|open(?:s|ing)?\s+(?:the\s+)?(?:gripper|fingers|jaws))\b", re.I)
+_MOVING = re.compile(r"\b(?:mov(?:es|ing)|lift(?:s|ing)|ris(?:es|ing)|retract(?:s|ing)|retreat(?:s|ing)|withdraw(?:s|ing)|back(?:s|ing)\s+(?:away|off|up)|clearing|tilting|rotating)\b", re.I)
+_STAY = re.compile(r"(?:hold|remain|stay|maintain|keep)\s+(?:\w+\s+){0,2}(?:position|pose|still|steady|stationary|in\s+place)\W*", re.I)      # a goal that says the arm rests
+_NOUN = re.compile(r"^\s*(?:then\s+)?\w+(?:\s+(?:up|down|out|over|off|on|away|back|open))?\s+(?:(?:for|to|at|with|of)\s+)?(?:(?:the|a|an|all|both|one)\s+)*(.+?)(?=\s+(?:"
+                   r"in|into|inside|on|onto|to|towards?|from|under|over|at|by|near|next|behind|beside|between|above|below|across|against|around|through|out|off|with|and|then|up|"
+                   r"down|away|back|forwards?|backwards?)\b|\s*[,.;]|\s*$)", re.I)
+_PICK = re.compile(r"^\W*(?:pick|lift|grab|grasp|hold|raise|get)\b(?!.*\b(?:and|then|put|place|drop|set|move|insert|pour|give|release|stack|into|onto|to)\b)", re.I)
+
+
+_OPENED = re.compile(r"\b(?:open(?:s|ed|ing)?|releas\w+|dropped|let(?:s|ting)?\s+go)\b", re.I)
+
+
+def moves(motion: str | None) -> bool:
+    """Does a motion text move the arm? Its last part says so ("Move back, then stop."), or without one its state."""
+    state, _, move = _GOAL.fullmatch(motion or "").groups()
+    if re.search("[a-z]", move or "", re.I):
+        return _MOVE.search(_ARMS.sub("", move)) is not None
+    return _MOVING.search(_ARMS.sub("", state)) is not None
+
+
+def thing(step: str, names=()) -> str:
+    """The object a plan step is about: the first one it names, of `names` (the memory's) or by its place after the verb."""
+    got = [(m.start(), -len(n), m[0]) for n in names if n and (m := re.search(rf"\b{re.escape(n)}\b", step, re.I))]
+    m = _NOUN.match(step)
+    noun = re.sub(r"(?:\s+(?:upright|open|shut|closed|flat|fully|completely|slightly))+$", "", m[1], flags=re.I) if m else ""
+    if noun and len(noun.split()) <= 5 and noun.lower() not in ("it", "them"):
+        got.append((m.start(1), -len(noun), noun))
+    return min(got)[2] if got else "object"
+
+
+def act(motion: str | None, step: str, names=(), think: str | None = None) -> str:
+    """What the arm does on a step after the task was called done and before the episode's end."""
+    if not moves(motion):
+        return "hold position"
+    held = _PICK.search(step) and not _OPENED.search(f"{motion} {think or ''}")
+    return f"keep hold of the {thing(step, names)}" if held else f"let go and move clear of the {thing(step, names)}"
+
+
+def _names(memory: str | None) -> list[str]:
+    return [x.partition(": ")[0] for x in (memory or "").partition("</plan>")[2].split("\n") if ": " in x]
+
+
+def _say(x: str) -> str:
+    return x[:1].upper() + x[1:] + "."
+
+
 def _event(memory: str) -> tuple[str, str, str]:
     """A rendered memory (reason_format.render_memory) as (its start, the event line, the rest)."""
     head, rest = "<memory>\n", memory.removeprefix("<memory>\n")
@@ -100,7 +153,8 @@ def _event(memory: str) -> tuple[str, str, str]:
     return (head, rest[:k].strip("\n"), rest[k:]) if memory.startswith(head) and k >= 0 else (memory, "", "")
 
 
-def clean_memory(memory: str | None, own: int, late: bool) -> str | None:
+def clean_memory(memory: str | None, own: int, late: bool, now: str = "hold position") -> str | None:
+    """now: what the arm does (act), for an event that only said the task is over."""
     if not memory:
         return memory
     head, event, rest = _event(memory)
@@ -120,28 +174,34 @@ def clean_memory(memory: str | None, own: int, late: bool) -> str | None:
     if claims(event, late):
         event = cut(event, late)
         if not event or claims(event, late):
-            event = f"Still working on this step: {steps[own]}." if own < len(steps) else ""
+            event = _say(now) if late else f"Still working on this step: {steps[own]}." if own < len(steps) else ""
     return head + (still(event) + "\n" if event else "") + plan + end + "\n".join(lines)
 
 
-def clean_think(text: str | None, step: str, late: bool) -> str | None:
+def clean_think(text: str | None, step: str, late: bool, now: str = "hold position") -> str | None:
+    """step: the subtask the row goes on with; now: as in clean_memory."""
     if not text:
         return text
     if claims(text, late):
         text = cut(text, late)
         if claims(text, late):
             text = ""
-        text = (text + " " if text else "") + f"Keep going: {step}."
+        if late:
+            text = (text + " " if text else "") + _say(now)
+        text = text or f"Next: {step}."
     return still(text)
 
 
-def clean_motion(text: str | None, late: bool) -> str | None:
+def clean_motion(text: str | None, late: bool, step: str = "", now: str = "hold position") -> str | None:
+    """step, now: as in clean_think. A goal that calls the task over, or a late one that says the arm rests while it moves, is replaced."""
     if not text:
         return text
-    state, goal, move = re.fullmatch(r"(.*?)(?:\bGoal:\s*(.*?[.;]|.*$)(.*))?", text, re.S).groups()
+    state, goal, move = _GOAL.fullmatch(text).groups()
     if goal is not None:
         if claims(goal, late) or (late and _REST.search(goal)) or re.fullmatch(r"(?:remain\s+|stay\s+|be\s+|to\s+)*(?:(?:prepare\s+to\s+)?(?:stop|end|terminate)|idle|done|finish|none|nothing|no\s+(?:further\s+)?(?:action|motion|movement)(?:\s+needed)?)\W*", goal.strip(), re.I):
-            goal = "hold position."
+            goal = (now if late or not (step and moves(text)) else step) + "."
+        elif late and moves(text) and _STAY.fullmatch(goal.strip()):
+            goal = now + "."
         goal = f"Goal: {goal}"
     if claims(state, late):
         state = cut(state, late)
@@ -151,7 +211,7 @@ def clean_motion(text: str | None, late: bool) -> str | None:
         move = " " + cut(move, late)
     move = re.sub(r"(^\s*|[.;,]\s*(?:then\s+)?|\bthen\s+)(end)(?:\s+(?:motion|episode|task|of\s+\w+))?(?=\s*[.;,]|\s*$)",
                   lambda m: m[1] + ("Hold still" if m[2] == "End" else "hold still"), move, flags=re.I)
-    return still(re.sub(r"\s+", " ", state + (goal or "") + move).strip())
+    return still(re.sub(r"\s+", " ", state + (goal or "") + move).strip()) or f"Goal: {now}."
 
 
 def _overlap(a: str, b: str) -> bool:
@@ -181,7 +241,7 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
         many = (rows[tasks[0]].get("chain_len") or 1) > 1
         own = min(int(rows[tasks[0]].get("position") or 0), len(steps) - 1) if many else len(steps) - 1
         step = steps[own].lower().rstrip(".") if steps else (rows[tasks[0]].get("instruction") or "the task").lower().rstrip(".")
-        chain, late, changed = rows[idx[0]].get("chain_id"), False, False
+        chain, late, changed, names = rows[idx[0]].get("chain_id"), False, False, []
         prev = after.get(chain)             # (the memory the episode before ended with, the same after cleaning)
         for i in idx:
             r = rows[i]
@@ -192,18 +252,20 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
                 if r["is_task"]:
                     ticks = _BOX.findall(r.get("memory_out") or "")
                     late = late or (r.get("subtask") or "").strip().lower() == DONE or (0 <= own < len(ticks) and ticks[own][0] == "x")
-                    new["memory_out"] = clean_memory(r.get("memory_out"), max(own, 0), late)
-                    new["think"] = clean_think(r.get("think"), step, late)
                     sub = (r.get("subtask") or "").strip().lower()
                     if sub == DONE or claims(sub, False) or (late and many and not _overlap(sub, step)):
                         sub = step
                     new["subtask"] = still(sub) if sub != step else sub
                     latest = new["subtask"]
+                    names = _names(r.get("memory_out"))
+                    now = act(r.get("motion"), step, names, r.get("think"))
+                    new["memory_out"] = clean_memory(r.get("memory_out"), max(own, 0), late, now)
+                    new["think"] = clean_think(r.get("think"), latest, late, now)
                 elif r.get("latest_subtask"):
                     latest = latest if any(int(rows[t]["frame"]) < int(r["frame"]) for t in tasks) else r["latest_subtask"]
                 if r.get("latest_subtask"):
                     new["latest_subtask"] = latest
-                new["motion"] = clean_motion(r.get("motion"), late)
+                new["motion"] = clean_motion(r.get("motion"), late, step, act(r.get("motion"), step, names))
             if r["is_task"]:
                 prev = (r.get("memory_out"), new.get("memory_out"))
             diff = [k for k in ("memory_in", "think", "subtask", "memory_out", "motion", "latest_subtask") if new.get(k) != r.get(k)]

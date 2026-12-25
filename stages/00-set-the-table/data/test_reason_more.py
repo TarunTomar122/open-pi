@@ -205,7 +205,7 @@ def test_clean_ends():
     assert all(b["memory_in"] == a["memory_out"] for a, b in zip(tasks, tasks[1:])) and new[-1]["subtask"] == "done"
     # what is true stays: the step before is ticked and said to be done, the scene, the way the arm moves
     assert new[0]["think"] == rows[0]["think"] and "[x] pick up the block" in new[4]["memory_out"]
-    assert new[4]["think"] == "The block rests in the bowl. Keep going: put the block in the bowl." and new[4]["subtask"] == "put the block in the bowl"
+    assert new[4]["think"] == "The block rests in the bowl. Hold position." and new[4]["subtask"] == "put the block in the bowl"
     assert new[0]["motion"].endswith("Move left, then hold still.") and "\nBlock in the bowl.\n" in new[4]["memory_out"]
     # an episode that fails has no step that may say it
     failed = clean_ends(ended_early(ok=False))
@@ -224,6 +224,39 @@ def test_clean_ends():
         assert not claims(x), x
     for x in ("Task complete.", "Every step is done.", "The cup is on the shelf, so the task is done.", "No further action needed.", "Task goal reached.", "Task over.", "The task of placing the cup is complete.", "The task remains done."):
         assert claims(x), x
+
+
+def test_no_contradiction():
+    """A cleaned row says "let go and move clear" where the arm moves and "hold position" only where it is still."""
+    from reason_ends import act, clean_ends, claims, moves, thing
+    for x, want in (("Goal: idle. Move back, then stop.", True), ("Goal: stop. Stop.", False), ("Goal: rest. Hold still, then lift.", True),
+                    ("Goal: rest. Move wrist flex +, elbow -.", True), ("Goal: x. Right arm holds still; left arm holds still.", False),
+                    ("Goal: x. Right arm moves up.", True), ("The gripper is retreating. Goal: idle.", True), ("No motion. Goal: stop.", False), ("Goal: x. No motion.", False),
+                    ("The gripper stops moving. Goal: stop.", False), (None, False)):
+        assert moves(x) == want, x
+    assert thing("put the red block in the bowl", ["bowl", "block"]) == "red block" and thing("put spoon on tray") == "spoon"
+    assert thing("close the oven door", ["oven"]) == "oven door" and thing("pick up the marker and put it in the cup") == "marker"
+    assert thing("stand the bottle upright on the table") == "bottle" and thing("wait") == "object"
+    assert act("Goal: stop. Move up.", "pick up the can") == "keep hold of the can"                       # letting go would undo the task
+    assert act("The gripper opens. Goal: stop. Move up.", "pick up the can") == act("Goal: stop. Move up.", "pick up the can and place it on the tray") \
+        == "let go and move clear of the can"
+    rows = ended_early()
+    for r in rows:
+        if 16 <= r["frame"] < 24:
+            r["motion"] = "The open gripper is clear. Goal: hold position. Move backward."
+        if r["frame"] == 24:
+            r["think"], r["memory_out"] = "Task complete.", r["memory_out"].replace("Task completed; block in the bowl.", "Task completed.")
+    new = {r["frame"]: r for r in clean_ends(rows)}
+    clear = "et go and move clear of the block."
+    assert new[16]["think"] == f"The block rests in the bowl. L{clear}" and new[16]["motion"] == f"The open gripper is clear. Goal: l{clear} Move backward."
+    assert new[20]["motion"] == new[16]["motion"] and new[24]["motion"] == "The block is in the bowl. Goal: hold position. Hold still."
+    assert new[24]["think"] == "Hold position." and "<memory>\nHold position.\n<plan>" in new[24]["memory_out"]
+    assert clean_ends(list(new.values())) == list(new.values())
+    text = str([{k: r[k] for k in ("think", "motion", "memory_in", "memory_out")} for f, r in new.items() if f < 32])
+    assert "Keep going" not in text and "Still working" not in text and not claims(new[24]["think"], True)
+    # before the first "done", a goal that only says "stop" while the arm moves names the step; a point is never cut in two
+    early = clean_ends([dict(rows[0], motion="The block is near. Goal: stop. Move left.", think="The block (412, 388) is held, task done."), *rows[1:]])[0]
+    assert early["motion"] == "The block is near. Goal: put the block in the bowl. Move left." and early["think"] == "The block (412, 388) is held."
 
 
 def test_loaders_clean(tmp_path):
