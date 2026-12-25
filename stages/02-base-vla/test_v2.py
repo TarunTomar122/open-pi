@@ -2029,6 +2029,44 @@ def test_action_negatives():
     return dict(pick_share=round(share, 3), neg_q_gap=round(o_neg["neg_gap_sum"] / 3, 4))
 
 
+def test_big_pool_order():
+    """The computed order of a large pool (v2.shuffled): every index once per pass, another order for each pass and
+    seed, spread evenly; the stream is the same from any start, across a pass's end; the sampler keeps no pool in
+    memory; a small pool's order is numpy's permutation, as before."""
+    import tracemalloc
+    for n in (2, 5, 1000, 4096, 100_003):
+        x = W.shuffled(np.arange(n), n, 3, 0)
+        assert np.array_equal(np.sort(x), np.arange(n)), n
+    y = W.shuffled(np.arange(n), n, 3, 1)
+    assert (x == y).mean() < 0.001 and (x == W.shuffled(np.arange(n), n, 4, 0)).mean() < 0.001
+    assert np.array_equal(W.shuffled(np.array([7, 99_999, 7]), n, 3, 0), x[[7, 99_999, 7]])
+    big = 143_350_166
+    z = W.shuffled(np.arange(200_000), big, 0, 0)
+    assert len(np.unique(z)) == len(z) and z.min() >= 0 and z.max() < big
+    counts = np.bincount(z * 100 // big, minlength=100)
+    assert ((counts - 2000) ** 2 / 2000).sum() < 160, counts                 # chi-squared, 99 degrees of freedom
+    assert abs(np.corrcoef(z[:-1], z[1:])[0, 1]) < 0.01
+    take = lambda n_, start, m: list(itertools.islice(W._order(range(n_), 5, start), m))
+    small = take(1000, 0, 2500)
+    assert small[:1000] == np.random.default_rng((5, 0)).permutation(1000).tolist()
+    was, W.BIG_POOL = W.BIG_POOL, 100
+    try:
+        whole = take(20_000, 0, 50_000)
+        assert sorted(whole[:20_000]) == sorted(whole[20_000:40_000]) == list(range(20_000)) and whole[:20_000] != whole[20_000:40_000]
+        for start in (1, 8191, 8192, 19_999, 20_000, 33_333):
+            assert take(20_000, start, 500) == whole[start:start + 500], start
+        pairs = lambda start, m: list(itertools.islice(iter(W.PairedNumbered(range(20_000), 5, lambda i: i + 4 if i % 3 else -1, start)), m))
+        assert pairs(12_345, 100) == pairs(0, 12_445)[12_345:]
+    finally:
+        W.BIG_POOL = was
+    tracemalloc.start()
+    draws = list(itertools.islice(iter(W.PairedNumbered(range(big), 0, lambda i: -1, 2 * big + 10)), 512))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len({i for i, _ in draws}) == 512 and draws[0][1] == 2 * big + 10 and peak < 20e6, peak
+    return dict(peak_mb=round(peak / 1e6, 1))
+
+
 def test_frame_importance_sampler():
     """--frame-importance: PairedImportance draws PairedNumbered's pairs exactly before the warm-up
     ends and on every cycle's full-frame step; on a pruned step both draws are moved to Pruned's
@@ -4394,7 +4432,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
-         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
+         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_big_pool_order, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,

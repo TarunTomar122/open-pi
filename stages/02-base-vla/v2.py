@@ -961,9 +961,45 @@ class V2Samples(Dataset):
         return ex
 
 
+BIG_POOL = 1 << 22          # a pool above this gets its order computed (shuffled), not kept in memory
+
+
+def shuffled(at, n, seed, epoch):
+    """Places `at` (an int array in 0 ... n - 1) of a random order of range(n), without keeping the order: a
+    keyed one-to-one map (a Feistel network of 6 rounds over the next power of 4, walked until it lands under n).
+    The order is a function of (seed, epoch) alone, and every index comes exactly once in 0 ... n - 1."""
+    half = np.uint64(max(1, (int(n - 1).bit_length() + 1) // 2))
+    low = np.uint64((1 << int(half)) - 1)
+    keys = np.random.default_rng((seed, epoch, 0xFE15)).integers(0, 1 << 63, 6, dtype=np.uint64)
+
+    def rounds(x):
+        a, b = x >> half, x & low
+        for k in keys:
+            h = (b + k) * np.uint64(0x9E3779B97F4A7C15)      # splitmix64's mixer (uint64 wraps)
+            h = (h ^ (h >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+            h = (h ^ (h >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+            a, b = b, a ^ ((h ^ (h >> np.uint64(31))) & low)
+        return (a << half) | b
+    x = rounds(np.asarray(at).astype(np.uint64))
+    out = x >= n
+    while out.any():
+        x[out] = rounds(x[out])
+        out = x >= n
+    return x.astype(np.int64)
+
+
 def _order(pool, seed, start):
-    """As stage 1's ResumableOrder: a fresh random order of the pool on every pass, from any position."""
+    """As stage 1's ResumableOrder: a fresh random order of the pool on every pass, from any position. The order of a
+    pool above BIG_POOL is computed as it is read (shuffled): the v2 mix has over 100 million slots, and every GPU's
+    process would keep two orders of them."""
     n, pos = len(pool), int(start)
+    if n > BIG_POOL:
+        while True:
+            epoch, k = divmod(pos, n)
+            m = min(n - k, 8192)
+            for i in shuffled(np.arange(k, k + m), n, seed, epoch):
+                yield int(pool[i])
+            pos += m
     while True:
         epoch, k = divmod(pos, n)
         order = np.random.default_rng((seed, epoch)).permutation(n)
@@ -981,7 +1017,8 @@ class PairedNumbered(Sampler):
     --turn-boost): (index, draw number) -> the index to draw instead, for every draw but a TD partner."""
 
     def __init__(self, pool, seed, partner, start=0, turn=None):
-        self.pool, self.seed, self.partner, self.start = np.asarray(pool), seed, partner, int(start)
+        self.pool = pool if isinstance(pool, range) else np.asarray(pool)          # a range takes no memory
+        self.seed, self.partner, self.start = seed, partner, int(start)
         self.turn = turn
 
     def __iter__(self):

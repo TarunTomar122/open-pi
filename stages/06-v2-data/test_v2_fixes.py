@@ -1550,6 +1550,37 @@ def test_frame_importance_ends():
     assert FI.tail_rows(ep, 8).sum() == 3 + 8
 
 
+def test_every_row_has_a_slot():
+    """The launch mix on the real stores' row counts (25 Dec): every row of every source has a slot of the pool, in the
+    main mix and in the cool-down, and each source keeps its share. At the old limit of 64 million slots over half of
+    yam_abc's, fineart's and agibot's rows had none."""
+    import v2_frames as F
+    rows = dict(bridge=1150027, fractal=3545586, bc_z=2356009, taco_play=67597, droid=6132776, droid_fail=273460, so100_v1=465640,
+                so100_v2=476242, so100_v3=1488195, molmoact_household=317786, molmoact_tabletop=121094, fmb=451904, hydra=161483,
+                armnetbench=59334, armnetbench_fail=194508, soar=1076302, robocolosseum_franka=389139, robocolosseum_yam=116110,
+                roboarena_paired=244445, bridge_ivy=121783, egodex=1892933, human1m_real=5662593, human1m_studio=3373697,
+                epic_kitchens=816525, holoassist=788091, yam_abc=14836742, yam_molmoact=860850, fineart=7602773, agibot=5778529)
+
+    class Rows:
+        def __init__(self, n):
+            self.n = n
+
+        def __len__(self):
+            return self.n
+    src = {k: Rows(n) for k, n in rows.items()}
+    for w in (F.DEFAULT_MIX, F.cooldown_weights(F.DEFAULT_MIX)):
+        mix = F.V2Mix(src, w)
+        assert not mix.subsampled and (mix.n >= mix.L).all()
+        tot = sum(w[k] for k in src)
+        assert all(abs(mix.share[k] - w[k] / tot) < 1e-6 for k in mix.names)
+        k = mix.names.index("yam_abc")
+        j = np.random.default_rng(0).integers(0, mix.L[k], 1000)              # the first slot of row j is row j
+        assert all(mix.locate(int(mix.offsets[k] - (-x * mix.n[k] // mix.L[k]))) == (k, x) for x in j.tolist())
+    old = F.V2Mix(src, F.DEFAULT_MIX, max_pool=64_000_000)
+    lost = {n: 1 - a / b for n, a, b in zip(old.names, old.n, old.L)}
+    assert all(lost[n] > 0.5 for n in ("yam_abc", "fineart", "agibot")), lost
+
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and (only is None or only in n)]

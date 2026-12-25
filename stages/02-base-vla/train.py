@@ -1754,7 +1754,7 @@ def train(a, dist):
 
         def robot_stream(src, at, settings):
             """(the source the draws come from, a batch iterator over it from step `at` on)."""
-            pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
+            pool = range(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
             if a.frame_importance:
                 # FrameSkip (V2.md, section 5d): every frame for --fi-warmup steps, then 5 of each 6 steps draw
                 # each behaviour-cloning episode's kept frames (v2.Pruned's second index range)
