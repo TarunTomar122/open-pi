@@ -1,0 +1,18 @@
+{
+  "widowx": {
+    "tag": "widowx", "split_tag": "widowx", "store": null, "dim": 7, "act_steps": 4, "hz": 5.0, "resize": "lanczos",
+    "note": "Bridge's statistics; the frames as v1's evaluation makes them; 4 of 8 steps before the next call (0.8 s)"
+  },
+  "google_robot": {
+    "tag": "google_robot", "split_tag": "google_robot_fractal", "store": "fractal", "dim": 7, "act_steps": 2, "hz": 3.0, "resize": "bicubic",
+    "note": "3 actions a second; training holds 5 of the 8 chunk steps, and 2 are carried out before the next call (0.67 s), as the reference policy does"
+  },
+  "franka": {
+    "tag": "franka", "split_tag": "franka_droid", "store": "droid", "dim": 7, "act_steps": 4, "hz": 5.0, "resize": "bicubic",
+    "note": "DROID's statistics and cameras; one step is 3 of the arm's 15 Hz control steps"
+  },
+  "yam": {
+    "tag": "yam", "split_tag": "yam_abc", "store": "yam_abc", "dim": 14, "act_steps": 4, "hz": 5.0, "resize": "bicubic",
+    "note": "degrees and gripper 0 ... 100, left arm first; arm targets relative to the state the chunk started from"
+  }
+}
