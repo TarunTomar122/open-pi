@@ -200,6 +200,11 @@
   ul.hours b { font-family: var(--display); font-weight: 500; font-size: 18px; white-space: nowrap; }
   ul.hours span { font-size: 14.5px; color: var(--muted); text-align: right; }
   @media (max-width: 600px) { ul.hours { grid-template-columns: 1fr; } }
+  table.mix { width: 100%; border-collapse: collapse; margin: 14px 0 18px; font-size: 16px; line-height: 1.4; }
+  table.mix th { text-align: left; font-weight: 600; font-size: 14px; color: var(--muted); }
+  table.mix th, table.mix td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line-strong); vertical-align: top; }
+  table.mix.num th:not(:first-child), table.mix.num td:not(:first-child) { text-align: right; white-space: nowrap; padding-right: 0; padding-left: 10px; }
+  table.mix.lic td:first-child { width: 34%; font-weight: 600; }
   .prows { display: grid; gap: 12px; margin-top: 18px; }
   .prow { display: grid; grid-template-columns: 74px 1fr 46px; gap: 12px; align-items: baseline; }
   .prow .chip { font-family: var(--monof); font-size: 11.5px; text-transform: uppercase; letter-spacing: .3px; text-align: center; border-radius: 99px; padding: 1px 0 2px; border: 1px solid var(--line-strong); color: var(--muted); }
@@ -317,7 +322,7 @@
     <p class="kicker">Intro</p>
     <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. It can look at a table, work out the steps of a task and move a robot arm to do them. They published a report about it, but no code, no weights and no data, so we are rebuilding it in the open, one idea at a time, with our code under the Apache-2.0 licence.</p>
     <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm. We do it in two runs: a small <a href="#pilot">pilot run</a> on one robot to test the recipe cheaply, then the <a href="#main">main run</a>, full-size and on many robots. Our code, training logs and checkpoints go public as we go, so anyone can take the final model and fine-tune it on one big GPU for their own arm, like an SO-101, a Franka or a WidowX.</p>
-    <p class="intro">We also publish our copy of every main run robot and human video set whose licence allows it, such as DROID, RT-1, ABC-130k and FineART. Four sets stay private: SOAR, EgoDex, EPIC-KITCHENS and AgiBot World. Licence of the main run’s weights: to be decided, because the model is trained partly on non-commercial data. <a href="dataset.html">The dataset page</a> lists the licence of each dataset.</p>
+    <p class="intro">We also publish our copy of every main run robot and human video set whose licence allows it, such as DROID, RT-1, ABC-130k and FineART. Four sets stay private: SOAR, EgoDex, EPIC-KITCHENS and AgiBot World. Our copy of Human-1M also stays private for now, because people can be seen in it. Licence of the main run’s weights: to be decided, because the model is trained partly on non-commercial data. <a href="dataset.html">The dataset page</a> lists the licence of each dataset.</p>
     <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
 
     <div id="done" class="donebox">
@@ -420,12 +425,13 @@
   <section id="main" class="part">
     <p class="kicker">Part 2</p>
     <h2>Main run <span class="h2s">about 5.4B, many robots, about 2,500 H100-hours</span></h2>
-    <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It starts around 27 to 28 December. The main training takes about 5 to 6 days on the 8 H100s, and the rest of the compute goes to ablations and fine-tuning tests. Right now we are preparing its data.</p>
+    <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It starts around 27 to 28 December. We are still deciding the run length and the batch size. Its data is ready.</p>
+    <p><b>The code is checked.</b> On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages.</p>
   </section>
 
   <div id="main-model">
     <h3 class="sub3">The model</h3>
-    <p>Qwen3-4B-Base starts text-only and learns to see in a fresh stage 2a. SigLIP 2 gives it 256 tokens for the current frame and 16 for each of the last five seconds, so it remembers what it just saw. A 0.57B action expert turns that into the next 8 moves for any of the robots. In the same run, it also learns to predict the camera 1 and 2 seconds ahead, to write a plan and a thought for each step, and a 0.20B value expert learns which actions lead to success.</p>
+    <p>Qwen3-4B-Base starts text-only and learns to see in a fresh stage 2a. SigLIP 2 gives it 256 tokens for the current frame and 16 for each of the last five seconds, so it remembers what it just saw. A 0.57B action expert turns that into the next 8 moves for any of the robots. In the same run, it also learns to predict what the camera sees 0.8 and 1.6 seconds ahead, to write a plan and a thought for each step, and a 0.20B value expert learns which actions lead to success.</p>
   </div>
 </div>
 
@@ -454,17 +460,50 @@
 
   <div id="main-data">
     <h3 class="sub3">The data</h3>
-    <p><b>About 3,400 hours of recordings.</b> Most are robot demonstrations, from seven kinds of robot with one or two arms. The rest is human video and robot attempts marked right or wrong. Most sets have an open licence, but not all: EgoDex, EPIC-KITCHENS and AgiBot World allow non-commercial use only, and SOAR states no data licence. We keep those four private and never pass them on. Below are some of the sets, and <a href="dataset.html">the dataset page</a> lists all of them with their licences.</p>
+    <p><b>About 3,950 hours of recordings.</b> Most are robot demonstrations, from seven kinds of robot with one or two arms. The rest is human video and robot attempts marked right or wrong. <a href="dataset.html">The dataset page</a> lists every set.</p>
+    <p>Human video is about 830 hours. About 550 of them are from Human-1M, where people's hands are tracked, and about 150 are from EgoDex, also with hand poses. The model learns to predict future frames from all of it, and wrist movements from the tracked hands. Robots predict 0.8 and 1.6 seconds ahead. Human video uses 0.6 and 1.2 seconds, because hands move faster.</p>
+    <p><b>The mix.</b> We choose how often the model sees each group. No robot is the main one. The cool-down is the last 12% of the steps, where the learning rate falls and robot demonstrations go up to 91.5%.</p>
+    <table class="mix num">
+      <thead><tr><th>Group</th><th>Hours</th><th>Main mix</th><th>Cool-down</th></tr></thead>
+      <tbody>
+        <tr><td>Franka</td><td>434 h</td><td>21.15%</td><td>25.8%</td></tr>
+        <tr><td>Google robot</td><td>503 h</td><td>13.46%</td><td>16.4%</td></tr>
+        <tr><td>WidowX</td><td>75 h</td><td>9.62%</td><td>11.7%</td></tr>
+        <tr><td>SO-100 and SO-101</td><td>219 h</td><td>11.54%</td><td>14.1%</td></tr>
+        <tr><td>Two arms</td><td>1,750 h</td><td>19.23%</td><td>23.5%</td></tr>
+        <tr><td>Human video</td><td>830 h</td><td>15%</td><td>4.5%</td></tr>
+        <tr><td>Judge data, right and wrong attempts</td><td>137 h</td><td>10%</td><td>4%</td></tr>
+      </tbody>
+    </table>
+    <p><b>Some of what is in it:</b></p>
     <ul class="hours">
       <li><b>DROID</b><span>Franka · about 370 h</span></li>
       <li><b>Fractal (RT-1)</b><span>Google robot · about 350 h</span></li>
       <li><b>BC-Z</b><span>Google robot · about 150 h</span></li>
-      <li><b>SO-100 and SO-101</b><span>community sets, cleaned · about 215 h</span></li>
-      <li><b>BridgeData V2</b><span>WidowX · about 65 h</span></li>
+      <li><b>SO-100 and SO-101</b><span>community sets · about 220 h</span></li>
+      <li><b>BridgeData V2</b><span>WidowX · about 75 h</span></li>
+      <li><b>ABC-130k</b><span>two YAM arms · about 900 h</span></li>
+      <li><b>FineART</b><span>two ALOHA arms · about 450 h</span></li>
+      <li><b>AgiBot World</b><span>two AgiBot G1 arms · about 350 h</span></li>
+      <li><b>Human-1M</b><span>tracked human hands · about 550 h</span></li>
       <li><b>Taco Play</b><span>Franka · about 4 h</span></li>
       <li><b>Questions</b><span>5 to 6 million grounding and spatial questions</span></li>
       <li><b>Reasoning</b><span>about 26,000 chains on WidowX, Franka, the Google robot and SO-101</span></li>
     </ul>
+    <p><b>Licences.</b> Every set keeps its own licence.</p>
+    <table class="mix lic">
+      <tbody>
+        <tr><td>CC BY 4.0</td><td>DROID, RT-1 (Fractal), BC-Z, BridgeData V2, FMB, TACO Play, FineART, Human-1M</td></tr>
+        <tr><td>Apache-2.0</td><td>SO-100 and SO-101 community sets, ABC-130k, MolmoAct2 YAM, MolmoAct Household and Tabletop, ArmnetBench, RoboColosseum</td></tr>
+        <tr><td>MIT</td><td>Stanford Hydra, RoboArena</td></tr>
+        <tr><td>CDLA-Permissive-2.0</td><td>HoloAssist</td></tr>
+        <tr><td>CC BY-NC-SA 4.0</td><td>AgiBot World (non-commercial, private)</td></tr>
+        <tr><td>CC BY-NC-ND 4.0</td><td>EgoDex (non-commercial, private)</td></tr>
+        <tr><td>CC BY-NC 4.0</td><td>EPIC-KITCHENS (non-commercial, private)</td></tr>
+        <tr><td>No data licence stated</td><td>SOAR (used with approval, private)</td></tr>
+      </tbody>
+    </table>
+    <p>We use the four private sets only for our own training and never pass them on. Human-1M is open, but our copy also stays private for now, because people can be seen in it. We left out Something-Something v2: its research licence forbids public weights and mixing it with other data.</p>
     <p>For comparison, OpenVLA trained on about 970,000 Open X-Embodiment clips and Octo on about 800,000, with light filtering. Ours is the same scale, cleaned with automatic filters and Ivy, and it trains on richer signals: flow matching, FAST tokens, future video, reasoning and a value expert.</p>
     <p><b>Cleaned, and focused on the moments that matter.</b> Automatic filters drop wrong labels, frozen and still clips, jumps and dead pauses. Then <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a>&#8217;s Ivy watches samples of the clips with an open-weights vision model and checks that each instruction matches what the robot does and that each success or failure is marked right. In training, importance sampling puts more weight on contacts, grasps and changes of motion than on frames where the arm moves through empty air.</p>
   </div>
@@ -477,17 +516,17 @@
       <div class="dc"><div class="cv"><img src="assets/data/fractal.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>Fractal (RT-1) <i class="new">new</i></b><span class="cm">Google robot · 87k clips</span><p>Everyday table-top tasks.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/bcz.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>BC-Z <i class="new">new</i></b><span class="cm">Google robot · 39k clips</span><p>Many short table-top tasks.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/taco.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>Taco Play <i class="new">new</i></b><span class="cm">Franka · 3k clips</span><p>Play in a small kitchen scene.</p></div></div>
-      <div class="dc"><div class="cv"><img src="assets/data/so100.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>LeRobot community <i class="new">new</i></b><span class="cm">SO-100/101 · 21k clips</span><p>Hundreds of sets people shared from a low-cost arm.</p></div></div>
+      <div class="dc"><div class="cv"><img src="assets/data/so100.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>LeRobot community <i class="new">new</i></b><span class="cm">SO-100/101 · 47k clips</span><p>Hundreds of sets people shared from a low-cost arm.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/molmoact.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>MolmoAct Household and Tabletop <i class="new">new</i></b><span class="cm">single arm · about 450k frames</span><p>Sinks, stoves, doors, wiping, folding and hanging.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/fmb.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>FMB <i class="new">new</i></b><span class="cm">Franka · about 480k frames</span><p>Multi-step pick-and-insert tasks only.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/hydra.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>Stanford Hydra <i class="new">new</i></b><span class="cm">Franka · about 180k frames</span><p>Long tasks like making coffee or toast.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/armnet.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>ArmnetBench <i class="new">new</i></b><span class="cm">SO-101 · about 2.4k tries</span><p>Single-arm tries, wins and fails.</p></div></div>
       <div class="dc"><div class="cv qa"><p><i>Q</i> Where is the carrot?<br><i>A</i> a box around it</p><p><i>Q</i> What colour is the bus?<br><i>A</i> red</p></div><div class="ct"><span class="cg">image-text questions</span><b>The whole pilot question mix</b><span class="cm">various · 3.5M</span><p>Bridge questions, other robot scenes and everyday photos.</p></div></div>
       <div class="dc"><div class="cv qa"><p><i>Q</i> Point to free space left of the cup.<br><i>A</i> a point</p><p><i>Q</i> Is the bowl behind the can?<br><i>A</i> no</p></div><div class="ct"><span class="cg">image-text questions</span><b>Grounding and spatial questions <i class="new">new</i></b><span class="cm">various · 5.8M, ready</span><p>GQA, RoboPoint, Robo2VLM, RefSpatial and more, for a fresh stage 2a at 4B.</p></div></div>
-      <div class="dc"><div class="cv trip"><figure><img src="assets/data/bfuture0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/bfuture5.jpg" alt="" loading="lazy"><figcaption>+1 s</figcaption></figure><figure><img src="assets/data/bfuture10.jpg" alt="" loading="lazy"><figcaption>+2 s</figcaption></figure></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Future frames <i class="new">new</i></b><span class="cm">all robots · every clip</span><p>What the camera sees 0.8 and 1.6 seconds later, made during training with Wan 2.1.</p></div></div>
+      <div class="dc"><div class="cv trip"><figure><img src="assets/data/bfuture0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/bfuture5.jpg" alt="" loading="lazy"><figcaption>+1 s</figcaption></figure><figure><img src="assets/data/bfuture10.jpg" alt="" loading="lazy"><figcaption>+2 s</figcaption></figure></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Future frames <i class="new">new</i></b><span class="cm">all robots · every clip</span><p>What the camera sees 0.8 and 1.6 seconds later (0.6 and 1.2 in human video), made during training with Wan 2.1. The pictures show the idea.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/reasoning.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Reasoning chains</a> <i>ours</i></b><span class="cm">several · 14,264 chains, 12k more coming</span><p>A plan and a thought for each step, in π1's format. DROID, Fractal, FMB, MolmoAct and SO-101 chains are on the way.</p></div></div>
-      <div class="dc"><div class="cv"><img src="assets/data/failures.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Failures for the value expert <i class="new">new</i></b><span class="cm">Franka, SO-101 · planned</span><p>RoboArena tries, ArmnetBench fails and DROID fails, each matched with similar successes.</p></div></div>
-      <div class="dc"><div class="cv"><img src="assets/data/practice.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Practice runs <i>ours</i> <i class="new">new</i></b><span class="cm">WidowX (sim) · about 2,400 runs</span><p>Pilot models trying tasks in the simulator, each scored as a win or a fail.</p></div></div>
+      <div class="dc"><div class="cv"><img src="assets/data/failures.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Failures for the value expert <i class="new">new</i></b><span class="cm">four robots · about 137 h, packed</span><p>Wins and fails from SOAR, RoboArena and RoboColosseum, plus fails from DROID and ArmnetBench.</p></div></div>
+      <div class="dc"><div class="cv"><img src="assets/data/practice.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Practice runs <i>ours</i> <i class="new">new</i></b><span class="cm">WidowX (sim) · about 2,400 runs</span><p>Pilot models trying tasks in the simulator. The main run does not use them, since we now have enough real failures.</p></div></div>
     </div>
   </div>
 </div>
@@ -548,7 +587,7 @@
     <h3 class="sub3">Sponsors</h3>
     <p>Thank you to <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> and <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a> for the compute, to <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a> for Ivy, which audits, filters and verifies our robot video, and to the sponsors we will name soon. None of this runs without you <span class="emo">🙏</span></p>
     <h3 class="sub3">Built on open work</h3>
-    <p class="credits-line"><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a> · <a href="https://droid-dataset.github.io/">DROID</a> · <a href="https://robotics-transformer1.github.io/">RT-1</a> · <a href="https://sites.google.com/view/bc-z/home">BC-Z</a> · <a href="https://github.com/huggingface/lerobot">LeRobot</a> and its community · <a href="https://huggingface.co/datasets/allenai/MolmoAct-Dataset">MolmoAct</a> · <a href="https://functional-manipulation-benchmark.github.io/">FMB</a> · <a href="https://sites.google.com/view/hydra-il-2023">Stanford Hydra</a> · <a href="https://huggingface.co/villekuosmanen">ArmnetBench</a> · <a href="https://robo-arena.github.io/">RoboArena</a> · <a href="https://robo-point.github.io/">RoboPoint</a> · <a href="https://huggingface.co/datasets/keplerccc/Robo2VLM-1">Robo2VLM</a> · <a href="https://zhoues.github.io/RoboRefer/">RefSpatial</a> · <a href="https://cs.stanford.edu/people/dorarad/gqa/">GQA</a> · <a href="https://google.github.io/localized-narratives/">Localized Narratives</a> · <a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a> · <a href="https://github.com/haosulab/ManiSkill">ManiSkill</a> · <a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3-1.7B</a> and <a href="https://huggingface.co/Qwen/Qwen3-4B-Base">Qwen3-4B</a> · <a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a> · <a href="https://www.pi.website/research/fast">FAST</a> · <a href="https://github.com/starVLA/starVLA">starVLA</a> · <a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">Wan 2.1</a> · <a href="https://huggingface.co/Embodied-CoT">Embodied CoT</a> · <a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a> · and the <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies.</p>
+    <p class="credits-line"><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a> · <a href="https://droid-dataset.github.io/">DROID</a> · <a href="https://robotics-transformer1.github.io/">RT-1</a> · <a href="https://sites.google.com/view/bc-z/home">BC-Z</a> · <a href="https://github.com/huggingface/lerobot">LeRobot</a> and its community · <a href="https://huggingface.co/datasets/allenai/MolmoAct-Dataset">MolmoAct</a> · <a href="https://functional-manipulation-benchmark.github.io/">FMB</a> · <a href="https://sites.google.com/view/hydra-il-2023">Stanford Hydra</a> · <a href="https://huggingface.co/villekuosmanen">ArmnetBench</a> · <a href="https://robo-arena.github.io/">RoboArena</a> · <a href="https://huggingface.co/datasets/lerobot/abc_130k_v3_train">ABC-130k</a> · <a href="https://huggingface.co/datasets/lerobot/FineART">FineART</a> · <a href="https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta">AgiBot World</a> · <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">Human-1M</a> by NVIDIA · <a href="https://github.com/apple/ml-egodex">EgoDex</a> · <a href="https://epic-kitchens.github.io">EPIC-KITCHENS</a> · <a href="https://holoassist.github.io">HoloAssist</a> · <a href="https://github.com/rail-berkeley/soar">SOAR</a> · <a href="https://huggingface.co/datasets/RoboColosseum/RoboColosseum-25K">RoboColosseum</a> · <a href="https://robo-point.github.io/">RoboPoint</a> · <a href="https://huggingface.co/datasets/keplerccc/Robo2VLM-1">Robo2VLM</a> · <a href="https://zhoues.github.io/RoboRefer/">RefSpatial</a> · <a href="https://cs.stanford.edu/people/dorarad/gqa/">GQA</a> · <a href="https://google.github.io/localized-narratives/">Localized Narratives</a> · <a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a> · <a href="https://github.com/haosulab/ManiSkill">ManiSkill</a> · <a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3-1.7B</a> and <a href="https://huggingface.co/Qwen/Qwen3-4B-Base">Qwen3-4B</a> · <a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a> · <a href="https://www.pi.website/research/fast">FAST</a> · <a href="https://github.com/starVLA/starVLA">starVLA</a> · <a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">Wan 2.1</a> · <a href="https://huggingface.co/Embodied-CoT">Embodied CoT</a> · <a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a> · and the <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies.</p>
   </section>
 
   <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. Code under Apache-2.0.</footer>

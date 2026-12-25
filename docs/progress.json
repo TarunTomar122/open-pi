@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-25T03:00:00Z",
+  "updated": "2026-12-25T07:50:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
@@ -380,9 +380,11 @@
           "link_text": "how it runs"
         },
         {
-          "name": "Check the licence of every candidate dataset, and keep only ones that allow fully open weights.",
+          "name": "Check the licence of every candidate dataset, and keep private the ones we may not share.",
           "weight": 0.5,
-          "status": "doing"
+          "status": "done",
+          "date": "2026-12-24",
+          "note": "Most sets are open (CC BY 4.0, Apache-2.0, MIT or CDLA-Permissive-2.0). AgiBot World (CC BY-NC-SA 4.0), EgoDex (CC BY-NC-ND 4.0) and EPIC-KITCHENS (CC BY-NC 4.0) are non-commercial, and SOAR states no data licence. We use those four privately and never pass them on. Something-Something v2 is left out, because its research licence forbids public weights. The licence of the v2 weights is to be decided."
         },
         {
           "name": "Wrote the v2 model code behind off switches: past frames as memory, reasoning, the value expert and several robots at once.",
@@ -402,12 +404,30 @@
           "weight": 2,
           "status": "done",
           "date": "2026-12-23",
-          "note": "All packed on the 80 GB machine with no bad episodes: DROID 74,682 clips, Fractal 87,204, BC-Z 39,350, SO-100/101 20,667 and Taco Play 3,242, about 15M frames beside Bridge. Next: MolmoAct Household and Tabletop, FMB, Stanford Hydra and ArmnetBench."
+          "note": "All packed on the 80 GB machine with no bad episodes: DROID 74,682 clips, Fractal 87,204, BC-Z 39,350, SO-100/101 20,667 and Taco Play 3,242, about 15M frames beside Bridge. The other robot sets and the human video followed on 23 and 24 December."
+        },
+        {
+          "name": "Settle the final v2 data and mix: about 3,950 hours, with two-armed robots and human video.",
+          "weight": 1,
+          "status": "done",
+          "date": "2026-12-24",
+          "note": "Main mix: Franka 21.15%, Google robot 13.46%, WidowX 9.62%, SO-100/101 11.54%, two arms 19.23%, human video 15%, right and wrong attempts 10%. In the cool-down, the last 12% of the steps, robot demonstrations rise from 75% to 91.5%, human video falls to 4.5% and the attempts to 4%."
+        },
+        {
+          "name": "Check the full v2 code on 8 H100s.",
+          "weight": 1,
+          "status": "done",
+          "date": "2026-12-25",
+          "note": "On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages.",
+          "link": "https://github.com/TarunTomar122/open-pi/blob/v2-preflight/stages/02-base-vla/modal/V2_VERIFY.md",
+          "link_text": "results"
         },
         {
           "name": "Add past frames as visual memory (the current frame plus 5 earlier ones, 1 second apart), and check that the model does not just copy its last move.",
           "weight": 2,
-          "status": "todo"
+          "status": "doing",
+          "progress": 0.5,
+          "note": "The memory is built and ran in the check on 8 H100s. The copying check runs at every validation of the real run."
         },
         {
           "name": "Build our long-task test: about 40 tasks covering chains, memory, recovery, language and distractors.",
@@ -417,7 +437,8 @@
         {
           "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
-          "status": "todo"
+          "status": "todo",
+          "note": "The run length and the batch size are still being decided."
         },
         {
           "name": "Run the full simulator test on every stage's final model and publish the result of every test episode.",
@@ -560,7 +581,7 @@
               "title": "Rollouts · practice in the simulator",
               "when": "day 7",
               "from": "The best v1 model, 2b or 3.",
-              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, as training data for v2's value expert. Done: 2,400 tries on 8 practice tasks (never the test ones), 150 wins and 150 fails per task, from 2b and a noisy scripted helper, on 16 new table photos. The simulator's objects are non-commercial, so the public v2 weights leave this set out; we keep it for research runs.",
+              "want": "To let it try simulator tasks many times and keep every try, labelled success or fail, to test and train value experts. Done: 2,400 tries on 8 practice tasks (never the test ones), 150 wins and 150 fails per task, from 2b and a noisy scripted helper, on 16 new table photos. The simulator's objects are non-commercial, and we now have enough real failures, so v2 does not use this set. We keep it for research runs.",
               "specs": [
                 [
                   "policy",
@@ -572,7 +593,7 @@
                 ],
                 [
                   "used by",
-                  "the v2 value expert"
+                  "research runs, not v2"
                 ],
                 [
                   "place",
@@ -724,7 +745,8 @@
               "text": "One run trains everything from the 2a checkpoint: several robots, the last 5 frames as memory, plans and thoughts in words, future frames and a value model."
             },
             "status": "todo",
-            "name": "v2 · full π1 on Qwen3-4B"
+            "name": "v2 · full π1 on Qwen3-4B",
+            "status_note": "the code passed its check on 8 H100s on 25 December, and we are deciding the run length and the batch size"
           },
           {
             "k": "ev",
@@ -753,7 +775,7 @@
                 ],
                 [
                   "license",
-                  "Apache 2.0"
+                  "code Apache 2.0; v2 weights to be decided"
                 ]
               ],
               "pass": "every checkpoint scored and uploaded",
@@ -811,7 +833,7 @@
             "to": 7,
             "cls": "side",
             "title": "v2 data",
-            "sub": "fetch ~25 h · pack ~13 h → JPEG shards",
+            "sub": "about 3,950 hours, packed",
             "detail": {
               "title": "Multi-robot data for v2",
               "when": "days 3–7, off the GPU",
@@ -820,7 +842,7 @@
               "specs": [
                 [
                   "sources",
-                  "Fractal, BC-Z, Taco Play, DROID, 929 SO-100 sets"
+                  "29 sets: seven kinds of robot, human video, and right and wrong attempts"
                 ],
                 [
                   "disk",
@@ -836,11 +858,10 @@
                 ]
               ],
               "pass": "packed, stats computed and loader tested before day 8",
-              "text": "Robot data from Google, Franka and SO-100 arms joins Bridge, so the main run learns from several robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
+              "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
-            "status": "now",
-            "status_note": "all six robot sets are packed (about 15M frames) and the first clean-up filters ran; the grounding questions and multi-robot reasoning chains are being made now",
-            "progress": 0.7,
+            "status": "done",
+            "status_note": "everything is packed and checked, about 3,950 hours",
             "name": "v2 robot data"
           }
         ]
@@ -914,6 +935,16 @@
         "note": "5.8M questions on 3.1M images from MolmoAct, Robo2VLM, RoboPoint, GQA, RefSpatial and Localized Narratives, built on cloud CPUs"
       },
       {
+        "name": "Two-armed robots",
+        "status": "done",
+        "note": "1,750 hours: ABC-130k (900 h) and MolmoAct2 (52 h) on YAM arms, FineART (448 h) on ALOHA arms and AgiBot World (350 h). AgiBot World is non-commercial, so our copy stays private"
+      },
+      {
+        "name": "Human video",
+        "status": "done",
+        "note": "830 hours: Human-1M (550 h) and EgoDex (149 h) with tracked hands, plus EPIC-KITCHENS (63 h) and HoloAssist (68 h). It teaches future frames 0.6 and 1.2 seconds ahead (0.8 and 1.6 on robots). EgoDex and EPIC-KITCHENS are non-commercial, so our copies stay private"
+      },
+      {
         "name": "Multi-robot reasoning chains",
         "status": "done",
         "note": "14,264 Bridge chains plus 11,661 from the other robots (4,815 DROID, 3,946 Fractal, 1,000 FMB, 559 Hydra, 426 MolmoAct and 915 SO-101), all public; 99.5% of the last batch passed our checks"
@@ -923,6 +954,11 @@
         "status": "done",
         "note": "one FAST tokenizer refit over all 20 robot and human-hand sources of the final mix, and passed its check on every one; each source has its own statistics, and the full run on 8 H100s loaded them all",
         "progress": 1.0
+      },
+      {
+        "name": "Full check on 8 H100s",
+        "status": "done",
+        "note": "passed on 25 December: 2.33 seconds a step (median), validation about 2% of the time, a clean stop saves all 8 GPUs within a minute, and a resumed run gives the same losses, weights and averaged weights"
       }
     ]
   }

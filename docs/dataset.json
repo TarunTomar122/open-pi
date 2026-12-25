@@ -1,14 +1,15 @@
 {
- "generated": "24 Dec 2026",
+ "generated": "25 Dec 2026",
  "note": "sources, groups and totals describe the final v2 stack. Everything under analysis_23_dec, and every other key, was computed on the earlier stack of 16 sets and four robots.",
  "totals": {
-  "episodes": 698471,
-  "hours": 3398.1,
-  "sources": 27,
+  "episodes": 730491,
+  "hours": 3948.1,
+  "sources": 29,
   "robot_types": 7,
   "demo_hours": 2981.5,
-  "human_video_hours": 279.9,
-  "judge_hours": 136.7
+  "human_video_hours": 829.9,
+  "judge_hours": 136.7,
+  "human_hand_pose_hours": 699.3
  },
  "weights_licence": "to be decided; trained partly on non-commercial data, listed per dataset",
  "google_paraphrases": {
@@ -21,49 +22,56 @@
    "kind": "demo",
    "episodes": 93545,
    "hours": 434.2,
-   "training_share": 0.22
+   "training_share": 0.2115,
+   "cooldown_share": 0.258
   },
   {
    "group": "Google robot",
    "kind": "demo",
    "episodes": 126554,
    "hours": 503.3,
-   "training_share": 0.14
+   "training_share": 0.1346,
+   "cooldown_share": 0.1642
   },
   {
    "group": "WidowX",
    "kind": "demo",
    "episodes": 39871,
    "hours": 75.0,
-   "training_share": 0.1
+   "training_share": 0.0962,
+   "cooldown_share": 0.1174
   },
   {
    "group": "SO-100 and SO-101",
    "kind": "demo",
    "episodes": 48127,
    "hours": 219.0,
-   "training_share": 0.12
+   "training_share": 0.1154,
+   "cooldown_share": 0.1408
   },
   {
    "group": "Two arms",
    "kind": "demo",
    "episodes": 187107,
    "hours": 1750.0,
-   "training_share": 0.2
+   "training_share": 0.1923,
+   "cooldown_share": 0.2346
   },
   {
-   "group": "Human video, no actions",
+   "group": "Human video",
    "kind": "video",
-   "episodes": 182621,
-   "hours": 279.9,
-   "training_share": 0.1
+   "episodes": 214641,
+   "hours": 829.9,
+   "training_share": 0.15,
+   "cooldown_share": 0.045
   },
   {
    "group": "Judge data, right and wrong attempts",
    "kind": "value",
    "episodes": 20646,
    "hours": 136.7,
-   "training_share": 0.12
+   "training_share": 0.1,
+   "cooldown_share": 0.04
   }
  ],
  "sources": [
@@ -77,7 +85,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-droid",
-   "training_share": 0.1575
+   "training_share": 0.1515,
+   "cooldown_share": 0.1848
   },
   {
    "key": "molmoact_household",
@@ -89,7 +98,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-household",
-   "training_share": 0.025
+   "training_share": 0.024,
+   "cooldown_share": 0.0293
   },
   {
    "key": "fmb",
@@ -101,7 +111,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-fmb",
-   "training_share": 0.02
+   "training_share": 0.0192,
+   "cooldown_share": 0.0234
   },
   {
    "key": "molmoact_tabletop",
@@ -113,7 +124,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-tabletop",
-   "training_share": 0.0075
+   "training_share": 0.0072,
+   "cooldown_share": 0.0088
   },
   {
    "key": "hydra",
@@ -125,7 +137,8 @@
    "licence": "MIT",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-hydra",
-   "training_share": 0.005
+   "training_share": 0.0048,
+   "cooldown_share": 0.0059
   },
   {
    "key": "taco_play",
@@ -137,7 +150,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play",
-   "training_share": 0.005
+   "training_share": 0.0048,
+   "cooldown_share": 0.0059
   },
   {
    "key": "fractal",
@@ -149,7 +163,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-fractal",
-   "training_share": 0.1125
+   "training_share": 0.1082,
+   "cooldown_share": 0.132
   },
   {
    "key": "bc_z",
@@ -161,7 +176,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z",
-   "training_share": 0.0275
+   "training_share": 0.0264,
+   "cooldown_share": 0.0322
   },
   {
    "key": "bridge",
@@ -173,7 +189,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-bridge-frames",
-   "training_share": 0.085
+   "training_share": 0.0818,
+   "cooldown_share": 0.0998
   },
   {
    "key": "bridge_ivy",
@@ -185,7 +202,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-bridge-ivy",
-   "training_share": 0.015
+   "training_share": 0.0144,
+   "cooldown_share": 0.0176
   },
   {
    "key": "so100_v1",
@@ -197,7 +215,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v1",
-   "training_share": 0.03
+   "training_share": 0.0288,
+   "cooldown_share": 0.0351
   },
   {
    "key": "so100_v2",
@@ -209,7 +228,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v2",
-   "training_share": 0.03
+   "training_share": 0.0288,
+   "cooldown_share": 0.0351
   },
   {
    "key": "so100_v3",
@@ -221,7 +241,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v3",
-   "training_share": 0.055
+   "training_share": 0.053,
+   "cooldown_share": 0.0647
   },
   {
    "key": "armnetbench",
@@ -233,7 +254,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench",
-   "training_share": 0.005
+   "training_share": 0.0048,
+   "cooldown_share": 0.0059
   },
   {
    "key": "yam_abc",
@@ -245,7 +267,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-yam-abc",
-   "training_share": 0.075
+   "training_share": 0.0721,
+   "cooldown_share": 0.088
   },
   {
    "key": "fineart",
@@ -257,7 +280,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-fineart",
-   "training_share": 0.055
+   "training_share": 0.0529,
+   "cooldown_share": 0.0645
   },
   {
    "key": "agibot",
@@ -269,7 +293,8 @@
    "licence": "CC BY-NC-SA 4.0",
    "redistribute": false,
    "link": "https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta",
-   "training_share": 0.05
+   "training_share": 0.0481,
+   "cooldown_share": 0.0587
   },
   {
    "key": "yam_molmoact",
@@ -281,43 +306,80 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-yam-molmoact",
-   "training_share": 0.02
+   "training_share": 0.0192,
+   "cooldown_share": 0.0234
+  },
+  {
+   "key": "human1m_real",
+   "name": "Human-1M, real places",
+   "group": "Human video",
+   "kind": "video",
+   "episodes": 19809,
+   "hours": 350.0,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K",
+   "hand_poses": true,
+   "our_copy": "private for now, because people can be seen in it",
+   "training_share": 0.065,
+   "cooldown_share": 0.0195
+  },
+  {
+   "key": "human1m_studio",
+   "name": "Human-1M, studio",
+   "group": "Human video",
+   "kind": "video",
+   "episodes": 12211,
+   "hours": 200.0,
+   "licence": "CC BY 4.0",
+   "redistribute": true,
+   "link": "https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K",
+   "hand_poses": true,
+   "our_copy": "private for now, because people can be seen in it",
+   "training_share": 0.035,
+   "cooldown_share": 0.0105
   },
   {
    "key": "egodex",
    "name": "EgoDex",
-   "group": "Human video, no actions",
+   "group": "Human video",
    "kind": "video",
    "episodes": 63653,
    "hours": 149.3,
    "licence": "CC BY-NC-ND 4.0",
    "redistribute": false,
    "link": "https://github.com/apple/ml-egodex",
-   "training_share": 0.05
+   "training_share": 0.02,
+   "hand_poses": true,
+   "cooldown_share": 0.006
   },
   {
    "key": "epic_kitchens",
    "name": "EPIC-KITCHENS",
-   "group": "Human video, no actions",
+   "group": "Human video",
    "kind": "video",
    "episodes": 48997,
    "hours": 62.6,
    "licence": "CC BY-NC 4.0",
    "redistribute": false,
    "link": "https://epic-kitchens.github.io",
-   "training_share": 0.03
+   "training_share": 0.02,
+   "hand_poses": false,
+   "cooldown_share": 0.006
   },
   {
    "key": "holoassist",
    "name": "HoloAssist",
-   "group": "Human video, no actions",
+   "group": "Human video",
    "kind": "video",
    "episodes": 69971,
    "hours": 68.0,
    "licence": "CDLA-Permissive-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-holoassist",
-   "training_share": 0.02
+   "training_share": 0.01,
+   "hand_poses": false,
+   "cooldown_share": 0.003
   },
   {
    "key": "droid_fail",
@@ -329,7 +391,8 @@
    "licence": "CC BY 4.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-droid-fail",
-   "training_share": 0.04
+   "training_share": 0.0333,
+   "cooldown_share": 0.0133
   },
   {
    "key": "soar",
@@ -341,7 +404,8 @@
    "licence": "none stated",
    "redistribute": false,
    "link": "https://github.com/rail-berkeley/soar",
-   "training_share": 0.035
+   "training_share": 0.0292,
+   "cooldown_share": 0.0117
   },
   {
    "key": "roboarena_paired",
@@ -353,7 +417,8 @@
    "licence": "MIT",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-roboarena-paired",
-   "training_share": 0.015
+   "training_share": 0.0125,
+   "cooldown_share": 0.005
   },
   {
    "key": "robocolosseum_franka",
@@ -365,7 +430,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum",
-   "training_share": 0.01
+   "training_share": 0.0083,
+   "cooldown_share": 0.0033
   },
   {
    "key": "robocolosseum_yam",
@@ -377,7 +443,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum",
-   "training_share": 0.01
+   "training_share": 0.0083,
+   "cooldown_share": 0.0033
   },
   {
    "key": "armnetbench_fail",
@@ -389,7 +456,8 @@
    "licence": "Apache-2.0",
    "redistribute": true,
    "link": "https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench-fail",
-   "training_share": 0.01
+   "training_share": 0.0084,
+   "cooldown_share": 0.0034
   }
  ],
  "analysis_23_dec": {
@@ -3896,5 +3964,23 @@
    "episodes": 3946,
    "keyframes": 82832
   }
- }
+ },
+ "video_target_seconds": {
+  "robots": [
+   0.8,
+   1.6
+  ],
+  "human video": [
+   0.6,
+   1.2
+  ]
+ },
+ "cooldown": "the last 12% of the steps; cooldown_share is each set's share there",
+ "not_used": [
+  {
+   "name": "Something-Something v2",
+   "licence": "Qualcomm research licence",
+   "why": "it forbids public weights and mixing with other data"
+  }
+ ]
 }
