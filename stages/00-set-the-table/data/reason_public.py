@@ -34,7 +34,7 @@ Last, it runs the leak scan that hf_backup.py runs before a public upload (tools
 plus the file named by $OPI_LEAK_PATTERNS) on the whole export and exits non-zero on a hit.
 
 All that goes to derived/reason_public_raw/, which stays private: its text often says too early that the task is over. The
-public copy, derived/reason_public/, is made from it by clean_export (reason_ends.clean_ends, without RAW_COLUMNS).
+public copy, derived/reason_public/, is made from it by clean_export (reason_more.clean_rows, without RAW_COLUMNS).
 --clean-from <folder> does only that last step, from an earlier export; hf_backup.py refuses to publish the raw one.
 
 Outputs, in derived/reason_public/:
@@ -360,8 +360,7 @@ configs:
 # open-π1: Bridge reasoning
 
 π1-style embodied reasoning text for BridgeData V2, made for [open-π1](@@GH@@), our attempt to build a
-small version of π1 in the open. Every row is one keyframe of a Bridge episode, or of a chain of
-episodes recorded back to back in the same scene, with the memory, the task-level reasoning, the
+small version of π1 in the open. Every row is one keyframe of a Bridge episode, with the memory, the task-level reasoning, the
 subtask and the motion-level reasoning that a π1-style model reads and writes at that frame.
 
 ## Counts
@@ -381,8 +380,8 @@ Exact numbers, and the results of the checks below, are in `stats.json`.
 The text format, the cadence, the word limits and the coordinate rules are described in
 [docs/reasoning.md](@@GH@@/blob/main/docs/reasoning.md). In short:
 
-- **Memory** (`memory_in`, `memory_out`): a line on what just happened, the plan with one step per
-  episode of the chain (open `[ ]` or done `[x]`), and one state line per task-relevant object.
+- **Memory** (`memory_in`, `memory_out`): a line on what just happened, the plan, which is the
+  episode's own step (open `[ ]` or done `[x]`), and one state line per task-relevant object.
 - **Task-level reasoning** (`effort`, `think`, `subtask`): written every 8 frames (1.6 s) and on an
   episode's last frame.
 - **Motion-level reasoning** (`motion`): written every 4 frames (0.8 s) and at every task step.
@@ -397,17 +396,18 @@ down). `points` lists every filled point and where it came from, also those of t
 
 | Column | Meaning |
 |---|---|
-| `chain_id`, `chain_len`, `position`, `step_id`, `is_task` | where the row sits in its chain |
+| `step_id`, `is_task` | the keyframe, and whether it is a task step |
+| `chain_id` | episodes with the same id were recorded back to back in one scene and labelled in one request; each reads as an episode of its own, so `chain_len` is 1 and `position` is 0 |
 | `episode_index`, `frame` | the episode and frame in the LeRobot copy of BridgeData V2 (`IPEC-COMMUNITY/bridge_orig_lerobot`) |
 | `image_tar`, `image_offset`, `image_size` | the 256 x 256 JPEG of that frame in our frame store, [`open-pi-bridge-frames`](https://huggingface.co/datasets/@@USER@@/open-pi-bridge-frames) (tar file and byte range) |
 | `split` | train or validation, from the open-π1 episode splits |
 | `instruction` | the episode's Bridge instruction |
-| `chain_task`, `objects`, `instruction_matches_video`, `task_done_at_end` | the labeller's chain-level output |
+| `chain_task`, `objects`, `instruction_matches_video`, `task_done_at_end` | what the labeller said of the whole request; `chain_task` can cover several episodes. Episodes that do not match their video are left out, so that flag is never false |
 | `memory_in`, `effort`, `think`, `subtask`, `memory_out`, `latest_subtask`, `motion` | the reasoning text |
 | `points`, `gripper` | the filled points per field, and the gripper's tracked point at this frame |
 
-Rows of a chain are meant to be read in order of `position` and `frame`: each task step's
-`memory_in` is the previous task step's `memory_out`.
+Rows of an episode are meant to be read in order of `frame`: each task step's `memory_in` is the previous
+task step's `memory_out`, and the first one's is empty.
 
 ## How it was made
 
@@ -422,7 +422,10 @@ Rows of a chain are meant to be read in order of `position` and `frame`: each ta
    the points from ECoT boxes confirmed by OWLv2, OWLv2 alone, or ECoT's gripper track.
 4. Checks: every reply is validated against the format rules (ids, word limits, plan consistency);
    a failing reply is sent back once with its problems. Chains without a valid reply are left out.
-5. Public export: only the columns above are kept. The hints, the raw replies and every run log stay
+5. Cleaning (`reason_ends.py`): the early ends are rewritten, each episode of a chain gets its own plan
+   step and speaks of no other episode, and @@DROPPED@@ episodes whose instruction the labeller did not
+   see in the video are left out.
+6. Public export: only the columns above are kept. The hints, the raw replies and every run log stay
    private. The kept text is checked for steering label phrases of @@MIN_WORDS@@ or more words;
    @@MATCHES@@ were found and @@HANDLED@@. The export is scanned for paths, addresses and keys
    before upload.
@@ -507,6 +510,7 @@ def render_card(stats: dict, files: list[str], user: str) -> str:
         "CHAINS_LABELLED": f"{stats['chains_labelled']:,}", "CHAINS_TOTAL": f"{stats['chains_total']:,}",
         "CHAINS": f"{stats['chains']:,}", "EPISODES": f"{stats['episodes']:,}", "ROWS": f"{stats['rows']:,}",
         "TASK_ROWS": f"{stats['task_rows']:,}", "SPLITS": split_text, "MIN_WORDS": str(sc["min_words"]),
+        "DROPPED": f"{stats.get('cleaning', {}).get('episodes dropped', 0):,}",
         "MATCHES": f"{sc['matches_found']:,}", "HANDLED": handled,
         "CHAINS_MISSING": f"{stats['chains_total'] - stats['chains_labelled']:,}",
     }
@@ -520,17 +524,20 @@ def render_card(stats: dict, files: list[str], user: str) -> str:
 
 
 def clean_export(src: Path, dst: Path) -> dict:
-    """The public copy of an export: no text says before an episode's last step that its task is over, no RAW_COLUMNS."""
+    """The public copy of an export: no text says before an episode's last step that its task is over, every episode
+    has its own plan only, no episode whose instruction does not match the video, no RAW_COLUMNS."""
     from hf_backup import USER
-    from reason_ends import clean_ends
-    from reason_more import RAW_COLUMNS
+    from reason_more import RAW_COLUMNS, clean_rows
     stats, count = json.loads((src / "stats.json").read_text()), collections.Counter()
     rows = [r for f in stats["shards"] for r in pq.read_table(src / f).to_pylist()]
     assert len(rows) == stats["rows"], f"{len(rows)} rows in {src}, {stats['rows']} in its stats.json"
     schema = pa.schema([f for f in COLUMNS if f.name not in RAW_COLUMNS])
-    files = write_shards(clean_ends(rows, count), dst, schema=schema)
-    stats.update(shards=files, columns=schema.names, dropped_columns=[*DROPPED, *(c for c in RAW_COLUMNS if c not in DROPPED)],
-                 early_ends=dict(count))
+    rows = clean_rows(rows, count)
+    files = write_shards(rows, dst, schema=schema)
+    stats.pop("chains_by_length", None)
+    stats.update(rows=len(rows), task_rows=sum(r["is_task"] for r in rows), rows_by_split=dict(collections.Counter(r["split"] for r in rows)),
+                 chains=len({r["chain_id"] for r in rows}), episodes=len({r["episode_index"] for r in rows}), shards=files, columns=schema.names, dropped_columns=[*DROPPED, *(c for c in RAW_COLUMNS if c not in DROPPED)],
+                 cleaning=dict(count))
     stats.pop("leak_scan", None)
     atomic_write_json(dst / "stats.json", stats)
     (dst / "README.md").write_text(render_card(stats, files, USER))
@@ -614,7 +621,7 @@ def main():
         for h in hits[:50]:
             print("   leak:", h, flush=True)
     show = {k: stats[k] for k in ("rows", "task_rows", "rows_by_split", "chains", "episodes", "chains_total",
-                                  "chains_labelled", "chains_by_length", "early_ends")}
+                                  "chains_labelled", "cleaning")}
     show["steering_check"] = {k: v for k, v in stats["steering_check"].items() if k != "fields_checked"}
     show["leak_scan"] = stats.get("leak_scan", "skipped")
     print(json.dumps(show, indent=1))
