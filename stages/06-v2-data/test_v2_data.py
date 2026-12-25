@@ -109,7 +109,7 @@ def test_convert():
     st, act = C.ipec_delta(S8, A7, 1, "fractal")
     assert np.allclose(st[:, 3:6], 0) and np.allclose(st[:, 6], [1, 0.8, 0.1, 0]) and np.allclose(act, 1)
     st, act = C.ipec_delta(np.c_[np.zeros((4, 6)), np.full(4, 7.0), [0.2, 0.4, 0.6, 0.8]], A7, 2, "bc_z")
-    assert st.shape == (2, 7) and np.allclose(st[:, 6], [0.8, 0.4]) and np.allclose(act[:, :6], 2)
+    assert st.shape == (2, 7) and np.allclose(st[:, 6], [0.8, 0.4]) and np.allclose(act[:, :6], 0)      # the pose rests
     # Taco Play: the stored "gripper" (a joint angle) is ignored; the state's gripper is the previous
     # frame's command (the first frame takes its own).
     A = np.zeros((7, 7))

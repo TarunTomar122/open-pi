@@ -112,7 +112,7 @@ import pyarrow.parquet as pq
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hand_pose as H  # noqa: E402
-from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
+from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
@@ -606,6 +606,9 @@ class V2Frames:
             raise RuntimeError(f"{self.dir} was packed with gripper {self.info.get('gripper_state')}/"
                                f"{self.info.get('gripper_action')}, the code now gives {GRIPPER_STATE[emb]}/"
                                f"{GRIPPER_ACTION[emb]}: pack {source} again")
+        if self.info.get("converter", 1) != CONVERTER.get(source, 1):
+            raise RuntimeError(f"{self.dir} was packed by converter {self.info.get('converter', 1)} of {source}, the code now has "
+                               f"{CONVERTER.get(source, 1)} (convert.CONVERTER)" + (": run fix_bcz.py on it" if source == "bc_z" else ""))
         self.source, self.chunk_len, self.normalise = source, chunk_len, normalise
         self.embodiment_id = EMBODIMENTS[self.info["embodiment"]]
         self.horizon = int(self.info["horizon"])

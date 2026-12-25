@@ -45,6 +45,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `lerobot_io.py` | reads LeRobot v2.0, v2.1 and v3.0 tables and videos without the lerobot package |
 | `convert.py` | each robot's state and action into the shared 7 slots on the 5 Hz grid |
 | `pack_v2.py` | decodes each source once into JPEG shards (256 × 256, quality 90) and Parquet tables |
+| `fix_bcz.py` | brings a `bc_z` store packed before 25 December to the present converter, without its pictures ("Rules for the sets above", at the end) |
 | `stats_v2.py` | per-source statistics (per set for the community data) |
 | `v2_frames.py` | `V2Frames` (like v1's `BridgeFrames`), `V2Source` (V2.md's `get` and `partner`), `V2Mix` (the weighted robot mix), `source` for `train.py --v2-data` (`source_cooldown` is the cool-down's mix from the first step, for tests), and `chunks` for `fast_refit.py` |
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
@@ -334,7 +335,7 @@ These rules were written before the converters; each is now in `tier1.py` or `ro
 - **D1, DROID failures with relabelled text.** If a relabeller (a VLM, say) ever names DROID's unlabelled failures, rewrite their matched DROID successes with the same relabeller, so V cannot tell them apart by wording. "Matched" means the same lab and scene, or the nearest by the GUI category and length. `pack_v2.load_task_map` enforces the first half today: it refuses any `droid_task_map` row whose kind is not one of `free`, `category`, `unusable` or `none`. A relabeller must therefore write its own kind (for example `vlm`), not `free`, and it needs a path that rewrites the successes before that refusal is lifted. A JSON task map has no kind and is read as the operator's own text, so do not use JSON for relabelled tasks.
 - **D2, the same concern today.** The free-text failures that `droid_task_map.py` keeps are the operator's typed `current_task` ("put pen in cup"). DROID's successes carry crowdsourced language instead. That is a small wording-style gap already, on about 19% of the matched failures. Before the failure stores train V for real, either compare `auroc` with and without them, or give their successes the operator's `current_task` as well where it is free text.
 
-BC-Z needs nothing: its delta actions track the state change (median correlation 0.63 to 0.70 on 50 episodes, almost none negative).
+**BC-Z** (corrected 25 December; it was thought to need nothing, since its deltas follow the state change). Two things were wrong. The slots named roll, pitch, yaw hold an axis-angle vector. And the stored deltas aim about a second ahead of the arm: two of them summed are 5.3 times as large as the arm's real step (rms, 120,107 rows). So the state's rotation is now turned into roll, pitch, yaw, and the action is the measured pose's change, as Hydra's (`convert.bc_z`). A store packed before needs `fix_bcz.py` once: it rewrites the numbers from the store's own poses, not the pictures, and makes `stats.json` again. Until then the loader refuses the store. Run `filter_v2.py --sources bc_z` after it.
 
 ## Tests
 

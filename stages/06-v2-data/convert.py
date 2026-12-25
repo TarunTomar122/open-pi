@@ -82,6 +82,11 @@ ROTATIONS = {"agibot_g1": (3, 10), "human_hands": (3, 10)}
 # and a set whose gripper does not move takes the range of its robot type (stats_v2).
 
 
+# The number of a source's converter, where it changed after stores were packed (missing: 1). pack_v2.py and fix_bcz.py
+# write it to the store's info.json, and the loader refuses a store of another number.
+CONVERTER = {"bc_z": 2}         # 2 (25 Dec): the state's axis-angle as roll, pitch, yaw, and the measured pose change
+
+
 def wrap(a):
     return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
 
@@ -109,6 +114,16 @@ def rpy_to_matrix(rpy) -> np.ndarray:
     return np.stack([np.stack([cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr], -1),
                      np.stack([sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr], -1),
                      np.stack([-sp, cp * sr, cp * cr], -1)], -2)
+
+
+def rotvec_to_matrix(v) -> np.ndarray:
+    """Axis-angle vectors (radians) to rotation matrices (Rodrigues)."""
+    v = np.asarray(v, np.float64)
+    a = np.linalg.norm(v, axis=-1)[..., None, None]
+    x, y, z = np.moveaxis(v, -1, 0)
+    o = np.zeros_like(x)
+    K = np.stack([np.stack([o, -z, y], -1), np.stack([z, o, -x], -1), np.stack([-y, x, o], -1)], -2)
+    return np.eye(3) + np.sinc(a / np.pi) * K + 0.5 * np.sinc(a / (2 * np.pi)) ** 2 * (K @ K)
 
 
 def matrix_to_rpy(R) -> np.ndarray:
@@ -170,7 +185,7 @@ def ipec_delta(state8: np.ndarray, action7: np.ndarray, step: int, kind: str):
     (1 = open, 0 = closed, as OpenVLA's transforms left it). State: 8 numbers.
       fractal: x, y, z, quaternion (x, y, z, w), gripper closedness (1 = closed): turned into
                x, y, z, roll, pitch, yaw, openness
-      bc_z:    x, y, z, roll, pitch, yaw, pad, gripper closedness: pad dropped, gripper turned over
+      bc_z:    bc_z() below: the measured pose change, not the stored deltas
       taco:    x, y, z, roll, pitch, yaw, pad, a value stored as "gripper": that value is not the
                gripper (it follows the arm's base rotation and stays put while the jaws open and
                close: the first arm joint of the original robot_obs). The jaws follow the binary
@@ -180,7 +195,7 @@ def ipec_delta(state8: np.ndarray, action7: np.ndarray, step: int, kind: str):
     if kind == "fractal":
         st = np.concatenate([S[:, :3], quat_xyzw_to_rpy(S[:, 3:7]), 1 - S[:, 7:8]], 1)
     elif kind == "bc_z":
-        st = np.concatenate([S[:, :6], 1 - S[:, 7:8]], 1)
+        return bc_z(S, A, step)
     elif kind == "taco_play":
         st = np.concatenate([S[:, :6], np.r_[A[:1, 6], A[:-1, 6]][:, None]], 1)
     else:
@@ -272,6 +287,17 @@ def hydra(state8: np.ndarray, action7: np.ndarray, step: int):
     the action is the measured pose's change, as DROID's."""
     S, A = np.asarray(state8, np.float64), np.asarray(action7, np.float64)
     return pose_delta(S[:, :6], S[:, 7], A[:, 6], step)
+
+
+def bc_z(state8: np.ndarray, action7: np.ndarray, step: int):
+    """BC-Z (IPEC copy): state x, y, z, a rotation, pad, gripper closedness; action 6 residuals and the gripper command
+    (1 = open). The copy names the rotation's slots roll, pitch, yaw, but they hold an axis-angle vector: read as
+    that, its step-to-step rotation follows the stored rotation action (correlation 0.60 per axis, in the hand's axes;
+    0.35 to 0.54 as roll, pitch, yaw). The stored residuals aim about a second ahead, and two of them were summed: 5 times
+    the arm's real step. So the action is the measured pose's change, as Hydra's and DROID's."""
+    S, A = np.asarray(state8, np.float64), np.asarray(action7, np.float64)
+    cart = np.concatenate([S[:, :3], matrix_to_rpy(rotvec_to_matrix(S[:, 3:6]))], 1)
+    return pose_delta(cart, 1 - S[:, 7], A[:, 6], step)
 
 
 def yam(state14: np.ndarray, action14: np.ndarray, step: int):

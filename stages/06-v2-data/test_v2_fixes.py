@@ -151,7 +151,8 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
     emb = src.embodiment
     info = dict(source=source, embodiment=emb, horizon=src.horizon, action=src.action, dim_mask=C.DIM_MASK[emb],
                 state_angles=C.STATE_ANGLES[emb], gripper_state=C.GRIPPER_STATE[emb],
-                gripper_action=C.GRIPPER_ACTION[emb], role=src.role, family=src.key_family)
+                gripper_action=C.GRIPPER_ACTION[emb], converter=C.CONVERTER.get(source, 1), role=src.role,
+                family=src.key_family)
     json.dump(info, open(d / "meta" / "info.json", "w"))
     if stats:
         with redirect_stdout(io.StringIO()):
@@ -727,6 +728,74 @@ def test_fractal_fast_valid():
         assert robot == "google_robot_fractal" and got.shape == (5, 7) and np.array_equal(got, a[:5])
         assert np.array_equal(a[:5, 6][m[:5]], fr.action[i: i + 5, 6][: m.sum()])
     assert per["google_robot_fractal"].shape == (64, 5, 7) and "google_robot" not in per
+
+
+def test_bcz_converter():
+    """BC-Z: the state's rotation slots are an axis-angle vector, and the action is the measured pose change, whatever
+    the stored residuals say. fix_bcz.py gives an old store the numbers of packing again (but the half step after the
+    last row), goes on after a stop, and makes the statistics again; the loader refuses a store it has not been on."""
+    import fix_bcz
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    rng = np.random.default_rng(0)
+    # axis-angle: one axis at a time is roll, pitch or yaw; any other is the same rotation, up to half a turn and back
+    for k in range(3):
+        v = np.zeros((9, 3))
+        v[:, k] = np.linspace(-1.5, 1.5, 9)
+        assert np.allclose(C.matrix_to_rpy(C.rotvec_to_matrix(v)), v)
+    v = rng.normal(0, 1, (200, 3))
+    v *= (rng.uniform(0, np.pi, 200) / np.linalg.norm(v, axis=1))[:, None]
+    R = C.rotvec_to_matrix(v)
+    assert np.allclose(R @ np.swapaxes(R, 1, 2), np.eye(3)) and np.allclose(np.linalg.det(R), 1)
+    assert np.allclose(np.einsum("nij,nj->ni", R, v), v) and np.allclose(np.trace(R, axis1=1, axis2=2), 1 + 2 * np.cos(np.linalg.norm(v, axis=1)))
+    assert np.allclose(C.rpy_to_matrix(C.matrix_to_rpy(R)), R) and np.allclose(C.rotvec_to_matrix(np.zeros(3)), np.eye(3))
+
+    def raw(L):                                        # a hand near half a turn, as BC-Z's often is; residuals 5 times too long
+        S = np.c_[np.cumsum(rng.normal(0, 0.01, (L, 3)), 0), [1.8, 1.6, -1.7] + np.cumsum(rng.normal(0, 0.03, (L, 3)), 0),
+                  np.zeros(L), np.linspace(0.2, 1, L)]
+        return S, np.c_[5 * np.gradient(S[:, :6], axis=0), np.arange(L) // 7 % 2]
+    raws = [raw(L) for L in (41, 60, 61, 33)]
+    new = [C.ipec_delta(S, A, 2, "bc_z") for S, A in raws]
+    st, act = new[0]
+    M = C.rotvec_to_matrix(raws[0][0][::2, 3:6])
+    assert np.allclose(C.rpy_to_matrix(st[:, 3:6]), M, atol=1e-6) and np.allclose(st[:, 6], 1 - raws[0][0][::2, 7])
+    assert np.allclose(act[:-1, :3], np.diff(raws[0][0][::2, :3], axis=0), atol=1e-6) and not act[-1, :6].any()
+    assert np.allclose(C.rpy_to_matrix(st[:-1, 3:6] + act[:-1, 3:6]), M[1:], atol=1e-5) and np.abs(act[:, 3:6]).max() < np.pi
+
+    def before(S, A):                                  # the converter of the stores packed until 25 December
+        return (np.c_[S[:, :6], 1 - S[:, 7]][::2].astype(np.float32),
+                np.c_[C.window_sum(A[:, :6], 2), C.window_last(A[:, 6:7], 2)].astype(np.float32))
+    root = Path(tempfile.mkdtemp(prefix="opi-bcz-"))
+    ep = lambda s, a: episode(len(s), s, a, robot="google_robot", fps=10.0, step=2)
+    good = make_store(root / "new", "bc_z", [ep(*x) for x in new]) / "bc_z"
+    old = make_store(root / "old", "bc_z", [ep(*before(*x)) for x in raws]) / "bc_z"
+    info = json.loads((old / "meta" / "info.json").read_text())
+    (old / "meta" / "info.json").write_text(json.dumps({k: v for k, v in info.items() if k != "converter"}))
+    stale = (old / "meta" / "stats.json").read_text()
+    try:
+        F.V2Frames("bc_z", "train", root=root / "old", options=opts())
+        raise AssertionError("a store of the old converter was read")
+    except RuntimeError as e:
+        assert "fix_bcz.py" in str(e), e
+    with redirect_stdout(io.StringIO()):
+        real, fix_bcz.stats_v2.build = fix_bcz.stats_v2.build, lambda d: 1 / 0         # stopped after the shards
+        try:
+            fix_bcz.fix(old)
+        except ZeroDivisionError:
+            pass
+        finally:
+            fix_bcz.stats_v2.build = real
+        assert "converter" not in json.loads((old / "meta" / "info.json").read_text())
+        assert fix_bcz.fix(old) == dict(shards=0) and fix_bcz.fix(old) == dict(shards=0)       # no shard is turned twice
+        a, b = (F.V2Frames("bc_z", "train", root=root / r, options=opts()) for r in ("new", "old"))
+    last = np.r_[a.ep[1:] != a.ep[:-1], True]
+    assert np.allclose(a.state, b.state, atol=1e-5) and np.allclose(a.action[~last], b.action[~last], atol=1e-5)
+    assert np.allclose(a.action[last, 6], b.action[last, 6]) and not b.action[last, :6].any()
+    assert (old / "meta" / "stats.json").read_text() != stale
+    p1, p2 = (np.array(json.loads((d / "meta" / "stats.json").read_text())["keys"]["bc_z"]["action"]["p99"]) for d in (good, old))
+    assert np.allclose(p1, p2, rtol=0.05), (p1, p2)
+    t = pq.read_table(old / "data" / "shard-0000.parquet")
+    assert t.schema.names == pq.read_table(good / "data" / "shard-0000.parquet").schema.names
 
 
 # ---------- task 4c: SO-100 relative targets, state dropout ----------

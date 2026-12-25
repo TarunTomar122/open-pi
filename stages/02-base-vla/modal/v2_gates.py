@@ -2,6 +2,7 @@
 "Launch checklist"):
 
   modal run --detach stages/02-base-vla/modal/v2_gates.py::pull      # CPU: the stores that are not in the volume yet
+  modal run stages/02-base-vla/modal/v2_gates.py::bcz                # CPU, once: the bc_z store to the present converter, its statistics
   modal run --detach stages/02-base-vla/modal/v2_gates.py::filters   # CPU: the quality lists and the SO-100 calibration
   modal run --detach stages/02-base-vla/modal/v2_gates.py::latents   # 1 x L4: every source's Wan latent statistics
   modal run --detach stages/02-base-vla/modal/v2_gates.py::fast      # CPU: the FAST refit, checked robot by robot and source by source
@@ -180,6 +181,19 @@ def pull_one(name: str) -> str:
 def pull(only: str = ""):
     for r in pull_one.map(only.split(",") if only else list(PULL), return_exceptions=True):
         print(r, flush=True)
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=16384, timeout=3600, single_use_containers=True)
+def bcz_remote() -> str:
+    e = view()
+    rc, text = sh([VENV, "stages/06-v2-data/fix_bcz.py", "--out", f"{ROOT}/datasets/v2"], e, "fix-bcz")
+    vol.commit()
+    return text[-3000:] + f"\nexit {rc}"
+
+
+@app.local_entrypoint()
+def bcz():
+    print(bcz_remote.remote())
 
 
 # ---------- gate 3: the quality lists ----------
