@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -278,6 +279,15 @@ def worker_value_clip():
             if q.requires_grad:
                 q.grad = (distribute_tensor(full[k], q.device_mesh, q.placements) if MG.is_sharded(q) else full[k].clone())
         tr = [q for q in sk.parameters() if q.requires_grad]
+        squares = lambda gs: sum((g.pow(2).sum() for g in gs), torch.zeros(()))      # one tensor at a time, as before
+        for gs in ([V.local(q.grad) for q in tr if MG.is_sharded(q.grad)], [q.grad for q in tr if not MG.is_sharded(q.grad)]):
+            a_, b_, true = float(sh._squares(gs)), float(squares(gs)), float(squares([g.double() for g in gs]))
+            print(f"squares: new {a_ / true - 1:.1e}, old {b_ / true - 1:.1e} off the float64 sum", flush=True)
+            # float32 rounding: a root is taken and squared again, and the CPU's norm adds up in another order
+            assert gs and abs(a_ - true) <= 1e-5 * true and abs(b_ - true) <= 1e-5 * true, (a_, b_, true)
+        assert float(sh._squares([])) == 0.0 and float(sh._squares([torch.zeros(0), torch.ones(3)])) == 3.0
+        assert not math.isfinite(float(sh._squares([torch.ones(3), torch.tensor([1.0, float("nan")])])))
+        assert not math.isfinite(float(sh._squares([torch.tensor([float("inf")])])))
         got = sh.clip(tr, T.expert_ids(sk), 1.0, mode, value=T.value_ids(sk), value_clip=1.0)
         gg = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
         if dist.main:
