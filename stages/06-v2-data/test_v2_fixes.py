@@ -689,6 +689,46 @@ def test_steps_and_tags():
             assert "OPI_V2_TAGS=split" in str(e)
 
 
+def test_fractal_fast_valid():
+    """Fractal's FAST codes cover its 5 real steps: a gripper switch at step 5 is the last coded number, not one repeated
+    three times, and the codes are those of the 5 steps alone. The refit's chunks and the launch's settings
+    (modal/v2_gates.view, which clears every other OPI_V2_ variable) agree."""
+    import ast
+    import v2_frames as F
+    root = Path(tempfile.mkdtemp(prefix="opi-fractal-"))
+    n, eps = 24, []
+    for k in range(3):                                 # a gripper that switches every 6 rows, an arm that never rests
+        t = np.arange(n)
+        g = (t // 6 % 2).astype(float)
+        S = np.c_[np.cumsum(np.full((n, 6), 0.01 * (k + 1)), 0), g]
+        eps.append(episode(n, S, np.c_[np.random.default_rng(k).normal(0, 0.05, (n, 6)), g], robot="google_robot", fps=3.0, step=1))
+    make_store(root, "fractal", eps)
+    src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
+    call = next(x.value for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "LOADER")
+    env = {k.arg: k.value.value for k in call.keywords}
+    assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid"), env
+    view = next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view")
+    calls = [ast.unparse(x) for x in view.body]
+    assert next(i for i, x in enumerate(calls) if "startswith('OPI_V2_')" in x) < calls.index("e.update(LOADER)")
+
+    class Keep(FakeMulti):
+        def encode(self, chunk, robot):
+            self.seen.append((np.array(chunk), robot))
+            return [1]
+    fm = Keep(["google_robot", "google_robot_fractal"])
+    with clean_env(**env, OPI_V2_FILTER="off", OPI_V2_SO100_CALIB="off", OPI_V2_IDLE="off"), redirect_stdout(io.StringIO()):
+        fr = F.V2Frames("fractal", "train", root=root)
+        s = F.V2Source(fr, fast=fm)
+        per = F.chunks("train", n=64, root=root)
+    for i in range(len(fr)):
+        a, m = fr.chunk(i)
+        s.codes_at(i)
+        got, robot = fm.seen[-1]
+        assert robot == "google_robot_fractal" and got.shape == (5, 7) and np.array_equal(got, a[:5])
+        assert np.array_equal(a[:5, 6][m[:5]], fr.action[i: i + 5, 6][: m.sum()])
+    assert per["google_robot_fractal"].shape == (64, 5, 7) and "google_robot" not in per
+
+
 # ---------- task 4c: SO-100 relative targets, state dropout ----------
 def test_relative():
     from v2_frames import V2Frames

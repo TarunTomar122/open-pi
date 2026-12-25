@@ -37,6 +37,9 @@ ROOT = "/opi/data"                            # a container's data root: links i
 OWNER = "tarat122"
 FAST = "v2-scale10-v1024-hands"               # the fit with the tracked hands; v2-scale10-v1024 is the one before them
 BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the precomputed codes (--v2-data bridge and v1)
+# The launch's loader settings (V2.md, section 6b): a robot tag per source, and FAST codes over a source's valid steps only.
+# Fractal's chunk is 5 steps of real motion; coded at 8, steps 6 to 8 were copies of step 5 and hid gripper switches.
+LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid")
 VENV = "/opt/venv/train/bin/python"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
 
@@ -117,6 +120,7 @@ def view() -> dict:
         for d in (Path(base) / "derived").iterdir():
             link(d, root / "derived" / d.name)
     e = {k: v for k, v in os.environ.items() if not k.startswith("OPI_V2_")}
+    e.update(LOADER)                              # after the strip: what the launch sets, for every job of this app
     e.update(OPI_DATA=ROOT, HF_HOME=f"{DATA}/hf-home", HF_XET_CACHE="/opi/xet-cache", OPI_SET_CURRENT="0",
              PYTHONWARNINGS="ignore", HF_HUB_OFFLINE="1", PYTHONPATH=f"{REPO}/stages/06-v2-data:{REPO}/stages/02-base-vla")
     return e

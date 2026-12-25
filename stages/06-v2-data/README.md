@@ -213,6 +213,8 @@ Fixes that change what the stores serve without packing them again (`load_option
 
 In a run with video, train.py's `--video-all 1` (on under `--recipe v2`) makes every source here carry its video targets as frames (`video_frames`: the current frame and the targets, not augmented), which the model side encodes with the frozen Wan VAE on each GPU in the step (stages/02-base-vla/V2.md, section 5c); Bridge keeps its latent cache. `--video-all 0` gives the earlier zeros with `has_video` False.
 
+**The launch sets two of these** (25 December): `OPI_V2_TAGS=split` and `OPI_V2_FAST_STEPS=valid`, in the refit, the run and `modal/v2_gates.py` alike, so that Fractal's FAST codes stop at its 5 real steps.
+
 The order on the box: the quality lists (above), `smoke_fixes.py`, `fast_refit.py` once with the same variables as the run, then train with `--fast-dir`.
 
 ### Launch checklist (on the training machine)
