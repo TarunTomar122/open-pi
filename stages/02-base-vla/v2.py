@@ -668,7 +668,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
               image=raw["image"], past_images=np.asarray(raw["past_images"])[past_idx] if len(past_idx) else
               np.zeros((0, *np.asarray(raw["image"]).shape), np.uint8),
               past_seconds=np.asarray(raw.get("past_seconds", PAST_SECONDS), np.float32)[past_idx],
-              state=_pad(raw["state"], D), state_dim_mask=_pad(raw.get("state_dim_mask", np.ones(len(raw["state"]), bool)), D),
+              # a slot the robot does not have reads 0, not the scaled 0 of an empty range (-1)
+              state=_pad(np.where(raw.get("state_dim_mask", True), raw["state"], 0).astype(np.float32), D), state_dim_mask=_pad(raw.get("state_dim_mask", np.ones(len(raw["state"]), bool)), D),
               actions=_pad(raw["actions"], D),
               action_mask=np.asarray(raw["action_mask"], bool) & policy,     # no flow or ViT loss off-policy
 

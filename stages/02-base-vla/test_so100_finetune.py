@@ -125,6 +125,57 @@ def test_loader():
         assert F.V2Source(load("train", fast_bridge=False), fast=Fake()).get(0)["codes"] is None
 
 
+def test_scale():
+    """The relative scale: symmetric, from the episodes the run trains on alone, the same in every split; a slot the arm lacks
+    reads 0."""
+    import v2_frames as F
+    from load_options import LoadOptions
+    d = data()
+    kw = dict(so100_holdout=str(DATA / "holdout.json"), so100_units=str(DATA / "units.json"), so100_relative=True)
+    F._REL_SCALE.clear()
+    with redirect_stdout(io.StringIO()):
+        va = F.V2Frames("so100_v1", "val", root=d, labels="off", options=LoadOptions(**kw))          # first: it must ask for the training split
+        tr = F.V2Frames("so100_v1", "train", root=d, labels="off", options=LoadOptions(**kw))
+        old = F.relative_stats(d / "so100_v1", 8, 8)
+    assert va.rel_scale is tr.rel_scale and not {k for k in tr.rel_scale if "held" in k or "broken" in k}, sorted(tr.rel_scale)
+    # by hand: every step of every chunk of the two people trained on
+    v = np.concatenate([tr.action[r + j] - tr.state[r] for j in range(8) for r in (np.flatnonzero(tr.frame + j < tr.row_len),)])[:, :5]
+    assert np.allclose(tr.rel_scale[""], np.abs(np.percentile(v, [1, 99], 0)).max(0), rtol=1e-5)
+    assert np.abs(old[""][1]).max() > 1.5 * np.max(tr.rel_scale[""])        # the bad set's targets were in it
+    n = va.norm_of[int(va.ep[0])]
+    assert np.allclose(n.rel[1], tr.rel_scale[""]) and np.allclose(n.rel[0], -n.rel[1])
+    p = __import__("batches").make_prompter("qwen3", 64)
+    s = F.V2Source(tr, wrist=True).get(3)
+    assert s["state"][5] == -1 and not s["state_dim_mask"][5]                # an empty range scales to -1
+    ex = W.v2_example(p, s, W.settings_from_args(dict(wrist=1)), None)
+    assert ex["state"][5] == 0 and np.allclose(ex["state"][[0, 1, 2, 3, 4, 6]], s["state"][[0, 1, 2, 3, 4, 6]]) and ex["state"].dtype == np.float32
+
+
+def test_sampler():
+    """Without the value expert (partner -1) a batch is independent draws; with TD partners half of it follows the other half."""
+    import itertools
+    pool, td = np.arange(10_000), lambda i: i + 4
+    take = lambda partner, start=0: [i for i, _ in itertools.islice(iter(W.PairedNumbered(pool, 0, partner, start)), 256)]
+    near = lambda x: sum((j + 4) in set(x) for j in x)
+    a, b = take(lambda i: -1), take(td)
+    assert near(b) >= 128 and near(a) < 30 and len(set(a)) > 250 and take(lambda i: -1, 101)[:50] == a[101:151], (near(a), near(b))
+    assert "partner(src)" in (HERE / "train.py").read_text() and "src.partner" not in (HERE / "train.py").read_text()
+
+
+def test_compare():
+    import so100_compare as C
+    g = np.random.default_rng(0)
+    base, group, files = g.gamma(4, 0.05, 600), np.repeat([f"g{k}" for k in range(12)], 50), []
+    for name, add in (("best", 0), ("tie", g.normal(0, 0.01, 600)), ("worse", g.normal(0.02, 0.01, 600))):
+        p = OUT / "cmp" / name
+        p.mkdir(parents=True, exist_ok=True)
+        o = g.permutation(600)
+        np.savez(p / "eval8.npz", heldout_id=np.array([f"s/{k}" for k in o]), heldout_group=group[o], heldout_err=(base + add)[o])
+        files.append(p / "eval8.json")
+    r = C.compare(files)["runs"]
+    assert r["worse"]["minus_best_ci"][0] > 0.015 and abs(r["tie"]["minus_best"]) < 0.003 and r["worse"]["ci"][1] - r["worse"]["ci"][0] > 0.01, r
+
+
 def tiny(**kw):
     a = dict(lm="qwen3", stage="2b", tiny=True, projector="merge", **kw)
     return V.build_from_args(a)
@@ -242,6 +293,12 @@ def test_end_effector():
         assert err[:, 6].max() < 0.1 and err[:, :5].mean() < 3, err.round(2)
         q = g.uniform(-80, 80, (4, 5))
         assert np.allclose(n.degrees(n.native(q)), q)
+    assert (EE.POSE_LO[[3, 5]] < -np.pi).all() and (EE.POSE_HI[[3, 5]] > np.pi).all()
+    # a set whose units are not known and whose joints pass 100 is in degrees
+    far = {k: max(np.abs(x[:5]).max() for x in (n.joints.a_lo, n.joints.a_hi, n.joints.s_lo, n.joints.s_hi)) for k, n in
+           ((f.stats_key[e], f.norm_of[e]) for e in f.ep_start)}
+    n = next(f.norm_of[e] for e in f.ep_start if f.stats_key[e] == "so100_v1/bob/b")
+    assert (n.scale != 1).any() == (far["so100_v1/bob/b"] <= 101), far
 
 
 def test_lora():
@@ -305,8 +362,21 @@ def test_run_eval_serve():
     import sim_server as SS
     with redirect_stdout(io.StringIO()):
         f = F.V2Frames("so100_v1", "val", root=DATA / "datasets" / "v2", labels="off",
-                       options=LoadOptions(so100_relative=True, so100_holdout=str(DATA / "holdout.json")))
-        nm = SS.RobotNorm(DATA / "datasets" / "v2" / "so100_v1", "so100_v1/held/c", relative=True, calib="off")
+                       options=LoadOptions(so100_relative=True, so100_holdout=ENV["OPI_V2_SO100_HOLDOUT"], so100_units=ENV["OPI_V2_SO100_UNITS"]))
+        nm = SS.RobotNorm(DATA / "datasets" / "v2" / "so100_v1", "so100_v1/held/c", relative=True, calib="off",
+                          scales=a["args"]["so100_scale"])
+        served = LoadOptions(so100_relative=True, so100_holdout=ENV["OPI_V2_SO100_HOLDOUT"], so100_units=ENV["OPI_V2_SO100_UNITS"])
+        same = F.V2Frames("so100_v1", "val", root=DATA / "datasets" / "v2", labels="off", options=served).rel_scale
+    assert a["args"]["so100_scale"] == {"so100_v1": same}                    # the checkpoint keeps what it trained with
+    import so100_eval as E
+    with redirect_stdout(io.StringIO()):
+        own = F.V2Frames("so100_v1", "val", root=DATA / "datasets" / "v2", labels="off", options=served)
+        E._UNITS.clear()
+        unit = F.relative_stats(own.dir, 8, 8, 20)["so100_v1/held/c"]
+        assert E.own_scale(own) == 0 and E.own_scale(own, 20) == 1            # 500 rows are needed, as in training
+    n = own.norm_of[int(own.ep[5])]
+    assert np.allclose(n.rel[1], np.maximum(np.abs(unit[0]), np.abs(unit[1]))) and np.allclose(n.rel[0], -n.rel[1]), (n.rel, unit)
+    assert (OUT / "a" / "eval.npz").exists() and "each" not in h
     st = f.state[5]
     chunk = f.norm_of[int(f.ep[5])].action(np.repeat(st[None], 8, 0), st)
     assert np.allclose(nm.action_inverse(chunk, st)[:, :5], st[:5], atol=1e-2) and np.allclose(nm.state7(st), f.norm_of[int(f.ep[5])].state(st))

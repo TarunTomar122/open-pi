@@ -45,6 +45,7 @@ a test without calibration. It says nothing about a real arm finishing a task.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 import time
@@ -101,10 +102,35 @@ def mean_chunk(frames: list, n: int, seed: int) -> np.ndarray:
     return tot / np.maximum(cnt, 1)
 
 
+_UNITS: dict = {}
+
+
 def joint_norm(f, i: int):
-    """The set's joint scaling, whatever the run's own actions are (end-effector steps: so100_ee.EeNorm.joints)."""
-    n = f.norm_of[int(f.ep[i])]
-    return getattr(n, "joints", n)
+    """The units the errors are counted in: each set's own joints, target minus state, its 1st to 99th percentile =
+    -1 ... 1 (relative_stats), whatever scaling the run itself trained with (v2_frames._relative_scale, end-effector
+    steps). So the go/no-go bar and hold still mean the same for every run."""
+    key = f.stats_key[int(f.ep[i])]
+    u = _UNITS.setdefault(str(f.dir), {})
+    if key not in u:
+        if "" not in u:
+            u[""] = F.relative_stats(f.dir, f.chunk_len, f.horizon)
+        n = f.norm_of[int(f.ep[i])]
+        u[key] = copy.deepcopy(getattr(n, "joints", n))
+        u[key].set_relative(*u[""].get(key, u[""][""]))
+    return u[key]
+
+
+def own_scale(f, min_rows=500) -> int:
+    """Give each held-out set the symmetric scale of its own recordings (a person who calibrated on their own data) in place
+    of the pooled one the run falls back to for sets it never trained on. Returns the sets changed."""
+    rel, done = F.relative_stats(f.dir, f.chunk_len, f.horizon, min_rows), {}
+    for e, k in f.stats_key.items():
+        n = f.norm_of[e]
+        if k in rel and k not in (f.rel_scale or {}) and id(n) not in done:
+            m = np.maximum(np.abs(rel[k][0]), np.abs(rel[k][1]))
+            n.set_relative(-m, m)
+            done[id(n)] = 1
+    return len(done)
 
 
 def raw_targets(f, i: int) -> np.ndarray:
@@ -147,6 +173,8 @@ def score(rows: list[dict]) -> dict:
             out[f"gripper_{k}_right_near_change"] = round(float(hit.sum() / m.sum()), 4)
         out["gripper_change_frames"] = int(move.sum())
     out["per_group"] = per
+    err = np.abs(st("pred") - true)[:, :, ARM].mean(-1) * mask
+    out["each"] = dict(id=np.array([r["id"] for r in rows]), group=groups.astype(str), err=err.sum(1) / np.maximum(mask.sum(1), 1))
     return out
 
 
@@ -193,7 +221,7 @@ def evaluate(vla, p, s, splits: dict, units: dict, mean, dev, amp, per_group=64,
             rt = raw_targets(f, i)
             still = np.repeat(st[None], V.CHUNK, 0)
             still[:, GRIP] = f.action[i - 1][GRIP] if f.frame[i] > 0 else st[GRIP]
-            rows.append(dict(group=g, at=(f, i), true=nm.action(rt, st), mask=np.asarray(raw["action_mask"], bool), mean=mean,
+            rows.append(dict(group=g, id=f"{f.source}/{int(f.ep[i])}/{int(f.stored_row[i])}", at=(f, i), true=nm.action(rt, st), mask=np.asarray(raw["action_mask"], bool), mean=mean,
                              still=nm.action(still, st), raw_true=rt, raw_still=still, unit=units.get(f.stats_key[int(f.ep[i])], "degrees")))
             buf.append(raw)
             if len(buf) == batch * 4:
@@ -255,6 +283,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--samples", type=int, default=1, help="score the average of this many sampled chunks (one sample carries its own "
                     "noise into the error, which hold still does not)")
+    ap.add_argument("--own-scale", action="store_true", help="held-out sets use the scale of their own recordings, not the pooled one")
     a = ap.parse_args()
     t0 = time.time()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -289,10 +318,16 @@ def main():
         units = {k: v["units"] for k, v in json.loads(Path(opts.calib).read_text())["sets"].items()}
     units.update({"armnetbench": "native"})
     mean = mean_chunk([x.f for x in load("train")], 20_000, a.seed)
-    r = evaluate(vla, prompter, s, dict(heldout=load("val"), seen=load("val_seen")), units, mean, dev, amp, a.per_group,
+    val = load("val")
+    if a.own_scale and opts.so100_relative and not opts.so100_ee:
+        print(f"own scale: {sum(own_scale(x.f) for x in val)} held-out sets", flush=True)
+    r = evaluate(vla, prompter, s, dict(heldout=val, seen=load("val_seen")), units, mean, dev, amp, a.per_group,
                  a.swaps, a.steps, a.seed, a.batch, a.samples)
-    r.update(samples=a.samples, ckpt=Path(a.ckpt).name, run_id=args.get("run_id"), step=int(ck["step"]), weights="raw" if a.raw or not ck.get("ema") else "EMA",
+    r.update(samples=a.samples, own_scale=bool(a.own_scale), ckpt=Path(a.ckpt).name, run_id=args.get("run_id"), step=int(ck["step"]), weights="raw" if a.raw or not ck.get("ema") else "EMA",
              minutes=round((time.time() - t0) / 60, 1))
+    # each frame's error, to compare runs frame by frame (so100_compare.py)
+    np.savez_compressed(Path(a.out).with_suffix(".npz"), **{f"{n}_{k}": v for n, x in r.items() if isinstance(x, dict) and "each" in x
+                                                            for k, v in x.pop("each").items()})
     Path(a.out).write_text(json.dumps(r, indent=1) + "\n")
     print(show(r) + f"\nwrote {a.out} ({r['minutes']} min)", flush=True)
 

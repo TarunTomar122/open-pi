@@ -703,6 +703,10 @@ def test_relative():
         rv = V2Frames("so100_v1", "val", root=root, labels="off", options=opts(so100_relative=True))
     e = next(iter(rel.ep_start))
     assert np.allclose(rel.norm_of[e].rel[0], rv.norm_of[next(iter(rv.ep_start))].rel[0])     # same statistics
+    lo, hi = rel.norm_of[e].rel
+    assert np.allclose(lo, -hi) and (hi > 0).all()                    # symmetric: no move is 0
+    s0 = rel.state[0]
+    assert np.allclose(rel.norm_of[e].action(s0[None], s0)[0, :5], 0, atol=1e-5)
     firsts_abs, firsts_rel, states = [], [], []
     for i in range(0, len(rel), 3):
         a_rel, m = rel.chunk(i)

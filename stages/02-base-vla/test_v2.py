@@ -2872,7 +2872,7 @@ def test_serve_calibration():
                     with quiet():
                         fr = VF.V2Frames(name, "train", root=root, labels="off",
                                          options=TF.opts(calib=str(calib), so100_relative=relative))
-                    rn = SS.RobotNorm(root / name, key, relative)
+                    rn = SS.RobotNorm(root / name, key, relative, scales={name: fr.rel_scale} if relative else None)
                     e = next(x for x in fr.ep_start if fr.stats_key[x] == key)
                     assert rn.turn == fr.norm_of[e].turn == turn, (key, rn.turn, fr.norm_of[e].turn)
                     slots = np.array(fr.dim_mask, bool)

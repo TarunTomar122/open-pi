@@ -31,8 +31,8 @@ TOOL_X, TOOL_R = np.array(TOOL[0]), rpy_to_matrix(np.array(TOOL[1]))
 ROT_WEIGHT = 0.1            # metres per radian in the solver's error
 # The scales, around the 1st to 99th percentiles of the training sets; the steps' are symmetric, so no move is 0.
 STEP = np.array([0.085, 0.085, 0.10, 0.40, 0.50, 0.70])
-POSE_LO = np.array([0.0, -0.30, -0.10, -1.6, -1.6, -1.8])
-POSE_HI = np.array([0.45, 0.30, 0.35, 1.6, 1.6, 1.8])
+POSE_LO = np.array([0.0, -0.30, -0.10, -3.2, -1.6, -3.2])        # roll and yaw go all the way round
+POSE_HI = np.array([0.45, 0.30, 0.50, 3.2, 1.6, 3.2])
 
 
 def forward(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

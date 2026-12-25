@@ -156,7 +156,7 @@ class RobotNorm:
     SO-100 store (None: the loader's own choice, "off": none). A set it marks "flip" was trained with
     shoulder_lift turned over, so its state is turned over and its chunk turned back."""
 
-    def __init__(self, store, key=None, relative=False, calib=None):
+    def __init__(self, store, key=None, relative=False, calib=None, scales=None):
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
         store = Path(store)
@@ -175,8 +175,13 @@ class RobotNorm:
         self.n = VF.Normaliser(stats, key, self.turn_of(VF, store, stats["source"], key, calib))
         self.turn = self.n.turn            # with the source's own (ArmnetBench)
         if relative:
-            rel = VF.relative_stats(store, VF.CHUNK, int(info["horizon"]))
-            self.n.set_relative(*rel.get(key, rel[""]))
+            mine = (scales or {}).get(stats["source"])
+            if mine:                       # the run's own symmetric scale, kept in its checkpoint (V2Frames._relative_scale)
+                m = np.asarray(mine.get(key, mine[""]))
+                self.n.set_relative(-m, m)
+            else:                          # a checkpoint from before it
+                rel = VF.relative_stats(store, VF.CHUNK, int(info["horizon"]))
+                self.n.set_relative(*rel.get(key, rel[""]))
         self.relative = bool(relative)
         self.dim_mask = np.array(info["dim_mask"], bool)
         self.horizon = int(info["horizon"])
@@ -234,6 +239,7 @@ def load_model(args):
     # the v2 parts of a run-v2 checkpoint (not used here, but the weights load strictly); kept on the
     # CPU until the precision is chosen.
     vla = V.build_from_args(a, stage="2b")
+    vla.so100_scale = a.get("so100_scale")  # RobotNorm: the scale of SO-100's relative targets in training
     V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
     which = "raw"
     if getattr(args, "ema", False):
@@ -267,7 +273,7 @@ class Policy:
         self.p = make_prompter(self.info["lm"], self.vla.n_image)
         if getattr(args, "robot_store", None):      # another robot's v2 store (setup_v2 checks it is a v2 checkpoint)
             self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(getattr(args, "so100_relative", None)),
-                                  getattr(args, "so100_calib", None))
+                                  getattr(args, "so100_calib", None), scales=getattr(self.vla, "so100_scale", None))
             stats_file = self.norm.stats_file
         else:
             if any(getattr(args, k, None) for k in ("stats_key", "so100_relative", "so100_calib")):

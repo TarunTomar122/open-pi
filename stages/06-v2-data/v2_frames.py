@@ -94,6 +94,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -430,6 +431,7 @@ class Normaliser:
         return a
 
 
+_REL_SCALE: dict = {}          # V2Frames._relative_scale, by store and options
 REL_ROWS = 20_000              # rows per statistics key sampled for the relative-target statistics
 
 
@@ -757,9 +759,10 @@ class V2Frames:
             turn = self.calib_turn
             norms = {k: Normaliser(stats, k, turn.get(k, ())) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
-                rel = relative_stats(self.dir, self.chunk_len, self.horizon)
+                rel = self.rel_scale = self._relative_scale(split, labels, norms)
                 for k, nm in norms.items():
-                    nm.set_relative(*rel.get(k, rel[""]))
+                    m = np.asarray(rel.get(k, rel[""]))
+                    nm.set_relative(-m, m)
                 print(f"{source} ({split}): SO-100 arm targets relative to the state ({sum(k in rel for k in norms)} of "
                       f"{len(norms)} sets with their own statistics)", flush=True)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
@@ -810,6 +813,40 @@ class V2Frames:
         if self.opts.so100_ee and self.info["embodiment"] == "so100" and self.norm_of:
             self._end_effector()
 
+    def _relative_scale(self, split, labels, norms, slots=(0, 1, 2, 3, 4), min_rows=500, seed=0) -> dict:
+        """{stats key: [5]} (and "" for the rest: held-out people, small sets): the scale of target - state, the larger
+        of |p01| and |p99|, so 0 is hold still and a turned joint keeps its scale. From the episodes the run trains
+        on alone, after the filters, the units check, the holdout and the trims, each joint turned as the model sees
+        it before the sets are pooled. Every split gets the training split's numbers."""
+        key = (str(self.dir), repr(self.opts), str(labels), self.chunk_len)
+        if key not in _REL_SCALE and split != "train":
+            import contextlib
+            with contextlib.redirect_stdout(io.StringIO()):
+                V2Frames(self.source, "train", root=self.dir.parent, chunk_len=self.chunk_len, labels=labels, options=self.opts)
+        if key in _REL_SCALE:
+            return _REL_SCALE[key]
+        rng, slots = np.random.default_rng(seed), list(slots)
+        last, steps = self.row_start + self.row_len - 1, min(self.chunk_len, self.horizon)
+        names = sorted(norms)
+        num = {k: j for j, k in enumerate(names)}
+        eps, inv = np.unique(self.ep, return_inverse=True)
+        of = np.array([num[self.stats_key[int(e)]] for e in eps])[inv]
+        order = np.argsort(of, kind="stable")
+        out, pooled = {}, []
+        for k, rows in zip(names, np.split(order, np.searchsorted(of[order], np.arange(1, len(names))))):
+            if len(rows) > REL_ROWS:
+                rows = rng.choice(rows, REL_ROWS, replace=False)
+            valid = [(rows[rows + j <= last[rows]], j) for j in range(steps)]
+            v = np.concatenate([(self.action[r + j] - self.state[r])[:, slots] for r, j in valid]).astype(np.float64)
+            for t in norms[k].turn:
+                v[:, slots.index(t)] *= -1
+            pooled.append(v)
+            if len(v) >= min_rows * steps:
+                out[k] = v
+        out[""] = np.concatenate(pooled)
+        _REL_SCALE[key] = {k: np.abs(np.percentile(v, [1, 99], 0)).max(0).tolist() for k, v in out.items()}
+        return _REL_SCALE[key]
+
     def _end_effector(self):
         """$OPI_V2_SO100_EE: the normalisers around so100_ee.EeNorm, which uses all 7 slots."""
         import so100_ee as EE
@@ -822,7 +859,10 @@ class V2Frames:
         for e, k in self.stats_key.items():
             if k not in made:
                 v = sets.get(k, dict(verdict="flip", units="unknown"))        # ArmnetBench: the newer calibration
-                made[k] = EE.EeNorm(self.norm_of[e], old=v["verdict"] == "keep", percent=v["units"] != "degrees")
+                n = self.norm_of[e]
+                # -100 ... 100 cannot go past 100: a set that does (ArmnetBench) is in degrees
+                far = max(np.abs(x[:5]).max() for x in (n.a_lo, n.a_hi, n.s_lo, n.s_hi))
+                made[k] = EE.EeNorm(n, old=v["verdict"] == "keep", percent=v["units"] != "degrees" and far <= 101)
             self.norm_of[e] = made[k]
         self.dim_mask = np.ones(7, bool)
         print(f"{self.source}: SO-100 state and actions as the tool's pose and its steps", flush=True)

@@ -1773,6 +1773,8 @@ def train(a, dist):
 
         def robot_stream(src, at, settings):
             """(the source the draws come from, a batch iterator over it from step `at` on)."""
+            # TD partners only for the value expert: without it a pair is two near-equal frames, so half a batch
+            partner = (lambda s: s.partner) if a.value else (lambda s: lambda i: -1)
             pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
             if a.frame_importance:
                 # FrameSkip (V2.md, section 5d): every frame for --fi-warmup steps, then 5 of each 6 steps draw
@@ -1782,9 +1784,9 @@ def train(a, dist):
                       f"in each {a.fi_cycle}", flush=True)
                 if a.fi_warmup >= a.steps:
                     print(f"WARNING frame importance: --fi-warmup {a.fi_warmup} >= --steps {a.steps}: no step is pruned", flush=True)
-                sampler = W.PairedImportance(pool, a.seed, src.partner, at * a.batch, a.batch, a.fi_warmup, a.fi_cycle, N=src.N)
+                sampler = W.PairedImportance(pool, a.seed, partner(src), at * a.batch, a.batch, a.fi_warmup, a.fi_cycle, N=src.N)
             else:
-                sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch)
+                sampler = W.PairedNumbered(pool, a.seed, partner(src), at * a.batch)
             return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch,
                                         sampler=RankSlice(sampler, a.batch, dist.rank, dist.world),
                                         collate_fn=W.collate, drop_last=True, num_workers=workers,
@@ -1828,6 +1830,9 @@ def train(a, dist):
                 print("WARNING wrist camera: no held-out sample has a wrist view (no wrist sidecar under the v2 stores, "
                       "or --v2-data bridge): the run trains as without it", flush=True)
         train_frames = getattr(src, "f", tf_)
+        scales = {x.f.source: x.f.rel_scale for x in (getattr(src, "sets", None) or [src]) if getattr(getattr(x, "f", None), "rel_scale", None)}
+        if scales:                             # what the policy server must undo (sim_server.RobotNorm)
+            a.so100_scale = scales
         if venc is not None:
             on = [n for n, s_ in zip(getattr(src, "names", []), getattr(src, "sets", [])) if getattr(s_, "video", "") == "frames"]
             own = settle_latent_stats(a, src, vsrc, on, VE.encoder_id(venc), was_args) if a.latent_stats == "per_source" else {}
