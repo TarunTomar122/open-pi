@@ -1156,6 +1156,35 @@ def test_stage5_wrong_instruction():
     return dict(negatives=len(negs), q_fail=[round(float(x), 3) for x in q], value_n=o["value_n"])
 
 
+def test_quality_stays_off():
+    """--recipe v2 never switches the quality token on by itself: at every step of the launch run a demonstration sees q = 0,
+    however large its advantage, and a failure a low q; the policy server's default is q = 0. A start inside the run still
+    switches it on."""
+    import train as T
+    v2 = ["--stage", "2b", "--recipe", "v2", "--steps", "750000"]
+    a = T.parse_args(v2)
+    assert a.quality == 1 and a.quality_start == 750_001 > a.steps, a.quality_start
+    assert T.parse_args([*v2, "--quality-start", "3000"]).quality_start == 3000
+    p, src, m = prompter(), source(outcomes={0: False}), build(S5)
+    ok = np.flatnonzero(src.f.ep != 0)[:3]
+    b = W.collate([W.v2_example(p, src.get(int(i)), S5, None) for i in [*ok, 2]])
+    assert b["v_fail_q"].tolist() == [False] * 3 + [True]
+    def seen(start, step):
+        got, orig = [], W.with_quality
+        W.with_quality = lambda vla, emb, kind, q: got.append(q.clone()) or orig(vla, emb, kind, q)
+        try:
+            with torch.no_grad():
+                W.Trainer(m, S5, quality_start=start).robot_loss(b, torch.Generator().manual_seed(1), step=step)
+        finally:
+            W.with_quality = orig
+        return got[-1]
+    for step in (0, 3000, a.steps - 1):
+        q = seen(a.quality_start, step)
+        assert float(q[:3].abs().max()) == 0.0 and 0 < float(q[3]) <= S5["fail_q_max"], (step, q)
+    assert float(seen(3000, 3000)[:3].max()) > 0
+    return dict(fail_q=round(float(q[3]), 3))
+
+
 def test_stage5_diagnostics():
     """The anti-shortcut checks on made-up values: a V that reads only the domain (real high, sim low)
     shows within-domain AUROC 0.5 and a large real-minus-sim gap at t = 0; a V that tracks success and
@@ -2293,7 +2322,7 @@ def test_serve_v2():
         args = dict(lm=LM, stage="2b", tiny=True, **{k: v for k, v in SS.RANDOM_V2.items()})
         torch.save(dict(model=m.state_dict(), args=args, step=7), path)
         pol = _policy(path)
-        assert pol.v2 is not None and pol.info["v2"]["quality"] == 1.0 and pol.info["v2"]["best_of"] == 1
+        assert pol.v2 is not None and pol.info["v2"]["quality"] == 0.0 and pol.info["v2"]["best_of"] == 1
         src = source()
         rawf = BridgeFrames("train", root=DATA, normalise=False)
         sm = pol.vla
@@ -2307,7 +2336,7 @@ def test_serve_v2():
             assert np.allclose(out["state_norm"], x["state"], atol=1e-6)
             # at run time every step of the chunk is real (a training sample near its episode's end hides the last ones)
             full = dict(x, reason=None, value=None, action_mask=np.ones(V.CHUNK, bool))
-            want, _ = W.act(sm, pol.p, full, S, mode="off", q=1.0, noise=pol.noises(nz)[:1], steps=4)
+            want, _ = W.act(sm, pol.p, full, S, mode="off", q=0.0, noise=pol.noises(nz)[:1], steps=4)
             worst = max(worst, float(np.abs(out["chunk_norm"] - want[:, :V.ACT_DIM].numpy()).max()))
             assert out["best"] == 0 and len(out["scores"]) == 1
         assert worst < 1e-5, worst
@@ -2319,7 +2348,7 @@ def test_serve_v2():
         four = pol4.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"])
         assert len(four["scores"]) == 4 and four["best"] == int(np.argmax(four["scores"]))
         raw = dict(x, reason=None, value=None)
-        plan = W.act_plan(pol4.vla, pol4.p, raw, S, q=1.0, noise=pol4.noises(nz), steps=4)
+        plan = W.act_plan(pol4.vla, pol4.p, raw, S, q=0.0, noise=pol4.noises(nz), steps=4)
         assert np.allclose(plan["chunks"][0][:, :7].numpy(), one["chunk_norm"], atol=1e-5)
         assert np.allclose(plan["chunks"][four["best"]][:, :7].numpy(), four["chunk_norm"], atol=1e-5)
         assert float(plan["chunks"].std(0).mean()) > 1e-3          # the candidates differ
@@ -2328,8 +2357,8 @@ def test_serve_v2():
         sharp[0, 150] = 30.0
         assert abs(float(W.pick_score(sharp, "q25")[0]) - float(W.atoms(n=W.N_BINS)[150])) < 1e-6
         # guidance
-        g1 = W.act_plan(sm, pol.p, raw, S, q=1.0, noise=pol.noises(nz)[:1], steps=4, cfg=1.0)
-        g3 = W.act_plan(sm, pol.p, raw, S, q=1.0, noise=pol.noises(nz)[:1], steps=4, cfg=3.0)
+        g1 = W.act_plan(sm, pol.p, raw, S, q=0.0, noise=pol.noises(nz)[:1], steps=4, cfg=1.0)
+        g3 = W.act_plan(sm, pol.p, raw, S, q=0.0, noise=pol.noises(nz)[:1], steps=4, cfg=3.0)
         assert torch.allclose(g1["actions"][:, :7], torch.from_numpy(one["chunk_norm"]), atol=1e-5)
         assert float((g3["actions"] - g1["actions"]).abs().max()) > 1e-4
         # the reasoning state
@@ -2353,7 +2382,7 @@ def test_serve_v2():
         past, valid = C.past_frames(small, 5.0, W.PAST_SECONDS)
         assert valid.tolist() == [False, False, False, True, True] and past[3, 0, 0, 0] == 1 and past[4, 0, 0, 0] == 6
         assert not past[:3].any()
-        assert C.v2_tag(pol.info["v2"]) == "" and C.v2_tag(pol4.info["v2"]) == "-bo4"
+        assert C.v2_tag(pol.info["v2"]) == "-q0" and C.v2_tag(pol4.info["v2"]) == "-q0-bo4"
         srv = HTTPServer(("127.0.0.1", 0), SS.make_handler(pol))
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
@@ -2800,8 +2829,8 @@ def test_serve_wrist():
         crop = dict(x, image=SS.center_crop(x["image"], 0.9),
                     past_images=np.stack([SS.center_crop(f, 0.9) for f in x["past_images"]]),
                     reason=None, value=None, action_mask=np.ones(V.CHUNK, bool))
-        want_w, _ = W.act(sm, pol.p, dict(crop, has_wrist=True, wrist_image=wimg), S, q=1.0, noise=pol.noises(nz)[:1], steps=4)
-        want_n, _ = W.act(sm, pol.p, crop, S, q=1.0, noise=pol.noises(nz)[:1], steps=4)
+        want_w, _ = W.act(sm, pol.p, dict(crop, has_wrist=True, wrist_image=wimg), S, q=0.0, noise=pol.noises(nz)[:1], steps=4)
+        want_n, _ = W.act(sm, pol.p, crop, S, q=0.0, noise=pol.noises(nz)[:1], steps=4)
         dw = float(np.abs(out_w["chunk_norm"] - want_w[:, :V.ACT_DIM].numpy()).max())
         dn = float(np.abs(out_n["chunk_norm"] - want_n[:, :V.ACT_DIM].numpy()).max())
         assert dw < 1e-5 and dn < 1e-5, (dw, dn)
@@ -3358,7 +3387,7 @@ def test_serve_action_latent():
         assert pol.info["v2"]["clean_latent"] == "read" and pol.vla.clean_route()
         full = pol.noises(n7)[:1]
         m.skip_clean_latent = False
-        want = lambda **k: W.act_plan(m, p, dict(raw, **k), S_LAT, noise=full, q=1.0, steps=4)["actions"][:, :7].numpy()
+        want = lambda **k: W.act_plan(m, p, dict(raw, **k), S_LAT, noise=full, q=0.0, steps=4)["actions"][:, :7].numpy()
         assert np.allclose(call(pol), want(), atol=1e-5)
         crop = _policy(path, center_crop=0.8)
         cv = lambda f: SS.center_crop(f, 0.8)
@@ -3368,7 +3397,7 @@ def test_serve_action_latent():
         assert sk.info["v2"]["clean_latent"] == "skipped" and sk.vla.latent_encoder is None
         m.skip_clean_latent = True
         assert np.allclose(call(sk), want(), atol=1e-5) and not np.allclose(call(sk), call(pol), atol=1e-4)
-        assert _client_module().v2_tag(sk.info["v2"]) == "-nolatent" and _client_module().v2_tag(pol.info["v2"]) == ""
+        assert _client_module().v2_tag(sk.info["v2"]) == "-q0-nolatent" and _client_module().v2_tag(pol.info["v2"]) == "-q0"
         # a robot's store: its own statistics, checked against the run's
         import types
         store = tmp / "droid"
@@ -4393,7 +4422,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
-         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
+         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,

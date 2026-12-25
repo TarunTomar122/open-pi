@@ -231,11 +231,12 @@ DEFAULTS = {
 # 25 Dec, halved for the 750,000-step run so the image-text sets repeat about half as often) from the mix
 # with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
 # Its loss weighs 0.3 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/8 of v1's.
-# The quality token stays at q = 0 until step 3,000, so the value expert has 3,000 steps to settle
-# before q means anything (the LM reaches its full rate at step 500).
+# The quality token stays at q = 0 for the whole 750,000-step run (25 Dec; it was on from step 3,000): Q learns to spot the
+# made-up negatives, so the ranks of Q - V are not to steer the policy. Failures still train the policy at their low q,
+# whatever the step (v2.Trainer.robot_loss). Switching to an advantage of V alone, by a resume: V2.md, section 5.
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
-                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0,
+                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0,
                              weight_decay=0.01)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
@@ -1015,7 +1016,7 @@ def parse_args(argv=None):
     wg.add_argument("--fail-q-max", type=float, default=None)
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
     wg.add_argument("--quality-start", type=int, default=None,
-                    help="q stays 0 before this step (value warm-up; default 3000 with --recipe v2, else 1000)")
+                    help="q stays 0 before this step (failures keep their low q; default 750001 with --recipe v2, so never in the launch run, else 1000)")
     wg.add_argument("--act-dim", type=int, default=None, help="shared action and state size (7 = Bridge, v1)")
     wg.add_argument("--pad-mask", type=int, default=None,
                     help="1: padded action steps are no attention key (action and value experts) and video "
@@ -1155,7 +1156,7 @@ def parse_args(argv=None):
             setattr(a, k, 0.0)
     if a.frame_importance and a.stage != "2b":
         ap.error("--frame-importance belongs to stage 2b")
-    if a.quality_start is None:      # recipe v2 sets 3000 (V2.md, section 5); 1000 outside it
+    if a.quality_start is None:      # recipe v2 sets 750,001, never (V2.md, section 5); 1000 outside it
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
         a.video = True
@@ -1828,7 +1829,7 @@ def train(a, dist):
         print(f"v2: {len(src):,} robot training samples from {a.v2_data}; history {a.history} x {a.history_tokens} tokens "
               f"(vision graph on past frames: {'yes' if a.history_grad else 'no'}); reasoning "
               f"{'on' if a.reasoning else 'off'} (weight {a.reason_weight:g}); value expert {'on' if a.value else 'off'} "
-              f"(weight {a.value_weight:g}); quality token {'on from step ' + str(a.quality_start) if a.quality else 'off'}; "
+              f"(weight {a.value_weight:g}); quality token {'off' if not a.quality else 'at q = 0 all run (failures at a low q)' if a.quality_start >= a.steps else 'on from step ' + str(a.quality_start)}; "
               f"action and state size {a.act_dim}", flush=True)
     elif a.stage == "2b":
         train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip)
