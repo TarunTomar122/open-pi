@@ -134,7 +134,7 @@ class Driver:
                "--vision-freeze-steps", 0, "--vision-ramp-steps", 100, "--new-warmup", 100, "--weight-decay", 0.01, "--eval-ema", 0.998,
                "--eval-ema-every", 1, "--eval-ema-device", "model", "--fast-scale", 10, "--video", "--think-rows", "--still-pad",
                "--state-clip", 5, "--turn-share", 0.3, "--reasoning", a.reasoning, "--reason-share", 0.225, "--reason-done-last",
-               "--no-expert-checkpointing", "--no-publish", "--val-every", 0, "--ckpt-every-min", 40, "--keep-free-gb", a.keep_free_gb, "--workers", a.workers]
+               "--no-expert-checkpointing", "--no-publish", "--val-every", 0, "--ckpt-every-min", 40, "--keep-free-gb", a.keep_free_gb and 60, "--workers", a.workers]
         cmd += (["--compile"] if a.compile else []) + (["--decay-frac", 1.0] if last else []) + a.train_args
         self.room(f"the training of {out.name}")
         log = out.with_name(out.name + "-train.log")
@@ -583,7 +583,7 @@ def main():
     ap.add_argument("--slow", type=int, default=800)
     ap.add_argument("--dev-holdout", type=int, default=100)
     ap.add_argument("--dev-train", type=int, default=9)
-    ap.add_argument("--keep-free-gb", type=float, default=60, help="stop before a part, and skip a full checkpoint (~46 GB), that would leave less")
+    ap.add_argument("--keep-free-gb", type=float, default=25, help="no training starts with less free on the disk: its final.pt takes 10 (a full checkpoint, ~46 GB, always leaves 60)")
     ap.add_argument("--farm", type=Path, help="run the episodes on other machines' GPUs through Slurm, from this shared folder")
     ap.add_argument("--farm-gpus", type=int, default=8, help="GPUs of one array; two arrays run at a time")
     ap.add_argument("--farm-sims", type=int, default=4, help="simulators on each of them")
