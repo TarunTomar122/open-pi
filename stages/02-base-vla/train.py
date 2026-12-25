@@ -283,6 +283,8 @@ class Schedule:
         self.a = a
         self.base = dict(new=a.lr_new, lm=a.lr_lm, vision=a.lr_vision)
         self.when = dict(lm=(a.freeze_steps, a.ramp_steps), vision=(a.vision_freeze_steps, a.vision_ramp_steps))
+        if getattr(a, "lr_projector", None) is not None:      # a trained projector: with the LM, at its own rate
+            self.base["projector"], self.when["projector"] = a.lr_projector, self.when["lm"]
         self.pre = getattr(a, "lr_new_pre", 0.0) or 0.0
         self.warm = getattr(a, "new_warmup", 0) or 0
         self.frac, self.decay_to = getattr(a, "decay_frac", 0.0) or 0.0, getattr(a, "decay_to", 0.1)
@@ -321,12 +323,15 @@ class Schedule:
         return self.lr(group, s) == 0.0
 
 
-def groups_of(vla):
-    """Optimiser groups. The word table is in none of them."""
+def groups_of(vla, projector=False):
+    """Optimiser groups. The word table is in none of them. projector: the projector in a group of its own
+    (--lr-projector) instead of in "new"."""
     parts = vla.parts()
-    new = (parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
-           + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []))
-    return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
+    new = ([] if projector else parts["projector"]) + (
+        parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
+        + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []))
+    return dict(new=new, lm=parts["lm"], vision=parts["vision"],
+                **({"projector": parts["projector"]} if projector else {})), parts["word_table"]
 
 
 # The second clip's parameters (--clip-mode split): the action expert, the video parts and (run v2)
@@ -491,7 +496,7 @@ def vision_grad_diag(vla, rb, tb, gen, a, device, amp, v2t=None):
                     if v2t is not None:
                         o = v2t.policy_loss(b, gen, train_vision=True, vit=use_vit, vit_text=a.vit_head_text)
                     else:
-                        o = vla.robot_loss(b, gen, train_vision=True, vit=use_vit, vit_text=a.vit_head_text)
+                        o = vla.robot_loss(b, gen, train_vision=True, insulate=bool(a.insulate), vit=use_vit, vit_text=a.vit_head_text)
                 if use_vit:
                     out["vit"] = norm(torch.autograd.grad(a.vit_action_loss_weight * o["vit_sum"] / n_flow, vis,
                                                           retain_graph=True, allow_unused=True))
@@ -799,6 +804,18 @@ def parse_args(argv=None):
                          "merge); default the LM's own (qwen3-4b: patch; qwen3: merge)")
     ap.add_argument("--run-id", default=None, help="lowercase letters, digits and dashes; public")
     ap.add_argument("--init", default=None, help="2b: the stage-2a final.pt to start from ('none' = random, tests only)")
+    ap.add_argument("--finetune-from", default=None,
+                    help="2b: start every part from this finished stage-2b, 3 or 4 checkpoint (its EMA weights), without its "
+                         "video and value parts, with a new optimiser at step 0 (in place of --init)")
+    ap.add_argument("--reinit-slots", default=None,
+                    help="with --finetune-from: new input and output weights for these action and state slots, e.g. 0-5 "
+                         "(another robot's numbers; the gripper's slot 6 keeps its weights)")
+    ap.add_argument("--insulate", type=int, default=1, choices=[0, 1],
+                    help="1: knowledge insulation, the action expert's loss stops at the language model; 0: it trains the "
+                         "language model and the vision encoder too")
+    ap.add_argument("--lr-projector", type=float, default=None,
+                    help="the projector in an optimiser group of its own, frozen and ramped with the language model, at this "
+                         "rate (default: with the new parts at --lr-new)")
     ap.add_argument("--out", default=None, help="checkpoints and results (default outputs/stage2/<run id>)")
     ap.add_argument("--page-out", default=None, help="run page folder (default outputs/run-page)")
     ap.add_argument("--data-root", default=None, help="default $OPI_DATA (Bridge frame store and derived/imagetext)")
@@ -1057,6 +1074,10 @@ def parse_args(argv=None):
     a.projector = a.projector or V.LMS[a.lm]["projector"]
     if a.text_max_len is None:      # the same room for text whatever the image takes
         a.text_max_len = 2 + V.PROJECTOR_TOKENS[a.projector] + (94 if a.smoke else 318)
+    if a.finetune_from and (a.stage != "2b" or a.init or a.video_debug_from):
+        ap.error("--finetune-from belongs to stage 2b and takes the place of --init and --video-debug-from")
+    if a.reinit_slots and not a.finetune_from:
+        ap.error("--reinit-slots needs --finetune-from")
     if (a.video or a.video_debug_from) and a.stage != "2b":
         ap.error("--video belongs to stage 2b")
     if a.video_debug_from:
@@ -1068,7 +1089,7 @@ def parse_args(argv=None):
         a.no_publish = True
         a.data_root = a.data_root or str(V.REPO / "outputs" / "smoke" / "data")
         a.page_out = a.page_out or str(V.REPO / "outputs" / "smoke" / "run-page")
-        if a.stage == "2b" and a.init is None:
+        if a.stage == "2b" and a.init is None and not a.finetune_from:
             a.init = "none"
     if a.cooldown_frac is not None and a.decay_frac is None:
         a.decay_frac = a.cooldown_frac
@@ -1168,6 +1189,71 @@ def parse_args(argv=None):
     return a
 
 
+def slot_list(text) -> list[int]:
+    """"0-5" or "0,1,4" -> the slot numbers."""
+    out = []
+    for part in str(text or "").split(","):
+        if part.strip():
+            lo, _, hi = part.partition("-")
+            out += list(range(int(lo), int(hi or lo) + 1))
+    return sorted(set(out))
+
+
+@torch.no_grad()
+def reinit_slots(vla, slots, seed=0):
+    """--reinit-slots: new weights for what reads or writes these action and state numbers (the expert's
+    action_in, state_in and action_out, the state token's layer, the ViT head's output), drawn as build() draws
+    them; the other slots (the gripper's) and every other weight stay. For a robot whose numbers mean something
+    else than the ones the checkpoint learned: joints in slots that held end-effector deltas."""
+    g = torch.Generator().manual_seed(seed + 77)
+    ex, D = vla.expert, vla.expert.action_in.in_features
+    if not slots or min(slots) < 0 or max(slots) >= D:
+        raise SystemExit(f"--reinit-slots {slots}: the model has slots 0 to {D - 1}")
+    new = lambda w, std: (torch.randn(w.shape, generator=g) * std).to(w)
+    rms = vla.lm.word_table.float().pow(2).mean().sqrt().item()
+    for m, std in ((ex.action_in, 0.02), (ex.state_in, 0.02), (vla.state_lm, rms / vla.state_lm.in_features ** 0.5)):
+        m.weight[:, slots] = new(m.weight[:, slots], std)
+    ex.action_out.weight[slots] = new(ex.action_out.weight[slots], 0.02)
+    ex.action_out.bias[slots] = 0
+    last = vla.vit_head.mlp[-1]
+    rows = [t * D + k for t in range(V.CHUNK) for k in slots]
+    last.weight[rows] = new(last.weight[rows], 0.01)
+    last.bias[rows] = 0
+
+
+def load_finetune(vla, a) -> str:
+    """--finetune-from: every weight of a finished stage-2b run (stage 2b, 3 or 4), its evaluation EMA where it
+    has one (the weights we test and serve), into a run without its video and value parts; the optimiser and the
+    step start anew. Every other key must match."""
+    ck = torch.load(a.finetune_from, map_location="cpu", weights_only=False, mmap=True)
+    was = ck["args"]
+    for k, now, then in (("stage", "2b", was["stage"]), ("lm", a.lm, was["lm"]), ("tiny", a.tiny, was["tiny"]),
+                         ("projector", a.projector, V.projector_of(was)),
+                         ("expert layout", V.expert_settings(a), V.expert_settings(was)),
+                         ("act_dim", int(a.act_dim or V.ACT_DIM), int(was.get("act_dim") or V.ACT_DIM))):
+        if now != then:
+            raise SystemExit(f"--finetune-from was made with {k} {then}, this run has {now}")
+    drop = lambda k: k.startswith(("video.", "value.", "v2.value."))
+    got = {k: v for k, v in ck["model"].items() if not drop(k)}
+    ema = {k: v for k, v in (ck.get("ema") or {}).items() if not drop(k)}
+    if set(ema) - set(got):
+        raise SystemExit(f"--finetune-from: EMA weights the model does not have: {sorted(set(ema) - set(got))[:5]}")
+    got.update(ema)
+    own = vla.state_dict()
+    fill = {k: own[k] for k in own if k not in got and (k in V.OPTIONAL_KEYS or k == "v2.word_rms")}
+    missing, extra = set(own) - set(got) - set(fill), set(got) - set(own)
+    if missing or extra:
+        raise SystemExit(f"--finetune-from does not match: missing {sorted(missing)[:5]}, unexpected {sorted(extra)[:5]}")
+    vla.load_state_dict({**{k: v.to(own[k].dtype) for k, v in got.items()}, **fill}, strict=True)
+    if vla.v2 is not None:
+        vla.match_input_scale(which=())       # the scale of v2's time embedding: no weight changes
+    slots = slot_list(a.reinit_slots)
+    if slots:
+        reinit_slots(vla, slots, a.seed)
+    return (f"the {was.get('run_id') or 'stage-2b'} checkpoint (step {ck['step']}, {'EMA' if ema else 'raw'} weights)"
+            + (f"; new input and output weights for action and state slots {a.reinit_slots}" if slots else ""))
+
+
 def build_model(a, device):
     """The model at step 0: 2a from the pretrained LM and vision encoder; 2b from a stage-2a
     checkpoint (vision encoder, projector, LM) with new action parts."""
@@ -1190,6 +1276,8 @@ def build_model(a, device):
                              f"unexpected {sorted(set(got) - wanted)[:5]}")
         vla.load_state_dict({**own, **got}, strict=True)
         return vla, f"the stage-2b checkpoint {Path(a.video_debug_from).name} (step {ck['step']}); new video parts (a debug run)"
+    if a.finetune_from:
+        return vla, load_finetune(vla, a)
     if a.init in (None, ""):
         raise SystemExit("stage 2b needs --init <stage-2a final.pt> (or --init none for a test)")
     if a.init == "none":
@@ -1384,7 +1472,7 @@ def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text"):
+              "video_clean_actions", "video_blind_text", "insulate", "reinit_slots", "lr_projector"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
@@ -1392,7 +1480,8 @@ def check_resume_args(a, was_args):
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
-                               "video_clean_actions": 0.0, "video_blind_text": 0.0}.get(k, getattr(a, k)))
+                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "insulate": 1, "reinit_slots": None,
+                               "lr_projector": None}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
@@ -1501,7 +1590,7 @@ def train(a, dist):
         if v2s is not None:
             import v2 as W
             v2t = W.Trainer(vla, v2s, seed=a.seed + rs, quality_start=a.quality_start, ema_decay=a.value_ema,
-                            gather=dist.gather)
+                            gather=dist.gather, insulate=bool(a.insulate))
         shards = MG.Shards(vla, teacher, v2t.ema if v2t is not None else None, dist, precision, a.reshard_after_forward)
         if not resume:
             shards.load_full(vla, full.state_dict() if full is not None else None)
@@ -1516,7 +1605,7 @@ def train(a, dist):
     else:
         vla.to(device).train()
     sched = Schedule(a)
-    groups, table = groups_of(vla)
+    groups, table = groups_of(vla, a.lr_projector is not None)
     if dist.on:      # frozen groups train at rate 0 instead (their gradients are dropped)
         for ps in groups.values():
             for p in ps:
@@ -1533,7 +1622,8 @@ def train(a, dist):
         v2t = None
         if v2s is not None:        # run v2: the value expert's slow copy, the advantage buffer and the quality draws
             import v2 as W
-            v2t = W.Trainer(vla, v2s, seed=a.seed, quality_start=a.quality_start, ema_decay=a.value_ema).to(device)
+            v2t = W.Trainer(vla, v2s, seed=a.seed, quality_start=a.quality_start, ema_decay=a.value_ema,
+                            insulate=bool(a.insulate)).to(device)
     venc = None
     if a.video and v2s is not None and a.video_all and a.v2_data != "bridge":
         # every v2 loader source but Bridge brings its video targets as frames; a frozen encoder outside
@@ -1678,6 +1768,8 @@ def train(a, dist):
                 raise SystemExit("v2: FAST check failed: " + "; ".join(fast_problems) + ". Run fast_refit.py on every "
                                  "source and pass its folder with --fast-dir (V2.md, section 2)")
         mix = src
+        # The loader's options come from the environment, so the checkpoint keeps them (a path as its last part).
+        a.loader_env = {k: Path(v).name if "/" in v else v for k, v in sorted(os.environ.items()) if k.startswith("OPI_V2_")}
 
         def robot_stream(src, at, settings):
             """(the source the draws come from, a batch iterator over it from step `at` on)."""
@@ -2034,6 +2126,8 @@ def train(a, dist):
         a.freeze_steps, a.ramp_steps, a.lr_lm,
         "fixed" if a.vision_freeze_steps < 0 or a.lr_vision == 0 else
         f"from step {a.vision_freeze_steps} (ramp {a.vision_ramp_steps}) to {a.lr_vision:.1e}", a.lr_new)
+          + (f"; projector with the LM to {a.lr_projector:.1e}" if a.lr_projector is not None else "")
+          + ("" if a.insulate else "; NO knowledge insulation: the flow loss trains the LM and the vision encoder")
           + (f" (warm-up {a.new_warmup})" if a.new_warmup else "")
           + (f", {a.lr_new_pre:.1e} before the LM joins" if a.lr_new_pre else "")
           + (f"; cool-down over the last {a.decay_frac:.0%} to {a.decay_to:g}x" if a.decay_frac else ""), flush=True)
@@ -2134,7 +2228,7 @@ def train(a, dist):
                                                video_gen=vgen if a.video else None, teacher=teacher,
                                                vit_text=a.vit_head_text)
                         else:
-                            o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit,
+                            o = vla.robot_loss(b, gen, train_vision=vision_on, insulate=bool(a.insulate), vit=use_vit,
                                                video_gen=vgen if a.video else None, teacher=teacher,
                                                vit_text=a.vit_head_text)
                         loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
@@ -2225,8 +2319,9 @@ def train(a, dist):
                     with amp:
                         o = vla.text_loss(b, train_vision=vision_on)
                         loss = a.text_weight * o["text_sum"] / max(n_text, 1)
-                    with prof.span("backward, rest"):
-                        loss.backward()
+                    if loss.requires_grad:      # not while the LM, the vision encoder and (--lr-projector) the projector are fixed
+                        with prof.span("backward, rest"):
+                            loss.backward()
                     o = V.numbers(o)
                     t_sum += o["text_sum"]
                     sums["text_ok"] += int(o["text_correct"])

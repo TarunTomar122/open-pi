@@ -549,7 +549,7 @@ class V2Frames:
     """Every grid row of one packed source's episodes in a split, as one flat list of samples.
 
     source:  a name in sources.SOURCES (not "bridge": Bridge stays v1's BridgeFrames)
-    split:   "train" or "val"
+    split:   "train" or "val" (and "val_seen" with $OPI_V2_SO100_HOLDOUT: _split_rows)
     root:    the store root (default $OPI_DATA/datasets/v2)
     prev:    optional {episode: previous episode} for chains: past frames that fall before an
              episode's start come from the end of its predecessor
@@ -610,7 +610,7 @@ class V2Frames:
             self.domain = SOURCES[source].domain
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         all_eps = et
-        et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
+        et = self._split_rows(et, split).sort_by("episode")
         et = self._deny_done(et, all_eps, split)
         et = self._set_rules(et, split)
         self.label_drops: dict[str, int] = {}
@@ -624,6 +624,7 @@ class V2Frames:
             if self.label_drops:
                 print(f"{source} ({split}): {sum(self.label_drops.values())} episodes left out for their instruction "
                       f"({', '.join(f'{k} {v}' for k, v in sorted(self.label_drops.items()))})", flush=True)
+        et = self._units(et, split)
         et = self._calibration(et, split)
         et, self.trims = self._filter_lists(et, split)
         if len(et) == 0:
@@ -806,6 +807,45 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(self.frame + np.repeat(ahead, lengths) < self.row_len)
             if not len(self.sample_rows):
                 raise EmptySplit(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
+
+    def _split_rows(self, et, split):
+        """The episodes of a split. With $OPI_V2_SO100_HOLDOUT (a json: "uploaders", whole Hub accounts, and
+        "tasks", {source: [instructions]}) those never train: "train" is without them, "val" is every episode of
+        them, and "val_seen" the packed validation episodes of the others (sets the run trains on)."""
+        same = pc.equal(et["split"], "val" if split == "val_seen" else split)
+        src, self.held = SOURCES[self.source], None
+        if not self.opts.so100_holdout or src.embodiment != "so100":
+            if split == "val_seen":
+                raise ValueError("the split val_seen needs OPI_V2_SO100_HOLDOUT")
+            return et.filter(same)
+        hold = json.loads(Path(self.opts.so100_holdout).read_text())
+        people, tasks = set(hold.get("uploaders", [])), {_task(t) for t in hold.get("tasks", {}).get(self.source, [])}
+        lost = tasks - {_task(t) for t in et["instruction"].to_pylist()}
+        if lost:
+            raise ValueError(f"{self.opts.so100_holdout}: {self.source} has no task {sorted(lost)[0]!r}")
+        self.held = np.array([(src.kind == "community" and st.split("/")[0] in people) or _task(t) in tasks
+                              for st, t in zip(et["set"].to_pylist(), et["instruction"].to_pylist())], bool)
+        keep = self.held if split == "val" else ~self.held & np.asarray(same)
+        print(f"{self.source} ({split}): {int(self.held.sum()):,} of {len(et):,} episodes are held out for testing "
+              f"({Path(self.opts.so100_holdout).name})", flush=True)
+        return et.filter(pa.array(keep, pa.bool_()))
+
+    def _units(self, et, split):
+        """so100_units.py's verdicts ($OPI_V2_SO100_UNITS): the sets whose recorded targets do not follow into the
+        next state (a command and a state in different units, or a target that is no command) leave."""
+        if not self.opts.so100_units or self.info["embodiment"] != "so100":
+            return et
+        from so100_units import load_bad, load_known
+        bad, known = load_bad(self.opts.so100_units), load_known(self.opts.so100_units)
+        keys = et["stats_key"].to_pylist()
+        new = set(keys) - known
+        if new:
+            self.quality_problems.append(f"{self.source}: {len(new)} sets are not in {self.opts.so100_units} (run so100_units.py)")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
+        keep = [k not in bad for k in keys]
+        print(f"{self.source} ({split}): units check leaves out {len(set(keys) & bad)} of {len(set(keys))} sets "
+              f"({len(keep) - sum(keep):,} episodes)", flush=True)
+        return et.filter(pa.array(keep, pa.bool_()))
 
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
@@ -1288,10 +1328,24 @@ def is_multi(fast) -> bool:
     return fast is not None and hasattr(fast, "manifest")
 
 
+class BridgeFast:
+    """v1's Bridge tokenizer for every robot of v1's 7 action numbers (OPI_V2_FAST_BRIDGE=1), for a run that
+    fine-tunes a v1 checkpoint, whose language model knows these codes and no others: the whole 7-number chunk,
+    with 0 in the slots the robot does not use."""
+
+    def __init__(self, fast):
+        self.fast = fast
+
+    def encode(self, chunk, dim_mask):
+        return self.fast.encode(np.where(dim_mask, np.asarray(chunk), 0.0))
+
+
 def fast_codes(fast, chunk: np.ndarray, robot: str, dim_mask: np.ndarray):
     """FAST codes of one chunk from the refit tokenizer, at the robot's own width (its used slots)
     and the steps given (8, or the source's horizon with OPI_V2_FAST_STEPS=valid), as fast_refit.py
     fits them; None if there is no refit tokenizer or it does not know the robot."""
+    if isinstance(fast, BridgeFast):
+        return fast.encode(chunk, dim_mask) if np.asarray(chunk).shape == (CHUNK, 7) else None
     if not is_multi(fast) or robot not in fast.manifest.get("robots", {}):
         return None
     return fast.encode(np.asarray(chunk)[:, dim_mask], robot)
@@ -1356,7 +1410,7 @@ class V2Source:
             if frames.wrist_image(k).shape != frames.image(k).shape:
                 raise ValueError(f"{frames.dir}: wrist frames are {frames.wrist_image(k).shape}, the main frames "
                                  f"{frames.image(k).shape}: pack the wrist sidecar at the main frame's size")
-        self.fast = fast if is_multi(fast) else None
+        self.fast = fast if is_multi(fast) else BridgeFast(fast) if fast is not None and frames.opts.fast_bridge else None
         self.rows = frames.sample_rows
         self.latent_info, self.latent_src = None, None
         if latent_stats and video == "frames":
@@ -1636,7 +1690,9 @@ class V2Mix:
             if not man.get("all_pass", False):
                 problems.append(f"tokenizers.json says all_pass false (failing: {', '.join(bad) or '?'})")
         else:
-            lines.append("FAST: v1's Bridge tokenizer (not a fast_refit.py folder): only Bridge gets codes")
+            shared = any(isinstance(getattr(s, "fast", None), BridgeFast) for s in self.sets)
+            lines.append("FAST: v1's Bridge tokenizer (not a fast_refit.py folder): " + (
+                "it encodes every robot of 7 numbers (OPI_V2_FAST_BRIDGE)" if shared else "only Bridge gets codes"))
         for name, src in zip(self.names, self.sets):
             share = f"{100 * self.share[name]:.1f}% of draws"
             if hasattr(getattr(src, "base", src), "fast_coverage"):       # a ReasonView: as its base
@@ -1645,7 +1701,7 @@ class V2Mix:
                 if src.f.role == VIDEO_ONLY:
                     lines.append(f"FAST coverage {name} ({share}, video only): no actions, no codes")
                     continue
-                unknown = [t for t in c["tags"] if not multi or t not in fast.manifest.get("robots", {})]
+                unknown = [] if isinstance(src.fast, BridgeFast) else [t for t in c["tags"] if not multi or t not in fast.manifest.get("robots", {})]
                 lines.append(f"FAST coverage {name} ({share}, {'bc' if c['bc'] else 'value only'}): tags "
                              f"{', '.join(c['tags'])}; {100 * c['share']:.1f}% of {c['n']} sampled chunks get codes"
                              + (f" (mean {c['codes_mean']:.1f})" if c["share"] else "")

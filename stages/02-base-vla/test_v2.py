@@ -2582,7 +2582,7 @@ def test_wrist_views():
     raws = [with_wrist(src.get(i), i, k % 3 != 1) for k, i in enumerate(idx)]
     res = W.view_report(m, p, S_WRIST, raws, steps=3)
     keys = {"n", "n_wrist", "swap_norm_mae", "instr_swap_mae", "instr_swap_step0_mae", "instr_swap_val_mae",
-            "wrist_on_val_mae", "wrist_off_swap_mae", "wrist_off_swap_step0_mae", "wrist_off_swap_val_mae",
+            "image_swap_mae", "image_swap_step0_mae", "image_swap_val_mae", "wrist_on_val_mae", "wrist_off_swap_mae", "wrist_off_swap_step0_mae", "wrist_off_swap_val_mae",
             "wrist_swap_swap_mae", "wrist_swap_swap_step0_mae", "wrist_swap_swap_val_mae"}
     assert set(res) == keys, set(res) ^ keys
     assert res["n"] == 7 and res["n_wrist"] == 5

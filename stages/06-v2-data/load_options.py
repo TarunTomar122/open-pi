@@ -37,6 +37,12 @@ LoadOptions() itself, without from_env, has everything off.
                                 fit the video are left out, loose ones get half the draws, and a set
                                 whose default text ("grasp a lego block ...") fits is no longer dropped
                                 for it. Without it the loader warns on so100_v1 and _v2
+  OPI_V2_SO100_UNITS=<json>     so100_units.py's verdicts: SO-100 sets whose targets do not follow into the next
+                                state are left out
+  OPI_V2_SO100_HOLDOUT=<json>   whole uploaders and tasks kept out of training; validation is then exactly those
+                                (so100_holdout.json here)
+  OPI_V2_FAST_BRIDGE=1          v1's Bridge FAST tokenizer also encodes the other 7-number robots (to fine-tune a
+                                v1 checkpoint)
   OPI_V2_RESEARCH_UNFILTERED=1  research only: train.py starts although a quality filter is off or missing
   OPI_V2_UNLABELLED=<0 ... 1>   the share of the rows drawn from episodes the store marks has_subtasks =
                                 false (yam_abc: nobody marked their mistakes); 0 leaves them out, the
@@ -99,6 +105,9 @@ class LoadOptions:
     video_past_end: str = "keep"          # keep | drop
     future_images: bool = False
     so100_sets: str = ""                  # so100_sets.py rules: "ivy" (the file in this folder) or a path
+    fast_bridge: bool = False             # v1's Bridge tokenizer gives codes on every 7-slot robot too
+    so100_units: str = ""                 # so100_units.py verdict file: sets whose targets do not follow the state leave
+    so100_holdout: str = ""               # json of whole uploaders and ArmnetBench tasks kept out of training
     unlabelled: float = 1.0               # share of rows drawn of episodes without subtask labels (has_subtasks)
 
     @classmethod
@@ -130,7 +139,8 @@ class LoadOptions:
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
-                   unlabelled=unlabelled)
+                   unlabelled=unlabelled, fast_bridge=_on("OPI_V2_FAST_BRIDGE"), so100_units=_path("OPI_V2_SO100_UNITS", ""),
+                   so100_holdout=_path("OPI_V2_SO100_HOLDOUT", ""))
 
     def resolved(self, store_root) -> "LoadOptions":
         """The same options with "auto" paths replaced by the default places under the data root of

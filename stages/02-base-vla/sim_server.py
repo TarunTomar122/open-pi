@@ -501,11 +501,13 @@ def make_handler(policy: Policy):
                 n = int(self.headers.get("Content-Length", 0))
                 z = np.load(io.BytesIO(self.rfile.read(n)), allow_pickle=False)
                 if policy.v2 is not None:
-                    if "past_images" not in z:
+                    no_past = not policy.vla.v2.history          # trained on the current frame alone: none to send
+                    if "past_images" not in z and not no_past:
                         raise ValueError("a run-v2 checkpoint needs past_images and past_valid (sim_client.py sends "
                                          "them when /info has v2)")
-                    out = policy.act_v2(z["image"], z["state"], str(z["instruction"]), z["noise"], z["past_images"],
-                                        z["past_valid"], str(z["episode"]) if "episode" in z else "",
+                    out = policy.act_v2(z["image"], z["state"], str(z["instruction"]), z["noise"],
+                                        z["past_images"] if "past_images" in z else np.zeros((5, *z["image"].shape), np.uint8),
+                                        z["past_valid"] if "past_valid" in z else np.zeros(5, bool), str(z["episode"]) if "episode" in z else "",
                                         int(z["step"]) if "step" in z else 0,
                                         z["wrist_image"] if "wrist_image" in z else None)
                 else:

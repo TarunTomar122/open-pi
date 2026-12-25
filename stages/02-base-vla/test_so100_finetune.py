@@ -1,0 +1,269 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "torch==2.14.1",
+#   "torchvision==0.29.1",
+#   "transformers==4.57.6",
+#   "numpy==2.5.5",
+#   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
+#   "scipy==1.18.1",
+#   "diffusers==0.39.0",
+# ]
+# ///
+"""Tests of the SO-100 fine-tune of a v1 checkpoint (train.py --finetune-from, so100_eval.py and the loader's holdout,
+units check and Bridge FAST codes), on small random models and made-up stores.
+
+  uv run stages/02-base-vla/test_so100_finetune.py [-k name]
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import numpy as np
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "06-v2-data")]
+import vla as V  # noqa: E402
+import v2 as W  # noqa: E402
+import train as T  # noqa: E402
+import smoke_data  # noqa: E402
+
+DATA = V.REPO / "outputs" / "smoke" / "so100-ft-data"
+OUT = V.REPO / "outputs" / "smoke" / "so100-ft"
+TASKS = ["Pick up the red block.", "Put the cup on the plate."]
+ENV = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTHONWARNINGS": "ignore", "OPI_V2_LABELS": "off",
+       "OPI_V2_RESEARCH_UNFILTERED": "1", "PYTHONPATH": str(HERE.parent / "06-v2-data"),
+       **{k: "off" for k in ("OPI_V2_FILTER", "OPI_V2_TRIM", "OPI_V2_IDLE", "OPI_V2_SO100_CALIB", "OPI_V2_SO100_SETS")},
+       "OPI_V2_SO100_RELATIVE": "1", "OPI_V2_FAST_BRIDGE": "1", "OPI_V2_SOURCES": "so100_v1", "OPI_V2_MIX": "so100_v1=1"}
+FT = ["--stage", "2b", "--lm", "qwen3", "--smoke", "--v2-data", "v2_frames:source", "--allow-mix-drift", "--wrist", "1",
+      "--wrist-dropout", "0.15", "--lr-new", "5e-5", "--lr-projector", "1e-5", "--data-root", str(DATA), "--page-out", str(OUT / "page")]
+
+
+def data() -> Path:
+    """The smoke root with one SO-100 store: sets of three people (one held out), a wrist view on most rows, and one set
+    whose targets have nothing to do with its states."""
+    import test_v2_fixes as TF
+    import so100_units as U
+    smoke_data.make_root(DATA)
+    d = DATA / "datasets" / "v2"
+    if not (d / "so100_v1" / "wrist").exists():
+        big = lambda seed: [TF.jpeg(40 + (seed * 37 + r * 11) % 170, 25, seed * 100 + r, size=256) for r in range(30)]
+        g = np.random.default_rng(0)
+        eps = []
+        for k, (who, split) in enumerate([("ann/a", "train")] * 4 + [("ann/a", "val")] + [("bob/b", "train")] * 4
+                                         + [("held/c", "train")] * 3 + [("ann/broken", "train")] * 3):
+            e = TF.episode(30, set_name=who, frames=big(k), text=TASKS[k % 2], split=split)
+            if who == "ann/broken":
+                e["action"] = np.asarray(g.normal(0, 40, e["action"].shape), np.float32)
+            eps.append(e)
+        TF.make_store(d, "so100_v1", eps)
+        TF.make_wrist(d / "so100_v1", {(k, r): (None if r % 7 == 3 else TF.jpeg(60 + (k * 29 + r * 5) % 150, 40, 9000 + k * 100 + r, size=256))
+                                       for k in range(len(eps)) for r in range(30)}, order_seed=1)
+    (DATA / "holdout.json").write_text(json.dumps(dict(uploaders=["held"], tasks={})))
+    (DATA / "units.json").write_text(json.dumps(dict(format=U.FORMAT, sets=U.measure(d / "so100_v1"))))
+    ENV.update(OPI_V2_SO100_HOLDOUT=str(DATA / "holdout.json"), OPI_V2_SO100_UNITS=str(DATA / "units.json"))
+    return d
+
+
+def run(script, args, ok=True):
+    p = subprocess.run([sys.executable, str(HERE / script)] + [str(x) for x in args], cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert (p.returncode == 0) == ok, p.stdout[-3000:] + p.stderr[-5000:]
+    return p.stdout + p.stderr
+
+
+def base_ckpt() -> Path:
+    """A stage-3 checkpoint (video parts, an EMA), with made-up value weights beside it as stage 4 has them."""
+    data()
+    path = OUT / "base" / "stage4.pt"
+    if not path.exists():
+        run("train.py", ["--stage", "2b", "--lm", "qwen3", "--smoke", "--video", "--steps", "4", "--run-id", "ft-base",
+                         "--data-root", DATA, "--page-out", OUT / "page", "--out", OUT / "base"])
+        ck = torch.load(OUT / "base" / "final.pt", weights_only=False)
+        for d in (ck["model"], ck["ema"]):
+            d["value.v_head.weight"] = torch.randn(3, 3)
+        torch.save(ck, path)
+    return path
+
+
+def test_loader():
+    import so100_units as U
+    import v2_frames as F
+    from load_options import LoadOptions
+    d = data()
+    s = json.loads((DATA / "units.json").read_text())["sets"]
+    assert {k for k, v in s.items() if v["verdict"] == "bad"} == {"so100_v1/ann/broken"}, s
+    x = np.cumsum(np.random.default_rng(0).normal(0, 1, (500, 5)), 0)
+    assert U.follow(x + 2, x)["verdict"] == "ok" and U.follow(2 * x, x)["verdict"] == "bad"
+    assert U.follow(x + 100, x)["verdict"] == "bad" and U.follow(x[:10], x[:10])["verdict"] == "bad"
+    kw = dict(so100_holdout=str(DATA / "holdout.json"), so100_units=str(DATA / "units.json"), so100_relative=True, fast_bridge=True)
+    load = lambda split, **k: F.V2Frames("so100_v1", split, root=d, labels="off", options=LoadOptions(**{**kw, **k}))
+    people = lambda f: {k.split("/")[1] for k in f.stats_key.values()}
+    with redirect_stdout(io.StringIO()):
+        tr, va, seen, old = load("train"), load("val"), load("val_seen"), load("val", so100_holdout="")
+    assert people(tr) == {"ann", "bob"} and people(va) == {"held"} and people(seen) == {"ann"} == people(old)
+    assert not set(tr.ep_start) & set(va.ep_start) and len(va.ep_start) == 3 and len(tr.ep_start) == 8
+    assert "so100_v1/ann/broken" not in tr.stats_key.values()
+
+    class Fake:
+        def encode(self, c):
+            assert c.shape == (8, 7) and not c[:, 5].any()
+            return [1, 2, 3]
+    src = F.V2Source(tr, fast=Fake(), wrist=True)
+    assert src.get(0)["codes"] == [1, 2, 3]
+    with redirect_stdout(io.StringIO()):
+        assert F.V2Source(load("train", fast_bridge=False), fast=Fake()).get(0)["codes"] is None
+
+
+def tiny(**kw):
+    a = dict(lm="qwen3", stage="2b", tiny=True, projector="merge", **kw)
+    return V.build_from_args(a)
+
+
+def test_settings():
+    assert W.settings_from_args(dict(stage="2b")) is None and W.settings_from_args(dict(v2_data="bridge", wrist=0)) is None
+    assert W.settings_from_args(dict(wrist=1))["wrist"] == 1 and W.settings_from_args(dict(v2_data="v2_frames:source"))
+    assert tiny().v2 is None and tiny(wrist=1).v2 is not None
+    assert T.slot_list("0-5") == [0, 1, 2, 3, 4, 5] and T.slot_list("0,2-3") == [0, 2, 3] and T.slot_list(None) == []
+    base = ["--stage", "2b", "--smoke"]
+    for bad in (["--reinit-slots", "0-5"], ["--finetune-from", "x", "--init", "y"]):
+        try:
+            with redirect_stdout(io.StringIO()):
+                T.parse_args(base + bad)
+        except SystemExit:
+            continue
+        raise AssertionError(f"accepted {bad}")
+    a = T.parse_args(base + ["--finetune-from", "x", "--lr-projector", "1e-5", "--lr-new", "5e-5", "--freeze-steps", "5", "--ramp-steps", "5"])
+    s = T.Schedule(a)
+    assert s.lr("projector", 4) == 0 and abs(s.lr("projector", 9) - 1e-5) < 1e-12 and s.lr("new", 4) == 5e-5
+    m = tiny(wrist=1)
+    g, _ = T.groups_of(m, True)
+    assert {id(p) for p in g["projector"]} == {id(p) for p in m.projector.parameters()} and not {id(p) for p in g["new"]} & {id(p) for p in g["projector"]}
+    assert {id(p) for ps in g.values() for p in ps} == {id(p) for ps in T.groups_of(m)[0].values() for p in ps}
+
+
+def test_load_and_reinit():
+    path = base_ckpt()
+    ck = torch.load(path, weights_only=False)
+    a = T.parse_args(["--finetune-from", str(path)] + FT)
+    m = V.build("qwen3", "2b", weights="random", tiny=True, seed=3, v2=T.v2_settings(a), projector="merge")
+    said = T.load_finetune(m, a)
+    assert "EMA" in said and "step 4" in said, said
+    sd = m.state_dict()
+    assert not [k for k in sd if k.startswith(("video.", "value."))]
+    for k, v in sd.items():
+        if k != "v2.word_rms":
+            assert torch.equal(v, ck["ema"].get(k, ck["model"][k]).to(v.dtype)), k
+    assert float(sd["v2.word_rms"]) != 1.0
+    before = {k: v.clone() for k, v in sd.items()}
+    T.reinit_slots(m, [0, 1, 2, 3, 4, 5], 0)
+    after = m.state_dict()
+    changed = {k for k in after if not torch.equal(before[k], after[k])}
+    assert changed == {"expert.action_in.weight", "expert.state_in.weight", "state_lm.weight", "expert.action_out.weight",
+                       "expert.action_out.bias", "vit_head.mlp.2.weight", "vit_head.mlp.2.bias"}, changed
+    for k in ("expert.action_in.weight", "expert.state_in.weight", "state_lm.weight"):
+        assert torch.equal(before[k][:, 6], after[k][:, 6]) and not (before[k][:, :6] == after[k][:, :6]).any()
+    assert torch.equal(before["expert.action_out.weight"][6], after["expert.action_out.weight"][6])
+    rows = [t * 7 + 6 for t in range(8)]
+    assert torch.equal(before["vit_head.mlp.2.weight"][rows], after["vit_head.mlp.2.weight"][rows])
+    out = run("train.py", ["--finetune-from", path, "--projector", "patch", "--run-id", "ft-bad", "--out", OUT / "bad"] + FT, ok=False)
+    assert "was made with projector merge" in out, out[-500:]
+
+
+def test_insulate():
+    """--insulate 0: the flow loss reaches the LM and the vision encoder, with the same gradient whether or not the layers are
+    recomputed and packed; with 1 it reaches neither."""
+    import batches as B
+    import v2_frames as F
+    from load_options import LoadOptions
+    d = data()
+    with redirect_stdout(io.StringIO()):
+        src = F.V2Source(F.V2Frames("so100_v1", "train", root=d, labels="off", options=LoadOptions(so100_relative=True)), wrist=True)
+    s = W.settings_from_args(dict(wrist=1))
+    p = B.make_prompter("qwen3", 64)
+    b = W.collate([W.v2_example(p, src.get(i), s, None) for i in (0, 3, 40, 77)])
+    got = {}
+    for name, ins, ckpt, pack in (("on", 1, 0, 0), ("off", 0, 0, 0), ("off, recomputed", 0, 1, 0), ("off, recomputed, packed", 0, 1, 1),
+                                  ("on, recomputed, packed", 1, 1, 1)):
+        torch.manual_seed(0)
+        m = tiny(wrist=1).train()
+        if ckpt:
+            V.enable_checkpointing(m)
+        t = W.Trainer(m, s, insulate=bool(ins))
+        o = t.robot_loss(dict(b, **V.host_parts(b)) if pack else b, torch.Generator().manual_seed(1), 0)
+        o["flow_sum"].backward()
+        got[name] = {k: v.grad.clone() for k, v in m.named_parameters() if v.grad is not None and v.grad.abs().sum() > 0}
+    lm = lambda g: [k for k in g if k.startswith(("lm.", "vision.", "projector.", "state_lm."))]
+    assert not lm(got["on"]) and not lm(got["on, recomputed, packed"])
+    assert len(lm(got["off"])) > 10 and any(k.startswith("vision.") for k in got["off"])
+    for name in ("off, recomputed", "off, recomputed, packed"):
+        assert set(got[name]) == set(got["off"])
+        for k, v in got["off"].items():
+            assert torch.allclose(v, got[name][k], atol=1e-4 * float(v.abs().max()) + 1e-7, rtol=2e-3), (name, k)
+    return f"{len(lm(got['off']))} LM and vision tensors get the flow gradient"
+
+
+def test_run_eval_serve():
+    """The whole path: fine-tune, stop and resume, test on held-out people, serve in the robot's own units."""
+    path = base_ckpt()
+    for r in ("a", "b"):
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(OUT / "page" / "runs" / f"ft-{r}", ignore_errors=True)
+    args = ["--finetune-from", path, "--reinit-slots", "0-5", "--steps", "6", "--val-every", "3", "--pack", "1", "--decay-frac", "0.3"] + FT
+    log = run("train.py", args + ["--run-id", "ft-a", "--out", OUT / "a"])
+    assert "v1's Bridge tokenizer" in log and "every robot of 7 numbers" in log and "image_swap_mae" in log, log[-3000:]
+    run("train.py", args + ["--run-id", "ft-b", "--out", OUT / "b", "--stop-at", "3"])
+    assert "resumed from step 3" in run("train.py", args + ["--run-id", "ft-b", "--out", OUT / "b"])
+    a, b = (torch.load(OUT / r / "final.pt", weights_only=False) for r in "ab")
+    assert all(torch.equal(v, b["model"][k]) for k, v in a["model"].items())
+    assert a["args"]["loader_env"]["OPI_V2_SO100_RELATIVE"] == "1" and a["args"]["loader_env"]["OPI_V2_SO100_UNITS"] == "units.json"
+    said = run("train.py", args + ["--run-id", "ft-b", "--out", OUT / "b", "--insulate", "0", "--steps", "8"], ok=False)
+    assert "insulate" in said, said[-500:]
+    out = run("so100_eval.py", ["--ckpt", OUT / "a" / "final.pt", "--out", OUT / "a" / "eval.json", "--data-root", DATA,
+                                "--per-group", "16", "--swaps", "8", "--steps", "3", "--batch", "4"])
+    r = json.loads((OUT / "a" / "eval.json").read_text())
+    h = r["heldout"]
+    assert list(h["per_group"]) == ["held"] and h["frames"] == 16 and set(r["seen"]["per_group"]) == {"ann"}, r
+    assert {"instr_swap_mae", "image_swap_mae", "wrist_off_swap_mae", "wrist_swap_swap_mae"} <= set(h["swaps"]), h["swaps"]
+    assert h["still_mae"] > 0 and h["degrees"]["still_mean"] > 0 and "arm error" in out
+    # hold still, by hand on one frame
+    import v2_frames as F
+    from load_options import LoadOptions
+    import sim_server as SS
+    with redirect_stdout(io.StringIO()):
+        f = F.V2Frames("so100_v1", "val", root=DATA / "datasets" / "v2", labels="off",
+                       options=LoadOptions(so100_relative=True, so100_holdout=str(DATA / "holdout.json")))
+        nm = SS.RobotNorm(DATA / "datasets" / "v2" / "so100_v1", "so100_v1/held/c", relative=True, calib="off")
+    st = f.state[5]
+    chunk = f.norm_of[int(f.ep[5])].action(np.repeat(st[None], 8, 0), st)
+    assert np.allclose(nm.action_inverse(chunk, st)[:, :5], st[:5], atol=1e-2) and np.allclose(nm.state7(st), f.norm_of[int(f.ep[5])].state(st))
+    return log[-400:].splitlines()[-1]
+
+
+def main():
+    only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else None
+    failed = 0
+    for n, f in [(n, f) for n, f in globals().items() if n.startswith("test_") and (only is None or only in n)]:
+        t = time.time()
+        try:
+            r = f()
+            print(f"PASS  {n}  ({time.time() - t:.1f} s){'  ' + str(r) if r else ''}", flush=True)
+        except Exception:
+            failed += 1
+            print(f"FAIL  {n}", flush=True)
+            traceback.print_exc()
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

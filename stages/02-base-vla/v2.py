@@ -72,11 +72,12 @@ REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (archite
 # ---------- Settings ----------
 def settings_from_args(a) -> dict | None:
     """The V2Parts and sequence settings from train.py's arguments (or a checkpoint's "args"), or
-    None for a v1 run (every v2 flag off)."""
+    None for a v1 run (every v2 flag off, no wrist camera, Bridge alone)."""
     a = a if isinstance(a, dict) else vars(a)
-    keys = ("history", "reasoning", "value", "quality")
-    if not any(a.get(k) for k in keys) and int(a.get("act_dim") or V.ACT_DIM) == V.ACT_DIM:
-        return None
+    keys = ("history", "reasoning", "value", "quality", "wrist")
+    if (not any(a.get(k) for k in keys) and int(a.get("act_dim") or V.ACT_DIM) == V.ACT_DIM
+            and (a.get("v2_data") or "bridge") == "bridge"):
+        return None        # a wrist view or another robot's loader needs v2's sequences, also at v1's size
     act = int(a.get("act_dim") or V.ACT_DIM)
     return dict(history=int(a.get("history") or 0), history_tokens=int(a.get("history_tokens") or HISTORY_TOKENS),
                 history_grad=bool(a.get("history_grad")), history_dropout=float(a.get("history_dropout", 0.2)),
@@ -1631,11 +1632,12 @@ class Trainer:
     """train.py's hooks for v2: the robot loss with every v2 term, the slow value copy, the
     advantage buffer and the quality draws, and their checkpoint state."""
 
-    def __init__(self, vla, s, seed=0, quality_start=1000, ema_decay=0.999, p_zero=0.25, gather=None):
+    def __init__(self, vla, s, seed=0, quality_start=1000, ema_decay=0.999, p_zero=0.25, gather=None, insulate=True):
         """gather (several GPUs): a function that takes this rank's object and returns every rank's,
         in rank order. The outcome counts and the advantage buffer are then fed with the samples of
         every rank, so they are the same on every rank, as with one GPU and the whole batch."""
         self.vla, self.s = vla, s
+        self.insulate = bool(insulate)     # train.py --insulate 0: the flow loss also trains the LM and the vision encoder
         self.gather = gather
         self.ema = ValueEma(vla.v2.value) if vla.v2.value is not None else None
         self.buffer = AdvantageBuffer()
@@ -1704,7 +1706,8 @@ class Trainer:
             q = torch.zeros(Bn) if q is None else q
             emb = with_quality(vla, emb, b["kind"], q)
             out["q_sum"] = float(q.sum())
-        out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher, vit_text=vit_text))
+        out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher, insulate=self.insulate,
+                                vit_text=vit_text))
         out.pop("h_state", None)
         return out
 
@@ -1714,7 +1717,7 @@ class Trainer:
         vla = self.vla
         feats, img = image_tokens(vla, b, train_vision)
         q = torch.zeros(b["ids"].shape[0]) if vla.v2.quality is not None else None
-        out = policy_terms(vla, b, lm_inputs(vla, b, img, q), feats, generator, vit, vit_text=vit_text)
+        out = policy_terms(vla, b, lm_inputs(vla, b, img, q), feats, generator, vit, insulate=self.insulate, vit_text=vit_text)
         out.pop("h_state", None)
         return out
 
@@ -2049,6 +2052,7 @@ def view_report(vla, p, s, raws, steps=10, seed=0):
     of train.py's SwapCheck.) Every held-out sample is sampled with the same starting noise:
       normal       as recorded (its wrist view if it has one)
       instr        with the instruction of another sample whose instruction differs
+      image        with the external frame of a sample from another episode (its wrist view stays its own)
     and the samples with a wrist view (s["wrist"] on) also
       wrist_on     as recorded
       wrist_off    without the wrist block
@@ -2092,6 +2096,12 @@ def view_report(vla, p, s, raws, steps=10, seed=0):
         alt = sample([dict(r, instruction=raws[j]["instruction"]) for r, j in zip(raws, oi)], allr)
         out.update(instr_swap_mae=mae(pred, alt, allr), instr_swap_step0_mae=mae(pred, alt, allr, True),
                    instr_swap_val_mae=mae(alt, true, allr))
+    eps = [str((r.get("value") or {}).get("episode", r.get("episode", k))) for k, r in enumerate(raws)]
+    oe = _other(eps) if n >= 2 else None
+    if oe is not None:
+        alt = sample([dict(r, image=raws[j]["image"]) for r, j in zip(raws, oe)], allr)
+        out.update(image_swap_mae=mae(pred, alt, allr), image_swap_step0_mae=mae(pred, alt, allr, True),
+                   image_swap_val_mae=mae(alt, true, allr))
     wr = [i for i, r in enumerate(raws) if s.get("wrist") and r.get("has_wrist")]
     out["n_wrist"] = len(wr)
     if wr:

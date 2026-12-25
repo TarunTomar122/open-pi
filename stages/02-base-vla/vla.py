@@ -1499,9 +1499,8 @@ def build_from_args(a, stage=None, tiny=None, **kw):
     a = a if isinstance(a, dict) else vars(a)
     stage = stage or a["stage"]
     v2 = None
-    if stage == "2b" and (any(a.get(k) for k in ("history", "reasoning", "value", "quality"))
-                          or int(a.get("act_dim") or ACT_DIM) != ACT_DIM):
-        import v2 as W                           # a run-v2 checkpoint also holds the v2 parts
+    if stage == "2b":
+        import v2 as W                           # a run-v2 checkpoint also holds the v2 parts (None for a v1 one)
         v2 = W.settings_from_args(a)
     kw.setdefault("weights", "random")
     kw.setdefault("expert", expert_settings(a))

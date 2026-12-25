@@ -1,0 +1,5 @@
+{
+ "what": "SO-100 and SO-101 data kept out of training: 12 Hub accounts, drawn at random (numpy seed 20261225) from the 102 with 0.3 to 1.6 filtered hours, and 2 ArmnetBench tasks. Read by OPI_V2_SO100_HOLDOUT.",
+ "uploaders": ["liyitenga", "zaringleb", "baptiste-04", "sattgle", "siqiLi", "pbvr", "EverNorif", "love3165303", "yuz1wan", "vladfatu", "gribok201", "masato-ka"],
+ "tasks": {"armnetbench": ["insert the colourful ring into the central wooden peg", "put the eye drops on the shelf"]}
+}
