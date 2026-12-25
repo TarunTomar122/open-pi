@@ -145,14 +145,14 @@ def call(f, args, shape, sizes, recompute=False):
     return COMPILED[f][key](*args)
 
 
-def turn_on_compile():
-    """Compile the two layer functions, each at its first use (about a minute in all; torch keeps the result in
+def turn_on_compile(vision=False):
+    """Compile the two layer functions (vision: and SigLIP's), each at its first use (about a minute in all; torch keeps the result in
     TORCHINDUCTOR_CACHE_DIR, and a later start that finds it there takes seconds)."""
     cfg = torch._dynamo.config
     for name in ("recompile_limit", "cache_size_limit"):       # with and without gradients, each dtype, each part
         if hasattr(cfg, name):
             setattr(cfg, name, max(getattr(cfg, name), 64))
-    for f in (lm_layer, expert_layer):
+    for f in (lm_layer, expert_layer) + ((vision_layer,) if vision else ()):
         COMPILED.setdefault(f, {})
 
 
@@ -198,6 +198,60 @@ def attach(hf):
     for layer in hf.model.layers:
         layer.forward = functools.partial(layer_forward, layer, layer.forward)
     hf.model.forward = functools.partial(model_forward, hf.model, hf.model.forward)
+
+
+# ---------- the vision encoder's layer (SigLIP) ----------
+def vision_layer(x, w, shape):
+    """One SigLIP encoder layer as transformers computes it, as a function of its sixteen weights and biases (under the
+    caller's autocast)."""
+    heads, eps = shape
+    n1, b1, wq, bq, wk, bk, wv, bv, wo, bo, n2, b2, w1, c1, w2, c2 = w
+    h = F.layer_norm(x, (x.shape[-1],), n1, b1, eps)
+    q, k, v = (F.linear(h, a, b).unflatten(-1, (heads, -1)).transpose(1, 2) for a, b in ((wq, bq), (wk, bk), (wv, bv)))
+    x = x + F.linear(F.scaled_dot_product_attention(q, k, v).transpose(1, 2).flatten(2), wo, bo)
+    h = F.layer_norm(x, (x.shape[-1],), n2, b2, eps)
+    return x + F.linear(F.gelu(F.linear(h, w1, c1), approximate="tanh"), w2, c2)
+
+
+def vision_weights(m):
+    s, p = m.self_attn, m.mlp
+    return tuple(t for l in (m.layer_norm1, s.q_proj, s.k_proj, s.v_proj, s.out_proj, m.layer_norm2, p.fc1, p.fc2)
+                 for t in (l.weight, l.bias))
+
+
+def attach_vision(vision):
+    """Gives a transformers SigLIP the compiled layer, taken once turn_on_compile(vision=True) asked for it; every other
+    call is transformers' own. Parameters, names, FSDP's units and checkpoints stay as they are."""
+    enc = vision.vision_model.encoder
+    c = enc.config
+    if c.hidden_act != "gelu_pytorch_tanh" or c.attention_dropout:
+        return False
+
+    def layer_forward(m, old, x, *a, recompute=None, **k):
+        if recompute is None:
+            return old(x, *a, **k)
+        return call(vision_layer, (x, vision_weights(m)), (c.num_attention_heads, c.layer_norm_eps), [(x, 0)], recompute)
+
+    def encoder_forward(m, old, inputs_embeds, attention_mask=None, **k):
+        if vision_layer not in COMPILED or attention_mask is not None:
+            return old(inputs_embeds, attention_mask, **k)
+        from transformers.modeling_outputs import BaseModelOutput
+        x = inputs_embeds
+        for layer in m.layers:
+            ck = layer.training and torch.is_grad_enabled() and getattr(layer, "gradient_checkpointing", False)
+            if ck:           # as in the LM: the checkpoint stands inside the compiled function
+                layer.gradient_checkpointing = False
+            try:
+                x = layer(x, recompute=ck)
+            finally:
+                if ck:
+                    layer.gradient_checkpointing = True
+        return BaseModelOutput(last_hidden_state=x)
+
+    for layer in enc.layers:
+        layer.forward = functools.partial(layer_forward, layer, layer.forward)
+    enc.forward = functools.partial(encoder_forward, enc, enc.forward)
+    return True
 
 
 # ---------- the experts' layer (vla.ExpertLayer) ----------

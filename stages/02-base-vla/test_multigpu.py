@@ -673,6 +673,40 @@ def test_run_and_resume():
                 step1_two=a[1]["loss"], step6_two=a[6]["loss"], ema_info=fa["ema_info"])
 
 
+def test_speed_paths():
+    """The step as the launch runs it, on 2 processes: the quality token off, so the value expert reads the policy's LM pass
+    (v2.Trainer.one_lm_pass) and no advantage is kept, and with --fuse 1 --fuse-vision 1 the compiled layers under FSDP2.
+    Step 1's noise-free losses are the one-process run's; the compiled run's losses are the plain run's at every step; a
+    stop and a resume with the compiled layers give the run without the stop, bit for bit."""
+    ids = ("mg-fast-one", "mg-fast-plain", "mg-fast-fused", "mg-fast-resumed")
+    fresh(*ids)
+    base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "100", "--fail-policy", "none",
+            "--val-every", "2", "--text-ratio", "0.5"]
+    fused = ["--gpus", "2", "--fuse", "1", "--fuse-vision", "1"]
+    run(base + ["--run-id", ids[0]])
+    run(base + ["--run-id", ids[1], "--gpus", "2"])
+    out = run(base + ["--run-id", ids[2], *fused])
+    assert "the experts' layer and SigLIP's layer" in out, out[-2000:]
+    run(base + ["--run-id", ids[3], *fused, "--stop-at", "2"])
+    run(base + ["--run-id", ids[3], *fused])
+    one, plain, fast, again = (metrics(r) for r in ids)
+    for k in ("fast", "vit", "reason", "value", "text"):
+        if k in one[1]["loss"]:
+            assert abs(one[1]["loss"][k] - plain[1]["loss"][k]) <= 2e-4, (k, one[1], plain[1])
+    worst = 0.0
+    for s in range(1, 5):
+        assert fast[s] == again[s], (s, fast[s], again[s])
+        assert set(fast[s]["loss"]) == set(plain[s]["loss"])
+        worst = max(worst, *(abs(fast[s]["loss"][k] - plain[s]["loss"][k]) for k in plain[s]["loss"]))
+    assert worst <= 2e-3, (worst, plain, fast)
+    import compare_ckpts as CC
+    ck = lambda r: OUT / r / "ckpt" / "sharded"
+    assert CC.compare(ck(ids[2]), ck(ids[3]), 2)["same"]
+    v2 = torch.load(ck(ids[2]) / "rank000.pt", weights_only=False)["v2"]
+    assert v2["buffer"] == {}, {k: len(v) for k, v in v2["buffer"].items()}
+    return dict(worst_fused_against_plain=worst, step4=fast[4]["loss"])
+
+
 def _check_final(run):
     """check_final.py passes a good final.pt (against the shards, a copy, the model) and names what is wrong with a bad one."""
     import check_final as C
@@ -761,7 +795,7 @@ def test_overfit():
 
 
 TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
-         test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_video_all,
+         test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
          test_wrist_run, test_latent_fsdp, test_overfit]
 
 

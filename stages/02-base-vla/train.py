@@ -884,6 +884,8 @@ def parse_args(argv=None):
                     "the LM without their padding (fast_lm.py); default 1 under --recipe v2, else 0")
     ap.add_argument("--fuse", type=int, default=None, choices=[0, 1], help="1: the LM's layers without padding and the experts' "
                     "layers as compiled functions (fast_lm.py; the start takes a minute or two longer); default: with --pack on a GPU")
+    ap.add_argument("--fuse-vision", type=int, default=0, choices=[0, 1], help="1: with --fuse, SigLIP's layers compiled as "
+                    "well (1.3%% of a step; the same numbers up to bf16 rounding)")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
@@ -1666,8 +1668,10 @@ def train(a, dist):
     vids = value_ids(vla) if a.stage == "2b" else set()
     if a.pack and (a.fuse if a.fuse is not None else device == "cuda"):
         import fast_lm
-        fast_lm.turn_on_compile()
-        print("compiled: the LM's layer and the experts' layer (fast_lm.py)", flush=True)
+        eyes = bool(a.fuse_vision) and fast_lm.attach_vision(vla.vision)
+        fast_lm.turn_on_compile(vision=eyes)
+        print(f"compiled: the LM's layer{', ' if eyes else ' and '}the experts' layer{' and SigLIP' + chr(39) + 's layer' if eyes else ''} "
+              "(fast_lm.py)", flush=True)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.

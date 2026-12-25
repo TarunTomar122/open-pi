@@ -3725,6 +3725,50 @@ def test_packed_lm():
     return dict(tokens=f"{real.numel()} -> {f.T}", worst_loss=worst, worst_grad=diff)
 
 
+def test_compiled_vision():
+    """SigLIP's layer as one compiled function (fast_lm.vision_layer): the features and every gradient are transformers'
+    own up to rounding, with and without recomputation, for several numbers of pictures, in float32 and bf16 autocast;
+    without turn_on_compile(vision=True) the call is transformers' own, bit for bit."""
+    import contextlib
+    import fast_lm as FL
+    m = build(S_ALL)
+    vis = m.vision.train()
+    names = set(vis.state_dict())
+    px = torch.randn(5, 3, 256, 256, generator=torch.Generator().manual_seed(0))
+
+    def go(n, amp, ck):
+        for layer in vis.vision_model.encoder.layers:
+            layer.gradient_checkpointing = ck
+        vis.zero_grad(set_to_none=True)
+        with torch.autocast("cpu", torch.bfloat16) if amp else contextlib.nullcontext():
+            h = vis(pixel_values=px[:n]).last_hidden_state
+            (h.float() ** 2).sum().backward()
+        with torch.no_grad():
+            h2 = vis(pixel_values=px[:n]).last_hidden_state
+        return [h.detach().float(), h2.float()] + [p.grad.clone() for p in vis.parameters() if p.grad is not None]
+    cases = [(n, amp, ck) for n in (5, 2, 1) for amp in (False, True) for ck in (True, False)]
+    V.enable_checkpointing(m)
+    want = [go(*c) for c in cases]
+    assert FL.attach_vision(vis) and set(vis.state_dict()) == names
+    same = [go(*c) for c in cases[:2]]
+    assert all(torch.equal(x, y) for a, b in zip(same, want) for x, y in zip(a, b))
+    try:
+        FL.turn_on_compile(vision=True)
+        got = [go(*c) for c in cases]
+        assert len(FL.COMPILED[FL.vision_layer]) == 2
+    finally:
+        FL.COMPILED.clear()
+    worst = [0.0, 0.0]
+    for (n, amp, ck), a, b in zip(cases, got, want):
+        assert len(a) == len(b) > 30
+        top = max(float(x.abs().max()) for x in b[2:])
+        off = max([float((x - y).abs().max() / y.abs().max()) for x, y in zip(a[:2], b[:2])]
+                  + [float((x - y).abs().max()) / top for x, y in zip(a[2:], b[2:])])
+        worst[amp] = max(worst[amp], off)
+    assert worst[0] < 1e-5 and worst[1] < 2e-2, worst      # bf16 has 8 bits: 0.4% a number
+    return dict(worst_fp32=worst[0], worst_bf16=worst[1])
+
+
 def test_logits_in_place():
     """LanguageModel.logits writes the markers' columns in place and skips the division by 1: the same logits, losses and
     gradients (of h and of the markers) bit for bit as the copy it made before, in float32 and under bf16 autocast."""
@@ -4501,7 +4545,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
-         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
+         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
