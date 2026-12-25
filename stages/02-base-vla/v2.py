@@ -111,8 +111,7 @@ NEG_MIN = 0.25           # a perturbed chunk moves at least this far per valid s
 def upgrade_settings(a: dict) -> dict:
     out = {k: float(a.get(k) or 0.0) for k in UPGRADES_OLD}
     out["action_noise"] = float(a.get("action_noise") or NEG_STD)
-    # where the loader clips the scaled arm actions: perturbed copies stay inside it (perturb_actions). TODO(action_clip):
-    # 1 until train.py has --action-clip, whose value then arrives here with the other arguments
+    # where the loader clips the scaled arm actions (train.py --action-clip): perturbed copies stay inside it (perturb_actions)
     out["action_clip"] = float(a.get("action_clip") or 1.0)
     for k in UPGRADES_OLD:
         if not 0.0 <= out[k] < 1.0:
