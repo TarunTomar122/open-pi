@@ -456,7 +456,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 4 is training: it continues Stage 3 and adds reasoning and a value expert to the same model. Stage 2b (acting only) trains on beside it, since 25 December on the university cluster's H200, about twice as fast as before. Stage 3 (video) stopped at step 21,200 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
+    "now": "Stage 4 is training: it continues Stage 3 and adds reasoning and a value expert to the same model. Stage 2b (acting only) trains on beside it, since 25 December on a faster university GPU, about twice as fast as before. Stage 3 (video) stopped at step 21,200 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
     "open": "4",
     "lanes": [
       {
@@ -512,7 +512,7 @@
             "sub": "flow + FAST, KI · 5k → eval → 30k",
             "detail": {
               "title": "Stage 2b · the joint VLA run",
-              "when": "from 22 Dec · 5k → ~30k steps · on the cluster's H200 since 25 Dec",
+              "when": "from 22 Dec · 5k → ~30k steps · on a faster university GPU since 25 Dec",
               "from": "The 2a checkpoint, which passed its gate. It can answer questions about Bridge scenes but has never output an action.",
               "want": "To teach it to turn a camera image and an instruction into arm moves on Bridge. At 5k steps we get its first simulator score and check that its actions change when we swap the instruction. If both look right, we train on to about 30k. Knowledge insulation is meant to protect what 2a learned; the image-text validation loss tells us if it does.",
               "specs": [
@@ -530,7 +530,7 @@
                 ],
                 [
                   "batch",
-                  "256 (micro-batch 128 on the H200; 64 on the A100 before)"
+                  "256 (micro-batch 128 now; 64 on the A100 before)"
                 ],
                 [
                   "eval",
