@@ -36,7 +36,7 @@ BASE = f"{DATA}/open-pi-data"                 # the sets the stage-3 app and the
 GATES = f"{BASE}/v2-gates"                    # what this app adds: the pulled stores and the results
 ROOT = "/opi/data"                            # a container's data root: links into the volume
 OWNER = "tarat122"
-FAST = "v2-scale10-v1024-hands"               # the fit with the tracked hands; v2-scale10-v1024 is the one before them
+FAST = "v2-scale10-v1024-split-clip2"         # the refit of 25 Dec: split tags, valid FAST steps, action clip 2, BC-Z converted; v2-scale10-v1024-hands is the one before
 BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the precomputed codes (--v2-data bridge and v1)
 # The launch's loader settings (V2.md, section 6b): a robot tag per source, and FAST codes over a source's valid steps only.
 # Fractal's chunk is 5 steps of real motion; coded at 8, steps 6 to 8 were copies of step 5 and hid gripper switches.
