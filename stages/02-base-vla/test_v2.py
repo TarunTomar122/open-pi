@@ -28,6 +28,8 @@ Run from the repo root:
 
 Tests:
   end of episode  a chunk of movement deltas holds still past the episode's end, in the FAST codes too
+  marker rows     (4B) no special token our text uses shares its word vector with another token, input or
+                  output; their own rows train, resume and pass from 2a to 2b, on 1 process and on 2
   v1 unchanged    train.py --smoke for 2a, 2b and 2b --video, from the committed code (git HEAD) and
                   from the working tree: every logged loss and every final weight is bit-identical
   history         the time embedding is 0 at 0 s; a sample with no past frame gives the same sequence
@@ -4229,6 +4231,164 @@ def test_turn_boost_run():
     return dict(line=line(out))
 
 
+# ---------- the marker tokens' own rows (V2.md, section 6b) ----------
+def _real_4b_table():
+    """Qwen3-4B-Base's word table from the local Hugging Face cache, or from the safetensors file that
+    $OPI_4B_TABLE names; None if neither is here (nothing is downloaded)."""
+    from huggingface_hub import try_to_load_from_cache
+    from safetensors import safe_open
+    from common import REVISIONS
+    key, repo = "model.embed_tokens.weight", V.LMS["qwen3-4b"]["repo"]
+    path = os.environ.get("OPI_4B_TABLE")
+    if not path:
+        cached = lambda f: try_to_load_from_cache(repo, f, revision=REVISIONS[repo])
+        index = cached("model.safetensors.index.json")
+        path = cached(json.loads(Path(index).read_text())["weight_map"][key]) if isinstance(index, str) else None
+    if not isinstance(path, str):
+        return None
+    with safe_open(path, "pt") as f:
+        return f.get_tensor(key).float()
+
+
+def test_marker_rows():
+    """No special token our v2 text uses shares its word vector with another token, in the input or in the
+    output. (1) The special tokens in real v2 sequences are the ones with rows of their own, by the
+    tokenizer's ids. (2) With a word table as in Qwen3-4B-Base (one row for every never-trained token) and
+    with the real table where it is cached, the pretrained rows collide and the model's do not. (3) A
+    training step moves the markers and not the table. (4) An older checkpoint loads as it was trained."""
+    from batches import text_example
+    p, src, own = prompter(), source(), V.LMS["qwen3-4b"]["own_rows"]
+    assert p.tok.convert_tokens_to_ids(list(own)) == list(own.values())
+    ws, wsrc = dict(S_ALL, wrist=1), WristSource(src)
+    ex = [W.v2_example(p, src.get(i), S_ALL, None, mode=m) for i in (0, 4, 8, 40, 48) for m in ("full", "subtask", "none")]
+    ex += [W.v2_example(p, wsrc.get(i), ws, None, mode="full") for i in (0, 40)]
+    ex.append(text_example(p, [("Where is the cup? Give a box.", "[12, 30, 400, 500]"), ("Point to it.", "(206, 265)")], 200, None))
+    text = {i for e in ex for i, k in zip(e["ids"], e["kind"]) if k == V.KIND_TEXT}
+    special = {i for i in text if i >= V.QWEN_WORDS}
+    assert special == set(own.values()), p.tok.convert_ids_to_tokens(sorted(special))
+    ids = sorted(own.values())
+
+    torch.manual_seed(0)
+    m = V.build("qwen3-4b", "2b", weights="random", tiny=True, seed=0, v2=S_ALL, projector="merge")     # as prompter()
+    m.lm.word_table.requires_grad_(False)
+    with torch.no_grad():
+        m.lm.word_table[V.QWEN_WORDS + 1:] = m.lm.word_table[124].clone()      # <|endoftext|> has a row of its own
+    m.lm.init_markers()
+    bad = V.marker_collisions(m.lm.word_table, ids)
+    assert set(bad) == set(ids) and all(124 in v for v in bad.values()), {k: len(v) for k, v in bad.items()}
+    res = {}
+    everything = torch.arange(m.lm.word_table.shape[0])
+    with torch.no_grad():
+        taught = m.lm.embed(everything[None])[0]                       # the input rows as the LM gets them
+        out_rows = m.lm.logits(torch.eye(m.lm.width)).T * m.lm.logits_scaling      # and the output rows
+    for name, rows in (("input", taught), ("output", out_rows), ("rows()", m.lm.rows())):
+        assert V.marker_collisions(rows, ids) == {}, name
+        assert torch.allclose(rows, m.lm.rows(), atol=1e-6), name
+    keep = torch.ones(len(everything), dtype=torch.bool)
+    keep[ids] = False
+    assert torch.equal(taught[keep], m.lm.word_table[keep]) and torch.equal(out_rows[keep], m.lm.word_table[keep])
+    V.check_markers(m)
+    saved = m.lm.markers.detach().clone()
+    with torch.no_grad():
+        m.lm.markers[2] = m.lm.markers[3]
+    try:
+        V.check_markers(m)
+        raise RuntimeError("two markers with one row were not refused")
+    except SystemExit:
+        pass
+    with torch.no_grad():
+        m.lm.markers.copy_(saved)
+
+    real = _real_4b_table()
+    if real is not None:
+        lm = V.LanguageModel.__new__(V.LanguageModel)
+        torch.nn.Module.__init__(lm)
+        lm.hf = torch.nn.Module()
+        lm.hf.model = torch.nn.Module()
+        lm.hf.model.embed_tokens = torch.nn.Embedding.from_pretrained(real)
+        lm.register_buffer("marker_ids", torch.tensor(list(own.values())), persistent=False)
+        lm.markers = torch.nn.Parameter(torch.zeros(len(own), real.shape[1]))
+        lm.init_markers()
+        assert set(V.marker_collisions(real, ids)) == set(ids)
+        assert V.marker_collisions(lm.rows(), sorted(text)) == {}      # nor any ordinary token of these texts
+        u = torch.nn.functional.normalize(lm.rows(), dim=-1)
+        c = u[ids] @ u.T
+        c[range(len(ids)), ids] = -1
+        res.update(real_table_nearest_cosine=round(float(c.max()), 3), real_norms=[round(float(x), 3) for x in lm.markers.detach().norm(dim=-1)])
+    else:
+        res["real_table"] = "not cached"
+
+    # one training step: the thinking text's loss trains the markers; the table has no gradient
+    import train as T
+    groups, _ = T.groups_of(m)
+    assert any(q is m.lm.markers for q in groups["new"]) and not any(q is m.lm.markers for q in groups["lm"])
+    m.train()
+    b = W.collate([W.v2_example(p, src.get(i), S_ALL, None, mode="full") for i in (0, 8)])
+    before = m.lm.word_table.detach().clone()
+    opt = torch.optim.AdamW([q for q in m.parameters() if q.requires_grad], lr=1e-3, weight_decay=0.0)
+    W.Trainer(m, S_ALL, quality_start=0).robot_loss(b, torch.Generator().manual_seed(1), step=0)["reason_sum"].backward()
+    assert m.lm.word_table.grad is None and bool((m.lm.markers.grad.abs().sum(1) > 0).all())
+    opt.step()
+    assert torch.equal(before, m.lm.word_table) and not (m.lm.markers == saved).all(1).any()
+
+    # a checkpoint from before: the word table's rows, with which it was trained
+    old = {k: v for k, v in m.state_dict().items() if k != V.MARKERS_KEY}
+    assert V.load_weights(m, old) == [V.MARKERS_KEY] and torch.equal(m.lm.rows(), m.lm.word_table)
+    assert V.build(LM, "2b", weights="random", tiny=True).lm.markers is None      # v1's model has none
+    return dict(markers=own, special_tokens_in_text=p.tok.convert_ids_to_tokens(sorted(special)), **res)
+
+
+def test_marker_rows_run():
+    """train.py --smoke --lm qwen3-4b: a stage 2a trains the markers' rows, a 2b takes them from it, and a
+    stop and resume gives the same losses, rows and rows' EMA, on 1 process and on 2 (FSDP2). A 2a
+    checkpoint without them starts the 2b with fresh rows."""
+    page = OUT / "run-page"
+
+    def go(rid, *args, clean=True):
+        if clean:
+            shutil.rmtree(OUT / rid, ignore_errors=True)
+            shutil.rmtree(page / "runs" / rid, ignore_errors=True)
+        return run(["--smoke", "--lm", "qwen3-4b", "--run-id", rid, "--val-every", "3", *args])
+
+    final = lambda rid: torch.load(OUT / rid / "final.pt", weights_only=False)
+    table, key = "lm.hf.model.embed_tokens.weight", V.MARKERS_KEY
+    go("marks-2a", "--stage", "2a", "--steps", "4")
+    a = final("marks-2a")
+    fresh = V.build("qwen3-4b", "2a", weights="random", tiny=True, seed=a["args"]["seed"], projector=a["args"]["projector"])
+    assert torch.equal(a["model"][table], fresh.lm.word_table) and not torch.equal(a["model"][key], fresh.lm.markers)
+    base = ["--stage", "2b", "--recipe", "v2", "--steps", "4", "--quality-start", "2", "--text-ratio", "0.5",
+            "--init", OUT / "marks-2a" / "final.pt"]
+    res = {}
+    for gpus in (1, 2):
+        g = ["--gpus", gpus] if gpus > 1 else []
+        one, two = f"marks-{gpus}-straight", f"marks-{gpus}-resumed"
+        go(one, *base, *g)
+        go(two, *base, *g, "--stop-at", "2")
+        assert "resumed from step 2" in go(two, *base, *g, clean=False)
+        x, y = final(one), final(two)
+        assert metrics(page, one)[4]["loss"] == metrics(page, two)[4]["loss"]
+        for part in ("model", "ema"):
+            assert torch.equal(x[part][key], y[part][key]), (gpus, part)
+        assert torch.equal(x["model"][table], a["model"][table])
+        moved = (x["model"][key] - a["model"][key]).abs().amax(1)
+        assert bool((moved > 0).all()) and float(moved.max()) < 0.01, moved       # from the 2a's rows, by a few small steps
+        assert V.marker_collisions(_rows_of(x["model"]), list(V.LMS["qwen3-4b"]["own_rows"].values())) == {}
+        res[f"moved_{gpus}"] = [round(float(v), 6) for v in moved]
+    del a["model"][key]
+    torch.save(a, OUT / "marks-2a" / "old.pt")
+    go("marks-old", *base[:-1], OUT / "marks-2a" / "old.pt", "--stop-at", "1")
+    ck = torch.load(OUT / "marks-old" / "ckpt" / "latest.pt", weights_only=False)["model"]
+    assert V.marker_collisions(_rows_of(ck), list(V.LMS["qwen3-4b"]["own_rows"].values())) == {}
+    return res
+
+
+def _rows_of(sd):
+    """LanguageModel.rows from a state dict."""
+    t = sd["lm.hf.model.embed_tokens.weight"].clone()
+    t[list(V.LMS["qwen3-4b"]["own_rows"].values())] = sd[V.MARKERS_KEY]
+    return t
+
+
 TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
@@ -4244,7 +4404,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
-         test_v1_unchanged]
+         test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
 
 def main():

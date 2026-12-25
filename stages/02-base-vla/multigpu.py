@@ -14,7 +14,8 @@ What each GPU holds:
   replicated  the small parts (projector, state token, FAST parts, ViT head, video parts, v2's pooling,
               time and quality inputs; about 40M weights at 4B): whole on every GPU, their gradients
               summed once per step.
-  the word table and output head (one tensor) are whole on every GPU and never train.
+  the word table and output head (one tensor) are whole on every GPU and never train (the 4B markers' own
+              rows, LanguageModel.markers, are a replicated part and do).
 Each GPU takes its slice of every step's draws (batches.RankSlice). Losses are sums over a GPU's
 samples divided by the counts of the whole step, and gradients are summed over the GPUs, so a step is
 the one-GPU step on the same draws (up to the flow noise, which each GPU draws from its own stream).

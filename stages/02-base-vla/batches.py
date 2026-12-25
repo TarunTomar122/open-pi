@@ -14,7 +14,8 @@ Image-text example (stages 2a and 2b):
 
 [start] and [end] are <|vision_start|> and <|vision_end|> for Qwen3 (architecture.md, section 1.3)
 and two unused special tokens for Granite, whose tokenizer has no image markers. Both are rows of
-the frozen word table that the text-only LMs never trained. Image tokens always sit at positions
+the frozen word table that the text-only LMs never trained (with Qwen3-4B they have trained rows of
+their own: vla.LMS, own_rows). Image tokens always sit at positions
 1 ... n_image, so they are placed by position, not by a token id. n_image is the model's image
 tokens per frame: 256 with the per-patch projector (vla.N_IMAGE), 64 with v1's 2 x 2 merge
 (vla.N_IMAGE_MERGE); the Prompter carries it. Text is tokenized piece by piece

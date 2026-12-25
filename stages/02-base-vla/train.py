@@ -324,9 +324,9 @@ class Schedule:
 
 
 def groups_of(vla):
-    """Optimiser groups. The word table is in none of them."""
+    """Optimiser groups. The word table is in none of them; the 4B's markers' own rows (a fresh start) are in "new"."""
     parts = vla.parts()
-    new = (parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
+    new = (parts["projector"] + parts.get("markers", []) + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
            + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []))
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
 
@@ -1229,11 +1229,13 @@ def build_model(a, device):
             raise SystemExit("--video-debug-from needs a stage-2b checkpoint of the same language model")
         own = vla.state_dict()
         got = {k: v for k, v in ck["model"].items() if not k.startswith("video.")}
-        wanted = {k for k in own if not k.startswith("video.") and (k in got or k not in V.OPTIONAL_KEYS)}
+        wanted = {k for k in own if not k.startswith("video.") and (k in got or k not in (*V.OPTIONAL_KEYS, V.MARKERS_KEY))}
         if wanted != set(got):
             raise SystemExit(f"--video-debug-from does not match: missing {sorted(wanted - set(got))[:5]}, "
                              f"unexpected {sorted(set(got) - wanted)[:5]}")
         vla.load_state_dict({**own, **got}, strict=True)
+        if V.MARKERS_KEY not in got:
+            vla.lm.init_markers()        # from the loaded word table
         return vla, f"the stage-2b checkpoint {Path(a.video_debug_from).name} (step {ck['step']}); new video parts (a debug run)"
     if a.init in (None, ""):
         raise SystemExit("stage 2b needs --init <stage-2a final.pt> (or --init none for a test)")
@@ -1248,10 +1250,12 @@ def build_model(a, device):
     own = vla.state_dict()
     wanted = {k for k in own if k.startswith(("vision.", "projector.", "lm."))}
     got = {k: v for k, v in ck["model"].items() if k.startswith(("vision.", "projector.", "lm."))}
-    missing, extra = wanted - set(got), set(got) - wanted
+    missing, extra = wanted - set(got) - {V.MARKERS_KEY}, set(got) - wanted
     if missing or extra:
         raise SystemExit(f"--init does not match: missing {sorted(missing)[:5]}, unexpected {sorted(extra)[:5]}")
     vla.load_state_dict({**own, **got}, strict=True)
+    if V.MARKERS_KEY not in got:
+        vla.lm.init_markers()            # a stage 2a from before the markers had their own rows
     torch.manual_seed(a.seed + 1)
     vla.match_input_scale(which=("state", "fast"))   # at the size of the (loaded) word table
     return vla, f"the stage-2a checkpoint (step {ck['step']}); new action expert, state token and FAST parts"
@@ -1547,6 +1551,8 @@ def train(a, dist):
                     m.video.lat_mean.copy_(torch.from_numpy(mean).float())
                     m.video.lat_std.copy_(torch.from_numpy(std).float())
         vla.expert.checkpoint = not a.no_expert_checkpointing
+    if not resume and (full is not None or not dist.on):
+        V.check_markers(full if full is not None else vla)
     counts = V.count_parts(vla)
     if not a.no_checkpointing:
         V.enable_checkpointing(vla)
