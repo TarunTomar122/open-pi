@@ -22,6 +22,7 @@ import collections
 import json
 import os
 import random
+import shutil
 import sys
 from pathlib import Path
 
@@ -169,15 +170,40 @@ def cmd_publish(a):
               f"{len(t):,} keyframes of {len(set(t['episode_index'].to_pylist())):,} chains -> {now}", flush=True)
 
 
+RAW_COLUMNS = ("raw_reply", "think_raw", "motion_raw", "memory_json")      # the model's own words, with the early ends
+
+
+def cmd_export(a):
+    """The public copy of every source's labels, as a data root of its own (<root>/derived/reason-v2-clean): the tables
+    after reason_ends.clean_ends without RAW_COLUMNS, and the chains and keyframes. No replies and no first tables."""
+    from reason_ends import clean_ends
+    src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
+    shutil.rmtree(out, ignore_errors=True)
+    for p in sorted(src.glob("*/label-off/reasoning.parquet")):
+        s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name
+        (dst / "label-off").mkdir(parents=True)
+        t, count = pq.read_table(p), collections.Counter()
+        rows = clean_ends(t.to_pylist(), count)
+        t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
+        t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
+        write_parquet(t, dst / "label-off" / "reasoning.parquet")
+        for f in ("chains.parquet", "chains.json", "keyframes.parquet"):
+            for at in (more_root(a.root) / "derived" / "reason-v2" / s / f, src / s / f):     # the second round's as <name>-more
+                if at.exists():
+                    name = f if at.parent.parent == src else f.replace(".", "-more.")
+                    shutil.copyfile(at, dst / name)
+        print(f"{s}: {len(t):,} keyframes, {count['rows changed']:,} rewritten in {count['episodes changed']:,} of {count['episodes']:,} episodes", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("plan", "publish"))
+    ap.add_argument("command", choices=("plan", "publish", "export"))
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--sources", default=",".join(TARGET_ROWS))
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     a.root = Path(a.root or data_root())
-    dict(plan=cmd_plan, publish=cmd_publish)[a.command](a)
+    dict(plan=cmd_plan, publish=cmd_publish, export=cmd_export)[a.command](a)
 
 
 if __name__ == "__main__":
