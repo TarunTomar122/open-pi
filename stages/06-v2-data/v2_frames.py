@@ -135,17 +135,21 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves the pool out. At 0:
 # roboarena_fail, which roboarena_paired replaces, and sim_practice, left out on merit: the real paired failure
 # sets now cover the value expert, and simulator pictures are a different domain.
+# Trimmed on 25 Dec for 750,000 steps of 256 (V2.md, section 5f): no demonstration source above about 10 passes over its
+# rows, no value-only one above about 12, the large two-arm sets above 1.3. One group-level move, the rest inside groups:
+# WidowX 9.62 -> 6.46 (its 1.27M rows would have come round 15 times), Bimanual 19.23 -> 22.39.
+# armnetbench and armnetbench_fail are one balance domain: scale them together (test_v2.test_armnetbench_balance).
 HUMAN, VALUE_POOL = "Human video", "Value pool"
 MIX_GROUPS = {
-    "Franka": {"droid": 0.1515, "molmoact_household": 0.024, "fmb": 0.0192, "molmoact_tabletop": 0.0072,
-               "hydra": 0.0048, "taco_play": 0.0048},                                           # 21.15
+    "Franka": {"droid": 0.1627, "molmoact_household": 0.0155, "fmb": 0.0192, "molmoact_tabletop": 0.006,
+               "hydra": 0.0048, "taco_play": 0.0033},                                           # 21.15
     "Google": {"fractal": 0.1082, "bc_z": 0.0264},                                              # 13.46
-    "WidowX": {"bridge": 0.0818, "bridge_ivy": 0.0144},                                         # 9.62
-    "SO-100/101": {"so100_v1": 0.0288, "so100_v2": 0.0288, "so100_v3": 0.053, "armnetbench": 0.0048},     # 11.54
-    "Bimanual": {"yam_abc": 0.0721, "fineart": 0.0529, "agibot": 0.0481, "yam_molmoact": 0.0192},     # 19.23
+    "WidowX": {"bridge": 0.0584, "bridge_ivy": 0.0062},                                         # 6.46
+    "SO-100/101": {"so100_v1": 0.0235, "so100_v2": 0.024, "so100_v3": 0.0649, "armnetbench": 0.003},     # 11.54
+    "Bimanual": {"yam_abc": 0.1035, "fineart": 0.057, "agibot": 0.0442, "yam_molmoact": 0.0192},     # 22.39
     HUMAN: {"human1m_real": 0.065, "human1m_studio": 0.035, "egodex": 0.02, "epic_kitchens": 0.02, "holoassist": 0.01},     # 15
-    VALUE_POOL: {"droid_fail": 0.0333, "soar": 0.0292, "roboarena_paired": 0.0125, "robocolosseum_franka": 0.0083,
-                 "robocolosseum_yam": 0.0083, "armnetbench_fail": 0.0084,                       # 10
+    VALUE_POOL: {"droid_fail": 0.0185, "soar": 0.0412, "roboarena_paired": 0.0129, "robocolosseum_franka": 0.0144,
+                 "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055,                       # 10
                  "roboarena_fail": 0.0, "sim_practice": 0.0},
 }
 DEFAULT_MIX = {n: v for group in MIX_GROUPS.values() for n, v in group.items()}

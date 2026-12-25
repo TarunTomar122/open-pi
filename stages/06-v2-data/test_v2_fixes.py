@@ -1350,8 +1350,8 @@ def test_bridge_ivy():
     finally:
         B.pack_episode = keep
     assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
-    # the mix: 1.44 of WidowX's 9.62 points; a mix without it, or a share of 0, gives it no draws
-    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.0962) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.0144
+    # the mix: 0.62 of WidowX's 6.46 points; a mix without it, or a share of 0, gives it no draws
+    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.0646) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.0062
     make_store(v2, "droid", [eef_episode(40)])
     old = os.environ.pop("OPI_V2_MIX", None)
     try:
@@ -1367,13 +1367,13 @@ def test_bridge_ivy():
         if old is not None:
             os.environ["OPI_V2_MIX"] = old
     # a missing source: a loud warning, one line per group saying where its share goes. bridge_ivy and droid are all
-    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 68%
+    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 72%
     text = log.getvalue()
     line = {x.strip().split(":")[0]: x for x in text.splitlines() if x.startswith("  ")}
     assert "sources of the mix are missing under" in text and "sim_practice" not in text.split("missing under")[1].split("!!!")[0]
-    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "19.2% of the draws" in line["Bimanual"]
+    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "22.4% of the draws" in line["Bimanual"]
     assert "fractal (no store)" in line["Google"] and "hydra" in line["Franka"] and line["Franka"].endswith("go to droid")
-    assert abs(m.share["bridge_ivy"] - 0.10 / 0.32) < 0.01 and off.names == env.names == ["droid"], m.share
+    assert abs(m.share["bridge_ivy"] - 0.0646 / 0.2761) < 0.01 and off.names == env.names == ["droid"], m.share
     assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}
 
 
