@@ -396,8 +396,9 @@ class OutcomeBalance:
     domain of its own when `real` is weighted: its store holds as many
     successes as failures, and at a target of 0.5 they stay equal in weight whatever the filters took.
     Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),
-    so SOAR, say, as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
-    its size."""
+    so SOAR, say, as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over the value samples of the whole step (Trainer.balance_step: every
+    micro-batch of every GPU), so the loss keeps its size. Over each micro-batch of 32 on its own, one with a
+    failure was scaled down and one without was scaled up: real failures got 25% of the real weight, not 40%."""
 
     def __init__(self, real=0.0, sim=0.0, decay=0.99):
         self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS})
@@ -415,8 +416,9 @@ class OutcomeBalance:
             c = self.counts[d]
             c[0], c[1] = self.decay * c[0] + f, self.decay * c[1] + n
 
-    def weights(self, domains, success, has):
-        """Per sample: the weight of its outcome in its domain (1 where no target or no value data)."""
+    def weights(self, domains, success, has, scale=None):
+        """Per sample: the weight of its outcome in its domain (1 where no target or no value data), times
+        `scale`; without it, over the mean of these samples."""
         w = np.ones(len(domains), np.float32)
         for i, (d, s, h) in enumerate(zip(domains, success, has)):
             t = self.target.get(d, 0.0)
@@ -432,7 +434,7 @@ class OutcomeBalance:
                 w[i] = 1.0 if s else t * (1 - p) / ((1 - t) * p)
         hm = np.asarray(has, bool)
         if hm.any():
-            w[hm] = w[hm] / w[hm].mean()
+            w[hm] = w[hm] / w[hm].mean() if scale is None else w[hm] * scale
         w[~hm] = 0.0
         return w
 
@@ -1689,6 +1691,25 @@ class Trainer:
         self.balance = OutcomeBalance(s.get("value_fail_share", 0.0), s.get("value_sim_fail_share", 0.0))
         self.qgen = torch.Generator().manual_seed(seed + 11)
         self.quality_start, self.ema_decay, self.p_zero = quality_start, ema_decay, p_zero
+        self.balance_scale = None          # balance_step's, until after_step
+
+    def balance_step(self, batches):
+        """Before a step's first loss, with this rank's micro-batches of it (on the CPU): the outcome counts take in every
+        micro-batch of every rank, and the weights' scale is set so that their mean over all of the step's value
+        samples is 1 (the loss is divided by their number). A robot_loss without it is a step of one micro-batch."""
+        if self.ema is None or not self.balance.active():
+            return
+        mine = []
+        for b in batches:
+            has = b["v_has"].tolist()
+            neg = b["v_neg"].tolist() if "v_neg" in b else [False] * len(has)
+            mine.append((list(b.get("v_domain", [""] * len(has))), b["v_success"].tolist(),
+                         b["v_orig_success"].tolist() if "v_orig_success" in b else b["v_success"].tolist(), has, neg))
+        every = [m for ms in (self.gather(mine) if self.gather else [mine]) for m in ms]
+        for dom, ok, _, has, neg in every:
+            self.balance.update(dom, ok, [h and not n for h, n in zip(has, neg)])
+        w = np.concatenate([self.balance.weights(dom, orig, has, scale=1.0) for dom, _, orig, has, _ in every])
+        self.balance_scale = float(sum(sum(m[3]) for m in every) / max(float(w.sum(dtype=np.float64)), 1e-9))
 
     def to(self, device):
         if self.ema is not None:
@@ -1710,11 +1731,12 @@ class Trainer:
             w = None
             if self.balance.active():
                 dom = b.get("v_domain", [""] * Bn)
-                upd = (list(dom), c["v_success"].tolist(), (has & ~neg).tolist())
-                for d_, s_, g_ in (self.gather(upd) if self.gather else [upd]):
-                    self.balance.update(d_, s_, g_)
+                scale = self.balance_scale
+                if scale is None:                  # no balance_step: this micro-batch (of every rank) is the step
+                    self.balance_step([c])
+                    scale, self.balance_scale = self.balance_scale, None
                 w = self.balance.weights(dom, c["v_orig_success"].tolist() if "v_orig_success" in b else
-                                         c["v_success"].tolist(), has.tolist())
+                                         c["v_success"].tolist(), has.tolist(), scale)
             out.update(value_loss(b, vl, ql, ev, w, pert))
             e_v = expectation(ev)
             adv, e_v = torch.stack([expectation(eq) - e_v, e_v]).cpu().numpy()       # the one wait: q needs the advantages
@@ -1766,6 +1788,7 @@ class Trainer:
         return out
 
     def after_step(self, step):
+        self.balance_scale = None
         if self.ema is not None:
             self.ema.update(self.vla.v2.value, min(self.ema_decay, (1 + step) / (10 + step)))
 

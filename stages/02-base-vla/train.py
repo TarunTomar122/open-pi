@@ -2197,6 +2197,7 @@ def train(a, dist):
                     ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
                 if v2t is not None:
                     sums["instr_dropped"] += n_drop
+                    v2t.balance_step(rb)      # the outcome weights: mean 1 over the whole step, on every GPU
                 for b in rb:
                     n_fast_dropped = int(b["fast_dropped"].sum())
                     if a.pack:      # what the step needs as numbers, taken before the batch leaves the CPU
