@@ -3,63 +3,65 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>open-π1 · the pilot run</title>
-<meta name="description" content="What open-π1 is training right now, its best simulator score, and one table with every stage of the pilot.">
+<title>open-π1 · Live Pilot</title>
+<meta name="description" content="A small open robot model, built from a text-only language model and trained on real kitchen robot demos. See how well it does today and what comes next.">
+<link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/site.css">
-<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=4">
+<link rel="stylesheet" href="assets/css/run.css?v=5">
 </head>
-<body class="runpage">
+<body class="runpage live">
 <main>
 <div class="wrap">
   <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="index.html">about</a><a href="dataset.html">dataset</a></span>
   </nav>
 
-  <header id="overview">
-    <h1 class="title">The pilot run</h1>
-    <p class="lede">We are training a small version of π1 on one robot arm, stage by stage, and testing each stage in a simulator.</p>
+  <header>
+    <h1 class="title">open-<span class="pi">π1</span> · Live Pilot</h1>
+    <p class="lede">A 2.5B robot model built around a 1.7B text-only language model, with no ready-made vision-language model, and trained on about 65 hours of real kitchen robot demos.</p>
+    <!-- The numbers on this page come from progress.json (run_page), filled in by run.js. -->
+    <p id="status" class="status-line" hidden></p>
+    <p id="fallback" class="fine">This page needs JavaScript to show its numbers. They are also in <a href="progress.json">progress.json</a>, as plain text.</p>
   </header>
 
-  <!-- Filled from progress.json (run_page) by run.js. -->
-  <p id="fallback" class="empty">This page needs JavaScript to show its numbers. They are also in <a href="progress.json">progress.json</a>, as plain text.</p>
-
-  <section id="status" class="donebox now" aria-label="Training now" hidden></section>
-  <section id="best" class="donebox best" aria-label="Best simulator score" hidden></section>
-
-  <section id="results" class="part" hidden>
-    <h2>Every stage so far</h2>
-    <div id="table"></div>
-    <p class="fine">Score: tries won on the 4 official SimplerEnv WidowX tasks, with reasoning off unless the column says on. Stages 2b and 3 have no reasoning. One seed is 96 tries and is only good to about ±9 points, so no stage is clearly ahead yet. Action error (in normalised units) and gripper accuracy: 1,446 Bridge frames that training never sees.</p>
+  <section id="hero" class="hero" aria-label="The robot and its best score">
+    <figure id="film">
+      <video muted loop playsinline preload="metadata" width="720" height="720" poster="assets/rollouts/training-clips.jpg" src="assets/rollouts/training-clips.mp4" aria-label="Four short clips of a real robot arm in toy kitchens"></video>
+      <figcaption>Real demos the model learns from, not the model itself. Clips: BridgeData V2.</figcaption>
+    </figure>
+    <div id="best" class="best" hidden></div>
   </section>
 
-  <section id="curves" class="part" hidden>
-    <h2>Training curves</h2>
-    <div id="charts" class="panels"></div>
-    <p class="fine">Measured during training on a different sample of held-out frames, so the numbers differ a little from the table.</p>
+  <section id="progress" class="part">
+    <h2>Progress over time</h2>
+    <p class="sub2">How often the robot finishes its task in SimplerEnv, by training steps.</p>
+    <div id="chart" class="chartbox" hidden></div>
+    <ol class="miles">
+      <li><b>Before moving</b><span>It learned to see: it now finds 69% of the objects we ask for in a picture, up from 2%.</span></li>
+      <li><b>Step 5,000</b><span>It won its first tries, 8 of 96, most of them with the spoon.</span></li>
+      <li><b>Step 20,000</b><span>It won about one try in three, and stacking blocks went from 0 wins to 12.</span></li>
+      <li><b>Step 27,172</b><span>It set our best score so far, though the eggplant is still hard.</span></li>
+    </ol>
   </section>
 
-  <section class="part more">
-    <details id="next" hidden><summary></summary><div class="body"></div></details>
-    <details id="model">
-      <summary>The model we train</summary>
-      <div class="body">
-        <p>About 2.5 billion parameters. SigLIP 2 reads the camera image, Qwen3-1.7B reads the instruction, and an action expert outputs the next 8 moves. Dashed parts only teach during training. The diagram shows Stage 3. Stage 4 also trains the two faded parts, reasoning and the value expert, and Fixed v1 trains reasoning.</p>
-        <a href="assets/architecture-v1.png"><img class="pic" src="assets/architecture-v1.png" alt="Diagram of the pilot model: the camera frame goes through the SigLIP 2 vision encoder and a projector into the Qwen3-1.7B-Base language model with the instruction and arm state; an action expert behind a stop-gradient wall reads every layer and outputs the next 8 moves; from stage 3 on it also predicts future frames. Dashed parts only teach during training." loading="lazy"></a>
-      </div>
-    </details>
+  <section id="next" class="part">
+    <h2>What's next</h2>
+    <ol class="nexts">
+      <li><b class="when">Now</b><div><h3>Finishing the pilot</h3><p>We are making targeted fixes: better wrist turning and cleaner reasoning. Then the model practises in simulation on tasks it has never seen, so it learns from its own mistakes without touching the test tasks.</p></div></li>
+      <li><b class="when">Next</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>We will fine-tune our best pilot on about 220 hours of demos shared by the SO&#8209;100 and SO&#8209;101 community. Then we will release a base model and a LeRobot kit on Hugging Face for these low-cost arms.</p></div></li>
+      <li><b class="when">Then</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 7 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
+    </ol>
   </section>
 
-  <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. The raw training logs are on the <a href="https://github.com/TarunTomar122/open-pi/tree/run-data">run-data branch</a>. <a href="index.html">Back to the open-π1 page</a>.</footer>
+  <footer><a href="https://github.com/TarunTomar122/open-pi">Full logs, tests and code on GitHub →</a></footer>
 </div>
 </main>
 
-<script src="assets/js/charts.js"></script>
-<script src="assets/js/run.js?v=8"></script>
+<script src="assets/js/run.js?v=9"></script>
 </body>
 </html>

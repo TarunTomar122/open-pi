@@ -13,7 +13,7 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 
 "We" means Tarat and Claude, Anthropic's AI model, who build this together. This is not an official project and is not Physical Intelligence's [openpi](https://github.com/Physical-Intelligence/openpi) repository.
 
-**Follow along:** the [project page](https://taruntomar122.github.io/open-pi/) has the plan and progress, and the [run page](https://taruntomar122.github.io/open-pi/run.html) shows live training curves.
+**Follow along:** the [project page](https://taruntomar122.github.io/open-pi/) has the plan and progress, and the [run page](https://taruntomar122.github.io/open-pi/run.html) shows live progress and simulator scores.
 
 ## The idea
 
