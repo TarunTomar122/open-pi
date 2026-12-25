@@ -2366,6 +2366,77 @@ def _policy(path, **kw):
     return SS.Policy(ap.Namespace(**a))
 
 
+def _task_text(plan, ticks, subtask, think, motion, event="- Holding the carrot."):
+    boxes = "\n".join(f"[{'x' if k < ticks else ' '}] {x}" for k, x in enumerate(plan))
+    return (f"<effort>low</effort>\n<think>{think}</think>\n<subtask>{subtask}</subtask>\n<memory>\n<plan>\n{boxes}\n</plan>\n"
+            f"<events>\n{event}\n</events>\n</memory>\n<motion>{motion}</motion>\n")
+
+
+def test_reason_done_guard():
+    """Reasoner: one early "the task is done" is not acted on. It counts at the last step of a plan of several with the
+    others ticked before, or when the task step before said it too. The text the actions read has the open step in its
+    place, with no claim left; act_plan returns the model's own text."""
+    import reason_format as RF
+    three = ["Pick up the carrot.", "Move it over the plate.", "Put the carrot on the plate."]
+    done = lambda plan: _task_text(plan, len(plan), RF.DONE_SUBTASK, "The carrot is on the plate. The task is complete.",
+                                   "Goal: hold position. Stay still.")
+    work = lambda plan, n: _task_text(plan, n, plan[n].lower().rstrip("."), "The gripper is near the carrot.",
+                                      "Goal: reach the carrot. Move left.")
+    # a plan of one step: the first is held back, the second in a row is taken
+    rs = W.Reasoner()
+    assert rs.guard(work(three[2:], 0)) == work(three[2:], 0)          # nothing claimed, nothing changed
+    rs.update(0, "task", work(three[2:], 0))
+    said = rs.reason(8)["guard"](done(three[2:]))
+    assert not rs.over(said) and "put the carrot on the plate" in W._TAG.search(said).group(1) and "[ ] Put" in said, said
+    assert "<motion>Goal: put the carrot on the plate.</motion>" in said and "old position" not in said, said
+    moving = _task_text(three[2:], 1, RF.DONE_SUBTASK, "The task is complete.", "Goal: done. Move up.")
+    assert "Goal: put the carrot on the plate. Move up." in rs.guard(moving), rs.guard(moving)
+    assert W._FIELD.findall(said) and "".join(W._FIELD.findall(said)) == said
+    rs.update(8, "task", done(three[2:]))
+    assert rs.subtask == "put the carrot on the plate" and "[ ] Put" in rs.memory and "[x]" not in rs.memory, rs.memory
+    assert rs.guard(done(three[2:])) == done(three[2:])
+    rs.update(16, "task", done(three[2:]))
+    assert rs.subtask == RF.DONE_SUBTASK and "[x] Put" in rs.memory
+    # not in a row: held back again
+    rs = W.Reasoner()
+    for f, t in ((0, work(three[2:], 0)), (8, done(three[2:])), (16, work(three[2:], 0)), (24, done(three[2:]))):
+        rs.update(f, "task", t)
+    assert rs.subtask == "put the carrot on the plate" and "[x]" not in rs.memory
+    # a plan of three: held back at its first step and at the second, taken at the last
+    for n, taken in ((0, False), (1, False), (2, True)):
+        rs = W.Reasoner()
+        rs.update(0, "task", work(three, n))
+        rs.update(8, "task", done(three))
+        assert (rs.subtask == RF.DONE_SUBTASK) == taken, (n, rs.subtask)
+        assert W._BOX.findall(rs.memory) == [("x" if taken or k < n else " ", x) for k, x in enumerate(three)], (n, rs.memory)
+        assert taken or rs.subtask == three[n].lower().rstrip(".")
+    # the very first call, and text with no plan or cut short: no crash, no claim left
+    for t in (done(three), "<think>The task is complete.</think>", f"<subtask>{RF.DONE_SUBTASK}</subtask>", "", None):
+        rs = W.Reasoner()
+        assert t is None or not rs.over(rs.guard(t)), t
+        rs.update(0, "task", t)
+        assert rs.subtask != RF.DONE_SUBTASK
+    # through act: the actions read the guarded text, the caller gets the model's
+    m = wake(build())
+    src = source()
+    p = prompter()
+    S = dict(m.v2.s)
+    raw = dict(src.get(40), value=None)
+    noise = torch.randn(1, V.CHUNK, 32, generator=torch.Generator().manual_seed(0))
+    text = done(three[2:])
+    old = W.decode
+    W.decode = lambda *a, **k: p.ids(text)
+    try:
+        res = {}
+        for name, g in (("raw", None), ("guard", W.Reasoner().guard), ("own", lambda t: t)):
+            r = dict(role="task", memory_in=None, **({"guard": g} if g else {}))
+            res[name] = W.act(m, p, dict(raw, reason=r), S, mode="on", q=1.0, noise=noise, steps=4)
+    finally:
+        W.decode = old
+    assert res["guard"][1] == res["raw"][1] == text, res["guard"][1]
+    assert torch.equal(res["raw"][0], res["own"][0]) and float((res["raw"][0] - res["guard"][0]).abs().max()) > 1e-5
+
+
 def test_serve_v2():
     """sim_server.py with a run-v2 checkpoint: the sample it builds from the client's frame, past
     frames and raw state is the training sample's (the state as BridgeV2Source normalises it; the
@@ -4488,7 +4559,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
-         test_serve_v2, test_latent_stats_per_source,
+         test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,

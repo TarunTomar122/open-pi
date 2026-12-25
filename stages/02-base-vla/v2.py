@@ -1829,6 +1829,9 @@ def _act_example(vla, p, raw, s, mode, qv, max_new, dev):
         bt = B.to_device(collate([ex]), dev)
         new = decode(vla, p, bt, stop, max_new, qv)
         text = p.tok.decode(new)
+        said = r["guard"](text) if mode == "on" and role == "task" and r.get("guard") else text
+        if said != text:                       # Reasoner.guard: field by field, as training makes the tokens
+            new = [t for part in _FIELD.findall(said) for t in p.ids(part)]
         ex = _append_text(ex, new)
     else:
         ex = v2_example(p, dict(raw, reason=None), s, None, mode="none")
@@ -1932,32 +1935,71 @@ def act_plan(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=4
 
 _TAG = re.compile(r"<subtask>(.*?)</subtask>", re.S)
 _MEM = re.compile(r"(<memory>.*?</memory>)", re.S)
+_THINK = re.compile(r"<think>(.*?)</think>", re.S)
+_MOTION = re.compile(r"<motion>(.*?)</motion>", re.S)
+_BOX = re.compile(r"^\[([x ])\] (.*)$", re.M)
+_FIELD = re.compile(r".*?</(?:effort|think|subtask|memory|motion)>\n?|.+$", re.S)
 
 
 class Reasoner:
     """The reasoning state of one episode at run time (sim_server.py --reasoning on), on P13's
     cadence (reason_format: a task-level step every TASK_EVERY frames, motion steps in between):
     the memory a task step wrote is the next steps' input memory, and its subtask the motion steps'
-    context. Frame numbers are the environment's steps (5 Hz, Bridge's rate)."""
+    context. Frame numbers are the environment's steps (5 Hz, Bridge's rate).
+
+    One early "done" does not end the episode (25 Dec: the model wrote it too soon in 92 of 96 episodes, and the arm
+    stopped). guard: a task step that calls the task over is taken at its word only at the last step of a plan of several,
+    all earlier ones ticked before, or when the task step before it said so too. Otherwise the actions and the memory get
+    the text with the open plan step in place of the claim. act and act_plan call it on what the model wrote (reason()
+    hands it over), before the actions read the text; the text they return is the model's own."""
 
     def __init__(self):
-        self.memory, self.subtask, self.last_task = None, "", None
+        self.memory, self.subtask, self.last_task, self.said_done = None, "", None, False
 
     def reason(self, frame):
         """The raw sample's "reason" for the call at this frame."""
         if self.last_task is None or frame - self.last_task >= RF.TASK_EVERY:
-            return dict(role="task", memory_in=self.memory)
+            return dict(role="task", memory_in=self.memory, guard=self.guard)
         return dict(role="motion", memory_in=self.memory, latest_subtask=self.subtask)
 
     def update(self, frame, role, text):
         if role != "task":
             return
         self.last_task = frame
+        text, self.said_done = self.guard(text or ""), self.over(text or "")
         m, t = _MEM.search(text or ""), _TAG.search(text or "")
         if m:
             self.memory = m.group(1)
         if t:
             self.subtask = t.group(1).strip()
+
+    @staticmethod
+    def over(text):
+        """Does a task step's text say that the task is over: in its subtask, every plan step ticked, or in words?"""
+        t, m, k = _TAG.search(text), _MEM.search(text), _THINK.search(text)
+        ticks = _BOX.findall(m.group(1)) if m else []
+        return bool((t and t.group(1).strip().lower() == RF.DONE_SUBTASK) or (ticks and all(x == "x" for x, _ in ticks))
+                    or (k and RE.claims(k.group(1))) or (m and RE.claims(m.group(1).partition("<plan>")[0])))
+
+    def guard(self, text):
+        """The text to act on for what the model wrote at a task step (the class text)."""
+        before = _BOX.findall(self.memory or "")
+        last = len(before) > 1 and before[-1][0] != "x" and all(x == "x" for x, _ in before[:-1])
+        if not self.over(text) or self.said_done or last:
+            return text
+        m = _MEM.search(text)
+        steps = [x for _, x in (_BOX.findall(m.group(1)) if m else [])]
+        still = [k for k, (x, _) in enumerate(before) if x != "x"] if len(before) == len(steps) else []
+        own = still[0] if still else len(steps) - 1
+        step = (steps[own].strip().lower().rstrip(".") if steps else self.subtask if self.subtask != RF.DONE_SUBTASK else "") or "the task"
+
+        def motion(m):       # an arm told to rest gets the step as its goal; not "let go", as in the labels: the object may be in the hand
+            new = RE.clean_motion(m.group(1), True, step, step)
+            return RF.render_motion(new if RE.moves(new) else f"Goal: {step}.")
+        text = _MEM.sub(lambda x: RE.clean_memory(x.group(1), own, True, step), text)
+        text = _THINK.sub(lambda x: f"<think>{RE.clean_think(x.group(1), step, True, step)}</think>", text)
+        text = _TAG.sub(lambda x: f"<subtask>{step if x.group(1).strip().lower() == RF.DONE_SUBTASK else x.group(1)}</subtask>", text)
+        return _MOTION.sub(motion, text)
 
 
 def _append_text(ex, new_ids):
