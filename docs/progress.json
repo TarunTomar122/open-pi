@@ -920,8 +920,9 @@
       },
       {
         "name": "Shared action tokenizer and statistics",
-        "status": "todo",
-        "note": "one FAST tokenizer and one set of statistics refit over every robot, once the data is final"
+        "status": "done",
+        "note": "one FAST tokenizer refit over all 20 robot and human-hand sources of the final mix, and passed its check on every one; each source has its own statistics, and the full run on 8 H100s loaded them all",
+        "progress": 1.0
       }
     ]
   }
