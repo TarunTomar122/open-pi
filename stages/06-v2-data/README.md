@@ -49,6 +49,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `v2_frames.py` | `V2Frames` (like v1's `BridgeFrames`), `V2Source` (V2.md's `get` and `partner`), `V2Mix` (the weighted robot mix), `source` for `train.py --v2-data` (`source_cooldown` is the cool-down's mix from the first step, for tests), and `chunks` for `fast_refit.py` |
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
+| `droid_text_check.py` | Whether the instruction alone tells DROID's failures from its wins (D2 below); exits with 1 above an AUROC of 0.6 |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters are on by default, the rest off (below) |
@@ -330,7 +331,26 @@ These rules were written before the converters; each is now in `tier1.py` or `ro
 - **R1, RoboArena: personal data.** `evaluator_name` is an email address, and free-text feedback may hold names (docs/data.md, section 9.2). On arrival, keep only the instruction, binary and partial success, preference, duration and policy name. Strip every other metadata field, and test that no `@` survives in the packed metadata.
 - **R2, RoboArena: pickles.** Never call plain `pickle.load` on a downloaded file. Use a `pickle.Unpickler` subclass whose `find_class` allows only builtin containers and scalars plus what numpy needs to rebuild arrays (`numpy.ndarray`, `numpy.dtype`, `numpy._core.multiarray._reconstruct` and `scalar`, and the `numpy.core` names on older pickles), and raises `pickle.UnpicklingError` for anything else. Test it with a pickle that names `os.system`.
 - **D1, DROID failures with relabelled text.** If a relabeller (a VLM, say) ever names DROID's unlabelled failures, rewrite their matched DROID successes with the same relabeller, so V cannot tell them apart by wording. "Matched" means the same lab and scene, or the nearest by the GUI category and length. `pack_v2.load_task_map` enforces the first half today: it refuses any `droid_task_map` row whose kind is not one of `free`, `category`, `unusable` or `none`. A relabeller must therefore write its own kind (for example `vlm`), not `free`, and it needs a path that rewrites the successes before that refusal is lifted. A JSON task map has no kind and is read as the operator's own text, so do not use JSON for relabelled tasks.
-- **D2, the same concern today.** The free-text failures that `droid_task_map.py` keeps are the operator's typed `current_task` ("put pen in cup"). DROID's successes carry crowdsourced language instead. That is a small wording-style gap already, on about 19% of the matched failures. Before the failure stores train V for real, either compare `auroc` with and without them, or give their successes the operator's `current_task` as well where it is free text.
+- **D2, DROID's failures can be told from their text alone (measured 25 December).** The free-text failures that `droid_task_map.py` keeps are the operator's typed `current_task` ("pen in cup"). DROID's successes carry crowdsourced sentences instead. `droid_text_check.py` fits a classifier that sees only the text (TF-IDF, logistic regression; 73,081 wins and 3,074 failures after the filter):
+
+  | Held out | AUROC |
+  |---|---|
+  | episodes, 5 folds | **0.994** |
+  | texts never seen in the fit, 5 folds | 0.969 |
+  | the stores' own validation episodes | 0.995 |
+  | no classifier, the shorter text is the failure | 0.678 |
+
+  Only 3% of the failures have a text that also occurs on a win, and one text ("do anything you like that takes multiple steps to complete") is 11% of them. V reads the instruction, so on DROID it can score near 1 without looking at the picture. `auroc_franka_droid` says nothing about V until this is fixed.
+
+  **Proposal (not applied; it needs a decision before the launch, because V trains from step 0).**
+  1. *Give V one kind of text on DROID: the operator's.* Fetch the raw metadata of DROID's successes as `droid_task_map.py` does for the failures, match it the same way, and keep the same free-text rule. Store it as `value_instruction` in `droid`'s `meta/episodes.parquet`.
+  2. In the loader, a share of `droid`'s draws shows that text and carries the value entry. Every other `droid` draw keeps its crowdsourced sentence and trains the policy only (`value` None). V then never sees a crowdsourced sentence on DROID. The operator's text needs its own rows in the instruction embeddings (`text_embed.py`). A wrong-instruction negative must take its text from the operator's texts too.
+  3. Draw those wins to match the failures: the same operator text first, then the same lab, then the nearest length. Leave out a failure whose text has no win, and texts that name no task ("do anything you like ...", "pick and place").
+  4. Run `droid_text_check.py` on what V sees. Use the pair only at 0.6 or below on both the episode and the text folds.
+
+  *If that is not ready at the launch*: set `droid_fail` to 0 and give its 1.85% to `soar`, `roboarena_paired` and `robocolosseum_franka` in proportion. The last two are the same robot platform with wins and failures of the same scene. Switching it on later changes the mix, so a resume then needs `--allow-resume-changes`.
+
+  *Not recommended*: one relabeller for both (D1). It sees the clip, so it can describe the failure, and the check would have to be passed all the same.
 
 BC-Z needs nothing: its delta actions track the state change (median correlation 0.63 to 0.70 on 50 episodes, almost none negative).
 
