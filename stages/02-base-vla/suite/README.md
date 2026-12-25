@@ -28,6 +28,34 @@ python run.py compare runs/<a> runs/<b>
 
 `go` picks up where it stopped. `envs.json` names each simulator's Python and variables. It holds machine paths, so it is not in the repository; the format is at the top of `run.py`.
 
+## Controls: released policies on the same list
+
+We ran one released policy per new simulator (25 Dec 2026), to check the simulators before scoring our own. In percent:
+
+| Policy | Task | Episodes | Last step | Any time | Published |
+|---|---|---|---|---|---|
+| Fractal (open-pi-zero), Google Robot | pick coke can | 75 | 96.0 | 97.3 | 97.8 |
+| | move near | 60 | 76.7 | 85.0 | 78.4 |
+| | open drawer | 27 | 37.0 | 44.4 | 51.7 |
+| | close drawer | 27 | 81.5 | 81.5 | 74.7 |
+| | apple in drawer | 27 | 29.6 | 29.6 | 46.1 |
+| | **suite score** | 216 | **64.2 ± 6.4** | | |
+| pi0.5-DROID (joint positions), Franka | pick | 50 | 2.0 | 26.0 | 36.4 |
+| | place | 50 | 6.0 | 12.0 | 13.6 |
+| | open | 50 | 8.0 | 18.0 | 22.7 |
+| | close | 50 | 70.0 | 76.0 | 65.1 |
+| | **suite score** | 200 | **21.5 ± 4.4** | 33.0 | 34.5 |
+| | clear the desk | 30 | 1.87 of 5 cleared, all in 16.7 | | |
+| ABC-DiT, two-arm YAM | handover (its finetune) | 50 | 38.0 | 76.0 | 90 (18 of 20, any time) |
+| | mug | 50 | 42.0 | 50.0 | none |
+| | rack | 50 | 36.0 | 58.0 | none |
+| | bottles | 50 | 90.0, 3.62 of 3.8 cleared | 92.0 | none |
+| | **suite score** | 200 | **51.5 ± 6.3** | | |
+
+- **The Franka's published numbers fit the any-time rule.** The paper does not say which rule it used. MolmoSpaces' own PI config stops at the first success, and pi0.5 often lifts an object and then lets go. On 16 pick episodes MolmoSpaces' own loop, with the same checkpoint, succeeded on 2.
+- **Few episodes per task.** The error range of one task is about ± 13 points at 50 episodes and ± 18 at 27, so compare robots' scores, not single tasks.
+- **Our own code against the old client:** the v1 checkpoint at step 5,000 (EMA) scores 8.7 ± 3.4 on the WidowX's 288 episodes; `sim_client.py` gave 8.3 on 96.
+
 ## Files
 
 | File | What it is |
