@@ -2346,7 +2346,7 @@ def _per_source_terms(vla, b, h, ctx, seed):
 
 
 @torch.no_grad()
-def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None):
+def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None, value_only=False):
     """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
     chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
     value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
@@ -2354,7 +2354,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     name, else the robot tag), with its sample count; its flow uses its own noise draws. chunk_rel is
     chunk_mse over zero_action_mse (1: no better than not moving). per_robot: the same by robot tag. With the
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
-    off and swapped, and the instruction swapped."""
+    off and swapped, and the instruction swapped. value_only: the value terms alone, no policy pass
+    (fixed_val.py's domains)."""
     vla.eval()
     acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
     raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
@@ -2363,7 +2364,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     per: dict[tuple, dict] = {}                     # (source, robot tag) -> sums
     vs, fr, ln, ok, hz, dm, ky, ep = [], [], [], [], [], [], [], []
     for bi, b in enumerate(loader):
-        b = clean_ready(vla, B.to_device(b, device))
+        b = B.to_device(b, device)
+        b = b if value_only else clean_ready(vla, b)
         g = torch.Generator().manual_seed(10_000 + bi)
         Bn = b["ids"].shape[0]
         names = list(zip(b.get("source") or b["embodiment"], b["embodiment"]))
@@ -2393,6 +2395,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                 dm += [x for x, h_ in zip(b.get("v_domain", [""] * Bn), hl) if h_]
                 ky += [x for x, h_ in zip(b["v_key"], hl) if h_]
                 ep += b["v_epid"][has].cpu().tolist() if "v_epid" in b else [0] * int(sum(hl))
+            if value_only:
+                continue
             q = torch.zeros(Bn) if vla.v2.quality is not None else None
             emb = lm_inputs(vla, b, img, q)
             o = policy_terms(vla, b, emb, feats, g, vit=False)

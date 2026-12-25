@@ -3064,6 +3064,116 @@ def _with_human(fn):
         shutil.rmtree(v2 / "holoassist", ignore_errors=True)
 
 
+def test_fixed_val():
+    """fixed_val.py: the sizes asked for (every source, every value domain with wins and failures, wrist turns, frames the
+    model writes at); the same frames whatever the mix's shares and the run's seed, and a new source moves nobody else's;
+    the index finds the very frames again; a changed file, a lost frame and another index are refused."""
+    import contextlib
+    import io
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import fixed_val as FV
+    import test_v2_fixes as TF
+    import v2_frames as F
+    tmp = Path(tempfile.mkdtemp(prefix="opi-fixed-"))
+    try:
+        n = 40
+        yaw = np.interp(np.arange(n), [0, 10, 14, n], [0.0, 0.0, 1.6, 1.6])
+        turn = TF.episode(n, np.c_[0.01 * np.arange(n), np.zeros((n, 4)), yaw, np.ones(n)], np.c_[np.full((n, 6), 0.01), np.ones(n)],
+                          robot="franka", fps=15.0, step=3)
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "droid", [turn, *(TF.eef_episode(n) for _ in range(5))])
+            TF.make_store(tmp, "droid_fail", [TF.eef_episode(n, success=False) for _ in range(4)])
+            TF.make_store(tmp, "fractal", [TF.eef_episode(n, robot="google_robot", fps=3.0, step=1) for _ in range(3)])
+            src = {k: F.V2Source(F.V2Frames(k, "train", root=tmp, labels="off", options=TF.opts())) for k in ("droid", "droid_fail", "fractal")}
+        view = F.ReasonView(src["droid"], TF.reason_rows({k: n for k in range(6)}, 4, 2, TF.TEXT))
+        src["droid" + F.REASON_SUFFIX] = view
+        mix = F.V2Mix(src, {"droid": 0.6, "droid_fail": 0.1, "fractal": 0.2, "droid+reason": 0.1})
+        size = dict(source=50, domain=120, turn=6, reason=5)
+        doc = FV.build(mix, size, drawn=[3, 1, 3])
+        g = FV.groups(doc)
+        idx = FV.resolve(mix, doc)
+        for what, rows in g.items():
+            for i, (name, e, r) in zip(idx[what].tolist(), rows):
+                x = mix.get(i)
+                assert x["source"] == name and x["episode"] == e and x["frame"] == r, (what, name, e, r)
+        count = lambda d: {k: len(v) for k, v in d.items()}
+        s = doc["sets"]
+        assert count(s["source"]) == dict(droid=50, droid_fail=50, fractal=50) and not doc["short"], doc["short"]
+        assert all(len({tuple(x) for x in v}) == len(v) for v in s["source"].values())
+        dom = [mix.get(int(i))["value"] for i in idx["domain real"]]
+        assert len(dom) == 120 and sum(v["success"] for v in dom) == 60 and {v["domain"] for v in dom} == {"real"}
+        fails = [v for v in dom if not v["success"]]
+        assert min(sum(v["episode"] == e for v in fails) for e in {v["episode"] for v in fails}) >= FV.PER_EPISODE
+        big = F.large_turns(src["droid"].f, np.arange(len(src["droid"])))
+        assert count(s["turn"]) == dict(droid=6) and all(big[mix.locate(int(i))[1]] for i in idx["turn"])
+        assert count(s["reason"]) == {"droid+reason": 5} and all(mix.get(int(i))["reason"]["role"] != "context" for i in idx["reason"])
+        assert [mix.locate(int(i)) for i in idx["mix"]] == [mix.locate(i) for i in (3, 1, 3)]
+        # other shares, and one source fewer: the same frames
+        other = F.V2Mix(src, {"droid": 0.2, "droid_fail": 0.4, "fractal": 0.3, "droid+reason": 0.1})
+        assert FV.build(other, size, drawn=())["sets"] == dict(s, mix=[])
+        less = F.V2Mix({k: v for k, v in src.items() if k != "fractal"}, {"droid": 0.6, "droid_fail": 0.3, "droid+reason": 0.1})
+        assert FV.build(less, size)["sets"]["source"] == {k: v for k, v in s["source"].items() if k != "fractal"}
+        same = [other.get(int(i)) for i in FV.resolve(other, doc)["source"][:20]]
+        assert all(np.array_equal(x["image"], mix.get(int(i))["image"]) for x, i in zip(same, idx["source"]))
+        short = FV.build(mix, dict(size, source=130))
+        assert short["short"] == {"source fractal": 3 * n} and "fewer than asked" in FV.describe(short), short["short"]
+        # the file, and a resume
+        path, said = tmp / "run" / FV.FILE, []
+        def stop(what):
+            said.append(what)
+            raise SystemExit(what)
+        first, _ = FV.settle(mix, path, size, drawn=[3, 1, 3])
+        assert first["hash"] == doc["hash"] and FV.load(path) == first
+        again, i2 = FV.settle(other, path, dict(size, source=9), resume=True, was=doc["hash"], refuse=stop)      # the file decides
+        assert again == first and [other.get(int(i))["frame"] for i in i2["source"][:9]] == [r for _, _, r in g["source"][:9]]
+        taken, _ = FV.settle(other, tmp / "run2" / FV.FILE, size, given=path)
+        assert taken["hash"] == doc["hash"] and (tmp / "run2" / FV.FILE).exists()
+        path.unlink()                                 # lost: chosen again, and the hash says that they are the same
+        assert FV.settle(mix, path, size, drawn=[3, 1, 3], resume=True, was=doc["hash"], refuse=stop)[0] == first and not said
+        _refused(lambda: FV.settle(mix, path, size, resume=True, was="0" * 16, refuse=stop), "other fixed validation frames")
+        text = path.read_text()
+        path.write_text(text.replace('"droid":[[', '"droid":[[0,0],[', 1))
+        for fn, words in ((lambda: FV.load(path), "changed since"), (lambda: FV.resolve(less, doc), "not in this validation split: fractal")):
+            try:
+                fn()
+                raise AssertionError(f"{words}: not refused")
+            except ValueError as e:
+                assert words in str(e), e
+        assert FV.evenly(dict(a=2, b=100, c=100), 103) == dict(a=2, b=51, c=50) and FV.evenly(dict(a=1), 5) == dict(a=1)
+        return dict(hash=doc["hash"], sizes={k: len(v) for k, v in g.items()})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_fixed_val_run():
+    """train.py with the fixed frames: measured at step 0 and at the end with the numbers of every set; a stopped run finds the
+    same frames and gives the same numbers; the checkpoint holds the hash, and another index is refused on the resume."""
+    import fixed_val as FV
+    ids = ("fixed-straight", "fixed-resumed", "fixed-other")
+    for r in ids:
+        _fresh(r)
+    base = ["--steps", "4", "--val-every", "2", "--batch", "4", "--micro-batch", "4"]
+    out = _v2_loader_run(base, ids[0])
+    _v2_loader_run([*base, "--stop-at", "2"], ids[1])
+    ck = torch.load(OUT / ids[1] / "ckpt" / "latest.pt", weights_only=False)["args"]
+    doc = FV.load(OUT / ids[1] / FV.FILE)
+    assert ck["val_index_used"] == doc["hash"] and f"index {doc['hash']}" in out, out[-3000:]
+    _v2_loader_run(base, ids[1])
+    rows = lambda r: {x["step"]: x["val_detail"] for x in map(json.loads, open(OUT / "run-page" / "runs" / r / "metrics.jsonl")) if "val_detail" in x}
+    a, b = rows(ids[0]), rows(ids[1])
+    assert [s_ for s_ in a if "fixed" in a[s_]] == [0, 4] and a[0]["fixed"] == b[0]["fixed"] and a[4]["fixed"] == b[4]["fixed"], (a, b)
+    f = a[4]["fixed"]
+    assert set(f["source"]) == {"bridge", "droid", "fractal", "so100_v1"} and all(x["samples"] == 4 and x["chunk_rel"] > 0 for x in f["source"].values()), f
+    assert f["domain"]["real"]["value_real_n"] == 8 and "value" in f["domain"]["real"] and set(f["robot"]) >= {"widowx", "franka"}, f
+    _v2_loader_run([*base, "--seed", "7", "--stop-at", "2"], ids[2])      # another seed: other draws from the mix, the same fixed sets
+    other = FV.load(OUT / ids[2] / FV.FILE)["sets"]
+    assert {k: v for k, v in other.items() if k != "mix"} == {k: v for k, v in doc["sets"].items() if k != "mix"} and other["mix"] != doc["sets"]["mix"]
+    shutil.copy(OUT / ids[2] / FV.FILE, OUT / ids[1] / FV.FILE)
+    err = _smoke_fail(["--steps", "6", "--val-every", "2", "--batch", "4", "--micro-batch", "4"], ids[1])
+    assert "other fixed validation frames" in err, err[-2000:]
+    return dict(hash=doc["hash"], fixed_seconds=a[4]["fixed_seconds"])
+
+
 def test_human_video():
     """Human video rows (role video_only) in a batch with robot rows: a batch of them alone has a video loss
     and no action, FAST, ViT-head or value loss; its gradient reaches the video parts and the action expert
@@ -4466,7 +4576,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_resume_changes_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
-         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
+         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_run, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
