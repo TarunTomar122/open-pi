@@ -16,7 +16,7 @@ training after its current step (it saves) and ends the rest. Everything under -
 
 --farm DIR: the episodes run on other machines' small GPUs, as a Slurm array of farm_worker.sh, one policy server in half
 precision and --farm-sims simulators on each. DIR is on a disk that all machines share and holds code/ (this repository),
-simenv.sh and whatever that reads. The weights go there once per use (slim.py), and the practice for the next round
+simenv.sh and whatever that reads. The weights (slim.py) go straight to the nodes' memory, and the practice for the next round
 already runs beside a round's dev check: it is thrown away if the round is dropped. If no GPU comes free within
 --farm-wait seconds, or the farm fails, the episodes run here as without it.
 Run it with the training environment's python (practice_tasks.py needs numpy).
@@ -110,7 +110,7 @@ class Driver:
                         PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True", PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
         self.deadline = datetime.fromisoformat(a.deadline).timestamp()
         self.ports = 20300
-        self.jobs, self.sent, self.lock = set(), {}, threading.Lock()      # the farm: array jobs, weights in use
+        self.jobs, self.sent, self.sends, self.lock = set(), {}, {}, threading.Lock()      # the farm: array jobs, weights in use, copies on the way
 
     def room(self, what):
         """Others fill this disk too: stop before a part that writes a lot, not in the middle of a file."""
@@ -228,6 +228,36 @@ class Driver:
             self.jobs.discard(job)
             subprocess.run(["scancel", job], capture_output=True)
 
+    def send(self, weights: Path, need: Path):
+        """The weights, through Slurm, to the memory of each node that asks for them; one copy at a time per node."""
+        for f in sorted(need.glob("*")) if need.exists() else []:
+            node = f.name.rsplit("-", 3)[0]            # <node>-<pass>-<time>-<task>
+            with self.lock:
+                p, at = self.sends.get((node, weights.name), (None, 0))
+                if p and p.poll() is None:
+                    continue
+                if p:                        # the last one is over: its askers take their files away within seconds
+                    if p.returncode == 0 and time.time() - at < 30:
+                        continue
+                    if at == 0:
+                        self.sends[node, weights.name] = p, time.time()
+                        if p.returncode == 0:
+                            continue
+                        say(f"sending the weights to {node} ended with code {p.returncode}")
+                try:
+                    job = f.read_text().strip()
+                except OSError:
+                    continue
+                if not job:
+                    continue
+                to = f"{self.a.farm_tmp}/{weights.name}"
+                env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "SBATCH_", "SRUN_"))}
+                with open(weights, "rb") as src:
+                    p = subprocess.Popen(["srun", f"--jobid={job}", "--overlap", "--ntasks=1", "--cpus-per-task=1", "bash", "-c",
+                                          f"umask 077; cat > '{to}.part{job}' && mv '{to}.part{job}' '{to}'; exec 8> '{to}.lock'; flock -n 8 && rm -f '{to}'; exit 0"], stdin=src, env=env,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.sends[node, weights.name] = p, 0
+
     def farm(self, name, ckpt: Path, out: Path, groups, dev: bool, want) -> bool:
         """The episodes of simulate() on the farm. False: not all of them came; what came is in `out`."""
         try:
@@ -245,7 +275,8 @@ class Driver:
         t0 = time.time()
         with self.lock:
             key = f"{ckpt.parent.name}-{int(ckpt.stat().st_mtime)}.pt"
-            weights = a.farm / "run" / key
+            weights = self.root / "farm" / key
+            weights.parent.mkdir(exist_ok=True)
             self.sent[key] = self.sent.get(key, 0) + 1
             if not weights.exists():
                 r = subprocess.run([str(x) for x in (a.train_python, REPO / "tools/sim_practice/slim.py", ckpt, weights)], capture_output=True, text=True, env=self.env)
@@ -262,7 +293,7 @@ class Driver:
                     break
                 size = a.farm_gpus if go == 0 else min(4, a.farm_gpus)
                 job = self.slurm("sbatch", "--parsable", f"--array=0-{size - 1}", "--job-name=opi-s5-farm", f"--output={share}/slurm-%A-%a.out", *a.farm_sbatch.split(),
-                                 a.farm / "code/tools/sim_practice/farm_worker.sh", a.farm / "code", a.farm / "simenv.sh", a.train_python, weights,
+                                 a.farm / "code/tools/sim_practice/farm_worker.sh", a.farm / "code", a.farm / "simenv.sh", a.train_python, f"{a.farm_tmp}/{key}",
                                  Path(a.data_root) / "datasets/bridge_jpeg/meta/stats.json", share, f"{go}-{int(time.time())}", a.farm_sims,
                                  "--dev" if dev else "--takeover", name).strip().split(";")[0]
                 self.jobs.add(job)
@@ -271,6 +302,7 @@ class Driver:
                     time.sleep(a.farm_poll)
                     if QUIT["why"]:
                         raise SystemExit(f"stopped: {QUIT['why']}")
+                    self.send(weights, share / "need")
                     m = got()
                     if m > n:
                         n, last, first = m, time.time(), first or time.time()
@@ -512,6 +544,7 @@ def main():
     ap.add_argument("--farm-gpus", type=int, default=8, help="GPUs of one array; two arrays run at a time")
     ap.add_argument("--farm-sims", type=int, default=4, help="simulators on each of them")
     ap.add_argument("--farm-sbatch", default="-p Teaching --gres=gpu:nvidia_geforce_rtx_2080_ti:1 -c 5 --mem=20000 -t 02:00:00")
+    ap.add_argument("--farm-tmp", default="/dev/shm/opi-s5-farm", help="where a farm node keeps the weights")
     ap.add_argument("--farm-wait", type=float, default=900, help="give the farm up after this many seconds without a new episode")
     ap.add_argument("--farm-poll", type=float, default=10)
     ap.add_argument("--no-compile", dest="compile", action="store_false")

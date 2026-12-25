@@ -13,7 +13,13 @@ def slim(src, dst):
     c = torch.load(src, map_location="cpu", weights_only=False, mmap=True)
     if "ema" not in c or "ema_info" not in c:
         raise SystemExit(f"{src} holds no evaluation EMA")
-    w = {k: (t.half() if t.is_floating_point() else t.clone()) for k, t in ((k, c["ema"].get(k, v)) for k, v in c["model"].items())}
+    done, w = {}, {}
+    for k, v in c["model"].items():
+        t = c["ema"].get(k, v)
+        at = (t.data_ptr(), t.shape)             # the word table is there under two names: one copy of it
+        if at not in done:
+            done[at] = t.half() if t.is_floating_point() else t.clone()
+        w[k] = done[at]
     unknown = set(c["ema"]) - set(w)
     if unknown:
         raise SystemExit(f"EMA weights the model does not have: {sorted(unknown)[:5]}")

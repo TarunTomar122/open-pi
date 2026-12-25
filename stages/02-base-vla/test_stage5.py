@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -209,6 +210,17 @@ for p in $(cat {tmp}/jobs/$3); do kill -0 $p 2>/dev/null && echo RUNNING; done; 
 SCANCEL = """#!/bin/bash
 kill $(cat {tmp}/jobs/$1) 2>/dev/null; exit 0
 """
+FLOCK = """#!{py}
+import fcntl, sys
+a = sys.argv[1:]
+try:
+    fcntl.flock(int(a[-1]), (fcntl.LOCK_SH if "-s" in a else fcntl.LOCK_EX) | (fcntl.LOCK_NB if "-n" in a else 0) if "-u" not in a else fcntl.LOCK_UN)
+except BlockingIOError:
+    sys.exit(1)
+"""
+SRUN = """#!/bin/bash
+echo "$1" >> {tmp}/srun.log; while [ "${{1#-}}" != "$1" ]; do shift; done; exec "$@"
+"""
 
 
 def test_driver(tmp, farm=False):
@@ -236,15 +248,15 @@ def test_driver(tmp, farm=False):
     env = dict(os.environ, SLURM_JOB_ID="1")
     if farm:
         (tmp / "bin").mkdir()
-        for n, text in dict(sbatch=SBATCH, squeue=SQUEUE, scancel=SCANCEL).items():
-            (tmp / "bin" / n).write_text(text.format(tmp=tmp))
+        for n, text in dict(sbatch=SBATCH, squeue=SQUEUE, scancel=SCANCEL, flock=FLOCK, srun=SRUN).items():
+            (tmp / "bin" / n).write_text(text.format(tmp=tmp, py=sys.executable))
             (tmp / "bin" / n).chmod(0o700)
         env["PATH"] = f"{tmp / 'bin'}:{env['PATH']}"
         (tmp / "farm").mkdir()
         (tmp / "farm/code").symlink_to(HERE.parents[1])
         (tmp / "farm/simenv.sh").write_text((tmp / "env.sh").read_text())
         i = cmd.index("--no-compile")
-        cmd[i:i] = ["--farm", str(tmp / "farm"), "--farm-gpus", "2", "--farm-sims", "2", "--farm-poll", "1"]
+        cmd[i:i] = ["--farm", str(tmp / "farm"), "--farm-gpus", "2", "--farm-sims", "2", "--farm-poll", "1", "--farm-tmp", str(tmp / "node")]
     r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     logs = "\n".join(f"== {p}\n{p.read_text()[-1500:]}" for p in tmp.glob("s5/**/*.log")) if r.returncode else ""
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:] + logs[-6000:]
@@ -258,6 +270,8 @@ def test_driver(tmp, farm=False):
         used = [x for x in r.stdout.splitlines() if "episodes from the farm" in x]
         assert len(used) >= 7 and "round-02-practice" in r.stdout and not list((tmp / "farm/run").glob("*")), r.stdout + str(sent)
         assert (tmp / "home/data/practice-01/info.json").exists() and "the farm failed" not in r.stdout
+        time.sleep(4)
+        assert not [f for f in (tmp / "node").glob("*") if f.suffix != ".lock"] and len((tmp / "srun.log").read_text().split()) >= 4, list((tmp / "node").glob("*"))
         # a farm that does not work: the episodes run here
         shutil.rmtree(tmp / "s5"), shutil.rmtree(tmp / "home"), (tmp / "broken").touch()
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)
