@@ -2322,29 +2322,33 @@ def train(a, dist):
                 trainable = [p for ps in groups.values() for p in ps if p.requires_grad]
             if bad_step_for_test(a, step) and dist.main:
                 V.local(next(p.grad for p in trainable if p.grad is not None and V.local(p.grad).numel())).view(-1)[0] = float("nan")
+            gn_vid = None
             if a.video:      # the video parts' share of the gradient, before the clip (one clip for all losses)
                 vg = [p.grad for p in vla.video.parameters() if p.grad is not None]
-                agg["gnorm_video"] = agg.get("gnorm_video", 0.0) + (float(torch.linalg.vector_norm(
-                    torch.stack([torch.linalg.vector_norm(g) for g in vg]))) if vg else 0.0)
+                gn_vid = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(vg))) if vg else torch.zeros(())
             diag = None
             if a.stage == "2b" and a.grad_diag_every and step % a.grad_diag_every == 0 and vision_on:
                 diag = vision_grad_diag(vla, rb[0], tb[0] if text_step else None, gen, a, device, amp, v2t=v2t)
+            gn_val = None
             if a.value_clip > 0 and vids:      # the value expert clipped on its own (V2.md, section 5d)
                 gnorm, gn_back, gn_exp, gn_val = (
                     shards.clip(trainable, expert, a.clip, a.clip_mode, value=vids, value_clip=a.value_clip) if shards
                     else clip_with_value(trainable, expert, vids, a.clip, a.clip_mode, a.value_clip))
-                if gn_val is not None:
-                    agg["gnorm_value"] = agg.get("gnorm_value", 0.0) + float(gn_val)
-                    agg["value_clipped"] = agg.get("value_clipped", 0) + int(float(gn_val) > a.value_clip)
             else:
                 gnorm, gn_back, gn_exp = (shards.clip(trainable, expert, a.clip, a.clip_mode) if shards
                                           else clip_grads(trainable, expert, a.clip, a.clip_mode))
-            if gn_exp is not None:
-                agg["gnorm_backbone"] = agg.get("gnorm_backbone", 0.0) + float(gn_back)
-                agg["gnorm_expert"] = agg.get("gnorm_expert", 0.0) + float(gn_exp)
+            # every norm in one read from the GPU (each read waits until it has done all it was given)
+            gn = V.numbers({k: v.to(gnorm.device) for k, v in dict(total=gnorm, video=gn_vid, value=gn_val, expert=gn_exp,
+                                                                   backbone=gn_back).items() if v is not None})
+            gnorm = gn["total"]
+            for k in ("video", "value") + (("backbone", "expert") if "expert" in gn else ()):
+                if k in gn:
+                    agg[f"gnorm_{k}"] = agg.get(f"gnorm_{k}", 0.0) + gn[k]
+            if "value" in gn:
+                agg["value_clipped"] = agg.get("value_clipped", 0) + int(gn["value"] > a.value_clip)
             # One NaN or infinite number in a gradient would reach every weight through the clip. Such a step is left
             # out on every GPU: no optimiser step, no EMA, not in the logged means.
-            bad = bool(dist.max([not math.isfinite(float(gnorm))])[0])
+            bad = bool(dist.max([not math.isfinite(gnorm)])[0])
             if bad:
                 opt.zero_grad(set_to_none=True)
             else:
@@ -2384,7 +2388,7 @@ def train(a, dist):
                 for k, v in losses_now.items():
                     sums[k] += v
                     first.setdefault(k, v)
-                agg["gnorm"] += float(gnorm)
+                agg["gnorm"] += gnorm
                 agg["n"] += 1
             log_now = step % a.log_every == 0 or step == a.steps
             if log_now:
