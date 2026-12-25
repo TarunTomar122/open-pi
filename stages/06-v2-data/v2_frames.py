@@ -1959,8 +1959,11 @@ REASON_COLUMNS = ["episode_index", "frame", "is_task", "memory_in", "effort", "t
 
 
 def load_reasoning(path) -> list[dict]:
-    cols = REASON_COLUMNS + (["instruction"] if "instruction" in pq.read_schema(path).names else [])
-    return pq.read_table(path, columns=cols).to_pylist()
+    """The rows of a reasoning.parquet, with every claim that the task is over taken out except on the last task step of a
+    successful episode (stages/00-set-the-table/data/reason_ends.py)."""
+    sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+    from reason_ends import load_clean
+    return load_clean(path, REASON_COLUMNS, ("instruction",))
 
 
 _SIGNS = {"plus": "minus", "+": "-", "up": "down", "positive": "negative"}

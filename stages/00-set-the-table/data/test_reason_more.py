@@ -157,3 +157,95 @@ def test_first_labels(tmp_path):
     assert M.first_labels("s", tmp_path) is None                         # a source that had none before the publish
     pq.write_table(t, d / "reasoning-first.parquet")
     assert M.first_labels("s", tmp_path) == d / "reasoning-first.parquet"
+
+
+def ended_early(n=5, ok=True, **more):
+    """An episode of n task steps, a motion step between each two, called done from the third step on."""
+    rows, prev = [], "<memory>\n</memory>"
+    for k in range(n):
+        done = k >= 2
+        mem = (f"<memory>\n{'Task completed; block in the bowl.' if done else 'Moved the block.'}\n<plan>\n[{'x' if k else ' '}] pick up the block\n"
+               f"[{'x' if done else ' '}] put the block in the bowl\n</plan>\nblock: {'in the bowl' if done else 'held'}\n</memory>")
+        sub = "done" if done else "carry the block to the bowl"
+        base = dict(episode_index=7, chain_id="s-7", chain_len=1, position=0, task_done_at_end=ok, instruction="put the block in the bowl", **more)
+        rows.append(dict(base, frame=8 * k, is_task=True, memory_in=prev, effort="low", subtask=sub, latest_subtask=sub, memory_out=mem,
+                         think="The block rests in the bowl; the task is complete." if done else "The first step is done. Carry the block to the bowl.",
+                         motion="The block is in the bowl. Goal: remain idle. Stop." if done else "The held block moves. Goal: reach the bowl. Move left, then stop."))
+        rows.append(dict(base, frame=8 * k + 4, is_task=False, memory_in=None, effort=None, think=None, subtask=None, memory_out=None, latest_subtask=sub,
+                         motion="Episode complete. Goal: end task. End." if done else "The held block moves. Goal: reach the bowl. Move left."))
+        prev = mem
+    return rows[:-1]
+
+
+def early_claims(rows, last):
+    """Every early claim left in the rows, read without clean_ends' own patterns."""
+    import re
+    said = re.compile(r"\b(?:task|every step|episode)\b[^.;]*\b(?:done|complete|completed|over)\b|\bstops?\b|\bend\b|\bidle\b", re.I)
+    out = []
+    for r in rows:
+        if r["frame"] < last:
+            out += [(r["frame"], k, r[k]) for k in ("think", "motion", "subtask", "latest_subtask", "memory_out") if r[k] and (r[k] == "done" or said.search(r[k]))]
+            if r["is_task"] and "[ ] put the block in the bowl" not in r["memory_out"]:
+                out.append((r["frame"], "ticked", r["memory_out"]))
+    return out
+
+
+def test_clean_ends():
+    import collections
+    from reason_ends import claims, clean_ends
+    rows = ended_early()
+    keep = [dict(r) for r in rows]
+    count = collections.Counter()
+    new = clean_ends(rows, count)
+    assert rows == keep and len(early_claims(rows, 32)) > 10 and early_claims(new, 32) == []
+    assert count["episodes with an early end"] == 1 and count["rows with an early end"] == 4 and clean_ends(new) == new
+    # the last step of a successful episode is as it was, but the memory it reads has the step still open
+    assert {k: v for k, v in new[-1].items() if k != "memory_in"} == {k: v for k, v in rows[-1].items() if k != "memory_in"}
+    tasks = [r for r in new if r["is_task"]]
+    assert all(b["memory_in"] == a["memory_out"] for a, b in zip(tasks, tasks[1:])) and new[-1]["subtask"] == "done"
+    # what is true stays: the step before is ticked and said to be done, the scene, the way the arm moves
+    assert new[0]["think"] == rows[0]["think"] and "[x] pick up the block" in new[4]["memory_out"]
+    assert new[4]["think"] == "The block rests in the bowl. Keep going: put the block in the bowl." and new[4]["subtask"] == "put the block in the bowl"
+    assert new[0]["motion"].endswith("Move left, then hold still.") and "\nBlock in the bowl.\n" in new[4]["memory_out"]
+    # an episode that fails has no step that may say it
+    failed = clean_ends(ended_early(ok=False))
+    assert early_claims(failed, 1 << 30) == [] and failed[-1]["subtask"] != "done"
+    # a chain of two episodes (Bridge): the first one's own step stays open until its end, and is ticked in the second
+    plan = lambda a, b, e: f"<memory>\n{e}\n<plan>\n[{a}] open the drawer\n[{b}] lift the spoon\n</plan>\n</memory>"
+    row = lambda e, f, a, b, sub, **k: dict(episode_index=e, chain_id="c", chain_len=2, position=e, task_done_at_end=True, frame=f, is_task=True, memory_in=None,
+                                            effort="low", think="The drawer is open.", subtask=sub, latest_subtask=sub, motion="Goal: x. Move up.", memory_out=plan(a, b, "Moved."), **k)
+    new = clean_ends([row(0, 0, " ", " ", "open the drawer"), row(0, 8, "x", " ", "reach for the spoon"), row(0, 12, "x", " ", "reach for the spoon"),
+                      row(1, 0, "x", " ", "reach for the spoon"), row(1, 8, "x", "x", "done"), row(1, 9, "x", "x", "done")])
+    assert [r["subtask"] for r in new] == ["open the drawer", "open the drawer", "reach for the spoon", "reach for the spoon", "lift the spoon", "done"]
+    assert ["[x] open" in r["memory_out"] for r in new] == [False, False, True, True, True, True] and "[ ] lift" in new[4]["memory_out"]
+    # no claims
+    for x in ("The placement is not complete.", "The pick-up is done.", "Release it to complete the task.", "The task is not done yet.", "The can is knocked over.",
+              "The open gripper holds nothing."):
+        assert not claims(x), x
+    for x in ("Task complete.", "Every step is done.", "The cup is on the shelf, so the task is done.", "No further action needed.", "Task goal reached.", "Task over.", "The task of placing the cup is complete.", "The task remains done."):
+        assert claims(x), x
+
+
+def test_loaders_clean(tmp_path):
+    """Both loaders give the cleaned rows, whatever the file."""
+    sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "06-v2-data")]
+    import v2_frames as F
+    p = tmp_path / "reasoning.parquet"
+    pq.write_table(pa.Table.from_pylist(ended_early()), p)
+    rows = F.load_reasoning(p)
+    assert early_claims(rows, 32) == [] and rows[-1]["subtask"] == "done" and set(rows[0]) == {*F.REASON_COLUMNS, "instruction"}
+
+
+def test_prompt_end_rule():
+    for e in ("widowx", "yam_bimanual"):
+        p = V.system_prompt(e)
+        assert "only the episode's LAST task step may say that the task is over" in p and "every later subtask is" not in p and "Stop." not in p
+    assert V.end_errors(V.EXAMPLE) == []
+    assert "up to and including e1f08" in V.end_line(["e1f00", "e1f08", "e1f16"]) and V.end_line(["e1f00"]) == ""
+    y = json.loads(json.dumps(V.EXAMPLE))
+    y["task_steps"][3].update(subtask="done", think="The {marker} is in the {cup}. Task complete.")
+    y["task_steps"][3]["memory"]["done"] = [True, True]
+    y["motion_steps"][7]["motion"] = "Goal: rest. Move up, then stop. The task is done."
+    got = V.check(y, dict(task_ids=[s["id"] for s in y["task_steps"]], motion_ids=[s["id"] for s in y["motion_steps"]], episodes=1,
+                                                          names=[], plan_range=[1, 5], ordered=True, parts=2))
+    assert [x.split(":")[0] for x in got[1]] == ["e1f24 subtask, memory done, think", "e1f28 motion"] and "then hold still" in y["motion_steps"][7]["motion"]

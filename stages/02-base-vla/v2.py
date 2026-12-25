@@ -1290,10 +1290,11 @@ def reason_at(rows, j):
 
 
 def load_reasoning(path):
-    import pyarrow.parquet as pq
+    """As v2_frames.load_reasoning: "the task is done" is left only on the last task step of a successful episode."""
+    from reason_ends import load_clean                       # in the stage-0 data folder, as reason_format
     cols = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
             "latest_subtask"]
-    return pq.read_table(path, columns=cols).to_pylist()
+    return load_clean(path, cols)
 
 
 def synthetic_reasoning(frames, episodes=None):

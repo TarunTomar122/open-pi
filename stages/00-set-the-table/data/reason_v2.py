@@ -85,6 +85,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reason_ends as ends  # noqa: E402
 import reason_format as rf  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
 from yam_fk import gripper_pose, turned  # noqa: E402
@@ -556,19 +557,20 @@ RULES FOR ALL TEXT
 1. Never write a number or a coordinate anywhere, not even as a digit. Refer to an object only as {{name}}, with braces, using a name from your "objects" list, and to the gripper as {{gripper}}. Use braces in "think" and "motion" for every object you mention. Never use braces in "subtask", "memory" or "chain_task".
 2. "objects": the task-relevant objects of the episode, lower case, 1 to 4 words each, each name once: the objects the instruction acts on and the places they go, plus any object the robot touches or must avoid. Name only objects you can see in the frames, with a short plain name a person would use ("red cup", "top drawer", "blue towel"). Never invent an object the frames do not show. Never list the robot, the arm, the gripper, the table, the counter, the floor or a wall.
 3. Write each step as the robot at that moment: use what the frames up to that keyframe show and that keyframe's hints. "think" describes the current frame. Never mention what happens later, except that a motion step's goal and gripper motion describe the next one to two seconds, which the move hints give you.
-4. Places: in "think", say where things are in the image (left, right, top, bottom, near the camera, far from it) or relative to other objects. Motion directions: in "motion", describe the gripper's motion with the words of the "move" hints, which are exact and computed from the robot's joint readings in the robot's own frame{frame}. The camera may show these mirrored or turned; copy the hint's direction words, not what the image seems to show. When the hint says "stop", the arm holds still.
+4. Places: in "think", say where things are in the image (left, right, top, bottom, near the camera, far from it) or relative to other objects. Motion directions: in "motion", describe the gripper's motion with the words of the "move" hints, which are exact and computed from the robot's joint readings in the robot's own frame{frame}. The camera may show these mirrored or turned; copy the hint's direction words, not what the image seems to show. When the hint says "stop", the arm holds still for a moment: write "hold still", never "stop" or "end".
 5. Gripper: the gripper hint says what this frame shows. "open": the jaws are open and hold nothing. "closing": the robot was just told to close, but the jaws are still open in this frame, so they hold nothing yet. "closed": the jaws are shut or shutting on something. "opening": the robot was just told to open and is letting go. "think" must agree with the hint: on an "open" or "closing" keyframe never write that the gripper holds, grasps or carries an object, even when the move hint says "close gripper" (that close comes after this frame); say the fingers are around, above or beside it. A closed gripper holds an object only when the frame shows the object between the fingers or lifted with them. When the hint says the jaws stopped part-way, the gripper probably holds something. A closed gripper without that note may be empty, may pinch something thin or soft (a handle, a bag, a cloth, a cable) or may push with closed fingers: look at the frame. A closed, empty gripper is often used on purpose to push or press (drawers, doors, buttons, switches, lids).
 6. These episodes are demonstrations that the people who recorded them marked successful, so most steps work. The operator may adjust the gripper or grasp again; call a step failed only when the frames clearly show it (the object did not move, slipped or fell), never from the gripper hint alone. Never search for or "locate" an object that is in view. Never write a question: state the most likely reading of the frames.
 7. Plain words, short sentences, present tense, no filler. Write every field in English. Write a name that holds digits in words ("seven up can", not the digit).
 8. Every subtask uses the first open plan step's own object or verb words ("press the switch to turn on the light", not "touch the switch", for "turn on the light").
+9. The end: only the episode's LAST task step may say that the task is over, and only if its frame shows the goal reached. On every earlier step the robot still has something to do, even when the object is already in place: let go of it, move clear of it, check that it stays. There, keep the last plan step false in "done", give a subtask that belongs to that step ("let go of the cup", "move the gripper clear of the cup"), and never write in any field that the task, the plan or every step is done, complete, finished or reached, that nothing is left to do, or that the robot stops. Say what the frame shows and what the robot does next ("The {{cup}} stands on the {{shelf}}; let go and move clear of it."). A robot that reads "task complete" too early stops moving.
 
 TASK STEPS (one per task-step id)
 - "effort": "high" at the episode's first step, when the subtask changes, and after anything unexpected (a missed grasp, a slip, an object knocked over). Otherwise "low".
 - "think": with high effort, two to four sentences, at most 70 words: (a) where the task-relevant objects are and what the gripper holds; (b) whether the last subtask worked, citing what the image shows ("the {{cup}} sits between the fingers, clear of the {{shelf}}"); (c) the preconditions of the next subtask (within reach, gripper free or holding the right object); (d) the choice. With low effort, one sentence of at most 20 words that confirms the ongoing subtask goes on ("{{gripper}} still carries the {{cup}} toward the {{sink}}; keep going.").
-- "subtask": a short command, lower case, at most 12 words ("grasp the cup on the shelf"). It carries out the first open plan step: the step itself or a finer piece of it (reach, grasp, lift, carry, place, release, push, pull, open, close, fold, wipe, turn). It must share an object or verb with that step. Write exactly "done" only once every plan step is done, and keep it done: after that, every later subtask is "done".
+- "subtask": a short command, lower case, at most 12 words ("grasp the cup on the shelf"). It carries out the first open plan step: the step itself or a finer piece of it (reach, grasp, lift, carry, place, release, push, pull, open, close, fold, wipe, turn). It must share an object or verb with that step. Write exactly "done" only at the episode's last task step, and only when every plan step is done there (rule 9).
 - "memory": the memory after this step's check. The subtask is the command the robot carries out next.
   - "event": one sentence of at most 20 words on what happened since the previous task step ("Picked up the cup from the shelf."). At the first step, say what the scene shows at the start.
-  - "done": one true or false per plan step, in plan order. The steps are done in order: mark a step true only when the image shows its goal reached and every earlier step is already true, and never set a step back to false. If a step visibly fails, leave it false.
+  - "done": one true or false per plan step, in plan order. The steps are done in order: mark a step true only when the image shows its goal reached and every earlier step is already true, and never set a step back to false. The last plan step becomes true only at the episode's last task step (rule 9). If a step visibly fails, leave it false.
   - "objects": at most 6 lines, one per task-relevant object, each state at most 10 words: where it is, held or not, open or closed, folded or flat. Use only names from the "objects" list, never the gripper. Drop an object once it no longer matters.
 
 MOTION STEPS (one per motion-step id)
@@ -624,7 +626,7 @@ EXAMPLE = {
         {"id": "e1f20", "motion": "The held {marker} moves toward the {cup}. Goal: reach the cup's opening. Move right."},
         {"id": "e1f24", "motion": "The held {marker} is over the {cup}. Goal: let it drop in. Move down, then open gripper."},
         {"id": "e1f28", "motion": "The {marker} rests in the {cup}; the {gripper} opens. Goal: clear the cup. Move up."},
-        {"id": "e1f30", "motion": "The {marker} rests in the {cup}; the open {gripper} no longer touches it. Goal: stay clear. Stop."}],
+        {"id": "e1f30", "motion": "The {marker} rests in the {cup}; the open {gripper} no longer touches it. Goal: stay clear. Hold still."}],
 }
 
 
@@ -635,7 +637,8 @@ TWO_ARMS = (
     ("and to the gripper as {{gripper}}.", "and to the grippers only as {{left gripper}} and {{right gripper}}, never as {{gripper}}."),
     ("Never list the robot, the arm, the gripper,", "Never list the robot, an arm, a gripper,"),
     ("describe the gripper's motion with the words of the \"move\" hints", "describe each gripper's motion with the words of the \"move\" hints for its arm"),
-    ("When the hint says \"stop\", the arm holds still.", "When the hint says \"stop\", that arm holds still. Say in a few words what each arm does; an idle arm needs only \"the right arm holds still\"."),
+    ("When the hint says \"stop\", the arm holds still for a moment: write \"hold still\", never \"stop\" or \"end\".",
+     "When the hint says \"stop\", that arm holds still for a moment: write \"holds still\", never \"stop\" or \"end\". Say in a few words what each arm does; an idle arm needs only \"the right arm holds still\"."),
     ("5. Gripper: the gripper hint says what this frame shows.", "5. Grippers: the gripper hint says for each gripper, left and right, what this frame shows. \"partly open\": the jaws stand at an opening between shut and wide; look at the frame to see whether something is between them. Read the rest of this rule for each gripper on its own, and never mix up left and right. \"motion\" must agree with the hints too: never say a gripper holds something where its hint is \"open\"."),
     ("and what the gripper holds; (b)", "and what each gripper holds; (b)"),
     ("(within reach, gripper free or holding the right object)", "(within reach, a gripper free or holding the right object)"),
@@ -645,7 +648,7 @@ TWO_ARMS = (
     ("(c) the gripper's motion, from the move hints (\"move down and slightly left, then close gripper\").",
      "(c) each gripper's motion, from the move hints (\"right arm moves down and slightly left, then closes; left arm holds still\")."),
 )
-NOTE_RULE = ("\n9. Some keyframes carry the step an annotator marked there (\"annotated step\"). Use it to follow the task and to order the "
+NOTE_RULE = ("\n10. Some keyframes carry the step an annotator marked there (\"annotated step\"). Use it to follow the task and to order the "
              "plan; it may begin or end a second early or late, and the image decides. The plan still has at most five steps: put repeated "
              "steps into one (\"put the chess pieces on the board\"), and leave out \"adjust\" and \"reset\" steps.")
 
@@ -732,6 +735,8 @@ def note_errors(steps: list[dict], notes, slack: float) -> list[str]:
     the most words with the subtask all lie more than `slack` frames away. "done" may not come before the last step ends."""
     err, words = [], [(rf.content_words(n), n.lower().split()[0], n, a, b) for n, a, b in notes]
     work = [w for w in words if w[1] not in ("reset", "adjust")]
+    if work:                                    # the last step stays open until the episode ends (rule 9)
+        words = [(*w[:4], max(w[4], max(x[4] for x in words))) if w is work[-1] else w for w in words]
     for st in steps:
         sub, at = rf.norm_step(st.get("subtask", "")), int(str(st.get("id")).split("f")[-1])
         if sub == rf.DONE_SUBTASK:
@@ -848,10 +853,37 @@ def v2_errors(reply: dict, expect: dict) -> list[str]:
     return err
 
 
+EARLY = "says too early that the task is over"
+
+
+def end_errors(reply: dict) -> list[str]:
+    """Steps before the last task step that say the task is over (rule 9), one line a step."""
+    err, steps, plan = [], reply.get("task_steps") or [], reply.get("plan") or []
+    more = "it is not the last task step, so keep the last plan step false and say what the robot still does"
+    for st in steps[:-1]:
+        mem = st.get("memory") or {}
+        done = mem.get("done") or []
+        bad = [k for k, x in (("subtask", rf.norm_step(st.get("subtask", "")) == rf.DONE_SUBTASK), ("memory done", len(done) == len(plan) > 0 and done[-1]),
+                              ("think", ends.claims(st.get("think"))), ("event", ends.claims(mem.get("event")))) if x]
+        if bad:
+            err.append(f"{st.get('id')} {', '.join(bad)}: {EARLY}; {more}")
+    last = int(str(steps[-1].get("id")).split("f")[-1]) if steps else 0
+    err += [f"{s.get('id')} motion: {EARLY}; {more}" for s in reply.get("motion_steps") or []
+            if int(str(s.get("id")).split("f")[-1]) < last and ends.claims(s.get("motion"))]
+    return err
+
+
 def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
-    """(fixes, errors) of a parsed reply: reason_format's slip fixes and checks, then v2_errors."""
+    """(fixes, errors) of a parsed reply: reason_format's slip fixes and checks, then v2_errors and end_errors. A "stop"
+    before the last task step becomes "hold still"."""
     fixes = rf.normalise(reply, later_episodes=False)
-    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect)
+    last = (reply.get("task_steps") or [{}])[-1].get("id")
+    for steps, key in (("task_steps", "think"), ("motion_steps", "motion")):
+        for s in reply.get(steps) or []:
+            if s.get("id") != last and isinstance(s.get(key), str) and (to := ends.still(s[key])) != s[key]:
+                s[key] = to
+                fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply)
 
 
 OPEN_NOTE = " (nothing held in this frame)"   # pilot 7: fewer replies that narrate the coming close
@@ -863,6 +895,15 @@ def grip_line(gripper: str) -> str:
     if arms:
         return "; ".join(f"{side} gripper {grip_line(g)}" for side, g in arms.items())
     return gripper + OPEN_NOTE if gripper == "open" else gripper
+
+
+def end_line(ids: list[str]) -> str:
+    """Rule 9 with this chain's own ids, at the end of the request: with the rule alone, 34 of 48 first replies broke it."""
+    if len(ids) < 2:
+        return ""
+    return (f"\nRule 9 for this episode: its last task step is {ids[-1]}. Only {ids[-1]} may have the subtask \"done\" and the last plan step true. At "
+            f"every task step up to and including {ids[-2]}, the last entry of memory \"done\" is false and the subtask is an action that goes on with the "
+            f"last open plan step, also when the object is already in place (\"let go of the cup\", \"move the gripper clear of the cup\").")
 
 
 def build_messages(cid: str, krs, frames: Frames, system: str):
@@ -889,7 +930,7 @@ def build_messages(cid: str, krs, frames: Frames, system: str):
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
     e = expect_for(krs)
     content.append({"type": "text", "text": "Task-step ids, in order: " + ", ".join(e["task_ids"])
-                    + "\nMotion-step ids, in order: " + ", ".join(e["motion_ids"]) + "\nWrite the JSON reply."})
+                    + "\nMotion-step ids, in order: " + ", ".join(e["motion_ids"]) + end_line(e["task_ids"]) + "\nWrite the JSON reply."})
     return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
@@ -1137,6 +1178,8 @@ def cmd_label(args):
                 errors = [f"not valid JSON: {type(e).__name__}: {str(e)[:120]}"]
             if ch.get("finish_reason") not in ("stop", None):
                 errors = [f"finish reason {ch.get('finish_reason')}"] + errors
+            if errors and tr == tries - 1 and all(EARLY in e for e in errors):      # the loader takes these out (reason_ends.clean_ends)
+                fixes, errors = fixes + errors, []
             log(run, {"chain_id": cid, "try": tr, "type": "reply", "seconds": round(secs, 1),
                       "usage": res.get("usage") or {}, "finish_reason": ch.get("finish_reason"), "raw": text,
                       "reply": reply, "errors": errors, "fixes": fixes,
