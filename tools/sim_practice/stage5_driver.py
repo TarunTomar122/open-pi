@@ -362,7 +362,7 @@ def main():
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--layouts", type=int, default=76, help="practice episodes per task and round")
     ap.add_argument("--slow", type=int, default=800)
-    ap.add_argument("--dev-holdout", type=int, default=50)
+    ap.add_argument("--dev-holdout", type=int, default=60)
     ap.add_argument("--dev-train", type=int, default=9)
     ap.add_argument("--no-compile", dest="compile", action="store_false")
     ap.add_argument("--train-args", nargs=argparse.REMAINDER, default=[], help="tests: more arguments for train.py, last")

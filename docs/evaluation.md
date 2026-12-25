@@ -270,16 +270,16 @@ The drawer tasks are left out, because they need ray tracing and support for it 
 | V1 | `practice_marker_on_sponge` | put the marker on the sponge | marker, sponge | on | VALUE-CHECK |
 | V2 | `practice_lego_in_bowl` | put the pink lego in the bowl | Duplo brick, bowl | in | VALUE-CHECK |
 
-**The stage-5 tasks (25 December 2026).** Thirteen more PRACTICE tasks in four families, and six of a new class, HOLDOUT: tasks that no model trains on and no scripted demonstration shows. They are used only to decide whether a round of practice is kept, on dev layouts. Families: **a**, the object lies turned by any angle; **b**, a small raised target; **c**, an open box with a rim 6 to 9 cm high; **d**, the same boxes seen from the sink scene's camera, with 120 steps instead of 60.
+**The stage-5 tasks (25 December 2026).** Thirteen more PRACTICE tasks in four families, and five of a new class, HOLDOUT: tasks that no model trains on and no scripted demonstration shows. They are used only to decide whether a round of practice is kept, on dev layouts. Families: **a**, the object lies turned by any angle; **b**, a small raised target; **c**, an open box with a rim 6 to 9 cm high; **d**, the same boxes seen from the sink scene's camera, with 120 steps instead of 60.
 
 | Family | PRACTICE | HOLDOUT |
 |---|---|---|
 | a | white lego on sponge, blue lego on grey mat, marker on grey mat, stick on sponge | pink lego on grey mat, stick on grey mat |
 | b | purple lego on red brick, red lego on white stand, blue cylinder on red brick | blue cylinder on white stand |
 | c | strawberry in blue box, golf ball in wooden box, plum in white box | blue ball in wooden box |
-| d | strawberry in white box, plum in blue box, golf ball in blue box | strawberry in wooden box, blue ball in white box |
+| d | strawberry in white box, plum in blue box, golf ball in blue box | strawberry in wooden box |
 
-The legos, plum, ball, brick and marker are YCB scans; the sticks (four sizes), cylinder, mat, stand and boxes are simple shapes of our own. Two Duplo scans that are green and yellow are painted white and red (R4). The plum and the ball have 0.8 of their real size, because at full size the open gripper jams on them, and no stick is thinner than 2.1 cm, because the simulated fingers do not close further. The held-out tasks pair objects with targets that no other task pairs.
+The legos, plum, ball, brick and marker are YCB scans; the sticks (four sizes), cylinder, mat, stand and boxes are simple shapes of our own. Two Duplo scans that are green and yellow are painted white and red (R4). The plum and the ball have 0.8 of their real size, because at full size the open gripper jams on them, and no stick is thinner than 2.1 cm, because the simulated fingers do not close further. The held-out tasks pair objects with targets that no other task pairs. A task was admitted only if a scripted expert solved at least 90% of 20 dev layouts; a sixth held-out task (blue ball in white box, family d) solved 17 and was dropped.
 
 - **Success rules.** "on" is SimplerEnv's own put-on rule (the carrot task's): the object rests on the target and touches nothing but the target and the robot. "in": the object's centre lies inside the container's opening and below its rim (plus 1 cm), and it touches the container and nothing but the container and the robot. "lift": the object is grasped and its centre is at least 4 cm above where it settled. As in the test tasks, the score is the result at the last step; whether it ever succeeded and the first step of success are logged too.
 - **Progress flags.** Every episode logs the test tasks' flags: source grasped, grasp held for 5 steps in a row, the right object moved, a wrong object moved (ever and at the last step).

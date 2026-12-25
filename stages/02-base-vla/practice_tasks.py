@@ -222,7 +222,7 @@ _add(HOLDOUT, "a", "on", "hold_turned_stick_on_mat", "stick", "grey mat", "put t
 _add(HOLDOUT, "b", "on", "hold_cylinder_on_stand", "blue cylinder", "white stand", "put the blue cylinder on the white stand", "hb-cyl-stand")
 _add(HOLDOUT, "c", "in", "hold_blue_ball_in_wooden_box", "blue ball", "wooden box", "put the blue ball in the wooden box", "hc-ball-wood")
 _add(HOLDOUT, "d", "in", "hold_rig_strawberry_in_wooden_box", "strawberry", "wooden box", "put the strawberry in the wooden box", "hd-straw-wood")
-_add(HOLDOUT, "d", "in", "hold_rig_blue_ball_in_white_box", "blue ball", "white box", "put the blue ball in the white box", "hd-ball-white")
+# (hd-ball-white, the blue ball in the white box, was dropped: the scripted expert solved 17 of 20 dev layouts, below the 90% gate)
 
 PRACTICE_TASKS = [k for k, v in REGISTRY.items() if v["cls"] == PRACTICE]
 VALUE_CHECK_TASKS = [k for k, v in REGISTRY.items() if v["cls"] == VALUE_CHECK]
