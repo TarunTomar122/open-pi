@@ -54,6 +54,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -1702,6 +1703,86 @@ def test_frame_importance_ends():
     # a short episode still has rows to keep: at most half of it is its end
     ep = np.repeat([0, 1], [6, 40])
     assert FI.tail_rows(ep, 8).sum() == 3 + 8
+
+
+def test_open_files_bounded():
+    """A reader of many shards keeps at most fd_lru.MAX_FDS of them open (the v2 stores, Bridge's frames, the image-text
+    tars, the latent cache's memory maps), closes the ones it drops, and reads the same bytes; the start-up check raises
+    the soft limit and warns when it stays low."""
+    import resource
+    from types import SimpleNamespace
+    import v2_frames as F          # puts the Bridge readers' folder on the path
+    import fd_lru
+    import imagetext_loader as IL
+    import latents as LA
+    import loader as BL
+    is_open = lambda: len(os.listdir("/dev/fd"))
+    n = 3 * fd_lru.MAX_FDS
+    tmp = Path(tempfile.mkdtemp(prefix="opi-fds-"))
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        for k in range(n):
+            (tmp / f"shard-{k:04d}.tar").write_bytes(f"{k:08d}".encode())
+        (tmp / "datasets" / "bridge_latents" / "shards").mkdir(parents=True)
+        for k in range(n):
+            np.save(tmp / "datasets" / "bridge_latents" / "shards" / f"shard-{k:03d}.npy", np.full((2, 4), k, np.float16))
+        name = lambda k: f"shard-{k:04d}.tar"
+        cache = LA.LatentCache.__new__(LA.LatentCache)
+        cache.paths, cache._maps, cache._pid = SimpleNamespace(root=tmp), {}, None
+        tars = lambda st, key=lambda k: k: lambda k: int(st.read(key(k), 0, 8))
+        readers = {"v2 store": tars(F.ShardStore(tmp)), "bridge": tars(BL.FrameStore(SimpleNamespace(chunk_tar=lambda k: tmp / name(k)))),
+                   "image-text": tars(IL.TarReader(tmp), name), "latents": lambda k: int(cache._shard(k)[1, 0])}
+        order = [*range(n), *np.random.default_rng(0).integers(0, n, 500).tolist()]
+        for what, read in readers.items():
+            before = is_open()
+            assert all(read(k) == k for k in order), what
+            grown = is_open() - before
+            assert grown <= fd_lru.MAX_FDS + 2, (what, grown)
+        fds: dict = {}                                       # the least recently used goes first, and is closed
+        a, b = (fd_lru.lru_open(fds, k, tmp / name(k), limit=2) for k in (0, 1))
+        assert fd_lru.lru_open(fds, 0, tmp / name(0), limit=2) == a
+        fd_lru.lru_open(fds, 2, tmp / name(2), limit=2)
+        assert list(fds) == [0, 2]
+        hard = limits[1]
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
+        line = fd_lru.raise_nofile()
+        assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 1024 and "was 1,024" in line and "WARNING" not in line, line
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
+        assert "WARNING" in fd_lru.raise_nofile(want=1024)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_every_row_has_a_slot():
+    """The launch mix on the real stores' row counts (25 Dec): every row of every source has a slot of the pool, in the
+    main mix and in the cool-down, and each source keeps its share. At the old limit of 64 million slots over half of
+    yam_abc's, fineart's and agibot's rows had none."""
+    import v2_frames as F
+    rows = dict(bridge=1150027, fractal=3545586, bc_z=2356009, taco_play=67597, droid=6132776, droid_fail=273460, so100_v1=465640,
+                so100_v2=476242, so100_v3=1488195, molmoact_household=317786, molmoact_tabletop=121094, fmb=451904, hydra=161483,
+                armnetbench=59334, armnetbench_fail=194508, soar=1076302, robocolosseum_franka=389139, robocolosseum_yam=116110,
+                roboarena_paired=244445, bridge_ivy=121783, egodex=1892933, human1m_real=5662593, human1m_studio=3373697,
+                epic_kitchens=816525, holoassist=788091, yam_abc=14836742, yam_molmoact=860850, fineart=7602773, agibot=5778529)
+
+    class Rows:
+        def __init__(self, n):
+            self.n = n
+
+        def __len__(self):
+            return self.n
+    src = {k: Rows(n) for k, n in rows.items()}
+    for w in (F.DEFAULT_MIX, F.cooldown_weights(F.DEFAULT_MIX)):
+        mix = F.V2Mix(src, w)
+        assert not mix.subsampled and (mix.n >= mix.L).all()
+        tot = sum(w[k] for k in src)
+        assert all(abs(mix.share[k] - w[k] / tot) < 1e-6 for k in mix.names)
+        k = mix.names.index("yam_abc")
+        j = np.random.default_rng(0).integers(0, mix.L[k], 1000)              # the first slot of row j is row j
+        assert all(mix.locate(int(mix.offsets[k] - (-x * mix.n[k] // mix.L[k]))) == (k, x) for x in j.tolist())
+    old = F.V2Mix(src, F.DEFAULT_MIX, max_pool=64_000_000)
+    lost = {n: 1 - a / b for n, a, b in zip(old.names, old.n, old.L)}
+    assert all(lost[n] > 0.5 for n in ("yam_abc", "fineart", "agibot")), lost
 
 
 def main():

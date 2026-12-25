@@ -18,6 +18,7 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from common import Paths
+from fd_lru import MAX_FDS
 
 FUTURE = (5, 10)
 LATENT_SHAPE = (16, 32, 32)
@@ -78,9 +79,12 @@ class LatentCache:
     def _shard(self, k: int) -> np.ndarray:
         if self._pid != os.getpid():          # a fresh process (a forked worker): do not share maps
             self._maps, self._pid = {}, os.getpid()
-        m = self._maps.get(k)
+        m = self._maps.pop(k, None)           # the least recently used first: a memory map keeps its file open
         if m is None:
-            m = self._maps[k] = np.load(shard_npy(self.paths, k), mmap_mode="r")
+            while len(self._maps) >= MAX_FDS:
+                del self._maps[next(iter(self._maps))]          # frames() copies, so nothing else holds it
+            m = np.load(shard_npy(self.paths, k), mmap_mode="r")
+        self._maps[k] = m
         return m
 
     def frames(self, ep: int, frames) -> np.ndarray:

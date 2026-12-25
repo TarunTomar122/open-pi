@@ -111,10 +111,12 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parent / "00-set-the-table" / "data"))
 sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_record
 import fast_record  # noqa: E402
 import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
+from fd_lru import lru_open  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
@@ -208,7 +210,10 @@ DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
 # tell them apart by that. SOAR holds both outcomes and is left whole; so are the practice runs.
 PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 T_REF_MIN_EPISODES = 5
-MAX_POOL = 64_000_000
+# The most slots of a V2Mix. The launch mix needs 143 million (321 million in its cool-down) for a slot for every row; at
+# 64 million, the limit until 25 Dec, yam_abc, fineart and agibot had none for over half of their rows. Slots cost no
+# memory (v2.shuffled), except under --frame-importance: 4 bytes each.
+MAX_POOL = 1 << 30
 FAST_MAX = 48                    # vla.FAST_MAX: a chunk with more codes is left out of the FAST loss
 # A chunk counts as near still (OPI_V2_IDLE) when, over its valid steps, the arm moves less than this
 # (end-effector robots: metres and radians of the measured pose, and the commanded translation;
@@ -314,7 +319,7 @@ class EmptySplit(ValueError):
 
 class ShardStore:
     """Reads JPEG bytes out of the shard tar files with one pread each; handles are opened lazily
-    and per process, so the object is safe in DataLoader workers."""
+    and per process (fd_lru: at most 128 at a time), so the object is safe in DataLoader workers."""
 
     def __init__(self, folder: Path):
         self.folder = Path(folder)
@@ -323,10 +328,7 @@ class ShardStore:
     def read(self, shard: int, offset: int, size: int) -> bytes:
         if self._pid != os.getpid():
             self._fds, self._pid = {}, os.getpid()
-        fd = self._fds.get(shard)
-        if fd is None:
-            fd = self._fds[shard] = os.open(self.folder / f"shard-{shard:04d}.tar", os.O_RDONLY)
-        data = os.pread(fd, size, offset)
+        data = os.pread(lru_open(self._fds, shard, self.folder / f"shard-{shard:04d}.tar"), size, offset)
         if len(data) != size:
             raise IOError(f"short read in shard {shard} at {offset}: {len(data)} of {size} bytes")
         return data
@@ -1595,7 +1597,8 @@ class V2Mix:
     row j * L_k // n_k: when n_k >= L_k every row has at least one slot (a source with a larger share
     than its size repeats rows), so the partner of a slot is the first slot of row + 4. N is the
     smallest pool that gives every source at least one slot per row, up to MAX_POOL; a source that
-    would still need more is subsampled at a fixed stride. The rows its stride skips have no slot, so an
+    would still need more is subsampled at a fixed stride (describe() says so). The rows its stride skips are drawn only as
+    TD partners, in no epoch as a draw of their own, so MAX_POOL is far above what the launch mix needs. They have no slot, so an
     index past the pool names a row directly (len(self) + raw[k] + row, up to span): the TD partner and
     FrameSkip's kept row of a subsampled source are given that way, and are always the true ones."""
 

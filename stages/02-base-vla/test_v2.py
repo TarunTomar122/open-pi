@@ -944,6 +944,21 @@ def test_stage5_roles():
         assert bool(np.asarray(ex["action_mask"]).any()) == keeps, mode
         assert (ex["n_codes"] > 0) == keeps and (any(t >= 0 for t in ex["reason_tgt"]) == keeps), mode
         assert ex["v_has"] and not ex["v_success"] and ex["v_fail_q"] == (mode == "low_q"), mode
+        # under none it has no video target either, and its frames are not encoded for the clean latent
+        rv = dict(raw, video_frames=np.zeros((3, 256, 256, 3), np.uint8), has_video=True, future_seconds=np.array([0.8, 1.6], np.float32))
+        ev = W.v2_example(p, rv, dict(S5, fail_policy=mode, action_latent=1), None)
+        assert ev["has_video"] == ev["has_clean"] == ("video_frames" in ev) == keeps and rv["has_video"], mode
+    # run v2: none, and through the model a batch of failures gives the value loss alone
+    import train as T
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2"]).fail_policy == S5["fail_policy"] == "none"
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2", "--fail-policy", "low_q"]).fail_policy == "low_q"
+    b = W.collate([W.v2_example(p, src.get(i), S5, None) for i in (8, 24)])
+    m = wake(build(S5))
+    o = W.Trainer(m, S5, quality_start=0).robot_loss(b, torch.Generator().manual_seed(1), step=5)
+    assert o["value_n"] == 2 and o["fast_n"] == o["flow_n"] == o["reason_n"] == 0, o
+    (o["value_sum"] + o["fast_sum"] + o["flow_sum"] + o["vit_sum"] + o["reason_sum"]).backward()
+    other = [n for n, x in m.named_parameters() if x.grad is not None and float(x.grad.abs().max()) > 0 and not n.startswith("v2.value")]
+    assert not other, other
     return dict(old=W.STAGE5_OLD, v2=W.STAGE5_V2)
 
 
@@ -1127,14 +1142,14 @@ def test_stage5_wrong_instruction():
     of its own source, aims at the failure return, has no policy target and no video target, forms
     no TD pair and pushes nothing into the advantage buffer; at 0 the sequences are those of before. In a balanced batch
     through Trainer.robot_loss, failures under low_q get q in (0, 0.2]."""
-    p = prompter()
+    p, S = prompter(), dict(S5, fail_policy="low_q")
     eps = np.unique(source().f.ep)
     src = source(outcomes={int(e): bool(k % 2) for k, e in enumerate(eps[::4])}, fps=5)
     keys = [(8, 101), (8 + src.td, 102), (48, 103), (90, 104)]
-    plain = [W.V2Samples(src, p, dict(S5, wrong_instruction=0.0), seed=0)[k] for k in keys]
+    plain = [W.V2Samples(src, p, dict(S, wrong_instruction=0.0), seed=0)[k] for k in keys]
     before = [W.V2Samples(src, p, S_ALL, seed=0)[k] for k in keys]
     assert [x["ids"] for x in plain] == [x["ids"] for x in before]
-    negs = [W.V2Samples(src, p, dict(S5, wrong_instruction=1.0), seed=0)[k] for k in keys]
+    negs = [W.V2Samples(src, p, dict(S, wrong_instruction=1.0), seed=0)[k] for k in keys]
     for x, n in zip(plain, negs):
         assert n["v_neg"] and not n["v_success"] and n["ids"] != x["ids"]
         assert not np.asarray(n["action_mask"]).any() and n["n_codes"] == -1 and all(t < 0 for t in n["reason_tgt"])
@@ -1151,14 +1166,14 @@ def test_stage5_wrong_instruction():
     neg = W.wrong_instruction(raw, "another task")
     assert neg["has_video"] is False and raw["has_video"] is True and "latents" in neg
     # through robot_loss: negatives push nothing, low-q failures get a small q
-    m = build(S5)
-    tr = W.Trainer(m, S5, quality_start=0)
+    m = build(S)
+    tr = W.Trainer(m, S, quality_start=0)
     mixed = W.collate(plain[:2] + negs[2:])
     with torch.no_grad():
         o = tr.robot_loss(mixed, torch.Generator().manual_seed(1), step=5)
     pushed = sum(len(v) for v in tr.buffer.data.values())
     assert pushed == 2, pushed
-    fails = [W.V2Samples(src, p, S5, seed=0)[(int(i), 7)] for i in np.flatnonzero(np.isin(src.f.ep, [e for e, ok in src.outcomes.items() if not ok]))[:4]]
+    fails = [W.V2Samples(src, p, S, seed=0)[(int(i), 7)] for i in np.flatnonzero(np.isin(src.f.ep, [e for e, ok in src.outcomes.items() if not ok]))[:4]]
     bf = W.collate(fails)
     assert bool(bf["v_fail_q"].all())
     seen = []
@@ -1753,7 +1768,7 @@ def test_cooldown_run():
     sched = T.Schedule(a)
     assert T.cooldown_start(a) == 660_000 and sched.cooldown(659_999) == sched.cooldown(660_000) == 1.0 > sched.cooldown(660_100)
     assert abs(sched.cooldown(705_000) - 0.55) < 1e-4 and abs(sched.cooldown(749_999) - 0.1) < 1e-9
-    assert [sched.lr("lm", s) for s in (199, 499, 659_999)] == [0.0, 1e-5, 1e-5] and sched.lr("new", 0) == 1e-4
+    assert [sched.lr("lm", s) for s in (199, 499, 659_999)] == [0.0, 1e-5, 1e-5] and sched.lr("new", 299) == 1e-4
     a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--cooldown-frac", "0"])
     assert T.cooldown_start(a) is None and a.decay_frac == 0.0
     assert T.parse_args(["--stage", "2b"]).cooldown_frac == 0.0
@@ -1778,7 +1793,7 @@ def test_cooldown_run():
                                               OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
     none = run_(base + ["--cooldown-frac", "0"], ids[0])
     cool = base + ["--cooldown-frac", "0.5"]
-    out = run_(cool, ids[1])
+    out = run_(cool + ["--workers", "1"], ids[1])          # with data workers, which the switch replaces
     first = run_(cool + ["--stop-at", "4"], ids[2])
     again = run_(cool, ids[2])
     shutil.rmtree(tmp, ignore_errors=True)
@@ -2233,8 +2248,9 @@ def test_instruction_dropout():
 
 def test_action_negatives_two_arms():
     """perturb_actions on a two-arm robot (14 numbers, grippers in slots 6 and 13): both grippers stay in
-    0 ... 1 and each is edited sometimes, nothing past slot 13 moves. A one-arm batch gives the numbers
-    of the code before the two-arm change, bit for bit (git commit 05f1a54; skipped without history)."""
+    0 ... 1 and each is edited sometimes, nothing past slot 13 moves. The edits themselves on a one-arm batch
+    (no range for the arm, no smallest change) give the numbers of the code before the two-arm change, bit for
+    bit (git commit 05f1a54; skipped without history)."""
     import ast
     import subprocess
     g = lambda s=3: torch.Generator().manual_seed(s)
@@ -2270,9 +2286,49 @@ def test_action_negatives_two_arms():
     sm[::3, 5:] = False
     oth = [(i + 4) % B for i in range(B)]
     for s in range(5):
-        a, b = (f(A, one, sm, g(s), other=oth) for f in (ns["perturb_actions"], W.perturb_actions))
+        a = ns["perturb_actions"](A, one, sm, g(s), other=oth, min_change=0.0)
+        b = W.perturb_actions(A, one, sm, g(s), other=oth, min_change=0.0, clip=1e9)
         assert torch.equal(a, b), s
     return dict(grippers_edited=seen, one_arm="identical")
+
+
+def test_action_negatives_in_range():
+    """Every perturbed chunk stays where real actions are, arm numbers in -clip ... clip and grippers in 0 ... 1, and still
+    moves at least NEG_MIN per valid step: on chunks at the edges of the range, still ones, short ones, one and two arms,
+    at the clip of the settings (--action-clip, else 1). Without the range most copies had a number no real chunk has."""
+    gen = lambda s: torch.Generator().manual_seed(s)
+    B = 192
+    outside = {}
+    for clip in (1.0, 2.0):
+        for D in (7, 14):
+            A = (torch.randn(B, 8, 32, generator=gen(D)) * 0.6 * clip).clamp(-clip, clip)
+            A[::4] = A[::4, :1]                              # still chunks
+            A[1::4] = torch.sign(A[1::4]) * clip             # at the edges
+            for k in (6, 13):
+                A[:, :, k] = (A[:, :1, k] > 0).float()
+            dm = torch.zeros(B, 32, dtype=torch.bool)
+            dm[:, :D] = True
+            dm[2::8, 6] = False                              # no gripper
+            sm = torch.ones(B, 8, dtype=torch.bool)
+            sm[::3, 5:] = False
+            sm[5::16, 1:] = False                            # one real step
+            A = torch.where(dm[:, None], A, torch.zeros(()))
+            kw = dict(other=[(i + 8) % B for i in range(B)])
+            wild = W.perturb_actions(A, dm, sm, gen(1), clip=1e9, **kw)
+            for s in range(3):
+                x = W.perturb_actions(A, dm, sm, gen(s), clip=clip, **kw)
+                arm = [k for k in range(D) if k not in (6, 13)]
+                assert float(x[:, :, arm].abs().max()) <= clip, (clip, D)
+                grip = x[:, :, [k for k in (6, 13) if k < D]]
+                assert 0.0 <= float(grip.min()) and float(grip.max()) <= 1.0, (clip, D)
+                assert float((x - A)[:, :, D:].abs().max()) == 0.0 and torch.equal(x, W.perturb_actions(A, dm, sm, gen(s), clip=clip, **kw))
+                rms = (((x - A) ** 2 * dm[:, None]).sum(-1) / dm.sum(1, keepdim=True) * sm).sum(1).div(sm.sum(1)).sqrt()
+                assert float(rms.min()) >= W.NEG_MIN - 1e-4, (clip, D, float(rms.min()), int(rms.argmin()))
+            outside[f"{D} numbers, clip {clip:g}"] = round(float((wild[:, :, arm].abs().amax((1, 2)) > clip).float().mean()), 3)
+    assert min(outside.values()) > 0.3, outside
+    # the setting reaches the negatives: 1 without --action-clip
+    assert S_ALL["action_clip"] == 1.0 and W.settings_from_args(dict(value=True, act_dim=32, action_clip=2.0))["action_clip"] == 2.0
+    return dict(outside_before=outside)
 
 
 def test_action_negatives():
@@ -2348,6 +2404,44 @@ def test_action_negatives():
         ob2 = pr.robot_loss(b, torch.Generator().manual_seed(1), step=5)
     assert torch.isfinite(torch.as_tensor(ob2["value_sum"])) and ob2.get("neg_n") == 3.0
     return dict(pick_share=round(share, 3), neg_q_gap=round(o_neg["neg_gap_sum"] / 3, 4))
+
+
+def test_big_pool_order():
+    """The computed order of a large pool (v2.shuffled): every index once per pass, another order for each pass and
+    seed, spread evenly; the stream is the same from any start, across a pass's end; the sampler keeps no pool in
+    memory; a small pool's order is numpy's permutation, as before."""
+    import tracemalloc
+    for n in (2, 5, 1000, 4096, 100_003):
+        x = W.shuffled(np.arange(n), n, 3, 0)
+        assert np.array_equal(np.sort(x), np.arange(n)), n
+    y = W.shuffled(np.arange(n), n, 3, 1)
+    assert (x == y).mean() < 0.001 and (x == W.shuffled(np.arange(n), n, 4, 0)).mean() < 0.001
+    assert np.array_equal(W.shuffled(np.array([7, 99_999, 7]), n, 3, 0), x[[7, 99_999, 7]])
+    big = 143_350_166
+    z = W.shuffled(np.arange(200_000), big, 0, 0)
+    assert len(np.unique(z)) == len(z) and z.min() >= 0 and z.max() < big
+    counts = np.bincount(z * 100 // big, minlength=100)
+    assert ((counts - 2000) ** 2 / 2000).sum() < 160, counts                 # chi-squared, 99 degrees of freedom
+    assert abs(np.corrcoef(z[:-1], z[1:])[0, 1]) < 0.01
+    take = lambda n_, start, m: list(itertools.islice(W._order(range(n_), 5, start), m))
+    small = take(1000, 0, 2500)
+    assert small[:1000] == np.random.default_rng((5, 0)).permutation(1000).tolist()
+    was, W.BIG_POOL = W.BIG_POOL, 100
+    try:
+        whole = take(20_000, 0, 50_000)
+        assert sorted(whole[:20_000]) == sorted(whole[20_000:40_000]) == list(range(20_000)) and whole[:20_000] != whole[20_000:40_000]
+        for start in (1, 8191, 8192, 19_999, 20_000, 33_333):
+            assert take(20_000, start, 500) == whole[start:start + 500], start
+        pairs = lambda start, m: list(itertools.islice(iter(W.PairedNumbered(range(20_000), 5, lambda i: i + 4 if i % 3 else -1, start)), m))
+        assert pairs(12_345, 100) == pairs(0, 12_445)[12_345:]
+    finally:
+        W.BIG_POOL = was
+    tracemalloc.start()
+    draws = list(itertools.islice(iter(W.PairedNumbered(range(big), 0, lambda i: -1, 2 * big + 10)), 512))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len({i for i, _ in draws}) == 512 and draws[0][1] == 2 * big + 10 and peak < 20e6, peak
+    return dict(peak_mb=round(peak / 1e6, 1))
 
 
 def test_frame_importance_sampler():
@@ -2832,7 +2926,8 @@ def test_wrist_off_identical():
     Trainer.robot_loss as with the wrist camera off; a sample with a wrist view under settings
     without it is the sample without one. (2) train.py --smoke --recipe v2 (Bridge, no wrist view)
     with --wrist 0 and with --wrist 1 gives the same losses, validation numbers and final weights,
-    bit for bit, as the code before the wrist camera ($OPI_WRIST_REF, default BEFORE_WRIST)."""
+    bit for bit, as the code before the wrist camera ($OPI_WRIST_REF, default BEFORE_WRIST), with the settings whose
+    rules changed on 25 Dec (failures in the policy, outcome weights, action negatives) the same or off in all three."""
     src = source()
     p = prompter()
     m0, mw = build(S_ALL), build(S_WRIST)
@@ -2869,12 +2964,13 @@ def test_wrist_off_identical():
             os.symlink(V.REPO / d, ref / d)
         out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
                          "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1"]
+        same = ["--fail-policy", "low_q", "--value-fail-share", "0", "--value-sim-fail-share", "0", "--action-negatives", "0"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
             o, page = tmp / "out" / rid, tmp / "page"
             txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
-                       "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
+                       "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + same + extra,
                       root=root, OPI_TEST_POINTS_STAY="1")
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
             if which == "on":
@@ -4685,6 +4781,42 @@ def test_weight_decay():
     return dict(decayed=len(on), not_decayed=len(off))
 
 
+class _Numbers(torch.utils.data.Dataset):
+    def __len__(self):
+        return 1000
+
+    def __getitem__(self, i):
+        return i
+
+
+def test_end_workers():
+    """At the cool-down switch the old mix's data workers are gone before the new ones start, though something still
+    holds the old iterator; an iterator without workers, or None, is left alone."""
+    import train as T
+    from torch.utils.data import DataLoader
+    it = iter(DataLoader(_Numbers(), batch_size=2, num_workers=2, persistent_workers=True, prefetch_factor=2))
+    next(it)
+    held, procs = it, list(it._workers)
+    assert all(p.is_alive() for p in procs)
+    T.end_workers(it)
+    assert not any(p.is_alive() for p in procs) and held is it
+    T.end_workers(iter(DataLoader(_Numbers(), batch_size=2)))
+    T.end_workers(None)
+    return dict(workers=len(procs))
+
+
+def test_new_warmup():
+    """Run v2's 2b warms its new parts up over 300 steps, linearly to their full rate; v1's 2b does not, 2a keeps its 50."""
+    import train as T
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--steps", "750000"])
+    s = T.Schedule(a)
+    assert a.new_warmup == 300 and abs(s.lr("new", 0) - a.lr_new / 300) < 1e-12 and abs(s.lr("new", 149) - a.lr_new / 2) < 1e-12
+    assert s.lr("new", 298) < s.lr("new", 299) == s.lr("new", 5000) == a.lr_new
+    assert s.lr("lm", 199) == 0 and s.lr("lm", 499) == a.lr_lm                 # the LM's own schedule is as before
+    assert T.parse_args(["--stage", "2b"]).new_warmup == 0 and T.parse_args(["--stage", "2a", "--recipe", "v2"]).new_warmup == 50
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2", "--new-warmup", "0"]).new_warmup == 0
+
+
 def test_turn_boost():
     """--turn-boost: the chunks with a large wrist turn are found (a hand's orientation, also across +-180 degrees; an SO-100's
     wrist-roll joint), are drawn N times as often as the others of their source, and every source keeps its share; TD
@@ -4944,12 +5076,12 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_record, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
-         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
+         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,
          test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,

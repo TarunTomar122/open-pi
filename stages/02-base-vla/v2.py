@@ -111,6 +111,9 @@ NEG_MIN = 0.25           # a perturbed chunk moves at least this far per valid s
 def upgrade_settings(a: dict) -> dict:
     out = {k: float(a.get(k) or 0.0) for k in UPGRADES_OLD}
     out["action_noise"] = float(a.get("action_noise") or NEG_STD)
+    # where the loader clips the scaled arm actions: perturbed copies stay inside it (perturb_actions). TODO(action_clip):
+    # 1 until train.py has --action-clip, whose value then arrives here with the other arguments
+    out["action_clip"] = float(a.get("action_clip") or 1.0)
     for k in UPGRADES_OLD:
         if not 0.0 <= out[k] < 1.0:
             raise ValueError(f"{k} must be in [0, 1)")
@@ -122,7 +125,7 @@ def upgrade_settings(a: dict) -> dict:
 STAGE5_OLD = dict(value_fail_share=0.0, value_sim_fail_share=0.0, wrong_instruction=0.0, return_norm="fixed",
                   return_alpha=0.4, return_fail=0.4, adv_key="source", fail_policy="bc", fail_q_max=0.2)
 STAGE5_V2 = dict(value_fail_share=0.4, value_sim_fail_share=0.5, wrong_instruction=0.15, return_norm="per_key",
-                 return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="low_q", fail_q_max=0.2)
+                 return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="none", fail_q_max=0.2)
 
 
 def stage5_settings(a: dict) -> dict:
@@ -399,8 +402,9 @@ class OutcomeBalance:
     domain of its own when `real` is weighted: its store holds as many
     successes as failures, and at a target of 0.5 they stay equal in weight whatever the filters took.
     Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),
-    so SOAR, say, as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
-    its size."""
+    so SOAR, say, as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over the value samples of the whole step (Trainer.balance_step: every
+    micro-batch of every GPU), so the loss keeps its size. Over each micro-batch of 32 on its own, one with a
+    failure was scaled down and one without was scaled up: real failures got 25% of the real weight, not 40%."""
 
     def __init__(self, real=0.0, sim=0.0, decay=0.99):
         self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS})
@@ -418,8 +422,9 @@ class OutcomeBalance:
             c = self.counts[d]
             c[0], c[1] = self.decay * c[0] + f, self.decay * c[1] + n
 
-    def weights(self, domains, success, has):
-        """Per sample: the weight of its outcome in its domain (1 where no target or no value data)."""
+    def weights(self, domains, success, has, scale=None):
+        """Per sample: the weight of its outcome in its domain (1 where no target or no value data), times
+        `scale`; without it, over the mean of these samples."""
         w = np.ones(len(domains), np.float32)
         for i, (d, s, h) in enumerate(zip(domains, success, has)):
             t = self.target.get(d, 0.0)
@@ -435,7 +440,7 @@ class OutcomeBalance:
                 w[i] = 1.0 if s else t * (1 - p) / ((1 - t) * p)
         hm = np.asarray(has, bool)
         if hm.any():
-            w[hm] = w[hm] / w[hm].mean()
+            w[hm] = w[hm] / w[hm].mean() if scale is None else w[hm] * scale
         w[~hm] = 0.0
         return w
 
@@ -525,7 +530,7 @@ def policy_role(v, s) -> tuple[bool, bool]:
     """(policy targets kept, failure trained at a low q) for a sample's value dict under the settings.
     Successes of a behaviour-cloning source keep their targets. A wrong-instruction negative never
     does. A failure (or a value-only source: value['bc'] False): with fail_policy "bc" as before (v2
-    until 21 Dec: every sample trains the policy), "none" value only, "low_q" the policy at a low
+    until 21 Dec: every sample trains the policy), "none" (v2's default since 25 Dec) value only, "low_q" the policy at a low
     quality level only (q in (0, fail_q_max], never 0 or 1), which needs the quality token; without
     it the failure is value only."""
     if v is None:
@@ -619,6 +624,9 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
     tgt = [-100] * len(ids)
 
     policy, fail_q = policy_role(raw.get("value"), s)
+    if not policy and s.get("fail_policy") == "none" and "has_video" in raw:
+        # it feeds the value expert alone: no video target either, whose loss would train the action expert's layers
+        raw = dict(raw, has_video=False, has_clean=False)
     r = raw.get("reason") if s.get("reasoning") and policy else None
     if r is None:
         mode = "none"
@@ -972,9 +980,45 @@ class V2Samples(Dataset):
         return ex
 
 
+BIG_POOL = 1 << 22          # a pool above this gets its order computed (shuffled), not kept in memory
+
+
+def shuffled(at, n, seed, epoch):
+    """Places `at` (an int array in 0 ... n - 1) of a random order of range(n), without keeping the order: a
+    keyed one-to-one map (a Feistel network of 6 rounds over the next power of 4, walked until it lands under n).
+    The order is a function of (seed, epoch) alone, and every index comes exactly once in 0 ... n - 1."""
+    half = np.uint64(max(1, (int(n - 1).bit_length() + 1) // 2))
+    low = np.uint64((1 << int(half)) - 1)
+    keys = np.random.default_rng((seed, epoch, 0xFE15)).integers(0, 1 << 63, 6, dtype=np.uint64)
+
+    def rounds(x):
+        a, b = x >> half, x & low
+        for k in keys:
+            h = (b + k) * np.uint64(0x9E3779B97F4A7C15)      # splitmix64's mixer (uint64 wraps)
+            h = (h ^ (h >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+            h = (h ^ (h >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+            a, b = b, a ^ ((h ^ (h >> np.uint64(31))) & low)
+        return (a << half) | b
+    x = rounds(np.asarray(at).astype(np.uint64))
+    out = x >= n
+    while out.any():
+        x[out] = rounds(x[out])
+        out = x >= n
+    return x.astype(np.int64)
+
+
 def _order(pool, seed, start):
-    """As stage 1's ResumableOrder: a fresh random order of the pool on every pass, from any position."""
+    """As stage 1's ResumableOrder: a fresh random order of the pool on every pass, from any position. The order of a
+    pool above BIG_POOL is computed as it is read (shuffled): the v2 mix has over 100 million slots, and every GPU's
+    process would keep two orders of them."""
     n, pos = len(pool), int(start)
+    if n > BIG_POOL:
+        while True:
+            epoch, k = divmod(pos, n)
+            m = min(n - k, 8192)
+            for i in shuffled(np.arange(k, k + m), n, seed, epoch):
+                yield int(pool[i])
+            pos += m
     while True:
         epoch, k = divmod(pos, n)
         order = np.random.default_rng((seed, epoch)).permutation(n)
@@ -992,7 +1036,8 @@ class PairedNumbered(Sampler):
     --turn-boost): (index, draw number) -> the index to draw instead, for every draw but a TD partner."""
 
     def __init__(self, pool, seed, partner, start=0, turn=None):
-        self.pool, self.seed, self.partner, self.start = np.asarray(pool), seed, partner, int(start)
+        self.pool = pool if isinstance(pool, range) else np.asarray(pool)          # a range takes no memory
+        self.seed, self.partner, self.start = seed, partner, int(start)
         self.turn = turn
 
     def __iter__(self):
@@ -1385,8 +1430,14 @@ def image_tokens(vla, b, train_vision=True):
         wrist = {}
     view = lambda i: [cur[i], wrist[i]] if i in wrist else [cur[i]]      # slot order: external, wrist
     counts = c["past_count"].tolist()
+    grad = train_vision and parts.s.get("history_grad", False)
+    # On several GPUs every rank makes the past-frame call too, a rank without any past frame on one picture whose
+    # features count nothing: under FSDP2 a call that only some ranks make can leave them waiting for each other for ever.
+    idle = not sum(counts) and int(parts.s.get("history") or 0) > 0 and torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1
+    if idle:
+        with contextlib.nullcontext() if grad else torch.no_grad():
+            none = vla.vision(pixel_values=V.prepare_image(b["image"][:1])).last_hidden_state
     if sum(counts):
-        grad = train_vision and parts.s.get("history_grad", False)
         ctx = contextlib.nullcontext() if grad else torch.no_grad()
         with ctx:
             pf = vla.vision(pixel_values=V.prepare_image(b["past_images"])).last_hidden_state
@@ -1398,6 +1449,8 @@ def image_tokens(vla, b, train_vision=True):
         img = torch.cat([x for i in range(Bn) for x in view(i)])
     else:
         img = cur.flatten(0, 1)
+    if idle and none.requires_grad:              # its backward pass has the other ranks' calls as well
+        img = img + 0.0 * none.sum().to(img.dtype)
     return feats, img
 
 
@@ -1488,7 +1541,8 @@ def _either(gen, a, b) -> float:
     return _u(gen, *(a if _u(gen) < 0.5 else b))
 
 
-def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, other=None, min_change=NEG_MIN):
+def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, other=None, min_change=NEG_MIN,
+                    clip=1.0):
     """Perturbed copies of real action chunks, the critic's low-value samples (--action-negatives; V2.md,
     section 5d). The edits follow ACWM-RM (arXiv 2610.32222): the whole chunk with probability 0.3,
     else 1 to 3 windows of 1 to 7 steps; in it each of four operators with probability 0.5 (at least
@@ -1498,7 +1552,8 @@ def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, o
     probability NEG_OTHER the chunk is instead another row's of the same robot layout (`other`, -1
     for none; CounterAlign, arXiv 2608.21740). A copy that moves less than min_change per valid step
     (root mean square over the robot's numbers) is scaled up to it, so no negative is a near-copy of
-    the data. actions [B, chunk, D] (normalised), dim_mask [B, D], step_mask [B, chunk] (or None): the
+    the data. Every copy stays where real actions are, so Q cannot tell it by its size: the arm numbers in
+    -clip ... clip (where the loader clips them), the grippers in 0 ... 1 (into_range). actions [B, chunk, D] (normalised), dim_mask [B, D], step_mask [B, chunk] (or None): the
     whole micro-batch; rows: the rows to perturb (default all), other: a row of the batch per entry
     of rows. gen: a CPU generator (the draws are reproducible). Returns float32 [len(rows), chunk, D]
     on the CPU."""
@@ -1552,10 +1607,33 @@ def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, o
                 d = torch.randn(C, D, generator=gen) * dm[r]
                 rms = float((d[vs] ** 2).sum(-1).div(max(int(dm[r].sum()), 1)).mean().sqrt())
             out[r] = a[r] + d * (min_change / max(rms, 1e-6))
+        out[r] = into_range(a[r], out[r], dm[r], vs, clip, min_change, gen)
     return out
 
 
-def negatives(b, std=NEG_STD):
+def into_range(a, x, dm, vs, clip, min_change, gen):
+    """A perturbed chunk x [chunk, D] of a, inside the range of real actions: arm numbers in -clip ... clip, grippers
+    in 0 ... 1. Where that leaves less than min_change per valid step (vs), the change is scaled up again, a number
+    that would leave the range moving the other way, and then noise is added until it is enough. dm: the robot's
+    numbers; the others are not touched."""
+    lo, hi = torch.full((a.shape[-1],), -float(clip)), torch.full((a.shape[-1],), float(clip))
+    for k in GRIP_SLOTS:
+        if k < a.shape[-1]:
+            lo[k], hi[k] = 0.0, 1.0
+    fit = lambda y: torch.where(dm, torch.minimum(torch.maximum(y, lo), hi), a)
+    x = fit(x)
+    for n in range(20):
+        d = x - a
+        rms = float((d[vs] ** 2).sum(-1).div(max(int(dm.sum()), 1)).mean().sqrt())
+        if rms >= min_change - 1e-6 or not bool(dm.any()):
+            break
+        d = d * (1.01 * min_change / rms) if n == 0 and rms > 1e-6 else d + 0.5 * torch.randn(d.shape, generator=gen) * vs[:, None]
+        x = torch.where((a + d < lo) | (a + d > hi), a - d, a + d)
+        x = fit(x)
+    return x
+
+
+def negatives(b, std=NEG_STD, clip=1.0):
     """The perturbed-action negatives of a micro-batch (--action-negatives): dict(idx, actions) for
     value_pass, or None. The rows are those V2Samples marked (neg_pick, drawn from each sample's
     own draw number, so a step picks the same rows on any number of GPUs) that carry genuine value
@@ -1580,7 +1658,7 @@ def negatives(b, std=NEG_STD):
             if c != r and int(ep[c]) != int(ep[r]) and bool((dmc[c] == dmc[r]).all()):
                 other = c
                 break
-        out.append(perturb_actions(b["actions"], dm, b.get("action_valid"), g, std, [r], [other])[0])
+        out.append(perturb_actions(b["actions"], dm, b.get("action_valid"), g, std, [r], [other], clip=clip)[0])
     return dict(idx=idx, actions=torch.stack(out))
 
 
@@ -1676,6 +1754,25 @@ class Trainer:
         self.balance = OutcomeBalance(s.get("value_fail_share", 0.0), s.get("value_sim_fail_share", 0.0))
         self.qgen = torch.Generator().manual_seed(seed + 11)
         self.quality_start, self.ema_decay, self.p_zero = quality_start, ema_decay, p_zero
+        self.balance_scale = None          # balance_step's, until after_step
+
+    def balance_step(self, batches):
+        """Before a step's first loss, with this rank's micro-batches of it (on the CPU): the outcome counts take in every
+        micro-batch of every rank, and the weights' scale is set so that their mean over all of the step's value
+        samples is 1 (the loss is divided by their number). A robot_loss without it is a step of one micro-batch."""
+        if self.ema is None or not self.balance.active():
+            return
+        mine = []
+        for b in batches:
+            has = b["v_has"].tolist()
+            neg = b["v_neg"].tolist() if "v_neg" in b else [False] * len(has)
+            mine.append((list(b.get("v_domain", [""] * len(has))), b["v_success"].tolist(),
+                         b["v_orig_success"].tolist() if "v_orig_success" in b else b["v_success"].tolist(), has, neg))
+        every = [m for ms in (self.gather(mine) if self.gather else [mine]) for m in ms]
+        for dom, ok, _, has, neg in every:
+            self.balance.update(dom, ok, [h and not n for h, n in zip(has, neg)])
+        w = np.concatenate([self.balance.weights(dom, orig, has, scale=1.0) for dom, _, orig, has, _ in every])
+        self.balance_scale = float(sum(sum(m[3]) for m in every) / max(float(w.sum(dtype=np.float64)), 1e-9))
 
     def to(self, device):
         if self.ema is not None:
@@ -1690,18 +1787,20 @@ class Trainer:
         out = {}
         Bn = b["ids"].shape[0]
         if vla.v2.value is not None:
-            pert = negatives(c, self.s.get("action_noise", NEG_STD)) if self.s.get("action_negatives", 0.0) > 0 else None
+            pert = (negatives(c, self.s.get("action_noise", NEG_STD), self.s.get("action_clip", 1.0))
+                    if self.s.get("action_negatives", 0.0) > 0 else None)
             vl, ql, ev, eq = value_pass(vla, b, emb, self.ema, pert)
             has = c["v_has"].cpu().numpy().astype(bool)
             neg = c["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
             w = None
             if self.balance.active():
                 dom = b.get("v_domain", [""] * Bn)
-                upd = (list(dom), c["v_success"].tolist(), (has & ~neg).tolist())
-                for d_, s_, g_ in (self.gather(upd) if self.gather else [upd]):
-                    self.balance.update(d_, s_, g_)
+                scale = self.balance_scale
+                if scale is None:                  # no balance_step: this micro-batch (of every rank) is the step
+                    self.balance_step([c])
+                    scale, self.balance_scale = self.balance_scale, None
                 w = self.balance.weights(dom, c["v_orig_success"].tolist() if "v_orig_success" in b else
-                                         c["v_success"].tolist(), has.tolist())
+                                         c["v_success"].tolist(), has.tolist(), scale)
             out.update(value_loss(b, vl, ql, ev, w, pert))
             e_v = expectation(ev)
             adv, e_v = torch.stack([expectation(eq) - e_v, e_v]).cpu().numpy()       # the one wait: q needs the advantages
@@ -1753,6 +1852,7 @@ class Trainer:
         return out
 
     def after_step(self, step):
+        self.balance_scale = None
         if self.ema is not None:
             self.ema.update(self.vla.v2.value, min(self.ema_decay, (1 + step) / (10 + step)))
 

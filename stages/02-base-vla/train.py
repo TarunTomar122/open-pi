@@ -144,6 +144,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import gc
 import importlib.util
 import json
 import math
@@ -236,7 +237,7 @@ DEFAULTS = {
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
                              history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
-                             weight_decay=0.01)}
+                             weight_decay=0.01, new_warmup=300)}      # the new parts (and the value expert) warm up from 0
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
 # recipe: the run is as before.
@@ -548,6 +549,14 @@ def loader(ds, sampler, batch, workers, device):
     if workers > 0:
         kw.update(persistent_workers=True, prefetch_factor=2)
     return DataLoader(ds, batch_size=batch, sampler=sampler, drop_last=True, **kw)
+
+
+def end_workers(it):
+    """Stop the worker processes of a DataLoader iterator now, and not whenever its last reference goes: they hold their
+    copies of the mix and of open files. Nothing to do without workers."""
+    stop = getattr(it, "_shutdown_workers", None)
+    if stop is not None:
+        stop()
 
 
 @torch.no_grad()
@@ -1017,7 +1026,7 @@ def parse_args(argv=None):
                     help="rank advantages within their source, or within (source, task) once a task has 32 of them")
     wg.add_argument("--fail-policy", default=None, choices=["bc", "none", "low_q"],
                     help="failures and value-only sources: bc (train the policy as any sample), none (value only), "
-                         "low_q (the policy only at q in (0, --fail-q-max])")
+                         "low_q (the policy only at q in (0, --fail-q-max]; only with the quality token on). Default none with --recipe v2")
     wg.add_argument("--fail-q-max", type=float, default=None)
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
     wg.add_argument("--quality-start", type=int, default=None,
@@ -1298,6 +1307,10 @@ def main(argv=None):
         return
     MG.relaunch(a.gpus, Path(__file__).resolve(), sys.argv[1:] if argv is None else argv)
     dist = MG.Dist()
+    from fd_lru import raise_nofile
+    files = raise_nofile()              # before the data workers start: they inherit it
+    if dist.main:
+        print(files, flush=True)
     try:
         train(a, dist)
     finally:
@@ -1820,7 +1833,7 @@ def train(a, dist):
 
         def robot_stream(src, at, settings):
             """(the source the draws come from, a batch iterator over it from step `at` on)."""
-            pool = np.arange(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
+            pool = range(len(src)) if not a.overfit else np.array(fixed_subset(len(src), a.overfit, a.seed))
             if a.frame_importance:
                 # FrameSkip (V2.md, section 5d): every frame for --fi-warmup steps, then 5 of each 6 steps draw
                 # each behaviour-cloning episode's kept frames (v2.Pruned's second index range)
@@ -2245,7 +2258,9 @@ def train(a, dist):
             losses_now = {}
             if a.stage == "2b":
                 if cool_at is not None and step >= cool_at and not cooling:
-                    robot_it = None                      # ends the main mix's workers first
+                    end_workers(robot_it)                # the main mix's, before the cool-down's start
+                    robot_it = None
+                    gc.collect()
                     cooling, (_, robot_it) = True, cooldown_stream(step)
                 t_wait = time.time()
                 with prof.span("data wait"):
@@ -2268,6 +2283,7 @@ def train(a, dist):
                     ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
                 if v2t is not None:
                     sums["instr_dropped"] += n_drop
+                    v2t.balance_step(rb)      # the outcome weights: mean 1 over the whole step, on every GPU
                 for b in rb:
                     n_fast_dropped = int(b["fast_dropped"].sum())
                     if a.pack:      # what the step needs as numbers, taken before the batch leaves the CPU

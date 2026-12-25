@@ -37,7 +37,7 @@ Tests:
                  action expert) agrees; the output head is still the word table
   value clip     the value expert's own clip (--value-clip) over shards on 2 processes: the norms and
                  clipped gradients of the one-process clip_with_value, in split and joint modes
-  launcher       the launcher waits 300 s for the save after a SIGTERM
+  launcher       the launcher waits 600 s for the save after a SIGTERM
   stop           a SIGTERM to the launcher, data workers running: the run saves, and a resume gives the same steps
   bf16           weights in bf16 with validation on, as on the GPUs
   bad gradient   a NaN in one process's gradient: every process leaves the step out; too many in a row stop the run
@@ -307,6 +307,76 @@ def test_value_clip():
     return r
 
 
+def balance_batches(steps, n=8):
+    """Made-up steps of n micro-batches of 32: 3% of the real samples have failed (about the launch mix), some samples have no value data and
+    some are wrong-instruction negatives (success False, but their own episode succeeded)."""
+    g = np.random.default_rng(0)
+    out = []
+    for _ in range(steps):
+        step = []
+        for _ in range(n):
+            has, neg, ok = g.random(32) < 0.85, g.random(32) < 0.15, np.repeat(g.random(16) >= 0.03, 2)
+            step.append(dict(v_has=torch.tensor(has), v_neg=torch.tensor(has & neg), v_success=torch.tensor(ok & ~neg),
+                             v_orig_success=torch.tensor(ok), v_domain=["real" if h else "" for h in has]))
+        out.append(step)
+    return out
+
+
+def balance_weights(gather, rank, world):
+    """Every step's outcome weights of this rank's micro-batches, by v2.Trainer.balance_step, and the final counts."""
+    from types import SimpleNamespace
+    import v2 as W
+    tr = W.Trainer(SimpleNamespace(v2=SimpleNamespace(value=torch.nn.Linear(1, 1), quality=None)),
+                   dict(value_fail_share=0.4, value_sim_fail_share=0.5), gather=gather)
+    out = []
+    for i, step in enumerate(balance_batches(300)):
+        n = len(step) // world
+        mine = step[rank * n:(rank + 1) * n]
+        tr.balance_step(mine)
+        out.append([tr.balance.weights(b["v_domain"], b["v_orig_success"].tolist(), b["v_has"].tolist(), tr.balance_scale).tolist()
+                    for b in mine])
+        tr.after_step(i) if i % 7 else None          # a step that is left out has no after_step
+    return out, tr.balance.counts
+
+
+def worker_balance():
+    """Run under torch.distributed.run with 2 processes (test_outcome_balance starts it)."""
+    import multigpu as MG
+    dist = MG.Dist().start("cpu", 3)
+    w, counts = balance_weights(dist.gather, dist.rank, dist.world)
+    every = dist.gather((w, counts))
+    if dist.main:
+        print(json.dumps(every), flush=True)
+    dist.close()
+
+
+def test_outcome_balance():
+    """The outcome weights have mean 1 over the step, not over each micro-batch, so real failures get about their 40%
+    of the real weight; two processes with four micro-batches each give the weights and counts of one with eight."""
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "balance"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]
+    (w0, c0), (w1, c1) = json.loads([line for line in p.stdout.splitlines() if line.startswith("[")][-1])
+    one, counts = balance_weights(None, 0, 1)
+    assert c0 == c1 == counts and [a + b for a, b in zip(w0, w1)] == one
+    fail = real = old_fail = old_real = 0.0
+    spread = []
+    for step, ws in zip(balance_batches(300)[50:], one[50:]):
+        n = sum(int(b["v_has"].sum()) for b in step)
+        assert abs(sum(map(sum, ws)) / n - 1) < 1e-5
+        for b, w in zip(step, ws):
+            has, w, f = b["v_has"].numpy(), np.array(w), ~b["v_orig_success"].numpy()
+            assert (w[~has] == 0).all()
+            spread.append(w[has].mean())
+            old = w / w[has].mean()                    # each micro-batch over its own mean, as before
+            fail, real = fail + w[f].sum(), real + w.sum()
+            old_fail, old_real = old_fail + old[f].sum(), old_real + old.sum()
+    assert 0.35 < fail / real < 0.42 and old_fail / old_real < 0.27, (fail / real, old_fail / old_real)
+    assert max(spread) > 1.3 and min(spread) < 0.7
+    return dict(failures=round(fail / real, 3), per_micro_batch=round(old_fail / old_real, 3))
+
+
 # ---------- the wrist camera on two processes (V2.md, section 5e) ----------
 def worker_wrist():
     """Run under torch.distributed.run with 2 processes (test_wrist_fsdp starts it). Process 0 takes
@@ -379,6 +449,63 @@ def test_wrist_fsdp():
     assert r["same_keys"] and r["worst"][0] < 1e-5 and r["key_bias"] < 1e-8, r
     assert r["wrist_rows"] == [2, 0] and r["vision_sharded"] > 0, r
     assert {"vision", "projector", "lm", "expert", "fast_head"} <= set(r["parts"]), r
+    return r
+
+
+def worker_past():
+    """Run under torch.distributed.run with 2 processes (test_past_fsdp starts it). Only process 0 has past frames. Under
+    --reshard-after-forward every vision call gathers the weights again, so the calls must match."""
+    import multigpu as MG
+    import test_v2 as T
+    import v2 as W
+    dist = MG.Dist().start("cpu", 3)             # a process that waits for ever fails the test in 3 minutes
+    p, src = T.prompter(), T.source(fps=5)
+    out = {}
+    for grad in (False, True):
+        S = dict(T.S_ALL, history_grad=grad)
+        exs = [W.v2_example(p, src.get(i), S, None, keep_past=np.full(5, k < 2)) for k, i in enumerate((40, 46, 61, 90))]
+
+        def loss(m, rows):
+            b = W.collate([exs[i] for i in rows])
+            feats, img = W.image_tokens(m, b, True)
+            h, _ = m.lm(W.lm_inputs(m, b, img, torch.zeros(len(rows))), b["attn"], b["pos"], capture=True)
+            return (h * b["attn"][..., None]).float().pow(2).sum() / 1e3 + m.vit_terms(feats, b, None) / 4, int(b["past_count"].sum())
+        ref = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S).train()
+        ref.lm.word_table.requires_grad_(False)
+        sum(loss(ref, r)[0] for r in ([0, 1], [2, 3])).backward()
+        sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True, v2=S)
+        sh = MG.Shards(sk, None, None, dist, "fp32", True)
+        sh.load_full(sk, ref.state_dict() if dist.main else None)
+        sk.train()
+        sk.lm.word_table.requires_grad_(False)
+        lo, n = loss(sk, [2 * dist.rank, 2 * dist.rank + 1])
+        lo.backward()
+        opt = MG.optimizer({"all": [q for q in sk.parameters() if q.requires_grad]})
+        for grp in opt.param_groups:
+            grp["lr"] = 1.0
+        sh.finish_grads(opt)
+        got = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
+        counts = dist.gather(n)
+        if dist.main:
+            want = {k: q.grad for k, q in ref.named_parameters() if q.grad is not None}
+            keys = [k for k in want if not k.endswith("k_proj.bias")]          # their true gradient is 0 (worker_wrist)
+            worst = max((float((got[k] - want[k]).abs().max() / (want[k].abs().max() + 1e-12)), k) for k in keys)
+            out[f"history_grad {grad}"] = dict(worst=worst, past=counts, same_keys=set(want) <= set(got))
+    if dist.main:
+        print(json.dumps(out), flush=True)
+    dist.close()
+
+
+def test_past_fsdp():
+    """A sharded step in which only one process has past frames ends, with the one-process gradients, though every
+    vision call gathers its weights (--reshard-after-forward), with and without a graph on the past frames."""
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "past"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    for how, x in r.items():
+        assert x["past"][0] > 0 and x["past"][1] == 0 and x["same_keys"] and x["worst"][0] < 1e-4, (how, x)
     return r
 
 
@@ -488,12 +615,12 @@ def test_wrist_run():
 
 # ---------- training runs ----------
 def test_launcher_waits_for_the_save():
-    """relaunch gives the processes 300 s after a SIGTERM (torch's launcher: 30 s, less than a 4B save takes),
+    """relaunch gives the processes 600 s after a SIGTERM (torch's launcher: 30 s, less than a 4B save takes),
     unless the environment names another time."""
     from unittest import mock
     import multigpu as MG
     key = "TORCH_ELASTIC_SHUTDOWN_TIMEOUT"
-    for given, want in ((None, "300"), ("60", "60")):
+    for given, want in ((None, "600"), ("60", "60")):
         env = {k: v for k, v in os.environ.items() if k not in (key, "LOCAL_RANK")} | ({key: given} if given else {})
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "execv") as ex:
             MG.relaunch(2, "train.py", ["--smoke"])
@@ -750,9 +877,9 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
+TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_video_all,
-         test_wrist_run, test_latent_fsdp, test_overfit]
+         test_wrist_run, test_latent_fsdp, test_past_fsdp, test_overfit]
 
 
 def main():
@@ -762,8 +889,8 @@ def main():
     args = ap.parse_args()
     if args.worker:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
-        return {"gradients": worker_gradients, "value_clip": worker_value_clip, "wrist": worker_wrist,
-                "latent": worker_latent}[args.worker]()
+        return {"gradients": worker_gradients, "value_clip": worker_value_clip, "balance": worker_balance, "wrist": worker_wrist,
+                "latent": worker_latent, "past": worker_past}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True

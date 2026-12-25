@@ -128,7 +128,7 @@ def reads(argv, steps) -> set:
     cool_at = T.cooldown_start(a)
     cool_at = steps if cool_at is None else min(cool_at, steps)
     n = lambda k: k * a.batch
-    order = lambda s, at, to: list(islice(iter(W.PairedNumbered(np.arange(len(s)), a.seed, s.partner, n(at))), n(to - at)))
+    order = lambda s, at, to: list(islice(iter(W.PairedNumbered(range(len(s)), a.seed, s.partner, n(at))), n(to - at)))
     ahead = 24                                         # the workers of a stream read some steps past its last one
     jobs, streams = [], dict(main=src, text=recs)
     parts = lambda name, draws: [(name, draws[k:k + 256]) for k in range(0, len(draws), 256)]

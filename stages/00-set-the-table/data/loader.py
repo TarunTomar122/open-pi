@@ -34,6 +34,7 @@ import pyarrow.parquet as pq
 from PIL import Image
 
 from common import CHUNK_SIZE, STATE_KEEP, Paths
+from fd_lru import lru_open
 from latents import LatentCache
 
 CHUNK_LEN = 8
@@ -52,10 +53,7 @@ class FrameStore:
     def read(self, chunk: int, offset: int, size: int) -> bytes:
         if self._pid != os.getpid():          # a fresh process (a forked worker): do not share handles
             self._fds, self._pid = {}, os.getpid()
-        fd = self._fds.get(chunk)
-        if fd is None:
-            fd = self._fds[chunk] = os.open(self.paths.chunk_tar(chunk), os.O_RDONLY)
-        data = os.pread(fd, size, offset)
+        data = os.pread(lru_open(self._fds, chunk, self.paths.chunk_tar(chunk)), size, offset)
         if len(data) != size:
             raise IOError(f"short read in chunk {chunk} at {offset}: {len(data)} of {size} bytes")
         return data

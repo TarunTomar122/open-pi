@@ -56,8 +56,9 @@ def relaunch(gpus, script, argv):
            f"--nproc_per_node={gpus}", str(script),
            *map(str, argv)]
     # On SIGTERM torch.distributed.run gives the processes 30 s before it kills them; a sharded save of the 4B
-    # run takes about 42 s, so a stop from outside would lose it.
-    os.environ.setdefault("TORCH_ELASTIC_SHUTDOWN_TIMEOUT", "300")
+    # run takes about 42 s, so a stop from outside would lose it. The save starts only once the step is over, and
+    # after a validation if one is running (about 4.5 minutes): 10 minutes hold both.
+    os.environ.setdefault("TORCH_ELASTIC_SHUTDOWN_TIMEOUT", "600")
     sys.stdout.flush()
     os.execv(sys.executable, cmd)
 

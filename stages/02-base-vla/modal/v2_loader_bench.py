@@ -97,7 +97,7 @@ def main():
     print(f"BENCH the validation mix after {time.time() - t0:.0f} s, {rss():.1f} GB", flush=True)
     if b.build_only:
         return
-    pool = np.arange(len(src))
+    pool = range(len(src))
     settings = T.v2_settings(a)
     print(f"BENCH start {time.time() - t0:.0f} s, {rss():.1f} GB, highest {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.1f} GB; "
           f"{len(src):,} draws in the pool", flush=True)
