@@ -649,7 +649,8 @@
       by.dt.status = pf >= 1 ? "done" : "now"; by.dt.progress = pf;
     }
     line(PILOT, "line-pilot", "box-pilot"); line(MAIN, "line-main", "box-main");
-    var p = PILOT.reduce(function (a, s) { return a + frac(s[0]); }, 0) / PILOT.length;
+    var pk = ((d.run_page || {}).pilot_blocks) || PILOT.map(function (s) { return s[0]; });
+    var p = pk.reduce(function (a, k) { return a + frac(k); }, 0) / pk.length;
     var m = (0.25 * frac("dt") + 0.6 * frac("v2") + 0.15 * frac("ev"));
     pct("pilot", p); pct("main", m); pct("all", 0.2 * p + 0.8 * m);
   }).catch(function () {});

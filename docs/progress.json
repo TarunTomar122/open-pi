@@ -945,11 +945,24 @@
       "eta": "2026-12-25T22:00:00Z",
       "updated": "2026-12-25T18:42:00Z"
     },
-    "pilot_blocks": ["2a", "2b", "3", "4", "ro", "4f", "5"],
+    "pilot_blocks": [
+      "2a",
+      "2b",
+      "3",
+      "4",
+      "ro",
+      "4f",
+      "5"
+    ],
     "hero_video": null,
     "hero_caption": "Our pilot model trying the four test tasks in the simulator.",
-    "best": { "run": "2b", "step": 27172 },
-    "line": ["2b"],
+    "best": {
+      "run": "2b",
+      "step": 27172
+    },
+    "line": [
+      "2b"
+    ],
     "runs": {
       "2b": "Learns moves only",
       "3": "Also learns to predict video",
@@ -957,10 +970,34 @@
       "4f": "Video and reasoning, with fixes"
     },
     "rows": [
-      { "run": "2b", "step": 5000, "wins": 8, "tries": 96, "rounds": 1 },
-      { "run": "2b", "step": 10000, "wins": 25, "tries": 96, "rounds": 1 },
-      { "run": "2b", "step": 15000, "wins": 26, "tries": 96, "rounds": 1 },
-      { "run": "2b", "step": 20000, "wins": 33, "tries": 96, "rounds": 1 },
+      {
+        "run": "2b",
+        "step": 5000,
+        "wins": 8,
+        "tries": 96,
+        "rounds": 1
+      },
+      {
+        "run": "2b",
+        "step": 10000,
+        "wins": 25,
+        "tries": 96,
+        "rounds": 1
+      },
+      {
+        "run": "2b",
+        "step": 15000,
+        "wins": 26,
+        "tries": 96,
+        "rounds": 1
+      },
+      {
+        "run": "2b",
+        "step": 20000,
+        "wins": 33,
+        "tries": 96,
+        "rounds": 1
+      },
       {
         "run": "2b",
         "step": 27172,
@@ -968,28 +1005,90 @@
         "tries": 288,
         "rounds": 3,
         "tasks": [
-          { "task": "Spoon on towel", "wins": 31, "tries": 72 },
-          { "task": "Carrot on plate", "wins": 36, "tries": 72 },
-          { "task": "Stack the blocks", "wins": 29, "tries": 72 },
-          { "task": "Eggplant in basket", "wins": 11, "tries": 72 }
+          {
+            "task": "Spoon on towel",
+            "wins": 31,
+            "tries": 72
+          },
+          {
+            "task": "Carrot on plate",
+            "wins": 36,
+            "tries": 72
+          },
+          {
+            "task": "Stack the blocks",
+            "wins": 29,
+            "tries": 72
+          },
+          {
+            "task": "Eggplant in basket",
+            "wins": 11,
+            "tries": 72
+          }
         ]
       },
-      { "run": "3", "step": 5000, "wins": 9, "tries": 96, "rounds": 1 },
-      { "run": "3", "step": 10000, "wins": 22, "tries": 96, "rounds": 1 },
-      { "run": "3", "step": 15000, "wins": 31, "tries": 96, "rounds": 1 },
-      { "run": "3", "step": 20000, "wins": 30, "tries": 96, "rounds": 1 },
-      { "run": "4", "step": 30000, "wins": 98, "tries": 288, "rounds": 3 },
+      {
+        "run": "3",
+        "step": 5000,
+        "wins": 9,
+        "tries": 96,
+        "rounds": 1
+      },
+      {
+        "run": "3",
+        "step": 10000,
+        "wins": 22,
+        "tries": 96,
+        "rounds": 1
+      },
+      {
+        "run": "3",
+        "step": 15000,
+        "wins": 31,
+        "tries": 96,
+        "rounds": 1
+      },
+      {
+        "run": "3",
+        "step": 20000,
+        "wins": 30,
+        "tries": 96,
+        "rounds": 1
+      },
+      {
+        "run": "4",
+        "step": 30000,
+        "wins": 98,
+        "tries": 288,
+        "rounds": 3
+      },
       {
         "run": "4f",
         "step": 23542,
-        "wins": 33,
-        "tries": 96,
-        "rounds": 1,
+        "wins": 96,
+        "tries": 288,
+        "rounds": 3,
         "tasks": [
-          { "task": "Spoon on towel", "wins": 15, "tries": 24 },
-          { "task": "Carrot on plate", "wins": 9, "tries": 24 },
-          { "task": "Stack the blocks", "wins": 8, "tries": 24 },
-          { "task": "Eggplant in basket", "wins": 1, "tries": 24 }
+          {
+            "task": "Spoon on towel",
+            "wins": 41,
+            "tries": 72
+          },
+          {
+            "task": "Carrot on plate",
+            "wins": 30,
+            "tries": 72
+          },
+          {
+            "task": "Stack the blocks",
+            "wins": 19,
+            "tries": 72
+          },
+          {
+            "task": "Eggplant in basket",
+            "wins": 6,
+            "tries": 72
+          }
         ]
       }
     ]
