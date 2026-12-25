@@ -137,6 +137,7 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
 # The value pool (stage 5; docs/pilots/2026-12-21-real-failures.md) trains V, Q and the low-q policy only, SOAR (used
 # with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves the pool out. At 0:
+# droid_fail, whose instructions alone give its failures away (README.md, D2; its 1.85% went to the next three on 25 Dec),
 # roboarena_fail, which roboarena_paired replaces, and sim_practice, left out on merit: the real paired failure
 # sets now cover the value expert, and simulator pictures are a different domain.
 # Trimmed on 25 Dec for 750,000 steps of 256 (V2.md, section 5f): no demonstration source above about 10 passes over its
@@ -152,9 +153,9 @@ MIX_GROUPS = {
     "SO-100/101": {"so100_v1": 0.0235, "so100_v2": 0.024, "so100_v3": 0.0649, "armnetbench": 0.003},     # 11.54
     "Bimanual": {"yam_abc": 0.1035, "fineart": 0.057, "agibot": 0.0442, "yam_molmoact": 0.0192},     # 22.39
     HUMAN: {"human1m_real": 0.065, "human1m_studio": 0.035, "egodex": 0.02, "epic_kitchens": 0.02, "holoassist": 0.01},     # 15
-    VALUE_POOL: {"droid_fail": 0.0185, "soar": 0.0412, "roboarena_paired": 0.0129, "robocolosseum_franka": 0.0144,
+    VALUE_POOL: {"soar": 0.0523, "roboarena_paired": 0.0164, "robocolosseum_franka": 0.0183,
                  "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055,                       # 10
-                 "roboarena_fail": 0.0, "sim_practice": 0.0},
+                 "droid_fail": 0.0, "roboarena_fail": 0.0, "sim_practice": 0.0},
 }
 DEFAULT_MIX = {n: v for group in MIX_GROUPS.values() for n, v in group.items()}
 GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}

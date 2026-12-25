@@ -1135,6 +1135,61 @@ def test_armnetbench_balance():
     return dict(shared_domain=round(share[True], 3), as_real=round(share[False], 3))
 
 
+def test_real_without_failures():
+    """The launch mix has no failure in "real" (droid_fail is at 0). On the mix's own draws (TD pairs, micro-batches of 32 on 8
+    ranks, a tenth of the demonstrations without value data) its wins keep about a third of the value weight, as they had
+    with droid_fail, instead of 89%, and every paired domain stays near half and half. A real failure brings the 40% rule
+    back; Bridge on its own is unweighted; the weight comes from the saved counts, so a resume gives the same one."""
+    sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from sources import SOURCES
+    from v2_frames import COOLDOWN_MIX, DEFAULT_MIX
+    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)
+    assert not [n for n, v in DEFAULT_MIX.items() if v > 0 and SOURCES[n].role == "value" and SOURCES[n].domain == "real"]
+    old = dict(DEFAULT_MIX, droid_fail=0.0185, soar=0.0412, roboarena_paired=0.0129, robocolosseum_franka=0.0144)
+
+    def run(mix, alone=W.REAL_ALONE, steps=900):
+        p = {n: v * (1.0 if SOURCES[n].role == "value" else 0.9) for n, v in mix.items() if v > 0 and SOURCES[n].role in ("bc", "value")}
+        names, q = list(p), np.array(list(p.values())) / sum(p.values())
+        rng, bal, tot = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5, real_alone=alone), {}
+        for step in range(steps):
+            ranks = []
+            for _ in range(8):
+                src = [names[j] for j in np.repeat(rng.choice(len(names), 16, p=q), 2)]
+                u = np.repeat(rng.random(16), 2)
+                ok = [bool(x < wins[s]) if s in wins else SOURCES[s].role == "bc" for s, x in zip(src, u)]
+                ranks.append(([SOURCES[s].domain for s in src], ok))
+                bal.update(*ranks[-1], [True] * 32)
+            for dom, ok in ranks if step >= 300 else ():
+                for d, o, x in zip(dom, ok, bal.weights(dom, ok, [True] * 32)):
+                    c = tot.setdefault(d, [0.0, 0.0])
+                    c[o] += float(x)
+        n = sum(map(sum, tot.values()))
+        return bal, tot["real"][1] / n, {d: f / (f + w) for d, (f, w) in tot.items()}
+    bal, now, fails = run(DEFAULT_MIX)
+    was, plain, cool, cool_was = run(old)[1], run(DEFAULT_MIX, 1 - 1e-9)[1], run(COOLDOWN_MIX)[1], run(_cooldown(old))[1]
+    assert plain > 0.8 and abs(now - was) < 0.05 and abs(cool - cool_was) < 0.06, (plain, now, was, cool, cool_was)
+    assert all(abs(fails[d] - 0.5) < 0.1 for d in W.PAIRED_DOMAINS), fails
+    b2 = W.OutcomeBalance(0.4, 0.5)
+    b2.load_state_dict(bal.state_dict())
+    assert b2.alone() == bal.alone() and 0 < bal.alone() < 0.1
+    dom, ok = ["real", "real", "soar_paired", "soar_paired"], [True, True, True, False]
+    a, b = bal.weights(dom, ok, [True] * 4), b2.weights(dom, ok, [True] * 4)
+    assert (a == b).all() and a[0] == a[1] < a[2] and abs(a.mean() - 1) < 1e-5
+    for _ in range(500):                              # real failures come: 40% of the real weight again
+        bal.update(["real"] * 10, [True] * 9 + [False], [True] * 10)
+    w = bal.weights(["real"] * 10, [True] * 9 + [False], [True] * 10)
+    assert abs(w[9] / w.sum() - 0.4) < 0.01, w
+    solo = W.OutcomeBalance(0.4, 0.5)
+    solo.update(["real"] * 4, [True] * 4, [True] * 4)
+    assert solo.alone() == 1.0 and (solo.weights(["real"] * 4, [True] * 4, [True] * 4) == 1).all()
+    return dict(real_share=round(now, 3), with_droid_fail=round(was, 3), unscaled=round(plain, 3), cooldown=round(cool, 3))
+
+
+def _cooldown(mix):
+    from v2_frames import cooldown_weights
+    return cooldown_weights(mix)
+
+
 def test_stage5_wrong_instruction():
     """Wrong-instruction negatives: with the share at 1 every value sample takes another instruction
     of its own source, aims at the failure return, has no policy target and no video target, forms
@@ -4613,7 +4668,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
-         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
+         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_real_without_failures, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,

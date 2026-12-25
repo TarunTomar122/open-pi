@@ -649,13 +649,13 @@ def test_robot_mix():
     finally:
         del F.SOURCES["_h"]
     # V2Mix.cooldown: the same sources reweighted, more reasoning, failures at 4% of the draws
-    sources = {n: FakeSource(10, 12, n) for n in ("bridge", "droid", "fractal", "droid_fail")}
+    sources = {n: FakeSource(10, 12, n) for n in ("bridge", "droid", "fractal", "soar")}
     sources["droid+reason"] = F.ReasonView(sources["droid"], fake_labels(range(4), 12))
     table = {n: F.DEFAULT_MIX[n] for n in sources if n in F.DEFAULT_MIX}
     mix = F.V2Mix(sources, F.with_reasoning(table, ["droid"]))
     mix.table = table
     c = mix.cooldown()
-    assert abs(c.share["droid_fail"] - 0.04) < 0.005 and mix.share["droid_fail"] > 0.05, c.share
+    assert abs(c.share["soar"] - 0.04) < 0.005 and mix.share["soar"] > 0.05, c.share
     assert abs((c.share["droid"] + c.share["droid+reason"]) / c.share["bridge"] - 16.27 / 5.84) < 0.03
     assert c.share["droid+reason"] > mix.share["droid+reason"] and c.sets[0] is mix.sets[0]
     assert any("WidowX" in x and "reasoning" in x for x in c.describe())
@@ -835,7 +835,7 @@ def test_failure_mix():
     from v2_frames import V2Mix, reference_times
     os.environ.pop("OPI_V2_FAILURES", None)
     fail = {k: v for k, v in F.DEFAULT_MIX.items() if F.is_failure(k)}
-    assert fail == {"droid_fail": 0.0185, "soar": 0.0412, "roboarena_paired": 0.0129, "robocolosseum_franka": 0.0144,
+    assert fail == {"droid_fail": 0.0, "soar": 0.0523, "roboarena_paired": 0.0164, "robocolosseum_franka": 0.0183,
                     "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055, "roboarena_fail": 0.0, "sim_practice": 0.0}
     assert F.without_failures(F.DEFAULT_MIX) == F.DEFAULT_MIX
     os.environ["OPI_V2_FAILURES"] = "off"
