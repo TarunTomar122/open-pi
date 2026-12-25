@@ -17,6 +17,8 @@ What the stability run ([V2_STABILITY.md](V2_STABILITY.md)) did not cover, on th
 
 The report names those of three GPUs: all are `k_norm` weights of the language model (128 numbers each), in nine layers. The likely cause is the compiler: it picks its summation kernel from the first batch a process meets, and a resumed process meets another one first. A test of one 4B-size layer in the exact mode on an L4 shows this effect: compiled for another first batch, the last bits of norm-weight gradients change (there the two layer norms, not `k_norm`); with the same first batch, or without the compiler, none do. The 4B run was not repeated without the compiler, so for `k_norm` itself this is an inference. It is rounding, not lost state: the weights after 10 steps are the same.
 
+## The steps
+
 1. **a**: from step 0 to 250 without a stop, with validation at steps 0 and 205 at the recipe's own sizes, saving at step 220 on the way.
 2. **b**: back to that save. At step 228 its launcher gets a SIGTERM, as from a machine that is taken away: a real stop with a save.
 3. **ref**: the same command again from that stop to step 250, with `--deterministic`, saving at step 240 on the way.
@@ -24,7 +26,7 @@ The report names those of three GPUs: all are `k_norm` weights of the language m
 
 The rule for a pass: b's first step after the resume logs what a's did, every step of "again" logs what ref's did, and its last checkpoint equals ref's bit for bit on every GPU (`compare_ckpts.py`: weights, Adam's moments, the EMAs, the value expert's ranks and the random streams).
 
-Outside the exact mode, two runs drift apart from rounding. Against a, the resumed run's losses stay within 0.6% to step 250. The value expert's gradient norm is the most sensitive number: it differed by up to 47% at single steps (5.31 against 2.82 at step 237), and by 4% at the end.
+Outside the exact mode, two runs drift apart from rounding. Against a, the resumed run's losses stay within 1% to step 250. The value expert's gradient norm is the most sensitive number: it differed by up to 47% at single steps (5.31 against 2.82 at step 237), and by 4% at the end.
 
 ## Why `--deterministic`
 
