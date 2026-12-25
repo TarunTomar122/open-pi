@@ -213,6 +213,69 @@ def test_insulate():
     return f"{len(lm(got['off']))} LM and vision tensors get the flow gradient"
 
 
+def test_end_effector():
+    """OPI_V2_SO100_EE: the arm's geometry, joints -> steps -> joints, both calibrations, and through the loader."""
+    import so100_ee as EE
+    import v2_frames as F
+    from load_options import LoadOptions
+    d = data()
+    x, R = EE.pose(np.array([0.0, 0, 0, 90, 0]))
+    assert np.allclose(R, np.eye(3), atol=0.06) and x[0] > 0.15 and abs(x[1]) < 1e-3, (x, R)
+    assert 0.35 < EE.pose(np.zeros(5))[0][0] < 0.45                    # stretched out, 0.39 m from the base
+    g = np.random.default_rng(0)
+    q = g.uniform(-50, 50, (20, 5))
+    back = EE.solve(*EE.pose(q), q + g.normal(0, 4, q.shape), iters=100)
+    assert np.abs(back - q).max() < 0.1, np.abs(back - q).max()
+    calib = DATA / "calib.json"
+    sets = {f"so100_v1/{k}": dict(verdict=v, units=u) for k, v, u in (
+        ("ann/a", "keep", "degrees"), ("bob/b", "flip", "unknown"), ("held/c", "keep", "degrees"), ("ann/broken", "unsure", "degrees"))}
+    calib.write_text(json.dumps(dict(format="open-pi so100 calibration 1", slots=[1], sets=sets)))
+    with redirect_stdout(io.StringIO()):
+        f = F.V2Frames("so100_v1", "train", root=d, labels="off", options=LoadOptions(so100_relative=True, so100_ee=True, calib=str(calib)))
+    assert f.dim_mask.all() and set(f.stats_key.values()) == {"so100_v1/ann/a", "so100_v1/bob/b", "so100_v1/held/c"}
+    for i in (0, 45, len(f) - 20):
+        s = f[i]
+        n = f.norm_of[int(f.ep[i])]
+        raw = f.action[int(f.row_start[i]) + np.minimum(np.arange(f.frame[i], f.frame[i] + 8), f.row_len[i] - 1)]
+        assert s["state"].shape == (7,) and s["action_dim_mask"].all() and np.abs(s["actions"][:, :6]).max() <= 1
+        err = np.abs(n.action_inverse(s["actions"], f.state[i]) - raw)
+        assert err[:, 6].max() < 0.1 and err[:, :5].mean() < 3, err.round(2)
+        q = g.uniform(-80, 80, (4, 5))
+        assert np.allclose(n.degrees(n.native(q)), q)
+
+
+def test_lora():
+    """Fresh LoRA layers change nothing; only they and the parts named train; keys and values are still read; merging gives the
+    trained model in the plain layout."""
+    import lora as L
+    torch.manual_seed(0)
+    m = tiny(wrist=1).eval()
+    p = {k: v.clone() for k, v in m.state_dict().items()}
+    x, n = torch.randn(2, 9, m.lm.width), 9
+    mask, pos = torch.ones(2, n, dtype=torch.long), torch.arange(n)[None].expand(2, -1)
+    call = lambda mod: mod.lm(x, mask, pos, capture=True)
+    h0, kv0 = call(m)
+    names = L.add(m, rank=4, alpha=4, dtype=torch.float32)
+    h1, kv1 = call(m)
+    assert torch.equal(h0, h1) and torch.equal(kv0[1][1], kv1[1][1]) and len(names) == 7 * m.lm.n_layers
+    train = {k for k, v in m.named_parameters() if v.requires_grad}
+    assert all(".lora_" in k or k.startswith(("expert.", "state_lm.", "fast_")) for k in train), train
+    (h1.pow(2).sum() + kv1[-1][1].sum()).backward()
+    assert all(v.grad is not None for k, v in m.named_parameters() if k.endswith("lora_b"))
+    with torch.no_grad():
+        for k, v in m.named_parameters():
+            if ".lora_b" in k:
+                v.normal_(0, 0.05)
+    h2, _ = call(m)
+    assert (h2 - h0).abs().max() > 1e-3
+    small = L.trained(m)
+    assert set(small) == train
+    fresh = tiny(wrist=1).eval()
+    fresh.load_state_dict(L.merge(p, small, alpha=4), strict=True)
+    h3, _ = call(fresh)
+    assert torch.allclose(h2, h3, atol=1e-4), (h2 - h3).abs().max()
+
+
 def test_run_eval_serve():
     """The whole path: fine-tune, stop and resume, test on held-out people, serve in the robot's own units."""
     path = base_ckpt()

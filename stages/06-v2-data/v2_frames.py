@@ -807,6 +807,25 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(self.frame + np.repeat(ahead, lengths) < self.row_len)
             if not len(self.sample_rows):
                 raise EmptySplit(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
+        if self.opts.so100_ee and self.info["embodiment"] == "so100" and self.norm_of:
+            self._end_effector()
+
+    def _end_effector(self):
+        """$OPI_V2_SO100_EE: the normalisers around so100_ee.EeNorm, which uses all 7 slots."""
+        import so100_ee as EE
+        sets = {}
+        if SOURCES[self.source].kind == "community":
+            if not self.opts.calib or not Path(self.opts.calib).exists():
+                raise RuntimeError("OPI_V2_SO100_EE needs so100_calib.py's verdicts: which way the joints count")
+            sets = json.loads(Path(self.opts.calib).read_text())["sets"]
+        made = {}
+        for e, k in self.stats_key.items():
+            if k not in made:
+                v = sets.get(k, dict(verdict="flip", units="unknown"))        # ArmnetBench: the newer calibration
+                made[k] = EE.EeNorm(self.norm_of[e], old=v["verdict"] == "keep", percent=v["units"] != "degrees")
+            self.norm_of[e] = made[k]
+        self.dim_mask = np.ones(7, bool)
+        print(f"{self.source}: SO-100 state and actions as the tool's pose and its steps", flush=True)
 
     def _split_rows(self, et, split):
         """The episodes of a split. With $OPI_V2_SO100_HOLDOUT (a json: "uploaders", whole Hub accounts, and

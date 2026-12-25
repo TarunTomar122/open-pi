@@ -29,7 +29,8 @@ run never trained on (OPI_V2_SO100_HOLDOUT) and on held-out episodes of the sets
 For each it prints, beside the model:
   hold still   the target stays at the arm's present position (and the gripper at its present command)
   mean chunk   the average training chunk, the same for every frame
-Errors are mean absolute errors of the five arm joints over the valid steps of a chunk, in the model's units (each
+Errors are always those of the joints, also for a run whose actions are end-effector steps (solved back to joints first):
+mean absolute errors of the five arm joints over the valid steps of a chunk, in the model's units (each
 set's 1st to 99th percentile of target minus state = -1 ... 1) and, for the sets recorded in degrees, in degrees for
 each joint and each 0.2 s step. The gripper is scored where it matters: on chunks whose recorded command crosses
 half-open, the share of steps on the right side. The swaps tell whether the model looks: the same frames and noise
@@ -93,10 +94,17 @@ def mean_chunk(frames: list, n: int, seed: int) -> np.ndarray:
     rng, tot, cnt = np.random.default_rng(seed), np.zeros((V.CHUNK, 7)), np.zeros((V.CHUNK, 1))
     for f, m in zip(frames, rng.multinomial(n, size / size.sum())):
         for r in rng.integers(0, len(f), m):
-            a, ok = f.chunk(int(r))
+            ok = f.chunk(int(r))[1]
+            a = joint_norm(f, int(r)).action(raw_targets(f, int(r)), f.state[int(r)])
             tot += a * ok[:, None]
             cnt += ok[:, None]
     return tot / np.maximum(cnt, 1)
+
+
+def joint_norm(f, i: int):
+    """The set's joint scaling, whatever the run's own actions are (end-effector steps: so100_ee.EeNorm.joints)."""
+    n = f.norm_of[int(f.ep[i])]
+    return getattr(n, "joints", n)
 
 
 def raw_targets(f, i: int) -> np.ndarray:
@@ -170,19 +178,19 @@ def evaluate(vla, p, s, splits: dict, units: dict, mean, dev, amp, per_group=64,
         def flush():
             for r, x in zip(rows[len(rows) - len(buf):], predict(vla, p, s, buf, dev, amp, steps, seed + len(rows), batch)):
                 f, i = r.pop("at")
-                r["pred"] = np.where(f.dim_mask, x, 0)
                 r["raw_pred"] = f.norm_of[int(f.ep[i])].action_inverse(x, f.state[i])
+                r["pred"] = joint_norm(f, i).action(r["raw_pred"], f.state[i])
             buf.clear()
 
         for k, i, g in chosen:
             f = srcs[k].f
             pos = int(srcs[k].pos_of[i]) if srcs[k].rows is not None else i
             raw = srcs[k].get(pos)
-            nm, st = f.norm_of[int(f.ep[i])], f.state[i]
+            nm, st = joint_norm(f, i), f.state[i]
             rt = raw_targets(f, i)
             still = np.repeat(st[None], V.CHUNK, 0)
             still[:, GRIP] = f.action[i - 1][GRIP] if f.frame[i] > 0 else st[GRIP]
-            rows.append(dict(group=g, at=(f, i), true=raw["actions"], mask=np.asarray(raw["action_mask"], bool), mean=mean,
+            rows.append(dict(group=g, at=(f, i), true=nm.action(rt, st), mask=np.asarray(raw["action_mask"], bool), mean=mean,
                              still=nm.action(still, st), raw_true=rt, raw_still=still, unit=units.get(f.stats_key[int(f.ep[i])], "degrees")))
             buf.append(raw)
             if len(buf) == batch * 4:
