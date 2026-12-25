@@ -943,7 +943,7 @@
       "step": 0,
       "to_step": 10,
       "eta": "2026-12-26T19:30:00Z",
-      "updated": "2026-12-25T22:27:00Z"
+      "updated": "2026-12-25T23:20:00Z"
     },
     "pilot_blocks": [
       "2a",
@@ -1088,6 +1088,35 @@
             "task": "Eggplant in basket",
             "wins": 6,
             "tries": 72
+          }
+        ]
+      },
+      {
+        "run": "4f",
+        "step": 26042,
+        "wins": 39,
+        "tries": 96,
+        "rounds": 1,
+        "tasks": [
+          {
+            "task": "Spoon on towel",
+            "wins": 14,
+            "tries": 24
+          },
+          {
+            "task": "Carrot on plate",
+            "wins": 12,
+            "tries": 24
+          },
+          {
+            "task": "Stack the blocks",
+            "wins": 10,
+            "tries": 24
+          },
+          {
+            "task": "Eggplant in basket",
+            "wins": 3,
+            "tries": 24
           }
         ]
       }
