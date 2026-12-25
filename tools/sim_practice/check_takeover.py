@@ -1,6 +1,7 @@
 """Does the scripted expert finish what a failing policy began? No model and no GPU: the "policy" here is made
-up. It goes for the object as a policy does, 8 steps predicted and 4 executed, and fails in one of four ways:
-it grasps beside the object, lets it fall on the way, wanders with a tilted wrist, or pushes the object about.
+up. It goes for the object as a policy does, 8 steps predicted and 4 executed, and fails in one of six ways:
+it grasps beside the object, lets it fall on the way, wanders with a tilted wrist, pushes the object about, turns
+the wrist half a circle, or grasps the object and never puts it down.
 
   $PY tools/sim_practice/check_takeover.py --layouts 1100-1104 --out DIR      # 21 tasks x 5 = 105 episodes
 The takeover code, the trigger and the files are rollout.py's own. The aim is 80% of the takeovers won."""
@@ -17,7 +18,7 @@ import numpy as np  # noqa: E402
 import rollout as R  # noqa: E402
 import practice_tasks as P  # noqa: E402
 
-WAYS = ("beside", "drop", "wander", "push")
+WAYS = ("beside", "drop", "wander", "push", "turned", "hold")
 
 
 class Bad:
@@ -27,7 +28,7 @@ class Bad:
         self.base, self.arm = self.u.agent.robot.pose.inv(), self.u.agent.controller.controllers["arm"]
         a = rng.uniform(0, 2 * np.pi)
         self.off = np.array([np.cos(a), np.sin(a), 0]) * {"beside": rng.uniform(0.035, 0.06), "push": 0.03}.get(way, 0.0)
-        self.tilt = rng.uniform(-0.04, 0.04, 3) if way == "wander" else np.zeros(3)
+        self.tilt = rng.uniform(-0.04, 0.04, 3) if way == "wander" else np.array([0, 0, rng.choice([-1, 1]) * rng.uniform(0.09, 0.12)]) if way == "turned" else np.zeros(3)
         self.goal = np.array([rng.uniform(0.2, 0.38), rng.uniform(-0.12, 0.12), rng.uniform(0.05, 0.2)])
 
     def act(self, *_):
@@ -37,7 +38,7 @@ class Bad:
         low = src + self.off + [0, 0, 0.008]
         for k in range(8):
             open_ = 1.0
-            if self.way == "wander":
+            if self.way in ("wander", "turned"):
                 goal = self.goal
             elif n + k < 6:
                 goal = np.r_[(src + self.off)[:2], 0.14]
@@ -46,7 +47,7 @@ class Bad:
             elif self.way == "push":
                 goal = np.r_[(src - 2 * self.off)[:2], low[2]]
             else:
-                open_ = 0.0 if self.way == "beside" or n + k < 24 else 1.0
+                open_ = 0.0 if self.way == "beside" or n + k < 24 or self.way == "hold" else 1.0
                 goal = low if n + k < 18 else np.r_[p[:2] + [0.01, 0.01], 0.16]
             d = np.clip(goal - p, -0.024, 0.024)
             p = p + d
@@ -67,7 +68,7 @@ def main():
         env = E.make(task)
         R.SC.set_step_limit(env, P.step_limit(task) + R.EXTRA)
         for lid in range(lo, hi + 1):
-            way = WAYS[(t + lid) % 4]
+            way = WAYS[(t + lid) % len(WAYS)]
             rec = R.Recorder(env, task, lid)
             x = R.run_takeover(rec, Bad(rec, way, np.random.default_rng(R.key_of("bad policy", task, lid))), task, lid, 0)
             ok = rec.ok[-1]

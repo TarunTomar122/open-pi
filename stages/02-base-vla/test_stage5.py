@@ -219,7 +219,7 @@ except BlockingIOError:
     sys.exit(1)
 """
 SRUN = """#!/bin/bash
-echo "$1" >> {tmp}/srun.log; while [ "${{1#-}}" != "$1" ]; do shift; done; exec "$@"
+echo "$1" >> {tmp}/srun.log; [ "$1" = --jobid=999 ] && exit 1; while [ "${{1#-}}" != "$1" ]; do shift; done; exec "$@"
 """
 
 
@@ -261,7 +261,7 @@ def test_driver(tmp, farm=False):
     logs = "\n".join(f"== {p}\n{p.read_text()[-1500:]}" for p in tmp.glob("s5/**/*.log")) if r.returncode else ""
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:] + logs[-6000:]
     s, final = (json.loads((tmp / "home" / n).read_text()) for n in ("state.json", "FINAL.json"))
-    assert [x["kept"] for x in s["rounds"]] == [True, False, False], r.stdout
+    assert [x["kept"] for x in s["rounds"]] == [True, False, False, False], r.stdout
     assert final["name"] == "round-01" and (tmp / "home/round-01/final.pt").exists() and (tmp / "home/data/practice-02/info.json").exists()
     assert len(list((tmp / "s5").glob("**/*.pt"))) == 1 and any("rollout.py: code 139" in p.read_text() for p in (tmp / "s5/logs").glob("**/sim-*.log"))
     assert "done" in subprocess.run(cmd, capture_output=True, text=True).stdout           # again: nothing left to do
@@ -272,13 +272,30 @@ def test_driver(tmp, farm=False):
         assert (tmp / "home/data/practice-01/info.json").exists() and "the farm failed" not in r.stdout
         time.sleep(4)
         assert not [f for f in (tmp / "node").glob("*") if f.suffix != ".lock"] and len((tmp / "srun.log").read_text().split()) >= 4, list((tmp / "node").glob("*"))
+        assert "round-02: dropped" in r.stdout and "round-01-dev: " in r.stdout and "training from start" in r.stdout
+        # a killed job's request for the weights does not hold up the others on its node
+        sys.path.insert(0, str(HERE.parents[1] / "tools/sim_practice"))
+        import argparse
+        import stage5_driver as SD
+        old, os.environ["PATH"] = os.environ["PATH"], env["PATH"]
+        d, need = SD.Driver(argparse.Namespace(root=tmp, deadline="2099-01-01T00:00+00:00", farm_tmp=str(tmp / "node"))), tmp / "need"
+        need.mkdir(), (tmp / "w.pt").write_text("weights"), (need / "n-0-1-0").write_text("999\n"), (need / "n-0-1-1").write_text("5\n")
+        lock = subprocess.Popen(["bash", "-c", f"exec 8> {tmp}/node/w.pt.lock; flock -s 8; sleep 20"], env=env)
+        for _ in range(40):
+            d.send(tmp / "w.pt", need)
+            time.sleep(0.25)
+            if (tmp / "node/w.pt").exists():
+                break
+        lock.kill()
+        assert (tmp / "node/w.pt").read_text() == "weights" and [f.name for f in need.iterdir()] == ["n-0-1-1"]
+        os.environ["PATH"] = old
         # a farm that does not work: the episodes run here
         shutil.rmtree(tmp / "s5"), shutil.rmtree(tmp / "home"), (tmp / "broken").touch()
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         assert r.returncode == 0 and "the farm failed: sbatch: no such partition" in r.stdout and "episodes from the farm" not in r.stdout, r.stdout + r.stderr[-1500:]
         print("PASS the driver with the farm, and with one that fails")
         return
-    print("PASS the driver: a kept round, two flat ones, a simulator crash, the last run, the backup")
+    print("PASS the driver: a kept round, three flat ones, a simulator crash, the last run, the backup")
 
 
 if __name__ == "__main__":

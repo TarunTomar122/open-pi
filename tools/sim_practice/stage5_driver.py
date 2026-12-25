@@ -3,11 +3,11 @@
   PY tools/sim_practice/stage5_driver.py --root DIR --init final.pt --data-root DIR --train-python PY --sim-env FILE [...]
 
 A round: 1,500 training steps from the best weights so far (their evaluation EMA, a fresh optimiser), on half
-Bridge and half practice data; the dev check (300 episodes of the held-out tasks, 189 of the training tasks); the
+Bridge and half practice data; the dev check (500 episodes of the held-out tasks, 189 of the training tasks); the
 fixed Bridge validation error. The round is kept if the held-out tasks are won more often than by the best weights
-so far and the Bridge error is at most 5% above that of the starting weights. Then the best weights practise
+so far and the Bridge error is at most 10% above that of the starting weights (7% for the last run). Then the best weights practise
 (1,596 episodes with scripted takeovers, half as many if they go slower than 1,000 an hour), for the next round.
-After two rounds in a row that were not kept, or when the time is up, a last run of 1,500 steps with a falling
+After three rounds in a row that were not kept, or when the time is up, a last run of 1,500 steps with a falling
 learning rate starts from the best weights, and the same check decides whether it or they are the final weights
 (FINAL.json). The official test tasks are never run here.
 
@@ -18,7 +18,7 @@ training after its current step (it saves) and ends the rest. Everything under -
 precision and --farm-sims simulators on each. DIR is on a disk that all machines share and holds code/ (this repository),
 simenv.sh and whatever that reads. The weights (slim.py) go straight to the nodes' memory, and the practice for the next round
 already runs beside a round's dev check: it is thrown away if the round is dropped. If no GPU comes free within
---farm-wait seconds, or the farm fails, the episodes run here as without it.
+--farm-pending seconds, or the farm fails, the episodes run here as without it.
 Run it with the training environment's python (practice_tasks.py needs numpy).
 """
 from __future__ import annotations
@@ -35,13 +35,14 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[2]
 S2 = REPO / "stages" / "02-base-vla"
 sys.path.insert(0, str(S2))
 import practice_tasks as P  # noqa: E402
 
-MAE_SLACK, FLAT = 1.05, 2
+MAE_SLACK, LAST_SLACK, FLAT = 1.10, 1.07, 3     # a round ends at the full learning rate, so its Bridge error may be higher than the cooled last run's
 # The simulator crashes now and then when it starts (a segmentation fault in its renderer): it is started again at once,
 # and goes on with the episodes nobody has claimed yet. Those of the crashed process come in the next pass.
 SIM = """source "{env}"; cd "{repo}"; trap 'kill $CHILD 2>/dev/null; exit 143' TERM
@@ -111,6 +112,7 @@ class Driver:
         self.deadline = datetime.fromisoformat(a.deadline).timestamp()
         self.ports = 20300
         self.jobs, self.sent, self.sends, self.lock = set(), {}, {}, threading.Lock()      # the farm: array jobs, weights in use, copies on the way
+        self.dev_sent, self.no_gpu = threading.Event(), 0        # see practise_ahead(); when a call last gave up waiting for a GPU
 
     def room(self, what):
         """Others fill this disk too: stop before a part that writes a lot, not in the middle of a file."""
@@ -126,7 +128,7 @@ class Driver:
         a = self.a
         cmd = [a.train_python, S2 / "train.py", "--stage", "2b", "--lm", "qwen3", "--run-id", f"s5-{out.name}", "--out", out,
                "--page-out", self.root / "page", "--data-root", a.data_root, "--init-weights", init, "--practice-root", self.root / "data",
-               "--practice-share", 0.5, "--practice-demo-share", 0.4, "--practice-rounds", 2, "--no-video-data", "--merged-final",
+               "--practice-share", 0.5, "--practice-demo-share", 0.4, "--practice-rounds", 3, "--no-video-data", "--merged-final",
                "--steps", a.steps, "--seed", seed, "--batch", 256, "--micro-batch", 128, "--text-batch", 64, "--text-micro-batch", 64,
                "--text-weight", 0.1, "--lr-new", 5e-5, "--lr-lm", 5e-6, "--lr-vision", 2.5e-6, "--freeze-steps", 0, "--ramp-steps", 100,
                "--vision-freeze-steps", 0, "--vision-ramp-steps", 100, "--new-warmup", 100, "--weight-decay", 0.01, "--eval-ema", 0.998,
@@ -163,7 +165,7 @@ class Driver:
         have = lambda: sum(f.exists() for f in want)
         if have() == len(want) or (out / "DONE").exists():
             return
-        if a.farm and self.farm(name, ckpt, out, groups, dev, want):
+        if a.farm and self.farm(name, ckpt, out, groups, dev, want, pending=None if dev else a.farm_wait):
             return
         self.ports += 1
         log = self.root / "logs" / name
@@ -244,6 +246,9 @@ class Driver:
                         if p.returncode == 0:
                             continue
                         say(f"sending the weights to {node} ended with code {p.returncode}")
+                        p.asker.unlink(missing_ok=True)      # perhaps of a job that was killed; a living one asks again
+                        if p.asker == f:
+                            continue
                 try:
                     job = f.read_text().strip()
                 except OSError:
@@ -254,19 +259,22 @@ class Driver:
                 env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "SBATCH_", "SRUN_"))}
                 with open(weights, "rb") as src:
                     p = subprocess.Popen(["srun", f"--jobid={job}", "--overlap", "--ntasks=1", "--cpus-per-task=1", "bash", "-c",
-                                          f"umask 077; cat > '{to}.part{job}' && mv '{to}.part{job}' '{to}'; exec 8> '{to}.lock'; flock -n 8 && rm -f '{to}'; exit 0"], stdin=src, env=env,
+                                          f"umask 077; cat > '{to}.part{job}' && mv '{to}.part{job}' '{to}' || exit 1; exec 8> '{to}.lock'; flock -n 8 && rm -f '{to}'; exit 0"], stdin=src, env=env,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                p.asker = f
                 self.sends[node, weights.name] = p, 0
 
-    def farm(self, name, ckpt: Path, out: Path, groups, dev: bool, want) -> bool:
-        """The episodes of simulate() on the farm. False: not all of them came; what came is in `out`."""
+    def farm(self, name, ckpt: Path, out: Path, groups, dev: bool, want, link=None, pending=None) -> bool:
+        """The episodes of simulate() on the farm. False: not all of them came; what came is in `out`.
+        link: for a call in a thread; link.n is the number of episodes so far, and setting link.drop ends the call.
+        pending: how long to wait for a first GPU (default --farm-pending)."""
         try:
-            return self._farm(name, ckpt, out, groups, dev, want)
+            return self._farm(name, ckpt, out, groups, dev, want, link, pending or self.a.farm_pending)
         except (RuntimeError, OSError, subprocess.SubprocessError, shutil.Error) as e:
             say(f"{name}: the farm failed: {e}")
             return False
 
-    def _farm(self, name, ckpt, out, groups, dev, want):
+    def _farm(self, name, ckpt, out, groups, dev, want, link, pending):
         a = self.a
         share = a.farm / "run" / name
         shutil.rmtree(share, ignore_errors=True)
@@ -285,27 +293,40 @@ class Driver:
                     raise RuntimeError(f"slim.py: {(r.stdout + r.stderr).strip()[-300:]}")
         rel = [f.relative_to(out) for f in want]
         got = lambda: sum((share / "out" / f).exists() for f in rel)
-        job, n, first = None, 0, None
+        job, n, first, ran, dropped = None, 0, None, False, lambda: link is not None and link.drop.is_set()
         try:
             for go in range(3):              # a second and a third pass for the episodes of crashed simulators
                 n0 = n = got()
-                if n == len(want):
+                if n == len(want) or dropped():
                     break
+                if link is not None and link.after:
+                    link.after.wait(3600)
+                    if dropped():
+                        break
                 size = a.farm_gpus if go == 0 else min(4, a.farm_gpus)
                 job = self.slurm("sbatch", "--parsable", f"--array=0-{size - 1}", "--job-name=opi-s5-farm", f"--output={share}/slurm-%A-%a.out", *a.farm_sbatch.split(),
                                  a.farm / "code/tools/sim_practice/farm_worker.sh", a.farm / "code", a.farm / "simenv.sh", a.train_python, f"{a.farm_tmp}/{key}",
                                  Path(a.data_root) / "datasets/bridge_jpeg/meta/stats.json", share, f"{go}-{int(time.time())}", a.farm_sims,
                                  "--dev" if dev else "--takeover", name).strip().split(";")[0]
                 self.jobs.add(job)
+                if dev:
+                    self.dev_sent.set()
                 last, bad = time.time(), 0
+                if last - self.no_gpu < 900:             # another call has just waited in vain
+                    pending = min(pending, 60)
                 while True:
                     time.sleep(a.farm_poll)
                     if QUIT["why"]:
                         raise SystemExit(f"stopped: {QUIT['why']}")
+                    if dropped():
+                        go = None
+                        break
                     self.send(weights, share / "need")
                     m = got()
                     if m > n:
                         n, last, first = m, time.time(), first or time.time()
+                        if link is not None:
+                            link.n = n
                     if n == len(want):
                         break
                     try:
@@ -316,14 +337,20 @@ class Driver:
                         states = [] if "Invalid job" in str(e) or bad > 10 else ["UNKNOWN"]
                     if not states:
                         break
-                    if time.time() - last > a.farm_wait:
-                        say(f"{name}: no new episode from the farm in {a.farm_wait:.0f} s ({n} of {len(want)}; jobs {sorted(set(states))})")
+                    if not ran and set(states) != {"PENDING"}:
+                        ran, last = True, time.time()
+                    if time.time() - last > (a.farm_wait if ran else pending):
+                        say(f"{name}: no new episode from the farm in {time.time() - last:.0f} s ({n} of {len(want)}; jobs {sorted(set(states))})")
+                        self.no_gpu = self.no_gpu if ran else time.time()
                         go = None
                         break
                 self.cancel(job)
                 n = got()
                 if go is None or n == n0:
                     break
+            if dropped():
+                shutil.rmtree(share, ignore_errors=True)
+                return False
             for f in rel:                    # what came, to its place; whole files only
                 src, to = share / "out" / f, out / f
                 if src.exists() and not to.exists():
@@ -348,15 +375,25 @@ class Driver:
             + (f", {n / max(time.time() - first, 1) * 3600:.0f} an hour once running" if first else ""))
         return True
 
-    def check(self, name, ckpt: Path, out: Path, procs=None) -> dict:
+    def dev_groups(self):
+        lo = P.DEV_START
+        return [(P.HOLDOUT_TASKS, (lo, lo + self.a.dev_holdout - 1)), (P.PRACTICE_TASKS, (lo, lo + self.a.dev_train - 1))]
+
+    def in_thread(self, name, ckpt, out, groups, dev, pending, after=None):
+        want = [out / ("dev/2b" if dev else "2b") / t / f"{i}-0.{'json' if dev else 'npz'}" for tasks, (lo, hi) in groups for t in tasks for i in range(lo, hi + 1)]
+        link = SimpleNamespace(n=0, after=after, drop=threading.Event())
+        link.thread = threading.Thread(target=self.farm, args=(name, ckpt, out, groups, dev, want, link, pending), daemon=True)
+        link.thread.start()
+        return link
+
+    def check(self, name, ckpt: Path, out: Path) -> dict:
         """The dev check and the Bridge error of one set of weights."""
         done = read(out / "check.json")
         if done:
             return done
         a = self.a
-        lo = P.DEV_START
-        self.simulate(f"{name}-dev", ckpt, out, [(P.HOLDOUT_TASKS, (lo, lo + a.dev_holdout - 1)), (P.PRACTICE_TASKS, (lo, lo + a.dev_train - 1))],
-                      True, procs or a.procs)
+        self.simulate(f"{name}-dev", ckpt, out, self.dev_groups(), True, a.procs)
+        self.dev_sent.set()
         r = dict(ckpt=str(ckpt))
         for key, tasks in (("holdout", P.HOLDOUT_TASKS), ("train", P.PRACTICE_TASKS)):
             wins = {P.short(t): [read(f)["success"] for f in sorted((out / "dev/2b" / t).glob("*.json"))] for t in tasks}
@@ -406,17 +443,16 @@ class Driver:
         return [(P.PRACTICE_TASKS, (lo, lo + self.a.layouts - 1))]
 
     def practise_ahead(self, r, ckpt: Path):
-        """On the farm, beside the dev check of the same weights: round r's practice, in case they are kept."""
+        """On the farm, beside the dev check of the same weights: round r's practice, in case they are kept. Its jobs go
+        to the queue after those of the check, which must not wait for them."""
+        self.dev_sent.clear()
         out = self.root / "ahead"                    # not yet the round's folder: that would count as begun
-        want = [out / "2b" / t / f"{i}-0.npz" for tasks, (lo, hi) in self.practice(r) for t in tasks for i in range(lo, hi + 1)]
         if (out / "DONE").exists() and (out / "FROM").read_text() == ckpt.parent.name:
             return None
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir()
         (out / "FROM").write_text(ckpt.parent.name)
-        t = threading.Thread(target=self.farm, args=(f"round-{r:02d}-practice", ckpt, out, self.practice(r), False, want), daemon=True)
-        t.start()
-        return t
+        return self.in_thread(f"round-{r:02d}-practice", ckpt, out, self.practice(r), False, self.a.farm_wait, self.dev_sent)
 
     # ---- all of it
     def run(self):
@@ -436,10 +472,10 @@ class Driver:
         state = read(self.root / "state.json") or dict(best=str(a.init), best_name="start", rounds=[], hours=[])
         save = lambda: (write(self.root / "state.json", state), self.copy(self.root / "state.json"))
 
-        def judge(name, folder, c, record):
+        def judge(name, folder, c, record, slack=MAE_SLACK):
             """Keep or drop; record(kept) puts it in the state, which is saved before any weights go."""
             start_ = read(self.root / "start/check.json")
-            best, limit = state.get("best_rate", start_["holdout"]["rate"]), MAE_SLACK * start_["mae"]
+            best, limit = state.get("best_rate", start_["holdout"]["rate"]), slack * start_["mae"]
             keep = c["holdout"]["rate"] > best and c["mae"] <= limit
             say(f"{name}: {'KEPT' if keep else 'dropped'} (held-out {c['holdout']['rate']:.1%} against {best:.1%}; Bridge error {c['mae']:.4f}, at most {limit:.4f})")
             gone = folder / "final.pt"
@@ -482,19 +518,28 @@ class Driver:
                 shutil.rmtree(ahead, ignore_errors=True)          # or practice of weights that were dropped
             say(f"{name}: training from {state['best_name']}")
             t = self.train(folder, Path(state["best"]), 100 + r)
-            first = next(t, None)
-            if r == 1:                       # the starting weights' own check runs beside the first round
-                self.check("start", Path(a.init), self.root / "start", procs=a.side_procs)
-            if first is not None:
-                for _ in t:
-                    pass
-            ahead = self.practise_ahead(r + 1, folder / "final.pt") if a.farm and r < a.max_rounds else None
+            # The starting weights' dev episodes run on the farm beside the first round. Nothing else of theirs runs here
+            # before that training is over: one large model at a time in this job's memory.
+            side, start_ = None, self.root / "start"
+            for _ in t:
+                if r == 1 and a.farm and not side and not (start_ / "check.json").exists() and not (start_ / "DONE").exists():
+                    side = self.in_thread("start-dev", Path(a.init), start_, self.dev_groups(), True, 3600)
+            if side:
+                if not side.n:               # no GPU came all that time
+                    side.drop.set()
+                side.thread.join()
+            self.check("start", Path(a.init), start_)
+            took = (time.time() - t0) / 3600
+            more = (self.deadline - time.time()) / 3600 > took + a.last_hours and r < a.max_rounds
+            ahead = self.practise_ahead(r + 1, folder / "final.pt") if a.farm and more else None
             c = self.check(name, folder / "final.pt", folder)
-            if ahead:
-                ahead.join()
             came, hours = state["best_name"], (time.time() - t0) / 3600
             judge(name, folder, c, lambda kept: (state["rounds"].append(dict(name=name, kept=kept, start=came, check=c, hours=hours)),
                                                  state["hours"].append(hours)))
+            if ahead:                        # of no use if the round was dropped
+                if state["best_name"] != name:
+                    ahead.drop.set()
+                ahead.thread.join()
         final = read(self.root / "FINAL.json")
         if not final:
             if (self.deadline - time.time()) / 3600 > a.last_hours * 0.8 and state["best_name"] != "start" and not state.get("last"):
@@ -503,7 +548,7 @@ class Driver:
                 say(f"the last run, with a falling learning rate, from {state['best_name']}")
                 self.trained(folder, Path(state["best"]), 999, last=True)
                 c = self.check("last", folder / "final.pt", folder)
-                judge("last", folder, c, lambda kept: state.update(last=dict(kept=kept, check=c)))
+                judge("last", folder, c, lambda kept: state.update(last=dict(kept=kept, check=c)), LAST_SLACK)
             h = hashlib.sha256()
             with open(state["best"], "rb") as f:
                 for block in iter(lambda: f.read(1 << 24), b""):
@@ -533,20 +578,20 @@ def main():
     ap.add_argument("--max-rounds", type=int, default=20)
     ap.add_argument("--steps", type=int, default=1500)
     ap.add_argument("--procs", type=int, default=7)
-    ap.add_argument("--side-procs", type=int, default=2, help="simulators beside the training of round 1")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--layouts", type=int, default=76, help="practice episodes per task and round")
     ap.add_argument("--slow", type=int, default=800)
-    ap.add_argument("--dev-holdout", type=int, default=60)
+    ap.add_argument("--dev-holdout", type=int, default=100)
     ap.add_argument("--dev-train", type=int, default=9)
     ap.add_argument("--keep-free-gb", type=float, default=60, help="stop before a part, and skip a full checkpoint (~46 GB), that would leave less")
     ap.add_argument("--farm", type=Path, help="run the episodes on other machines' GPUs through Slurm, from this shared folder")
     ap.add_argument("--farm-gpus", type=int, default=8, help="GPUs of one array; two arrays run at a time")
     ap.add_argument("--farm-sims", type=int, default=4, help="simulators on each of them")
-    ap.add_argument("--farm-sbatch", default=os.environ.get("OPI_FARM_SBATCH", "--gres=gpu:1 -c 5 --mem=20000 -t 02:00:00"),
+    ap.add_argument("--farm-sbatch", default=os.environ.get("OPI_FARM_SBATCH", "--gres=gpu:1 -c 5 --mem=32000 -t 02:00:00"),
                     help="what sbatch gets for each farm GPU job (partition, GPU type, nodes to avoid); set $OPI_FARM_SBATCH for your cluster")
     ap.add_argument("--farm-tmp", default="/dev/shm/opi-s5-farm", help="where a farm node keeps the weights")
-    ap.add_argument("--farm-wait", type=float, default=900, help="give the farm up after this many seconds without a new episode")
+    ap.add_argument("--farm-wait", type=float, default=2700, help="give the farm up after this many seconds without a new episode (for practice, also without a first GPU)")
+    ap.add_argument("--farm-pending", type=float, default=900, help="a dev check: run it here if no GPU has come free after this many seconds (here it takes about 25 minutes)")
     ap.add_argument("--farm-poll", type=float, default=10)
     ap.add_argument("--no-compile", dest="compile", action="store_false")
     ap.add_argument("--train-args", nargs=argparse.REMAINDER, default=[], help="tests: more arguments for train.py, last")

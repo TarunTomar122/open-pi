@@ -60,7 +60,7 @@ class Scripted:
             raise Done
         p, R = self.target()
         r0, p0, y0 = mat2euler(R @ DOWN.T)
-        dy = 0.0 if yaw is None else float(np.clip(yaw - y0, LO[5] * self.speed, HI[5] * self.speed))
+        dy = 0.0 if yaw is None else float(np.clip(wrap(yaw - y0), LO[5] * self.speed, HI[5] * self.speed))
         dR = euler2mat(0, 0, y0 + dy) @ DOWN @ R.T              # what is left to turn: the yaw's share and all the tilt
         rpy = np.clip(mat2euler(dR), LO[3:], HI[3:])
         # The controller turns its target about the gripper's present position, which lags behind the target
@@ -83,7 +83,7 @@ class Scripted:
         for _ in range(most):
             p, R = self.target()
             y = mat2euler(R @ DOWN.T)[2]
-            if np.linalg.norm(np.asarray(goal) - p) < tol and (yaw is None or not turned or abs(yaw - y) < 0.03):
+            if np.linalg.norm(np.asarray(goal) - p) < tol and (yaw is None or not turned or abs(wrap(yaw - y)) < 0.03):
                 return
             self.step(goal, yaw, open_, near)
 
@@ -111,12 +111,18 @@ class Scripted:
         period = np.pi / 2 if self.size[j] < 1.1 * self.size[i] else np.pi
         want = float(np.arctan2(R[1, i], R[0, i])) - np.pi / 2          # the fingers close along the short side
         near0 = [wrap(want, period) + k * period for k in (-1, 0, 1)]   # a turn of `period` grasps the same way
-        return np.array(pose.p, float), half, min(near0, key=lambda a: abs(a - y0) + 0.5 * abs(a))
+        return np.array(pose.p, float), half, wrap(min(near0, key=lambda a: abs(a - y0) + 0.5 * abs(a)))
 
     # ---- the plan
     def run(self):
         """Pick and place until it holds; True if the plan came to its end."""
         try:
+            if self.held() and self.spec["kind"] != "lift" and not self.rec.is_open:      # a takeover from a policy that has it
+                self.tries += 1
+                here, _ = self.target()
+                self.move([*here[:2], max(self.table + self.tall + 0.05, here[2])], None, False, near=False, tol=0.01)
+                if self.held() and self.put():
+                    return True
             while self.tries < 4:
                 self.tries += 1
                 if self.pick() and self.put():
@@ -137,7 +143,7 @@ class Scripted:
             self.move([*here[:2], up], yaw, True, near=False, tol=0.012, turned=False)
         self.move([*(p[:2] + off), up], yaw, True, near=False)
         p, half, yaw2 = self.lies()              # it may still have been rolling
-        if abs(yaw2 - yaw) > 0.2:
+        if abs(wrap(yaw2 - yaw)) > 0.2:
             yaw = yaw2
         z = max(p[2], self.table + LOWEST)
         self.move([*(p[:2] + off), z], yaw, True)

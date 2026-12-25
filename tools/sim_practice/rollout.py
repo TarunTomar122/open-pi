@@ -242,15 +242,17 @@ def run_expert(rec: Recorder, task: str, m: dict, rng) -> dict:
 
 
 # ---------- stage 5: clean demonstrations and takeovers ----------
-MISSED, NO_GRASP_BY, DROP_WAIT, EXTRA = 3, 30, 3, 60
+MISSED, NO_GRASP_BY, DROP_WAIT, STUCK, EXTRA = 3, 30, 3, 25, 60
 STAY = 6            # steps the success must hold before a scripted episode ends early
 
 
 class Trigger:
     """When a policy's attempt has failed: MISSED closed-gripper steps in a row without the object, a drop
-    (the grasp is gone and the task is not done DROP_WAIT steps later), or no grasp by step NO_GRASP_BY."""
+    (the grasp is gone and the task is not done DROP_WAIT steps later), no grasp by step NO_GRASP_BY, or (where the
+    object must be put somewhere) STUCK steps in a row with the object in the fingers."""
 
-    def __init__(self):
+    def __init__(self, lift=False):
+        self.lift = lift
         self.empty, self.held, self.lost, self.ever = 0, 0, 0, False
 
     def __call__(self, step: int, grasped: bool, closed: bool, success: bool) -> str:
@@ -268,6 +270,8 @@ class Trigger:
             return "missed"
         if self.lost >= DROP_WAIT:
             return "drop"
+        if self.held >= STUCK and not success and not self.lift:
+            return "stuck"
         return "no grasp" if step >= NO_GRASP_BY and not self.ever and not success else ""
 
 
@@ -287,7 +291,7 @@ def scripted(rec: Recorder, task: str, rng, noise=1.0) -> dict:
 
 def run_takeover(rec: Recorder, policy, task: str, layout: int, seed: int) -> dict:
     """The policy, 8 predicted and 4 executed, until Trigger; then the expert, from the same state."""
-    text, call, trig, why = SC.normalise_instruction(REGISTRY[task]["instruction"]), 0, Trigger(), ""
+    text, call, trig, why = SC.normalise_instruction(REGISTRY[task]["instruction"]), 0, Trigger(REGISTRY[task]["kind"] == "lift"), ""
     while not rec.done and not why:
         _, raw, _ = policy.act(rec.frame, rec.state, text, S.noise_for(task, layout, seed, call)[0].numpy())
         call += 1

@@ -180,12 +180,14 @@ class PracticeFrames:
 
     def weights(self, demos: bool) -> np.ndarray:
         """How often each row of one pool is drawn: a task's share grows with the square root of its steps, so
-        a task that is rarely won still counts, but its few episodes are not repeated without end."""
+        a task that is rarely won still counts, but its few episodes are not repeated without end. The tasks of stage 5's
+        own families count twice against the first eight, and a takeover's steps twice against a win of the policy alone."""
         demo = np.array([e["kind"] == "demo" for e in self.episodes])[self.of]
         task = np.unique([e["task"] for e in self.episodes], return_inverse=True)[1][self.of]
         w = (demo == demos).astype(np.float64)
         n = np.bincount(task, w)
         w = w / np.sqrt(np.maximum(n[task], 1))
+        w *= np.array([(2.0 if e["task"] in P.STAGE5_TASKS else 1.0) * (2.0 if e["kind"] == "takeover" else 1.0) for e in self.episodes])[self.of]
         return w / w.sum() if w.sum() else w
 
     def summary(self) -> str:
