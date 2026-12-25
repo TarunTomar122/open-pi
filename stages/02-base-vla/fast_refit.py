@@ -43,11 +43,14 @@ cosine transform runs along time, so lengths can differ as widths do. "bridge" g
 and "synthetic" gives made-up robots (the test). MultiFast(folder) encodes and decodes by robot, at
 the robot's own width and steps (tokenizers.json). With the v2 loader, run it once after every
 load-time option of the run is set (v2_frames.chunks reads the same environment as training).
+tokenizers.json records what the fit saw ("fitted_on", fast_record.py): the tags, the FAST steps, the
+action clip and each source's action statistics. train.py refuses the folder if any of them differs.
 """
 from __future__ import annotations
 
 import argparse
 import importlib
+import inspect
 import io
 import json
 import sys
@@ -59,6 +62,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import fast_record  # noqa: E402
 import fast_tokens as FT  # noqa: E402
 
 MAX_ERROR, MAX_LONG = 0.15, 0.02        # the per-robot check: round-trip error, share over the cap (FT.MAX_CODES)
@@ -83,21 +87,35 @@ def synthetic_chunks(split="train", n=20_000, seed=0, robots=None):
     return out
 
 
-def bridge_chunks(split="train", n=200_000, seed=0, root=None):
+def bridge_chunks(split="train", n=200_000, seed=0, root=None, action_clip=1.0):
     sys.path.insert(1, str(FT.REPO / "stages" / "00-set-the-table" / "data"))
     from loader import BridgeFrames
-    ds = BridgeFrames(split, root=root)
+    ds = BridgeFrames(split, root=root, action_clip=action_clip)
     idx = np.sort(np.random.default_rng((seed, split == "val")).choice(len(ds), min(n, len(ds)), replace=False))
     return {"widowx": FT.chunks_of(ds, idx)}
 
 
-def load_chunks(spec, split, n, seed, root=None):
+def load_chunks(spec, split, n, seed, root=None, action_clip=2.0, **kw):
     if spec == "synthetic":
         return synthetic_chunks(split, n, seed)
     if spec == "bridge":
-        return bridge_chunks(split, n, seed, root)
+        return bridge_chunks(split, n, seed, root, action_clip)
     mod, fn = spec.split(":")
-    return getattr(importlib.import_module(mod), fn)(split=split, n=n, seed=seed)
+    fn = getattr(importlib.import_module(mod), fn)
+    if "action_clip" in inspect.signature(fn).parameters:
+        kw["action_clip"] = action_clip
+    return fn(split=split, n=n, seed=seed, **kw)
+
+
+def fitted_on(spec, root=None, action_clip=2.0):
+    """The record of the fit for tokenizers.json (fast_record.py), or None for chunks that cannot say (train.py then
+    refuses the tokenizer)."""
+    if spec == "bridge":
+        sys.path.insert(1, str(FT.REPO / "stages" / "00-set-the-table" / "data"))
+        from loader import Normaliser, Paths, load_stats
+        return dict(action_clip=float(action_clip), stats=dict(bridge=fast_record.bridge_hash(Normaliser(load_stats(Paths(root))))))
+    fn = getattr(importlib.import_module(spec.split(":")[0]), "fast_fitted_on", None) if ":" in spec else None
+    return None if fn is None else fn(action_clip=action_clip)
 
 
 # ---------- Fit and check ----------
@@ -118,8 +136,24 @@ def mix(chunks, n_fit, weights=None, seed=0):
 
 
 def fit(data, scale=10.0, vocab=FT.VOCAB):
-    with redirect_stdout(io.StringIO()):
-        return FT.fast_class().fit(data, scale=scale, vocab_size=vocab)
+    """FAST's own fit, but without the byte-level tokenizer's text rule, which never joins a digit, a letter and a
+    punctuation mark into one code. FAST writes each cosine number as the character chr(number - lowest), so that rule
+    cuts a chunk wherever the numbers cross such a border. Actions clipped at 2 have the lowest number -57, which makes
+    zero a "9" and one a ":": every change of sign was a cut, and the same motion took 20% more codes than at clip 1."""
+    from tokenizers import ByteLevelBPETokenizer, pre_tokenizers
+
+    def whole():
+        bpe = ByteLevelBPETokenizer()
+        bpe._tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+        return bpe
+    cls = FT.fast_class()
+    mod = sys.modules[cls.__module__]
+    was, mod.ByteLevelBPETokenizer = mod.ByteLevelBPETokenizer, whole
+    try:
+        with redirect_stdout(io.StringIO()):
+            return cls.fit(data, scale=scale, vocab_size=vocab)
+    finally:
+        mod.ByteLevelBPETokenizer = was
 
 
 def roundtrip(proc, chunks):
@@ -143,16 +177,17 @@ def passes(c, max_error=MAX_ERROR, max_long=MAX_LONG):
 
 
 def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=None, max_error=MAX_ERROR,
-          max_long=MAX_LONG, seed=0, log=print):
+          max_long=MAX_LONG, seed=0, log=print, record=None):
     """Fit the shared tokenizer on the mix, check each robot, and fit a robot's own tokenizer only
-    where the shared one fails. Writes out/shared, out/robot-<name> and out/tokenizers.json."""
+    where the shared one fails. Writes out/shared, out/robot-<name> and out/tokenizers.json, with record
+    (fitted_on) in it as "fitted_on"."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     shared = fit(mix(train, n_fit, weights, seed), scale, vocab)
     shared.save_pretrained(str(out / "shared"))
     man = dict(scale=scale, vocab=vocab, max_error=max_error, max_long=max_long, n_fit=n_fit, seed=seed,
-               weights=weights or "equal", robots={})
+               weights=weights or "equal", fitted_on=record, robots={})
     for name in sorted(val):
         c = roundtrip(shared, val[name])
         r = dict(dim=int(val[name].shape[-1]), steps=int(val[name].shape[1]), tokenizer="shared", check_shared=c,
@@ -222,6 +257,7 @@ def main():
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--out", default=None, help="default: <data root>/derived/fast/v2-scale<s>-v1024")
     ap.add_argument("--scale", type=float, default=10.0)
+    ap.add_argument("--action-clip", type=float, default=2.0, help="the run's train.py --action-clip (2 under --recipe v2)")
     ap.add_argument("--fit-chunks", type=int, default=200_000)
     ap.add_argument("--check-chunks", type=int, default=10_000)
     ap.add_argument("--weights", default=None, help="JSON {robot: weight} for the fit mix (default: equal)")
@@ -234,13 +270,13 @@ def main():
     if a.out is None:
         from common import Paths
         a.out = str(Paths(a.data_root).root / "derived" / "fast" / f"v2-scale{a.scale:g}-v{FT.VOCAB}")
-    train = load_chunks(a.chunks, "train", a.fit_chunks, 0, a.data_root)
-    val = load_chunks(a.chunks, "val", a.check_chunks, 1, a.data_root)
+    record = fitted_on(a.chunks, a.data_root, a.action_clip)      # before the chunks are read
+    train = load_chunks(a.chunks, "train", a.fit_chunks, 0, a.data_root, a.action_clip)
+    val = load_chunks(a.chunks, "val", a.check_chunks, 1, a.data_root, a.action_clip)
     man = refit(train, val, a.out, a.scale, FT.VOCAB, a.fit_chunks, json.loads(a.weights) if a.weights else None,
-                a.max_error, a.max_long)
+                a.max_error, a.max_long, record=record)
     if a.by_source:
-        mod, fn = a.chunks.split(":")
-        man = check_sources(a.out, getattr(importlib.import_module(mod), fn)(split="val", n=a.by_source, seed=2, by="source"),
+        man = check_sources(a.out, load_chunks(a.chunks, "val", a.by_source, 2, a.data_root, a.action_clip, by="source"),
                             a.max_error, a.max_long)
     print(json.dumps({k: (v["tokenizer"], v["passes"]) for k, v in man["robots"].items()}, indent=1))
     print("all robots pass" + (" and all sources" if a.by_source else "") if man["all_pass"] else "a robot or source fails: see tokenizers.json")

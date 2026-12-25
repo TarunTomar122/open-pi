@@ -111,10 +111,12 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_record
+import fast_record  # noqa: E402
 import hand_pose as H  # noqa: E402
-from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
+from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
+from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -355,11 +357,11 @@ class Normaliser:
     same numbers as statistics computed after the turn, so no statistics change.
     A two-arm robot (14 slots) has every arm slot scaled like slots 0-5 and both grippers (6 and 13)
     like slot 6. Statistics with a "relative" part (convert.RELATIVE) make the arm targets relative to
-    the state always. state_clip: where the scaled arm state is clipped (actions at 1, a min-max gripper to
-    0 ... 1); a policy must be served with the value it was trained with."""
+    the state always. state_clip, action_clip: where the scaled arm state and arm actions are clipped (a min-max
+    gripper to 0 ... 1); a policy must be served with the values it was trained with."""
 
-    def __init__(self, stats: dict, key: str, turn=(), state_clip: float = STATE_CLIP):
-        self.state_clip = float(state_clip)
+    def __init__(self, stats: dict, key: str, turn=(), state_clip: float = STATE_CLIP, action_clip: float = ACTION_CLIP):
+        self.state_clip, self.action_clip = float(state_clip), float(action_clip)
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
         f = lambda d, q: np.array(e[d][q], np.float32)
         self.a_lo, self.a_hi = f("action", "p01"), f("action", "p99")
@@ -418,9 +420,9 @@ class Normaliser:
                 raise ValueError("relative targets need the state")
             s = np.asarray(state, np.float32)[..., self.rel_slots]
             arm = relative_target(a[..., self.rel_slots], s, self.rel_rot) if self.rel_rot else a[..., self.rel_slots] - s
-        a[..., self.arm] = self._scale(a[..., self.arm], self.a_lo[self.arm], self.a_hi[self.arm])
+        a[..., self.arm] = self._scale(a[..., self.arm], self.a_lo[self.arm], self.a_hi[self.arm], self.action_clip)
         if self.rel is not None:
-            a[..., self.rel_slots] = self._scale(arm, *self.rel)
+            a[..., self.rel_slots] = self._scale(arm, *self.rel, self.action_clip)
         for g in self.grips if self.grip_a == "minmax" else ():
             a[..., g] = self._unit(a[..., g], self.a_lo[g], self.a_hi[g])
             if self.flip:
@@ -433,6 +435,7 @@ class Normaliser:
         """From the model's range back to the units of convert.py, as a policy output goes to the
         robot. state: the raw state the chunk started from, needed with relative targets."""
         a = np.array(a, np.float32, copy=True)
+        c = self.action_clip
         for k in self.turn:
             a[..., k] = -a[..., k]
         arm = None
@@ -441,10 +444,10 @@ class Normaliser:
                 raise ValueError("relative targets need the state")
             lo, hi = self.rel
             r = self.rel_slots
-            arm, s = (np.clip(a[..., r], -1, 1) + 1) / 2 * (hi - lo) + lo, np.asarray(state, np.float32)[..., r]
+            arm, s = (np.clip(a[..., r], -c, c) + 1) / 2 * (hi - lo) + lo, np.asarray(state, np.float32)[..., r]
             arm = absolute_target(arm, s, self.rel_rot) if self.rel_rot else arm + s
         k = self.arm
-        a[..., k] = (np.clip(a[..., k], -1, 1) + 1) / 2 * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k]
+        a[..., k] = (np.clip(a[..., k], -c, c) + 1) / 2 * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k]
         if arm is not None:
             a[..., self.rel_slots] = arm
         for k in self.grips:
@@ -581,13 +584,13 @@ class V2Frames:
     labels:  community sets only: "off", "drop" or "strict" (sources.label_mode; default
              $OPI_V2_LABELS, else "drop"): episodes whose instruction is unusable are left out
     options: load_options.LoadOptions (default: from the environment, the quality filters on)
-    state_clip: where the scaled arm state is clipped (Normaliser)
+    state_clip, action_clip: where the scaled arm state and actions are clipped (Normaliser)
     """
 
     def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
                  chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=None,
                  prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None,
-                 state_clip: float = STATE_CLIP):
+                 state_clip: float = STATE_CLIP, action_clip: float = ACTION_CLIP):
         root = Path(root if root is not None else store_root())
         self.opts = (options if options is not None else LoadOptions.from_env()).resolved(root)
         self.quality_problems: list[str] = []         # filters that could not run here (train.py refuses to start)
@@ -596,6 +599,7 @@ class V2Frames:
             if len(future_seconds) != len(self.opts.video_seconds):
                 raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
                                    "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
+        self.action_clip, self.action_stats = float(action_clip), None      # fast_settings
         self.dir = root / source
         self.info = json.load(open(H.meta_file(self.dir, "info.json")))
         emb = self.info["embodiment"]
@@ -605,6 +609,9 @@ class V2Frames:
             raise RuntimeError(f"{self.dir} was packed with gripper {self.info.get('gripper_state')}/"
                                f"{self.info.get('gripper_action')}, the code now gives {GRIPPER_STATE[emb]}/"
                                f"{GRIPPER_ACTION[emb]}: pack {source} again")
+        if self.info.get("converter", 1) != CONVERTER.get(source, 1):
+            raise RuntimeError(f"{self.dir} was packed by converter {self.info.get('converter', 1)} of {source}, the code now has "
+                               f"{CONVERTER.get(source, 1)} (convert.CONVERTER)" + (": run fix_bcz.py on it" if source == "bc_z" else ""))
         self.source, self.chunk_len, self.normalise = source, chunk_len, normalise
         self.embodiment_id = EMBODIMENTS[self.info["embodiment"]]
         self.horizon = int(self.info["horizon"])
@@ -780,8 +787,9 @@ class V2Frames:
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
+            self.action_stats = fast_record.stats_hash(stats)
             turn = self.calib_turn
-            norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip) for k in set(stats_key.values())}
+            norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip, action_clip) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
                 rel = relative_stats(self.dir, self.chunk_len, self.horizon)
                 for k, nm in norms.items():
@@ -1755,6 +1763,27 @@ class V2Mix:
         fn = getattr(self.sets[k], "other_instruction", None)
         return fn(row, draw) if fn is not None else None
 
+    def fast_settings(self) -> dict:
+        """What this run's FAST codes depend on, to compare with what the tokenizer was fitted on (fast_record.problems):
+        the settings, and the action statistics of every source that gets codes."""
+        out, stats = {}, {}
+        for name, s in zip(self.names, self.sets):
+            f = getattr(s, "f", None)
+            if name.endswith(REASON_SUFFIX) or f is None:            # a view reads its base's frames
+                continue
+            if isinstance(f, V2Frames):
+                if f.role not in ("bc", HUMAN_POSE) or f.video_only:
+                    continue
+                now = fast_options(f.opts, f.action_clip)
+                stats[name] = f.action_stats
+            else:
+                now = dict(action_clip=float(f.norm.action_clip))
+                stats[name] = fast_record.bridge_hash(f.norm)
+            for k, v in now.items():
+                if out.setdefault(k, v) != v:
+                    raise RuntimeError(f"{name}: {k} {v}, another source of the mix has {out[k]}")
+        return dict(out, stats=stats)
+
     def fast_report(self, fast, n: int = 64) -> tuple[list[str], list[str]]:
         """(log lines, problems) for train.py at start: which tokenizer each source's codes come from
         and what share of sampled chunks get codes. A problem (train.py stops on any) is a
@@ -2219,13 +2248,14 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     sources, labels = {}, {}
     opts = LoadOptions.from_env().resolved(root)
     state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
+    action_clip = float(getattr(args, "action_clip", None) or ACTION_CLIP)
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
-                              future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip)
+                              future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip, action_clip=action_clip)
         text = None
         if getattr(args, "vit_head_text", False):
             from batches import require_text_table
@@ -2256,7 +2286,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             continue
         if (root / name / "meta" / "stats.json").exists():
             try:
-                fr = V2Frames(name, split, root=root, options=opts, state_clip=state_clip)
+                fr = V2Frames(name, split, root=root, options=opts, state_clip=state_clip, action_clip=action_clip)
             except EmptySplit as e:                   # drift() refuses it in the training mix
                 print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
                 continue
@@ -2395,7 +2425,30 @@ def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
     return mix
 
 
-def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None, by="tag"):
+def fast_options(opts, action_clip) -> dict:
+    return dict(tags=opts.tags, fast_steps=opts.fast_steps, so100_relative=bool(opts.so100_relative), action_clip=float(action_clip))
+
+
+def fast_fitted_on(root=None, data_root=None, options=None, action_clip=ACTION_CLIP) -> dict:
+    """What a tokenizer fitted on chunks() with the same arguments was fitted on (fast_refit.py writes it into
+    tokenizers.json; V2Mix.fast_settings is the run's side)."""
+    root = Path(root) if root is not None else store_root(None if data_root is None else
+                                                          type("A", (), {"data_root": data_root})())
+    stats = {}
+    for name, src in SOURCES.items():
+        if src.kind != "bridge" and src.role in ("bc", HUMAN_POSE) and (root / name / "meta" / "stats.json").exists():
+            stats[name] = fast_record.stats_hash(json.load(open(H.meta_file(root / name, "stats.json"))))
+    try:
+        sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        import loader as L
+        stats["bridge"] = fast_record.bridge_hash(L.Normaliser(L.load_stats(L.Paths(data_root))))
+    except FileNotFoundError:                         # no Bridge store here, as in chunks()
+        pass
+    return dict(fast_options(options if options is not None else LoadOptions.from_env(), action_clip), stats=stats)
+
+
+def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None, by="tag",
+           action_clip=ACTION_CLIP):
     """For stages/02-base-vla/fast_refit.py --chunks v2_frames:chunks: {robot tag: float32 [N, T, D]}
     normalised action chunks of split, D the robot's own width (its used slots: 7, or 6 for SO-100
     and SO-101), T = 8, or the source's horizon with OPI_V2_FAST_STEPS=valid (Fractal: 5; its tag
@@ -2403,6 +2456,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
     Bridge (widowx) comes from v1's BridgeFrames when its store exists. Steps past an episode's end
     hold still, as in training (V2Frames.chunk, loader.delta_chunk). The load-time options (load_options.py) apply as in
     training: filters, calibration, tags, relative targets, idle chunks left out.
+    action_clip: the run's (train.py --action-clip).
     by="source": {(source, robot tag): chunks} instead, n of each source and tag, for the per-source check."""
     rng = np.random.default_rng((seed, 31, 0 if split == "train" else 1))
     root = Path(root) if root is not None else store_root(None if data_root is None else
@@ -2413,7 +2467,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
         if src.kind == "bridge" or src.role not in ("bc", HUMAN_POSE) or not (root / name / "meta" / "stats.json").exists():
             continue                                  # failures do not shape the tokenizer
         try:
-            fr = V2Frames(name, split, root=root, options=options)
+            fr = V2Frames(name, split, root=root, options=options, action_clip=action_clip)
         except EmptySplit:
             continue
         if fr.video_only:                             # a store without its hand poses
@@ -2432,7 +2486,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames, delta_chunk
-        bf = BridgeFrames(split, root=data_root)
+        bf = BridgeFrames(split, root=data_root, action_clip=action_clip)
 
         def bridge_chunk(i, bf=bf):
             s, L, j = int(bf.row_start[i]), int(bf.row_len[i]), int(bf.frame[i])

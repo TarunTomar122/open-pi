@@ -109,7 +109,7 @@ def test_convert():
     st, act = C.ipec_delta(S8, A7, 1, "fractal")
     assert np.allclose(st[:, 3:6], 0) and np.allclose(st[:, 6], [1, 0.8, 0.1, 0]) and np.allclose(act, 1)
     st, act = C.ipec_delta(np.c_[np.zeros((4, 6)), np.full(4, 7.0), [0.2, 0.4, 0.6, 0.8]], A7, 2, "bc_z")
-    assert st.shape == (2, 7) and np.allclose(st[:, 6], [0.8, 0.4]) and np.allclose(act[:, :6], 2)
+    assert st.shape == (2, 7) and np.allclose(st[:, 6], [0.8, 0.4]) and np.allclose(act[:, :6], 0)      # the pose rests
     # Taco Play: the stored "gripper" (a joint angle) is ignored; the state's gripper is the previous
     # frame's command (the first frame takes its own).
     A = np.zeros((7, 7))
@@ -298,7 +298,7 @@ def check_sample(s, empty_text_ok=False):
     assert {"episode", "frame", "ep_len", "success", "key"} <= set(v)
     assert s["fps"] > 0 and abs(s["time"] - s["frame"] / s["fps"]) < 1e-9
     assert np.allclose(s["past_seconds"], [5, 4, 3, 2, 1])
-    assert np.all(np.abs(s["actions"][:, :6]) <= 1) and np.all(np.abs(s["state"][:6]) <= 5)       # sources.STATE_CLIP
+    assert np.all(np.abs(s["actions"][:, :6]) <= 2) and np.all(np.abs(s["state"][:6]) <= 5)       # sources.ACTION_CLIP, STATE_CLIP
 
 
 def test_loader():
@@ -413,7 +413,7 @@ def test_fast_hook():
     for tag, arr in out.items():
         assert arr.dtype == np.float32 and arr.shape[:2] == (300, 8) and np.isfinite(arr).all()
         assert arr.shape[2] == (6 if tag.startswith("so10") else 7), (tag, arr.shape)
-        assert np.abs(arr[..., :6]).max() <= 1
+        assert np.abs(arr[..., :6]).max() <= 2
     assert {"franka", "google_robot"} <= set(out), set(out)
     fm = FakeMulti()
     for name, tag in (("droid", "franka"), ("so100_v1", "so100"), ("fractal", "google_robot")):

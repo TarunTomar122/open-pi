@@ -62,7 +62,7 @@ from common import Paths  # noqa: E402
 import fast_tokens as FT  # noqa: E402
 from loader import delta_chunk  # noqa: E402
 
-VERSION = 2       # 2: no motion past the episode's end (1 repeated the last arm delta); older files are refused
+VERSION = 3       # 3: the action clip is on record, that of the tokenizer's fit; 2: no motion past the episode's end (1 repeated the last arm delta); older files are refused
 SPLITS = ("train", "val")
 
 
@@ -120,6 +120,9 @@ def load(folder, frames, fast, split, quiet=False):
     if info.get("version") != VERSION or info.get("fingerprint") != fingerprint(fast.folder, frames.paths):
         say(f"the {split} codes in {folder.name} were made with another tokenizer or other statistics")
         return None
+    if info["action_clip"] != frames.norm.action_clip:
+        say(f"the {split} codes in {folder.name} are of actions clipped at {info['action_clip']:g}, not {frames.norm.action_clip:g}")
+        return None
     t = pq.read_table(table)
     codes = t["codes"].combine_chunks()
     values = codes.values.to_numpy(zero_copy_only=False).astype(np.int16)
@@ -176,7 +179,7 @@ def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000) ->
     from loader import BridgeFrames
     out = Path(out or default_dir(paths, tok_folder))
     out.mkdir(parents=True, exist_ok=True)
-    frames = BridgeFrames(split, root=paths.root)
+    frames = BridgeFrames(split, root=paths.root, action_clip=FT.fitted_clip(tok_folder))
     N = len(frames)
     t0 = time.time()
     spans = [(a, min(a + block, N)) for a in range(0, N, block)]
@@ -204,6 +207,7 @@ def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000) ->
     os.replace(tmp, out / f"{split}.parquet")
     fit = json.loads((Path(tok_folder) / "fit.json").read_text())
     info = dict(version=VERSION, split=split, tokenizer=Path(tok_folder).name, scale=fit.get("scale"), vocab=FT.VOCAB,
+                action_clip=frames.norm.action_clip,
                 fingerprint=fingerprint(tok_folder, paths), frames=int(N), episodes=int(len(np.unique(frames.ep))),
                 codes_mean=round(float(lens.mean()), 3) if N else None, codes_max=int(lens.max()) if N else None,
                 share_over_cap=round(float(np.mean(lens > FT.MAX_CODES)), 5) if N else None,
@@ -215,7 +219,7 @@ def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000) ->
 def check(paths: Paths, tok_folder, split, folder=None, n=2000, seed=0) -> dict:
     from loader import BridgeFrames
     folder = Path(folder or default_dir(paths, tok_folder))
-    frames = BridgeFrames(split, root=paths.root)
+    frames = BridgeFrames(split, root=paths.root, action_clip=FT.fitted_clip(tok_folder))
     fast = FT.Fast(tok_folder)
     codes = load(folder, frames, fast, split)
     if codes is None:
@@ -231,13 +235,14 @@ def main():
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--scale", type=float, default=10.0, help="which fitted tokenizer (fast_tokens.py --scale)")
     ap.add_argument("--fast-dir", default=None, help="a fitted tokenizer folder (default derived/fast/scale<s>-v1024)")
+    ap.add_argument("--action-clip", type=float, default=1.0, help="without --fast-dir: the tokenizer fitted at this clip")
     ap.add_argument("--split", choices=SPLITS, action="append", help="default: train and val")
     ap.add_argument("--out", default=None, help="default derived/fast_codes/<tokenizer folder>")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--check-rows", type=int, default=2000)
     args = ap.parse_args()
     paths = Paths(args.data_root)
-    tok = Path(args.fast_dir or FT.default_dir(paths, args.scale))
+    tok = Path(args.fast_dir or FT.default_dir(paths, args.scale, args.action_clip))
     if not (tok / "fit.json").exists():
         raise SystemExit(f"no fitted FAST tokenizer in {tok.name}; run fast_tokens.py fit first")
     for split in args.split or SPLITS:

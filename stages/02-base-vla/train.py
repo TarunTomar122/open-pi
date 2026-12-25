@@ -235,7 +235,7 @@ DEFAULTS = {
 # before q means anything (the LM reaches its full rate at step 500).
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
-                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0,
+                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
                              weight_decay=0.01)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
@@ -606,9 +606,10 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
     average action (vit_l1, base_l1; with vit_text also vit_null_l1, the head with the null vector
     for every frame); open-pi-zero's action accuracy, the share of valid chunk steps whose 7
     numbers are all within t of the recorded ones (normalised units, clamped prediction), for t in
-    ACC_THRESHOLDS; and clipped, the share of the first 6 predicted numbers outside -1 ... 1, which
+    ACC_THRESHOLDS; and clipped, the share of the first 6 predicted numbers outside +-norm.action_clip, which
     the conversion to metres and radians clips."""
     vla.eval()
+    clip = norm.action_clip
     base_raw = torch.tensor(mean_raw, dtype=torch.float32)
     base_norm = torch.tensor(norm.action(mean_raw), dtype=torch.float32)
     acc = dict(flow=0.0, n_flow=0.0, fast=0.0, n_fast=0, fast_correct=0, dropped=0, n=0, vit=0.0, vit_null=0.0, clipped=0.0)
@@ -636,7 +637,7 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
         true = b["actions"].float().cpu()
         m = b["action_mask"].float().cpu()
         w = m[..., None]
-        pred_c = torch.cat([pred[..., :6].clamp(-1, 1), pred[..., 6:].clamp(0, 1)], -1)
+        pred_c = torch.cat([pred[..., :6].clamp(-clip, clip), pred[..., 6:].clamp(0, 1)], -1)
         to_raw = lambda a: torch.from_numpy(norm.action_inverse(a.numpy()))
         sums["norm_mae"] += ((pred_c - true).abs() * w).sum((0, 1)).double()
         sums["norm_mse"] += (((pred_c - true) ** 2) * w).sum((0, 1)).double()
@@ -646,7 +647,7 @@ def validate_robot(vla, val_loader, norm, mean_raw, device, amp, sample_steps, e
         sums["base_raw_mae"] += ((base_raw - to_raw(true)).abs() * w).sum((0, 1)).double()
         err = (pred_c - true).abs().amax(-1)                         # [B, chunk]: the worst of the 7 numbers
         within += torch.tensor([float(((err < t).float() * m).sum()) for t in ACC_THRESHOLDS], dtype=torch.float64)
-        acc["clipped"] += float(((pred[..., :6].abs() > 1).float() * w).sum())
+        acc["clipped"] += float(((pred[..., :6].abs() > clip).float() * w).sum())
         closed = true[..., 6] < 0.5
         grip_ok += (((pred[..., 6] < 0.5) == closed).float() * m).sum().item()
         base_grip_ok += (((base_raw[6] < 0.5) == closed).float() * m).sum().item()
@@ -706,7 +707,7 @@ class SwapCheck:
 
     def __init__(self, frames, idx, prompter, n, seed):
         from common import normalise_instruction
-        self.idx = [int(i) for i in list(idx)[:n]]
+        self.idx, self.clip = [int(i) for i in list(idx)[:n]], frames.norm.action_clip
         ss = [frames[i] for i in self.idx]
         self.n = len(ss)
         rng = np.random.default_rng((seed, 5150))
@@ -739,7 +740,7 @@ class SwapCheck:
                 b = to_device(b, device)
                 with amp:
                     p = vla.sample_actions(b, self.noise.to(device), steps=sample_steps).float().cpu()
-                pred[k] = torch.cat([p[..., :6].clamp(-1, 1), p[..., 6:].clamp(0, 1)], -1)
+                pred[k] = torch.cat([p[..., :6].clamp(-self.clip, self.clip), p[..., 6:].clamp(0, 1)], -1)
         vla.train()
         w = self.mask[..., None]
 
@@ -1031,6 +1032,9 @@ def parse_args(argv=None):
     wg.add_argument("--state-clip", type=float, default=None,
                     help="clip the scaled state (p01 ... p99 is -1 ... 1) at this size; saved in the checkpoint, and sim_server.py "
                          "serves with it (default 5 with --recipe v2, else 1)")
+    wg.add_argument("--action-clip", type=float, default=None,
+                    help="the same for the scaled arm actions; the FAST tokenizer must be fitted with the same value "
+                         "(default 2 with --recipe v2, else 1)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
     ug = ap.add_argument_group("run v2's upgrades of 24 Dec (V2.md, section 5d; each off outside --recipe v2, "
@@ -1140,6 +1144,9 @@ def parse_args(argv=None):
     a.state_clip = 1.0 if a.state_clip is None else a.state_clip
     if a.state_clip < 1:
         ap.error("--state-clip must be at least 1")
+    a.action_clip = 1.0 if a.action_clip is None else a.action_clip
+    if a.action_clip < 1:
+        ap.error("--action-clip must be at least 1")
     if a.wrist_dropout is None:
         a.wrist_dropout = 0.0
     if not 0.0 <= a.wrist_dropout < 1.0:
@@ -1429,20 +1436,42 @@ def settle_mix(a, src, was_args=None):
         refuse_change(a, "another robot mix (" + ("; ".join(diff) or "the same row counts, other rows or shares") + ")")
 
 
+def check_fast_record(a, src, fast, was_args=None):
+    """Refuse a FAST tokenizer that was fitted under other settings than this run's (fast_record.py). No switch turns it
+    off: the codes would look fine and mean other motion. The run's side goes into its arguments, so into every
+    checkpoint, where a policy server reads the tags; a resume with other settings is refused too."""
+    import fast_record
+    if hasattr(src, "fast_settings"):
+        run = src.fast_settings()
+    else:                                                      # Bridge alone, or a loader that cannot say
+        norm = getattr(getattr(src, "f", None), "norm", None)
+        run = dict(action_clip=float(a.action_clip), stats=dict(bridge=fast_record.bridge_hash(norm)) if norm is not None else {})
+    bad = fast_record.problems(fast.manifest.get("fitted_on"), run)
+    if bad:
+        raise SystemExit(f"v2: the FAST tokenizer {a.fast_dir} does not fit this run: " + "; ".join(bad) +
+                         ". Refit it with the run's settings (V2.md, section 2)")
+    a.fast_settings = run
+    was = (was_args or {}).get("fast_settings")
+    if was is not None and was != run:
+        refuse_change(a, "other FAST settings (" + "; ".join(fast_record.problems(was, run) or ["fewer sources"]) + ")")
+    print(f"FAST: the tokenizer was fitted on this run's settings: {json.dumps({k: v for k, v in run.items() if k != 'stats'})}, "
+          f"action statistics of {len(run['stats'])} sources", flush=True)
+
+
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text", "state_clip", "turn_boost"):
+              "video_clean_actions", "video_blind_text", "state_clip", "action_clip", "turn_boost"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
         # Nor (before 24 Dec) an expert width: it had the default one; nor action_latent: it was off.
-        # Nor (before 25 Dec) a state clip: it was 1.
+        # Nor (before 25 Dec) a state or action clip: they were 1.
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
-                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0,
+                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0, "action_clip": 1.0,
                                "turn_boost": 1.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
@@ -1682,7 +1711,7 @@ def train(a, dist):
               flush=True)
         codes_dir = None
     elif a.stage == "2b":
-        folder = FT.ensure(paths, a.fast_scale, a.fast_dir)
+        folder = FT.ensure(paths, a.fast_scale, a.fast_dir, a.action_clip)
         fast = FT.Fast(folder)
         fit_info = json.loads((folder / "fit.json").read_text())
         print(f"FAST: {folder.name}, round trip on validation chunks: {json.dumps(fit_info['check'])}", flush=True)
@@ -1716,7 +1745,7 @@ def train(a, dist):
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
-        tf_ = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip)
+        tf_ = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
         train_codes = FC.load_checked(codes_dir, tf_, fast, "train", seed=a.seed) if codes_dir and a.v2_data == "bridge" else None
         # The ViT head's instruction (--vit-head-text): every sample gets the cached SigLIP 2 text embedding
         # of its instruction, Bridge's here or in the v2 loader, the others' in the loader (v2_frames.build_mix).
@@ -1740,6 +1769,8 @@ def train(a, dist):
             print(check_drift(phases, a.allow_mix_drift), flush=True)
             print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
         settle_mix(a, src, was_args)
+        if hasattr(fast, "manifest"):
+            check_fast_record(a, src, fast, was_args)
         if hasattr(src, "turn_report"):
             print(src.turn_report(a.turn_deg, a.turn_boost), flush=True)
         if hasattr(src, "fast_report"):
@@ -1831,8 +1862,8 @@ def train(a, dist):
               f"(weight {a.value_weight:g}); quality token {'on from step ' + str(a.quality_start) if a.quality else 'off'}; "
               f"action and state size {a.act_dim}", flush=True)
     elif a.stage == "2b":
-        train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip)
-        val_frames = BridgeFrames("val", root=a.data_root, state_clip=a.state_clip)
+        train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
+        val_frames = BridgeFrames("val", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
         norm = train_frames.norm
         mean_raw = np.array(json.load(open(paths.store_meta / "stats.json"))["action"]["mean"], np.float32)
         pool = np.arange(len(train_frames)) if not a.overfit else np.array(fixed_subset(len(train_frames), a.overfit, a.seed))
@@ -1868,7 +1899,7 @@ def train(a, dist):
                   + (f"; no {' or '.join(swap.skipped)} swap (one value on more than half the frames)" if swap.skipped else ""),
                   flush=True)
         if a.video:      # the video checks: held-out frames of the cached validation episodes
-            vval = BridgeFrames("val", root=a.data_root, latents=True, state_clip=a.state_clip)
+            vval = BridgeFrames("val", root=a.data_root, latents=True, state_clip=a.state_clip, action_clip=a.action_clip)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
             vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
             video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache,

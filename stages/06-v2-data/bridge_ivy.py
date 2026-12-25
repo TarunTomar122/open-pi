@@ -116,7 +116,8 @@ def check(root: Path, store_root: Path, n: int, seed: int = 0) -> dict:
     from loader import BridgeFrames
     from v2_frames import V2Frames
     new = V2Frames(NAME, "train", root=store_root, options=LoadOptions())
-    ref = BridgeFrames("train", episodes="all", root=root, state_clip=new.norm_of[next(iter(new.ep_start))].state_clip)
+    nm = new.norm_of[next(iter(new.ep_start))]
+    ref = BridgeFrames("train", episodes="all", root=root, state_clip=nm.state_clip, action_clip=nm.action_clip)
     first = {int(e): i for i, e in zip(np.flatnonzero(ref.frame == 0).tolist(), ref.ep[ref.frame == 0])}
     eps = sorted(new.ep_start)
     wrong = [e for e in eps if e not in first or ref.episode_instruction[e]]

@@ -151,7 +151,8 @@ def make_store(root: Path, source: str, eps: list[dict], stats: bool = True) -> 
     emb = src.embodiment
     info = dict(source=source, embodiment=emb, horizon=src.horizon, action=src.action, dim_mask=C.DIM_MASK[emb],
                 state_angles=C.STATE_ANGLES[emb], gripper_state=C.GRIPPER_STATE[emb],
-                gripper_action=C.GRIPPER_ACTION[emb], role=src.role, family=src.key_family)
+                gripper_action=C.GRIPPER_ACTION[emb], converter=C.CONVERTER.get(source, 1), role=src.role,
+                family=src.key_family)
     json.dump(info, open(d / "meta" / "info.json", "w"))
     if stats:
         with redirect_stdout(io.StringIO()):
@@ -687,6 +688,148 @@ def test_steps_and_tags():
             raise AssertionError("valid steps under a shared tag were accepted")
         except ValueError as e:
             assert "OPI_V2_TAGS=split" in str(e)
+
+
+def test_fractal_fast_valid():
+    """Fractal's FAST codes cover its 5 real steps: a gripper switch at step 5 is the last coded number, not one repeated
+    three times, and the codes are those of the 5 steps alone. The refit's chunks and the launch's settings
+    (modal/v2_gates.view, which clears every other OPI_V2_ variable) agree."""
+    import ast
+    import v2_frames as F
+    root = Path(tempfile.mkdtemp(prefix="opi-fractal-"))
+    n, eps = 24, []
+    for k in range(3):                                 # a gripper that switches every 6 rows, an arm that never rests
+        t = np.arange(n)
+        g = (t // 6 % 2).astype(float)
+        S = np.c_[np.cumsum(np.full((n, 6), 0.01 * (k + 1)), 0), g]
+        eps.append(episode(n, S, np.c_[np.random.default_rng(k).normal(0, 0.05, (n, 6)), g], robot="google_robot", fps=3.0, step=1))
+    make_store(root, "fractal", eps)
+    src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
+    call = next(x.value for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "LOADER")
+    env = {k.arg: k.value.value for k in call.keywords}
+    assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid"), env
+    view = next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view")
+    calls = [ast.unparse(x) for x in view.body]
+    assert next(i for i, x in enumerate(calls) if "startswith('OPI_V2_')" in x) < calls.index("e.update(LOADER)")
+
+    class Keep(FakeMulti):
+        def encode(self, chunk, robot):
+            self.seen.append((np.array(chunk), robot))
+            return [1]
+    fm = Keep(["google_robot", "google_robot_fractal"])
+    with clean_env(**env, OPI_V2_FILTER="off", OPI_V2_SO100_CALIB="off", OPI_V2_IDLE="off"), redirect_stdout(io.StringIO()):
+        fr = F.V2Frames("fractal", "train", root=root)
+        s = F.V2Source(fr, fast=fm)
+        per = F.chunks("train", n=64, root=root)
+    for i in range(len(fr)):
+        a, m = fr.chunk(i)
+        s.codes_at(i)
+        got, robot = fm.seen[-1]
+        assert robot == "google_robot_fractal" and got.shape == (5, 7) and np.array_equal(got, a[:5])
+        assert np.array_equal(a[:5, 6][m[:5]], fr.action[i: i + 5, 6][: m.sum()])
+    assert per["google_robot_fractal"].shape == (64, 5, 7) and "google_robot" not in per
+
+
+def test_fast_fitted_on():
+    """What the refit records (fast_fitted_on) and what a mix gives (V2Mix.fast_settings) agree under the same settings;
+    each setting that differs, and a source whose action statistics were made again, is named. Changed state statistics,
+    failure sources and sources the fit had besides do not count."""
+    import fast_record as FR
+    import v2_frames as F
+    root = Path(tempfile.mkdtemp(prefix="opi-fitted-"))
+    rng = np.random.default_rng(0)
+    eps = lambda **kw: [episode(24, None, np.c_[rng.normal(0, 0.05, (24, 6)), np.ones(24)], **kw) for _ in range(3)]
+    make_store(root, "fractal", eps(robot="google_robot", fps=3.0, step=1))
+    make_store(root, "droid", eps())
+    make_store(root, "droid_fail", eps(success=False))
+    make_store(root, "taco_play", eps())
+
+    def run(clip=2.0, **kw):
+        with redirect_stdout(io.StringIO()):
+            s = {n: F.V2Source(F.V2Frames(n, "train", root=root, options=opts(**kw), action_clip=clip)) for n in ("fractal", "droid", "droid_fail")}
+        return F.V2Mix(s, dict(fractal=0.5, droid=0.4, droid_fail=0.1)).fast_settings()
+    launch = dict(tags="split", fast_steps="valid")
+    fit = F.fast_fitted_on(root=root, data_root=root / "none", options=opts(**launch))
+    assert set(fit["stats"]) == {"fractal", "droid", "taco_play"} and fit["action_clip"] == 2 and fit["tags"] == "split", fit
+    assert json.loads(json.dumps(fit)) == fit and set(run(**launch)["stats"]) == {"fractal", "droid"}
+    assert FR.problems(fit, run(**launch)) == []
+    assert [x.split(":")[0] for x in FR.problems(fit, run())] == ["OPI_V2_TAGS", "OPI_V2_FAST_STEPS"]
+    assert FR.problems(fit, run(1.0, **launch)) == ["--action-clip: fitted with 2.0, the run has 1.0"]
+    f = root / "droid" / "meta" / "stats.json"
+    st = json.loads(f.read_text())
+    for part, want in (("state", []), ("action", ["other action statistics now than in the fit: droid"])):
+        for e in st["keys"].values():
+            e[part]["p99"][0] += 0.01
+        f.write_text(json.dumps(st))
+        assert FR.problems(fit, run(**launch)) == want, part
+
+
+def test_bcz_converter():
+    """BC-Z: the state's rotation slots are an axis-angle vector, and the action is the measured pose change, whatever
+    the stored residuals say. fix_bcz.py gives an old store the numbers of packing again (but the half step after the
+    last row), goes on after a stop, and makes the statistics again; the loader refuses a store it has not been on."""
+    import fix_bcz
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    rng = np.random.default_rng(0)
+    # axis-angle: one axis at a time is roll, pitch or yaw; any other is the same rotation, up to half a turn and back
+    for k in range(3):
+        v = np.zeros((9, 3))
+        v[:, k] = np.linspace(-1.5, 1.5, 9)
+        assert np.allclose(C.matrix_to_rpy(C.rotvec_to_matrix(v)), v)
+    v = rng.normal(0, 1, (200, 3))
+    v *= (rng.uniform(0, np.pi, 200) / np.linalg.norm(v, axis=1))[:, None]
+    R = C.rotvec_to_matrix(v)
+    assert np.allclose(R @ np.swapaxes(R, 1, 2), np.eye(3)) and np.allclose(np.linalg.det(R), 1)
+    assert np.allclose(np.einsum("nij,nj->ni", R, v), v) and np.allclose(np.trace(R, axis1=1, axis2=2), 1 + 2 * np.cos(np.linalg.norm(v, axis=1)))
+    assert np.allclose(C.rpy_to_matrix(C.matrix_to_rpy(R)), R) and np.allclose(C.rotvec_to_matrix(np.zeros(3)), np.eye(3))
+
+    def raw(L):                                        # a hand near half a turn, as BC-Z's often is; residuals 5 times too long
+        S = np.c_[np.cumsum(rng.normal(0, 0.01, (L, 3)), 0), [1.8, 1.6, -1.7] + np.cumsum(rng.normal(0, 0.03, (L, 3)), 0),
+                  np.zeros(L), np.linspace(0.2, 1, L)]
+        return S, np.c_[5 * np.gradient(S[:, :6], axis=0), np.arange(L) // 7 % 2]
+    raws = [raw(L) for L in (41, 60, 61, 33)]
+    new = [C.ipec_delta(S, A, 2, "bc_z") for S, A in raws]
+    st, act = new[0]
+    M = C.rotvec_to_matrix(raws[0][0][::2, 3:6])
+    assert np.allclose(C.rpy_to_matrix(st[:, 3:6]), M, atol=1e-6) and np.allclose(st[:, 6], 1 - raws[0][0][::2, 7])
+    assert np.allclose(act[:-1, :3], np.diff(raws[0][0][::2, :3], axis=0), atol=1e-6) and not act[-1, :6].any()
+    assert np.allclose(C.rpy_to_matrix(st[:-1, 3:6] + act[:-1, 3:6]), M[1:], atol=1e-5) and np.abs(act[:, 3:6]).max() < np.pi
+
+    def before(S, A):                                  # the converter of the stores packed until 25 December
+        return (np.c_[S[:, :6], 1 - S[:, 7]][::2].astype(np.float32),
+                np.c_[C.window_sum(A[:, :6], 2), C.window_last(A[:, 6:7], 2)].astype(np.float32))
+    root = Path(tempfile.mkdtemp(prefix="opi-bcz-"))
+    ep = lambda s, a: episode(len(s), s, a, robot="google_robot", fps=10.0, step=2)
+    good = make_store(root / "new", "bc_z", [ep(*x) for x in new]) / "bc_z"
+    old = make_store(root / "old", "bc_z", [ep(*before(*x)) for x in raws]) / "bc_z"
+    info = json.loads((old / "meta" / "info.json").read_text())
+    (old / "meta" / "info.json").write_text(json.dumps({k: v for k, v in info.items() if k != "converter"}))
+    stale = (old / "meta" / "stats.json").read_text()
+    try:
+        F.V2Frames("bc_z", "train", root=root / "old", options=opts())
+        raise AssertionError("a store of the old converter was read")
+    except RuntimeError as e:
+        assert "fix_bcz.py" in str(e), e
+    with redirect_stdout(io.StringIO()):
+        real, fix_bcz.stats_v2.build = fix_bcz.stats_v2.build, lambda d: 1 / 0         # stopped after the shards
+        try:
+            fix_bcz.fix(old)
+        except ZeroDivisionError:
+            pass
+        finally:
+            fix_bcz.stats_v2.build = real
+        assert "converter" not in json.loads((old / "meta" / "info.json").read_text())
+        assert fix_bcz.fix(old) == dict(shards=0) and fix_bcz.fix(old) == dict(shards=0)       # no shard is turned twice
+        a, b = (F.V2Frames("bc_z", "train", root=root / r, options=opts()) for r in ("new", "old"))
+    last = np.r_[a.ep[1:] != a.ep[:-1], True]
+    assert np.allclose(a.state, b.state, atol=1e-5) and np.allclose(a.action[~last], b.action[~last], atol=1e-5)
+    assert np.allclose(a.action[last, 6], b.action[last, 6]) and not b.action[last, :6].any()
+    assert (old / "meta" / "stats.json").read_text() != stale
+    p1, p2 = (np.array(json.loads((d / "meta" / "stats.json").read_text())["keys"]["bc_z"]["action"]["p99"]) for d in (good, old))
+    assert np.allclose(p1, p2, rtol=0.05), (p1, p2)
+    t = pq.read_table(old / "data" / "shard-0000.parquet")
+    assert t.schema.names == pq.read_table(good / "data" / "shard-0000.parquet").schema.names
 
 
 # ---------- task 4c: SO-100 relative targets, state dropout ----------

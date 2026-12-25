@@ -27,7 +27,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "02-base-vla"))
 sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 from load_options import LoadOptions  # noqa: E402
-from sources import SOURCES, gripper_slots  # noqa: E402
+from sources import ACTION_CLIP, SOURCES, gripper_slots  # noqa: E402
 from v2_frames import FAST_MAX, V2Frames, V2Mix, V2Source  # noqa: E402
 
 
@@ -43,8 +43,8 @@ def check(s: dict, f: V2Frames) -> list[str]:
         x = s.get(k)
         if x is None or x.shape != shape or x.dtype != dt:
             bad.append(f"{k} {getattr(x, 'shape', None)} {getattr(x, 'dtype', None)}")
-    if not np.isfinite(s["actions"]).all() or np.abs(s["actions"][:, arm]).max() > 1 + 1e-6:
-        bad.append("actions outside -1 ... 1")
+    if not np.isfinite(s["actions"]).all() or np.abs(s["actions"][:, arm]).max() > ACTION_CLIP + 1e-6:
+        bad.append(f"actions outside +-{ACTION_CLIP:g}")
     if not np.isfinite(s["state"]).all() or np.abs(s["state"][arm]).max() > 5 + 1e-6:       # sources.STATE_CLIP
         bad.append("state outside -5 ... 5")
     if not (0 <= s["actions"][:, G].min() and s["actions"][:, G].max() <= 1):

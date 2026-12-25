@@ -19,7 +19,7 @@ What one sample is (docs/data.md, P9 and section 5): for frame j of an episode o
 With normalise=True the first 6 numbers of the state and of each action are mapped from their
 1st-99th percentile range to -1 ... 1 and clipped (docs/data.md, P6); the gripper numbers are
 left as they are. state_clip widens the state's clip: run v2 clips at 5 (train.py --state-clip), so a
-pose beyond the percentiles is still seen; v1, and every checkpoint without the setting, clips at 1.
+pose beyond the percentiles is still seen, and action_clip the actions' (2 in v2, --action-clip); v1, and every checkpoint without the setting, clips at 1.
 """
 from __future__ import annotations
 
@@ -71,11 +71,11 @@ def load_stats(paths: Paths) -> dict:
 class Normaliser:
     """Maps actions and states to -1 ... 1 (first 6 numbers only), from stats.json. A class rather
     than closures so that it can be sent to DataLoader worker processes. The state is clipped at
-    +-state_clip after the same scaling (actions always at 1); a policy must be served with the value it
-    was trained with."""
+    +-state_clip and the actions at +-action_clip after the same scaling (run v2: 5 and 2, v1: 1 and 1); a
+    policy must be served with the values it was trained with."""
 
-    def __init__(self, stats: dict, state_clip: float = 1.0):
-        self.state_clip = float(state_clip)
+    def __init__(self, stats: dict, state_clip: float = 1.0, action_clip: float = 1.0):
+        self.state_clip, self.action_clip = float(state_clip), float(action_clip)
         self.a_lo = np.array(stats["action"]["p01"][:6], np.float32)
         self.a_hi = np.array(stats["action"]["p99"][:6], np.float32)
         self.s_lo = np.array(stats["state"]["p01"][:6], np.float32)
@@ -83,7 +83,8 @@ class Normaliser:
 
     def action(self, a):
         a = np.array(a, np.float32, copy=True)
-        a[..., :6] = np.clip(2 * (a[..., :6] - self.a_lo) / (self.a_hi - self.a_lo) - 1, -1, 1)
+        a[..., :6] = np.clip(2 * (a[..., :6] - self.a_lo) / (self.a_hi - self.a_lo) - 1,
+                             -self.action_clip, self.action_clip)
         return a
 
     def state7(self, s7):   # s7: the 7-number state (padding already dropped)
@@ -94,10 +95,10 @@ class Normaliser:
 
     def action_inverse(self, a):
         """From the model's -1 ... 1 back to the dataset's units (metres and radians), the way a
-        policy's output goes to the robot. The first 6 numbers are clipped to -1 ... 1 first and the
+        policy's output goes to the robot. The first 6 numbers are clipped to +-action_clip first and the
         gripper to 0 ... 1, because training never showed the model a value outside those ranges."""
         a = np.array(a, np.float32, copy=True)
-        a[..., :6] = (np.clip(a[..., :6], -1, 1) + 1) / 2 * (self.a_hi - self.a_lo) + self.a_lo
+        a[..., :6] = (np.clip(a[..., :6], -self.action_clip, self.action_clip) + 1) / 2 * (self.a_hi - self.a_lo) + self.a_lo
         a[..., 6] = np.clip(a[..., 6], 0, 1)
         return a
 
@@ -129,7 +130,7 @@ class BridgeFrames:
 
     def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
                  normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False,
-                 state_clip: float = 1.0):
+                 state_clip: float = 1.0, action_clip: float = 1.0):
         self.paths = paths = Paths(root)
         self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
         et = pq.read_table(paths.store_meta / "episode_table.parquet")
@@ -195,7 +196,7 @@ class BridgeFrames:
             self.text_row = dict(zip(tt["instruction"].to_pylist(), tt["row"].to_pylist()))
 
         self.store = FrameStore(paths)
-        self.norm = Normaliser(load_stats(paths), state_clip) if normalise else None
+        self.norm = Normaliser(load_stats(paths), state_clip, action_clip) if normalise else None
 
     def __len__(self):
         return len(self.ep)

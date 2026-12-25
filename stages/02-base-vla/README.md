@@ -91,7 +91,7 @@ uv run stages/02-base-vla/train.py --stage 2b --lm qwen3 --run-id s2b-qwen3-1 --
 Every validation (`--val-every`, 500 by default; `--val-every 250` for a closer look in the first thousand steps, for example `box/run.sh 2b --to 1000 --val-every 250 --gate-every 2`) logs, besides the losses and the swap check:
 
 - **action accuracy**, open-pi-zero's measure: the share of valid chunk steps whose 7 numbers all lie within 0.05, 0.1, 0.2, 0.3 or 0.5 of the recorded ones (normalised units, prediction clamped);
-- **clipped**, the share of predicted numbers outside −1 … 1, which the conversion to metres and radians clips;
+- **clipped**, the share of predicted numbers outside −1 … 1 (±2 in a v2 run, `--action-clip`), which the conversion to metres and radians clips;
 - **the ViT head against the average action:** `vit_l1`, `base_l1`, their ratio, and `vit_null_l1` with the null vector for every frame.
 
 Every 100 steps (`--grad-diag-every`; 0 turns it off) a `[grad N]` line gives the gradient norm reaching the vision encoder from the FAST loss, the ViT-head loss and the image-text loss, each with its training weight, on 8 examples each (`--grad-diag-samples`). It reads the gradients with `torch.autograd.grad`, puts the flow generator back and forks the random state, so training is the same with and without it. The step lines also show the backbone's and the action expert's gradient norms before their clips.
