@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-24",
+  "updated": "2026-12-25T00:30:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it, and its 20,000-step test gives the last side-by-side with Stage 3.",
   "current_run": null,
@@ -456,7 +456,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 4 is training: it continues Stage 3 and adds reasoning and a value expert to the same model. Stage 2b (acting only) trains on beside it. Stage 3 (video) stopped at step 21,200 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
+    "now": "Stage 4 is training: it continues Stage 3 and adds reasoning and a value expert to the same model. Stage 2b (acting only) trains on beside it, since 25 December on the university cluster's H200, about twice as fast as before. Stage 3 (video) stopped at step 21,200 and scored 31.2% in its last simulator test, 37.5% with adaptive decoding.",
     "open": "4",
     "lanes": [
       {
@@ -512,7 +512,7 @@
             "sub": "flow + FAST, KI · 5k → eval → 30k",
             "detail": {
               "title": "Stage 2b · the joint VLA run",
-              "when": "from 22 Dec · 5k → ~30k steps",
+              "when": "from 22 Dec · 5k → ~30k steps · on the cluster's H200 since 25 Dec",
               "from": "The 2a checkpoint, which passed its gate. It can answer questions about Bridge scenes but has never output an action.",
               "want": "To teach it to turn a camera image and an instruction into arm moves on Bridge. At 5k steps we get its first simulator score and check that its actions change when we swap the instruction. If both look right, we train on to about 30k. Knowledge insulation is meant to protect what 2a learned; the image-text validation loss tells us if it does.",
               "specs": [
@@ -530,7 +530,7 @@
                 ],
                 [
                   "batch",
-                  "256 (micro-batch 64 on the 80 GB card)"
+                  "256 (micro-batch 128 on the H200; 64 on the A100 before)"
                 ],
                 [
                   "eval",
@@ -546,7 +546,7 @@
             },
             "status": "now",
             "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; at step 15,000: 27%, 30% with adaptive ensembling and 35% when the gripper follows the newest chunk; resumed at 15,450 with a learning-rate cool-down over the last 30% of the run, on to 30,000 (step 18,925); none of four new test-time tricks beat adaptive ensembling on the practice layouts",
-            "progress": 0.63,
+            "progress": 0.64,
             "name": "2b · learn to act"
           },
           {
