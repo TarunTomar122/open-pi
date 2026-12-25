@@ -3647,6 +3647,12 @@ def test_image_text_ratio():
     v2 = ["--stage", "2b", "--recipe", "v2"]
     got = lambda *x: (lambda a: (a.text_every, a.mix))(T.parse_args([*x]))
     assert got(*v2) == (8, "2b-v2") and T.parse_args(v2).text_ratio == 0.125
+    m, v1 = IT.MIXES["2b-v2"], IT.MIXES["2b"]
+    assert abs(sum(m.values()) - 1) < 1e-9 and v1 == dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12)
+    # 25 Dec: passes over each bucket in the launch run (records counted on the training volume): the small ones no longer above 22
+    records = dict(bridge_grounding=2_219_701, robot_grounding=196_349, spatial_large=483_790, vqa=112_426, captions=199_829)
+    passes = {k: round(750_000 / 8 * 256 * m[k] / n, 1) for k, n in records.items()}
+    assert passes == dict(bridge_grounding=4.9, robot_grounding=18.3, spatial_large=8.9, vqa=21.3, captions=14.4), passes
     weight = lambda *x: T.parse_args([*x]).text_weight
     assert weight(*v2) == 0.3 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
     assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
