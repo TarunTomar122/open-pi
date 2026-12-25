@@ -384,6 +384,17 @@ def matching(rows: list[dict], count: collections.Counter | None = None) -> list
     return out
 
 
+def mismatched(path) -> dict[int, str]:
+    """{episode: its instruction} of the episodes `matching` leaves out, for the loaders: their plain action, video and value
+    samples go too (v2_frames.build_mix)."""
+    import pyarrow.parquet as pq
+    t = pq.ParquetFile(path)
+    if "instruction_matches_video" not in t.schema_arrow.names:
+        return {}
+    rows = t.read(columns=["episode_index", "instruction", "instruction_matches_video"]).to_pylist()
+    return {int(r["episode_index"]): r["instruction"] or "" for r in rows if r["instruction_matches_video"] is False}
+
+
 def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
     """The rows (any order, kept; the ones given are not changed) with every chain of several episodes cut into its episodes: each
     reads as a chain of one, its plan is its own step, "done" once that is ticked. clean_ends comes after."""

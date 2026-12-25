@@ -125,11 +125,12 @@ class BridgeFrames:
     episodes: "instruction" (the stage 1-4 set: teleoperated, with an instruction), or "all"
     latents:  True for stage 3: only the episodes of the P8 latent cache, and each sample carries
               future_latents
+    without:  episodes to leave out; left_out has how many of the split they were, and their frames
     """
 
     def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
                  normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False,
-                 state_clip: float = 1.0):
+                 state_clip: float = 1.0, without=()):
         self.paths = paths = Paths(root)
         self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
         et = pq.read_table(paths.store_meta / "episode_table.parquet")
@@ -139,6 +140,12 @@ class BridgeFrames:
         self.latents = LatentCache(paths=paths) if latents else None
         if self.latents is not None:
             mask = pc.and_(mask, pc.is_in(et["episode_index"], pa.array(self.latents.episodes(split))))
+        self.left_out = (0, 0)
+        if without:
+            gone = pc.is_in(et["episode_index"], pa.array(sorted(without), et.schema.field("episode_index").type))
+            cut = et.filter(pc.and_(mask, gone))
+            self.left_out = (len(cut), sum(cut["length"].to_pylist()))
+            mask = pc.and_(mask, pc.invert(gone))
         et = et.filter(mask).sort_by("episode_index")
         eps = et["episode_index"].to_numpy()
         self.episode_instruction = dict(zip(eps.tolist(), et["instruction"].to_pylist()))

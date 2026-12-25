@@ -34,7 +34,7 @@ from PIL import Image, ImageDraw
 COLOURS = {"red": (200, 40, 40), "green": (40, 160, 60), "blue": (40, 70, 200), "yellow": (220, 200, 40)}
 OBJECTS = ["block", "cup", "sponge"]
 INSTRUCTIONS = ["put the {c} {o} on the plate", "move the {c} {o} to the left", "pick up the {c} {o}"]
-VERSION = 5
+VERSION = 6
 LATENT_EPISODES = dict(train=16, val=2)
 
 
@@ -79,7 +79,7 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
         pooled = np.asarray(Image.open(io.BytesIO(jpeg)).convert("RGB").resize((32, 32)), np.float32) / 127.5 - 1
         instr = INSTRUCTIONS[rng.integers(len(INSTRUCTIONS))].format(c=colour, o=obj)
         eps.append(dict(episode_index=e, split="train" if e < n_train_eps else "val", src="bridge_teleop",
-                        has_instruction=True, instruction=instr))
+                        has_instruction=True, instruction=instr, length=ep_len))
         pos = rng.uniform(-0.1, 0.1, 3)
         goal = np.array([cx - 0.5, cy - 0.5, 0.0]) * 0.2
         for j in range(ep_len):

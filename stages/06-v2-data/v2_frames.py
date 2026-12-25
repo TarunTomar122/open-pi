@@ -570,6 +570,10 @@ def require_text_rows(frames, smoke: bool = False):
     return emb, {x: k for k, x in enumerate(have)}
 
 
+def mismatched_line(source: str, split: str, episodes: int, rows: int) -> str:
+    return f"{source} ({split}): {episodes:,} episodes ({rows:,} frames) left out, their instruction does not match their video"
+
+
 class V2Frames:
     """Every grid row of one packed source's episodes in a split, as one flat list of samples.
 
@@ -582,12 +586,14 @@ class V2Frames:
              $OPI_V2_LABELS, else "drop"): episodes whose instruction is unusable are left out
     options: load_options.LoadOptions (default: from the environment, the quality filters on)
     state_clip: where the scaled arm state is clipped (Normaliser)
+    mismatched: {episode: instruction} (reason_ends.mismatched): episodes left out because the reasoning labeller saw that
+             the instruction does not match the video
     """
 
     def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
                  chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=None,
                  prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None,
-                 state_clip: float = STATE_CLIP):
+                 state_clip: float = STATE_CLIP, mismatched: dict[int, str] | None = None):
         root = Path(root if root is not None else store_root())
         self.opts = (options if options is not None else LoadOptions.from_env()).resolved(root)
         self.quality_problems: list[str] = []         # filters that could not run here (train.py refuses to start)
@@ -636,6 +642,7 @@ class V2Frames:
                   "(correct the store's meta/info.json)", flush=True)
             self.domain = SOURCES[source].domain
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
+        et = self._drop_mismatched(et, mismatched, split)
         all_eps = et
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         et = self._deny_done(et, all_eps, split)
@@ -833,6 +840,23 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(self.frame + np.repeat(ahead, lengths) < self.row_len)
             if not len(self.sample_rows):
                 raise EmptySplit(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
+
+    def _drop_mismatched(self, et, mismatched, split):
+        """The episode table (every split) without the mismatched episodes. One whose instruction here is not the label's
+        stays: the labels were made for another packing of the store, and the number names another episode."""
+        self.mismatched_drops = 0
+        if not mismatched:
+            return et
+        here = zip(et["episode"].to_pylist(), et["instructions"].to_pylist())
+        same = {e for e, ts in here if e in mismatched and _task(mismatched[e]) in {_task(t) for t in ts or []}}
+        gone = pc.is_in(et["episode"], pa.array(sorted(same), et.schema.field("episode").type))
+        cut = et.filter(pc.and_(gone, pc.equal(et["split"], split)))
+        self.mismatched_drops = len(cut)
+        print(mismatched_line(self.source, split, len(cut), sum(cut["n_rows"].to_pylist())), flush=True)
+        if len(same) < len(mismatched):
+            print(f"{self.source} ({split}): WARNING {len(mismatched) - len(same)} episodes labelled as not matching their "
+                  "instruction have another one in this store, or are not in it: not left out", flush=True)
+        return et.filter(pc.invert(gone))
 
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
@@ -2247,9 +2271,15 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames
+        # The episodes whose instruction does not match the video leave every kind of draw, also in a run without --reasoning.
+        # Bridge's numbers are the dataset's own, so no packing can shift them.
+        path = getattr(args, "reasoning_parquet", None)
+        bad = _reason_ends().mismatched(path) if path else {}
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
-                              future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip)
+                              future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip, without=bad)
+        if bad:
+            print(mismatched_line("bridge", split, *frames.left_out), flush=True)
         text = None
         if getattr(args, "vit_head_text", False):
             from batches import require_text_table
@@ -2270,6 +2300,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         elif use_reason:
             print(f"v2 reasoning ({split}): WARNING no labels for bridge (--reasoning-parquet)", flush=True)
     rdir = reason_dir(args)
+    known = args is not None or "OPI_V2_REASON_DIR" in os.environ      # else rdir is not this root's
     for name, src in SOURCES.items():
         if src.kind == "bridge" or (only is not None and name not in only):
             continue
@@ -2280,8 +2311,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         if src.role == VIDEO_ONLY and not video_on:   # it would train nothing in a run without video targets
             continue
         if (root / name / "meta" / "stats.json").exists():
+            lab = rdir / name / "label-off" / "reasoning.parquet"
             try:
-                fr = V2Frames(name, split, root=root, options=opts, state_clip=state_clip)
+                fr = V2Frames(name, split, root=root, options=opts, state_clip=state_clip,
+                              mismatched=_reason_ends().mismatched(lab) if known and lab.exists() else None)
             except EmptySplit as e:                   # drift() refuses it in the training mix
                 print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
                 continue
@@ -2296,7 +2329,6 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             if not len(sources[name]):                # a store whose every chunk is near still
                 del sources[name]
                 continue
-            lab = rdir / name / "label-off" / "reasoning.parquet"
             if use_reason and lab.exists():
                 labels[name] = load_reasoning(lab)
                 label_files[name] = _reason_ends().file_hash(lab)

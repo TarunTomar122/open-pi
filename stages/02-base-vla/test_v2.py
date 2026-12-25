@@ -2928,6 +2928,79 @@ def test_mix_cache():
     return dict(samples_compared=40)
 
 
+def test_mismatched_everywhere():
+    """An episode whose instruction the reasoning labeller saw not to match its video gives no draw of any kind (action,
+    video, value, reasoning, partner, another sample's wrong instruction) from Bridge or a v2 store, also without
+    --reasoning; the other episodes keep every row; the mix's hash and the cache file's name change with the flag."""
+    import contextlib
+    import io
+    import types
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import mix_cache as MC
+    import v2_frames as F
+    import test_v2_fixes as TF
+    from common import Paths
+    from latents import LatentCache
+    smoke_data.make_v2_root(DATA)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-mismatch-"))
+    env = {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **NO_FILTERS, "OPI_V2_REASON_DIR": str(tmp)}
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        ep = pq.read_table(DATA / "datasets" / "bridge_jpeg" / "meta" / "episode_table.parquet").to_pylist()
+        ep = [r for r in ep if r["split"] == "train" and r["has_instruction"]][:4]
+        droid = [r for r in pq.read_table(DATA / "datasets" / "v2" / "droid" / "meta" / "episodes.parquet").to_pylist() if r["split"] == "train"]
+        files = dict(bridge=tmp / "bridge.parquet", droid=tmp / "droid" / "label-off" / "reasoning.parquet")
+        files["droid"].parent.mkdir(parents=True)
+
+        def label(bad_bridge, bad_droid):
+            for name, eps, bad in (("bridge", [(r["episode_index"], r["length"], r["instruction"]) for r in ep], bad_bridge),
+                                   ("droid", [(r["episode"], r["n_rows"], r["instruction"]) for r in droid], bad_droid)):
+                rows = [dict(r, instruction_matches_video=e not in bad) for e, n, text in eps for r in TF.reason_rows({e: n}, 1, 2, text)]
+                pq.write_table(pa.Table.from_pylist(rows), files[name])
+
+        def mix(reasoning, split="train"):
+            a = types.SimpleNamespace(data_root=str(DATA), video_all=1, reasoning=reasoning, reasoning_parquet=str(files["bridge"]))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                m = F.build_mix(split, a, latents=LatentCache(paths=Paths(DATA)))
+            return m, out.getvalue(), MC.fingerprint(split, a, F.store_root(a))
+        label((), ())
+        whole = {k: mix(k) for k in (0, 1)}
+        assert "does not match" not in whole[1][1]
+        b, d = ep[1], droid[0]
+        label((b["episode_index"],), (d["episode"],))
+        gone = dict(bridge=(b["episode_index"], b["length"]), droid=(d["episode"], d["n_rows"]))
+        for k in (0, 1):
+            (m, said, name), (m0, _, name0) = mix(k), whole[k]
+            assert name != name0 and m.contents()["hash"] != m0.contents()["hash"]
+            assert set(m.names) == set(m0.names) and any(x.endswith("+reason") for x in m.names) == bool(k), m.names
+            for n, s, s0 in zip(m.names, m.sets, m0.sets):
+                e, rows = gone.get(n.removesuffix("+reason"), (None, 0))
+                got, had = np.asarray(s.f.ep), np.asarray(s0.f.ep)
+                assert np.array_equal(got, had[had != e] if e is not None else had) and len(had) - len(got) == rows, n
+                assert e is None or e in had
+                assert len(s0) - len(s) == rows, (n, len(s0), len(s))
+            for n, (e, rows) in gone.items():
+                assert f"{n} (train): 1 episodes ({rows:,} frames) left out, their instruction does not match" in said, said
+        assert "bridge (val): 0 episodes (0 frames) left out" in mix(0, "val")[1]
+        # each file alone names another cache, at the same size and time too
+        names = {mix(1)[2]}
+        for bb, dd in (((), (d["episode"],)), ((b["episode_index"],), ())):
+            label(bb, dd)
+            for p in files.values():
+                os.utime(p, (1e9, 1e9))
+            names.add(mix(1)[2])
+        assert len(names) == 3
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {n: r for n, (_, r) in gone.items()}
+
+
 def test_serve_wrist():
     """sim_server.py with a wrist checkpoint: a call with wrist_image gives v2.act's chunk for the
     sample with the wrist block (not centre-cropped), a call without it the chunk without the block;
@@ -4562,7 +4635,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
-         test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
+         test_mismatched_everywhere, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,

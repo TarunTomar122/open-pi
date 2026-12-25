@@ -3,7 +3,7 @@ and on several GPUs every process does it. With OPI_V2_MIX_CACHE=<folder> the fi
 there once and the others (and every later start) map the same file, so the big arrays are in memory once.
 
 The file is used only for exactly the run that made it: its name is a hash of the split, the arguments and OPI_V2_*
-variables the loader reads, the loader's code, and the name, size and time of every table and list it reads. Anything
+variables the loader reads, the loader's code, and the name, size and time of every table and list it reads (the reasoning labels: their contents). Anything
 else gives a new name, and the mix is built again. Unset, nothing changes.
 
 The format is pickle protocol 5 with the arrays' bytes beside it in one file, mapped read-only. A cache is this
@@ -57,8 +57,13 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     add("bridge", list(_files(data / "datasets", ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet"))))
     for name in ("v2-quality", "reason-v2", "reason"):
         add(name, list(_files(data / "derived" / name, ("*", "*/*", "*/*/*"))))
-    if os.environ.get("OPI_V2_REASON_DIR"):          # labels kept elsewhere
-        add("labels", list(_files(Path(os.environ["OPI_V2_REASON_DIR"]), ("*/label-off/reasoning.parquet",))))
+    # The reasoning labels by their contents: they also say which episodes leave the mix (reason_ends.mismatched), and one
+    # flag turned over can leave a file's size and its time in seconds as they were.
+    labels = Path(os.environ.get("OPI_V2_REASON_DIR") or data / "derived" / "reason-v2")
+    bridge = getattr(args, "reasoning_parquet", None)
+    for p in [*sorted(labels.glob("*/label-off/reasoning.parquet")), *([Path(bridge)] if bridge and Path(bridge).exists() else [])]:
+        with open(p, "rb") as f:
+            add("labels", p.parent.parent.name, hashlib.file_digest(f, "sha256").hexdigest())
     for f in extra:
         if f and Path(f).exists():
             s = Path(f).stat()
