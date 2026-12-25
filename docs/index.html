@@ -332,7 +332,7 @@
         <div><span>Pilot run</span><div class="dbar sm"><i id="bar-pilot"></i></div><b id="pct-pilot">…</b></div>
         <div><span>Main run</span><div class="dbar sm"><i id="bar-main"></i></div><b id="pct-main">…</b></div>
       </div>
-      <p class="dnote">The pilot counts for a quarter of the work and the main run for three quarters. Each stage counts by its share of training steps done.</p>
+      <p class="dnote">The pilot counts for 20% of the work and the main run for 80%, as the pilot is about a quarter the size of the main run. Each stage counts by its share of training steps done.</p>
     </div>
 
     <div id="sponsors">
@@ -651,7 +651,7 @@
     line(PILOT, "line-pilot", "box-pilot"); line(MAIN, "line-main", "box-main");
     var p = PILOT.reduce(function (a, s) { return a + frac(s[0]); }, 0) / PILOT.length;
     var m = (0.25 * frac("dt") + 0.6 * frac("v2") + 0.15 * frac("ev"));
-    pct("pilot", p); pct("main", m); pct("all", 0.25 * p + 0.75 * m);
+    pct("pilot", p); pct("main", m); pct("all", 0.2 * p + 0.8 * m);
   }).catch(function () {});
 })();
 </script>
