@@ -5,9 +5,15 @@ environment (SAPIEN 2, Python 3.10), started by app.py; several of these run sid
   $PY tools/sim_practice/rollout.py --policy expert --layouts 1100-1109 --shard 0/8 --out DIR
   $PY tools/sim_practice/rollout.py --policy 2b --server http://127.0.0.1:20200 --layouts 1100-1124 --shard 0/8 --out DIR
 
-Tasks: the 8 practice tasks of practice_tasks.py (never the four test tasks or the two value-check
-tasks), layout ids 1100 and up. The table photo is one of backgrounds/, picked by (task, layout id),
-so both policies see the same scene for the same id. Two policies:
+Stage 5 (iterative filtered imitation; stages/02-base-vla/stage5.py reads what these write):
+  $PY tools/sim_practice/rollout.py --policy clean --tasks train --layouts 1100-1249 --claims a --out DIR
+  $PY tools/sim_practice/rollout.py --policy 2b --takeover --tasks train --server URL --layouts 2000-2079 --claims a --out DIR
+  $PY tools/sim_practice/rollout.py --dev --policy 2b --tasks holdout --server URL --layouts 1000-1049 --claims a --out DIR
+
+Tasks: by default the 8 first practice tasks of practice_tasks.py; "train" is all practice tasks. Never
+the four test tasks or the two value-check tasks; the held-out ones only with --dev. Layout ids 1100 and
+up (--dev: 1000 to 1099, and only the outcome is written, so nothing of it can be trained on). The table photo is one of backgrounds/, picked by (task, layout id),
+so all policies see the same scene for the same id. Policies:
   2b       the stage-2b model behind server.py, as sim_client.py runs it: 8 predicted and 4 executed
            (default), or a call every step with the adaptive ensemble (--ensemble adaptive); the
            noise keyed on task, layout, seed and call
@@ -15,12 +21,17 @@ so both policies see the same scene for the same id. Two policies:
            from it a grasp offset, a turn error, a place offset, jitter on every step, and now and
            then a grip that closes too soon, a drop on the way, or the wrong object. Some episodes
            look again and retry after a missed grasp
+  clean    scripted.py's expert, whose steps stay inside Bridge's action range: stage 5's demonstrations
+  2b --takeover   the policy acts alone until it fails (3 closed-gripper steps in a row without the
+           object, a drop, or no grasp by step 30); then the same expert takes over from there, with
+           up to 60 more steps
 
 One .npz per episode, <out>/<policy>/<task>/<layout>-<seed>[-ens].npz:
   jpeg, jpeg_size   the 256 x 256 camera frames (as the policy sees them), one before each step and
                     one after the last: steps + 1 frames
   state             float32 [steps + 1, 7]   Bridge's raw state (sim_eval.sim_state_raw)
   command           float32 [steps, 7]       the action sent: metres, radians (roll, pitch, yaw), gripper 0 or 1
+  actor             uint8 [steps]            who sent it: 0 the policy (or the expert's own episode), 1 a takeover
   success           bool [steps + 1]         the task condition after each step (False at row 0)
   meta              JSON: task, instruction, policy, layout, seed, background, success (at the last step,
                     as in every eval here), first success, the grasp flags, the expert's noise
@@ -36,15 +47,22 @@ import sys
 import time
 from pathlib import Path
 
-import cv2
-import numpy as np
-from PIL import Image
+import sapien.core as sapien
+
+if __name__ == "__main__" and "--warm" not in sys.argv and "-h" not in sys.argv and "--help" not in sys.argv:
+    # Before torch and pyarrow are loaded: after them, making the first renderer crashes now and then
+    RENDERER = sapien.SapienRenderer()
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 S2 = HERE.parents[1] / "stages" / "02-base-vla"
 sys.path.insert(0, str(S2))
 import sim_client as SC  # noqa: E402  (puts stage 1's simulator client on the path)
-from practice_tasks import OBJECTS, PRACTICE_TASKS, REGISTRY, ROLLOUT_START, check_layout_ids, short  # noqa: E402
+from practice_tasks import (DEV_END, DEV_START, FIRST_TASKS, HOLDOUT_TASKS, OBJECTS, PRACTICE_TASKS, REGISTRY,  # noqa: E402
+                            ROLLOUT_START, background, check_layout_ids, short, step_limit)
 
 S = SC.S
 BACKGROUNDS = sorted((HERE / "backgrounds").glob("bg-*.jpg"))
@@ -57,7 +75,7 @@ def key_of(*parts) -> int:
 
 
 def background_of(task: str, layout: int) -> Path:
-    return BACKGROUNDS[key_of("open-pi1 practice background v1", task, layout) % len(BACKGROUNDS)]
+    return BACKGROUNDS[background(task, layout)]
 
 
 def jpeg(frame256: np.ndarray) -> bytes:
@@ -69,7 +87,8 @@ def jpeg(frame256: np.ndarray) -> bytes:
 class Recorder:
     """The simulator with a recording of everything it shows and is told."""
 
-    def __init__(self, env, task, layout, control=False):
+    def __init__(self, env, task, layout, control=False, limit=None):
+        self.limit, self.actor, self.actors = limit or step_limit(task), 0, []
         if not control:
             img = cv2.cvtColor(cv2.imread(str(background_of(task, layout))), cv2.COLOR_BGR2RGB) / 255
             env.unwrapped.rgb_overlay_img = img      # read at every camera frame
@@ -93,11 +112,23 @@ class Recorder:
     def step(self, sim_action, command):
         self.obs, _, _, truncated, self.info = self.env.step(sim_action)
         self.commands.append(np.asarray(command, np.float32))
+        self.actors.append(self.actor)
         self.ok.append(bool(self.info.get("success")))
         for k in FLAGS:
             self.seen[k] |= bool(self.info.get(k))
         self._see()
-        self.done = bool(truncated)
+        self.done = bool(truncated) or self.n >= self.limit
+
+    def over(self):
+        return self.done
+
+    @property
+    def is_open(self):
+        return not self.commands or self.commands[-1][6] > 0.5
+
+    def lasting(self, k):
+        """Did the task hold after each of the last k steps?"""
+        return len(self.ok) > k and all(self.ok[-k:])
 
 
 # ---------- the 2b policy ----------
@@ -210,24 +241,109 @@ def run_expert(rec: Recorder, task: str, m: dict, rng) -> dict:
     return dict(noise=m, retried=retried, plan_end=end)
 
 
+# ---------- stage 5: clean demonstrations and takeovers ----------
+MISSED, NO_GRASP_BY, DROP_WAIT, EXTRA = 3, 30, 3, 60
+STAY = 6            # steps the success must hold before a scripted episode ends early
+
+
+class Trigger:
+    """When a policy's attempt has failed: MISSED closed-gripper steps in a row without the object, a drop
+    (the grasp is gone and the task is not done DROP_WAIT steps later), or no grasp by step NO_GRASP_BY."""
+
+    def __init__(self):
+        self.empty, self.held, self.lost, self.ever = 0, 0, 0, False
+
+    def __call__(self, step: int, grasped: bool, closed: bool, success: bool) -> str:
+        self.empty = self.empty + 1 if closed and not grasped and not success and not self.lost else 0
+        if grasped:
+            self.held, self.lost = self.held + 1, 0
+            self.ever = self.ever or self.held >= 2
+        elif success:
+            self.held = self.lost = 0
+        elif self.held >= 2 or self.lost:
+            self.held, self.lost = 0, self.lost + 1
+        else:
+            self.held = 0
+        if self.empty >= MISSED:
+            return "missed"
+        if self.lost >= DROP_WAIT:
+            return "drop"
+        return "no grasp" if step >= NO_GRASP_BY and not self.ever and not success else ""
+
+
+def scripted(rec: Recorder, task: str, rng, noise=1.0) -> dict:
+    from scripted import Scripted
+    e = Scripted(rec, task, rng, S.actions_to_simpler, noise)
+    lift = REGISTRY[task]["kind"] == "lift"
+    if lift:                                  # it holds the object up: over once that has lasted
+        over = rec.over
+        rec.over = lambda: over() or rec.lasting(STAY)
+    e.run()
+    while not rec.done and not rec.lasting(STAY):
+        here, _ = e.target()
+        e.step(here, None, not lift)
+    return dict(tries=e.tries, plan_end=rec.n)
+
+
+def run_takeover(rec: Recorder, policy, task: str, layout: int, seed: int) -> dict:
+    """The policy, 8 predicted and 4 executed, until Trigger; then the expert, from the same state."""
+    text, call, trig, why = SC.normalise_instruction(REGISTRY[task]["instruction"]), 0, Trigger(), ""
+    while not rec.done and not why:
+        _, raw, _ = policy.act(rec.frame, rec.state, text, S.noise_for(task, layout, seed, call)[0].numpy())
+        call += 1
+        for r, a in list(zip(raw, S.actions_to_simpler(raw)))[:4]:
+            rec.step(a, np.r_[r[:6], float(r[6] > 0.5)])
+            why = trig(rec.n, bool(rec.info.get("is_src_obj_grasped")), not rec.is_open, rec.ok[-1])
+            if rec.done or why:
+                break
+    out = dict(calls=call, takeover=-1)
+    if why and not rec.done:
+        out.update(takeover=rec.n, why=why)
+        rec.actor, rec.limit = 1, rec.n + EXTRA
+        out.update(scripted(rec, task, np.random.default_rng(key_of("open-pi1 takeover v1", task, layout, seed))))
+    return out
+
+
 # ---------- the job ----------
+def claimed(jobs, folder: Path, block=6):
+    """The jobs in blocks of one task, each block for the first process that asks: tasks take different times. The
+    blocks go round the tasks, so a job that is cut short has every task. A file STOP in the folder ends it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    by = {}
+    for j in jobs:
+        by.setdefault(j[0], []).append(j)
+    blocks = sorted((i, n, js[i:i + block]) for n, js in enumerate(by.values()) for i in range(0, len(js), block))
+    for i, n, b in blocks:
+        if (folder / "STOP").exists():
+            return
+        try:
+            os.close(os.open(folder / f"{n:02d}-{i:05d}", os.O_CREAT | os.O_EXCL))
+        except FileExistsError:
+            continue
+        yield from b
+
+
 def save(path: Path, rec: Recorder, meta: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     with open(tmp, "wb") as f:
         np.savez(f, jpeg=np.frombuffer(b"".join(rec.jpegs), np.uint8), jpeg_size=np.array([len(j) for j in rec.jpegs], np.int32),
                  state=np.stack(rec.states).astype(np.float32), command=np.stack(rec.commands).astype(np.float32),
-                 success=np.array(rec.ok, bool), meta=np.array(json.dumps(meta)))
+                 actor=np.array(rec.actors, np.uint8), success=np.array(rec.ok, bool), meta=np.array(json.dumps(meta)))
     os.replace(tmp, path)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--warm", action="store_true", help="split the YCB collision meshes, once, before many processes start")
-    ap.add_argument("--policy", choices=["2b", "expert"])
+    ap.add_argument("--policy", choices=["2b", "expert", "clean"])
+    ap.add_argument("--takeover", action="store_true", help="2b: the scripted expert goes on where the policy fails")
+    ap.add_argument("--dev", action="store_true", help="dev layouts (1000-1099), also of the held-out tasks; writes outcomes only")
+    ap.add_argument("--claims", help="share the episodes with the other processes that have the same name here, not by --shard")
+    ap.add_argument("--tag", default="", help="kept in every episode's meta (the round)")
     ap.add_argument("--server", default=None)
     ap.add_argument("--ensemble", default="none", choices=["none", "adaptive"], help="2b: how its chunks are executed")
-    ap.add_argument("--tasks", nargs="+", default=PRACTICE_TASKS, choices=PRACTICE_TASKS)
+    ap.add_argument("--tasks", nargs="+", default=FIRST_TASKS, help='names, or "train" (all practice tasks) and "holdout"')
     ap.add_argument("--layouts", default="1100-1109", help="first-last")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--levels", default="{}", help="expert: JSON {task: noise level scale} (default 1)")
@@ -246,18 +362,24 @@ def main():
     cv2.setNumThreads(1)
     t_start = time.time()
     a, b = map(int, args.layouts.split("-"))
-    if a < ROLLOUT_START:
+    args.tasks = [t for g in args.tasks for t in {"train": PRACTICE_TASKS, "holdout": HOLDOUT_TASKS}.get(g, [g])]
+    allowed = PRACTICE_TASKS + (HOLDOUT_TASKS if args.dev else [])
+    if set(args.tasks) - set(allowed):
+        sys.exit(f"not allowed here: {sorted(set(args.tasks) - set(allowed))}")
+    if args.dev and (a < DEV_START or b > DEV_END or args.takeover):
+        sys.exit(f"--dev runs layouts {DEV_START} to {DEV_END}, without takeovers")
+    if not args.dev and a < ROLLOUT_START:
         sys.exit(f"layouts start at {ROLLOUT_START}")
     k, n = map(int, args.shard.split("/"))
     levels = json.loads(args.levels)
     # each process takes a run of tasks, so it builds few environments
     jobs = [(t, lid) for t in args.tasks for lid in range(a, b + 1)]
-    jobs = jobs[len(jobs) * k // n: len(jobs) * (k + 1) // n]
+    jobs = claimed(jobs, Path(args.out) / "claims" / args.claims) if args.claims else jobs[len(jobs) * k // n: len(jobs) * (k + 1) // n]
     policy = SC.RemotePolicy(args.server, 600) if args.policy == "2b" else None
     env, env_task = None, None
     for task, lid in jobs:
         name = f"{lid}-{args.seed}" + ("-ens" if args.policy == "2b" and args.ensemble == "adaptive" else "")
-        rel = Path("control" if args.control else ".") / args.policy / task / f"{name}.npz"
+        rel = Path("control" if args.control else "dev" if args.dev else ".") / args.policy / task / f"{name}.{'json' if args.dev else 'npz'}"
         out = Path(args.out) / rel
         if out.exists():
             continue
@@ -269,9 +391,15 @@ def main():
             if env is not None:
                 env.close()
             env, env_task = E.make(task), task
+            if args.takeover:
+                SC.set_step_limit(env, step_limit(task) + EXTRA)
         t0 = time.time()
         rec = Recorder(env, task, lid, args.control)
-        if args.policy == "2b":
+        if args.policy == "2b" and args.takeover:
+            extra = dict(run_takeover(rec, policy, task, lid, args.seed), ckpt=policy.info["ckpt"], weights=policy.info["weights"], run_id=policy.info["run_id"])
+        elif args.policy == "clean":
+            extra = scripted(rec, task, np.random.default_rng(key_of("open-pi1 clean demo v1", task, lid, args.seed)))
+        elif args.policy == "2b":
             extra = dict(run_2b(rec, policy, task, lid, args.seed, args.ensemble), ensemble=args.ensemble, ckpt=policy.info["ckpt"], weights=policy.info["weights"])
         else:
             rng = np.random.default_rng(key_of("open-pi1 noisy expert v1", task, lid, args.seed))
@@ -279,9 +407,14 @@ def main():
         first = next((i for i, x in enumerate(rec.ok) if x), None)
         meta = dict(task=task, instruction=REGISTRY[task]["instruction"], policy=args.policy, layout=lid, seed=args.seed,
                     background="test photo" if args.control else background_of(task, lid).stem, objects=rec.objects, steps=rec.n, success=rec.ok[-1],
-                    first_success=first, flags=rec.seen, **extra)
-        save(out, rec, meta)
-        print(f"{args.policy} {short(task)} {lid}: {'WIN' if rec.ok[-1] else 'fail'} first {first} "
+                    first_success=first, flags=rec.seen, tag=args.tag, sim_data=True, **extra)
+        if args.dev:                          # the outcome alone: no frame, state or action of a dev episode is kept
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(meta) + "\n")
+        else:
+            save(out, rec, meta)
+        print(f"{args.policy} {short(task)} {lid}: {'WIN' if rec.ok[-1] else 'fail'} first {first} of {rec.n} "
+              + (f"takeover at {extra['takeover']} ({extra.get('why', 'none')}) " if args.takeover else "") +
               f"grasped {rec.seen['is_src_obj_grasped']} {time.time() - t0:.1f} s", flush=True)
 
 

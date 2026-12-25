@@ -16,6 +16,9 @@ plate and spoon on towel) with only the objects, the layout and the success chec
             container and the robot; "lift": the source is grasped and its centre is 4 cm or more
             above where it settled. As in the test tasks, the success that counts is the one at
             the last step.
+            For the open boxes of stage 5 "in" is checked in the box's own frame (inside its walls).
+  stage 5   the tasks with a family show one of our own table photos (never a test photo); family d
+            takes the sink rig's camera and robot pose, and nothing else of that scene, for 120 steps
   info      the test tasks' progress flags: is_src_obj_grasped, consecutive_grasp (5 steps in a
             row), moved_correct_obj, moved_wrong_obj, plus success and episode_stats
 
@@ -27,8 +30,10 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
+import cv2
 import gymnasium as gym
 import numpy as np
 import sapien.core as sapien
@@ -40,7 +45,8 @@ from mani_skill2_real2sim.utils.registration import register_env
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import practice_tasks as P  # noqa: E402
 
-ENV_ID = "OpenPiPractice-v0"
+ENV_ID, RIG_ID = "OpenPiPractice-v0", "OpenPiPracticeRig-v0"      # the second has 120 steps
+PHOTOS = Path(__file__).resolve().parents[2] / "tools" / "sim_practice" / "backgrounds"
 LIFT_HEIGHT = 0.04
 RIM_MARGIN = 0.01
 
@@ -67,6 +73,24 @@ def _collision_parts(model_dir: Path, cache: Path) -> list[Path]:
         if len(p.vertices) >= 4:
             p.export(cache / f"part_{i:03d}.obj")
     return sorted(cache.glob("part_*.obj"))
+
+
+def photo(k: int) -> Path:
+    return PHOTOS / f"bg-{k:02d}.jpg"
+
+
+def _boxes(o: dict) -> list:
+    """(centre, half size, tint) of the boxes a shape is made of, about the middle of its bounding box."""
+    (x, y, z), w = np.asarray(o["size"], float) / 2, P.WALL / 2
+    if o["shape"] == "bar":
+        return [((0, 0, 0), (x, y, z), 1.0)]
+    out = [((0, 0, w - z), (x, y, w), 0.8)]                     # an open box: the floor, then the walls in 3 planks each
+    for k, tint in enumerate((0.88, 1.0, 1.12)):
+        h = (z - w) / 3
+        c = 2 * w - z + h * (2 * k + 1)
+        out += [((s * (x - w), 0, c), (w, y, h), tint) for s in (-1, 1)]
+        out += [((0, s * (y - w), c), (x - 2 * w, w, h), tint) for s in (-1, 1)]
+    return out
 
 
 def _model_db() -> dict:
@@ -98,6 +122,8 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
     def _check_assets(self):
         for m in self.model_ids:
             src = self.model_db[m]["source"]
+            if src == "shape":
+                continue
             d = (self.asset_root / "models" / m) if src == "simpler" else (ycb_dir() / "models" / m)
             need = "collision.obj" if src == "simpler" else "collision.ply"
             if not (d / need).exists():
@@ -108,9 +134,37 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
     def _build_ycb(self, model_id: str, density: float, material):
         d = ycb_dir() / "models" / model_id
         builder = self._scene.create_actor_builder()
+        o = next(o for o in P.OBJECTS.values() if o["model"] == model_id)
+        scale, paint = [o.get("scale", 1.0)] * 3, o.get("paint")
         for part in _collision_parts(d, ycb_dir() / "collision_parts" / model_id):
-            builder.add_collision_from_file(filename=str(part), material=material, density=density)
-        builder.add_visual_from_file(filename=str(d / "textured.obj"))
+            builder.add_collision_from_file(filename=str(part), scale=scale, material=material, density=density)
+        builder.add_visual_from_file(filename=str(d / "textured.obj"), scale=scale, **(dict(material=self._paint(paint)) if paint else {}))
+        return builder.build()
+
+    def _paint(self, rgb, tint=1.0):
+        m = self._renderer.create_material()
+        m.base_color = np.hstack([np.clip(np.asarray(rgb) * tint, 0, 1), 1.0])
+        m.metallic, m.roughness, m.specular = 0.0, 0.8, 0.2
+        return m
+
+    def _build_shape(self, model_id: str, density: float, material):
+        o = next(o for o in P.OBJECTS.values() if o["model"] == model_id)
+        builder = self._scene.create_actor_builder()
+        if o["shape"] == "cylinder":
+            import trimesh
+            f = Path(tempfile.gettempdir()) / f"opi-shapes-{os.getuid()}" / f"{model_id}-{'-'.join(f'{1000 * v:g}' for v in o['size'])}.obj"
+            if not f.exists():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_name(f"{os.getpid()}-{f.name}")
+                trimesh.creation.cylinder(radius=o["size"][0] / 2, height=o["size"][2], sections=32).export(tmp)
+                os.replace(tmp, f)
+            builder.add_collision_from_file(filename=str(f), material=material, density=density)
+            builder.add_visual_from_file(filename=str(f), material=self._paint(o["paint"]))
+            return builder.build()
+        for c, half, tint in _boxes(o):
+            pose = sapien.Pose(c)
+            builder.add_box_collision(pose=pose, half_size=half, material=material, density=density)
+            builder.add_box_visual(pose=pose, half_size=half, material=self._paint(o["paint"], tint))
         return builder.build()
 
     def _load_model(self):
@@ -121,11 +175,27 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
                 static_friction=self.obj_static_friction, dynamic_friction=self.obj_dynamic_friction, restitution=0.0)
             if info["source"] == "ycb":
                 obj = self._build_ycb(model_id, info.get("density", 1000), material)
+            elif info["source"] == "shape":
+                obj = self._build_shape(model_id, info.get("density", 1000), material)
             else:
                 obj = self._build_actor_helper(model_id, self._scene, scale=scale, density=info.get("density", 1000),
                                                physical_material=material, root_dir=self.asset_root)
             obj.name = model_id
             self.episode_objs.append(obj)
+
+    def _setup_prepackaged_env_init_config(self):
+        ret = super()._setup_prepackaged_env_init_config()      # the flat table: scene, robot, camera, control
+        if P.family(self.task):
+            ret["rgb_overlay_path"] = str(photo(0))             # the layout's own photo comes at reset
+        if P.on_rig(self.task):
+            ret["robot"] = P.RIG["robot"]                       # its camera and starting joints; the scene stays the table
+        return ret
+
+    def _additional_prepackaged_config_reset(self, options):
+        out = super()._additional_prepackaged_config_reset(options)
+        if P.on_rig(self.task):
+            options["robot_init_options"] = {"init_xy": list(P.RIG["robot_init_xy"]), "init_rot_quat": [0, 0, 0, 1]}
+        return out
 
     def reset(self, seed=None, options=None):
         options = dict(options or {})
@@ -133,6 +203,8 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
         layout_id = int(oio.get("episode_id", P.DEV_START))
         lay = P.layout(self.task, layout_id)       # refuses ids below 1000
         self._layout = lay
+        if "background" in lay:
+            self.rgb_overlay_img = cv2.cvtColor(cv2.imread(str(photo(lay["background"]))), cv2.COLOR_BGR2RGB) / 255
         objs = lay["objects"]
         options["model_ids"] = [o["model"] for o in objs]
         options["model_scales"] = [1.0] * len(objs)
@@ -145,6 +217,9 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
         # Skip PutOnBridgeInSceneEnv.reset (it picks one of the test grids) and reset with our layout;
         # the robot pose still comes from its prepackaged config.
         obs, info = super(PutOnBridgeInSceneEnv, self).reset(seed=layout_id if seed is None else seed, options=options)
+        o = P.OBJECTS[objs[0]["name"]]
+        half = 0.5 * float(np.abs(self.episode_source_obj.pose.to_transformation_matrix()[2, :3]) @ np.asarray(o["size"], float))
+        self.table_z = float(self.episode_source_obj.pose.p[2]) - half      # for the scripted expert
         info.update(episode_id=layout_id, practice_task=self.task, practice_split=lay["split"],
                     practice_objects=[(o["name"], o["role"]) for o in objs])
         return obs, info
@@ -173,12 +248,19 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
             success = bool(info["is_src_obj_grasped"] and lifted >= LIFT_HEIGHT)
         else:   # "in"
             tgt = self.episode_target_obj.pose.p
-            ext = np.abs(self.episode_target_obj_bbox_world)
-            opening = 0.5 * min(ext[0], ext[1]) - 0.005
-            rim = tgt[2] + 0.5 * ext[2]
+            spec = P.OBJECTS[self.task_spec["target"]]
+            if spec.get("shape") == "open box":
+                at = (self.episode_target_obj.pose.inv() * sapien.Pose(src)).p        # in the box's own frame
+                half = np.asarray(spec["size"]) / 2
+                inside = bool((np.abs(at[:2]) <= half[:2] - P.WALL).all() and abs(at[2]) <= half[2] + RIM_MARGIN)
+                rim = tgt[2] + half[2]
+            else:
+                ext = np.abs(self.episode_target_obj_bbox_world)
+                inside = np.linalg.norm(src[:2] - tgt[:2]) <= 0.5 * min(ext[0], ext[1]) - 0.005
+                rim = tgt[2] + 0.5 * ext[2]
             robot = {link.name for link in self.agent.robot.get_links()}
             touch = self._contacts_of_source()
-            success = bool(np.linalg.norm(src[:2] - tgt[:2]) <= opening and src[2] <= rim + RIM_MARGIN
+            success = bool(inside and src[2] <= rim + RIM_MARGIN
                            and self.episode_target_obj.name in touch
                            and touch <= ({self.episode_target_obj.name} | robot))
         info["success"] = success
@@ -190,6 +272,11 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
         return P.instruction(self.task)
 
 
+@register_env(RIG_ID, max_episode_steps=P.RIG["step_limit"])
+class RigPracticeInScene(PracticeInScene):
+    """Family d: the same, with the sink rig's step limit."""
+
+
 def make(task: str):
     """The practice environment of one task, like simpler_env.make(task) for the test tasks."""
-    return gym.make(ENV_ID, obs_mode="rgbd", prepackaged_config=True, task=task)
+    return gym.make(RIG_ID if P.on_rig(task) else ENV_ID, obs_mode="rgbd", prepackaged_config=True, task=task)

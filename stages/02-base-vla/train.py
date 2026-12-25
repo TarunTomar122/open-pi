@@ -84,6 +84,10 @@ from that full checkpoint: weights, optimiser state, step, data position, random
 carry over; the value expert is new. The rates then follow this run's own --steps and --decay-frac.
   uv run stages/02-base-vla/train.py --stage 2b --video --run-id s4-qwen3-1 --steps 35000 --decay-frac 0.2 \\
       --branch-from outputs/stage2/s3-qwen3-1/ckpt/latest.pt --reasoning <labels> --value --value-soar <store>
+Stage 5 (stage5.py; off unless asked for). --init-weights <final.pt> starts a new run from every weight of
+another one, at step 0 with a fresh optimiser; --practice-root mixes practice steps from the simulator into the
+robot draws; --no-video-data keeps the video parts as they are. tools/sim_practice/stage5_driver.py has the
+settings of a round. Such a run is private and marked sim_data.
 --recipe old brings back the schedule of 20 December 2026 (2a: two passes over all records, the
 vision encoder joining at step 500 at 1e-5; 2b: image-text every other step with the old mix, the
 vision encoder ramping with the LM, no ViT head loss, one clip, no evaluation EMA, the old crop).
@@ -143,6 +147,7 @@ import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 import ranks as RK  # noqa: E402
 import stage4 as S4  # noqa: E402
+import stage5 as S5  # noqa: E402
 from batches import (ImageAug, Numbered, Prompter, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
                      load_text_table, regroup_by_length, robot_example, to_device)
 from common import REVISIONS, Paths, n_cpus  # noqa: E402
@@ -973,12 +978,37 @@ def parse_args(argv=None):
     sg.add_argument("--value-negatives", type=float, default=0.25,
                     help="share of value samples whose perturbed action chunk Q learns as a failure")
     sg.add_argument("--val-value-samples", type=int, default=1024, help="held-out value samples for the value checks")
+    pg = ap.add_argument_group("practice in the simulator (stage 5 of the plan; stage5.py)")
+    pg.add_argument("--init-weights", default=None,
+                    help="2b: start every weight from this run's final.pt or weights-step*.pt, its evaluation EMA if it has one, "
+                         "with a fresh optimiser at step 0")
+    pg.add_argument("--practice-root", default=None, help="packed practice data (stage5.py pack); the run is then private")
+    pg.add_argument("--practice-share", type=float, default=0.5, help="share of the robot draws that are practice steps")
+    pg.add_argument("--practice-demo-share", type=float, default=0.4,
+                    help="share of those from the clean demonstrations (all of them while there is no round yet)")
+    pg.add_argument("--practice-rounds", type=int, default=2, help="how many of the latest rounds to train on")
+    pg.add_argument("--no-video-data", action="store_true",
+                    help="with --video: build the video parts, so a checkpoint that has them loads, but read no latents, train "
+                         "nothing on video and keep no teacher")
+    pg.add_argument("--merged-final", action="store_true",
+                    help="final.pt holds the evaluation EMA alone, as the weights, and the last full checkpoint is deleted")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
     ap.add_argument("--publish-every-min", type=float, default=60)
     a = ap.parse_args(argv)
     a.tiny, a.branch_step = a.smoke, 0
+    if (a.init_weights or a.practice_root) and a.stage != "2b":
+        ap.error("--init-weights and --practice-root belong to stage 2b")
+    if a.init_weights and (a.init or a.branch_from or a.video_debug_from or a.value):
+        ap.error("--init-weights does not go with --init, --branch-from, --video-debug-from or --value")
+    if a.no_video_data and (not a.video or not a.init_weights):
+        ap.error("--no-video-data needs --video and --init-weights")
+    if a.practice_root:
+        if a.overfit or a.gpus > 1:
+            ap.error("--practice-root does not go with --overfit or --gpus")
+        a.no_publish = True
+    a.sim_data = bool(a.practice_root)
     if (a.reasoning or a.value or a.branch_from) and a.stage != "2b":
         ap.error("--reasoning, --value and --branch-from belong to stage 2b")
     if a.think_rows and (a.stage != "2b" or a.lm != "qwen3"):
@@ -1027,6 +1057,23 @@ def parse_args(argv=None):
     return a
 
 
+def load_all(vla, a):
+    """--init-weights: every weight and buffer of another run, strictly, then its evaluation EMA on top."""
+    ck = torch.load(a.init_weights, map_location="cpu", weights_only=False, mmap=True)
+    was = ck["args"]
+    for k, off in dict(lm=None, stage=None, tiny=None, video=False, think_rows=False, state_clip=1.0, still_pad=False,
+                       vit_head_text=False).items():
+        if was.get(k, off) != getattr(a, k):
+            raise SystemExit(f"--init-weights was trained with {k}={was.get(k, off)}, not {getattr(a, k)}")
+    vla.load_state_dict(ck["model"], strict=True)
+    ema = ck.get("ema") if "ema_info" in ck else None
+    if ema:
+        V.apply_ema(vla, ema)
+    a.sim_data = a.sim_data or bool(was.get("sim_data"))
+    return (f"run {was['run_id']} at step {ck['step']:,} ({'its evaluation EMA' if ema else 'its weights as they were, no EMA'}), "
+            "with a fresh optimiser")
+
+
 def build_model(a, device):
     """The model at step 0: 2a from the pretrained LM and vision encoder; 2b from a stage-2a
     checkpoint (vision encoder, projector, LM) with new action parts."""
@@ -1049,6 +1096,8 @@ def build_model(a, device):
                              f"unexpected {sorted(set(got) - wanted)[:5]}")
         vla.load_state_dict({**own, **got}, strict=True)
         return vla, f"the stage-2b checkpoint {Path(a.video_debug_from).name} (step {ck['step']}); new video parts (a debug run)"
+    if a.init_weights:
+        return vla, load_all(vla, a)
     if a.init in (None, ""):
         raise SystemExit("stage 2b needs --init <stage-2a final.pt> (or --init none for a test)")
     if a.init == "none":
@@ -1095,7 +1144,7 @@ def main(argv=None):
     out = Path(a.out or V.REPO / "outputs" / ("smoke" if a.smoke else "stage2") / a.run_id)
     page_out = Path(a.page_out or V.REPO / "outputs" / "run-page")
     ckpt_path = out / "ckpt" / "latest.pt"
-    if (out / "results.json").exists() and ckpt_path.exists():
+    if (out / "results.json").exists() and (ckpt_path.exists() or a.merged_final):
         last = json.loads((out / "results.json").read_text())["step"]
         if a.steps <= last:      # 0 = the default length, which the finished run reached
             print(f"run {a.run_id} finished at step {last}; pass a larger --steps to continue it", flush=True)
@@ -1118,11 +1167,14 @@ def main(argv=None):
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
+        print(f"starts from {starts_from}", flush=True)
     cache = None
+    with_video = a.video and not a.no_video_data
     if a.video:
-        from latents import LatentCache
-        cache = LatentCache(paths=paths)
-        if not (resume or branching):     # on a resume the statistics come back with the weights
+        if with_video:
+            from latents import LatentCache
+            cache = LatentCache(paths=paths)
+        if with_video and not (resume or branching or a.init_weights):     # on a resume the statistics come back with the weights
             mean, std = latent_stats(cache, a.latent_stats_frames, a.seed)
             vla.video.lat_mean.copy_(torch.from_numpy(mean).float())
             vla.video.lat_std.copy_(torch.from_numpy(std).float())
@@ -1142,14 +1194,14 @@ def main(argv=None):
                             weight_decay=0.0, **({"fused": True} if device == "cuda" else {}))
     gen = torch.Generator().manual_seed(a.seed + 1)          # flow noise and times (CPU, so resumes match)
     vgen = torch.Generator().manual_seed(a.seed + 7)         # video noise, times and self-flow tokens: their own stream
-    teacher = V.EmaTeacher(vla).to(device) if a.video and a.self_flow_weight > 0 else None
+    teacher = V.EmaTeacher(vla).to(device) if with_video and a.self_flow_weight > 0 else None
     slow = S4.SlowValue(vla.value).to(device) if a.value else None      # the value expert's slow copy
     step, ema_state, branch = 0, None, None
     if resume or branching:
         ck = torch.load(ckpt_path if resume else a.branch_from, map_location="cpu", weights_only=False, mmap=True)
         if resume:
             branch = ck.get("branch")
-            for k in ("reasoning", "value"):
+            for k in ("reasoning", "value", "practice_root", "no_video_data"):
                 if bool(ck["args"].get(k)) != bool(getattr(a, k)):
                     sys.exit(f"the checkpoint was made {'with' if ck['args'].get(k) else 'without'} --{k}; use a new --run-id")
         else:
@@ -1289,9 +1341,22 @@ def main(argv=None):
             print(f"reasoning: {len(reasoning.by):,} labelled training episodes; label rows {dict(reasoning.stats)}; {have:.1%} of "
                   f"the {'drawn' if a.turn_share else 'training'} frames have labels ({writes:.1%} write text); {gate:.1%} of their draws pass, so "
                   f"{have * gate:.1%} of the robot draws carry them; text loss weight {a.reason_weight:g}", flush=True)
-        order = (TurnOrder(turns, a.turn_share, a.seed, step * a.batch) if a.turn_share else
-                 ResumableOrder(pool, a.seed, step * a.batch))
-        robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache, codes=train_codes, augment=aug,
+        bridge_order = lambda start: (TurnOrder(turns, a.turn_share, a.seed, start) if a.turn_share else
+                                      ResumableOrder(pool, a.seed, start))
+        robot_frames, robot_codes = train_frames, train_codes
+        if a.practice_root:
+            practice = S5.PracticeFrames(a.practice_root, norm, a.still_pad, train_frames.chunk_len, a.practice_rounds)
+            robot_frames = S5.MixedFrames(train_frames, practice)
+            robot_codes = S5.MixedCodes(train_codes, practice, fast) if train_codes is not None else None
+            order = S5.MixOrder(bridge_order, practice, len(train_frames), a.practice_share, a.practice_demo_share, a.seed,
+                                step * a.batch)
+            print(f"practice: {practice.summary()}; {order.k}% of the robot draws, {order.demos:.0%} of those demonstrations; the "
+                  "turn and reasoning shares are those of the Bridge draws", flush=True)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "PRIVATE").write_text(S5.PRIVATE_NOTE)
+        else:
+            order = bridge_order(step * a.batch)
+        robot_loader = loader(RobotSamples(robot_frames, prompter, fast, latents=cache, codes=robot_codes, augment=aug,
                                            text_dropout=a.vit_text_dropout, reasoning=reasoning, **text_kw),
                               deal(Numbered(order, step * a.batch), a.micro_batch), a.micro_batch,
                               workers, device)
@@ -1336,7 +1401,7 @@ def main(argv=None):
             out.mkdir(parents=True, exist_ok=True)
             if not R.rank:
                 (out / "PRIVATE").write_text(S4.PRIVATE_NOTE)
-        if a.video:      # the video checks: held-out frames of the cached validation episodes
+        if with_video:      # the video checks: held-out frames of the cached validation episodes
             vval = BridgeFrames("val", root=a.data_root, latents=True, **frames_kw)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
             vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
@@ -1585,7 +1650,9 @@ def main(argv=None):
             print(f"{R.world} GPUs: each takes {a.batch // a.micro_batch // R.world} of the {a.batch // a.micro_batch} robot "
                   f"micro-batches; the batch, the data order and the noise stay those of one", flush=True)
     print("parameters: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()), flush=True)
-    if a.video:
+    if a.no_video_data:
+        print("video: the parts are there but do not train: no latents, no teacher, no video loss", flush=True)
+    elif a.video:
         print(f"video: weight {a.video_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "
               f"teacher layer {vla.video.teacher_layer}, EMA {a.ema_decay}), schedule shift {a.video_shift:g}, second-time "
               f"share {a.video_mask_ratio:g}, clean current frame {'on' if not a.no_video_context else 'off'}, adaptive norm "
@@ -1650,17 +1717,17 @@ def main(argv=None):
                 n_fast, n_flow = R.sum(count(rb, "fast_tgt", lambda t: t >= 0), count(rb, "action_mask", lambda t: t.float()))
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
                 use_vit = a.vit_action_loss_weight > 0
-                n_cached = [int(count([b], "has_video", lambda t: t.float())) if a.video else 0 for b in rb]
+                n_cached = [int(count([b], "has_video", lambda t: t.float())) if with_video else 0 for b in rb]
                 more = [0] * ((slots if a.reasoning else len(rb)) - len(rb))
                 sizes = R.gather([len(b["ids"]) for b in rb] + more)          # the micro-batches of every rank
                 cached = R.gather(n_cached + more)
                 n_vid = float(sum(map(sum, cached))) * V.N_PER_FRAME * len(V.VIDEO_OFFSETS)
                 for k, b in enumerate(rb):
                     for r in range(R.rank if R.world > 1 else 0):       # the noise of the micro-batches before this one
-                        RK.skip_noise(sizes[r][k], cached[r][k], gen, vgen if a.video else None)
+                        RK.skip_noise(sizes[r][k], cached[r][k], gen, vgen if with_video else None)
                     b = to_device(b, device)
                     with amp:
-                        o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit, video_gen=vgen if a.video else None,
+                        o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit, video_gen=vgen if with_video else None,
                                            teacher=teacher, vit_text=a.vit_head_text)
                         loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
                                 + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1))
@@ -1682,10 +1749,10 @@ def main(argv=None):
                     sums["fast_ok"] += o["fast_correct"]
                     sums["dropped"] += int(b["fast_dropped"].sum())
                     for r in range(R.rank + 1, R.world):                # and of those after it, before this rank's next
-                        RK.skip_noise(sizes[r][k], cached[r][k], gen, vgen if a.video else None)
+                        RK.skip_noise(sizes[r][k], cached[r][k], gen, vgen if with_video else None)
                 for k in range(len(rb), len(sizes[0])):       # a rank without a long micro-batch: the others' noise
                     for r in range(R.world):
-                        RK.skip_noise(sizes[r][k], cached[r][k], gen, vgen if a.video else None)
+                        RK.skip_noise(sizes[r][k], cached[r][k], gen, vgen if with_video else None)
                 f_sum, fl_sum, v_sum, vid_sum, sf_sum = R.sum(f_sum, fl_sum, v_sum, vid_sum, sf_sum)
                 losses_now.update(fast=f_sum / max(n_fast, 1), flow=fl_sum / max(n_flow, 1))
                 if use_vit:
@@ -1694,7 +1761,7 @@ def main(argv=None):
                     losses_now["reason"] = R.sum(r_sum)[0] / n_reason
                     sums["reason_tok"] += n_reason
                     sums["n_reason_steps"] += 1
-                if a.video and n_vid:
+                if with_video and n_vid:
                     losses_now["video"] = vid_sum / n_vid
                     if teacher is not None:
                         losses_now["selfflow"] = sf_sum / n_vid
@@ -1871,7 +1938,8 @@ def main(argv=None):
                 stop["why"] = why
                 break
 
-        checkpoint(step)
+        if stop["why"] or not a.merged_final:
+            checkpoint(step)
         R.close()
         if R.rank:
             return
@@ -1885,10 +1953,12 @@ def main(argv=None):
         # With --eval-ema, final.pt also holds the EMA weights ("ema": parameter name -> float32
         # tensor, every parameter but the word table); sim_server.py --ema evaluates them.
         ema_extra = dict(ema=ema.shadow, ema_info=ema.info()) if ema is not None else {}
-        save_checkpoint(final, dict(model=vla.state_dict(), step=step, args=vars(a), params=counts, starts_from=starts_from,
-                                    **ema_extra))
+        weights = vla.state_dict()
+        if a.merged_final and ema is not None:      # the same tensors twice in the dict, once in the file
+            weights = {k: ema.shadow.get(k, v) for k, v in weights.items()}
+        save_checkpoint(final, dict(model=weights, step=step, args=vars(a), params=counts, starts_from=starts_from, **ema_extra))
         named = out / f"final-step{step:06d}.pt"
-        if not named.exists():    # a hard link: no extra disk; save_checkpoint replaces final.pt, never writes into it
+        if not a.merged_final and not named.exists():    # a hard link: no extra disk; save_checkpoint replaces final.pt, never writes into it
             try:
                 os.link(final, named)
             except OSError as e:
@@ -1897,6 +1967,8 @@ def main(argv=None):
                        hours=round((time.time() - t_start) / 3600, 3))
         (out / "results.json").write_text(json.dumps(results, indent=1) + "\n")
         print(f"wrote {out / 'final.pt'} and results.json", flush=True)
+        if a.merged_final:
+            ckpt_path.unlink(missing_ok=True)
     except BaseException:
         status = "failed"
         raise
