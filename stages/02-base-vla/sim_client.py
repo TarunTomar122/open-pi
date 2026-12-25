@@ -105,6 +105,7 @@ class RemotePolicy:
                     sys.exit(f"no policy server at {url} after {wait:.0f} s")
                 time.sleep(5)
         self.server_seconds, self.nonfinite = 0.0, 0
+        self.where = {}      # the episode and its step, for a server that keeps text between calls (sim_reason.py)
 
     def _request(self, method, path, body=None):
         if self.conn is None:
@@ -120,7 +121,8 @@ class RemotePolicy:
     def act(self, frame256: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray):
         buf = io.BytesIO()
         np.savez(buf, image=np.ascontiguousarray(frame256, np.uint8), state=np.asarray(state_raw, np.float32),
-                 instruction=np.array(instruction), noise=np.asarray(noise, np.float32).reshape(8, 7))
+                 instruction=np.array(instruction), noise=np.asarray(noise, np.float32).reshape(8, 7),
+                 **{k: np.array(v) for k, v in self.where.items()})
         z = np.load(io.BytesIO(self._request("POST", "/act", buf.getvalue())), allow_pickle=False)
         self.server_seconds += float(z["seconds"])
         self.nonfinite += int(z["nonfinite"]) > 0
@@ -204,6 +206,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, ens:
         hyst.reset(S.sim_state_raw(obs["agent"]["eef_pos"])[6])
     while not done:
         raw_state = S.sim_state_raw(obs["agent"]["eef_pos"])
+        policy.where = dict(episode=f"{task}/{state_id}/{seed}", step=step)
         t0 = time.time()
         _, raw_chunk, state_n = policy.act(S.resize_frame(frames[-1]), raw_state, instruction,
                                            start_noise(noise, task, state_id, seed, call))

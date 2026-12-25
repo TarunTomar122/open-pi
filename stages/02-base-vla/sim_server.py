@@ -171,6 +171,10 @@ class Policy:
         self.info["best_of"] = self.best_of
         self.calls = self.nonfinite_calls = 0
 
+    def handle(self, z) -> dict:
+        """One /act request. The client also sends its episode and step, which only sim_reason.py reads."""
+        return self.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
+
     @torch.no_grad()
     def act(self, image: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray) -> dict:
         if image.shape != (V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or image.dtype != np.uint8:
@@ -248,7 +252,7 @@ def make_handler(policy: Policy):
             try:
                 n = int(self.headers.get("Content-Length", 0))
                 z = np.load(io.BytesIO(self.rfile.read(n)), allow_pickle=False)
-                out = policy.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
+                out = policy.handle(z)
                 self._send(200, npz_bytes(out), "application/octet-stream")
             except Exception as e:  # noqa: BLE001 - report to the client, keep serving
                 self._send(500, f"{type(e).__name__}: {e}".encode(), "text/plain")
