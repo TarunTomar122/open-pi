@@ -601,6 +601,20 @@ def test_reason_passes():
     assert "fractal" not in F.reason_keep(base, {**rows, "fractal": 20 * rows["fractal"]}, 12.0)
     assert F.reason_keep(base, rows, 0) == {} and F.reason_keep(base, {}, 12.0) == {}
 
+    # with the sizes of the sources a labelled row's plain draws count too: 12 in all, not 12 on top of them (25 Dec)
+    size = dict(bridge=1_900_000, fractal=3_711_968, droid=6_495_653, molmoact_household=325_807, molmoact_tabletop=122_052, fmb=470_495,
+                hydra=170_696, armnetbench=61_550)
+    whole = {s: F.view_passes(base[s], cool[s], size[s], **F.REASON_RUN) for s in rows}
+    less = F.reason_keep(base, rows, 12.0, size)
+    now = [F.scale_reasoning(w, less) for w in was]
+    for s, n in rows.items():
+        plain = F.view_passes(now[0][s], now[1][s], size[s], **F.REASON_RUN)
+        free = whole[s] + passes(was, s) * (1 - n / size[s])                          # without a limit
+        assert abs(passes(now, s) + plain - min(12.0, free)) < 1e-9 and less.get(s, 1) <= keep.get(s, 1), (s, passes(now, s), plain, free)
+    assert whole["molmoact_tabletop"] > 9 and passes(now, "molmoact_tabletop") < 3
+    assert F.reason_keep(base, {"fmb": 100}, 12.0, {"fmb": 200_000}) == {"fmb": 0.0}         # its plain draws alone pass 12
+    assert F.reason_keep(base, {"fmb": 200_000}, 12.0, {"fmb": 200_000}) == {}               # every row is labelled: a view changes nothing
+
     # as build_mix makes it: the pool's own slots, the cool-down from the same factors, the table train.py prints
     src = {n: FakeSource(10, 12, n) for n in ("droid", "bridge")}
     src["droid+reason"] = F.ReasonView(src["droid"], fake_labels(range(4), 12))
@@ -612,6 +626,8 @@ def test_reason_passes():
     assert c.reason_keep == m.reason_keep and abs(c.share["droid"] + c.share["droid+reason"] - 0.5) < 0.01
     lines = m.reason_table(750_000, 256, 0.12)
     assert "750,000 steps of 256" in lines[0] and "WARNING above the limit" in lines[2] and len(lines) == 4, lines
+    v, p, x = (float(k.replace(",", "")) for k in lines[2].split("%")[-1].split("<-")[0].split())
+    assert abs(v + p - x) < 0.11 and p > 0 and "plain" in lines[1], lines
 
 
 def test_robot_mix():
