@@ -4224,6 +4224,30 @@ def test_weight_decay():
     return dict(decayed=len(on), not_decayed=len(off))
 
 
+class _Numbers(torch.utils.data.Dataset):
+    def __len__(self):
+        return 1000
+
+    def __getitem__(self, i):
+        return i
+
+
+def test_end_workers():
+    """At the cool-down switch the old mix's data workers are gone before the new ones start, though something still
+    holds the old iterator; an iterator without workers, or None, is left alone."""
+    import train as T
+    from torch.utils.data import DataLoader
+    it = iter(DataLoader(_Numbers(), batch_size=2, num_workers=2, persistent_workers=True, prefetch_factor=2))
+    next(it)
+    held, procs = it, list(it._workers)
+    assert all(p.is_alive() for p in procs)
+    T.end_workers(it)
+    assert not any(p.is_alive() for p in procs) and held is it
+    T.end_workers(iter(DataLoader(_Numbers(), batch_size=2)))
+    T.end_workers(None)
+    return dict(workers=len(procs))
+
+
 def test_new_warmup():
     """Run v2's 2b warms its new parts up over 300 steps, linearly to their full rate; v1's 2b does not, 2a keeps its 50."""
     import train as T
@@ -4495,7 +4519,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_new_warmup, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_new_warmup, test_end_workers, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

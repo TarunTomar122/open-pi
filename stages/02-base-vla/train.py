@@ -144,6 +144,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import gc
 import importlib.util
 import json
 import math
@@ -548,6 +549,14 @@ def loader(ds, sampler, batch, workers, device):
     if workers > 0:
         kw.update(persistent_workers=True, prefetch_factor=2)
     return DataLoader(ds, batch_size=batch, sampler=sampler, drop_last=True, **kw)
+
+
+def end_workers(it):
+    """Stop the worker processes of a DataLoader iterator now, and not whenever its last reference goes: they hold their
+    copies of the mix and of open files. Nothing to do without workers."""
+    stop = getattr(it, "_shutdown_workers", None)
+    if stop is not None:
+        stop()
 
 
 @torch.no_grad()
@@ -2174,7 +2183,9 @@ def train(a, dist):
             losses_now = {}
             if a.stage == "2b":
                 if cool_at is not None and step >= cool_at and not cooling:
-                    robot_it = None                      # ends the main mix's workers first
+                    end_workers(robot_it)                # the main mix's, before the cool-down's start
+                    robot_it = None
+                    gc.collect()
                     cooling, (_, robot_it) = True, cooldown_stream(step)
                 t_wait = time.time()
                 with prof.span("data wait"):
