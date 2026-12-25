@@ -1519,19 +1519,25 @@ def _rows(x, idx, B):
     return x
 
 
-def value_pass(vla, b, emb, ema=None, neg=None):
+def value_pass(vla, b, emb, ema=None, neg=None, kv=None):
     """The value prefix (images, prompt, state, input memory) through the LM without a graph, then
     the value expert (with its graph) and its slow copy on those keys and values. The quality token
     and everything after it sit beyond the value prefix, so q, the reasoning, the FAST tokens and
     the policy never reach V or Q. Returns the online V and Q logits and the slow copy's.
     neg (perturbed-action negatives, --action-negatives): dict(idx [m], actions [m, chunk, D]): rows idx
     once more with these actions, in the same value-expert call (every GPU makes one call per
-    micro-batch, whatever m is); their Q logits come back as neg["q"]. No slow-copy pass for them."""
+    micro-batch, whatever m is); their Q logits come back as neg["q"]. No slow-copy pass for them.
+    kv: the LM's keys and values of the policy's pass over the whole sequences (Trainer.one_lm_pass). The LM is
+    causal and the value prefix comes first, so on the prefix they are what the pass here would give; they are cut
+    to it and detached. What they hold after a row's own prefix is hidden by vread_mask, as padding is."""
     Lv = int(V.on_cpu(b)["vlen"].max())
     rm = b["vread_mask"][:, :Lv]
-    with torch.no_grad():
-        _, kv = vla.lm(emb[:, :Lv].detach(), b["attn"][:, :Lv] * rm, b["pos"][:, :Lv], capture=True,
-                       lengths=b.get("vlengths"))
+    if kv is not None:
+        kv = [(k[:, :Lv].detach(), v[:, :Lv].detach()) for k, v in kv]
+    else:
+        with torch.no_grad():
+            _, kv = vla.lm(emb[:, :Lv].detach(), b["attn"][:, :Lv] * rm, b["pos"][:, :Lv], capture=True,
+                           lengths=b.get("vlengths"))
     dm = b.get("action_dim_mask")
     ctx = vla.v2.value.context(kv, b["pos"][:, :Lv], rm, vla.lm.rope)
     sm = b.get("action_valid")
@@ -1724,10 +1730,17 @@ def value_loss(b, vl, ql, ev, weight=None, neg=None):
     return out
 
 
-def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True, vit_text=False):
+def policy_lm(vla, b, emb):
+    """The policy's LM pass: the last layer's output and every layer's keys and values."""
+    return vla.lm(emb, b["attn"], b["pos"], capture=True, lengths=b.get("lengths"))
+
+
+def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True, vit_text=False,
+                 lm=None):
     """FAST, reasoning text, flow (and video) and ViT terms, as vla.robot_loss, on a v2 batch.
-    vit_text: the ViT head reads the batch's instruction embeddings (null vector without them)."""
-    h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True, lengths=b.get("lengths"))
+    vit_text: the ViT head reads the batch's instruction embeddings (null vector without them).
+    lm: the LM's (last output, keys and values) on emb when the caller has run it already."""
+    h, kv = lm if lm is not None else policy_lm(vla, b, emb)
     hs, tgt, n = V.chosen(h, b, "fast")
     out = dict(fast_n=n)
     logits = vla.fast_head(hs).float()
@@ -1781,6 +1794,7 @@ class Trainer:
         self.qgen = torch.Generator().manual_seed(seed + 11)
         self.quality_start, self.ema_decay, self.p_zero = quality_start, ema_decay, p_zero
         self.balance_scale = None          # balance_step's, until after_step
+        self.last_step = None              # the run's --steps (train.py sets it); None: not known
 
     def balance_step(self, batches):
         """Before a step's first loss, with this rank's micro-batches of it (on the CPU): the outcome counts take in every
@@ -1805,17 +1819,37 @@ class Trainer:
             self.ema.to(device)
         return self
 
+    def ranks_needed(self) -> bool:
+        """Whether some step of this run reads the advantage buffer. With --quality-start at or past --steps none does:
+        the buffer then stays empty, and the GPUs do not exchange their advantages. (A run that is later resumed with
+        the quality token on starts with an empty buffer, as a new run does.)"""
+        return self.last_step is None or self.quality_start < self.last_step
+
+    def one_lm_pass(self, b, step, q=None) -> bool:
+        """Whether the value expert may read the policy's LM pass, so the LM runs once and not twice. The policy's pass
+        can only go first when its quality level is known without the advantages: q = 0 for every sample, before
+        quality_start and without low_q failures (or no quality token at all). And the pass must be the packed one
+        (fast_lm.py): causal by construction, no dropout, the same tokens and positions. The answer depends on the
+        settings and the step, never on the samples: under FSDP every GPU must run the same passes in the same order."""
+        known = self.vla.v2.quality is None or (step < self.quality_start and self.s.get("fail_policy", "bc") != "low_q")
+        return self.vla.v2.value is not None and q is None and known and "lengths" in b and self.vla.lm.flat
+
     def robot_loss(self, b, generator, step, train_vision=True, vit=True, video_gen=None, teacher=None, q=None,
                    vit_text=False):
         vla, c = self.vla, V.on_cpu(b)
         feats, img = image_tokens(vla, b, train_vision)
         emb = lm_inputs(vla, b, img)
-        out = {}
+        out, lm = {}, None
         Bn = b["ids"].shape[0]
+        if self.one_lm_pass(b, step, q):
+            assert "v_fail_q" not in b or not bool(c["v_fail_q"].any()), "a low_q sample without fail_policy low_q"
+            q = torch.zeros(Bn)
+            emb = with_quality(vla, emb, b["kind"], q)
+            lm = policy_lm(vla, b, emb)
         if vla.v2.value is not None:
             pert = (negatives(c, self.s.get("action_noise", NEG_STD), self.s.get("action_clip", 1.0))
                     if self.s.get("action_negatives", 0.0) > 0 else None)
-            vl, ql, ev, eq = value_pass(vla, b, emb, self.ema, pert)
+            vl, ql, ev, eq = value_pass(vla, b, emb, self.ema, pert, kv=None if lm is None else lm[1])
             has = c["v_has"].cpu().numpy().astype(bool)
             neg = c["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
             w = None
@@ -1835,7 +1869,9 @@ class Trainer:
             keys = [k for k, h_ in zip(b["v_key"], push) if h_]
             tasks = ([t for t, h_ in zip(b["v_task"], push) if h_]
                      if self.s.get("adv_key", "source") == "source_task" else None)
-            if self.gather is None:
+            if not self.ranks_needed():
+                pass
+            elif self.gather is None:
                 if push.any():
                     r[push] = self.buffer.rank_and_push(keys, adv[push], tasks)
             else:                              # rank against the shared buffer, then add every rank's
@@ -1861,9 +1897,10 @@ class Trainer:
                     q = torch.where(fq, float(self.s.get("fail_q_max", 0.2)) * u, q)
         if vla.v2.quality is not None:
             q = torch.zeros(Bn) if q is None else q
-            emb = with_quality(vla, emb, b["kind"], q)
+            if lm is None:
+                emb = with_quality(vla, emb, b["kind"], q)
             out["q_sum"] = float(q.sum())
-        out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher, vit_text=vit_text))
+        out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher, vit_text=vit_text, lm=lm))
         out.pop("h_state", None)
         return out
 
@@ -2641,7 +2678,7 @@ def source_report(vla, loader, device, amp, steps=10) -> tuple[dict, dict]:
 
 @torch.no_grad()
 def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None,
-             source_loader=None, value_only=False):
+             source_loader=None, value_only=False, one_lm_pass=False):
     """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
     chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
     value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
@@ -2651,7 +2688,9 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
     off and swapped, and the instruction swapped. source_loader (a run with video): source_report's numbers join
     per_source and per_robot. value_only: the value terms alone, no policy pass
-    (fixed_val.py's domains)."""
+    (fixed_val.py's domains). The policy's terms, the sampled chunks and the split by source read one LM pass.
+    one_lm_pass (train.py --pack): the value expert reads it too (value_pass, kv), the same numbers up to rounding;
+    without it, and with value_only, the value prefix runs on its own."""
     vla.eval()
     acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
     raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
@@ -2670,9 +2709,10 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                                                  "value", "value_n")})
         with amp:
             feats, img = image_tokens(vla, b, False)
-            emb = lm_inputs(vla, b, img)
+            emb = lm_inputs(vla, b, img, torch.zeros(Bn) if vla.v2.quality is not None else None)
+            h, kv = lm = policy_lm(vla, b, emb) if not value_only else (None, None)
             if vla.v2.value is not None:
-                vl, ql, _, _ = value_pass(vla, b, emb, None)
+                vl, ql, _, _ = value_pass(vla, b, emb, None, kv=kv if one_lm_pass and vla.lm.flat and not value_only else None)
                 o = value_loss(b, vl, ql, None)
                 acc["value"] += float(o["value_sum"])
                 acc["value_n"] += o["value_n"]
@@ -2693,10 +2733,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                 ep += b["v_epid"][has].cpu().tolist() if "v_epid" in b else [0] * int(sum(hl))
             if value_only:
                 continue
-            q = torch.zeros(Bn) if vla.v2.quality is not None else None
-            emb = lm_inputs(vla, b, img, q)
-            o = policy_terms(vla, b, emb, feats, g, vit=False)
-            h, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
+            o = policy_terms(vla, b, emb, feats, g, vit=False, lm=lm)
             ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
             noise = torch.randn(b["actions"].shape, generator=g).to(device)
             pred = V.S1.sample_actions(V._Velocity(vla, b), ctx, noise, steps=sample_steps).float()

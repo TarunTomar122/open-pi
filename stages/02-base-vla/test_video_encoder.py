@@ -34,6 +34,8 @@ Tests:
              float16 the latents leave in; any chunk size gives the same latents; it is frozen and
              apart from the model; it refuses frames that are not uint8 256 x 256; without weights it
              says to fetch them; through v2.encode_video it fills exactly the rows with frames
+  chunks     one read from the GPU for all chunks: the latents of one chunk at a time, bit for bit, with
+             the float32 fallback for the chunk that needs it
   sizes      the VAE's size and FLOPs per frame are the ones estimate_memory.py counts
 """
 from __future__ import annotations
@@ -139,6 +141,37 @@ def test_wan():
                 latent_abs_mean=round(float(ref.abs().mean()), 3))
 
 
+def test_chunks():
+    """encode_chunks reads the GPU once for all chunks: bit for bit the latents of encode() chunk by chunk, also when a
+    chunk goes non-finite (that chunk alone is encoded again in float32, and counted). Another chunk size gives the same
+    latents up to rounding; seconds counts up and can be set back."""
+    import p8_latents as P8
+    from common import Paths
+    x = frames(5, seed=3)
+    enc = VE.VideoEncoder("wan", "cpu", paths=Paths(wan_root()), chunk=2)
+    net = enc.net
+    old = lambda: torch.cat([net.encode(x[s:s + 2]).to(torch.float16) for s in range(0, 5, 2)])
+    z, want = enc(x), old()
+    assert torch.equal(z, want) and enc.fallbacks == 0 and enc.seconds > 0
+    enc.seconds = 0.0
+    assert enc.seconds == 0.0 and len(enc(x[:0])) == 0
+    plain, net._fp32 = net._encode, object()        # a stand-in "float32 copy"; the first VAE breaks on one frame
+    def broken(vae, xb):
+        out = plain(net.vae, xb)
+        if vae is net.vae and any(torch.equal(f, x[2]) for f in xb):
+            out = out.clone()
+            out[0, 0, 0, 0] = float("nan")
+        return out
+    net._encode = broken
+    z2, n2 = enc(x), enc.fallbacks
+    assert n2 == 1 and torch.equal(z2, old()) and enc.fallbacks == 2 and torch.equal(z2, want)
+    net._encode = plain
+    z5 = VE.VideoEncoder("wan", "cpu", paths=Paths(wan_root()), chunk=32)(x)
+    off = float((z5.float() - want.float()).abs().max())
+    assert off <= float(want.abs().max()) * 2 ** -10 + 1e-4, off
+    return dict(other_chunk_max_diff=off)
+
+
 def test_sizes():
     from diffusers import AutoencoderKLWan
     from torch.utils.flop_counter import FlopCounterMode
@@ -155,7 +188,7 @@ def test_sizes():
     return dict(params=n, gflop_per_frame=round(flop / 1e9, 1))
 
 
-TESTS = [test_wan, test_sizes]
+TESTS = [test_wan, test_chunks, test_sizes]
 
 
 def main():

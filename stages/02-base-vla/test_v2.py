@@ -4584,6 +4584,185 @@ def test_packed_lm():
     return dict(tokens=f"{real.numel()} -> {f.T}", worst_loss=worst, worst_grad=diff)
 
 
+def test_compiled_vision():
+    """SigLIP's layer as one compiled function (fast_lm.vision_layer): the features and every gradient are transformers'
+    own up to rounding, with and without recomputation, for several numbers of pictures, in float32 and bf16 autocast;
+    without turn_on_compile(vision=True) the call is transformers' own, bit for bit."""
+    import contextlib
+    import fast_lm as FL
+    m = build(S_ALL)
+    vis = m.vision.train()
+    names = set(vis.state_dict())
+    px = torch.randn(5, 3, 256, 256, generator=torch.Generator().manual_seed(0))
+
+    def go(n, amp, ck):
+        for layer in vis.vision_model.encoder.layers:
+            layer.gradient_checkpointing = ck
+        vis.zero_grad(set_to_none=True)
+        with torch.autocast("cpu", torch.bfloat16) if amp else contextlib.nullcontext():
+            h = vis(pixel_values=px[:n]).last_hidden_state
+            (h.float() ** 2).sum().backward()
+        with torch.no_grad():
+            h2 = vis(pixel_values=px[:n]).last_hidden_state
+        return [h.detach().float(), h2.float()] + [p.grad.clone() for p in vis.parameters() if p.grad is not None]
+    cases = [(n, amp, ck) for n in (5, 2, 1) for amp in (False, True) for ck in (True, False)]
+    V.enable_checkpointing(m)
+    want = [go(*c) for c in cases]
+    assert FL.attach_vision(vis) and set(vis.state_dict()) == names
+    same = [go(*c) for c in cases[:2]]
+    assert all(torch.equal(x, y) for a, b in zip(same, want) for x, y in zip(a, b))
+    try:
+        FL.turn_on_compile(vision=True)
+        got = [go(*c) for c in cases]
+        assert len(FL.COMPILED[FL.vision_layer]) == 2
+    finally:
+        FL.COMPILED.clear()
+    worst = [0.0, 0.0]
+    for (n, amp, ck), a, b in zip(cases, got, want):
+        assert len(a) == len(b) > 30
+        top = max(float(x.abs().max()) for x in b[2:])
+        off = max([float((x - y).abs().max() / y.abs().max()) for x, y in zip(a[:2], b[:2])]
+                  + [float((x - y).abs().max()) / top for x, y in zip(a[2:], b[2:])])
+        worst[amp] = max(worst[amp], off)
+    assert worst[0] < 1e-5 and worst[1] < 2e-2, worst      # bf16 has 8 bits: 0.4% a number
+    return dict(worst_fp32=worst[0], worst_bf16=worst[1])
+
+
+def test_logits_in_place():
+    """LanguageModel.logits writes the markers' columns in place and skips the division by 1: the same logits, losses and
+    gradients (of h and of the markers) bit for bit as the copy it made before, in float32 and under bf16 autocast."""
+    import contextlib
+    import torch.nn.functional as F
+    from transformers import AutoModelForCausalLM
+    torch.manual_seed(0)
+    lm = V.LanguageModel(AutoModelForCausalLM.from_config(V.tiny_configs("qwen3-4b")[0]), V.LMS["qwen3-4b"]["own_rows"].values())
+    lm.word_table.requires_grad_(False)
+    lm.init_markers()
+
+    def old(h):
+        out = lm.hf.lm_head(h)
+        out = out.index_copy(-1, lm.marker_ids, F.linear(h, lm.markers.to(h.dtype)).to(out.dtype))
+        return out / lm.logits_scaling
+    h0 = torch.randn(37, lm.width)
+    tgt = torch.randint(0, 151_000, (37,))
+    tgt[:4] = lm.marker_ids
+    new = lm.logits
+    for amp in (contextlib.nullcontext(), torch.autocast("cpu", torch.bfloat16)):
+        got = []
+        for f in (old, new):
+            lm.logits = f
+            h = h0.clone().requires_grad_()
+            lm.markers.grad = None
+            with amp:
+                out = f(h)
+                loss, ok = V.word_ce(lm, h, tgt, piece=16)
+            loss.backward()
+            got.append((out.detach(), loss.detach(), ok, h.grad, lm.markers.grad))
+        assert all(torch.equal(x, y) for x, y in zip(*got)) and bool(got[0][4].any())
+    return dict(loss=float(got[1][1]))
+
+
+def test_one_lm_pass():
+    """While the quality token is off, the value expert reads the policy's LM pass (v2.Trainer.one_lm_pass), so the LM
+    runs once a micro-batch. Every loss, count and gradient is the two passes' up to rounding (the matrix products run
+    on another number of rows, so not bit for bit), the value loss still sends no gradient into the LM, and every case
+    that is not provably the same keeps two passes. v2.validate the same, with one pass where it had three."""
+    import contextlib
+    b, s = _speed_batch(), dict(S_ALL, action_negatives=0.5)
+    b = dict(b, **V.host_parts(b))
+    assert int(b["vlen"].min()) < int(b["vlen"].max())            # rows whose policy tokens stand inside the cut prefix
+    m = wake(build(s))
+    calls, lm_forward = [], m.lm.forward
+    m.lm.forward = lambda *a, **k: (calls.append(torch.is_grad_enabled()), lm_forward(*a, **k))[1]
+
+    def go(share, step=0, tr=None, bb=b, terms=("fast", "reason", "flow", "vit", "value"), **kw):
+        tr = tr or W.Trainer(m, s, quality_start=100)
+        if not share:
+            tr.one_lm_pass = lambda *a: False
+        m.zero_grad(set_to_none=True)
+        calls.clear()
+        o = tr.robot_loss(bb, torch.Generator().manual_seed(1), step=step, **kw)
+        n = len(calls)
+        sum(o[f"{k}_sum"] for k in terms).backward()
+        return n, V.numbers(o), {k: p.grad.clone() for k, p in m.named_parameters() if p.grad is not None}, tr
+    (n0, o0, g0, t0), (n1, o1, g1, t1) = go(False), go(True)
+    assert (n0, n1) == (2, 1) and o0["value_n"] and o0["reason_n"] and o0["neg_n"]
+    assert set(o0) == set(o1) and set(g0) == set(g1)
+    loss = max(abs(o1[k] - o0[k]) / max(abs(o0[k]), 1e-3) for k in o0)
+    top = max(float(g.abs().max()) for g in g0.values())
+    grad = max(float((g1[k] - g0[k]).abs().max()) / top for k in g0)
+    assert loss < 1e-4 and grad < 1e-5, (loss, grad)
+    assert torch.equal(t0.qgen.get_state(), t1.qgen.get_state())
+    r0, r1 = (np.concatenate([np.asarray(v) for _, v in sorted(t.buffer.data.items())]) for t in (t0, t1))
+    assert len(r0) and np.allclose(r0, r1, atol=1e-5)
+    # a run whose quality token never starts keeps no advantages and asks no other GPU for them; nothing else changes
+    for start, last, kept in ((100, 100, 0), (100, 101, len(r1)), (100, None, len(r1))):
+        asked = []
+        t2 = W.Trainer(m, dict(s, value_fail_share=0.0, value_sim_fail_share=0.0), quality_start=start,
+                       gather=lambda x: (asked.append(1), [x])[1])
+        t2.last_step = last
+        _, o2, g2, _ = go(True, tr=t2)
+        assert sum(len(v) for v in t2.buffer.data.values()) == kept and len(asked) == bool(kept)
+        assert o2 == o1 and all(torch.equal(g2[k], g1[k]) for k in g1)
+    # the stop-gradient: the value loss alone reaches the value expert and nothing else
+    _, _, gv, _ = go(True, terms=("value",))
+    live = {k for k, g in gv.items() if bool(g.any())}
+    assert live and all(k.startswith("v2.value.") for k in live), live
+    # two passes whenever q may differ from 0, or the pass is not the packed one
+    assert go(True, step=100)[0] == 2 and go(True, q=torch.zeros(len(b["ids"])))[0] == 2
+    assert go(True, bb=_speed_batch())[0] == 2
+    assert go(True, tr=W.Trainer(m, dict(s, fail_policy="low_q"), quality_start=100))[0] == 2
+    assert go(True, tr=W.Trainer(m, dict(s, fail_policy="none"), quality_start=100))[0] == 1
+    # the v2 recipe as it launches: the quality token never starts, no failure trains the policy, so one pass at any step
+    import train as T
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--steps", "750000"])
+    sv = T.v2_settings(a)
+    assert a.pack == 1 and sv["fail_policy"] == "none" and a.quality_start >= a.steps, (a.pack, sv["fail_policy"], a.quality_start)
+    for step in (0, 3000, 749_999):
+        tr = W.Trainer(m, dict(s, fail_policy=sv["fail_policy"]), quality_start=a.quality_start)
+        tr.last_step = a.steps
+        assert go(True, step=step, tr=tr)[0] == 1 and not tr.buffer.data
+    # with the outcome weights scaled over the whole step (balance_step): the same weights, losses and gradients in two
+    # micro-batches of different outcomes, and the GPUs are asked once a step, not once a micro-batch
+    b2 = dict(b, host=dict(b["host"]))
+    for d in (b2, b2["host"]):
+        d["v_success"], d["v_orig_success"] = torch.zeros_like(b["v_success"]), torch.zeros_like(b["v_orig_success"])
+    dom = dict(v_domain=["real", "real", "sim"] * 2)
+    parts, got = [dict(b, **dom), dict(b2, **dom)], []
+    for share in (False, True):
+        asked = []
+        tr = W.Trainer(m, dict(s, fail_policy="none", value_fail_share=0.4, value_sim_fail_share=0.5), quality_start=a.quality_start,
+                       gather=lambda x: (asked.append(1), [x])[1])
+        tr.last_step = a.steps
+        tr.balance_step(parts)
+        scale, runs = tr.balance_scale, [go(share, tr=tr, bb=x) for x in parts]
+        assert tr.balance_scale == scale and scale != 1.0 and len(asked) == 1 and [r[0] for r in runs] == [2 - share] * 2
+        got.append((scale, runs, tr.balance.state_dict()))
+    assert got[0][0] == got[1][0] and got[0][2] == got[1][2]
+    for (_, x0, y0, _), (_, x1, y1, _) in zip(got[0][1], got[1][1]):
+        assert max(abs(x1[k] - x0[k]) / max(abs(x0[k]), 1e-3) for k in x0) < 1e-4
+        assert max(float((y1[k] - y0[k]).abs().max()) for k in y0) / max(float(g.abs().max()) for g in y0.values()) < 1e-5
+    assert got[1][1][0][1]["value_sum"] != o1["value_sum"]          # the weights do something here
+    # validation: per batch 1 pass with it, 2 without; the policy's numbers are the same bit for bit
+    vb, res = _speed_batch(), []
+    for share in (False, True):
+        calls.clear()
+        r = W.validate(m, S_ALL, [vb], [], prompter(), "cpu", contextlib.nullcontext(), sample_steps=2, copycat=False,
+                       one_lm_pass=share)
+        assert len(calls) == 2 - share, len(calls)
+        res.append(r)
+    assert all(res[0][k] == res[1][k] for k in ("flow", "fast", "reason", "chunk_mse"))
+    assert abs(res[0]["value"] - res[1]["value"]) < 1e-4 * abs(res[0]["value"])
+    # value_only (fixed_val.py's domains): the value prefix alone, never the policy's pass, with either setting
+    for share in (False, True):
+        calls.clear()
+        r = W.validate(m, S_ALL, [vb], [], prompter(), "cpu", contextlib.nullcontext(), sample_steps=2, copycat=False,
+                       one_lm_pass=share, value_only=True)
+        assert len(calls) == 1 and r["value"] == res[0]["value"] and r["flow"] == 0.0, (len(calls), r["value"], res[0]["value"])
+    m.lm.forward = lm_forward
+    return dict(worst_loss=loss, worst_grad=grad, value=[r["value"] for r in res])
+
+
 # ---------- the video tokens read the true actions, and no text (--video-clean-actions, --video-blind-text) ----------
 def clean_model(p, q):
     m = latent_model()
@@ -5454,7 +5633,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
-         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
+         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 

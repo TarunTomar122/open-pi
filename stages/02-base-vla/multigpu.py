@@ -327,14 +327,18 @@ class Shards:
             return gb, gb, None
         return torch.sqrt(gb ** 2 + ge ** 2), gb, ge
 
+    def _squares(self, gs):
+        """The sum of the squares of every number in gs, in float32: all the norms in a few GPU operations, not three a tensor."""
+        gs = [g.float() for g in gs if g.numel()]
+        if not gs:
+            return torch.zeros((), device=self.dist.dev)
+        return torch.stack(torch._foreach_norm(gs)).pow(2).sum()
+
     def _clip_groups(self, groups, clips):
         """Each group's global gradient norm (sharded squares summed over the ranks in one all-reduce,
         replicated ones counted once) and its gradients scaled down to at most its clip."""
-        sq = []
-        for ps in groups:
-            sh = sum((V.local(p.grad).float().pow(2).sum() for p in ps if is_sharded(p.grad)), torch.zeros((), device=self.dist.dev))
-            rep = sum((p.grad.float().pow(2).sum() for p in ps if not is_sharded(p.grad)), torch.zeros((), device=self.dist.dev))
-            sq.append((sh, rep))
+        sq = [(self._squares([V.local(p.grad) for p in ps if is_sharded(p.grad)]),
+               self._squares([p.grad for p in ps if not is_sharded(p.grad)])) for ps in groups]
         flat = torch.stack([s for s, _ in sq])
         tdist.all_reduce(flat)
         norms = [torch.sqrt(flat[i] + sq[i][1]) for i in range(len(groups))]

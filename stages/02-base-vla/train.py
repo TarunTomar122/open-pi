@@ -899,6 +899,8 @@ def parse_args(argv=None):
                     "the LM without their padding (fast_lm.py); default 1 under --recipe v2, else 0")
     ap.add_argument("--fuse", type=int, default=None, choices=[0, 1], help="1: the LM's layers without padding and the experts' "
                     "layers as compiled functions (fast_lm.py; the start takes a minute or two longer); default: with --pack on a GPU")
+    ap.add_argument("--fuse-vision", type=int, default=0, choices=[0, 1], help="1: with --fuse, SigLIP's layers compiled as "
+                    "well (1.3%% of a step; the same numbers up to bf16 rounding)")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
@@ -991,7 +993,8 @@ def parse_args(argv=None):
     vg.add_argument("--video-encoder-dtype", default="auto", choices=["auto", "float16", "bfloat16", "float32"],
                     help="auto: float16 on a GPU, as P8 made the Bridge cache; float32 on the CPU")
     vg.add_argument("--video-encode-chunk", type=int, default=8,
-                    help="frames per encoder call; bounds its working memory (about 0.4 GB a frame in float16)")
+                    help="frames per encoder call; bounds its working memory (0.11 GiB a frame in float16 on an H100). 32 is "
+                         "10 ms a step faster than 8 and moves a latent by one rounding step of float16 at most")
     vg.add_argument("--latent-stats", default=None, choices=["bridge", "per_source"],
                     help="the statistics the frame-borne sources' latents are normalised with: per_source = each "
                          "source's own (its store's meta/latent_stats.json, source_latent_stats.py; Bridge keeps the "
@@ -1760,8 +1763,10 @@ def train(a, dist):
     vids = value_ids(vla) if a.stage == "2b" else set()
     if a.pack and (a.fuse if a.fuse is not None else device == "cuda"):
         import fast_lm
-        fast_lm.turn_on_compile()
-        print("compiled: the LM's layer and the experts' layer (fast_lm.py)", flush=True)
+        eyes = bool(a.fuse_vision) and fast_lm.attach_vision(vla.vision)
+        fast_lm.turn_on_compile(vision=eyes)
+        print(f"compiled: the LM's layer{', ' if eyes else ' and '}the experts' layer{' and SigLIP' + chr(39) + 's layer' if eyes else ''} "
+              "(fast_lm.py)", flush=True)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.
@@ -1789,6 +1794,8 @@ def train(a, dist):
     if a.stage == "2a" and not a.steps:
         a.steps = max(1, math.ceil(a.passes * len(text_recs) / a.batch))
     a.steps = a.steps or 5000
+    if v2t is not None:
+        v2t.last_step = a.steps      # with --quality-start past it, no advantage is kept (v2.Trainer.ranks_needed)
     if a.overfit:
         text_pool = np.array(fixed_subset(len(text_recs), a.overfit, a.seed))
         text_inner = lambda start: ResumableOrder(text_pool, a.seed, start)
@@ -1943,7 +1950,8 @@ def train(a, dist):
               f"(vision graph on past frames: {'yes' if a.history_grad else 'no'}); reasoning "
               f"{'on' if a.reasoning else 'off'} (weight {a.reason_weight:g}); value expert {'on' if a.value else 'off'} "
               f"(weight {a.value_weight:g}); quality token {'off' if not a.quality else 'at q = 0 all run' if a.quality_start >= a.steps else 'on from step ' + str(a.quality_start)}; "
-              f"action and state size {a.act_dim}", flush=True)
+              + ("the value expert reads the policy's LM pass; " if v2t.one_lm_pass({"lengths": []} if a.pack else {}, step) else "")
+              + f"action and state size {a.act_dim}", flush=True)
     elif a.stage == "2b":
         train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
         val_frames = BridgeFrames("val", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
@@ -2138,7 +2146,7 @@ def train(a, dist):
             import v2 as W
             spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
-                             view_raws=v2_view_raws, source_loader=v2_source_loader)
+                             view_raws=v2_view_raws, source_loader=v2_source_loader, one_lm_pass=bool(a.pack))
             if venc is not None:
                 venc.frames, venc.seconds = spent
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
@@ -2469,29 +2477,33 @@ def train(a, dist):
                 trainable = [p for ps in groups.values() for p in ps if p.requires_grad]
             if bad_step_for_test(a, step) and dist.main:
                 V.local(next(p.grad for p in trainable if p.grad is not None and V.local(p.grad).numel())).view(-1)[0] = float("nan")
+            gn_vid = None
             if a.video:      # the video parts' share of the gradient, before the clip (one clip for all losses)
                 vg = [p.grad for p in vla.video.parameters() if p.grad is not None]
-                agg["gnorm_video"] = agg.get("gnorm_video", 0.0) + (float(torch.linalg.vector_norm(
-                    torch.stack([torch.linalg.vector_norm(g) for g in vg]))) if vg else 0.0)
+                gn_vid = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(vg))) if vg else torch.zeros(())
             diag = None
             if a.stage == "2b" and a.grad_diag_every and step % a.grad_diag_every == 0 and vision_on:
                 diag = vision_grad_diag(vla, rb[0], tb[0] if text_step else None, gen, a, device, amp, v2t=v2t)
+            gn_val = None
             if a.value_clip > 0 and vids:      # the value expert clipped on its own (V2.md, section 5d)
                 gnorm, gn_back, gn_exp, gn_val = (
                     shards.clip(trainable, expert, a.clip, a.clip_mode, value=vids, value_clip=a.value_clip) if shards
                     else clip_with_value(trainable, expert, vids, a.clip, a.clip_mode, a.value_clip))
-                if gn_val is not None:
-                    agg["gnorm_value"] = agg.get("gnorm_value", 0.0) + float(gn_val)
-                    agg["value_clipped"] = agg.get("value_clipped", 0) + int(float(gn_val) > a.value_clip)
             else:
                 gnorm, gn_back, gn_exp = (shards.clip(trainable, expert, a.clip, a.clip_mode) if shards
                                           else clip_grads(trainable, expert, a.clip, a.clip_mode))
-            if gn_exp is not None:
-                agg["gnorm_backbone"] = agg.get("gnorm_backbone", 0.0) + float(gn_back)
-                agg["gnorm_expert"] = agg.get("gnorm_expert", 0.0) + float(gn_exp)
+            # every norm in one read from the GPU (each read waits until it has done all it was given)
+            gn = V.numbers({k: v.to(gnorm.device) for k, v in dict(total=gnorm, video=gn_vid, value=gn_val, expert=gn_exp,
+                                                                   backbone=gn_back).items() if v is not None})
+            gnorm = gn["total"]
+            for k in ("video", "value") + (("backbone", "expert") if "expert" in gn else ()):
+                if k in gn:
+                    agg[f"gnorm_{k}"] = agg.get(f"gnorm_{k}", 0.0) + gn[k]
+            if "value" in gn:
+                agg["value_clipped"] = agg.get("value_clipped", 0) + int(gn["value"] > a.value_clip)
             # One NaN or infinite number in a gradient would reach every weight through the clip. Such a step is left
             # out on every GPU: no optimiser step, no EMA, not in the logged means.
-            bad = bool(dist.max([not math.isfinite(float(gnorm))])[0])
+            bad = bool(dist.max([not math.isfinite(gnorm)])[0])
             if bad:
                 opt.zero_grad(set_to_none=True)
             else:
@@ -2531,7 +2543,7 @@ def train(a, dist):
                 for k, v in losses_now.items():
                     sums[k] += v
                     first.setdefault(k, v)
-                agg["gnorm"] += float(gnorm)
+                agg["gnorm"] += gnorm
                 agg["n"] += 1
             log_now = step % a.log_every == 0 or step == a.steps
             if log_now:
