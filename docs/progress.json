@@ -411,7 +411,7 @@
           "weight": 1,
           "status": "done",
           "date": "2026-12-24",
-          "note": "Main mix: Franka 21.15%, Google robot 13.46%, WidowX 9.62%, SO-100/101 11.54%, two arms 19.23%, human video 15%, right and wrong attempts 10%. In the cool-down, the last 12% of the steps, robot demonstrations rise from 75% to 91.5%, human video falls to 4.5% and the attempts to 4%."
+          "note": "Main mix: Franka 21.15%, Google robot 13.46%, WidowX 6.46%, SO-100/101 11.54%, two arms 22.39%, human video 15%, right and wrong attempts 10%. In the cool-down, the last 12% of the steps, robot demonstrations rise from 75% to 91.5%, human video falls to 4.5% and the attempts to 4%."
         },
         {
           "name": "Check the full v2 code on 8 H100s.",

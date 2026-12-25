@@ -13,13 +13,19 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 
 "We" means Tarat and Claude, Anthropic's AI model, who build this together. This is not an official project and is not Physical Intelligence's [openpi](https://github.com/Physical-Intelligence/openpi) repository.
 
-**Follow along:** the [project page](https://taruntomar122.github.io/open-pi/) has the plan and progress, and the [run page](https://taruntomar122.github.io/open-pi/run.html) shows live progress and simulator scores.
+**Follow along:** the [project page](https://taruntomar122.github.io/open-pi/) has the plan, and the [run page](https://taruntomar122.github.io/open-pi/run.html) shows the live run, the best score and what comes next.
+
+## Now, next, then
+
+- **Now, finishing the pilot (v1).** Our best version finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. We are making four targeted fixes (wrist turning and cleaner reasoning among them), then the model practises in simulation on tasks it has never seen, without touching the test tasks.
+- **Next, a release for SO-100 and SO-101 arms.** We fine-tune our best pilot on about 220 hours of community demos and release a base model and a LeRobot kit on Hugging Face for these low-cost arms.
+- **Then, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 7 kinds of robot, some with two arms. The code and data have passed their checks; we are labelling more reasoning before it starts.
 
 ## The idea
 
 Most robot models start from a vision-language model someone else trained. π1 starts from a language model that has only read text, and teaches it to see using the robot's own actions. We copy that: a text-only Qwen3 model learns to see through a SigLIP 2 vision encoder, and a small action expert turns what it sees into the arm's next eight moves.
 
-![The open-π1 model](docs/assets/architecture.png)
+![The open-π1 main run model](docs/assets/architecture-v2.png)
 
 ## Two runs
 
@@ -27,49 +33,28 @@ Most robot models start from a vision-language model someone else trained. π1 s
 |---|---|---|
 | Language model | Qwen3-1.7B (about 2.5B in all) | Qwen3-4B (about 5.4B in all) |
 | Robots | one (WidowX, from BridgeData V2) | seven kinds, with one or two arms (Franka, Google robot, WidowX, SO-100/101, YAM, ALOHA, AgiBot G1) |
-| Adds | seeing, acting, predicting video, then reasoning and a value expert (stage 4) | memory of the last five seconds, with video, reasoning and the value expert from the start |
+| Adds | seeing, acting, predicting video, then reasoning and a value expert | memory of the last five seconds, with video, reasoning and the value expert from the start |
 | Data | about 53,000 Bridge clips | about 3,950 hours of robot and human video |
 | Compute | about 150 GPU-hours | about 4,800 to 5,000 H100-hours (about 25 days on 8 H100s, or about 13 on 16) |
-| Status | stage 4 training now | data ready, and the code passed its check on 8 H100s; 750,000 steps at batch 256; starting soon |
-
-**Where v1 is now.** Stage 2a, which teaches the language model to see, is done: it boxes 69% of objects well (2% before) and answers 59% of held-out picture questions (43% before). Stage 2b, which teaches it to move the arm, is training towards 30,000 steps. Stage 3, which adds video prediction, stopped at step 21,200 on 24 December. At 15,000 steps, on the standard SimplerEnv WidowX test (96 episodes), stage 3 succeeded 32% of the time and stage 2b 27%, a gap inside the noise. Stage 3's last test, at 20,000 steps, gave 31.2%, and 37.5% with adaptive decoding.
-
-Stage 4 started on 24 December at 23:43 UTC from stage 3's full checkpoint at step 20,800. It adds reasoning text on Bridge, a value expert, and best-of-N action choice, which we use only if the value expert passes its checks. It ran on 2 H100s and finished step 30,000 at 12:36 UTC on 25 December. We test it at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Weights stay private for now. Reading its runs, we found four things to fix in how v1 trains: padding after an episode's end added fake arm motion, extreme arm poses were cut off, the reasoning markers had no word vectors of their own, and the reasoning text said a task was done too early. A short fixed rerun from stage 3's checkpoint at step 21,042 started on 25 December on a university GPU and should finish around 22:00 UTC; all four fixes also go into v2. We stopped stage 2b at step 27,172 on 25 December, where it scored 37.2% over three test seeds (288 tries), because its last steps were learning Bridge by heart; the A100 now tests the fixed rerun. The numbers for stage 2b and stage 3 are on the [run page](https://taruntomar122.github.io/open-pi/run.html).
-
-**Where v2 is now.** On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16. Before it starts, we are labelling more reasoning for DROID, Fractal, SO-100 and the two-armed robots, so no robot's reasoning repeats too often.
+| Status | best score 37.2%; fixed rerun, then practice in simulation | code and data checked; 750,000 steps at batch 256; starting soon |
 
 ## The data
 
-Run v1 trains on [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) (about 53,000 clips of a small arm doing kitchen-toy tasks), about 3.5M image questions, and future video frames. We test in [SimplerEnv](https://github.com/simpler-env/SimplerEnv), a simulator copy of the same robot and table, so no real robot is needed.
+Run v1 trains on [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) (about 53,000 clips of a small arm doing kitchen-toy tasks), about 3.5M image questions, and future video frames. We test in [SimplerEnv](https://github.com/simpler-env/SimplerEnv), so no real robot is needed.
 
-Run v2 trains on about 3,950 hours of recordings. Most come from seven kinds of robot, among them DROID, Fractal (RT-1), BC-Z, the LeRobot SO-100/101 community sets, MolmoAct, FMB, Stanford Hydra, Taco Play and the two-armed sets (ABC-130k, MolmoAct2 YAM, FineART and AgiBot World). The rest is human video and robot attempts marked right or wrong for the value expert. We add 5 to 6 million grounding and spatial questions and our reasoning chains. Automatic filters drop wrong labels, frozen clips, jumps and dead pauses, and Interlatent's Ivy checks samples of the clips with an open-weights vision model. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) lists every set with its licence.
-
-Human video is about 830 hours. About 550 of them are from Human-1M, where people's hands are tracked, and about 150 are from EgoDex, also with hand poses. The model learns to predict future frames from all of it, and wrist movements from the tracked hands. Robots predict 0.8 and 1.6 seconds ahead. Human video uses 0.6 and 1.2 seconds, because hands move faster.
-
-We choose how often the model sees each group. No robot is the main one. The cool-down is the last 12% of the steps, where the learning rate falls.
+Run v2 mixes seven kinds of robot, about 830 hours of human video and robot attempts marked right or wrong, with no robot as the main one. The cool-down is the last 12% of the steps, while the learning rate falls.
 
 | Group | Hours | Main mix | Cool-down |
 |---|---:|---:|---:|
 | Franka | 434 | 21.15% | 25.8% |
 | Google robot | 503 | 13.46% | 16.4% |
-| WidowX | 75 | 9.62% | 11.7% |
+| WidowX | 75 | 6.46% | 7.9% |
 | SO-100 and SO-101 | 219 | 11.54% | 14.1% |
-| Two arms | 1,750 | 19.23% | 23.5% |
+| Two arms | 1,750 | 22.39% | 27.3% |
 | Human video | 830 | 15% | 4.5% |
 | Judge data, right and wrong attempts | 137 | 10% | 4% |
 
-Every set keeps its own licence:
-
-- **CC BY 4.0:** DROID, RT-1 (Fractal), BC-Z, BridgeData V2, FMB, TACO Play, FineART, Human-1M
-- **Apache-2.0:** SO-100 and SO-101 community sets, ABC-130k, MolmoAct2 YAM, MolmoAct Household and Tabletop, ArmnetBench, RoboColosseum
-- **MIT:** Stanford Hydra, RoboArena
-- **CDLA-Permissive-2.0:** HoloAssist
-- **CC BY-NC-SA 4.0:** AgiBot World (non-commercial, private)
-- **CC BY-NC-ND 4.0:** EgoDex (non-commercial, private)
-- **CC BY-NC 4.0:** EPIC-KITCHENS (non-commercial, private)
-- **No data licence stated:** SOAR (used with approval, private)
-
-We publish our copy of the other sets. We use the four private sets only for our own training and never pass them on. Human-1M is open, but our copy also stays private for now, because people can be seen in it. We left out Something-Something v2: its research licence forbids public weights and mixing it with other data.
+Every set keeps its own licence. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) lists each one with its licence and says which stay private.
 
 ![Four clips from the training data](docs/assets/bridge-clips.gif)
 
@@ -99,6 +84,14 @@ Everything we prepare is on [Hugging Face](https://huggingface.co/tarat122):
 - [docs/architecture.md](docs/architecture.md), [docs/data.md](docs/data.md), [docs/evaluation.md](docs/evaluation.md): the model, the data and the test in detail
 - [stages/](stages/): the code, one folder per stage
 
+## Read more
+
+- [notes/](notes/): plain-words notes, starting with [the big picture](notes/00-the-big-picture.md)
+- [PLAN.md](PLAN.md): the stage plan, budget and risks
+- [docs/decisions.md](docs/decisions.md): every choice we made and why (this file wins when others disagree)
+- [docs/architecture.md](docs/architecture.md), [docs/data.md](docs/data.md), [docs/evaluation.md](docs/evaluation.md): the model, the data and the test in detail
+- [stages/](stages/): the code, one folder per stage
+
 ## Compute
 
 Every GPU-hour and tool here was given to us. Thank you to everyone who backs this.
@@ -112,7 +105,8 @@ The pilot is covered. The main run is about half covered: Momentum's 8 H100s giv
 
 Want to help? Email tomartarun2001@gmail.com.
 
-## Built on
+<details>
+<summary><b>Built on (credits and datasets)</b></summary>
 
 This project depends on open work by others. Thank you to everyone who released it.
 
@@ -134,6 +128,8 @@ This project depends on open work by others. Thank you to everyone who released 
 - For run v2: DROID, RT-1 (Fractal), BC-Z, the LeRobot community sets, MolmoAct, FMB, Stanford Hydra, Taco Play, ArmnetBench, RoboArena, ABC-130k, FineART, AgiBot World, Human-1M, EgoDex, EPIC-KITCHENS, HoloAssist, SOAR, RoboColosseum, RoboPoint, Robo2VLM, RefSpatial and GQA. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) credits each one with its licence.
 - [FAST](https://www.pi.website/research/fast): the action tokenizer whose method we follow.
 - The [π1 report](https://www.pi.website/download/pi1.pdf) by Physical Intelligence, which this whole project studies.
+
+</details>
 
 ## Licence
 
