@@ -1406,8 +1406,14 @@ def image_tokens(vla, b, train_vision=True):
         wrist = {}
     view = lambda i: [cur[i], wrist[i]] if i in wrist else [cur[i]]      # slot order: external, wrist
     counts = c["past_count"].tolist()
+    grad = train_vision and parts.s.get("history_grad", False)
+    # On several GPUs every rank makes the past-frame call too, a rank without any past frame on one picture whose
+    # features count nothing: under FSDP2 a call that only some ranks make can leave them waiting for each other for ever.
+    idle = not sum(counts) and int(parts.s.get("history") or 0) > 0 and torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1
+    if idle:
+        with contextlib.nullcontext() if grad else torch.no_grad():
+            none = vla.vision(pixel_values=V.prepare_image(b["image"][:1])).last_hidden_state
     if sum(counts):
-        grad = train_vision and parts.s.get("history_grad", False)
         ctx = contextlib.nullcontext() if grad else torch.no_grad()
         with ctx:
             pf = vla.vision(pixel_values=V.prepare_image(b["past_images"])).last_hidden_state
@@ -1419,6 +1425,8 @@ def image_tokens(vla, b, train_vision=True):
         img = torch.cat([x for i in range(Bn) for x in view(i)])
     else:
         img = cur.flatten(0, 1)
+    if idle and none.requires_grad:              # its backward pass has the other ranks' calls as well
+        img = img + 0.0 * none.sum().to(img.dtype)
     return feats, img
 
 

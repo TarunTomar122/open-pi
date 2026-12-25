@@ -452,6 +452,63 @@ def test_wrist_fsdp():
     return r
 
 
+def worker_past():
+    """Run under torch.distributed.run with 2 processes (test_past_fsdp starts it). Only process 0 has past frames. Under
+    --reshard-after-forward every vision call gathers the weights again, so the calls must match."""
+    import multigpu as MG
+    import test_v2 as T
+    import v2 as W
+    dist = MG.Dist().start("cpu", 1)             # a process that waits for ever fails the test in a minute
+    p, src = T.prompter(), T.source(fps=5)
+    out = {}
+    for grad in (False, True):
+        S = dict(T.S_ALL, history_grad=grad)
+        exs = [W.v2_example(p, src.get(i), S, None, keep_past=np.full(5, k < 2)) for k, i in enumerate((40, 46, 61, 90))]
+
+        def loss(m, rows):
+            b = W.collate([exs[i] for i in rows])
+            feats, img = W.image_tokens(m, b, True)
+            h, _ = m.lm(W.lm_inputs(m, b, img, torch.zeros(len(rows))), b["attn"], b["pos"], capture=True)
+            return (h * b["attn"][..., None]).float().pow(2).sum() / 1e3 + m.vit_terms(feats, b, None) / 4, int(b["past_count"].sum())
+        ref = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S).train()
+        ref.lm.word_table.requires_grad_(False)
+        sum(loss(ref, r)[0] for r in ([0, 1], [2, 3])).backward()
+        sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True, v2=S)
+        sh = MG.Shards(sk, None, None, dist, "fp32", True)
+        sh.load_full(sk, ref.state_dict() if dist.main else None)
+        sk.train()
+        sk.lm.word_table.requires_grad_(False)
+        lo, n = loss(sk, [2 * dist.rank, 2 * dist.rank + 1])
+        lo.backward()
+        opt = MG.optimizer({"all": [q for q in sk.parameters() if q.requires_grad]})
+        for grp in opt.param_groups:
+            grp["lr"] = 1.0
+        sh.finish_grads(opt)
+        got = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
+        counts = dist.gather(n)
+        if dist.main:
+            want = {k: q.grad for k, q in ref.named_parameters() if q.grad is not None}
+            keys = [k for k in want if not k.endswith("k_proj.bias")]          # their true gradient is 0 (worker_wrist)
+            worst = max((float((got[k] - want[k]).abs().max() / (want[k].abs().max() + 1e-12)), k) for k in keys)
+            out[f"history_grad {grad}"] = dict(worst=worst, past=counts, same_keys=set(want) <= set(got))
+    if dist.main:
+        print(json.dumps(out), flush=True)
+    dist.close()
+
+
+def test_past_fsdp():
+    """A sharded step in which only one process has past frames ends, with the one-process gradients, though every
+    vision call gathers its weights (--reshard-after-forward), with and without a graph on the past frames."""
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "past"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    for how, x in r.items():
+        assert x["past"][0] > 0 and x["past"][1] == 0 and x["same_keys"] and x["worst"][0] < 1e-4, (how, x)
+    return r
+
+
 def worker_latent():
     """Run under torch.distributed.run with 2 processes (test_latent_fsdp starts it). Process 0 takes
     rows 0 and 1, which have a clean latent (row 1 has padded steps too); process 1 rows 2 and 3, which have none."""
@@ -822,7 +879,7 @@ def test_overfit():
 
 TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_video_all,
-         test_wrist_run, test_latent_fsdp, test_overfit]
+         test_wrist_run, test_latent_fsdp, test_past_fsdp, test_overfit]
 
 
 def main():
@@ -833,7 +890,7 @@ def main():
     if args.worker:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         return {"gradients": worker_gradients, "value_clip": worker_value_clip, "balance": worker_balance, "wrist": worker_wrist,
-                "latent": worker_latent}[args.worker]()
+                "latent": worker_latent, "past": worker_past}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True
