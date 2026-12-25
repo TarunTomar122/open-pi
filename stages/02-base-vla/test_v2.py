@@ -823,6 +823,22 @@ def test_validate_per_source():
     return {n: {k: v for k, v in x.items() if k in ("samples", "flow", "chunk_mse")} for n, x in ps.items()}
 
 
+def test_fast_codes_at_clip_2():
+    """The same motion takes the same number of codes whether the actions of the fit reach 1 or 2: the byte-level
+    tokenizer's text rule (digits, letters and punctuation never in one code) is off (fast_refit.fit)."""
+    import fast_refit as R
+    sizes = dict(arm7=7, bimanual14=14)
+    train, val = R.synthetic_chunks("train", 6_000, 0, sizes), R.synthetic_chunks("val", 500, 1, sizes)
+    data, got = R.mix(train, 12_000), {}
+    for c in (1.0, 2.0):
+        p = R.fit(data + [np.full((8, 7), c), np.full((8, 7), -c)])
+        got[c] = {k: R.roundtrip(p, x) for k, x in val.items()}
+        assert p.min_token == -round(c * 10 * 8 ** 0.5) and all(x["decode_failures"] == 0 for x in got[c].values())
+    for k in sizes:
+        assert got[2.0][k]["codes_mean"] < 1.02 * got[1.0][k]["codes_mean"], got
+    return {k: [round(got[c][k]["codes_mean"], 1) for c in got] for k in sizes}
+
+
 def test_fast_refit_steps():
     """A robot whose chunks cover fewer steps (Fractal's 5 of 8 with OPI_V2_FAST_STEPS=valid) shares
     the refit: tokenizers.json records its steps and MultiFast decodes it at that length."""
@@ -4546,7 +4562,7 @@ def _rows_of(sd):
 
 
 TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_record, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,

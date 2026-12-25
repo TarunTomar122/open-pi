@@ -136,8 +136,24 @@ def mix(chunks, n_fit, weights=None, seed=0):
 
 
 def fit(data, scale=10.0, vocab=FT.VOCAB):
-    with redirect_stdout(io.StringIO()):
-        return FT.fast_class().fit(data, scale=scale, vocab_size=vocab)
+    """FAST's own fit, but without the byte-level tokenizer's text rule, which never joins a digit, a letter and a
+    punctuation mark into one code. FAST writes each cosine number as the character chr(number - lowest), so that rule
+    cuts a chunk wherever the numbers cross such a border. Actions clipped at 2 have the lowest number -57, which makes
+    zero a "9" and one a ":": every change of sign was a cut, and the same motion took 20% more codes than at clip 1."""
+    from tokenizers import ByteLevelBPETokenizer, pre_tokenizers
+
+    def whole():
+        bpe = ByteLevelBPETokenizer()
+        bpe._tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+        return bpe
+    cls = FT.fast_class()
+    mod = sys.modules[cls.__module__]
+    was, mod.ByteLevelBPETokenizer = mod.ByteLevelBPETokenizer, whole
+    try:
+        with redirect_stdout(io.StringIO()):
+            return cls.fit(data, scale=scale, vocab_size=vocab)
+    finally:
+        mod.ByteLevelBPETokenizer = was
 
 
 def roundtrip(proc, chunks):
