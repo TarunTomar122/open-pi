@@ -19,7 +19,8 @@ smoke_data.py, and a made-up SOAR store and reasoning set written here.
 Checks: the cleaning of the labels; which token each text position learns; the share and the draws;
 the order of the value samples; the branch from a stage-3 checkpoint (weights, optimiser states by name,
 the match with the old run), its schedule, a stop, a signal and a resume, and that the value expert changes no
-other weight; best_of; and that hf_runs.py refuses to push such a run to a public repository.
+other weight; the early "done" labels, the rows of <think> and </think>, and a
+branch with these and the other fixes of 25 Dec on; best_of; and that hf_runs.py refuses to push such a run to a public repository.
 """
 from __future__ import annotations
 
@@ -118,6 +119,176 @@ def test_cleaning():
     everything = json.dumps([x for v in r.by.values() for _, x in v])
     assert "[redacted" not in everything
     print("cleaning:", dict(r.stats))
+
+
+def test_done_last():
+    """--reason-done-last: only the last task keyframe says that the task is over."""
+    for t in ("The task is complete.", "Every step is done.", "No further action needed.", "Stop.", "Goal: hold position.", "Task complete.",
+              "The third step is reached.", "Finished the task."):
+        assert S4.strip_claims(t) == "", (t, S4.strip_claims(t))
+    for t in ("Stop, then close gripper.", "The grasp is complete.", "The task is not complete.", "Release it to complete the step.",
+              "Task nearly complete.", "Goal: reach the pot (660, 453). Move down.", "The gripper holds the spoon."):
+        assert S4.strip_claims(t) == t, (t, S4.strip_claims(t))
+    assert S4.strip_claims("The spoon (412, 388) is on the towel, so the task is complete. Move up.") == "The spoon (412, 388) is on the towel. Move up."
+    assert S4.strip_claims("The placement is complete. The gripper is open.", True) == "The gripper is open."
+
+    task, m0 = "put the spoon on the towel", "<memory>\n</memory>"
+    rows, m_in = [], m0
+    say = {0: ("reach for the spoon", False, "The spoon is free.", "Moved to the spoon."), 8: ("done", True, "The spoon is on the towel. The task is complete.", "Task complete."),
+           16: ("done", True, "The gripper is clear. Every step is done.", "Task complete.")}
+    for fr in range(0, 20, 4):
+        t = fr in say
+        sub, over, think, ev = say.get(fr, (None,) * 4)
+        out = mem(ev, [("[x] " if over else "[ ] ") + task], ["spoon: on the towel"]) if t else None
+        rows.append(dict(episode_index=7, frame=fr, is_task=t, split="train", memory_in=m_in if t else None, effort="low" if t else None,
+                         think=think, subtask=sub, memory_out=out, motion="The gripper is open. Goal: clear the towel. Move up. Stop.",
+                         latest_subtask="done", chain_id="c", chain_len=1, position=0, instruction=task, objects=["spoon"]))
+        m_in = out or m_in
+    path = OUT / "done-last.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    old, r = S4.Reasoning(path), S4.Reasoning(path, done_last=True)
+    assert old.at(7, 8)["subtask"] == "done" and S4.step_done(old.at(7, 8)["memory_out"])
+    a, b = r.at(7, 8), r.at(7, 16)
+    assert a["subtask"] == "reach for the spoon" and a["think"] == "The spoon is on the towel." and a["motion"].endswith("Move up."), a
+    assert a["memory_out"] == mem("Moved to the spoon.", ["[ ] " + task], ["spoon: on the towel"]) == b["memory_in"], (a, b)
+    assert r.at(7, 12)["subtask"] == "reach for the spoon" and r.at(7, 12)["motion"].endswith("Move up.")
+    assert b["subtask"] == "done" and b["memory_out"] == rows[4]["memory_out"] and b["think"] == rows[4]["think"] and b["motion"].endswith("Stop."), b
+    # A chain's episode: the label ticks the step off early and what follows used to be dropped.
+    q = S4.Reasoning(REASON, "train", done_last=True)
+    over = [(ep, fr) for ep, rs in q.by.items() for fr, x in rs if x and x["is_task"] and (x["subtask"] == "done" or S4.step_done(x["memory_out"]))]
+    assert over and all(fr == max(f for f, x in q.by[ep] if x and x["is_task"]) for ep, fr in over)
+    print("done last:", dict(r.stats))
+
+
+def test_think_rows(p):
+    """--think-rows: two distinct rows, for the input and the output, that train while the table does not."""
+    a, b = (V.build("qwen3", "2b", weights="random", tiny=True, seed=0, think_rows=t) for t in (False, True))
+    ids = list(V.THINK_ROWS.values())
+    assert ids == [p.tok.convert_tokens_to_ids(t) for t in V.THINK_ROWS] and [p.tok.decode([i]) for i in ids] == list(V.THINK_ROWS)
+    sa, sb = a.state_dict(), b.state_dict()
+    assert set(sb) - set(sa) == {V.MARKERS_KEY} and all(torch.equal(sa[k], sb[k]) for k in sa)
+    V.check_markers(b)
+    x = torch.tensor([[5, ids[0], 9, ids[1]]])
+    ea, eb = a.lm.embed(x), b.lm.embed(x)
+    assert torch.equal(ea[0, [0, 2]], eb[0, [0, 2]]) and torch.equal(eb[0, [1, 3]], b.lm.markers)
+    h = torch.randn(3, b.lm.width)
+    la, lb = a.lm.logits(h), b.lm.logits(h)
+    other = torch.ones(la.shape[-1], dtype=torch.bool)
+    other[ids] = False
+    assert torch.equal(la[:, other], lb[:, other]) and torch.allclose(lb[:, ids], h @ b.lm.markers.T)
+    groups, table = T.groups_of(b)
+    assert any(q is b.lm.markers for q in groups["new"]) and not any(q is table[0] for g in groups.values() for q in g)
+    table[0].requires_grad_(False)
+    opt, before = torch.optim.AdamW(groups["new"], lr=1e-2, weight_decay=0.0), [t.detach().clone() for t in (table[0], b.lm.markers)]
+    (torch.nn.functional.cross_entropy(b.lm.logits(b.lm.embed(x)[0]), x[0].roll(1))).backward()
+    opt.step()
+    assert torch.equal(table[0], before[0]) and bool((b.lm.markers != before[1]).any(-1).all())
+    # as in the real table, where the two rows are copies of one: the check stops such a model
+    with torch.no_grad():
+        b.lm.markers[1] = b.lm.markers[0]
+    try:
+        V.check_markers(b)
+        raise AssertionError("two equal rows were taken")
+    except SystemExit:
+        pass
+    print("think rows: distinct, read and written, trained while the table stays")
+
+
+def test_fixes():
+    """--still-pad, --state-clip, --turn-share and --weight-decay."""
+    import fast_codes as FC
+    from loader import BridgeFrames, Normaliser
+    old, f = BridgeFrames("train", root=DATA), BridgeFrames("train", root=DATA, still_pad=True, state_clip=5.0)
+    last = int(f.row_start[0] + f.row_len[0] - 1)
+    a, b, raw = old[last - 2], f[last - 2], f.action[last]
+    assert np.array_equal(a["actions"][:3], b["actions"][:3]) and b["action_mask"].tolist() == [True] * 3 + [False] * 5
+    assert np.allclose(b["actions"][3:], f.norm.action(np.r_[np.zeros(6, np.float32), raw[6]])) and np.allclose(a["actions"][3:], a["actions"][2])
+    assert np.allclose(f.norm.action_inverse(b["actions"])[3:, :6], 0, atol=1e-6)
+    assert np.array_equal(FC.chunk_at(f, last - 2), b["actions"]) and np.array_equal(FC.chunk_at(old, last - 2), a["actions"])
+    st = json.loads((DATA / "datasets/bridge_jpeg/meta/stats.json").read_text())
+    n1, n5 = Normaliser(st), Normaliser(st, 5.0)
+    for k, x1, x5 in ((0.5, 0.0, 0.0), (1.5, 1.0, 2.0), (9.0, 1.0, 5.0)):
+        s7 = np.r_[n1.s_lo + k * (n1.s_hi - n1.s_lo), 1].astype(np.float32)
+        assert np.allclose(n1.state7(s7)[:6], x1, atol=1e-3) and np.allclose(n5.state7(s7)[:6], x5, atol=1e-3)
+
+    f.state, f.action = f.state.copy(), f.action.copy()          # the wrist: a turn before the grasp, one after it, one through pi
+    f.state[:, 5], f.action[:, 6] = 0, 1
+    S, L = np.unique(f.row_start)[:4], int(f.row_len[0])
+    for e, (yaw0, yaw, shut) in enumerate(((0, 1.0, 5), (0, 1.0, None), (3.1, -2.9, 5), (0, 0.5, 5))):
+        f.state[S[e]:S[e] + L, 5] = np.r_[yaw0, np.full(L - 1, yaw)]
+        if shut:
+            f.action[S[e] + shut:S[e] + L, 6] = 0
+    t = f.turns()
+    assert t[S[0]:S[0] + L].all() and t.sum() == L, t.sum()
+
+    turns = np.arange(1000) % 9 == 0
+    take = lambda start, n: [i for i, _ in zip(T.TurnOrder(turns, 0.3, 5, start), range(n))]
+    x = np.array(take(0, 3000))
+    assert turns[x].mean() == 0.3 and all(take(k, 200) == x[k:k + 200].tolist() for k in (1, 77, 100, 951))
+    n = int((~turns).sum())
+    assert len(set(x[~turns[x]][:n])) == n and len(set(x[turns[x]][:turns.sum()])) == turns.sum()          # each row once per pass
+
+    m = V.build("qwen3", "2b", weights="random", tiny=True, seed=0, think_rows=True)
+    groups, table = T.groups_of(m)
+    d = T.decay_groups(m, groups, table)
+    name = {id(q): k for k, q in m.named_parameters()}
+    names = {name[id(q)] for ps in d.values() for q in ps}
+    assert names and all(k.endswith("weight") and "norm" not in k and not any(x in k for x in ("embed_tokens", "fast_embed", "position_embedding", "offset")) for k in names), sorted(names)[:9]
+    assert "lm.hf.model.layers.0.self_attn.q_proj.weight" in names and any(k.startswith("expert.") for k in names) and V.MARKERS_KEY not in names
+    w = [torch.nn.Parameter(torch.ones(3, 3) * 2) for _ in range(2)]
+    ref, own = torch.optim.AdamW([w[0]], lr=0.1, weight_decay=0.01), torch.optim.AdamW([w[1]], lr=0.1, weight_decay=0.0)
+    for k in range(3):
+        for q in w:
+            q.grad = torch.full((3, 3), 0.5 + k)
+        T.decay_weights({"new": [w[1]]}, {"new": 0.1}, 0.01)
+        ref.step(), own.step()
+    assert torch.allclose(w[0], w[1], atol=1e-6)
+    print(f"fixes: still padding, state bound, wrist turns and their draws, decay on {len(names)} matrices as AdamW's own")
+
+
+def test_fixed_branch():
+    """The run of 25 Dec: a branch with every fix on, stopped, resumed and served. After test_branch."""
+    import fast_codes as FC
+    import fast_tokens as FT
+    from common import Paths
+    src, paths = OUT / "s3-src" / "ckpt" / "latest.pt", Paths(DATA)
+    for sp in FC.SPLITS:
+        FC.build(paths, FT.default_dir(paths, 10.0), sp, still_pad=True)
+        c = FC.check(paths, FT.default_dir(paths, 10.0), sp, still_pad=True)
+        assert c["ok"] and not FC.check(paths, FT.default_dir(paths, 10.0), sp, folder=FC.default_dir(paths, FT.default_dir(paths, 10.0), True))["ok"]
+    fix = ["--steps", 10, "--branch-from", src, "--reasoning", REASON, "--reason-share", 0.6, "--reason-done-last", "--think-rows", "--still-pad",
+           "--state-clip", 5, "--turn-share", 0.3, "--weight-decay", 0.01, "--decay-frac", 0.5]
+    for r in ("v1-fixed", "v1-cut"):
+        fresh(r)
+    entry = OUT / "train_with_turns.py"        # train.py on the made-up episodes, whose wrists never turn far: every fourth does here
+    entry.write_text(f"import sys\nsys.path.insert(0, {str(Path(T.__file__).parent)!r})\nimport train as T\n"
+                     "T.BridgeFrames.turns = lambda f, degrees=45.0: f.ep % 4 == 0\nif __name__ == '__main__':\n    T.main()\n")
+    args = lambda *k: [entry, *globals()["args"](*k)[1:]]
+    out = run(args("v1-fixed", *fix))
+    print("\n".join(l for l in out.splitlines() if l.startswith(("own rows", "[graft]", "wrist", "weight decay", "FAST codes", "[lr]", "reasoning:"))))
+    assert "163 optimiser states moved by name, 0 wrong, 0 on new" in out and "own rows for <think>, </think>" in out and "match live" in out
+    run(args("v1-cut", *fix, "--stop-at", 7))
+    out = run(args("v1-cut", *fix))
+    assert "resumed from step 7" in out and "own rows" not in out
+    c, d = load("v1-fixed"), load("v1-cut")
+    assert all(torch.equal(c["model"][k], d["model"][k]) for k in c["model"])
+    assert all(torch.equal(c["eval_ema"]["shadow"][k], d["eval_ema"]["shadow"][k]) for k in c["eval_ema"]["shadow"])
+    at = [n for g in d["opt_names"].values() for n in g].index(V.MARKERS_KEY)
+    assert float(d["opt"]["state"][at]["step"]) == 5 and V.MARKERS_KEY in d["eval_ema"]["shadow"]
+    s3 = torch.load(src, map_location="cpu", weights_only=False)["model"]
+    word = "lm.hf.model.embed_tokens.weight"
+    assert torch.equal(d["model"][word], s3[word])
+    try:
+        run(args("v1-cut", *fix, "--steps", 12, "--state-clip", 1))
+        raise AssertionError("a resumed run changed its state bound")
+    except SystemExit:
+        pass
+    import sim_server as SS
+    final = OUT / "v1-cut" / "final.pt"
+    m, info = SS.load_model(SimpleNamespace(random=None, ckpt=str(final), ema=True, tiny=True))
+    got = torch.load(final, map_location="cpu", weights_only=False)
+    assert info["state_clip"] == 5 and "EMA" in info["weights"] and torch.equal(m.lm.markers, got["ema"][V.MARKERS_KEY])
+    print("fixed branch: every fix on, stopped at 7 and resumed bit-identically; served with its own rows and bound")
 
 
 def prompter():
@@ -376,6 +547,9 @@ def main():
     make_soar()
     p = prompter()
     test_cleaning()
+    test_done_last()
+    test_think_rows(p)
+    test_fixes()
     test_tokens(p)
     test_share(p)
     test_order()
@@ -383,6 +557,7 @@ def main():
     test_best_of(p)
     test_gates()
     test_branch()
+    test_fixed_branch()
     test_two_ranks()
     test_private()
     print("all passed")

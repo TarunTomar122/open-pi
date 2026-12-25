@@ -285,10 +285,10 @@ class Schedule:
 
 
 def groups_of(vla):
-    """Optimiser groups. The word table is in none of them."""
+    """Optimiser groups. The word table is in none of them; its few own rows (--think-rows) are in "new"."""
     parts = vla.parts()
     new = (parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
-           + parts.get("vit_head", []) + parts.get("video", []))
+           + parts.get("vit_head", []) + parts.get("video", []) + parts.get("markers", []))
     groups = dict(new=new, lm=parts["lm"], vision=parts["vision"])
     if "value" in parts:      # last, so the other groups keep their places in a checkpoint's optimiser state
         groups["value"] = parts["value"]
@@ -702,24 +702,71 @@ def optimiser_names(vla, groups):
     return {g: [name[id(p)] for p in ps] for g, ps in groups.items()}
 
 
+# The settings that a run keeps once it has started, with the value of a checkpoint from before them.
+FIXES = dict(think_rows=False, reason_done_last=False, still_pad=False, state_clip=1.0, turn_share=0.0, weight_decay=0.0)
+is_new = lambda name: name.startswith("value.") or name == V.MARKERS_KEY      # what a branch may add
+
+
+def decay_groups(vla, groups, table):
+    """{group: the weights that --weight-decay shrinks}: the matrices of linear and convolution layers. Not
+    norms, biases, embeddings, single learned vectors, the frozen word table (the output head), or the value expert."""
+    own = {id(m.weight) for m in vla.modules() if isinstance(m, (torch.nn.Linear, torch.nn.Conv2d))} - {id(table[0])}
+    own |= {id(m.in_proj_weight) for m in vla.modules() if isinstance(m, torch.nn.MultiheadAttention)}
+    return {g: [p for p in ps if id(p) in own] for g, ps in groups.items() if g != "value"}
+
+
+@torch.no_grad()
+def decay_weights(decayed, lrs, wd):
+    """The decay step of AdamW (weight *= 1 - lr x wd, before the update), outside the optimiser, so its groups
+    and states stay as they are in every checkpoint."""
+    for g, ps in decayed.items():
+        ps = [p for p in ps if p.requires_grad and p.grad is not None]
+        if ps and lrs[g]:
+            torch._foreach_mul_(ps, 1.0 - lrs[g] * wd)
+
+
+class TurnOrder(torch.utils.data.Sampler):
+    """Robot draws for --turn-share: of every 100 draws, in an order of their own, `share` come from the rows
+    of `turns` and the rest from the other rows. Each side is a ResumableOrder: every row once per pass.
+    It can start at any draw."""
+
+    def __init__(self, turns, share, seed, start=0):
+        turns = np.asarray(turns, bool)
+        self.pools, self.k = (np.flatnonzero(turns), np.flatnonzero(~turns)), int(round(100 * share))
+        if not len(self.pools[0]) or not 0 < self.k < 100:
+            raise SystemExit("--turn-share needs episodes with a large wrist turn, and a share between 0.01 and 0.99")
+        self.seed, self.start = seed, int(start)
+
+    def __iter__(self):
+        b, at = divmod(self.start, 100)
+        side = lambda b: np.random.default_rng((self.seed, 31, b)).permutation(100) < self.k      # True: a turn
+        head = side(b)[:at]
+        its = [iter(ResumableOrder(p, self.seed + 17 * n, b * m + h)) for n, (p, m, h) in enumerate(
+            ((self.pools[0], self.k, int(head.sum())), (self.pools[1], 100 - self.k, int((~head).sum()))))]
+        while True:
+            for t in side(b)[at:]:
+                yield next(its[0] if t else its[1])
+            b, at = b + 1, 0
+
+
 def graft_value(ck, vla, groups):
     """Make another run's full checkpoint fit this run (--branch-from), in place. The parameters it lacks,
-    the value expert's, keep their start and get no optimiser state. An optimiser state is stored by
+    the value expert's and the own rows of --think-rows, keep their start and get no optimiser state. An optimiser state is stored by
     position, so each one is moved by its parameter's name: the names of the old positions are those of
-    the same groups without the value expert, and every moment must have its parameter's shape.
+    the same groups without those, and every moment must have its parameter's shape.
     Returns {name: its exp_avg in the checkpoint}, for the check after loading."""
     own, params = vla.state_dict(), dict(vla.named_parameters())
     lacks = sorted(set(own) - set(ck["model"]))
     extra = sorted(set(ck["model"]) - set(own))
-    if extra or any(not k.startswith("value.") for k in lacks):
-        raise SystemExit(f"--branch-from: the checkpoint is not this model's (lacks {[k for k in lacks if k[:6] != 'value.'][:3]}, "
+    if extra or any(not is_new(k) for k in lacks):
+        raise SystemExit(f"--branch-from: the checkpoint is not this model's (lacks {[k for k in lacks if not is_new(k)][:3]}, "
                          f"has {extra[:3]} on top)")
     wrong = [k for k, v in ck["model"].items() if v.shape != own[k].shape]
     if wrong:
         raise SystemExit(f"--branch-from: other shapes in the checkpoint: {wrong[:3]}")
     ck["model"] = {**{k: own[k] for k in lacks}, **ck["model"]}
     new = optimiser_names(vla, groups)
-    old = ck.get("opt_names") or {g: ns for g, ns in new.items() if g != "value"}
+    old = ck.get("opt_names") or {g: [n for n in ns if n != V.MARKERS_KEY] for g, ns in new.items() if g != "value"}
     place = {n: i for i, n in enumerate(n for ns in new.values() for n in ns)}
     pg, state, mapped = [], {}, {}
     if [g.get("name") for g in ck["opt"]["param_groups"]] != list(old) or \
@@ -734,7 +781,7 @@ def graft_value(ck, vla, groups):
             if st["exp_avg"].shape != params[n].shape or st["exp_avg_sq"].shape != params[n].shape:
                 raise SystemExit(f"--branch-from: the optimiser state of {n} has another shape")
             state[place[n]], mapped[n] = st, st["exp_avg"]
-        pg.append(dict(g, params=[place[n] for n in ns]))
+        pg.append(dict(g, params=[place[n] for n in new[g["name"]]]))
     if len(state) != len(ck["opt"]["state"]):
         raise SystemExit("--branch-from: some optimiser states belong to no parameter")
     for g in new:
@@ -751,7 +798,7 @@ def check_graft(path, vla, opt, mapped, frames, prompter, a, device, amp):
     loaded into a model without a value expert. Stops the run if either fails."""
     params = dict(vla.named_parameters())
     bad = [n for n, m in mapped.items() if not torch.equal(opt.state[params[n]]["exp_avg"], m.to(params[n].device))]
-    fresh = [n for n in params if n.startswith("value.") and params[n] in opt.state and len(opt.state[params[n]])]
+    fresh = [n for n in params if n not in mapped and is_new(n) and params[n] in opt.state and len(opt.state[params[n]])]
     ck = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     rng = torch.get_rng_state()                # build() seeds torch
     ref = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a))
@@ -892,6 +939,21 @@ def parse_args(argv=None):
     sg.add_argument("--branch-from", default=None,
                     help="start this new run from another run's full checkpoint (its ckpt/latest.pt): weights, optimiser, "
                          "step, data position, random states and EMAs; ignored once this run has its own checkpoint")
+    fg = ap.add_argument_group("fixes of 25 Dec 2026 (stage 2b; each is off by default, as v1 was trained)")
+    fg.add_argument("--still-pad", action="store_true",
+                    help="no arm motion past an episode's end, also in the FAST codes (loader.delta_chunk; the codes are built "
+                         "by fast_codes.py build --still-pad)")
+    fg.add_argument("--state-clip", type=float, default=1.0,
+                    help="bound of the normalised state (1 = the 1st to 99th percentile); the policy server reads it from the checkpoint")
+    fg.add_argument("--turn-share", type=float, default=0.0,
+                    help="share of the robot draws from episodes whose wrist turns by more than 45 degrees before the first grasp "
+                         "(0 = as recorded)")
+    fg.add_argument("--weight-decay", type=float, default=0.0,
+                    help="AdamW's decoupled decay, on the weight matrices of trained linear and convolution layers only")
+    sg.add_argument("--think-rows", action="store_true",
+                    help="<think> and </think> get word-table rows of their own, which train (vla.THINK_ROWS)")
+    sg.add_argument("--reason-done-last", action="store_true",
+                    help="only an episode's last task keyframe may say that the task is over (stage4.Reasoning)")
     sg.add_argument("--reasoning", default=None, help="the Bridge reasoning labels (a folder of parquet files)")
     sg.add_argument("--reason-share", type=float, default=0.225, help="share of the robot draws that carry labels")
     sg.add_argument("--reason-weight", type=float, default=0.8, help="weight of the reasoning text loss")
@@ -919,6 +981,14 @@ def parse_args(argv=None):
     a.tiny, a.branch_step = a.smoke, 0
     if (a.reasoning or a.value or a.branch_from) and a.stage != "2b":
         ap.error("--reasoning, --value and --branch-from belong to stage 2b")
+    if a.think_rows and (a.stage != "2b" or a.lm != "qwen3"):
+        ap.error("--think-rows belongs to stage 2b with --lm qwen3")
+    if (a.still_pad or a.state_clip != 1 or a.turn_share or a.weight_decay) and a.stage != "2b":
+        ap.error("--still-pad, --state-clip, --turn-share and --weight-decay belong to stage 2b")
+    if a.turn_share and a.overfit:
+        ap.error("--turn-share does not go with --overfit")
+    if a.reason_done_last and not a.reasoning:
+        ap.error("--reason-done-last needs --reasoning")
     if a.value and not a.value_soar:
         ap.error("--value needs --value-soar")
     if a.value and a.overfit:
@@ -966,7 +1036,7 @@ def build_model(a, device):
                 f"the pretrained {LM_NAMES[a.lm]} and SigLIP 2; a new projector")
         return V.build(a.lm, "2a", weights=stage_weights, tiny=a.tiny, seed=a.seed), what
     vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
-                  value=V.value_settings(a))
+                  value=V.value_settings(a), think_rows=a.think_rows)
     if a.video_debug_from:
         ck = torch.load(a.video_debug_from, map_location="cpu", weights_only=False, mmap=True)
         if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny or ck["args"]["stage"] != "2b":
@@ -1044,7 +1114,7 @@ def main(argv=None):
     branching = bool(a.branch_from) and not resume
     if resume or branching:
         vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
-                      value=V.value_settings(a))
+                      value=V.value_settings(a), think_rows=a.think_rows)
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
@@ -1063,6 +1133,11 @@ def main(argv=None):
     vla.to(device).train()
     sched = Schedule(a)
     groups, table = groups_of(vla)
+    frames_kw = dict(still_pad=a.still_pad, state_clip=a.state_clip)
+    decayed = decay_groups(vla, groups, table) if a.weight_decay else None
+    if decayed:
+        print(f"weight decay {a.weight_decay:g} on {sum(map(len, decayed.values())):,} of "
+              f"{sum(map(len, groups.values())):,} trained tensors", flush=True)
     opt = torch.optim.AdamW([dict(params=ps, lr=0.0, name=n) for n, ps in groups.items()], betas=(0.9, 0.95),
                             weight_decay=0.0, **({"fused": True} if device == "cuda" else {}))
     gen = torch.Generator().manual_seed(a.seed + 1)          # flow noise and times (CPU, so resumes match)
@@ -1081,6 +1156,7 @@ def main(argv=None):
             branch = dict(run_id=ck["args"]["run_id"], step=ck["step"], saved=ck.get("saved"))
             if branch["run_id"] == a.run_id or "opt" not in ck:
                 sys.exit("--branch-from needs another run's full checkpoint (ckpt/latest.pt), and a new --run-id")
+            fresh_rows = V.MARKERS_KEY not in ck["model"]
             mapped = graft_value(ck, vla, groups)
         a.branch_step = branch["step"] if branch else 0
         for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
@@ -1090,7 +1166,16 @@ def main(argv=None):
             was = ck["args"].get(k, {"recipe": "old", "video": False, "vit_head_text": False}.get(k, getattr(a, k)))
             if was != getattr(a, k):
                 sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
+        for k, off in FIXES.items():       # a branch may turn them on; a resumed run keeps them
+            if resume and ck["args"].get(k, off) != getattr(a, k):
+                sys.exit(f"the checkpoint was made with {k}={ck['args'].get(k, off)}, not {getattr(a, k)}; use a new --run-id")
         V.load_weights(vla, ck["model"])
+        if branching and a.think_rows and fresh_rows:
+            vla.lm.init_markers()          # from the loaded word table
+            V.check_markers(vla)
+            w = vla.lm.markers
+            print(f"own rows for {', '.join(V.THINK_ROWS)}: norms {[round(float(x), 3) for x in w.norm(dim=-1)]}, cosine to each "
+                  f"other {float(torch.nn.functional.cosine_similarity(w[0], w[1], dim=0)):.3f}", flush=True)
         ema_state = ck.get("eval_ema")
         set_trainable(vla, groups, table, sched, ck["step"])
         opt.load_state_dict(ck["opt"])
@@ -1118,6 +1203,8 @@ def main(argv=None):
             if branching:      # the new value expert starts its average from its own start
                 ema_state = dict(ema_state, shadow={**{n: t for n, t in ema.shadow.items() if n.startswith("value.")},
                                                     **ema_state["shadow"]})
+                if V.MARKERS_KEY in ema.shadow:        # and so do the new own rows
+                    ema_state["shadow"].setdefault(V.MARKERS_KEY, ema.shadow[V.MARKERS_KEY])
             ema.load_state_dict(ema_state)
         elif resume:
             print("note: the checkpoint has no evaluation EMA; it starts again from the current weights", flush=True)
@@ -1125,7 +1212,7 @@ def main(argv=None):
     expert = expert_ids(vla)
     value_params = {id(p) for p in vla.parts().get("value", [])}
     if branching:
-        check_graft(a.branch_from, vla, opt, mapped, BridgeFrames("val", root=a.data_root), prompter, a, device, amp)
+        check_graft(a.branch_from, vla, opt, mapped, BridgeFrames("val", root=a.data_root, **frames_kw), prompter, a, device, amp)
         del mapped
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
@@ -1139,7 +1226,7 @@ def main(argv=None):
         fast = FT.Fast(folder)
         fit_info = json.loads((folder / "fit.json").read_text())
         print(f"FAST: {folder.name}, round trip on validation chunks: {json.dumps(fit_info['check'])}", flush=True)
-        codes_dir = None if a.fast_codes == "none" else Path(a.fast_codes or FC.default_dir(paths, folder))
+        codes_dir = None if a.fast_codes == "none" else Path(a.fast_codes or FC.default_dir(paths, folder, a.still_pad))
     text_recs = ImageTextRecords("train", root=it_root, d7_glob=a.d7_glob or None)
     print(f"image-text records: {len(text_recs)} (Bridge boxes checked by a second detector: {text_recs.bridge_verified}; "
           f"extra D7 shards: {len(text_recs.d7_files)})", flush=True)
@@ -1165,8 +1252,8 @@ def main(argv=None):
     swap = None
     video_val_loader = None
     if a.stage == "2b":
-        train_frames = BridgeFrames("train", root=a.data_root)
-        val_frames = BridgeFrames("val", root=a.data_root)
+        train_frames = BridgeFrames("train", root=a.data_root, **frames_kw)
+        val_frames = BridgeFrames("val", root=a.data_root, **frames_kw)
         norm = train_frames.norm
         mean_raw = np.array(json.load(open(paths.store_meta / "stats.json"))["action"]["mean"], np.float32)
         pool = np.arange(len(train_frames)) if not a.overfit else np.array(fixed_subset(len(train_frames), a.overfit, a.seed))
@@ -1189,17 +1276,24 @@ def main(argv=None):
                       f"frames have one (the rest get the null vector); text dropout {a.vit_text_dropout:g} in training",
                       flush=True)
         train_codes = FC.load_checked(codes_dir, train_frames, fast, "train", seed=a.seed) if codes_dir else None
+        turns = train_frames.turns() if a.turn_share else None
+        if a.turn_share:
+            print(f"wrist turns above 45 degrees before the first grasp: {turns.mean():.1%} of the training frames, "
+                  f"{len(np.unique(train_frames.ep[turns])):,} episodes; they get {a.turn_share:.0%} of the robot draws", flush=True)
         # Numbered: each draw carries its number, which seeds its crop and colour jitter, so a resumed
         # run sees the same pictures.
-        reasoning = S4.Reasoning(a.reasoning, "train", a.seed) if a.reasoning else None
+        reasoning = S4.Reasoning(a.reasoning, "train", a.seed, a.reason_done_last) if a.reasoning else None
         if a.reasoning:
-            have, writes, gate = reasoning.set_share(train_frames, a.reason_share)
+            w = np.where(turns, a.turn_share / turns.mean(), (1 - a.turn_share) / (1 - turns.mean())) if a.turn_share else None
+            have, writes, gate = reasoning.set_share(train_frames, a.reason_share, w)
             print(f"reasoning: {len(reasoning.by):,} labelled training episodes; label rows {dict(reasoning.stats)}; {have:.1%} of "
-                  f"the training frames have labels ({writes:.1%} write text); {gate:.1%} of their draws pass, so "
+                  f"the {'drawn' if a.turn_share else 'training'} frames have labels ({writes:.1%} write text); {gate:.1%} of their draws pass, so "
                   f"{have * gate:.1%} of the robot draws carry them; text loss weight {a.reason_weight:g}", flush=True)
+        order = (TurnOrder(turns, a.turn_share, a.seed, step * a.batch) if a.turn_share else
+                 ResumableOrder(pool, a.seed, step * a.batch))
         robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache, codes=train_codes, augment=aug,
                                            text_dropout=a.vit_text_dropout, reasoning=reasoning, **text_kw),
-                              deal(Numbered(ResumableOrder(pool, a.seed, step * a.batch), step * a.batch), a.micro_batch), a.micro_batch,
+                              deal(Numbered(order, step * a.batch), a.micro_batch), a.micro_batch,
                               workers, device)
         print(f"robot frames: crop and colour jitter {'on' if aug else 'off'} in training, off in validation | FAST codes "
               f"{'precomputed' if train_codes is not None else 'encoded while loading'}", flush=True)
@@ -1217,7 +1311,7 @@ def main(argv=None):
                   flush=True)
         reason_val_loader = value_val_loader = None
         if a.reasoning:      # held-out keyframes, with the full text
-            rv = S4.Reasoning(a.reasoning, "val", a.seed)
+            rv = S4.Reasoning(a.reasoning, "val", a.seed, a.reason_done_last)
             kf = rv.keyframes(val_frames)
             kf = kf[np.array(fixed_subset(len(kf), min(a.val_reason_samples, len(kf)), a.seed + 5))]
             reason_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(val_frames, prompter, fast, codes=val_codes,
@@ -1243,7 +1337,7 @@ def main(argv=None):
             if not R.rank:
                 (out / "PRIVATE").write_text(S4.PRIVATE_NOTE)
         if a.video:      # the video checks: held-out frames of the cached validation episodes
-            vval = BridgeFrames("val", root=a.data_root, latents=True)
+            vval = BridgeFrames("val", root=a.data_root, latents=True, **frames_kw)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
             vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
             video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache,
@@ -1667,6 +1761,8 @@ def main(argv=None):
             if gn_exp is not None:
                 agg["gnorm_backbone"] = agg.get("gnorm_backbone", 0.0) + float(gn_back)
                 agg["gnorm_expert"] = agg.get("gnorm_expert", 0.0) + float(gn_exp)
+            if decayed:
+                decay_weights(decayed, {g["name"]: g["lr"] for g in opt.param_groups}, a.weight_decay)
             opt.step()
             if teacher is not None:      # an EMA with a warm-up, so the teacher follows a short run too
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))

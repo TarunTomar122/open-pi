@@ -111,15 +111,29 @@ def rotate(x, cos, sin):
     return x * cos + torch.cat((-x2, x1), dim=-1) * sin
 
 
+# Qwen3-1.7B-Base never trained the rows of <think> and </think>: both are copies of one row that 90
+# other tokens share, so the model cannot tell them apart, nor write them. build(think_rows=True)
+# gives the two rows of their own, which train. Off by default: v1 was trained without.
+THINK_ROWS = {"<think>": 151667, "</think>": 151668}
+QWEN_WORDS = 151_643             # Qwen3's ordinary tokens; the special ones come after them
+
+
 # ---------- The language model, with read access to each layer's keys and values ----------
 class LanguageModel(nn.Module):
     """A Hugging Face causal LM with forward hooks that hand out each layer's keys (after the key
     norm if there is one, before the rotation) and values, as [B, L, kv heads, head size]."""
 
-    def __init__(self, hf):
+    def __init__(self, hf, own_rows=()):
+        """own_rows: token ids that get rows of their own in place of the frozen word table's, for the
+        input and the output alike (THINK_ROWS). They are one small parameter outside hf, so they
+        train while the table stays frozen, and are saved and averaged like any other weight."""
         super().__init__()
         self.hf = hf
         c = hf.config
+        self.markers = None
+        if len(own_rows):
+            self.register_buffer("marker_ids", torch.tensor(list(own_rows), dtype=torch.long), persistent=False)
+            self.markers = nn.Parameter(torch.zeros(len(own_rows), c.hidden_size))
         self.n_layers, self.width = c.num_hidden_layers, c.hidden_size
         self.heads, self.kv_heads = c.num_attention_heads, c.num_key_value_heads
         self.head_dim = getattr(c, "head_dim", None) or c.hidden_size // c.num_attention_heads
@@ -151,7 +165,30 @@ class LanguageModel(nn.Module):
         return self.hf.model.embed_tokens.weight
 
     def embed(self, ids):
-        return self.hf.model.embed_tokens(ids)
+        emb = self.hf.model.embed_tokens(ids)
+        if self.markers is None:
+            return emb
+        hit = ids[..., None] == self.marker_ids
+        return torch.where(hit.any(-1, keepdim=True), self.markers[hit.int().argmax(-1)].to(emb.dtype), emb)
+
+    @torch.no_grad()
+    def init_markers(self, seed=0):
+        """Start each own row at the mean of the word table's ordinary rows (those before the first
+        special token) plus a seeded random offset of their spread, number by number: about the size of
+        a real row and unlike every other one. Its own random stream, so nothing else changes."""
+        if self.markers is None:
+            return
+        rows = self.word_table[:QWEN_WORDS].float()
+        z = torch.randn(self.markers.shape, generator=torch.Generator().manual_seed(seed)).to(rows.device)
+        self.markers.copy_(rows.mean(0) + rows.std(0) * z)
+
+    @torch.no_grad()
+    def rows(self):
+        """The word table as the model uses it, with the own rows in place."""
+        t = self.word_table.detach().float().clone()
+        if self.markers is not None:
+            t[self.marker_ids] = self.markers.detach().float()
+        return t
 
     def forward(self, embeds, attention_mask, position_ids, capture=False):
         """Returns the last layer's output after the final norm, and (if capture) a list of
@@ -193,7 +230,10 @@ class LanguageModel(nn.Module):
 
     def logits(self, h):
         """Word logits through the LM's own (tied, frozen) output head, with Granite's scaling."""
-        return self.hf.lm_head(h) / self.logits_scaling
+        out = self.hf.lm_head(h)
+        if self.markers is not None:
+            out = out.index_copy(-1, self.marker_ids, F.linear(h, self.markers.to(h.dtype)).to(out.dtype))
+        return out / self.logits_scaling
 
     def rope(self, ref, position_ids):
         return self.hf.model.rotary_emb(ref, position_ids)
@@ -535,12 +575,15 @@ class VLA(nn.Module):
 
     # -- parameter groups
     def parts(self) -> dict:
-        """Every parameter in exactly one group. word_table never trains."""
-        table = self.lm.word_table
+        """Every parameter in exactly one group. word_table never trains; markers (--think-rows) are the
+        rows that stand in for a few of its rows, and do."""
+        table, marks = self.lm.word_table, self.lm.markers
         d = dict(word_table=[table],
-                 lm=[p for p in self.lm.parameters() if p is not table],
+                 lm=[p for p in self.lm.parameters() if p is not table and p is not marks],
                  vision=list(self.vision.parameters()),
                  projector=list(self.projector.parameters()))
+        if marks is not None:
+            d["markers"] = [marks]
         if self.action_parts:
             d.update(state=list(self.state_lm.parameters()),
                      fast=list(self.fast_embed.parameters()) + list(self.fast_head.parameters()),
@@ -916,8 +959,9 @@ def configs(lm_key, tiny=False):
     return lm, vision
 
 
-def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, value=None):
-    """weights: "hub" (pretrained LM and vision encoder, strictly checked), or "random".
+def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, value=None, think_rows=False):
+    """think_rows: <think> and </think> get trainable rows of their own (THINK_ROWS; Qwen3 only).
+    weights: "hub" (pretrained LM and vision encoder, strictly checked), or "random".
     meta=True builds shapes only (to count parameters without memory or downloads).
     video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan).
     value: None, or the value expert's settings (value_settings; stage 4 of the plan)."""
@@ -947,7 +991,7 @@ def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=No
             hf = AutoModelForCausalLM.from_config(lm_cfg, dtype=torch.float32, attn_implementation="sdpa")
             vision = SiglipVisionModel._from_config(v_cfg, dtype=torch.float32, attn_implementation="sdpa")
         hf.config.use_cache = False
-        lm = LanguageModel(hf)
+        lm = LanguageModel(hf, THINK_ROWS.values() if think_rows else ())
         projector = MergeProjector(v_cfg.hidden_size, v_cfg.image_size // v_cfg.patch_size, lm.width)
         if tiny:
             ew, eh, emlp = 32, lm.heads, 64
@@ -965,6 +1009,7 @@ def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=No
         with torch.no_grad():
             lm.word_table.normal_(0, lm.logits_scaling / lm.width ** 0.5)
     vla.float()
+    lm.init_markers()
     vla.match_input_scale()
     assert lm.word_table.data_ptr() == hf.lm_head.weight.data_ptr(), "the word table and output head should be one tensor"
     return vla
@@ -981,6 +1026,18 @@ def fetch(lm_key):
 
 # Keys a checkpoint from before 21 Dec 2026 lacks: the ViT head's instruction parts.
 OPTIONAL_KEYS = ("vit_head.text_in.weight", "vit_head.text_in.bias", "vit_head.null_text")
+MARKERS_KEY = "lm.markers"       # only in a run with --think-rows
+
+
+def check_markers(vla, limit=0.999):
+    """Stops a run whose model cannot tell one of its own rows from another token's."""
+    if vla.lm.markers is None:
+        return
+    u = F.normalize(vla.lm.rows(), dim=-1)
+    for i in vla.lm.marker_ids.tolist():
+        near = int((u @ u[i] > limit).sum())
+        if near != 1:
+            raise SystemExit(f"token {i} has the same word vector as {near - 1} others")
 
 
 def load_weights(vla, state_dict) -> list:

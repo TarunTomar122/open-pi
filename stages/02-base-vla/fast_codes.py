@@ -60,13 +60,14 @@ sys.path.insert(1, str(REPO / "stages" / "00-set-the-table" / "data"))
 sys.path.insert(0, str(HERE))
 from common import Paths  # noqa: E402
 import fast_tokens as FT  # noqa: E402
+from loader import delta_chunk  # noqa: E402
 
 VERSION = 1
 SPLITS = ("train", "val")
 
 
-def default_dir(paths: Paths, tok_folder) -> Path:
-    return paths.root / "derived" / "fast_codes" / Path(tok_folder).name
+def default_dir(paths: Paths, tok_folder, still_pad=False) -> Path:
+    return paths.root / "derived" / "fast_codes" / (Path(tok_folder).name + ("-still" if still_pad else ""))
 
 
 def fingerprint(tok_folder, paths: Paths) -> str:
@@ -82,7 +83,7 @@ def fingerprint(tok_folder, paths: Paths) -> str:
 def chunk_at(frames, i: int) -> np.ndarray:
     """Row i's normalised chunk, computed as BridgeFrames.__getitem__ does (without reading the image)."""
     s, L, j = int(frames.row_start[i]), int(frames.row_len[i]), int(frames.frame[i])
-    actions = frames.action[s + np.minimum(np.arange(j, j + frames.chunk_len), L - 1)]
+    actions = delta_chunk(frames.action, s, L, j, frames.chunk_len, frames.still_pad)
     if frames.normalise:
         actions = frames.norm.action(actions)
     return actions.astype(np.float32)
@@ -118,6 +119,9 @@ def load(folder, frames, fast, split, quiet=False):
     info = json.loads(meta.read_text())
     if info.get("version") != VERSION or info.get("fingerprint") != fingerprint(fast.folder, frames.paths):
         say(f"the {split} codes in {folder.name} were made with another tokenizer or other statistics")
+        return None
+    if bool(info.get("still_pad")) != bool(frames.still_pad):
+        say(f"the {split} codes in {folder.name} pad past an episode's end in the other way")
         return None
     t = pq.read_table(table)
     codes = t["codes"].combine_chunks()
@@ -156,12 +160,12 @@ def load_checked(folder, frames, fast, split, n=256, seed=0, quiet=False):
 _W = {}
 
 
-def _init(folder, action, row_start, row_len, frame, chunk_len, norm):
+def _init(folder, action, row_start, row_len, frame, chunk_len, norm, still_pad):
     class _F:            # the fields chunk_at reads
         pass
     f = _F()
     f.action, f.row_start, f.row_len, f.frame, f.chunk_len = action, row_start, row_len, frame, chunk_len
-    f.normalise, f.norm = norm is not None, norm
+    f.normalise, f.norm, f.still_pad = norm is not None, norm, still_pad
     _W.update(frames=f, fast=FT.Fast(folder))
 
 
@@ -171,15 +175,15 @@ def _encode(span):
     return [fast.encode(chunk_at(f, i)) for i in range(a, b)]
 
 
-def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000) -> Path:
+def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000, still_pad=False) -> Path:
     from loader import BridgeFrames
-    out = Path(out or default_dir(paths, tok_folder))
+    out = Path(out or default_dir(paths, tok_folder, still_pad))
     out.mkdir(parents=True, exist_ok=True)
-    frames = BridgeFrames(split, root=paths.root)
+    frames = BridgeFrames(split, root=paths.root, still_pad=still_pad)
     N = len(frames)
     t0 = time.time()
     spans = [(a, min(a + block, N)) for a in range(0, N, block)]
-    args = (str(tok_folder), frames.action, frames.row_start, frames.row_len, frames.frame, frames.chunk_len, frames.norm)
+    args = (str(tok_folder), frames.action, frames.row_start, frames.row_len, frames.frame, frames.chunk_len, frames.norm, still_pad)
     codes = []
     if workers > 1:
         from concurrent.futures import ProcessPoolExecutor
@@ -202,7 +206,7 @@ def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000) ->
     pq.write_table(table, tmp, compression="zstd")
     os.replace(tmp, out / f"{split}.parquet")
     fit = json.loads((Path(tok_folder) / "fit.json").read_text())
-    info = dict(version=VERSION, split=split, tokenizer=Path(tok_folder).name, scale=fit.get("scale"), vocab=FT.VOCAB,
+    info = dict(version=VERSION, split=split, still_pad=bool(still_pad), tokenizer=Path(tok_folder).name, scale=fit.get("scale"), vocab=FT.VOCAB,
                 fingerprint=fingerprint(tok_folder, paths), frames=int(N), episodes=int(len(np.unique(frames.ep))),
                 codes_mean=round(float(lens.mean()), 3) if N else None, codes_max=int(lens.max()) if N else None,
                 share_over_32=round(float(np.mean(lens > FT.MAX_CODES)), 5) if N else None,
@@ -211,10 +215,10 @@ def build(paths: Paths, tok_folder, split, out=None, workers=0, block=20_000) ->
     return out
 
 
-def check(paths: Paths, tok_folder, split, folder=None, n=2000, seed=0) -> dict:
+def check(paths: Paths, tok_folder, split, folder=None, n=2000, seed=0, still_pad=False) -> dict:
     from loader import BridgeFrames
-    folder = Path(folder or default_dir(paths, tok_folder))
-    frames = BridgeFrames(split, root=paths.root)
+    folder = Path(folder or default_dir(paths, tok_folder, still_pad))
+    frames = BridgeFrames(split, root=paths.root, still_pad=still_pad)
     fast = FT.Fast(tok_folder)
     codes = load(folder, frames, fast, split)
     if codes is None:
@@ -233,6 +237,7 @@ def main():
     ap.add_argument("--split", choices=SPLITS, action="append", help="default: train and val")
     ap.add_argument("--out", default=None, help="default derived/fast_codes/<tokenizer folder>")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    ap.add_argument("--still-pad", action="store_true", help="no arm motion past an episode's end (train.py --still-pad)")
     ap.add_argument("--check-rows", type=int, default=2000)
     args = ap.parse_args()
     paths = Paths(args.data_root)
@@ -241,9 +246,9 @@ def main():
         raise SystemExit(f"no fitted FAST tokenizer in {tok.name}; run fast_tokens.py fit first")
     for split in args.split or SPLITS:
         if args.what == "build":
-            folder = build(paths, tok, split, args.out, args.workers)
+            folder = build(paths, tok, split, args.out, args.workers, still_pad=args.still_pad)
             print(json.dumps(json.loads((folder / f"{split}.json").read_text())), flush=True)
-        print(json.dumps(check(paths, tok, split, args.out, args.check_rows)), flush=True)
+        print(json.dumps(check(paths, tok, split, args.out, args.check_rows, still_pad=args.still_pad)), flush=True)
 
 
 if __name__ == "__main__":

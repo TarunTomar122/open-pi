@@ -99,6 +99,13 @@ def split_memory(text):
     return event, plan, [l for l in rest if l != event]
 
 
+def foreign_words(r):
+    """Does the subtask name an object that only the chain's other steps use? (as CleanRow)"""
+    own = " ".join([r["instruction"] or "", r["own_step"]]).lower()
+    others = " ".join(r["other_steps"]).lower()
+    return any(w.search(others) and not w.search(own) and w.search((r["subtask"] or "").lower()) for w in map(_word, r["objects"] or []))
+
+
 class CleanRow:
     """Cuts a label row down to its own episode. The labels were written for chains of up to four
     recordings: the plan has one step per recording, and the memory runs through all of them. A robot
@@ -165,6 +172,60 @@ class CleanRow:
         return out
 
 
+# ---- Claims that the task is over (--reason-done-last)
+_THING = (r"(?:tasks?|goal(?!:| position| area| spot| location| pose)|instructions?|job|objective|episode|mission|operation|"
+          r"plan|work|steps?|placement|everything)")
+_OVER = r"(?:completed?|completion|done|finished|achieved|accomplished|fulfilled|satisfied|reached|met|over)"
+_NOT_YET = re.compile(r"\b(?:not|never|nearly|almost|until|before|once|when|if|yet|incomplete|partially|half|will|"
+                      r"to (?:be )?(?:complete|finish|achieve|accomplish)\w*)\b|n't\b", re.I)
+_CLAIM = re.compile(rf"\b{_THING}\b[^.;!?]{{0,60}}?\b{_OVER}\b|\b(?:completed|finished|accomplished|achieved) (?:the |this |every |all )?{_THING}\b|"
+                    r"\b(?:no|nothing|without)\b[^.;!?]{0,20}\b(?:further|more|additional|else|left|remaining|other)\b[^.;!?]{0,30}"
+                    r"\b(?:actions?|movements?|motions?|moves?|steps?|needed|required|do|manipulation|adjustments?)\b|"
+                    r"\bno (?:actions?|movements?|motions?)\b", re.I)
+_OVER_WORD = re.compile(rf"\b{_OVER}\b", re.I)
+_STOP = re.compile(r"(?:goal: ?)?(?:then )?(?:come to a |fully |now )?(?:stop|halt|hold|remain|stay|keep|rest|wait|idle|pause|maintain|cease)(?:ping|ing|s)?"
+                   r"(?: (?:all|any|the|and|in|at|a|current|this|its|motion|moving|movement|action|position|pose|still|steady|"
+                   r"stationary|place|here|there|idle|hold|stop|wait|rest|remain|briefly|completely))*[.;!]?", re.I)
+_SPLIT = re.compile(r",\s+(?!\d)(?:(?:and|so|thus|meaning|indicating|confirming)\s+)?|\s+(?:and|so|meaning|indicating|confirming)\s+(?=(?:that )?(?:the |this |every |each |all |no |"
+                    rf"my )?(?:[a-z]+ )?(?:{_THING}|further|action)\b)", re.I)
+_OVER_SUBTASK = re.compile(r"(?:done|stop|finish|complete|idle|wait|hold|remain|stay|rest|none|no |end\b|task\b).*", re.I)
+
+
+def claims_over(s, seen_done=False):
+    """Does this sentence or clause say that the task is over, or that the arm stops for good? "Stop, then
+    close the gripper" and "the grasp is complete" do not. seen_done: the label already ticks the step off,
+    so every "complete" in it is about the task."""
+    s = s.strip()
+    if _STOP.fullmatch(s):
+        return True
+    return not _NOT_YET.search(s) and bool(_CLAIM.search(s) or (seen_done and _OVER_WORD.search(s)))
+
+
+def strip_claims(text, seen_done=False):
+    """The text without its claims_over sentences; of a sentence with one, the other clauses stay."""
+    keep = []
+    for s in SENTENCE.split(text or ""):
+        if claims_over(s, seen_done):
+            parts = [c for c in _SPLIT.split(s) if c]
+            s = ", ".join(c.rstrip(" .;!") for c in parts if not claims_over(c, seen_done)) if len(parts) > 1 else ""
+            if len(s.split()) < 3 or claims_over(s, seen_done):
+                continue
+            s = s[0].upper() + s[1:] + "."
+        keep.append(s)
+    return " ".join(keep)
+
+
+def open_step(memory, last_event):
+    """A memory with this episode's step not done, and its event line without a claim (an event that was
+    nothing else becomes last_event). None if no event is left."""
+    event, plan, objects = split_memory(memory)
+    event = strip_claims(event, any(l.startswith("[x] ") for l in plan)) or last_event
+    if not event:
+        return None
+    return "\n".join(["<memory>", event, "<plan>", *["[ ] " + l[4:] for l in plan], "</plan>",
+                      *[l for l in objects if not claims_over(l)], "</memory>"])
+
+
 def step_done(memory):
     return any(l.startswith("[x] ") for l in (memory or "").split("\n"))
 
@@ -180,7 +241,12 @@ class Reasoning:
     COLS = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
             "latest_subtask", "split", "chain_id", "chain_len", "position", "instruction", "objects"]
 
-    def __init__(self, path, split="train", seed=0):
+    def __init__(self, path, split="train", seed=0, done_last=False):
+        """done_last: only an episode's last task keyframe may say that the task is over. The labels tick the
+        step off as soon as the object is in place, a keyframe or more before the end in 58% of the episodes,
+        and a policy that reads "done" that early stops too soon. So every earlier label loses its claims
+        (strip_claims): its step is open again, a subtask "done" becomes the last real one, and the memory
+        read in never says done. The last keyframe keeps its label as it is. Without done_last nothing changes."""
         import pyarrow.compute as pc
         import pyarrow.parquet as pq
         path = Path(path)
@@ -196,15 +262,23 @@ class Reasoning:
                 raw.setdefault(int(r["episode_index"]), []).append(r)
                 if r["is_task"] and r["chain_id"] not in steps:
                     steps[r["chain_id"]] = [l[4:] for l in split_memory(r["memory_out"])[1]]
-        cleaner, self.by = CleanRow(), {}
+        cleaner, self.by, self.done_last = CleanRow(), {}, done_last
         for ep, rows in raw.items():
             rows.sort(key=lambda r: r["frame"])
             out, was_done, seen_task = [], False, False
-            for r in rows:
+            end = max((i for i, r in enumerate(rows) if r["is_task"]), default=-1)      # the last task keyframe
+            subtask = event = None            # the latest ones that do not claim the end
+            for i, r in enumerate(rows):
                 plan, pos = steps.get(r["chain_id"], []), int(r["position"])
                 r["own_step"] = plan[pos] if pos < len(plan) else ""
                 r["other_steps"] = plan[:pos] + plan[pos + 1:]
-                got = cleaner.clean(r, r["is_task"] and not seen_task, was_done)
+                got = cleaner.clean(r, r["is_task"] and not seen_task, was_done and not done_last)
+                if done_last and isinstance(got, dict):
+                    if r["is_task"] and got["subtask"] == "done" and i < end and not _OVER_SUBTASK.fullmatch(r["subtask"] or "done"):
+                        got["subtask"] = r["subtask"] if not foreign_words(r) else "done"
+                    got = self.early(got, i == end, i < end, subtask, event)
+                    if isinstance(got, dict) and got["is_task"] and i < end:
+                        subtask, event = got["subtask"], split_memory(got["memory_out"])[0]
                 if isinstance(got, dict) and not got["is_task"] and not (out and out[-1][1] is not None):
                     got = "after a dropped one"          # its memory and subtask are gone
                 if r["is_task"]:
@@ -224,6 +298,34 @@ class Reasoning:
                 self.by[ep] = out
         if not self.by:
             raise SystemExit(f"--reasoning: no {want} rows under {path.name}")
+
+    def early(self, r, last, before, subtask, event):
+        """A cleaned row for done_last. last: the episode's last task keyframe; before: one before it."""
+        r = dict(r)
+        if r["is_task"] and split_memory(r["memory_in"])[1]:      # what it reads was written earlier
+            was = r["memory_in"]
+            r["memory_in"] = open_step(was, event)
+            if r["memory_in"] is None:
+                return "only a claim"
+            self.stats["claims: memory read in"] += r["memory_in"] != was
+        if not before:
+            self.stats["last keyframes that say done"] += last and r["subtask"] == "done"
+            return r
+        over = r["is_task"] and (step_done(r["memory_out"]) or r["subtask"] == "done")
+        old, r["motion"] = r["motion"], strip_claims(r["motion"], over)
+        self.stats["claims: motion"] += r["motion"] != old
+        if not r["motion"] or ("Goal:" in old and "Goal:" not in r["motion"]):
+            return "only a claim"
+        if not r["is_task"]:
+            return r
+        self.stats["early done keyframes"] += over
+        for k, new in (("think", strip_claims(r["think"], over)), ("memory_out", open_step(r["memory_out"], event)),
+                       ("subtask", subtask if _OVER_SUBTASK.fullmatch(r["subtask"] or "done") else r["subtask"])):
+            if not new:
+                return "only a claim"
+            self.stats[f"claims: {k}"] += new != r[k]
+            r[k] = new
+        return r
 
     def __contains__(self, ep):
         return int(ep) in self.by
@@ -248,13 +350,13 @@ class Reasoning:
         """The rows of a BridgeFrames that are keyframes (they write text)."""
         return np.flatnonzero(self.labelled(frames) == 2)
 
-    def set_share(self, frames, share):
+    def set_share(self, frames, share, weights=None):
         """Let labels through on so many of the labelled draws that `share` of all robot draws carry them.
-        Returns (the part of the frames with labels, the part with written text, the gate)."""
+        weights: how often each row is drawn, if not all alike. Returns (the part of the drawn frames with labels, the part with written text, the gate)."""
         lab = self.labelled(frames)
-        have = float((lab > 0).mean())
+        have = float(np.average(lab > 0, weights=weights))
         self.gate = min(1.0, share / have) if have else 1.0
-        return have, float((lab == 2).mean()), self.gate
+        return have, float(np.average(lab == 2, weights=weights)), self.gate
 
     def at(self, ep, j):
         """The labels at frame j: its own keyframe ("task" or "motion"), else the latest one as "context"."""

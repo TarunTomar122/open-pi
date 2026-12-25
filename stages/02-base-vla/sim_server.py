@@ -114,7 +114,7 @@ def load_model(args):
     # Built as gate.load_checkpoint_model does, with the video parts of a stage-3 run (not used at
     # run time, but the weights load strictly); kept on the CPU until the precision is chosen.
     vla = V.build(a["lm"], "2b", weights="random", tiny=a["tiny"], video=getattr(V, "video_settings", video_settings)(a),
-                  value=V.value_settings(a))
+                  value=V.value_settings(a), think_rows=a.get("think_rows", False))
     V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
     which = "raw"
     if getattr(args, "ema", False):
@@ -133,7 +133,8 @@ def load_model(args):
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name == "ckpt" else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
-                     video=bool(a.get("video")), value=bool(a.get("value")), weights=which)
+                     video=bool(a.get("video")), value=bool(a.get("value")), weights=which,
+                     state_clip=float(a.get("state_clip", 1.0)))
 
 
 class Policy:
@@ -158,7 +159,7 @@ class Policy:
         stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
         if not stats_file.exists():
             raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")
-        self.norm = Normaliser(json.loads(stats_file.read_text()))
+        self.norm = Normaliser(json.loads(stats_file.read_text()), self.info.get("state_clip", 1.0))
         self.info.update(params=sum(p.numel() for p in self.vla.parameters()), precision=prec,
                          flow_steps=self.flow_steps, stats_sha256=hashlib.sha256(stats_file.read_bytes()).hexdigest(),
                          device=card_label(self.device), torch=torch.__version__,

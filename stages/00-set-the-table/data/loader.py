@@ -8,7 +8,8 @@ What one sample is (docs/data.md, P9 and section 5): for frame j of an episode o
   image        the camera frame j, uint8, 256 x 256 x 3
   state        the 7 state numbers at frame j (the padding number is dropped)
   actions      the 8-action chunk action[j : j + 8]. Past the episode's end the last action is
-               repeated, and action_mask is False there
+               repeated (with still_pad=True the arm stands still there: delta_chunk), and action_mask
+               is False
   instruction  the normalised task sentence, and text_row, its row in the stage-1 text
                embedding cache (-1 if the cache is not built)
   subtask      the label of P7 at this frame ("" if none) and its source: steer, ecot or none
@@ -17,8 +18,8 @@ What one sample is (docs/data.md, P9 and section 5): for frame j of an episode o
                (latents.LatentCache), float16, 2 x 16 x 32 x 32. latents=True also limits the
                samples to the episodes in the cache, the stage-3 subset.
 With normalise=True the first 6 numbers of the state and of each action are mapped from their
-1st-99th percentile range to -1 ... 1 and clipped (docs/data.md, P6); the gripper numbers are
-left as they are.
+1st-99th percentile range to -1 ... 1 and clipped (docs/data.md, P6; the state at state_clip, 1 by
+default); the gripper numbers are left as they are.
 """
 from __future__ import annotations
 
@@ -69,9 +70,11 @@ def load_stats(paths: Paths) -> dict:
 
 class Normaliser:
     """Maps actions and states to -1 ... 1 (first 6 numbers only), from stats.json. A class rather
-    than closures so that it can be sent to DataLoader worker processes."""
+    than closures so that it can be sent to DataLoader worker processes. state_clip: the bound of the
+    normalised state; training and evaluation must use the same one (train.py --state-clip)."""
 
-    def __init__(self, stats: dict):
+    def __init__(self, stats: dict, state_clip: float = 1.0):
+        self.state_clip = float(state_clip)
         self.a_lo = np.array(stats["action"]["p01"][:6], np.float32)
         self.a_hi = np.array(stats["action"]["p99"][:6], np.float32)
         self.s_lo = np.array(stats["state"]["p01"][:6], np.float32)
@@ -84,7 +87,8 @@ class Normaliser:
 
     def state7(self, s7):   # s7: the 7-number state (padding already dropped)
         s7 = np.array(s7, np.float32, copy=True)
-        s7[..., :6] = np.clip(2 * (s7[..., :6] - self.s_lo) / (self.s_hi - self.s_lo) - 1, -1, 1)
+        s7[..., :6] = np.clip(2 * (s7[..., :6] - self.s_lo) / (self.s_hi - self.s_lo) - 1,
+                              -self.state_clip, self.state_clip)
         return s7
 
     def action_inverse(self, a):
@@ -102,6 +106,18 @@ def fixed_list_to_numpy(col: pa.ChunkedArray, width: int) -> np.ndarray:
     return arr.values.to_numpy(zero_copy_only=False).reshape(-1, width)
 
 
+def delta_chunk(action, start: int, length: int, j: int, steps: int, still: bool) -> np.ndarray:
+    """Rows j ... j + steps - 1 of an episode (`length` rows from `start`), in the dataset's units. Past the
+    end the last action is repeated; with still the arm deltas are 0 there (no motion) and the gripper keeps
+    its last command. Repeating the last delta goes on moving the arm, and the FAST codes, which have no
+    step mask, teach that motion."""
+    idx = np.arange(j, j + steps)
+    a = action[start + np.minimum(idx, length - 1)]          # a copy (fancy indexing)
+    if still:
+        a[idx >= length, :6] = 0
+    return a
+
+
 class BridgeFrames:
     """Every frame of the chosen episodes, as one flat list of samples.
 
@@ -109,10 +125,13 @@ class BridgeFrames:
     episodes: "instruction" (the stage 1-4 set: teleoperated, with an instruction), or "all"
     latents:  True for stage 3: only the episodes of the P8 latent cache, and each sample carries
               future_latents
+    still_pad: no arm motion past an episode's end (delta_chunk); state_clip: see Normaliser
     """
 
     def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
-                 normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False):
+                 normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False,
+                 still_pad: bool = False, state_clip: float = 1.0):
+        self.still_pad = still_pad
         self.paths = paths = Paths(root)
         self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
         et = pq.read_table(paths.store_meta / "episode_table.parquet")
@@ -178,16 +197,28 @@ class BridgeFrames:
             self.text_row = dict(zip(tt["instruction"].to_pylist(), tt["row"].to_pylist()))
 
         self.store = FrameStore(paths)
-        self.norm = Normaliser(load_stats(paths)) if normalise else None
+        self.norm = Normaliser(load_stats(paths), state_clip) if normalise else None
 
     def __len__(self):
         return len(self.ep)
+
+    def turns(self, degrees: float = 45.0) -> np.ndarray:
+        """Per row: is it in an episode whose wrist (yaw) is turned by more than `degrees`, against the first
+        frame, when the gripper first closes?"""
+        out = np.zeros(len(self.ep), bool)
+        for s in np.unique(self.row_start):
+            e = s + self.row_len[s]
+            shut = np.flatnonzero(self.action[s:e, 6] < 0.5)
+            if len(shut):
+                d = self.state[s + shut[0], 5] - self.state[s, 5]
+                out[s:e] = abs((d + np.pi) % (2 * np.pi) - np.pi) > np.deg2rad(degrees)
+        return out
 
     def __getitem__(self, i: int) -> dict:
         s, L, j = int(self.row_start[i]), int(self.row_len[i]), int(self.frame[i])
         idx = np.arange(j, j + self.chunk_len)
         mask = idx < L
-        actions = self.action[s + np.minimum(idx, L - 1)]       # past the end: the last action, repeated
+        actions = delta_chunk(self.action, s, L, j, self.chunk_len, self.still_pad)
         state7 = self.state[i, STATE_KEEP]
         if self.normalise:
             actions, state7 = self.norm.action(actions), self.norm.state7(state7)
