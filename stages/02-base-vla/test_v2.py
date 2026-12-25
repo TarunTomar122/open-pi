@@ -4224,6 +4224,18 @@ def test_weight_decay():
     return dict(decayed=len(on), not_decayed=len(off))
 
 
+def test_new_warmup():
+    """Run v2's 2b warms its new parts up over 300 steps, linearly to their full rate; v1's 2b does not, 2a keeps its 50."""
+    import train as T
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--steps", "750000"])
+    s = T.Schedule(a)
+    assert a.new_warmup == 300 and abs(s.lr("new", 0) - a.lr_new / 300) < 1e-12 and abs(s.lr("new", 149) - a.lr_new / 2) < 1e-12
+    assert s.lr("new", 298) < s.lr("new", 299) == s.lr("new", 5000) == a.lr_new
+    assert s.lr("lm", 199) == 0 and s.lr("lm", 499) == a.lr_lm                 # the LM's own schedule is as before
+    assert T.parse_args(["--stage", "2b"]).new_warmup == 0 and T.parse_args(["--stage", "2a", "--recipe", "v2"]).new_warmup == 50
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2", "--new-warmup", "0"]).new_warmup == 0
+
+
 def test_turn_boost():
     """--turn-boost: the chunks with a large wrist turn are found (a hand's orientation, also across +-180 degrees; an SO-100's
     wrist-roll joint), are drawn N times as often as the others of their source, and every source keeps its share; TD
@@ -4483,7 +4495,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_new_warmup, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
