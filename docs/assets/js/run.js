@@ -128,7 +128,7 @@
   }
 
   function loadPage() {
-    return get("progress.json").then(function (r) { return r.json(); }).then(function (d) {
+    return get("progress.json?t=" + Date.now()).then(function (r) { return r.json(); }).then(function (d) {
       var rp = d.run_page;
       if (!rp) throw new Error("no run_page in progress.json");
       renderNow(rp.now); renderBest(rp); renderTable(rp); renderNext(rp.next);
