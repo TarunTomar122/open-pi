@@ -151,7 +151,10 @@ def score(rows: list[dict]) -> dict:
 
 
 @torch.no_grad()
-def predict(vla, p, s, raws, dev, amp, steps, seed, batch):
+def predict(vla, p, s, raws, dev, amp, steps, seed, batch, samples=1):
+    """One sampled chunk per frame, or the average of several (another noise each)."""
+    if samples > 1:
+        return np.mean([predict(vla, p, s, raws, dev, amp, steps, seed + 1_000_003 * k, batch) for k in range(samples)], 0)
     out = []
     g = torch.Generator().manual_seed(seed)
     D = int(s.get("act_dim", V.ACT_DIM))
@@ -168,7 +171,7 @@ def predict(vla, p, s, raws, dev, amp, steps, seed, batch):
     return np.concatenate(out)
 
 
-def evaluate(vla, p, s, splits: dict, units: dict, mean, dev, amp, per_group=64, swaps=256, steps=10, seed=0, batch=64) -> dict:
+def evaluate(vla, p, s, splits: dict, units: dict, mean, dev, amp, per_group=64, swaps=256, steps=10, seed=0, batch=64, samples=1) -> dict:
     vla.eval()
     out = {}
     for name, srcs in splits.items():
@@ -176,7 +179,7 @@ def evaluate(vla, p, s, splits: dict, units: dict, mean, dev, amp, per_group=64,
         rows, buf = [], []
 
         def flush():
-            for r, x in zip(rows[len(rows) - len(buf):], predict(vla, p, s, buf, dev, amp, steps, seed + len(rows), batch)):
+            for r, x in zip(rows[len(rows) - len(buf):], predict(vla, p, s, buf, dev, amp, steps, seed + len(rows), batch, samples)):
                 f, i = r.pop("at")
                 r["raw_pred"] = f.norm_of[int(f.ep[i])].action_inverse(x, f.state[i])
                 r["pred"] = joint_norm(f, i).action(r["raw_pred"], f.state[i])
@@ -250,6 +253,8 @@ def main():
     ap.add_argument("--steps", type=int, default=10)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--samples", type=int, default=1, help="score the average of this many sampled chunks (one sample carries its own "
+                    "noise into the error, which hold still does not)")
     a = ap.parse_args()
     t0 = time.time()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -285,8 +290,8 @@ def main():
     units.update({"armnetbench": "native"})
     mean = mean_chunk([x.f for x in load("train")], 20_000, a.seed)
     r = evaluate(vla, prompter, s, dict(heldout=load("val"), seen=load("val_seen")), units, mean, dev, amp, a.per_group,
-                 a.swaps, a.steps, a.seed, a.batch)
-    r.update(ckpt=Path(a.ckpt).name, run_id=args.get("run_id"), step=int(ck["step"]), weights="raw" if a.raw or not ck.get("ema") else "EMA",
+                 a.swaps, a.steps, a.seed, a.batch, a.samples)
+    r.update(samples=a.samples, ckpt=Path(a.ckpt).name, run_id=args.get("run_id"), step=int(ck["step"]), weights="raw" if a.raw or not ck.get("ema") else "EMA",
              minutes=round((time.time() - t0) / 60, 1))
     Path(a.out).write_text(json.dumps(r, indent=1) + "\n")
     print(show(r) + f"\nwrote {a.out} ({r['minutes']} min)", flush=True)
