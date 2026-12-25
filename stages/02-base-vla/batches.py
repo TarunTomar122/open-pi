@@ -25,6 +25,8 @@ Every function here works on numpy and lists. collate() makes the tensors.
 """
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -160,6 +162,8 @@ def collate(samples):
     if "latents" in samples[0]:
         out["latents"] = torch.from_numpy(np.stack([s["latents"] for s in samples]))
         out["has_video"] = torch.tensor([s["has_video"] for s in samples])
+    if any("substituted" in s for s in samples):      # read_or_replace: samples in the place of unreadable ones
+        out["substituted"] = sum(bool(s.get("substituted")) for s in samples)
     return out
 
 
@@ -343,6 +347,31 @@ class RobotSamples(Dataset):
         return ex
 
 
+READ_TRIES, SUBSTITUTES = 2, 8      # reads of one sample, then other samples tried in its place
+
+
+def read_or_replace(read, i, other, key):
+    """(index, read(index)): sample i, or, if it cannot be read or decoded twice in a row, the sample other(generator)
+    names, chosen by key (the draw, so a resumed run takes the same one), with a line in the log. Only OSError counts
+    (a failed or short read, a file that is gone, PIL's decoding errors): anything else is a bug and stops the run, and
+    so do SUBSTITUTES replacements in a row that cannot be read. train.py counts the replacements over all GPUs and
+    stops above --max-bad-samples."""
+    g, j, err = None, i, None
+    for _ in range(1 + SUBSTITUTES):
+        for _ in range(READ_TRIES):
+            try:
+                x = read(j)
+                if j != i:
+                    print(f"WARNING sample {i} (draw {key[-1]}) could not be read ({type(err).__name__}: {err}); sample {j} "
+                          f"of {x.get('source', 'the same source')} takes its place", file=sys.stderr, flush=True)
+                return j, x
+            except OSError as e:
+                err = err or e
+        g = np.random.default_rng((*key[:-1], 83, key[-1])) if g is None else g
+        j = int(other(g))
+    raise RuntimeError(f"sample {i} and {SUBSTITUTES} others in its place cannot be read: is the store whole?") from err
+
+
 class TextSamples(Dataset):
     """ImageTextRecords as image-text examples. A key is (record, draw number); the draw number
     seeds the turn order, so a resumed run sees the same sequences."""
@@ -355,10 +384,14 @@ class TextSamples(Dataset):
 
     def __getitem__(self, key):
         i, draw = (key if isinstance(key, tuple) else (key, 0))
-        r = self.records[int(i)]
+        asked = int(i)
+        i, r = read_or_replace(self.records.__getitem__, asked, lambda g: g.integers(len(self.records)),
+                               (self.seed, int(draw) if isinstance(key, tuple) else asked))
         rng = np.random.default_rng((self.seed, int(draw))) if self.shuffle else None
         ex = text_example(self.p, r["turns"], self.max_len, rng)
         ex.update(image=r["image"], index=int(i), pad_id=self.p.pad_id)
+        if i != asked:
+            ex["substituted"] = True
         return ex
 
 

@@ -54,6 +54,9 @@ def relaunch(gpus, script, argv):
     cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1",
            f"--nproc_per_node={gpus}", str(script),
            *map(str, argv)]
+    # On SIGTERM torch.distributed.run gives the processes 30 s before it kills them; a sharded save of the 4B
+    # run takes about 42 s, so a stop from outside would lose it.
+    os.environ.setdefault("TORCH_ELASTIC_SHUTDOWN_TIMEOUT", "300")
     sys.stdout.flush()
     os.execv(sys.executable, cmd)
 
@@ -446,8 +449,14 @@ def repair(folder: Path):
     shutil.rmtree(old, ignore_errors=True)
 
 
-def save(folder: Path, dist, rank_state, meta):
-    """One file per rank and meta.pt (written last), into folder.tmp, which then replaces folder."""
+def older(folder: Path):
+    """The older checkpoints beside folder (<folder>-step<step>), oldest first."""
+    return sorted(p for p in folder.parent.glob(f"{folder.name}-step*") if p.is_dir())
+
+
+def save(folder: Path, dist, rank_state, meta, keep=1):
+    """One file per rank and meta.pt (written last), into folder.tmp, which then replaces folder. keep > 1: the
+    keep - 1 checkpoints before it stay beside it as <folder>-step<step>; to go back to one, rename it to folder."""
     tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
     if dist.main:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -461,7 +470,15 @@ def save(folder: Path, dist, rank_state, meta):
         if folder.exists():
             folder.rename(old)
         tmp.rename(folder)
+        if keep > 1 and (old / "meta.pt").exists():
+            was = torch.load(old / "meta.pt", map_location="cpu", weights_only=False)["step"]
+            if was != meta["step"]:                   # the last save of a run may repeat the one before it
+                aside = folder.with_name(f"{folder.name}-step{was:07d}")
+                shutil.rmtree(aside, ignore_errors=True)
+                old.rename(aside)
         shutil.rmtree(old, ignore_errors=True)
+        for p in older(folder)[: -(keep - 1) or None]:
+            shutil.rmtree(p, ignore_errors=True)
     dist.barrier()
 
 

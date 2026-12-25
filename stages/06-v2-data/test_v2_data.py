@@ -623,8 +623,8 @@ def test_regroup():
 
 def test_mix_drift():
     """The launch guard: the approved mix passes in both phases, with reasoning views counted in their source; a source
-    above 1.5 times or a group above 1.25 times its share stops the run unless it is allowed; a missing source that
-    leaves the others under the limits passes; $OPI_V2_MIX does not move the target."""
+    above 1.5 times or a group above 1.25 times its share stops the run unless it is allowed; so does any missing source
+    of the mix, however small, and any source of REASON_MIX without labels; $OPI_V2_MIX does not move the target."""
     import v2_frames as F
 
     def mix(names, labelled=(), table=None):
@@ -640,18 +640,33 @@ def test_mix_drift():
     assert "no share is too high" in text and "too high\n" not in text.replace("no share is too high", "")
     line = next(x for x in text.splitlines() if x.split()[:1] == ["bridge"])
     assert line.split()[1:] == ["8.18%", "8.18%", "1.00x"], line                  # source and view together
-    # hydra gone: the other Franka sets rise by 2%; the run may start
-    assert "missing" in F.check_drift({"main mix": mix([n for n in every if n != "hydra"])})
+    # any one source gone: refused by name, also where the others stay under the limits (hydra: 2% more for Franka)
+    high = lambda bad: [b for b in bad if " gets " in b]
+    for gone in every:
+        _, bad = mix([n for n in every if n != gone]).drift()
+        assert any(b.startswith(f"{gone} is missing") for b in bad), (gone, bad)
+    m = mix([n for n in every if n != "hydra"])
+    assert high(m.drift()[1]) == [] and any(b.startswith("hydra is missing") for b in m.cooldown().drift()[1])
+    try:
+        F.check_drift({"main mix": m})
+        raise AssertionError("a mix without hydra was let through")
+    except SystemExit as e:
+        assert "hydra is missing: its target is 0.48%" in str(e)
+    # labels: a source of REASON_MIX without its view, in both phases
+    m = mix(every, [n for n in F.REASON_MIX if n != "fractal"])
+    m.no_labels = ["fractal"]
+    for phase in (m, m.cooldown()):
+        assert phase.drift()[1] == ["fractal has no reasoning labels, and 20.0% of the reasoning draws are to come from it"]
     # both YAM sets gone: fineart and agibot at 1.9 times, their group as it was
     m = mix([n for n in every if not n.startswith("yam")])
-    _, bad = m.drift()
+    bad = high(m.drift()[1])
     assert len(bad) == 2 and bad[0].startswith("fineart gets 10.0") and "1.90x" in bad[0] and bad[1].startswith("agibot"), bad
     # human video without holoassist: the other four within the limit; without Human-1M's two sources (10 of the 15
     # points) the other three get three times their share, in both phases
-    assert "ssv2" not in every and mix([n for n in every if n != "holoassist"]).drift()[1] == []
+    assert "ssv2" not in every and high(mix([n for n in every if n != "holoassist"]).drift()[1]) == []
     m = mix([n for n in every if not n.startswith("human1m")])
     for phase in (m, m.cooldown()):
-        _, bad = phase.drift()
+        bad = high(phase.drift()[1])
         assert len(bad) == 3 and bad[0].startswith("egodex gets") and all("3.00x" in x for x in bad), bad
     # two groups gone: every group at 1.52 times, and with it each source
     m = mix([n for n in every if F.group_of(n) not in ("Bimanual", "Human video")])
@@ -666,6 +681,46 @@ def test_mix_drift():
     # another table is a drift too, and a source at 0 in the approved mix may not come back unseen
     _, bad = mix(every + ["roboarena_fail"], table={**F.DEFAULT_MIX, "roboarena_fail": 0.01}).drift()
     assert any(b.startswith("roboarena_fail") and "its target is 0" in b for b in bad), bad
+
+
+def test_mix_contents():
+    """What a resume compares (V2Mix.contents, train.settle_mix): the same sources give the same hash however they are
+    built; another row count, other rows of the same count or other weights give another; and substitute() names
+    another row of the same source, the same one for the same generator."""
+    import v2_frames as F
+    w = {"droid": 0.6, "bridge": 0.4}
+    mk = lambda n=10, w=w: F.V2Mix({"droid": FakeSource(n, 12, "droid"), "bridge": FakeBridge(5, 12)}, w)
+    m = mk()
+    assert m.contents() == mk().contents() and m.contents()["rows"] == {"droid": len(m.sets[0]), "bridge": len(m.sets[1])}
+    other = mk()
+    other.sets[1].f = type("f", (), dict(ep=np.arange(60) // 12, frame=np.arange(60)[::-1]))()
+    hashes = {x.contents()["hash"] for x in (m, mk(11), mk(w={"droid": 0.5, "bridge": 0.5}), other)}
+    assert len(hashes) == 4, hashes
+    for i in (0, len(m) - 1, m.partner(0)):
+        j, j2 = (m.substitute(i, np.random.default_rng(3)) for _ in range(2))
+        assert j == j2 and m.locate(j)[0] == m.locate(i)[0] and len(m) <= j < m.span
+        assert m.get(j)["source"] == m.get(i)["source"]
+
+
+def test_empty_split_only():
+    """build_mix leaves out a store with nothing in the split (EmptySplit) and stops on any other error of a store,
+    which it used to take for an empty one."""
+    import tempfile
+    from unittest import mock
+    import v2_frames as F
+    assert issubclass(F.EmptySplit, ValueError)
+    with tempfile.TemporaryDirectory() as tmp:
+        for n in ("droid", "fractal"):
+            (Path(tmp) / n / "meta").mkdir(parents=True)
+            (Path(tmp) / n / "meta" / "stats.json").write_text("{}")
+        for err, needs in ((F.EmptySplit("droid: no train episodes"), "no weight on any of"),
+                           (ValueError("droid: rows are not 0..n-1 in order"), "rows are not")):
+            with mock.patch.object(F, "V2Frames", side_effect=err):
+                try:
+                    F.build_mix("train", None, root=tmp, bridge=False)
+                    raise AssertionError("no error")
+                except ValueError as e:
+                    assert needs in str(e), e
 
 
 def test_subsampled_mix():

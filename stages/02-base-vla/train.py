@@ -143,6 +143,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import importlib.util
 import json
 import math
@@ -527,6 +528,28 @@ def loader(ds, sampler, batch, workers, device):
     return DataLoader(ds, batch_size=batch, sampler=sampler, drop_last=True, **kw)
 
 
+@torch.no_grad()
+def all_finite(tree) -> bool:
+    """Whether every number of a nested dict or list of tensors (this GPU's shards) is finite."""
+    found, stack = {}, [tree]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            stack.extend(x.values())
+        elif isinstance(x, (list, tuple)):
+            stack.extend(x)
+        elif torch.is_tensor(x) and x.is_floating_point():
+            x = V.local(x)
+            ok = torch.isfinite(x).all()
+            found[x.device] = ok if x.device not in found else found[x.device] & ok
+    return all(bool(v) for v in found.values())
+
+
+def bad_step_for_test(a, step) -> bool:
+    """The tests' fault: --smoke with OPI_TEST_BAD_STEPS=2,3 makes one gradient number of those steps NaN."""
+    return a.smoke and str(step + 1) in os.environ.get("OPI_TEST_BAD_STEPS", "").split(",")
+
+
 def take(it, n):
     return [next(it) for _ in range(n)]
 
@@ -843,7 +866,7 @@ def parse_args(argv=None):
     ap.add_argument("--source-losses", type=int, default=0,
                     help="2b with v2 parts: every n steps, print and log the training losses of each robot source (flow, fast, vit, "
                          "value, video: means over its samples since the last time; value without the outcome weights). 0: never")
-    ap.add_argument("--val-every", type=int, default=500)
+    ap.add_argument("--val-every", type=int, default=5000)
     ap.add_argument("--val-samples", type=int, default=2048, help="2b: validation frames; 2a: held-out records")
     ap.add_argument("--val-batch", type=int, default=64)
     ap.add_argument("--gate-every", type=int, default=1, help="run the short gate check at every n-th validation (0 = never)")
@@ -857,11 +880,24 @@ def parse_args(argv=None):
     ap.add_argument("--examples", type=int, default=3)
     ap.add_argument("--sample-steps", type=int, default=10)
     ap.add_argument("--ckpt-every-min", type=float, default=60)
+    ap.add_argument("--keep-ckpts", type=int, default=1,
+                    help="several GPUs: how many checkpoints stay on the disk (1: ckpt/sharded alone; n: also the n - 1 before "
+                         "it, as ckpt/sharded-step<step>; 94 GB each for the 4B run, and one more during a save)")
+    ap.add_argument("--max-bad-steps", type=int, default=10,
+                    help="a step whose gradient is not finite is left out (no optimiser step, no EMA); this many in a row stop "
+                         "the run without a save, so the last checkpoint stays")
+    ap.add_argument("--max-bad-samples", type=float, default=0.01,
+                    help="samples that cannot be read are replaced by others of their source (batches.read_or_replace); stop "
+                         "when they are more than this share of the samples of a log window (and more than 20)")
+    ap.add_argument("--allow-resume-changes", action="store_true",
+                    help="resume although the seed, the learning rates, the value settings or the robot mix differ from the "
+                         "checkpoint's (a warning instead of a stop)")
     ap.add_argument("--max-hours", type=float, default=0)
     ap.add_argument("--profile-from", type=int, default=0, help="time the parts of --profile-steps steps from this one on "
                     "(step_profile.py), then the waits for the GPU and one traced step; 0 = off")
     ap.add_argument("--profile-steps", type=int, default=10)
     ap.add_argument("--stop-at", type=int, default=0, help="save and stop at this step (resume tests)")
+    ap.add_argument("--ckpt-at", type=int, default=0, help="also save at this step and go on (resume tests)")
     ap.add_argument("--overfit", type=int, default=0, help="train on this many fixed examples per stream")
     ap.add_argument("--fetch", action="store_true", help="download the pinned weights and tokenizer (and the FAST code), "
                     "then stop; for a login node with internet before jobs on nodes without it")
@@ -1311,6 +1347,39 @@ def vit_text_report(*mixes, smoke=False) -> str:
     return "ViT head instruction: " + lines[0]
 
 
+# What a resume may not change by accident (--allow-resume-changes): the draws, the schedule, the value expert's targets.
+RESUME_ALWAYS = ("seed", "lr_new", "lr_lm", "lr_vision", "lr_new_pre", "freeze_steps", "ramp_steps", "vision_freeze_steps",
+                 "vision_ramp_steps", "new_warmup", "decay_frac", "decay_to")
+RESUME_VALUE = ("value_weight", "value_width", "value_mlp", "value_ema", "value_step", "value_scale", "fail_penalty",
+                "value_fail_share", "value_sim_fail_share", "wrong_instruction", "return_norm", "return_alpha", "return_fail",
+                "adv_key", "fail_policy", "fail_q_max", "quality_start", "value_clip", "action_noise")
+
+
+def refuse_change(a, what):
+    """Stop a resume that differs from its checkpoint in `what`, or warn with --allow-resume-changes."""
+    if not a.allow_resume_changes:
+        sys.exit(f"the checkpoint was made with {what}; use a new --run-id, or --allow-resume-changes to go on with the new "
+                 "setting on purpose")
+    print(f"WARNING --allow-resume-changes: the checkpoint was made with {what}", flush=True)
+
+
+def settle_mix(a, src, was_args=None):
+    """What the robot draws come from (v2_frames.V2Mix.contents) goes into the run's arguments, so into every checkpoint;
+    a resume on another mix is refused: the draws after it would not be the run's."""
+    if not hasattr(src, "contents"):
+        return
+    a.mix_used = src.contents()
+    if was_args is None:
+        return
+    was = was_args.get("mix_used")
+    if was is None:
+        print("WARNING the checkpoint does not say which mix it was made on (before 25 Dec): not compared", flush=True)
+    elif was["hash"] != a.mix_used["hash"]:
+        rows, now = was["rows"], a.mix_used["rows"]
+        diff = [f"{n} {rows.get(n, 0):,} rows, now {now.get(n, 0):,}" for n in dict.fromkeys([*rows, *now]) if rows.get(n) != now.get(n)]
+        refuse_change(a, "another robot mix (" + ("; ".join(diff) or "the same row counts, other rows or shares") + ")")
+
+
 def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
@@ -1326,6 +1395,10 @@ def check_resume_args(a, was_args):
                                "video_clean_actions": 0.0, "video_blind_text": 0.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
+    changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
+               if k in was_args and was_args[k] != getattr(a, k)]
+    if changed:
+        refuse_change(a, "; ".join(changed))
     if float(was_args.get("cooldown_frac") or 0.0) != float(a.cooldown_frac):
         sys.exit(f"the checkpoint was made with cooldown_frac={was_args.get('cooldown_frac') or 0}, not {a.cooldown_frac}; "
                  "use a new --run-id")
@@ -1595,6 +1668,7 @@ def train(a, dist):
             from v2_frames import check_drift
             phases = {"main mix": src, **({"cool-down": src.cooldown()} if cooldown_start(a) is not None else {})}
             print(check_drift(phases, a.allow_mix_drift), flush=True)
+        settle_mix(a, src, was_args)
         if hasattr(src, "fast_report"):
             # Every behaviour-cloning source needs FAST codes: without them the LM gets no action signal
             # there (the action expert reads it behind a stop-gradient). OPI_V2_ALLOW_NO_FAST=1 only warns.
@@ -1642,7 +1716,7 @@ def train(a, dist):
         val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
         val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
                                 batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers)
-        v2_val_raws = [vsrc.get(i) for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
+        v2_val_raws = [W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
         if a.wrist:
             # the view checks (v2.view_report): the copycat samples plus up to 32 held-out samples with a
             # wrist view, the first ones found among the validation draws
@@ -1652,7 +1726,7 @@ def train(a, dist):
                 if len(wr) >= 32:
                     break
                 if int(i) not in picked:
-                    r_ = vsrc.get(int(i))
+                    r_ = W.read_sample(vsrc, int(i), seed=a.seed)[1]
                     if r_.get("has_wrist"):
                         wr.append(r_)
             v2_view_raws = [r for r in v2_val_raws if not r.get("has_wrist")] + wr
@@ -1814,6 +1888,11 @@ def train(a, dist):
         signal.signal(sig, lambda s, f: stop.update(**{"sig" if dist.on else "why": f"signal {s}"}))
 
     def checkpoint(at):
+        shadows = [m.state_dict() for m in (teacher, getattr(v2t, "ema", None)) if m is not None]
+        ok = all_finite([vla.state_dict(), opt.state_dict()["state"], *shadows, ema.shadow if ema is not None else None])
+        if dist.max([not ok])[0]:      # every GPU stops here together
+            raise SystemExit(f"step {at}: a weight, an optimiser moment or an EMA is not finite, so nothing is saved: the "
+                             f"last checkpoint stays as it is")
         if dist.on:
             st = dict(step=at, model=MG.local_state(vla, skip=() if dist.main else MG.table_keys(vla)),
                       opt=MG.local_tree(opt.state_dict()), gen=gen.get_state(), torch_rng=torch.get_rng_state())
@@ -1826,7 +1905,7 @@ def train(a, dist):
             if ema is not None:
                 st["eval_ema"] = ema.state_dict()        # this GPU's share of the evaluation EMA
             MG.save(shard_dir, dist, st, dict(step=at, args=vars(a), params=counts, starts_from=starts_from,
-                                              saved=datetime.now(timezone.utc).isoformat()))
+                                              saved=datetime.now(timezone.utc).isoformat()), keep=a.keep_ckpts)
             return
         extra = dict(vgen=vgen.get_state()) if a.video else {}
         if teacher is not None:
@@ -1845,7 +1924,8 @@ def train(a, dist):
         row = {}
         tv = validate_text(vla, held_batches(), device, amp)
         row["val"] = {"text": round(tv["text"], 5)}
-        detail = dict(text_acc=round(tv["text_acc"], 4))
+        detail = dict(text_acc=round(tv["text_acc"], 4), text_seconds=round(time.time() - t0, 1))
+        t1 = time.time()
         if v2t is not None:
             import v2 as W
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
@@ -1904,6 +1984,7 @@ def train(a, dist):
                 print(f"[val {at}] video {rv['video']:.4f} | with clean actions {rv['video_clean_actions']:.4f}, with "
                       f"pure-noise actions {rv['video_noise_actions']:.4f} | one-step future MSE {rv['x0_mse']:.4f} against "
                       f"copying the current frame {rv['copy_current_mse']:.4f} ({rv['frames']} frames)", flush=True)
+        detail["robot_seconds"] = round(time.time() - t1, 1)
         n_val = getattr(run_validation, "n", 0)
         run_validation.n = n_val + 1
         if a.gate_every and n_val % a.gate_every == 0 and not a.overfit:
@@ -1912,7 +1993,8 @@ def train(a, dist):
             row["gate"] = G.gate_metrics(gr)
             detail["gate_seconds"] = gr["seconds"]
         print(f"[val {at}] held-out answers: loss {tv['text']:.4f}, token accuracy {tv['text_acc']:.3f}"
-              + (f" | gate check: {row['gate']}" if "gate" in row else "") + f" | {time.time() - t0:.0f} s", flush=True)
+              + (f" | gate check: {row['gate']}" if "gate" in row else "") + f" | {time.time() - t0:.0f} s (answers {detail['text_seconds']:.0f}, robot "
+              f"{detail['robot_seconds']:.0f}, gate check {detail.get('gate_seconds', 0):.0f})", flush=True)
         log.log(at, val_detail=detail, **row)
         return row
 
@@ -1986,6 +2068,7 @@ def train(a, dist):
         sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
                                       "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped")})
     v2acc, by_source = {}, {}
+    n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
     NBINS = 4
     vbins = np.zeros((2, NBINS))      # the video loss by action noise level: sums, token counts
     status = "done"
@@ -2007,6 +2090,8 @@ def train(a, dist):
             for g in opt.param_groups:
                 g["lr"] = sched.lr(g["name"], step)
             opt.zero_grad(set_to_none=True)
+            # the log's sums as they were, for a step that is left out because its gradient is not finite
+            kept = dict(sums), dict(agg), vbins.copy(), copy.deepcopy(by_source)
             text_step = text_steps(step + 1, a.text_every) > text_steps(step, a.text_every)
             losses_now = {}
             if a.stage == "2b":
@@ -2017,6 +2102,7 @@ def train(a, dist):
                 with prof.span("data wait"):
                     rb = take(robot_it, a.batch // dist.world // a.micro_batch)
                 agg["wait"] += time.time() - t_wait
+                replaced += sum(b.pop("substituted", 0) for b in rb)
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_flow = count(rb, "action_mask", lambda t: t.float())
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
@@ -2123,6 +2209,7 @@ def train(a, dist):
                 with prof.span("data wait"):
                     tb = take(text_it, a.text_batch // dist.world // a.text_micro_batch)
                 agg["wait"] += time.time() - t_wait
+                replaced += sum(b.pop("substituted", 0) for b in tb)
                 if not a.no_length_groups:
                     tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
                 n_text = count(tb, "text_tgt", lambda t: t >= 0)
@@ -2157,6 +2244,8 @@ def train(a, dist):
                 trainable = [p for g in opt.param_groups for p in g["params"] if p.grad is not None]
             else:
                 trainable = [p for ps in groups.values() for p in ps if p.requires_grad]
+            if bad_step_for_test(a, step) and dist.main:
+                V.local(next(p.grad for p in trainable if p.grad is not None and V.local(p.grad).numel())).view(-1)[0] = float("nan")
             if a.video:      # the video parts' share of the gradient, before the clip (one clip for all losses)
                 vg = [p.grad for p in vla.video.parameters() if p.grad is not None]
                 agg["gnorm_video"] = agg.get("gnorm_video", 0.0) + (float(torch.linalg.vector_norm(
@@ -2177,14 +2266,20 @@ def train(a, dist):
             if gn_exp is not None:
                 agg["gnorm_backbone"] = agg.get("gnorm_backbone", 0.0) + float(gn_back)
                 agg["gnorm_expert"] = agg.get("gnorm_expert", 0.0) + float(gn_exp)
-            opt.step()
+            # One NaN or infinite number in a gradient would reach every weight through the clip. Such a step is left
+            # out on every GPU: no optimiser step, no EMA, not in the logged means.
+            bad = bool(dist.max([not math.isfinite(float(gnorm))])[0])
+            if bad:
+                opt.zero_grad(set_to_none=True)
+            else:
+                opt.step()
             if shards is not None:
                 shards.reshard()
-            if teacher is not None:      # an EMA with a warm-up, so the teacher follows a short run too
+            if teacher is not None and not bad:      # an EMA with a warm-up, so the teacher follows a short run too
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
-            if v2t is not None:
+            if v2t is not None and not bad:
                 v2t.after_step(step)
-            if ema is not None:
+            if ema is not None and not bad:
                 ema.update(vla, step)
             prof.end("optimizer, clip, EMAs")
             prof.step_end(dict(text=bool(text_step), rows=sum(b["ids"].shape[0] for b in rb) if a.stage == "2b" else 0,
@@ -2196,13 +2291,41 @@ def train(a, dist):
                       + " | ".join(f"{k} {v:.3e}" for k, v in diag.items() if k != "seconds") + f" | {diag['seconds']:.2f} s",
                       flush=True)
                 log.log(step, grad_vision=diag)
-            for k, v in losses_now.items():
-                sums[k] += v
-                first.setdefault(k, v)
-            agg["gnorm"] += float(gnorm)
-            agg["n"] += 1
-            if step % a.log_every == 0 or step == a.steps:
+            if bad:
+                n_bad, bad_run = n_bad + 1, bad_run + 1
+                sums, vbins[:], by_source = kept[0], kept[2], kept[3]
+                agg = dict(kept[1], wait=agg["wait"], samples=agg["samples"], left_out=kept[1].get("left_out", 0) + 1)
+                v2acc.clear()
+                odd = [k for k, v in losses_now.items() if not math.isfinite(v)]
+                print(f"WARNING step {step}: the gradient is not finite (losses not finite: {', '.join(odd) or 'none'}); the step is "
+                      f"left out, {bad_run} in a row, {n_bad} since the start", flush=True)
+                log.log(step, steps_left_out=n_bad)
+                if bad_run >= a.max_bad_steps:
+                    raise SystemExit(f"step {step}: {bad_run} steps in a row without a finite gradient (--max-bad-steps); stopped "
+                                     "without a save, so the last checkpoint stays as it is")
+            else:
+                bad_run = 0
+                for k, v in losses_now.items():
+                    sums[k] += v
+                    first.setdefault(k, v)
+                agg["gnorm"] += float(gnorm)
+                agg["n"] += 1
+            log_now = step % a.log_every == 0 or step == a.steps
+            if log_now:
+                new = int(dist.sum([replaced])[0])
+                replaced, n_replaced = 0, n_replaced + new
+                if new:
+                    print(f"WARNING {new} samples up to step {step} could not be read and were replaced ({n_replaced} since the "
+                          "start; the lines above name them)", flush=True)
+                    log.log(step, samples_replaced=n_replaced)
+                    if new > max(20, a.max_bad_samples * agg["samples"]):
+                        raise SystemExit(f"step {step}: {new} of the last {agg['samples']} samples could not be read "
+                                         "(--max-bad-samples): is a store or its disk gone? Stopped without a save")
+            if log_now and not agg["n"]:      # every step since the last line was left out: no means to show
+                t_log, agg, sums = time.time(), dict(n=0, samples=0, gnorm=0.0, wait=0.0), {k: 0.0 for k in sums}
+            elif log_now:
                 dt = time.time() - t_log
+                n_all = agg["n"] + agg.get("left_out", 0)
                 loss_row = {}
                 if a.stage == "2b":
                     loss_row.update(flow=round(sums["flow"] / agg["n"], 5), fast=round(sums["fast"] / agg["n"], 5))
@@ -2257,8 +2380,8 @@ def train(a, dist):
                                  video_encoded_frames=round(venc.frames / agg["n"], 1), video_fallbacks=venc.fallbacks)
                     venc.frames, venc.seconds = 0, 0.0
                 # The slowest GPU's wait for its batches, which every other GPU then waits for, and the highest peak.
-                wait, peak = dist.max([agg["wait"] / agg["n"], torch.cuda.max_memory_allocated() / 2**30 if device == "cuda" else 0.0])
-                extra.update(step_s=round(dt / agg["n"], 3), data_wait_s=round(wait, 3))
+                wait, peak = dist.max([agg["wait"] / n_all, torch.cuda.max_memory_allocated() / 2**30 if device == "cuda" else 0.0])
+                extra.update(step_s=round(dt / n_all, 3), data_wait_s=round(wait, 3))
                 if device == "cuda":
                     extra["peak_gib"] = round(peak, 1)
                 print(f"step {step:6d} | " + " | ".join(f"{k} {v:.4f}" for k, v in loss_row.items())
@@ -2285,7 +2408,7 @@ def train(a, dist):
             if not a.overfit and a.val_every and (step % a.val_every == 0 or step == a.steps):
                 validate(step)
                 t_log = time.time()
-            due = time.time() - last_ckpt > a.ckpt_every_min * 60
+            due = time.time() - last_ckpt > a.ckpt_every_min * 60 or step == a.ckpt_at
             over = bool(a.max_hours and time.time() - t_start > a.max_hours * 3600)
             if dist.on:      # GPU 0's clock decides; a signal on any GPU stops them all
                 due, over, sig = dist.max([due and dist.main, over and dist.main, bool(stop.get("sig"))])

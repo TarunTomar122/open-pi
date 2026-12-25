@@ -657,6 +657,7 @@ def test_video_offsets():
     m, r, _ = _video_model_and_rows()
     p = prompter()
     mk = lambda raws: W.collate([W.v2_example(p, x, S_ALL, None) for x in raws])
+    assert r.pop("future_seconds").tolist() == [1, 2]          # Bridge names them itself; a source may leave them out
     b_old = mk([r, r])
     assert "video_offsets" not in b_old
     b_same = mk([dict(r, future_seconds=np.array([1.0, 2.0], np.float32), fps=5.0)] * 2)
@@ -1371,6 +1372,15 @@ def test_video_all_sources():
         r = mix8.get(_first_rows(mix8, name, lambda r: r["video_valid"].all())[0])
         assert W.v2_example(p, r, S_ALL, None)["video_offsets"].tolist() == want
         assert (r["future_frames"] - r["frame"]).tolist() == want
+    # Bridge (5 Hz) names its targets' times as the others do: 4 and 8 steps here, 5 and 10 with v1's (1, 2) s
+    for m_, want in ((mix, [4, 8]), (_v2_loader_mix(seconds=(1, 2)), [5, 10])):
+        r = m_.get(_first_rows(m_, "bridge", lambda r: r["has_video"] and r["video_valid"].all())[0])
+        assert W.v2_example(p, r, S_ALL, None)["video_offsets"].tolist() == want, want
+        k = m_.locate(r["index"])[1]
+        b_ = m_.sets[m_.names.index("bridge")]
+        assert b_.f.future == tuple(want) and np.allclose(r["future_seconds"], np.array(want) / 5)
+        ep_, fr_ = int(r["value"]["episode"].split("/")[1]), r["value"]["frame"]
+        assert np.array_equal(r["latents"], b_.latents.frames(ep_, [fr_, *[fr_ + x for x in want]])), k
     # a batch of every source; Bridge from the cache (an episode in it), the rest encoded
     cached = mix.sets[mix.names.index("bridge")].latents
     bri = _first_rows(mix, "bridge", lambda r: r["has_video"] and r["video_valid"].all())[0]
@@ -1513,8 +1523,184 @@ def test_mix_drift_refused():
     assert p.returncode != 0 and "the mix has drifted" in p.stderr and "--allow-mix-drift" in p.stderr, p.stderr[-2000:]
     assert "main mix: group WidowX gets" in p.stderr and "cool-down: group WidowX gets" in p.stderr, p.stderr[-3000:]
     assert "yam_abc" in p.stderr and "missing" in p.stderr and "== step" not in p.stdout
+    assert "main mix: hydra is missing" in p.stderr and "cool-down: hydra is missing" in p.stderr
     out = _v2_loader_run(["--steps", "2"], "v2-drift")
     assert "WARNING --allow-mix-drift" in out
+
+
+def _smoke_fail(extra, run_id, **env):
+    """_v2_loader_run for a run that must stop with an error: its output, both streams."""
+    try:
+        _v2_loader_run(extra, run_id, **env)
+    except AssertionError as e:
+        return str(e)
+    raise AssertionError(f"{run_id} did not stop")
+
+
+def _fresh(*ids):
+    for r in ids:
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(OUT / "run-page" / "runs" / r, ignore_errors=True)
+
+
+def test_bad_gradient():
+    """A step whose gradient is not finite is left out: the weights and EMAs stay those of the step before, the run goes
+    on with finite numbers, and a stop and resume across it give the same losses. --max-bad-steps in a row stop the
+    run without a save. A checkpoint with a number that is not finite is refused."""
+    import train as T
+    ids = ("v2bad-straight", "v2bad-resumed", "v2bad-stop")
+    _fresh(*ids)
+    bad = {"OPI_TEST_BAD_STEPS": "3"}
+    base = ["--steps", "5", "--val-every", "0", "--cooldown-frac", "0"]
+    out = _v2_loader_run(base, ids[0], **bad)
+    assert "WARNING step 3: the gradient is not finite" in out and "1 in a row, 1 since the start" in out, out[-3000:]
+    m = metrics(OUT / "run-page", ids[0])
+    assert not m.get(3, {}).get("loss") and all(np.isfinite(v) for s_ in (1, 2, 4, 5) for v in m[s_]["loss"].values()), m
+    _v2_loader_run(base + ["--stop-at", "3"], ids[1], **bad)
+    ck3 = torch.load(OUT / ids[1] / "ckpt" / "latest.pt", weights_only=False)
+    assert ck3["step"] == 3 and T.all_finite(ck3["model"]) and T.all_finite(ck3["opt"])
+    assert max(float(s_["step"]) for s_ in ck3["opt"]["state"].values()) == 2          # two steps taken, not three
+    assert "resumed from step 3" in _v2_loader_run(base, ids[1], **bad)
+    m2 = metrics(OUT / "run-page", ids[1])
+    assert all(m[s_] == m2[s_] for s_ in (1, 2, 4, 5)), (m, m2)
+    f = torch.load(OUT / ids[0] / "final.pt", weights_only=False)
+    assert T.all_finite([f["model"], f["ema"]])
+    # three in a row: stopped, and the checkpoint of step 2 is untouched
+    _v2_loader_run(base + ["--stop-at", "2"], ids[2])
+    before = (OUT / ids[2] / "ckpt" / "latest.pt").read_bytes()
+    err = _smoke_fail(base + ["--max-bad-steps", "3"], ids[2], OPI_TEST_BAD_STEPS="3,4,5")
+    assert "3 steps in a row without a finite gradient" in err and not (OUT / ids[2] / "final.pt").exists(), err[-2000:]
+    assert (OUT / ids[2] / "ckpt" / "latest.pt").read_bytes() == before
+    x = {"a": [torch.ones(3), {"b": torch.arange(4)}], "c": None}
+    assert T.all_finite(x) and not T.all_finite(dict(x, d=torch.tensor([1.0, float("inf")])))
+    # the advantage ranks take no NaN from such a step
+    assert T.parse_args(["--stage", "2b"]).val_every == 5000
+    return dict(step5=m[5]["loss"])
+
+
+def test_bad_picture():
+    """Pictures that cannot be decoded: the sample is replaced by another of its source, the same one on every read of that
+    draw, with its line in the log; a bug (any other error) still stops; and a source whose pictures are all gone
+    stops the run."""
+    mix = _v2_loader_mix()
+    k = mix.names.index("droid")
+    i = int(mix.offsets[k])
+    row = mix.locate(i)[1]
+    good = mix.get
+
+    def broken(j, draw=None):
+        if mix.locate(int(j)) == (k, row):
+            raise OSError("image file is truncated")
+        return good(j, draw)
+    mix.get = broken
+    j, raw = W.read_sample(mix, i, 11, seed=0)
+    assert j != i and raw["source"] == "droid" and W.read_sample(mix, i, 11, seed=0)[0] == j
+    ds = W.V2Samples(mix, prompter(), S_ALL, seed=0)
+    n, ok = ds[(i, 11)], ds[(int(mix.offsets[k + 1]) - 1, 12)]
+    assert n["substituted"] and n["index"] == j and "substituted" not in ok
+    assert W.collate([n, ok])["substituted"] == 1 and "substituted" not in W.collate([ok, ok])
+    pruned = W.Pruned(mix, np.arange(len(mix)))
+    assert mix.locate(W.read_sample(pruned, pruned.N + i, 11)[0])[0] == k
+
+    def gone(j, draw=None):
+        raise FileNotFoundError("shard-0000.tar")
+
+    def bug(j, draw=None):
+        raise KeyError("a bug")
+    for f_, kind in ((gone, RuntimeError), (bug, KeyError)):
+        mix.get = f_
+        try:
+            W.read_sample(mix, i, 11)
+            raise AssertionError("read")
+        except kind:
+            pass
+    # image-text records the same way
+    import batches as B
+
+    class Recs:
+        def __len__(self):
+            return 9
+
+        def __getitem__(self, r):
+            if r == 4:
+                raise OSError("cannot identify image file")
+            return dict(image=np.zeros((256, 256, 3), np.uint8), turns=[("What is it?", "A cup.")], source="vqav2")
+    td = B.TextSamples(Recs(), prompter())
+    assert td[(4, 7)]["substituted"] and td[(4, 7)]["index"] == td[(4, 7)]["index"] != 4 and "substituted" not in td[(3, 8)]
+    # a run over a damaged store: some of DROID's pictures broken, then its shard files gone
+    ids = ("v2pic-some", "v2pic-gone")
+    _fresh(*ids)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-badpic-"))
+    try:
+        shutil.copytree(DATA, tmp / "data", symlinks=True)
+        shards = sorted((tmp / "data" / "datasets" / "v2" / "droid").rglob("shard-*.tar"))
+        assert shards
+        f = mix.sets[k].f
+        hurt = [r for r in range(9, len(f.ep), 25)]      # each is read by about 8 samples
+        for r in hurt:
+            t = tmp / "data" / "datasets" / "v2" / "droid" / Path(f.store.folder).name / f"shard-{int(f.shard[r]):04d}.tar"
+            with open(t, "r+b") as h:
+                h.seek(int(f.offset[r]))
+                h.write(b"\0" * 64)
+        args = ["--steps", "4", "--val-every", "2", "--data-root", tmp / "data", "--max-bad-samples", "1"]
+        out = _v2_loader_run(args, ids[0], OPI_V2_MIX="droid=0.7,bridge=0.1,fractal=0.1,so100_v1=0.1")
+        assert "could not be read and were replaced" in out and (OUT / ids[0] / "final.pt").exists(), out[-3000:]
+        for t in shards:
+            t.unlink()
+        err = _smoke_fail(args, ids[1], OPI_V2_MIX="droid=0.7,bridge=0.1,fractal=0.1,so100_v1=0.1")
+        assert "is the store whole?" in err and not (OUT / ids[1] / "final.pt").exists(), err[-2000:]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(damaged_rows=len(hurt))
+
+
+def test_resume_changes_refused():
+    """A resume with another seed, learning rate, value setting or robot mix stops, naming the change;
+    --allow-resume-changes goes on with a warning. The same command resumes, also on a copy of the stores with new file
+    times; a checkpoint without a recorded mix only warns."""
+    import contextlib
+    import io
+    import train as T
+    base = ["--stage", "2b", "--recipe", "v2"]
+    parse = lambda *x: T.parse_args(base + [str(y) for y in x])
+    was = vars(parse())
+    T.check_resume_args(parse(), was)
+    for flag, v in (("--seed", 1), ("--lr-new", 3e-4), ("--lr-lm", 2e-5), ("--lr-vision", 1e-6), ("--value-fail-share", 0.3),
+                    ("--value-ema", 0.99), ("--value-clip", 2), ("--quality-start", 10), ("--fail-policy", "bc"),
+                    ("--return-norm", "fixed"), ("--decay-frac", 0.3)):
+        try:
+            T.check_resume_args(parse(flag, v), was)
+            raise AssertionError(f"{flag} was let through")
+        except SystemExit as e:
+            assert flag[2:].replace("-", "_") + "=" in str(e) and "--allow-resume-changes" in str(e), e
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.check_resume_args(parse(flag, v, "--allow-resume-changes"), was)
+        assert "WARNING --allow-resume-changes" in out.getvalue(), flag
+    T.check_resume_args(parse("--log-every", 5, "--high-text-weight"), was)        # made to be changed on the way
+    T.check_resume_args(parse(), {k: v for k, v in was.items() if k not in ("seed", "value_clip")})      # an older one
+    mix, a = _v2_loader_mix(), parse()
+    T.settle_mix(a, mix)
+    T.settle_mix(parse(), _v2_loader_mix(), vars(a))
+    fewer = _v2_loader_mix(idle=20)
+    try:
+        T.settle_mix(parse(), fewer, vars(a))
+        raise AssertionError("another mix was let through")
+    except SystemExit as e:
+        assert "another robot mix" in str(e) and "rows, now" in str(e), e
+    for b_, w_ in ((parse("--allow-resume-changes"), vars(a)), (parse(), was)):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.settle_mix(b_, fewer, w_)
+        assert "WARNING" in out.getvalue()
+    # through train.py: the same command goes on, another table of weights does not
+    _fresh("v2chg")
+    cmd = ["--steps", "4", "--val-every", "0"]
+    _v2_loader_run(cmd + ["--stop-at", "2"], "v2chg")
+    other = dict(OPI_V2_MIX="droid=0.7,bridge=0.1,fractal=0.1,so100_v1=0.1")
+    assert "another robot mix" in _smoke_fail(cmd, "v2chg", **other)
+    assert "seed=0, not 5" in _smoke_fail(cmd + ["--seed", "5"], "v2chg")
+    assert "resumed from step 2" in _v2_loader_run(cmd, "v2chg")
 
 
 def test_video_all_run():
@@ -3744,7 +3930,8 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_cooldown_run, test_video_all_run,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
+         test_resume_changes_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,

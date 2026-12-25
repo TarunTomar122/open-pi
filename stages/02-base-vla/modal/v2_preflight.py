@@ -14,6 +14,12 @@ The stability run (V2_STABILITY.md), three hours of the whole recipe; the same -
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::prepare --steps 3800     # CPU: the mix cache and the read pack, on several machines
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::long --steps 3800        # 8 x H100, then final.pt checked there and again on a CPU machine
 
+The check before the launch (V2_VERIFY.md), about an hour: validation on the 4B model, and a stop and resume on 8 GPUs
+that must give the run without them bit for bit:
+
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify --tag a           # CPU preparation, then 8 x H100
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify_clean             # deletes its read pack
+
 The data volume is mounted read-only. Run them in this order.
 pack's --steps must match eight's --steps: the cool-down starts at 88% of --steps, and its reads are only on the
 local disk if pack listed them.
@@ -329,23 +335,23 @@ class Trouble:
 
 
 @app.function(image=image, volumes=vols, cpu=32.0, memory=196608, timeout=90 * 60, single_use_containers=True)
-def list_remote(steps: int, parts: int) -> int:
-    """The long run's mix cache, and the list of what it reads, in parts."""
-    e = dict(Gt.view(), OPI_V2_MIX_CACHE=f"{LONG}/mix-cache")
-    shutil.rmtree(f"{LONG}/reads", ignore_errors=True)
-    rc, out = sh([VENV, STAGE, "list", "--out", f"{LONG}/reads", "--parts", str(parts), "--steps", str(steps), "--", *long_recipe(steps)],
-                 e, Path(WORK) / "log" / "list.log", 85 * 60)
-    keep("long")
+def list_remote(steps: int, parts: int, folder: str = LONG, extra: tuple = ()) -> int:
+    """The long run's mix cache, and the list of what it reads, in parts. extra: flags of the run that change its reads."""
+    e = dict(Gt.view(), OPI_V2_MIX_CACHE=f"{folder}/mix-cache")
+    shutil.rmtree(f"{folder}/reads", ignore_errors=True)
+    rc, out = sh([VENV, STAGE, "list", "--out", f"{folder}/reads", "--parts", str(parts), "--steps", str(steps), "--",
+                  *long_recipe(steps, *extra)], e, Path(WORK) / "log" / "list.log", 85 * 60)
+    keep(Path(folder).name)
     if rc:
         raise RuntimeError(out[-3000:])
-    return len(list(Path(f"{LONG}/reads").glob("list-*.npz")))
+    return len(list(Path(f"{folder}/reads").glob("list-*.npz")))
 
 
 @app.function(image=image, volumes=vols, cpu=8.0, memory=32768, ephemeral_disk=512 * 1024, timeout=60 * 60, retries=1, single_use_containers=True)
-def copy_remote(part: int) -> str:
+def copy_remote(part: int, folder: str = LONG) -> str:
     e = Gt.view()
     runs_vol.reload()
-    rc, out = sh([VENV, STAGE, "copy", "--out", f"{LONG}/reads", "--part", str(part), "--root", Gt.ROOT], e,
+    rc, out = sh([VENV, STAGE, "copy", "--out", f"{folder}/reads", "--part", str(part), "--root", Gt.ROOT], e,
                  Path(WORK) / "log" / f"copy-{part:03d}.log", 55 * 60)
     if rc:
         raise RuntimeError(out[-3000:])
@@ -394,6 +400,113 @@ def long_remote(steps: int, workers: int, tag: str) -> dict:
         keep("long")
 
 
+# ---------------------------------------------------------------- the check before the launch
+VERIFY = f"{RUNS}/v2-preflight/verify"
+VAL = ("--val-every", "205")                   # validation at steps 0 and 205, with the recipe's own sizes
+
+
+def launcher_pid(mark: str):
+    """The torch.distributed.run process of the training that carries this mark (sh)."""
+    for d in Path("/proc").iterdir():
+        try:
+            if d.name.isdigit() and b"torch.distributed.run" in (d / "cmdline").read_bytes().split(b"\0") \
+                    and mark.encode() in (d / "environ").read_bytes():
+                return int(d.name)
+        except OSError:
+            pass
+
+
+@app.function(image=image, gpu="H100!:8", volumes=vols, cpu=64.0, memory=409600, ephemeral_disk=900 * 1024, timeout=90 * 60,
+              retries=0, single_use_containers=True, max_containers=1)
+def verify_remote(steps: int, save_at: int, term_at: int, stop_at: int, workers: int, tag: str) -> dict:
+    """A: from step 0 to stop_at without a stop, saving at save_at on the way. B: back to that save, and a SIGTERM to the
+    launcher at term_at, as a machine that is taken away gives: a real stop with a save. C: the same command again, to
+    stop_at. B's and C's steps must be A's, and C's last checkpoint A's, bit for bit (compare_ckpts.py)."""
+    import re
+    t0, mark = time.time(), Path(VERIFY) / f"started-{tag}"
+    runs_vol.reload()
+    if mark.exists():
+        return dict(ok=False, why=f"{mark.name} exists: this run was started before")
+    mark.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
+    runs_vol.commit()
+    logs, run = Path(WORK) / "log", Path(WORK) / "runs" / "v2-verify"
+    ck, metrics = run / "ckpt", Path(WORK) / "page" / "runs" / "v2-verify" / "metrics.jsonl"
+    r, left = dict(ok=False), lambda: 80 * 60 - (time.time() - t0)
+    cmd = [VENV, TRAIN, *long_recipe(steps, *VAL, "--gpus", "8", "--workers", str(workers), "--log-every", "1", "--out", str(run),
+                                     "--page-out", f"{WORK}/page", "--run-id", "v2-verify", "--ckpt-every-min", "100000",
+                                     "--keep-ckpts", "2", "--ckpt-at", str(save_at), "--stop-at", str(stop_at))]
+
+    def losses():
+        out = {}
+        for x in map(json.loads, open(metrics)):
+            if x.get("loss"):
+                out[x["step"]] = {k: x.get(k) for k in ("loss", "lr", "grad_norm", "grad_norm_backbone", "grad_norm_expert", "grad_norm_value",
+                                                        "grad_norm_video_parts", "advantage_std", "quality_mean")}
+        return out
+    step_of = lambda: torch_step(ck / "sharded")
+    try:
+        e = gpu_env(cache=f"{VERIFY}/mix-cache", reads=f"{VERIFY}/reads", workers=64)
+        r["set_up_minutes"] = round((time.time() - t0) / 60, 1)
+        with Watch():
+            rc, out = sh(cmd, e, logs / "verify-a.log", left(), watch=Trouble(stall=1500))
+            keep("verify")
+            r["a"] = dict(exit=rc, saved=sorted(p.name for p in ck.glob("*")))
+            if rc:
+                return r
+            a = losses()
+            (ck / "sharded").rename(run / "reference")
+            (ck / f"sharded-step{save_at:07d}").rename(ck / "sharded")
+            trouble, sent = Trouble(stall=1500), {}
+
+            def at_step(line):
+                if line and not sent and f"] step {term_at:6d} |" in line:
+                    pid = launcher_pid("OPI_SH_MARK=")
+                    if pid:
+                        sent.update(pid=pid, at=time.time())
+                        os.kill(pid, signal.SIGTERM)
+                return trouble(line)
+            rc, out = sh(cmd, e, logs / "verify-b.log", left(), watch=at_step)
+            b, at = losses(), step_of()
+            r["b"] = dict(exit=rc, term_sent=bool(sent), seconds_to_end=round(time.time() - sent["at"], 1) if sent else None,
+                          stopped_at=at, resumed=re.findall(r"resumed from step \d+ \(8 GPUs\)", out))
+            keep("verify")
+            rc, out = sh(cmd, e, logs / "verify-c.log", left(), watch=Trouble(stall=1500))
+            c = losses()
+            r["c"] = dict(exit=rc, stopped_at=step_of(), resumed=re.findall(r"resumed from step \d+ \(8 GPUs\)", out))
+        differ = lambda x, lo, hi: [s for s in range(lo, hi + 1) if s not in x or s not in a or x[s] != a[s]]
+        r["steps_that_differ"] = dict(b=differ(b, save_at + 1, at), c=differ(c, at + 1, stop_at))
+        r["steps_compared"] = dict(b=at - save_at, c=stop_at - at)
+        r["examples"] = [dict(step=s, a=a.get(s), again=x.get(s)) for x, s in ((b, save_at + 1), (c, at + 1), (c, stop_at))]
+        (logs / "verify.json").write_text(json.dumps(r, indent=1) + "\n")
+        keep("verify")
+        rc, out = sh([VENV, "stages/02-base-vla/compare_ckpts.py", "--a", str(run / "reference"), "--b", str(ck / "sharded"),
+                      "--report", str(logs / "verify-ckpts.json")], e, logs / "verify-compare.log", min(left(), 12 * 60))
+        r["checkpoint_same"] = rc == 0
+        r["ok"] = (rc == 0 and r["c"]["exit"] == 0 and r["c"]["stopped_at"] == stop_at and save_at < at < stop_at
+                   and not any(r["steps_that_differ"].values()))
+        return r
+    finally:
+        r["gpu_hours"] = round((time.time() - t0) / 450, 2)
+        say(json.dumps(r))
+        (logs / "verify.json").write_text(json.dumps(r, indent=1) + "\n")
+        keep("verify")
+
+
+def torch_step(folder: Path) -> int:
+    """The step of a sharded checkpoint (this file's own Python has no torch)."""
+    p = subprocess.run([VENV, "-c", "import sys, torch; print(torch.load(sys.argv[1], weights_only=False)['step'])",
+                        str(folder / "meta.pt")], capture_output=True, text=True)
+    return int(p.stdout) if p.returncode == 0 else -1
+
+
+@app.function(image=image, volumes=vols, cpu=2.0, memory=4096, timeout=20 * 60, single_use_containers=True)
+def verify_clean_remote() -> str:
+    """Deletes the check's read pack (bytes of the stores); its logs and its mix cache stay."""
+    shutil.rmtree(f"{VERIFY}/reads", ignore_errors=True)
+    runs_vol.commit()
+    return ", ".join(sorted(p.name for p in Path(VERIFY).iterdir()))
+
+
 @app.function(image=image, volumes=vols, cpu=16.0, memory=131072, timeout=40 * 60, single_use_containers=True)
 def recheck_remote() -> str:
     """The volume's copy of final.pt, from the start on another machine: the same digests, and into a new model."""
@@ -434,6 +547,23 @@ def long(tag: str, steps: int = 3800, workers: int = 4):
     print(json.dumps(r, indent=1), flush=True)
     if r["ok"]:
         print(recheck_remote.remote(), flush=True)
+
+
+@app.local_entrypoint()
+def verify(tag: str, steps: int = 300, save_at: int = 220, term_at: int = 230, stop_at: int = 250, workers: int = 4, parts: int = 8,
+           prepare: bool = True, gpus: bool = True):
+    if prepare:
+        n = list_remote.remote(steps, parts, VERIFY, VAL)
+        for line in copy_remote.map(range(n), kwargs=dict(folder=VERIFY), order_outputs=False):
+            print(line, flush=True)
+        print(f"prepared {n} parts", flush=True)
+    if gpus:
+        print(json.dumps(verify_remote.remote(steps, save_at, term_at, stop_at, workers, tag), indent=1), flush=True)
+
+
+@app.local_entrypoint()
+def verify_clean():
+    print(verify_clean_remote.remote())
 
 
 @app.local_entrypoint()

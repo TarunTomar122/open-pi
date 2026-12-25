@@ -97,6 +97,12 @@ class VideoEncoder:
                 f"chunks of {self.chunk} frames)")
 
     def __call__(self, frames) -> torch.Tensor:
+        # always in its own precision: validation's reports call it inside the model's autocast, where a GPU would
+        # turn its convolutions into bf16, and training calls it outside
+        with torch.autocast(self.device.type, enabled=False):
+            return self._encode(frames)
+
+    def _encode(self, frames) -> torch.Tensor:
         frames = torch.as_tensor(frames)
         if frames.dtype != torch.uint8 or frames.dim() != 4 or frames.shape[-1] != 3:
             raise ValueError(f"the video encoder takes uint8 frames [N, H, W, 3], not {tuple(frames.shape)} {frames.dtype}")
@@ -203,6 +209,7 @@ def latent_check(encoder, sources: dict, lat_mean, lat_std, n: int = 64, seed: i
     (the Bridge cache's, as in stage 3). Returns (log lines, warnings): a warning when some channel's
     standard deviation is outside `ratio` times that one, or its mean more than `shift` of its
     standard deviations away. sources: {name: an object with __len__ and get(i) giving video_frames}."""
+    from batches import read_or_replace
     lines, warns = [], []
     for name, src in sources.items():
         mine = (own or {}).get(name)
@@ -212,7 +219,7 @@ def latent_check(encoder, sources: dict, lat_mean, lat_std, n: int = 64, seed: i
         rng = np.random.default_rng((seed, 404, len(name)))
         frames = []
         for i in rng.integers(0, len(src), min(n, len(src))):
-            s = src.get(int(i))
+            _, s = read_or_replace(src.get, int(i), lambda g: g.integers(len(src)), (seed, int(i)))
             if s.get("video_frames") is not None:
                 frames.append(np.asarray(s["video_frames"])[0])
         if not frames:

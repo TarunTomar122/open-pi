@@ -108,6 +108,18 @@ def reads(argv, steps) -> set:
     val = T.fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
     for i in {int(i) for i in [*val[:: max(1, len(val) // 32)][:32], *val[:512]]}:
         vsrc.get(i)
+    if a.val_every:                                    # every validation reads the same samples, records and questions
+        import gate as G
+        for i in val:
+            vsrc.get(int(i))
+        it_root = T.Paths(a.imagetext_root or a.data_root).root
+        held = T.ImageTextRecords("heldout", root=it_root, d7_glob=None)
+        for i in T.fixed_subset(len(held), min(a.val_samples, len(held)), a.seed + 3):
+            held.image(int(i))
+        for sources, tasks, limit in ((["vqav2"], None, a.gate_vqa), (["bridge"], ["box"], a.gate_box)) if a.gate_every else ():
+            held, qs = G.heldout_questions(it_root, sources, tasks=tasks, limit=limit, seed=0)
+            for i in {q[0] for q in qs}:
+                held.image(i)
     for name, s in zip(src.names, src.sets):           # the start-up check of the latent statistics
         if getattr(s, "video", "") == "frames":
             for i in np.random.default_rng((a.seed, 404, len(name))).integers(0, len(s), min(a.latent_check_frames, len(s))):

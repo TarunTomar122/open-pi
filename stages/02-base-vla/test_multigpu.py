@@ -37,6 +37,10 @@ Tests:
                  action expert) agrees; the output head is still the word table
   value clip     the value expert's own clip (--value-clip) over shards on 2 processes: the norms and
                  clipped gradients of the one-process clip_with_value, in split and joint modes
+  launcher       the launcher waits 300 s for the save after a SIGTERM
+  bf16           weights in bf16 with validation on, as on the GPUs
+  bad gradient   a NaN in one process's gradient: every process leaves the step out; too many in a row stop the run
+                 without a save; --keep-ckpts 2 keeps the checkpoint before, and a run goes on from it
   run            train.py --smoke --recipe v2 --gpus 2: step 1's deterministic losses equal the
                  one-GPU run's; a stop at step 3 and a resume gives the same losses, validation
                  numbers and final weights as the run without the stop; final.pt has the one-GPU
@@ -479,6 +483,84 @@ def test_wrist_run():
 
 
 # ---------- training runs ----------
+def test_launcher_waits_for_the_save():
+    """relaunch gives the processes 300 s after a SIGTERM (torch's launcher: 30 s, less than a 4B save takes),
+    unless the environment names another time."""
+    from unittest import mock
+    import multigpu as MG
+    key = "TORCH_ELASTIC_SHUTDOWN_TIMEOUT"
+    for given, want in ((None, "300"), ("60", "60")):
+        env = {k: v for k, v in os.environ.items() if k not in (key, "LOCAL_RANK")} | ({key: given} if given else {})
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "execv") as ex:
+            MG.relaunch(2, "train.py", ["--smoke"])
+            assert ex.called and os.environ[key] == want
+            ex.reset_mock()
+            MG.relaunch(1, "train.py", [])
+            assert not ex.called
+
+
+def test_bf16_validation():
+    """Weights in bf16, as on the GPUs, with validation on: every other test here keeps fp32, and the copycat report once
+    ran outside autocast, which stopped such a run at its first validation."""
+    fresh("mg-bf16")
+    out = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "2", "--quality-start", "1", "--val-every", "1",
+               "--precision", "bf16", "--gpus", "2", "--run-id", "mg-bf16"])
+    assert "[val 0] v2:" in out and "copycat" in out and "[val 2] v2:" in out, out[-3000:]
+    m = metrics("mg-bf16")
+    assert all(np.isfinite(v) for r in m.values() for d in r.values() for v in d.values()), m
+    # the v2 loader, whose video targets are encoded in the step and in the reports, with the wrist camera
+    import test_v2 as T
+    fresh("mg-bf16-loader")
+    smoke_data.make_v2_root(DATA)
+    out = T._v2_loader_run(["--steps", "2", "--val-every", "1", "--precision", "bf16", "--wrist", "1"], "mg-bf16-loader", gpus=2)
+    assert out.count("| copycat {") == 3 and out.count("| views {") == 3, out[-3000:]
+    # the encoder keeps its own precision inside the model's autocast
+    import video_encoder as VE
+    x = torch.from_numpy(np.random.default_rng(0).integers(0, 256, (3, 256, 256, 3), np.uint8))
+    enc = VE.VideoEncoder("tiny", "cpu")
+    with torch.autocast("cpu", torch.bfloat16):
+        inside = enc(x)
+    assert torch.equal(inside, enc(x))
+
+
+def test_bad_gradient_and_older_checkpoints():
+    """One NaN in one process's gradient: every process leaves the step out (the shards stay finite and the run goes on
+    with finite losses); too many in a row stop every process and leave the checkpoint alone. --keep-ckpts 2 keeps the
+    one before, whole, and a run goes on from it once it is renamed."""
+    import train as T
+    fresh("mg-bad")
+    base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "6", "--val-every", "0", "--cooldown-frac", "0",
+            "--gpus", "2", "--run-id", "mg-bad", "--keep-ckpts", "2"]
+    ck = OUT / "mg-bad" / "ckpt"
+    states = lambda d: [torch.load(p, weights_only=False) for p in sorted(d.glob("rank*.pt"))]
+    ENV["OPI_TEST_BAD_STEPS"] = "2"
+    try:
+        out = run(base + ["--stop-at", "2"])
+        assert "WARNING step 2: the gradient is not finite" in out
+        run(base + ["--stop-at", "4"])
+        assert sorted(p.name for p in ck.iterdir()) == ["sharded", "sharded-step0000002"], list(ck.iterdir())
+        for d, step in ((ck / "sharded", 4), (ck / "sharded-step0000002", 2)):
+            s = states(d)
+            assert len(s) == 2 and all(x["step"] == step and T.all_finite([x["model"], x["opt"], x["ema"]]) for x in s)
+            assert max(float(v["step"]) for v in s[0]["opt"]["state"].values()) == step - 1
+        ENV["OPI_TEST_BAD_STEPS"] = "5,6"
+        cmd = [sys.executable, str(HERE / "train.py")] + base + ["--max-bad-steps", "2"]
+        p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+        assert p.returncode != 0 and "2 steps in a row without a finite gradient" in p.stderr, p.stderr[-3000:]
+        assert torch.load(ck / "sharded" / "meta.pt", weights_only=False)["step"] == 4 and not (OUT / "mg-bad" / "final.pt").exists()
+    finally:
+        del ENV["OPI_TEST_BAD_STEPS"]
+    whole = metrics("mg-bad")
+    shutil.rmtree(ck / "sharded")
+    (ck / "sharded-step0000002").rename(ck / "sharded")
+    out = run(base)
+    assert "resumed from step 2 (2 GPUs)" in out and (OUT / "mg-bad" / "final.pt").exists()
+    again = metrics("mg-bad")
+    assert whole[3] == again[3] and whole[4] == again[4], (whole, again)
+    # the last save repeats the step of one before it: that one is not kept twice
+    assert len([p for p in ck.iterdir() if p.name.startswith("sharded")]) <= 2
+
+
 def test_run_and_resume():
     import sim_server as SS
     ids = ("mg-one", "mg-straight", "mg-resumed")
@@ -518,6 +600,18 @@ def test_run_and_resume():
                          if "instruction_dropped" in x}
     d1, d2 = dropped(ids[0]), dropped(ids[1])
     assert d1 == d2 and len(d1) == 6 and any(d1.values()), (d1, d2)      # the whole step's share, on 1 GPU and 2
+    # the two last checkpoints: every weight, moment, EMA and random stream the same (compare_ckpts.py); two steps are not
+    import compare_ckpts as CC
+    ck = lambda r: OUT / r / "ckpt" / "sharded"
+    r = CC.compare(ck(ids[1]), ck(ids[2]), 2)
+    assert r["same"] and r["files"] == 2 and {"model", "opt", "ema", "eval_ema", "v2", "gen", "vgen", "torch_rng"} <= set(r["parts"]), r
+    run(base + ["--run-id", ids[2], "--gpus", "2", "--steps", "7"])
+    r = CC.compare(ck(ids[1]), ck(ids[2]), 2)
+    assert not r["same"] and r["parts"]["model"]["different"] and r["parts"]["opt"]["different"], r
+    fresh(ids[2])
+    run(base + ["--run-id", ids[2], "--gpus", "2", "--ckpt-at", "3", "--stop-at", "4", "--keep-ckpts", "2"])      # --ckpt-at
+    assert sorted(p.name for p in (OUT / ids[2] / "ckpt").iterdir()) == ["sharded", "sharded-step0000003"]
+    run(base + ["--run-id", ids[2], "--gpus", "2"])
     f1 = torch.load(OUT / ids[0] / "final.pt", weights_only=False)
     fa = torch.load(OUT / ids[1] / "final.pt", weights_only=False)
     fb = torch.load(OUT / ids[2] / "final.pt", weights_only=False)
@@ -625,7 +719,8 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_run_and_resume, test_video_all,
+TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_wrist_fsdp, test_launcher_waits_for_the_save, test_bf16_validation,
+         test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_video_all,
          test_wrist_run, test_latent_fsdp, test_overfit]
 
 

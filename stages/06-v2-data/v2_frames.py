@@ -93,6 +93,7 @@ without a repack.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import re
@@ -279,6 +280,11 @@ def _decode_jpeg(data: bytes) -> np.ndarray:
     import io
     from PIL import Image
     return np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+
+
+class EmptySplit(ValueError):
+    """A store with nothing to train on in this split. build_mix leaves such a source out; every other error of a
+    store (rows out of order, statistics that do not fit, ...) stops the start."""
 
 
 class ShardStore:
@@ -621,7 +627,7 @@ class V2Frames:
         et = self._calibration(et, split)
         et, self.trims = self._filter_lists(et, split)
         if len(et) == 0:
-            raise ValueError(f"{self.dir}: no {split} episodes")
+            raise EmptySplit(f"{self.dir}: no {split} episodes")
         eps = et["episode"].to_numpy().tolist()
         col = lambda name: dict(zip(eps, et[name].to_pylist()))
         self.instructions, stats_key, self.tag = col("instructions"), col("stats_key"), col("tag")
@@ -789,7 +795,7 @@ class V2Frames:
             print(f"{source} ({split}): {100 * use.mean():.1f}% of rows have a hand tracked over the whole chunk "
                   f"({100 * self.hands.all(1).mean():.1f}% both), {100 * (use & still).mean():.1f}% are near still and not sampled", flush=True)
             if not len(self.sample_rows):
-                raise ValueError(f"{self.dir}: no {split} row to train on")
+                raise EmptySplit(f"{self.dir}: no {split} row to train on")
         elif self.opts.idle > 0 and self.role != "video_only":
             still = self.still_chunks(self.opts.idle)
             self.sample_rows = np.flatnonzero(~still if full is None else ~still & full)
@@ -799,7 +805,7 @@ class V2Frames:
             ahead = np.array([self.future_rows[int(e)].max() for e in self.ep[starts]])
             self.sample_rows = np.flatnonzero(self.frame + np.repeat(ahead, lengths) < self.row_len)
             if not len(self.sample_rows):
-                raise ValueError(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
+                raise EmptySplit(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
 
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
@@ -1501,6 +1507,7 @@ class V2Mix:
         self.span = int(self.offsets[-1] + self.raw[-1])             # one past the last index get() takes
         self.sources, self.table = dict(sources), dict(weights)      # for cooldown(); build_mix sets the table
         self.target = dict(weights)                    # the shares drift() compares with; build_mix: DEFAULT_MIX
+        self.no_labels: list[str] = []                 # build_mix with --reasoning: sources of REASON_MIX without labels
 
     def __len__(self):
         return int(self.offsets[-1])
@@ -1514,12 +1521,36 @@ class V2Mix:
         m = V2Mix(self.sources, w)
         m.table, m.quality_problems = dict(self.table), list(self.quality_problems)
         m.target = cooldown_weights(self.target)
+        m.no_labels = list(self.no_labels)
         return m
+
+    def substitute(self, i: int, g) -> int:
+        """Another sample of i's source (its reasoning view for a reasoning draw), by the generator g, as an index
+        that names the row directly: for a sample whose pictures cannot be read (v2.read_sample)."""
+        k, _ = self.locate(int(i))
+        return len(self) + int(self.raw[k]) + int(g.integers(int(self.L[k])))
+
+    def contents(self) -> dict:
+        """What the draws come from, for a resume (train.settle_mix): a hash of every source's rows, its slots here and in
+        the cool-down, and each source's row count. No path or file time counts, so a copy on another disk is the
+        same mix."""
+        h = hashlib.sha256()
+        for name, s in zip(self.names, self.sets):
+            h.update(f"{name} {len(s)} ".encode())
+            f = getattr(s, "f", None)
+            for x in (getattr(s, "rows", None), getattr(f, "ep", None), getattr(f, "frame", None), getattr(f, "stored_row", None)):
+                h.update(b"-" if x is None else np.ascontiguousarray(np.asarray(x)).astype(np.int64, copy=False).data)
+        h.update(np.asarray(self.n, np.int64).tobytes())
+        cool = self.cooldown()
+        h.update(json.dumps(cool.names).encode() + np.asarray(cool.n, np.int64).tobytes())
+        return dict(hash=h.hexdigest()[:16], rows=dict(zip(self.names, self.L.tolist())),
+                    share={n: round(v, 6) for n, v in self.share.items()})
 
     def drift(self) -> tuple[list[str], list[str]]:
         """(table, problems): each source's real share of the draws (its slots in the pool, its reasoning view
         included) and each group's, beside its target share. A problem is a source above DRIFT_SOURCE times its
-        target or a group above DRIFT_GROUP times: what missing stores do to the ones that are left."""
+        target or a group above DRIFT_GROUP times: what missing stores do to the ones that are left; a source with
+        a target that gets no draws at all; and a source of REASON_MIX without reasoning labels (--reasoning)."""
         def by(shares, key):
             out: dict[str, float] = {}
             for n, v in shares.items():
@@ -1545,6 +1576,10 @@ class V2Mix:
             for n in names:
                 if group_of(n) == g:
                     row("  " + n, want.get(n, 0.0), real.get(n, 0.0), DRIFT_SOURCE, n)
+        problems += [f"{n} is missing: its target is {100 * v:.2f}% of the draws" for n, v in want.items()
+                     if v > 0 and real.get(n, 0.0) == 0]
+        problems += [f"{n} has no reasoning labels, and {100 * REASON_MIX[n]:.1f}% of the reasoning draws are to come from it"
+                     for n in self.no_labels]
         return lines, problems
 
     def describe(self) -> list[str]:
@@ -2040,7 +2075,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         if (root / name / "meta" / "stats.json").exists():
             try:
                 fr = V2Frames(name, split, root=root, options=opts)
-            except ValueError:                        # no episodes in this split (small test stores)
+            except EmptySplit as e:                   # drift() refuses it in the training mix
+                print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
                 continue
             text = require_text_rows(fr, getattr(args, "smoke", False)) if getattr(args, "vit_head_text", False) else None
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast,
@@ -2098,6 +2134,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
     mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
+    if use_reason:                                    # a source that is not here at all is reported as missing instead
+        mix.no_labels = [n for n in REASON_MIX if n in sources and n + REASON_SUFFIX not in sources]
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]
     if opts.describe():
         print(f"v2 load-time options: {opts.describe()}", flush=True)
@@ -2113,7 +2151,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
 
 def check_drift(phases: dict, allow: bool = False) -> str:
     """For train.py at start: the share table of each phase's mix ({"main mix": V2Mix, "cool-down": V2Mix}) as text;
-    SystemExit with the tables when a share is too high (V2Mix.drift), unless allow (--allow-mix-drift)."""
+    SystemExit with the tables when a share is too high, or a source or its reasoning labels are missing (V2Mix.drift),
+    unless allow (--allow-mix-drift)."""
     text, bad = [], []
     for name, mix in phases.items():
         lines, problems = mix.drift()
@@ -2121,7 +2160,7 @@ def check_drift(phases: dict, allow: bool = False) -> str:
         bad += [f"  - {name}: {p}" for p in problems]
     text = "\n".join(text)
     if not bad:
-        return text + "\nv2 mix check: no share is too high"
+        return text + "\nv2 mix check: no share is too high, no source is missing"
     why = "\n".join(bad)
     if not allow:
         raise SystemExit(f"{text}\nv2: the mix has drifted from the approved one:\n{why}\nPack the missing stores (or merge "
@@ -2189,7 +2228,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             continue                                  # failures do not shape the tokenizer
         try:
             fr = V2Frames(name, split, root=root, options=options)
-        except ValueError:
+        except EmptySplit:
             continue
         if fr.video_only:                             # a store without its hand poses
             continue

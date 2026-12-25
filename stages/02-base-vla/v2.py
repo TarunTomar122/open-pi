@@ -737,7 +737,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
             # which video targets fall inside the episode (False: past its end, a clamped copy of the
             # last frame); vla.video_loss weights each frame's tokens by it
             ex["video_valid"] = np.asarray(raw.get("video_valid", np.ones(nf, bool)), bool)
-        if raw.get("future_seconds") is not None:
+        if raw.get("future_seconds") is not None and nf:      # (at run time a sample has no targets)
             # the targets' places on the action time axis: their seconds at the sample's own rate
             # (4 and 8 steps for 0.8 and 1.6 s at 5 Hz); without future_seconds, V.VIDEO_OFFSETS
             ex["video_offsets"] = video_offsets(raw["future_seconds"], raw["fps"])
@@ -903,6 +903,13 @@ def head(b, n):
     return out
 
 
+def read_sample(src, i, draw=None, seed=0):
+    """(index, src.get(index, draw)): sample i, or another one of its source if its pictures cannot be read
+    (batches.read_or_replace)."""
+    other = lambda g: src.substitute(int(i), g) if hasattr(src, "substitute") else g.integers(len(src))
+    return B.read_or_replace(lambda j: src.get(j, draw), int(i), other, (seed, int(i) if draw is None else int(draw)))
+
+
 class V2Samples(Dataset):
     """Raw samples (V2.md, "Interface") as v2 sequences. A key is (index, draw number); the draw
     seeds history dropout, reasoning dropout, memory corruption and the source's augmentation, so a
@@ -916,7 +923,8 @@ class V2Samples(Dataset):
 
     def __getitem__(self, key):
         i, draw = (int(key[0]), int(key[1])) if isinstance(key, tuple) else (int(key), None)
-        raw = self.src.get(i, draw if self.train else None)
+        asked = i
+        i, raw = read_sample(self.src, i, draw if self.train else None, self.seed)
         p_wrong = float(self.s.get("wrong_instruction", 0.0))
         if self.train and p_wrong > 0 and raw.get("value") is not None and hasattr(self.src, "other_instruction"):
             # its own random stream, so every other draw stays as it was without negatives
@@ -944,6 +952,8 @@ class V2Samples(Dataset):
             # seed of its edits, from its own stream as well
             g = np.random.default_rng((self.seed, 73, i if draw is None else draw))
             ex.update(neg_pick=bool(g.random() < p_neg and ex["v_has"] and not ex["v_neg"]), neg_seed=int(g.integers(1 << 62)))
+        if i != asked:
+            ex["substituted"] = True
         return ex
 
 
@@ -1018,6 +1028,10 @@ class Pruned:
 
     def partner(self, i):
         return self.src.partner(self.base(i))
+
+    def substitute(self, i, g):
+        fn = getattr(self.src, "substitute", None)
+        return fn(self.base(i), g) if fn is not None else int(g.integers(len(self.src)))
 
     def other_instruction(self, i, draw=0):
         fn = getattr(self.src, "other_instruction", None)
@@ -1213,6 +1227,8 @@ class BridgeV2Source:
                    state_dim_mask=np.ones(len(s["state"]), bool), actions=s["actions"], action_mask=s["action_mask"],
                    action_dim_mask=np.ones(s["actions"].shape[-1], bool), codes=codes,
                    prev_action=prev.astype(np.float32), index=i, fps=float(self.fps),
+                   # the video targets' own times (0.8 and 1.6 s in the v2 loader): their place on the action axis
+                   future_seconds=np.array(getattr(f, "future", (5, 10)), np.float32) / float(self.fps),
                    reason=reason_at(self.reason.get(ep), j),
                    value=dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=self._success(ep),
                               key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}",
@@ -1667,8 +1683,12 @@ class Trainer:
                 if push.any():
                     r[push] = self.buffer.rank(keys, adv[push], tasks)
                 for k_, a_, t_ in self.gather((keys, adv[push].tolist(), tasks)):
+                    a_ = np.asarray(a_, np.float32)
+                    if not np.isfinite(a_).all():      # a step that train.py leaves out: keep it out of the ranks too
+                        on_ = np.flatnonzero(np.isfinite(a_))
+                        k_, a_, t_ = [k_[n] for n in on_], a_[on_], None if t_ is None else [t_[n] for n in on_]
                     if k_:
-                        self.buffer.push(k_, np.asarray(a_, np.float32), t_)
+                        self.buffer.push(k_, a_, t_)
             out.update(adv_sum=float(adv[has].sum()), adv_sq=float((adv[has] ** 2).sum()), v_mean_sum=float(e_v[has].sum()))
             if q is None:
                 if vla.v2.quality is not None and step >= self.quality_start:
@@ -2403,7 +2423,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
             out.update({f"value_{k}": (round(v, 4) if isinstance(v, float) else v) for k, v in ac.items()
                         if not (isinstance(v, float) and v != v)})
     if copycat and s.get("history") and len(raws) >= 4:
-        cc = copycat_report(vla, prompter, s, raws, steps=sample_steps)
+        with amp:      # several GPUs with bf16 weights: outside autocast the projector gets float32 features
+            cc = copycat_report(vla, prompter, s, raws, steps=sample_steps)
         out["copycat"] = {k: (round(v, 5) if isinstance(v, float) else v) for k, v in
                           ((k2, v2) for k2, v2 in cc.items() if not isinstance(v2, dict))}
         for name in ("history", "none", "shuffled"):

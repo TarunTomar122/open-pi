@@ -440,7 +440,8 @@ with redirect_stdout(buf):
                 try:
                     fr = F.V2Frames(s, split, root=root, labels="off", options=LoadOptions(**kw))
                 except Exception as e:
-                    R[f"{s}/{tag}/{split}"] = type(e).__name__
+                    # an empty split has its own kind of ValueError since 25 Dec
+                    R[f"{s}/{tag}/{split}"] = type(e).__name__.replace("EmptySplit", "ValueError")
                     continue
                 k = f"{s}/{tag}/{split}/"
                 put(k + "still", fr.still_chunks())
