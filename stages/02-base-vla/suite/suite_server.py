@@ -84,7 +84,7 @@ class SuitePolicy:
             if n == "widowx" and not t.get("store"):
                 norm, dim, hor, mask, sha = self.base.norm, 7, V.CHUNK, np.ones(7, bool), self.base.info["stats_sha256"]
             else:
-                store = Path(a.stores or Path(a.data_root or "open-pi-data").expanduser() / "datasets" / "v2") / t["store"]
+                store = Path(a.stores or Path(a.data_root or Path.home() / "open-pi-data").expanduser() / "datasets" / "v2") / t["store"]
                 norm = SS.RobotNorm(store, t.get("stats_key"))
                 dim, hor, mask = len(norm.dim_mask), norm.horizon, norm.dim_mask
                 sha = hashlib.sha256((store / "meta" / "stats.json").read_bytes()).hexdigest()

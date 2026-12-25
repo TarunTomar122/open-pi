@@ -78,6 +78,8 @@ def wrist_picture(views: list, side: int = SIDE, how: str = "bicubic"):
         return resize(views[0], side, "raw" if how == "raw" else "bicubic")
     if len(views) != 2:
         raise ValueError(f"{len(views)} wrist views: one or two")
+    if how == "raw":
+        return np.concatenate(views, 1)
     return np.concatenate([resize(v, side, width=side // 2) for v in views], 1)
 
 
@@ -142,7 +144,7 @@ def run_episode(sim, policy: Policy, ep: dict, act_steps: int, keep_frames: bool
     obs = sim.reset(ep)
     past = PastFrames(sim.HZ, side)
     text = normalise_instruction(sim.instruction())
-    frames, states, rows, chunks, texts = [], [], [], [], [text]
+    frames, notes, states, rows, chunks, texts = [], [], [], [], [], [text]
     step = call = bad = 0
     ever, first, done, best, info = False, None, False, 0.0, {}
     t_policy = t_model = 0.0
@@ -152,6 +154,8 @@ def run_episode(sim, policy: Policy, ep: dict, act_steps: int, keep_frames: bool
         past.add(img)
         if keep_frames:
             frames.append(np.asarray(o["image"], np.uint8))
+            n = count(sim.progress()[1])
+            notes.append(f"{len(notes) / sim.HZ:5.0f} s" + (f"   {n[0]} / {n[1]} cleared" if n else ""))
         return img
 
     img = see(obs)
@@ -191,7 +195,34 @@ def run_episode(sim, policy: Policy, ep: dict, act_steps: int, keep_frames: bool
                progress=round(float(prog), 4), progress_best=round(max(best, float(prog)), 4), flags=flags,
                steps=step, limit=int(sim.limit), calls=call, nonfinite_calls=int(bad),
                policy_seconds=round(t_policy, 2), model_seconds=round(t_model, 2), seconds=round(time.time() - t0, 2))
+    if count(flags):
+        rec["cleared"], rec["objects"] = count(flags)
+    rec["notes"] = notes
     return rec, frames, dict(states=np.stack(states), chunks=np.stack(chunks), actions=np.stack(rows))
+
+
+def count(flags: dict):
+    """(cleared, of) on the tasks that put several things away: the Franka's desk and the YAM's bottles."""
+    for a, b in (("cleared", "of"), ("num_bottles_in_bin", "num_active_bottles")):
+        if a in flags and b in flags:
+            return int(flags[a]), int(flags[b])
+    return None
+
+
+def write_mp4(frames: list, notes: list, path: Path, fps: float, speed: float = 4, width: int = 640):
+    """The outside camera at `speed` times real time, with the clock and the count written on it."""
+    import imageio.v2 as imageio
+    from PIL import Image, ImageDraw, ImageFont
+    path.parent.mkdir(parents=True, exist_ok=True)
+    every = max(1, round(fps * speed / 30))
+    h = round(width * frames[0].shape[0] / frames[0].shape[1] / 2) * 2
+    with imageio.get_writer(str(path), fps=fps * speed / every, codec="libx264", macro_block_size=1, pixelformat="yuv420p") as w:
+        for f, n in zip(frames[::every], notes[::every]):
+            im = Image.fromarray(f).resize((width, h), Image.Resampling.BICUBIC)
+            d = ImageDraw.Draw(im)
+            d.rectangle((0, 0, 230, 30), fill=(0, 0, 0))
+            d.text((8, 5), n, fill=(255, 255, 255), font=ImageFont.load_default(18))
+            w.append_data(np.asarray(im))
 
 
 def write_gif(frames: list, path: Path, fps: float, width: int = 320, most: int = 60):

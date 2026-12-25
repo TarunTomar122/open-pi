@@ -38,7 +38,7 @@ def main():
             y = policy.infer({"observation/exterior_image_1_left": resize_with_pad(r["image"], 224, 224),
                               "observation/wrist_image_left": resize_with_pad(r["wrist_image"], 224, 224),
                               "observation/joint_position": s[:7], "observation/gripper_position": s[7:8],
-                              "prompt": r["instruction"]})["actions"]
+                              "prompt": r["instruction"].rstrip(".") + "."})["actions"]
             outs.append(dict(chunk_raw=np.asarray(y, np.float32), nonfinite=np.int32((~np.isfinite(y)).sum())))
         return outs
 

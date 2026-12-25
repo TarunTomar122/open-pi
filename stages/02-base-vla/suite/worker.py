@@ -66,7 +66,10 @@ def main():
             configure(sim, policy)
             continue
         name = e["id"].replace("/", "_")
-        if frames:
+        notes = rec.pop("notes")
+        if frames and "cleared" in rec:      # the long tasks: a film with the count on it, to put checkpoints side by side
+            C.write_mp4(frames, notes, a.out / "videos" / f"{name}.mp4", sim.HZ)
+        elif frames:
             C.write_gif(frames, a.out / "clips" / f"{name}-{'ok' if rec['success'] else 'fail'}.gif", sim.HZ)
         (a.out / "traj").mkdir(parents=True, exist_ok=True)
         C.np.savez_compressed(a.out / "traj" / f"{name}.npz", **traj)

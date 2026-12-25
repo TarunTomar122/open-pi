@@ -4,6 +4,7 @@ Four tasks from MolmoSpaces' own benchmark files (docs/ms-bench.md), 50 evenly s
 object, camera and joint of an episode is written in those files; episodes.json holds the row numbers and the
 simulator checks the files' SHA-256.
   pick   Pick-v1.1     place  PnP-v1     open   Open-v1     close  Close-v1
+and one long task of our own, desk (franka_desk.py), which is reported beside them.
 The step limit is the published runs': 500 control steps of 66 ms (33 s). One model step (5 Hz) is three.
 
 State, as DROID's in the v2 store (convert.droid): the flange's x, y, z and roll, pitch, yaw in the arm's base
@@ -23,6 +24,8 @@ import os
 from pathlib import Path
 
 import numpy as np
+
+import franka_desk
 
 BENCH = {
     "pick": ("molmospaces-bench-v1/procthor-10k/FrankaPickDroidMiniBench/FrankaPickDroidMiniBench_json_benchmark_20251231", 1000),
@@ -50,7 +53,7 @@ def episodes() -> list[dict]:
             row = i * n // EACH
             out.append(dict(id=f"franka/{task}/{row:04d}/0", robot="franka", task=task, layout=f"{row:04d}", seed=0,
                             cfg=dict(row=row)))
-    return out
+    return out + franka_desk.layouts()
 
 
 def rpy_to_mat(a):
@@ -123,17 +126,17 @@ class Sim:
 
     def __init__(self):
         self.root = Path(os.environ["MLSPACES_ASSETS_DIR"]) / "benchmarks"
-        self.files, self.sampler, self.joint_mode = {}, None, False
+        self.files, self.sampler, self.joint_mode, self.act = {}, None, False, 1
 
     def configure(self, spec):
         """What the policy server says about this robot; run once before the first episode."""
-        self.joint_mode = spec.get("control") == "joint"
+        self.act, self.joint_mode = int(spec["act_steps"]), spec.get("control") == "joint"
         if self.joint_mode:
             self.HZ = 1000 / CONTROL_MS
 
     def _spec(self, ep):
         from molmo_spaces.evaluation.benchmark_schema import load_all_episodes
-        task = ep["task"]
+        task = "place" if ep["task"] == "desk" else ep["task"]
         if task not in self.files:
             d = self.root / BENCH[task][0]
             sha = hashlib.sha256((d / "benchmark.json").read_bytes()).hexdigest()
@@ -142,7 +145,7 @@ class Sim:
             self.files[task] = load_all_episodes(d.resolve())
         return self.files[task][ep["cfg"]["row"]].model_copy(deep=True)
 
-    def _start(self, spec):
+    def _start(self, spec, kind=None):
         from molmo_spaces.evaluation.configs.evaluation_configs import DummyBenchmarkEvalConfig
         from molmo_spaces.evaluation.eval_main import EvalRuntimeParams
         from molmo_spaces.tasks.json_eval_task_sampler import JsonEvalTaskSampler
@@ -158,7 +161,7 @@ class Sim:
         np.random.seed(0)
         import random
         random.seed(0)
-        self.sampler = JsonEvalTaskSampler(cfg, spec)
+        self.sampler = (kind or JsonEvalTaskSampler)(cfg, spec)
         self.task = self.sampler.sample_task(house_index=spec.house_index)
         if self.task is None:
             raise RuntimeError("the simulator could not build the scene")
@@ -166,16 +169,30 @@ class Sim:
 
     def reset(self, ep):
         self.ep, spec = ep, self._spec(ep)
-        self._start(spec)
+        desk = ep["task"] == "desk"
+        if desk:
+            spec = franka_desk.spec_of(spec, ep["cfg"])
+        self._start(spec, franka_desk.sampler_class(ep["cfg"]) if desk else None)
         self.text = spec.language.task_description
         env = self.task.env
         self.arm = Arm(env.current_robot, env.current_model, env.current_data, "robot_0/")
-        self.limit = LIMIT if self.joint_mode else LIMIT // PER_MODEL_STEP
+        self.desk = franka_desk.Desk(self, ep["cfg"]) if desk else None
+        if desk:
+            self.desk.settle(self)
+        most = round(franka_desk.SECONDS * 1000 / CONTROL_MS) if desk else LIMIT
+        self.limit = most if self.joint_mode else most // PER_MODEL_STEP
+        self.k = self.act                                   # rows carried out since the last call
         return self._obs()
 
     def _obs(self):
-        see = self.task.env.render_rgb_frame
-        o = dict(image=np.asarray(see(OUTSIDE)), wrist=[np.asarray(see(WRIST))])
+        # a picture costs as much as the physics, so only those a policy sees: the wrist at a call, the outside
+        # camera at every model step (the past frames), and for the 15 Hz reference at a call only
+        see, call = self.task.env.render_rgb_frame, self.k >= self.act
+        if call:
+            self.wrist = np.asarray(see(WRIST))
+        if call or not self.joint_mode:
+            self.outside = np.asarray(see(OUTSIDE))
+        o = dict(image=self.outside, wrist=[self.wrist])
         if self.joint_mode:
             o["state"] = np.concatenate([self.arm.joints(), [1 - self.arm.open_()]])
         else:
@@ -188,6 +205,7 @@ class Sim:
 
     def apply(self, row, first):
         row = np.asarray(row, np.float64)
+        self.k = 1 if first else self.k + 1
         if self.joint_mode:
             self._control(row[:7], row[7] > 0.5)
             return self._obs(), False, {}
@@ -208,9 +226,14 @@ class Sim:
         self.task._apply_action({"arm": joints, "gripper": np.array([255.0 if shut else 0.0])})
 
     def success(self):
+        if self.desk:
+            return all(self.desk.cleared())
         return bool(self.task.judge_success())
 
     def progress(self):
+        if self.desk:
+            n = self.desk.cleared()
+            return sum(n) / len(n), dict(cleared=sum(n), of=len(n), ik_misses=self.arm.misses)
         t, c = self.task, self.task.config.task_config
         r = float(t.get_reward()[0])
         if self.ep["task"] in ("open", "close"):
