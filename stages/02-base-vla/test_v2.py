@@ -1912,8 +1912,9 @@ def test_instruction_dropout():
 
 def test_action_negatives_two_arms():
     """perturb_actions on a two-arm robot (14 numbers, grippers in slots 6 and 13): both grippers stay in
-    0 ... 1 and each is edited sometimes, nothing past slot 13 moves. A one-arm batch gives the numbers
-    of the code before the two-arm change, bit for bit (git commit 05f1a54; skipped without history)."""
+    0 ... 1 and each is edited sometimes, nothing past slot 13 moves. The edits themselves on a one-arm batch
+    (no range for the arm, no smallest change) give the numbers of the code before the two-arm change, bit for
+    bit (git commit 05f1a54; skipped without history)."""
     import ast
     import subprocess
     g = lambda s=3: torch.Generator().manual_seed(s)
@@ -1949,9 +1950,49 @@ def test_action_negatives_two_arms():
     sm[::3, 5:] = False
     oth = [(i + 4) % B for i in range(B)]
     for s in range(5):
-        a, b = (f(A, one, sm, g(s), other=oth) for f in (ns["perturb_actions"], W.perturb_actions))
+        a = ns["perturb_actions"](A, one, sm, g(s), other=oth, min_change=0.0)
+        b = W.perturb_actions(A, one, sm, g(s), other=oth, min_change=0.0, clip=1e9)
         assert torch.equal(a, b), s
     return dict(grippers_edited=seen, one_arm="identical")
+
+
+def test_action_negatives_in_range():
+    """Every perturbed chunk stays where real actions are, arm numbers in -clip ... clip and grippers in 0 ... 1, and still
+    moves at least NEG_MIN per valid step: on chunks at the edges of the range, still ones, short ones, one and two arms,
+    at the clip of the settings (--action-clip, else 1). Without the range most copies had a number no real chunk has."""
+    gen = lambda s: torch.Generator().manual_seed(s)
+    B = 192
+    outside = {}
+    for clip in (1.0, 2.0):
+        for D in (7, 14):
+            A = (torch.randn(B, 8, 32, generator=gen(D)) * 0.6 * clip).clamp(-clip, clip)
+            A[::4] = A[::4, :1]                              # still chunks
+            A[1::4] = torch.sign(A[1::4]) * clip             # at the edges
+            for k in (6, 13):
+                A[:, :, k] = (A[:, :1, k] > 0).float()
+            dm = torch.zeros(B, 32, dtype=torch.bool)
+            dm[:, :D] = True
+            dm[2::8, 6] = False                              # no gripper
+            sm = torch.ones(B, 8, dtype=torch.bool)
+            sm[::3, 5:] = False
+            sm[5::16, 1:] = False                            # one real step
+            A = torch.where(dm[:, None], A, torch.zeros(()))
+            kw = dict(other=[(i + 8) % B for i in range(B)])
+            wild = W.perturb_actions(A, dm, sm, gen(1), clip=1e9, **kw)
+            for s in range(3):
+                x = W.perturb_actions(A, dm, sm, gen(s), clip=clip, **kw)
+                arm = [k for k in range(D) if k not in (6, 13)]
+                assert float(x[:, :, arm].abs().max()) <= clip, (clip, D)
+                grip = x[:, :, [k for k in (6, 13) if k < D]]
+                assert 0.0 <= float(grip.min()) and float(grip.max()) <= 1.0, (clip, D)
+                assert float((x - A)[:, :, D:].abs().max()) == 0.0 and torch.equal(x, W.perturb_actions(A, dm, sm, gen(s), clip=clip, **kw))
+                rms = (((x - A) ** 2 * dm[:, None]).sum(-1) / dm.sum(1, keepdim=True) * sm).sum(1).div(sm.sum(1)).sqrt()
+                assert float(rms.min()) >= W.NEG_MIN - 1e-4, (clip, D, float(rms.min()), int(rms.argmin()))
+            outside[f"{D} numbers, clip {clip:g}"] = round(float((wild[:, :, arm].abs().amax((1, 2)) > clip).float().mean()), 3)
+    assert min(outside.values()) > 0.3, outside
+    # the setting reaches the negatives: 1 without --action-clip
+    assert S_ALL["action_clip"] == 1.0 and W.settings_from_args(dict(value=True, act_dim=32, action_clip=2.0))["action_clip"] == 2.0
+    return dict(outside_before=outside)
 
 
 def test_action_negatives():
@@ -4432,7 +4473,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
-         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_big_pool_order, test_frame_importance_sampler,
+         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,

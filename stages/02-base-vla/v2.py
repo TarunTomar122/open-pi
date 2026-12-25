@@ -108,6 +108,9 @@ NEG_MIN = 0.25           # a perturbed chunk moves at least this far per valid s
 def upgrade_settings(a: dict) -> dict:
     out = {k: float(a.get(k) or 0.0) for k in UPGRADES_OLD}
     out["action_noise"] = float(a.get("action_noise") or NEG_STD)
+    # where the loader clips the scaled arm actions: perturbed copies stay inside it (perturb_actions). TODO(action_clip):
+    # 1 until train.py has --action-clip, whose value then arrives here with the other arguments
+    out["action_clip"] = float(a.get("action_clip") or 1.0)
     for k in UPGRADES_OLD:
         if not 0.0 <= out[k] < 1.0:
             raise ValueError(f"{k} must be in [0, 1)")
@@ -1503,7 +1506,8 @@ def _either(gen, a, b) -> float:
     return _u(gen, *(a if _u(gen) < 0.5 else b))
 
 
-def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, other=None, min_change=NEG_MIN):
+def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, other=None, min_change=NEG_MIN,
+                    clip=1.0):
     """Perturbed copies of real action chunks, the critic's low-value samples (--action-negatives; V2.md,
     section 5d). The edits follow ACWM-RM (arXiv 2610.32222): the whole chunk with probability 0.3,
     else 1 to 3 windows of 1 to 7 steps; in it each of four operators with probability 0.5 (at least
@@ -1513,7 +1517,8 @@ def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, o
     probability NEG_OTHER the chunk is instead another row's of the same robot layout (`other`, -1
     for none; CounterAlign, arXiv 2608.21740). A copy that moves less than min_change per valid step
     (root mean square over the robot's numbers) is scaled up to it, so no negative is a near-copy of
-    the data. actions [B, chunk, D] (normalised), dim_mask [B, D], step_mask [B, chunk] (or None): the
+    the data. Every copy stays where real actions are, so Q cannot tell it by its size: the arm numbers in
+    -clip ... clip (where the loader clips them), the grippers in 0 ... 1 (into_range). actions [B, chunk, D] (normalised), dim_mask [B, D], step_mask [B, chunk] (or None): the
     whole micro-batch; rows: the rows to perturb (default all), other: a row of the batch per entry
     of rows. gen: a CPU generator (the draws are reproducible). Returns float32 [len(rows), chunk, D]
     on the CPU."""
@@ -1567,10 +1572,33 @@ def perturb_actions(actions, dim_mask, step_mask, gen, std=NEG_STD, rows=None, o
                 d = torch.randn(C, D, generator=gen) * dm[r]
                 rms = float((d[vs] ** 2).sum(-1).div(max(int(dm[r].sum()), 1)).mean().sqrt())
             out[r] = a[r] + d * (min_change / max(rms, 1e-6))
+        out[r] = into_range(a[r], out[r], dm[r], vs, clip, min_change, gen)
     return out
 
 
-def negatives(b, std=NEG_STD):
+def into_range(a, x, dm, vs, clip, min_change, gen):
+    """A perturbed chunk x [chunk, D] of a, inside the range of real actions: arm numbers in -clip ... clip, grippers
+    in 0 ... 1. Where that leaves less than min_change per valid step (vs), the change is scaled up again, a number
+    that would leave the range moving the other way, and then noise is added until it is enough. dm: the robot's
+    numbers; the others are not touched."""
+    lo, hi = torch.full((a.shape[-1],), -float(clip)), torch.full((a.shape[-1],), float(clip))
+    for k in GRIP_SLOTS:
+        if k < a.shape[-1]:
+            lo[k], hi[k] = 0.0, 1.0
+    fit = lambda y: torch.where(dm, torch.minimum(torch.maximum(y, lo), hi), a)
+    x = fit(x)
+    for n in range(20):
+        d = x - a
+        rms = float((d[vs] ** 2).sum(-1).div(max(int(dm.sum()), 1)).mean().sqrt())
+        if rms >= min_change - 1e-6 or not bool(dm.any()):
+            break
+        d = d * (1.01 * min_change / rms) if n == 0 and rms > 1e-6 else d + 0.5 * torch.randn(d.shape, generator=gen) * vs[:, None]
+        x = torch.where((a + d < lo) | (a + d > hi), a - d, a + d)
+        x = fit(x)
+    return x
+
+
+def negatives(b, std=NEG_STD, clip=1.0):
     """The perturbed-action negatives of a micro-batch (--action-negatives): dict(idx, actions) for
     value_pass, or None. The rows are those V2Samples marked (neg_pick, drawn from each sample's
     own draw number, so a step picks the same rows on any number of GPUs) that carry genuine value
@@ -1595,7 +1623,7 @@ def negatives(b, std=NEG_STD):
             if c != r and int(ep[c]) != int(ep[r]) and bool((dmc[c] == dmc[r]).all()):
                 other = c
                 break
-        out.append(perturb_actions(b["actions"], dm, b.get("action_valid"), g, std, [r], [other])[0])
+        out.append(perturb_actions(b["actions"], dm, b.get("action_valid"), g, std, [r], [other], clip=clip)[0])
     return dict(idx=idx, actions=torch.stack(out))
 
 
@@ -1724,7 +1752,8 @@ class Trainer:
         out = {}
         Bn = b["ids"].shape[0]
         if vla.v2.value is not None:
-            pert = negatives(c, self.s.get("action_noise", NEG_STD)) if self.s.get("action_negatives", 0.0) > 0 else None
+            pert = (negatives(c, self.s.get("action_noise", NEG_STD), self.s.get("action_clip", 1.0))
+                    if self.s.get("action_negatives", 0.0) > 0 else None)
             vl, ql, ev, eq = value_pass(vla, b, emb, self.ema, pert)
             has = c["v_has"].cpu().numpy().astype(bool)
             neg = c["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
