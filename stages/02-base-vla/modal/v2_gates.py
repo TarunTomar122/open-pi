@@ -5,6 +5,7 @@
   modal run --detach stages/02-base-vla/modal/v2_gates.py::filters   # CPU: the quality lists and the SO-100 calibration
   modal run --detach stages/02-base-vla/modal/v2_gates.py::latents   # 1 x L4: every source's Wan latent statistics
   modal run --detach stages/02-base-vla/modal/v2_gates.py::fast      # CPU: the FAST refit, checked robot by robot and source by source
+  modal run --detach stages/02-base-vla/modal/v2_gates.py::codes     # CPU: Bridge's precomputed FAST codes (v1's tokenizer)
   modal run --detach stages/02-base-vla/modal/v2_gates.py::hours     # CPU: the hours table
   modal run --detach stages/02-base-vla/modal/v2_gates.py::smoke     # 1 x L4: train.py --smoke, every guard on
 
@@ -35,6 +36,7 @@ GATES = f"{BASE}/v2-gates"                    # what this app adds: the pulled s
 ROOT = "/opi/data"                            # a container's data root: links into the volume
 OWNER = "tarat122"
 FAST = "v2-scale10-v1024-hands"               # the fit with the tracked hands; v2-scale10-v1024 is the one before them
+BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the precomputed codes (--v2-data bridge and v1)
 VENV = "/opt/venv/train/bin/python"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
 
@@ -228,11 +230,14 @@ def latents(sources: str = "", force: bool = False):
 # ---------- gate 1: FAST ----------
 @app.function(image=image, volumes={DATA: vol}, cpu=8.0, memory=131072, timeout=4 * 3600, single_use_containers=True)
 def fast_remote(by_source: int, name: str) -> str:
+    dst = Path(GATES) / "derived" / "fast" / name
+    if dst.exists():                              # a run may be using it, and its numbers are on record
+        raise SystemExit(f"{name} exists in the volume: give the new fit its own --name")
     e = view()
     rc, text = sh([VENV, "stages/02-base-vla/fast_refit.py", "--chunks", "v2_frames:chunks", "--by-source", str(by_source),
-                   "--out", "/opi/fast"], e, "fast-refit")
+                   "--out", "/opi/fast"], e, f"fast-refit-{name}")
     if (Path("/opi/fast") / "tokenizers.json").exists():
-        shutil.copytree("/opi/fast", Path(GATES) / "derived" / "fast" / name, dirs_exist_ok=True)
+        shutil.copytree("/opi/fast", dst)
     vol.commit()
     return text[-9000:] + f"\nexit {rc}"
 
@@ -240,6 +245,25 @@ def fast_remote(by_source: int, name: str) -> str:
 @app.local_entrypoint()
 def fast(by_source: int = 5000, name: str = FAST):
     print(fast_remote.remote(by_source, name))
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=8.0, memory=32768, timeout=2 * 3600, single_use_containers=True)
+def codes_remote(name: str) -> str:
+    e = view()
+    out = Path(BASE) / "derived" / "fast_codes" / name
+    if out.exists():
+        raise SystemExit(f"{out.name} exists in the volume")
+    tok = ["--fast-dir", f"{BASE}/derived/fast/{BRIDGE_FAST}"]
+    rc, text = sh([VENV, "stages/02-base-vla/fast_codes.py", "build", *tok, "--out", "/opi/codes", "--workers", "8"], e, "fast-codes")
+    if rc == 0 and text.count('"ok": true') == 2:       # train and val, each compared with live encoding
+        shutil.copytree("/opi/codes", out)
+    vol.commit()
+    return text[-3000:] + f"\nexit {rc}; {'kept as ' + out.name if out.exists() else 'NOT kept'}"
+
+
+@app.local_entrypoint()
+def codes(name: str):
+    print(codes_remote.remote(name))
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=4.0, memory=65536, timeout=2 * 3600, single_use_containers=True)
