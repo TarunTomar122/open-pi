@@ -977,10 +977,12 @@ class PairedNumbered(Sampler):
     episode (source.partner), or another random sample when there is none. Starts at any draw, so a
     resumed run continues the order (architecture.md, section 9.5: the next state's keys and values
     come from a sample the batch trains on anyway). On several GPUs train.py wraps it in
-    batches.RankSlice: each rank takes its slice of every step's draws, pairs intact."""
+    batches.RankSlice: each rank takes its slice of every step's draws, pairs intact. turn (train.py
+    --turn-boost): (index, draw number) -> the index to draw instead, for every draw but a TD partner."""
 
-    def __init__(self, pool, seed, partner, start=0):
+    def __init__(self, pool, seed, partner, start=0, turn=None):
         self.pool, self.seed, self.partner, self.start = np.asarray(pool), seed, partner, int(start)
+        self.turn = turn
 
     def __iter__(self):
         m, odd = divmod(self.start, 2)
@@ -988,6 +990,9 @@ class PairedNumbered(Sampler):
         k, first = self.start, True
         while True:
             i, j = next(a), next(b)
+            if self.turn is not None:
+                at = k - (1 if (first and odd) else 0)          # the pair's first draw, also on a resume inside it
+                i, j = self.turn(i, at), self.turn(j, at + 1)
             p = self.partner(i)
             if not (first and odd):
                 yield (i, k)
@@ -2343,7 +2348,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
     value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
     the same flow, FAST, chunk error and value split by the samples' source (the v2 loader's source
-    name, else the robot tag), with its sample count; its flow uses its own noise draws. With the
+    name, else the robot tag), with its sample count; its flow uses its own noise draws. chunk_rel is
+    chunk_mse over zero_action_mse (1: no better than not moving). per_robot: the same by robot tag. With the
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
     off and swapped, and the instruction swapped."""
     vla.eval()
@@ -2351,13 +2357,13 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
                mse=0.0, base=0.0, n=0.0)
-    per: dict[str, dict] = {}
+    per: dict[tuple, dict] = {}                     # (source, robot tag) -> sums
     vs, fr, ln, ok, hz, dm, ky, ep = [], [], [], [], [], [], [], []
     for bi, b in enumerate(loader):
         b = clean_ready(vla, B.to_device(b, device))
         g = torch.Generator().manual_seed(10_000 + bi)
         Bn = b["ids"].shape[0]
-        names = b.get("source") or b["embodiment"]
+        names = list(zip(b.get("source") or b["embodiment"], b["embodiment"]))
         for nm in names:
             per.setdefault(nm, {k: 0.0 for k in ("samples", "flow", "flow_n", "fast", "fast_n", "mse", "base", "n",
                                                  "value", "value_n")})
@@ -2413,10 +2419,17 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     out = dict(flow=acc["flow"] / max(acc["flow_n"], 1), fast=acc["fast"] / max(acc["fast_n"], 1),
                chunk_mse=acc["mse"] / max(acc["n"], 1), zero_action_mse=acc["base"] / max(acc["n"], 1))
     r5 = lambda a, n: round(a / n, 5) if n else None
-    out["per_source"] = {nm: dict(samples=int(p["samples"]), flow=r5(p["flow"], p["flow_n"]), fast=r5(p["fast"], p["fast_n"]),
-                                  chunk_mse=r5(p["mse"], p["n"]), zero_action_mse=r5(p["base"], p["n"]),
-                                  value=r5(p["value"], p["value_n"]))
-                         for nm, p in sorted(per.items())}
+    def split(part):                                 # part 0: by source, 1: by robot
+        tot: dict[str, dict] = {}
+        for nm, p in per.items():
+            t = tot.setdefault(nm[part], dict.fromkeys(p, 0.0))
+            for k, x in p.items():
+                t[k] += x
+        return {nm: dict(samples=int(p["samples"]), flow=r5(p["flow"], p["flow_n"]), fast=r5(p["fast"], p["fast_n"]),
+                         chunk_mse=r5(p["mse"], p["n"]), zero_action_mse=r5(p["base"], p["n"]),
+                         chunk_rel=r5(p["mse"], p["base"]), value=r5(p["value"], p["value_n"]))
+                for nm, p in sorted(tot.items())}
+    out["per_source"], out["per_robot"] = split(0), split(1)
     if acc["reason_n"]:
         out.update(reason=acc["reason"] / acc["reason_n"], reason_acc=acc["reason_ok"] / acc["reason_n"])
     if acc["value_n"]:

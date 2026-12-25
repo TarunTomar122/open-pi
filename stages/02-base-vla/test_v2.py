@@ -57,6 +57,8 @@ Tests:
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
                   FrameSkip's sampler (the same pairs before the warm-up, kept frames after, resumable)
                   and train.py --frame-importance on Bridge, stopped and resumed
+  v1's bugs       (25 Dec) a pose beyond p01 ... p99 is clipped at 5, not 1, in training and serving; weight decay on the
+                  weight matrices only; --turn-boost draws chunks with a large wrist turn more often
   latent stats    per-source Wan latent statistics (--latent-stats per_source): the map, the script, the
                   loader's video_stats, encode_video, the start-up check against each source's own, the
                   refusals (missing, another encoder, a resume with others); bridge = the old run
@@ -78,6 +80,7 @@ Tests:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -807,6 +810,12 @@ def test_validate_per_source():
     n_steps = {n: sum(float(r["action_mask"].sum()) for r in raws if r["source"] == n) for n in ps}
     mse = sum(ps[n]["chunk_mse"] * n_steps[n] for n in ps) / sum(n_steps.values())
     assert abs(mse - res["chunk_mse"]) < 1e-4, (mse, res["chunk_mse"])
+    keys = {"samples", "flow", "fast", "chunk_mse", "zero_action_mse", "chunk_rel", "value"}
+    assert all(set(x) == keys for x in [*ps.values(), *res["per_robot"].values()])
+    assert all(abs(x["chunk_rel"] - x["chunk_mse"] / x["zero_action_mse"]) < 1e-3 for x in ps.values())
+    # by robot: two sources of one robot are one line, the pooled numbers
+    assert set(res["per_robot"]) == {"widowx"} and res["per_robot"]["widowx"]["samples"] == 6
+    assert abs(res["per_robot"]["widowx"]["chunk_mse"] - res["chunk_mse"]) < 1e-4
     val = sum(ps[n]["value"] * ps[n]["samples"] for n in ps) / 6
     assert abs(val - res["value"]) < 1e-4, (val, res["value"])
     return {n: {k: v for k, v in x.items() if k in ("samples", "flow", "chunk_mse")} for n, x in ps.items()}
@@ -1194,7 +1203,7 @@ def test_v2_old_behaviour():
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
                "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0",
-               "--text-weight", "0.1"]
+               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -1699,7 +1708,7 @@ def test_resume_changes_refused():
     T.check_resume_args(parse(), was)
     for flag, v in (("--seed", 1), ("--lr-new", 3e-4), ("--lr-lm", 2e-5), ("--lr-vision", 1e-6), ("--value-fail-share", 0.3),
                     ("--value-ema", 0.99), ("--value-clip", 2), ("--quality-start", 10), ("--fail-policy", "bc"),
-                    ("--return-norm", "fixed"), ("--decay-frac", 0.3)):
+                    ("--return-norm", "fixed"), ("--decay-frac", 0.3), ("--weight-decay", 0.05)):
         try:
             T.check_resume_args(parse(flag, v), was)
             raise AssertionError(f"{flag} was let through")
@@ -1709,6 +1718,17 @@ def test_resume_changes_refused():
         with contextlib.redirect_stdout(out):
             T.check_resume_args(parse(flag, v, "--allow-resume-changes"), was)
         assert "WARNING --allow-resume-changes" in out.getvalue(), flag
+    # never on the way: other optimiser groups, another state clip, other draws
+    old = {k: v for k, v in was.items() if k not in ("weight_decay", "state_clip", "turn_boost")}       # before 25 Dec
+    for args_, w_, what in ((("--weight-decay", 0), was, "weight_decay=0.01"), (("--state-clip", 1), was, "state_clip=5.0"),
+                            (("--turn-boost", 2, "--v2-data", "v2_frames:source"), was, "turn_boost=1"),
+                            ((), dict(old, state_clip=5.0), "weight_decay=0"), ((), old, "state_clip=1.0")):
+        try:
+            T.check_resume_args(parse(*args_, "--allow-resume-changes"), w_)
+            raise AssertionError(f"{args_} was let through")
+        except SystemExit as e:
+            assert what in str(e), (what, e)
+    T.check_resume_args(parse("--weight-decay", 0, "--state-clip", 1), old)
     T.check_resume_args(parse("--log-every", 5, "--high-text-weight"), was)        # made to be changed on the way
     T.check_resume_args(parse(), {k: v for k, v in was.items() if k not in ("seed", "value_clip")})      # an older one
     mix, a = _v2_loader_mix(), parse()
@@ -2453,7 +2473,8 @@ def test_wrist_off_identical():
         subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
-        out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0"]      # that code's image-text stream, and its padding (--pack rounds differently)
+        out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
+                         "--weight-decay", "0", "--state-clip", "1"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
@@ -4061,7 +4082,154 @@ def test_state_clip():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+def test_weight_decay():
+    """--weight-decay reaches the weight matrices of the linear layers and the attention only: no norm, bias,
+    embedding or learned token, and the word table is in no group. Without it the groups are as before. A resume keeps
+    the run's value, a frozen group does not shrink, and the defaults are 0.01 for v2's 2b and 0 elsewhere."""
+    import multigpu as MG
+    import train as T
+    m = build(S_ALL)
+    name = {id(p): n for n, p in m.named_parameters()}
+    groups, table = T.groups_of(m)
+    decay = T.decay_ids(m)
+    pg = MG.optimizer_groups(groups, decay, 0.01)
+    assert [(g["name"], g["weight_decay"]) for g in pg] == [(n, w) for n in ("new", "lm", "vision") for w in (0.01, 0.0)]
+    on = {name[id(p)] for g in pg if g["weight_decay"] for p in g["params"]}
+    off = {name[id(p)] for g in pg if not g["weight_decay"] for p in g["params"]}
+    assert not on & off and len(on) + len(off) == len(name) - 1 and name[id(table[0])] not in on | off
+    P = dict(m.named_parameters())
+    assert all(P[n].dim() == 2 and n.endswith("weight") for n in on), [n for n in on if P[n].dim() != 2]
+    bad = [n for n in on if any(x in n.lower() for x in ("norm", "bias", "embed_tokens", "fast_embed", "position_embedding", "patch_embed"))]
+    assert not bad, bad
+    for n in off:                                    # what is left out: vectors, embeddings, the patch convolution, raw tokens
+        assert P[n].dim() != 2 or any(x in n for x in ("embed", "query", "null_text", "spatial", "offset", "tok", "probe", "norm")), n
+    must = ("self_attn.q_proj.weight", "mlp.up_proj.weight", "projector.fc1.weight", "state_lm.weight", "fast_head.weight")
+    assert all(any(x in n for n in on) for x in must), must
+    assert any(n.startswith("expert.") for n in on) and any("value" in n for n in on) and any(n.startswith("vision.") for n in on)
+    plain = MG.optimizer_groups(groups, decay, 0.0)
+    assert [(g["name"], len(g["params"])) for g in plain] == [(n, len(ps)) for n, ps in groups.items()]
+    # a step with zero gradients shrinks exactly the decayed weights of the groups that train
+    opt = torch.optim.AdamW(pg, betas=(0.9, 0.95))
+    before = {n: p.detach().clone() for n, p in P.items()}
+    vis = {name[id(p)] for p in groups["vision"]}
+    for g in opt.param_groups:
+        g["lr"] = 0.0 if g["name"] == "vision" else 0.1
+        for p in g["params"]:
+            p.grad = torch.zeros_like(p)
+    opt.step()
+    for n, p in P.items():
+        want = before[n] * (1 - 0.1 * 0.01) if n in on - vis else before[n]
+        assert torch.allclose(p, want, rtol=1e-6, atol=0), n
+    again = torch.optim.AdamW(MG.optimizer_groups(groups, decay, 0.02), betas=(0.9, 0.95))
+    MG.load_opt(again, opt.state_dict())
+    assert {g["weight_decay"] for g in again.param_groups} == {0.02, 0.0}
+    assert T.DEFAULTS["v2"]["2b"]["weight_decay"] == 0.01
+    assert not any(T.DEFAULTS[r][s].get("weight_decay") for r, s in (("v2", "2a"), ("pi1", "2a"), ("pi1", "2b"), ("old", "2b")))
+    return dict(decayed=len(on), not_decayed=len(off))
+
+
+def test_turn_boost():
+    """--turn-boost: the chunks with a large wrist turn are found (a hand's orientation, also across +-180 degrees; an SO-100's
+    wrist-roll joint), are drawn N times as often as the others of their source, and every source keeps its share; TD
+    partners stay true ones and a resumed sampler draws the same. Off, the draws are as before."""
+    import contextlib
+    import io
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from sources import SOURCES
+    joint = {s.embodiment for s in SOURCES.values() if s.action == "joint_abs"}
+    assert joint <= set(F.WRIST_ROLL) | set(F.ROTATIONS), joint
+    tmp = Path(tempfile.mkdtemp(prefix="opi-turn-"))
+    try:
+        n = 40
+        def eef(yaw):
+            S = np.c_[0.01 * np.arange(n), np.zeros((n, 4)), yaw, np.ones(n)]
+            return TF.episode(n, S, np.c_[np.full((n, 6), 0.01), np.ones(n)], robot="franka", fps=15.0, step=3)
+        # a turn of 100 degrees over rows 20 to 24, through +-180 degrees; and a hand that only passes +-180 by a little
+        yaw = np.radians(np.interp(np.arange(n), [0, 20, 24, n], [150, 150, 250, 250]))
+        slow = np.radians(np.interp(np.arange(n), [0, n], [170, 190]))
+        wrap = lambda x: (x + np.pi) % (2 * np.pi) - np.pi
+        t = np.linspace(0, 1, n)
+        so = np.c_[np.outer(t, [30, 40, 50, 20]), np.interp(np.arange(n), [0, 10, 14, n], [0, 0, 80, 80]), np.zeros(n), np.full(n, 40.0)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "droid", [eef(wrap(yaw)), eef(wrap(slow)), eef(wrap(slow))])
+            TF.make_store(tmp, "so100_v1", [TF.episode(n, so, set_name="a/x"), TF.episode(n, set_name="a/x")])
+            fr = {k: F.V2Frames(k, "train", root=tmp, labels="off", options=TF.opts()) for k in ("droid", "so100_v1")}
+        big = {k: F.large_turns(f, np.arange(len(f)), 45) for k, f in fr.items()}
+        # row r counts when row r + 1 ... r + 8 has turned over 45 degrees from row r: droid from row 14 (22 is 50 on) to 22
+        assert np.flatnonzero(big["droid"]).tolist() == list(range(14, 23)), np.flatnonzero(big["droid"])
+        assert np.flatnonzero(big["so100_v1"]).tolist() == list(range(5, 12)), np.flatnonzero(big["so100_v1"])
+        mix = F.V2Mix({k: F.V2Source(f) for k, f in fr.items()}, dict(droid=0.7, so100_v1=0.3))
+        assert mix.turn_shares(45) == {k: float(b.mean()) for k, b in big.items()}
+        assert "droid 7.5%" in mix.turn_report(45) and "off" in mix.turn_report(45) and "->" in mix.turn_report(45, 4)
+        turn = mix.turn_draws(4, 45, 0)
+        take = lambda start, m, **kw: list(itertools.islice(iter(W.PairedNumbered(np.arange(len(mix)), 0, mix.partner, start, **kw)), m))
+        draws = take(0, 40_000, turn=turn)
+        assert take(7, 50, turn=turn) == draws[7:57] and take(8, 50, turn=turn) == draws[8:58]
+        plain = take(0, 40_000)
+        where = lambda ds: [mix.locate(i) for i, _ in ds[::2]]          # the first draw of each pair
+        a, b = where(plain), where(draws)
+        assert [k for k, _ in a] == [k for k, _ in b]                   # the sources' shares, draw by draw
+        for k, name in enumerate(mix.names):
+            flag, rows = big[name], np.array([r for kk, r in b if kk == k])
+            s = flag.mean()
+            want = 4 * s / (1 + 3 * s)
+            assert abs(flag[rows].mean() - want) < 0.02, (name, flag[rows].mean(), want)
+        for (i, _), (p, _) in zip(draws[:2000:2], draws[1:2000:2]):
+            (k, r), (kp, rp) = mix.locate(i), mix.locate(p)
+            f = mix.sets[k].f
+            if f.frame[r] + F.VALUE_N < f.row_len[r]:
+                assert (kp, rp) == (k, r + F.VALUE_N)
+        assert mix.get(draws[0][0])["state"].shape == (7,)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(boosted=round(float(np.mean([big[mix.names[k]][r] for k, r in b])), 3),
+                plain=round(float(np.mean([big[mix.names[k]][r] for k, r in a])), 3))
+
+
+def test_turn_boost_run():
+    """train.py --turn-boost on the v2 loader, with reasoning views and a cool-down: the start-up log gives each source's
+    share before and after, validation gives its numbers per source and per robot, and a stopped run resumes bit for bit.
+    Without the flag the log still gives the shares."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    smoke_data.make_v2_root(DATA)
+    ids = ("v2turn-off", "v2turn-straight", "v2turn-resumed")
+    for r in ids:
+        _fresh(r)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-turnreason-"))
+    lab = tmp / "droid" / "label-off"
+    lab.mkdir(parents=True)
+    texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
+    pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]),
+                   lab / "reasoning.parquet")
+    run_ = lambda extra, rid: _v2_loader_run(extra, rid, OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
+                                              OPI_V2_MIX="droid=0.4,bridge=0.1,fractal=0.1,so100_v1=0.4")
+    base = ["--steps", "4", "--val-every", "2", "--cooldown-frac", "0.25", "--turn-deg", "2"]             # the smoke SO-100s turn by 2
+    try:
+        off = run_(base, ids[0])
+        out = run_(base + ["--turn-boost", "3"], ids[1])
+        run_(base + ["--turn-boost", "3", "--stop-at", "2"], ids[2])
+        assert "resumed from step 2" in run_(base + ["--turn-boost", "3"], ids[2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    line = lambda o: next(x for x in o.splitlines() if x.startswith("wrist turns over 2 degrees"))
+    assert "off" in line(off) and "->" not in line(off) and "boost 3)" in line(out) and "->" in line(out), (line(off), line(out))
+    assert all(f"{n} " in line(out) for n in ("droid", "droid+reason", "bridge", "fractal", "so100_v1")), line(out)
+    assert "weight decay 0.01 on" in out
+    a, b, c = (metrics(OUT / "run-page", r) for r in ids)
+    assert all(b[k] == c[k] for k in b) and any(a[k] != b[k] for k in b)
+    rows = [json.loads(x) for x in open(OUT / "run-page" / "runs" / ids[1] / "metrics.jsonl")]
+    d = [x["val_detail"] for x in rows if "val_detail" in x][-1]
+    assert {"droid", "bridge"} & {n for n in d["per_source"]} and set(d["per_robot"]) <= {"franka", "widowx", "google_robot", "so100", "so101"}
+    assert all({"samples", "flow", "fast", "chunk_mse", "chunk_rel"} <= set(x) for k in ("per_source", "per_robot") for x in d[k].values())
+    return dict(line=line(out))
+
+
+TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

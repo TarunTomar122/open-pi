@@ -112,7 +112,7 @@ import pyarrow.parquet as pq
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hand_pose as H  # noqa: E402
-from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, wrap  # noqa: E402
+from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
@@ -1263,6 +1263,72 @@ def bridge_still(f, scale: float = 1.0) -> np.ndarray:
         info={"action": "delta_eef"}, norm_of={}, horizon=f.chunk_len, chunk_len=f.chunk_len, dim_mask=np.ones(7, bool)), scale)
 
 
+# The joints that roll the wrist, by embodiment, for sources with joint states (degrees; an SO-100 set may be in
+# -100 ... 100 of the joint's range instead).
+WRIST_ROLL = {"so100": (4,), "yam_bimanual": (5, 12), "aloha_bimanual": (5, 12)}
+
+
+def large_turns(f, rows, deg: float = 45.0, block: int = 1 << 18) -> np.ndarray:
+    """bool per frame row in `rows`: within the chunk that starts there the wrist turns more than `deg` degrees away from
+    where it was, by the measured state: the angle between the two hand orientations, or for a robot with joint states the
+    change of its wrist-roll joint (either arm). f: a V2Frames or v1's BridgeFrames. Human video has none."""
+    rows = np.asarray(rows, np.int64)
+    out = np.zeros(len(rows), bool)
+    if getattr(f, "video_only", False) or getattr(f, "human_pose", False):
+        return out
+    info = getattr(f, "info", {})
+    kind = info.get("embodiment")
+    roll = WRIST_ROLL.get(kind, ()) if info.get("action") == "joint_abs" and kind not in ROTATIONS else None
+    slots, unit = (ROTATIONS[kind], np.pi / 180) if kind in ROTATIONS else ((3,), 1.0)
+    steps = min(int(getattr(f, "horizon", f.chunk_len)), int(f.chunk_len))
+    for a in range(0, len(rows), block):
+        r = rows[a: a + block]
+        end = np.asarray(f.row_start[r]) + np.asarray(f.row_len[r]) - 1
+        big = np.zeros(len(r), bool)
+        if roll is not None:
+            here = np.asarray(f.state[r], np.float64)
+            for k in range(1, steps + 1):
+                there = np.asarray(f.state[np.minimum(r + k, end)], np.float64)
+                for s in roll:
+                    big |= np.abs(there[:, s] - here[:, s]) > deg
+        else:
+            for s in slots:
+                R0 = rpy_to_matrix(np.asarray(f.state[r, s: s + 3], np.float64) * unit)
+                for k in range(1, steps + 1):
+                    R = rpy_to_matrix(np.asarray(f.state[np.minimum(r + k, end), s: s + 3], np.float64) * unit)
+                    big |= (np.einsum("nij,nij->n", R0, R) - 1) / 2 < np.cos(np.radians(deg))
+        out[a: a + block] = big
+    return out
+
+
+def frame_rows_of(src, k) -> np.ndarray:
+    """The frame rows of a source's samples k (a ReasonView's `rows` are its base's sample numbers)."""
+    rows = getattr(src, "frame_rows", None)
+    rows = getattr(src, "rows", None) if rows is None else rows
+    return np.asarray(k, np.int64) if rows is None else np.asarray(rows)[k]
+
+
+class TurnDraws:
+    """train.py --turn-boost: chunks with a large wrist turn (large_turns) are drawn `boost` times as often as the others
+    of their source. A draw (index, draw number) of a source in which a share s of the samples turns is replaced, with
+    probability s (boost - 1) / (1 + s (boost - 1)), by a random turning sample of the same source, so every source keeps
+    its share of the draws, and wins and failures follow one rule. The choice depends on the seed and the draw number
+    only, so a resumed run draws the same. The new index names its row directly (V2Mix), so the TD partner is its own."""
+
+    def __init__(self, mix, boost: float, deg: float, seed: int):
+        self.mix, self.seed = mix, int(seed)
+        self.turning = [np.flatnonzero(large_turns(s.f, frame_rows_of(s, np.arange(len(s))), deg)) for s in mix.sets]
+        x = np.array([len(t) / max(len(s), 1) for t, s in zip(self.turning, mix.sets)]) * (float(boost) - 1)
+        self.p = x / (1 + x)
+
+    def __call__(self, i: int, draw: int) -> int:
+        k, _ = self.mix.locate(int(i))
+        g = np.random.default_rng((self.seed, 83, int(draw)))
+        if g.random() >= self.p[k]:
+            return int(i)
+        return len(self.mix) + int(self.mix.raw[k]) + int(self.turning[k][g.integers(len(self.turning[k]))])
+
+
 class ThinnedBridge:
     """The model side's BridgeV2Source without its near-still chunks: OPI_V2_IDLE on Bridge, by the rule of
     every other source (V2Frames.still_chunks). Bridge's demonstrations share the WidowX with SOAR's
@@ -1551,6 +1617,28 @@ class V2Mix:
         that names the row directly: for a sample whose pictures cannot be read (v2.read_sample)."""
         k, _ = self.locate(int(i))
         return len(self) + int(self.raw[k]) + int(g.integers(int(self.L[k])))
+
+    def turn_shares(self, deg: float = 45.0, n: int = 20_000) -> dict[str, float]:
+        """source -> the share of its samples whose chunk holds a large wrist turn (large_turns), on up to n of them."""
+        out = {}
+        for name, s in zip(self.names, self.sets):
+            k = np.arange(len(s)) if len(s) <= n else np.sort(np.random.default_rng(83).choice(len(s), n, replace=False))
+            out[name] = float(large_turns(s.f, frame_rows_of(s, k), deg).mean())
+        return out
+
+    def turn_report(self, deg: float = 45.0, boost: float = 1.0) -> str:
+        """The start-up line: each source's share of large wrist turns, and what --turn-boost makes of it."""
+        got = {n: s for n, s in self.turn_shares(deg).items() if group_of(n) != HUMAN}
+        w = {n: self.share[n] for n in got}
+        after = lambda s: boost * s / (1 + (boost - 1) * s)
+        mean = lambda f: 100 * sum(w[n] * f(s) for n, s in got.items()) / max(sum(w.values()), 1e-9)
+        show = lambda s: f"{100 * s:.1f}%" + (f" -> {100 * after(s):.1f}%" if boost > 1 else "")
+        return (f"wrist turns over {deg:g} degrees within a chunk (boost {boost:g}{'' if boost > 1 else ', off'}): robot draws "
+                f"{mean(lambda s: s):.1f}%" + (f" -> {mean(after):.1f}%" if boost > 1 else "") + "; "
+                + ", ".join(f"{n} {show(s)}" for n, s in got.items()))
+
+    def turn_draws(self, boost: float, deg: float, seed: int) -> TurnDraws:
+        return TurnDraws(self, boost, deg, seed)
 
     def contents(self) -> dict:
         """What the draws come from, for a resume (train.settle_mix): a hash of every source's rows, its slots here and in

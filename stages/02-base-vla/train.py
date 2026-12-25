@@ -98,7 +98,7 @@ has one (its own "Wrist camera:" block, --wrist-dropout 0.15 under the recipe; V
 it stays 0 by default, also under --recipe v2, until the wrist sidecars are packed.
   uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3 --run-id v2-qwen3-1 \\
       --init outputs/stage2/s2a-qwen3-1/final.pt --v2-data <module>:<function>
-Both: AdamW (0.9, 0.95), weight decay 0, gradient clipping at 1.0, float32 weights with bfloat16
+Both: AdamW (0.9, 0.95), weight decay 0 (0.01 on the weight matrices in run v2's 2b), gradient clipping at 1.0, float32 weights with bfloat16
 autocast, activations recomputed in the LM and the vision encoder. Losses are averaged over the
 answer tokens, FAST tokens and valid chunk steps of the whole batch, so splitting a batch into
 micro-batches does not change them; each step's image-text examples are sorted by length before
@@ -235,7 +235,8 @@ DEFAULTS = {
 # before q means anything (the LM reaches its full rate at step 500).
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
-                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0)}
+                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0,
+                             weight_decay=0.01)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
 # recipe: the run is as before.
@@ -328,6 +329,19 @@ def groups_of(vla):
     new = (parts["projector"] + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
            + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []))
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
+
+
+def decay_ids(vla):
+    """The ids of the weights --weight-decay shrinks: the matrices of the linear layers and of the attention
+    (LM, vision encoder, projector, experts, heads). Not the norms, the biases, the embeddings (the word table with its
+    tied output head, the FAST and position embeddings, the patch convolution) or learned tokens and offsets."""
+    ids = set()
+    for m in vla.modules():
+        if isinstance(m, torch.nn.Linear):
+            ids.add(id(m.weight))
+        elif isinstance(m, torch.nn.MultiheadAttention) and m.in_proj_weight is not None:
+            ids.add(id(m.in_proj_weight))
+    return ids - {id(p) for p in vla.parts()["word_table"]}
 
 
 # The second clip's parameters (--clip-mode split): the action expert, the video parts and (run v2)
@@ -831,6 +845,9 @@ def parse_args(argv=None):
         ap.add_argument("--" + k.replace("_", "-"), type=float, default=None)
     for k in ["freeze_steps", "ramp_steps", "vision_freeze_steps", "vision_ramp_steps", "text_every", "new_warmup"]:
         ap.add_argument("--" + k.replace("_", "-"), type=int, default=None)
+    ap.add_argument("--weight-decay", type=float, default=None,
+                    help="AdamW's weight decay on the trained weight matrices (decay_ids: no norms, biases or embeddings; the "
+                         "word table never trains). Default 0.01 for stage 2b with --recipe v2, else 0")
     ap.add_argument("--clip", type=float, default=1.0, help="the gradient clip (each of the two in --clip-mode split)")
     ap.add_argument("--clip-mode", default=None, choices=["joint", "split"],
                     help="joint: one clip over all trainable weights; split (default in pi1): one for the backbone "
@@ -1043,6 +1060,10 @@ def parse_args(argv=None):
     ug.add_argument("--fi-draw", default="snap", choices=["snap", "uniform"],
                     help="snap: a drawn frame moves forward to the next kept frame of its episode (FrameSkip); "
                          "uniform: every kept frame equally often")
+    ug.add_argument("--turn-boost", type=float, default=1.0,
+                    help="chunks in which the wrist turns more than --turn-deg are drawn this many times as often as the "
+                         "others of their source; the sources' shares stay (v2_frames.TurnDraws). 1: off")
+    ug.add_argument("--turn-deg", type=float, default=45.0, help="a large wrist turn, in degrees (--turn-boost, and the start-up log)")
     ug.add_argument("--cooldown-frac", type=float, default=None,
                     help="the last part of the run (of --steps) on the v2 loader's cool-down mix: the same robot shares, "
                          "value pool at 4%%, human video at 4.5%%, more reasoning (v2_frames.V2Mix.cooldown); the learning rates fall over the same "
@@ -1109,6 +1130,13 @@ def parse_args(argv=None):
                 setattr(a, k, v)
         if a.wrist_dropout is None:
             a.wrist_dropout = V2_WRIST_DROPOUT
+    a.weight_decay = a.weight_decay or 0.0
+    if a.weight_decay < 0:
+        ap.error("--weight-decay must be 0 or more")
+    if a.turn_boost < 1 or not 0 < a.turn_deg < 180:
+        ap.error("--turn-boost is 1 (off) or more, --turn-deg between 0 and 180")
+    if a.turn_boost > 1 and (a.stage != "2b" or a.v2_data == "bridge" or a.frame_importance or a.overfit):
+        ap.error("--turn-boost needs stage 2b on the v2 loader, without --frame-importance or --overfit")
     a.state_clip = 1.0 if a.state_clip is None else a.state_clip
     if a.state_clip < 1:
         ap.error("--state-clip must be at least 1")
@@ -1401,7 +1429,7 @@ def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text", "state_clip"):
+              "video_clean_actions", "video_blind_text", "state_clip", "turn_boost"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
@@ -1410,13 +1438,22 @@ def check_resume_args(a, was_args):
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
-                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0}.get(k, getattr(a, k)))
+                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0,
+                               "turn_boost": 1.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
                if k in was_args and was_args[k] != getattr(a, k)]
     if changed:
         refuse_change(a, "; ".join(changed))
+    if a.turn_boost > 1 and was_args.get("turn_deg") != a.turn_deg:
+        sys.exit(f"the checkpoint was made with turn_deg={was_args.get('turn_deg')}, not {a.turn_deg}; use a new --run-id")
+    wd = float(was_args.get("weight_decay") or 0.0)            # before 25 Dec there was none
+    if bool(wd) != bool(a.weight_decay):                       # the optimiser's groups differ, so its state does not fit
+        sys.exit(f"the checkpoint was made with weight_decay={wd:g}, not {a.weight_decay:g}; use a new --run-id, or "
+                 f"--weight-decay {wd:g}")
+    if wd != a.weight_decay:
+        refuse_change(a, f"weight_decay={wd:g}, not {a.weight_decay:g}")
     if float(was_args.get("cooldown_frac") or 0.0) != float(a.cooldown_frac):
         sys.exit(f"the checkpoint was made with cooldown_frac={was_args.get('cooldown_frac') or 0}, not {a.cooldown_frac}; "
                  "use a new --run-id")
@@ -1539,14 +1576,19 @@ def train(a, dist):
         vla.to(device).train()
     sched = Schedule(a)
     groups, table = groups_of(vla)
+    decay = decay_ids(vla) if a.weight_decay else set()
+    if decay:
+        named = [(n, p) for n, p in vla.named_parameters() if p is not table[0]]
+        print(f"weight decay {a.weight_decay:g} on {sum(id(p) in decay for _, p in named)} weight matrices; none on the word table "
+              f"and {sum(id(p) not in decay for _, p in named)} norms, biases, embeddings and learned tokens", flush=True)
     if dist.on:      # frozen groups train at rate 0 instead (their gradients are dropped)
         for ps in groups.values():
             for p in ps:
                 p.requires_grad_(True)
         table[0].requires_grad_(False)
-        opt = MG.optimizer(groups)
+        opt = MG.optimizer(groups, decay, a.weight_decay)
     else:
-        opt = torch.optim.AdamW([dict(params=ps, lr=0.0, name=n) for n, ps in groups.items()], betas=(0.9, 0.95),
+        opt = torch.optim.AdamW(MG.optimizer_groups(groups, decay, a.weight_decay), betas=(0.9, 0.95),
                                 weight_decay=0.0, **({"fused": True} if device == "cuda" else {}))
     gen = torch.Generator().manual_seed(a.seed + 1 + rs)          # flow noise and times (CPU, so resumes match)
     vgen = torch.Generator().manual_seed(a.seed + 7 + rs)         # video noise, times and self-flow tokens: their own stream
@@ -1594,7 +1636,7 @@ def train(a, dist):
         V.load_weights(vla, ck["model"])
         ema_state = ck.get("eval_ema")
         set_trainable(vla, groups, table, sched, ck["step"])
-        opt.load_state_dict(ck["opt"])
+        MG.load_opt(opt, ck["opt"])
         gen.set_state(ck["gen"])
         if a.video:
             vgen.set_state(ck["vgen"])
@@ -1692,6 +1734,8 @@ def train(a, dist):
             print(check_drift(phases, a.allow_mix_drift), flush=True)
             print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
         settle_mix(a, src, was_args)
+        if hasattr(src, "turn_report"):
+            print(src.turn_report(a.turn_deg, a.turn_boost), flush=True)
         if hasattr(src, "fast_report"):
             # Every behaviour-cloning source needs FAST codes: without them the LM gets no action signal
             # there (the action expert reads it behind a stop-gradient). OPI_V2_ALLOW_NO_FAST=1 only warns.
@@ -1715,7 +1759,8 @@ def train(a, dist):
                     print(f"WARNING frame importance: --fi-warmup {a.fi_warmup} >= --steps {a.steps}: no step is pruned", flush=True)
                 sampler = W.PairedImportance(pool, a.seed, src.partner, at * a.batch, a.batch, a.fi_warmup, a.fi_cycle, N=src.N)
             else:
-                sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch)
+                turn = src.turn_draws(a.turn_boost, a.turn_deg, a.seed) if a.turn_boost > 1 else None
+                sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch, turn=turn)
             return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch,
                                         sampler=RankSlice(sampler, a.batch, dist.rank, dist.world),
                                         collate_fn=W.collate, drop_last=True, num_workers=workers, worker_init_fn=stay_through_a_stop,
@@ -1959,7 +2004,7 @@ def train(a, dist):
             print(f"[val {at}] v2: " + " | ".join(f"{k} {v:.4f}" for k, v in res.items() if isinstance(v, float))
                   + (f" | copycat {res['copycat']}" if "copycat" in res else "")
                   + (f" | views {res['views']}" if "views" in res else ""), flush=True)
-            for name, ps in res.get("per_source", {}).items():
+            for name, ps in [*res["per_source"].items(), *((f"robot {n}", x) for n, x in res["per_robot"].items())]:
                 print(f"[val {at}] v2 {name}: " + " | ".join(f"{k} {v}" for k, v in ps.items() if v is not None), flush=True)
         elif a.stage == "2b":
             res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx,

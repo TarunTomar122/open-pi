@@ -370,13 +370,33 @@ class Shards:
                 m.set_reshard_after_forward(self.raf[m], recurse=False)
 
 
-def optimizer(groups):
-    """AdamW as on one GPU, with each group split into its sharded and its replicated weights."""
-    pg = []
+def optimizer_groups(groups, decay=(), weight_decay=0.0):
+    """AdamW's parameter groups, at rate 0 until the schedule sets it. With weight decay each group becomes two of the
+    same name (the rates go by name): the weights in `decay`, and the rest at 0. Without it: one each, as before."""
+    out = []
     for name, ps in groups.items():
-        for sub in ([p for p in ps if is_sharded(p)], [p for p in ps if not is_sharded(p)]):
+        parts = [(ps, 0.0)] if not weight_decay else [([p for p in ps if id(p) in decay], float(weight_decay)),
+                                                      ([p for p in ps if id(p) not in decay], 0.0)]
+        out += [dict(params=q, lr=0.0, name=name, weight_decay=wd) for q, wd in parts if q]
+    return out
+
+
+def load_opt(opt, sd):
+    """The optimiser's saved state, with this run's weight decay (load_state_dict brings back the saved one)."""
+    now = [g["weight_decay"] for g in opt.param_groups]
+    opt.load_state_dict(sd)
+    for g, wd in zip(opt.param_groups, now):
+        g["weight_decay"] = wd
+
+
+def optimizer(groups, decay=(), weight_decay=0.0):
+    """AdamW as on one GPU (optimizer_groups), with each group split into its sharded and its replicated
+    weights. decay: the ids of the weights that get weight_decay (train.decay_ids)."""
+    pg = []
+    for g in optimizer_groups(groups, decay, weight_decay):
+        for sub in ([p for p in g["params"] if is_sharded(p)], [p for p in g["params"] if not is_sharded(p)]):
             if sub:
-                pg.append(dict(params=sub, lr=0.0, name=name))
+                pg.append(dict(g, params=sub))
     return torch.optim.AdamW(pg, betas=(0.9, 0.95), weight_decay=0.0, foreach=True)
 
 
@@ -428,7 +448,7 @@ def load_optimizer(opt, sd):
         state[i] = {k: (DTensor.from_local(v.to(V.local(p).device), p.device_mesh, p.placements, run_check=False,
                                            shape=p.shape, stride=p.stride())
                         if is_sharded(p) and torch.is_tensor(v) and v.dim() else v) for k, v in st.items()}
-    opt.load_state_dict(dict(state=state, param_groups=sd["param_groups"]))
+    load_opt(opt, dict(state=state, param_groups=sd["param_groups"]))
 
 
 def table_keys(vla):
