@@ -66,7 +66,7 @@ FAST codes come from `fast_tokens.py`: the public FAST tokenizer's code at a pin
 | Word table | never trains | never trains |
 | Gradient clipping | one clip at 1.0 (`--clip-mode split` is the same here: 2a has no action expert) | two clips at 1.0, one for the backbone (language model, vision encoder, projector, state token, FAST parts, ViT head) and one for the action expert (`--clip-mode joint`: one clip); both norms are logged |
 | Evaluation EMA | none | a float32 EMA of the weights (`--eval-ema 0.999`, updated every 10 steps on the CPU), saved in checkpoints and in `final.pt` |
-| Shared | AdamW (0.9, 0.95), weight decay 0, float32 weights with bf16 autocast, activations recomputed in the language model and the vision encoder | |
+| Shared | AdamW (0.9, 0.95), weight decay 0 (run v2's 2b: 0.01 on the weight matrices), float32 weights with bf16 autocast, activations recomputed in the language model and the vision encoder | |
 
 The mixes are one table, `MIXES` in [`imagetext_loader.py`](../00-set-the-table/data/imagetext_loader.py). Each mix gives a share to a bucket of records (a group, and if needed some of its sources); within a bucket every record is drawn equally often. Visual Genome and SAT are in no current mix. Extra Bridge grounding shards (`derived/imagetext/records/d7/*.parquet`, any number, in the record format) join the Bridge grounding bucket; a record id that is already there is skipped. More shards spread the same 40% over more records. `--mix` picks another row of the table and `--d7-glob ''` ignores the shards. Run v2 uses the `2b-v2` row and an image-text batch on every 4th step ([V2.md](V2.md), section 2).
 

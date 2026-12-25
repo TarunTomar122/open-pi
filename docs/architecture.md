@@ -285,7 +285,7 @@ The data choices are fixed in [decisions.md](decisions.md), section 2, and descr
 - **Aspect ratio:** Bridge was recorded at 640 × 480 and stored at 256 × 256. On day 1, check whether it was squashed or cropped, and treat simulator frames the same way [ours].
 - **State:** 7 numbers: x, y, z, roll, pitch, yaw, gripper. The dataset's unused eighth entry is dropped [src: open-pi-zero Bridge config]. The first 6 are q01/q99-normalised. The state enters the LM as one token and is also added to every action token [dec].
 - **Actions:** 7 numbers per step: changes in position and rotation, and the gripper [dec]. For the gripper, 1 means open [src: open-pi-zero]. The 6 motion numbers are q01/q99-normalised.
-- **Chunk:** by default predict 8 actions (1.6 seconds) and execute 4 [dec]. If an episode ends early the chunk is padded with the last action and the padding is left out of the loss. Chunk length, the number executed and chunk blending are tuned in stage 2 (section 6.5).
+- **Chunk:** by default predict 8 actions (1.6 seconds) and execute 4 [dec]. If an episode ends early the chunk is padded with no motion (zero arm deltas and the last gripper command; an absolute target is held) and the padding is left out of the loss. Chunk length, the number executed and chunk blending are tuned in stage 2 (section 6.5).
 - **Time sampling:** τ = 0.999 · Beta(1.5, 1) + 0.001, which favours the noisy end [src: KI paper]. 10 Euler steps at run time [dec].
 
 ### 2.2 How later stages build on the base model

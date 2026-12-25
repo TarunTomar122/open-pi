@@ -24,11 +24,14 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   embodiment        str                     widowx, google_robot, franka, so100, so101 (with
                                             OPI_V2_TAGS=split one per source: sources.SPLIT_TAGS)
   state             float32 [7]             normalised with this source's own statistics (per set
-                                            for the community data); zeros under state dropout
+                                            for the community data): p01 ... p99 to -1 ... 1, the arm
+                                            clipped at +-5 (train.py --state-clip); zeros under state dropout
   state_dim_mask    bool [7]                which slots the robot uses (SO-100: not slot 5); all
                                             False under state dropout (OPI_V2_STATE_DROPOUT)
-  actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end or
-                                            the source's horizon (Fractal: 5) the last valid action;
+  actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end no motion:
+                                            zero arm deltas (the last target where actions are absolute)
+                                            and the last gripper command; past the source's horizon
+                                            (Fractal: 5) but inside the episode the last valid action;
                                             SO-100 arm slots relative to the state with
                                             OPI_V2_SO100_RELATIVE
   action_mask       bool [8]                the valid steps: False past the episode's end and past
@@ -109,9 +112,9 @@ import pyarrow.parquet as pq
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hand_pose as H  # noqa: E402
-from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, wrap  # noqa: E402
+from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
+from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -352,9 +355,11 @@ class Normaliser:
     same numbers as statistics computed after the turn, so no statistics change.
     A two-arm robot (14 slots) has every arm slot scaled like slots 0-5 and both grippers (6 and 13)
     like slot 6. Statistics with a "relative" part (convert.RELATIVE) make the arm targets relative to
-    the state always."""
+    the state always. state_clip: where the scaled arm state is clipped (actions at 1, a min-max gripper to
+    0 ... 1); a policy must be served with the value it was trained with."""
 
-    def __init__(self, stats: dict, key: str, turn=()):
+    def __init__(self, stats: dict, key: str, turn=(), state_clip: float = STATE_CLIP):
+        self.state_clip = float(state_clip)
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
         f = lambda d, q: np.array(e[d][q], np.float32)
         self.a_lo, self.a_hi = f("action", "p01"), f("action", "p99")
@@ -382,9 +387,9 @@ class Normaliser:
         self.rel_rot = [self.rel_slots.index(k) for k in rotations]      # convert.ROTATIONS, as positions in rel_slots
 
     @staticmethod
-    def _scale(x, lo, hi):
+    def _scale(x, lo, hi, clip=1.0):
         span = np.where(hi - lo > 1e-8, hi - lo, 1.0)
-        return np.clip(2 * (x - lo) / span - 1, -1, 1)
+        return np.clip(2 * (x - lo) / span - 1, -clip, clip)
 
     @staticmethod
     def _unit(x, lo, hi):
@@ -395,7 +400,7 @@ class Normaliser:
         s = np.array(s, np.float32, copy=True)
         for k in self.angles:
             s[..., k] = wrap(s[..., k] - self.center[k])
-        s[..., self.arm] = self._scale(s[..., self.arm], self.s_lo[self.arm], self.s_hi[self.arm])
+        s[..., self.arm] = self._scale(s[..., self.arm], self.s_lo[self.arm], self.s_hi[self.arm], self.state_clip)
         for g in self.grips if self.grip_s == "minmax" else ():
             s[..., g] = self._unit(s[..., g], self.s_lo[g], self.s_hi[g])
             if self.flip:
@@ -576,11 +581,13 @@ class V2Frames:
     labels:  community sets only: "off", "drop" or "strict" (sources.label_mode; default
              $OPI_V2_LABELS, else "drop"): episodes whose instruction is unusable are left out
     options: load_options.LoadOptions (default: from the environment, the quality filters on)
+    state_clip: where the scaled arm state is clipped (Normaliser)
     """
 
     def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
                  chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=None,
-                 prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None):
+                 prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None,
+                 state_clip: float = STATE_CLIP):
         root = Path(root if root is not None else store_root())
         self.opts = (options if options is not None else LoadOptions.from_env()).resolved(root)
         self.quality_problems: list[str] = []         # filters that could not run here (train.py refuses to start)
@@ -774,7 +781,7 @@ class V2Frames:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
             turn = self.calib_turn
-            norms = {k: Normaliser(stats, k, turn.get(k, ())) for k in set(stats_key.values())}
+            norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
                 rel = relative_stats(self.dir, self.chunk_len, self.horizon)
                 for k, nm in norms.items():
@@ -1188,7 +1195,9 @@ class V2Frames:
             return np.where(self.sample_dim_mask(i), a, 0).astype(np.float32), np.full(self.chunk_len, ok)
         idx = np.arange(r, r + self.chunk_len)
         mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon) & (not self.video_only)
-        actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]
+        actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]          # a copy
+        if self.info.get("action") != "joint_abs":      # past the end the arm stands still; an absolute target is held
+            actions[np.ix_(idx >= L, arm_slots(np.ones(actions.shape[1], bool)))] = 0
         return np.asarray(self.norm_action(i, actions), np.float32), mask
 
     def __getitem__(self, key) -> dict:
@@ -1261,6 +1270,72 @@ def bridge_still(f, scale: float = 1.0) -> np.ndarray:
     return V2Frames.still_chunks(SimpleNamespace(
         ep=f.ep, row_start=f.row_start, row_len=f.row_len, state=f.state[:, [0, 1, 2, 3, 4, 5, 7]], action=f.action,
         info={"action": "delta_eef"}, norm_of={}, horizon=f.chunk_len, chunk_len=f.chunk_len, dim_mask=np.ones(7, bool)), scale)
+
+
+# The joints that roll the wrist, by embodiment, for sources with joint states (degrees; an SO-100 set may be in
+# -100 ... 100 of the joint's range instead).
+WRIST_ROLL = {"so100": (4,), "yam_bimanual": (5, 12), "aloha_bimanual": (5, 12)}
+
+
+def large_turns(f, rows, deg: float = 45.0, block: int = 1 << 18) -> np.ndarray:
+    """bool per frame row in `rows`: within the chunk that starts there the wrist turns more than `deg` degrees away from
+    where it was, by the measured state: the angle between the two hand orientations, or for a robot with joint states the
+    change of its wrist-roll joint (either arm). f: a V2Frames or v1's BridgeFrames. Human video has none."""
+    rows = np.asarray(rows, np.int64)
+    out = np.zeros(len(rows), bool)
+    if getattr(f, "video_only", False) or getattr(f, "human_pose", False):
+        return out
+    info = getattr(f, "info", {})
+    kind = info.get("embodiment")
+    roll = WRIST_ROLL.get(kind, ()) if info.get("action") == "joint_abs" and kind not in ROTATIONS else None
+    slots, unit = (ROTATIONS[kind], np.pi / 180) if kind in ROTATIONS else ((3,), 1.0)
+    steps = min(int(getattr(f, "horizon", f.chunk_len)), int(f.chunk_len))
+    for a in range(0, len(rows), block):
+        r = rows[a: a + block]
+        end = np.asarray(f.row_start[r]) + np.asarray(f.row_len[r]) - 1
+        big = np.zeros(len(r), bool)
+        if roll is not None:
+            here = np.asarray(f.state[r], np.float64)
+            for k in range(1, steps + 1):
+                there = np.asarray(f.state[np.minimum(r + k, end)], np.float64)
+                for s in roll:
+                    big |= np.abs(there[:, s] - here[:, s]) > deg
+        else:
+            for s in slots:
+                R0 = rpy_to_matrix(np.asarray(f.state[r, s: s + 3], np.float64) * unit)
+                for k in range(1, steps + 1):
+                    R = rpy_to_matrix(np.asarray(f.state[np.minimum(r + k, end), s: s + 3], np.float64) * unit)
+                    big |= (np.einsum("nij,nij->n", R0, R) - 1) / 2 < np.cos(np.radians(deg))
+        out[a: a + block] = big
+    return out
+
+
+def frame_rows_of(src, k) -> np.ndarray:
+    """The frame rows of a source's samples k (a ReasonView's `rows` are its base's sample numbers)."""
+    rows = getattr(src, "frame_rows", None)
+    rows = getattr(src, "rows", None) if rows is None else rows
+    return np.asarray(k, np.int64) if rows is None else np.asarray(rows)[k]
+
+
+class TurnDraws:
+    """train.py --turn-boost: chunks with a large wrist turn (large_turns) are drawn `boost` times as often as the others
+    of their source. A draw (index, draw number) of a source in which a share s of the samples turns is replaced, with
+    probability s (boost - 1) / (1 + s (boost - 1)), by a random turning sample of the same source, so every source keeps
+    its share of the draws, and wins and failures follow one rule. The choice depends on the seed and the draw number
+    only, so a resumed run draws the same. The new index names its row directly (V2Mix), so the TD partner is its own."""
+
+    def __init__(self, mix, boost: float, deg: float, seed: int):
+        self.mix, self.seed = mix, int(seed)
+        self.turning = [np.flatnonzero(large_turns(s.f, frame_rows_of(s, np.arange(len(s))), deg)) for s in mix.sets]
+        x = np.array([len(t) / max(len(s), 1) for t, s in zip(self.turning, mix.sets)]) * (float(boost) - 1)
+        self.p = x / (1 + x)
+
+    def __call__(self, i: int, draw: int) -> int:
+        k, _ = self.mix.locate(int(i))
+        g = np.random.default_rng((self.seed, 83, int(draw)))
+        if g.random() >= self.p[k]:
+            return int(i)
+        return len(self.mix) + int(self.mix.raw[k]) + int(self.turning[k][g.integers(len(self.turning[k]))])
 
 
 class ThinnedBridge:
@@ -1551,6 +1626,28 @@ class V2Mix:
         that names the row directly: for a sample whose pictures cannot be read (v2.read_sample)."""
         k, _ = self.locate(int(i))
         return len(self) + int(self.raw[k]) + int(g.integers(int(self.L[k])))
+
+    def turn_shares(self, deg: float = 45.0, n: int = 20_000) -> dict[str, float]:
+        """source -> the share of its samples whose chunk holds a large wrist turn (large_turns), on up to n of them."""
+        out = {}
+        for name, s in zip(self.names, self.sets):
+            k = np.arange(len(s)) if len(s) <= n else np.sort(np.random.default_rng(83).choice(len(s), n, replace=False))
+            out[name] = float(large_turns(s.f, frame_rows_of(s, k), deg).mean())
+        return out
+
+    def turn_report(self, deg: float = 45.0, boost: float = 1.0) -> str:
+        """The start-up line: each source's share of large wrist turns, and what --turn-boost makes of it."""
+        got = {n: s for n, s in self.turn_shares(deg).items() if group_of(n) != HUMAN}
+        w = {n: self.share[n] for n in got}
+        after = lambda s: boost * s / (1 + (boost - 1) * s)
+        mean = lambda f: 100 * sum(w[n] * f(s) for n, s in got.items()) / max(sum(w.values()), 1e-9)
+        show = lambda s: f"{100 * s:.1f}%" + (f" -> {100 * after(s):.1f}%" if boost > 1 else "")
+        return (f"wrist turns over {deg:g} degrees within a chunk (boost {boost:g}{'' if boost > 1 else ', off'}): robot draws "
+                f"{mean(lambda s: s):.1f}%" + (f" -> {mean(after):.1f}%" if boost > 1 else "") + "; "
+                + ", ".join(f"{n} {show(s)}" for n, s in got.items()))
+
+    def turn_draws(self, boost: float, deg: float, seed: int) -> TurnDraws:
+        return TurnDraws(self, boost, deg, seed)
 
     def contents(self) -> dict:
         """What the draws come from, for a resume (train.settle_mix): a hash of every source's rows, its slots here and in
@@ -2121,13 +2218,14 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     use_reason = bool(getattr(args, "reasoning", 0))
     sources, labels = {}, {}
     opts = LoadOptions.from_env().resolved(root)
+    state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
-                              future=tuple(int(round(5 * x)) for x in opts.video_seconds))
+                              future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip)
         text = None
         if getattr(args, "vit_head_text", False):
             from batches import require_text_table
@@ -2158,7 +2256,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             continue
         if (root / name / "meta" / "stats.json").exists():
             try:
-                fr = V2Frames(name, split, root=root, options=opts)
+                fr = V2Frames(name, split, root=root, options=opts, state_clip=state_clip)
             except EmptySplit as e:                   # drift() refuses it in the training mix
                 print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
                 continue
@@ -2303,7 +2401,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
     and SO-101), T = 8, or the source's horizon with OPI_V2_FAST_STEPS=valid (Fractal: 5; its tag
     must then be its own, OPI_V2_TAGS=split). Within a tag the sources are drawn by their mix share;
     Bridge (widowx) comes from v1's BridgeFrames when its store exists. Steps past an episode's end
-    repeat the last action, as in training. The load-time options (load_options.py) apply as in
+    hold still, as in training (V2Frames.chunk, loader.delta_chunk). The load-time options (load_options.py) apply as in
     training: filters, calibration, tags, relative targets, idle chunks left out.
     by="source": {(source, robot tag): chunks} instead, n of each source and tag, for the per-source check."""
     rng = np.random.default_rng((seed, 31, 0 if split == "train" else 1))
@@ -2333,13 +2431,13 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             pools.setdefault((name, str(tag)) if by == "source" else str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.sample_dim_mask(int(rows[0])), fr.fast_steps))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
-        from loader import BridgeFrames
+        from loader import BridgeFrames, delta_chunk
         bf = BridgeFrames(split, root=data_root)
 
         def bridge_chunk(i, bf=bf):
             s, L, j = int(bf.row_start[i]), int(bf.row_len[i]), int(bf.frame[i])
             idx = np.arange(j, j + bf.chunk_len)
-            a = bf.action[s + np.minimum(idx, L - 1)]
+            a = delta_chunk(bf.action, s, L, j, bf.chunk_len)
             return (bf.norm.action(a) if bf.norm is not None else a).astype(np.float32), idx < L
         idle = (options if options is not None else LoadOptions.from_env()).idle
         rows = np.flatnonzero(~bridge_still(bf, idle)) if idle > 0 else np.arange(len(bf))

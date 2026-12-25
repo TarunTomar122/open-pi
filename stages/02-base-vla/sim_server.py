@@ -144,7 +144,8 @@ def video_settings(a: dict):
 
 
 # The v2 parts a random --v2 model gets (as test_v2.py's S_ALL): history, reasoning, value, quality.
-RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1)
+RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1,
+                 state_clip=5.0)
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
                 robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, clean_latent=None)
 
@@ -154,9 +155,10 @@ class RobotNorm:
     out, through v2_frames.Normaliser with the store's statistics entry (as the v2 loader applies it),
     and the store's used slots and chunk horizon. calib: so100_calib.py's verdict file for a community
     SO-100 store (None: the loader's own choice, "off": none). A set it marks "flip" was trained with
-    shoulder_lift turned over, so its state is turned over and its chunk turned back."""
+    shoulder_lift turned over, so its state is turned over and its chunk turned back. state_clip: the
+    checkpoint's --state-clip (None: the v2 loader's)."""
 
-    def __init__(self, store, key=None, relative=False, calib=None):
+    def __init__(self, store, key=None, relative=False, calib=None, state_clip=None):
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
         store = Path(store)
@@ -172,7 +174,8 @@ class RobotNorm:
         if key not in known:
             raise SystemExit(f"{store}: no statistics entry {key!r}")
         self.key, self.embodiment = key, info["embodiment"]
-        self.n = VF.Normaliser(stats, key, self.turn_of(VF, store, stats["source"], key, calib))
+        self.n = VF.Normaliser(stats, key, self.turn_of(VF, store, stats["source"], key, calib),
+                               VF.STATE_CLIP if state_clip is None else state_clip)
         self.turn = self.n.turn            # with the source's own (ArmnetBench)
         if relative:
             rel = VF.relative_stats(store, VF.CHUNK, int(info["horizon"]))
@@ -225,7 +228,7 @@ def load_model(args):
         vla = V.build(args.random, "2b", weights="random", tiny=args.tiny, seed=0, projector=getattr(args, "projector", None),
                       v2=v2)
         return vla, dict(lm=args.random, stage="2b", step=0, ckpt="random weights", tiny=args.tiny, run_id=None,
-                         weights="random")
+                         weights="random", state_clip=RANDOM_V2["state_clip"] if v2 is not None else 1.0)
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False, mmap=True)
     a = ck["args"]
     if a["stage"] != "2b":
@@ -245,6 +248,7 @@ def load_model(args):
     run = p.parent.parent if p.parent.name == "ckpt" else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
                      video=bool(a.get("video")), weights=which,
+                     state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used")})
 
 
@@ -267,7 +271,7 @@ class Policy:
         self.p = make_prompter(self.info["lm"], self.vla.n_image)
         if getattr(args, "robot_store", None):      # another robot's v2 store (setup_v2 checks it is a v2 checkpoint)
             self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(getattr(args, "so100_relative", None)),
-                                  getattr(args, "so100_calib", None))
+                                  getattr(args, "so100_calib", None), self.info["state_clip"])
             stats_file = self.norm.stats_file
         else:
             if any(getattr(args, k, None) for k in ("stats_key", "so100_relative", "so100_calib")):
@@ -275,7 +279,7 @@ class Policy:
             stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
             if not stats_file.exists():
                 raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")
-            self.norm = Normaliser(json.loads(stats_file.read_text()))
+            self.norm = Normaliser(json.loads(stats_file.read_text()), self.info["state_clip"])
         self.info.update(params=sum(p.numel() for p in self.vla.parameters()), precision=prec,
                          flow_steps=self.flow_steps, stats_sha256=hashlib.sha256(stats_file.read_bytes()).hexdigest(),
                          device=card_label(self.device), torch=torch.__version__,

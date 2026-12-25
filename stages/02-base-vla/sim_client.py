@@ -243,7 +243,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5
                success_final=bool(terminated), success_ever=ever, first_success_step=first,
                exec_steps=step, step_limit=limit, policy_calls=call, text_source="instruction text (stage 2)",
                episode_stats=stats, state0_raw=np.round(states[0], 5).tolist(),
-               state0_clipped_dims=int(np.sum(np.abs(state0_norm[:6]) >= 1.0)),
+               state0_clipped_dims=int(np.sum(np.abs(state0_norm[:6]) >= float(policy.info.get("state_clip", 1.0)))),
                policy_seconds=round(t_policy, 2), server_seconds=round(policy.server_seconds - s0, 2),
                nonfinite_calls=policy.nonfinite - n0,
                grasp={k: dict(ever=v, final=bool(info.get(k))) for k, v in seen.items()})

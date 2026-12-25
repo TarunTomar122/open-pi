@@ -45,8 +45,8 @@ def check(s: dict, f: V2Frames) -> list[str]:
             bad.append(f"{k} {getattr(x, 'shape', None)} {getattr(x, 'dtype', None)}")
     if not np.isfinite(s["actions"]).all() or np.abs(s["actions"][:, arm]).max() > 1 + 1e-6:
         bad.append("actions outside -1 ... 1")
-    if not np.isfinite(s["state"]).all() or np.abs(s["state"][arm]).max() > 1 + 1e-6:
-        bad.append("state outside -1 ... 1")
+    if not np.isfinite(s["state"]).all() or np.abs(s["state"][arm]).max() > 5 + 1e-6:       # sources.STATE_CLIP
+        bad.append("state outside -5 ... 5")
     if not (0 <= s["actions"][:, G].min() and s["actions"][:, G].max() <= 1):
         bad.append("gripper outside 0 ... 1")
     if s["action_mask"][f.horizon:].any():

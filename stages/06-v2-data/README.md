@@ -187,7 +187,7 @@ uv run stages/06-v2-data/frame_importance.py --sources all --workers 8        # 
 uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir <refit folder>]
 ```
 
-Then run `fast_refit.py --chunks v2_frames:chunks` once. It reads the filtered data, since it uses the same defaults; a tokenizer fitted before 24 December saw the unfiltered chunks.
+Then run `fast_refit.py --chunks v2_frames:chunks` once. It reads the filtered data, since it uses the same defaults; a tokenizer fitted before 24 December saw the unfiltered chunks. One fitted before the padding fix of 25 December (no motion past an episode's end) learned its codes and passed its check on the repeated deltas: fit it again. `stats.json` does not change, since its percentiles are over rows, not padded chunks.
 
 RoboArena's deny list (`roboarena_done.csv`) is always applied and has no switch.
 

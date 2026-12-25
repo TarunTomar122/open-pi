@@ -222,7 +222,10 @@ def worker_gradients():
     got = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
     if dist.main:
         want = {k: q.grad for k, q in ref.named_parameters() if q.grad is not None}
-        worst = max((float((got[k] - want[k]).abs().max() / (want[k].abs().max() + 1e-12)), k) for k in want)
+        # an absolute difference under 1e-9 is rounding: the vision keys' biases have a true gradient of 0 (shifting every
+        # key alike changes no attention), so theirs is noise of 1e-10 and has no relative error to speak of
+        off = {k: float((got[k] - want[k]).abs().max()) for k in want}
+        worst = max((off[k] / (float(want[k].abs().max()) + 1e-12) if off[k] > 1e-9 else 0.0, k) for k in want)
         print(json.dumps(dict(same_keys=set(got) == set(want), tied=tied, n=len(want), worst=worst,
                               parts=sorted({k.split(".")[0] for k in want}),
                               sharded=sum(MG.is_sharded(q) for q in sk.parameters()),

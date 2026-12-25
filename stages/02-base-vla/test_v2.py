@@ -27,6 +27,9 @@ Run from the repo root:
   uv run stages/02-base-vla/test_v2.py -k value     # only tests whose name holds "value"
 
 Tests:
+  end of episode  a chunk of movement deltas holds still past the episode's end, in the FAST codes too
+  marker rows     (4B) no special token our text uses shares its word vector with another token, input or
+                  output; their own rows train, resume and pass from 2a to 2b, on 1 process and on 2
   v1 unchanged    train.py --smoke for 2a, 2b and 2b --video, from the committed code (git HEAD) and
                   from the working tree: every logged loss and every final weight is bit-identical
   history         the time embedding is 0 at 0 s; a sample with no past frame gives the same sequence
@@ -56,6 +59,8 @@ Tests:
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
                   FrameSkip's sampler (the same pairs before the warm-up, kept frames after, resumable)
                   and train.py --frame-importance on Bridge, stopped and resumed
+  v1's bugs       (25 Dec) a pose beyond p01 ... p99 is clipped at 5, not 1, in training and serving; weight decay on the
+                  weight matrices only; --turn-boost draws chunks with a large wrist turn more often
   latent stats    per-source Wan latent statistics (--latent-stats per_source): the map, the script, the
                   loader's video_stats, encode_video, the start-up check against each source's own, the
                   refusals (missing, another encoder, a resume with others); bridge = the old run
@@ -77,6 +82,7 @@ Tests:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -123,7 +129,7 @@ def source(outcomes=None, fps=1):
     from common import Paths
     from loader import BridgeFrames
     if "frames" not in _CACHE:
-        _CACHE["frames"] = BridgeFrames("train", root=DATA)
+        _CACHE["frames"] = BridgeFrames("train", root=DATA, state_clip=5.0)          # as --recipe v2
         _CACHE["fast"] = FT.Fast(FT.ensure(Paths(DATA)))
     fr = _CACHE["frames"]
     return W.BridgeV2Source(fr, _CACHE["fast"], reasoning=W.synthetic_reasoning(fr), outcomes=outcomes, fps=fps)
@@ -806,6 +812,12 @@ def test_validate_per_source():
     n_steps = {n: sum(float(r["action_mask"].sum()) for r in raws if r["source"] == n) for n in ps}
     mse = sum(ps[n]["chunk_mse"] * n_steps[n] for n in ps) / sum(n_steps.values())
     assert abs(mse - res["chunk_mse"]) < 1e-4, (mse, res["chunk_mse"])
+    keys = {"samples", "flow", "fast", "chunk_mse", "zero_action_mse", "chunk_rel", "value"}
+    assert all(set(x) == keys for x in [*ps.values(), *res["per_robot"].values()])
+    assert all(abs(x["chunk_rel"] - x["chunk_mse"] / x["zero_action_mse"]) < 1e-3 for x in ps.values())
+    # by robot: two sources of one robot are one line, the pooled numbers
+    assert set(res["per_robot"]) == {"widowx"} and res["per_robot"]["widowx"]["samples"] == 6
+    assert abs(res["per_robot"]["widowx"]["chunk_mse"] - res["chunk_mse"]) < 1e-4
     val = sum(ps[n]["value"] * ps[n]["samples"] for n in ps) / 6
     assert abs(val - res["value"]) < 1e-4, (val, res["value"])
     return {n: {k: v for k, v in x.items() if k in ("samples", "flow", "chunk_mse")} for n, x in ps.items()}
@@ -1193,7 +1205,7 @@ def test_v2_old_behaviour():
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
                "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0",
-               "--text-weight", "0.1"]
+               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -1698,7 +1710,7 @@ def test_resume_changes_refused():
     T.check_resume_args(parse(), was)
     for flag, v in (("--seed", 1), ("--lr-new", 3e-4), ("--lr-lm", 2e-5), ("--lr-vision", 1e-6), ("--value-fail-share", 0.3),
                     ("--value-ema", 0.99), ("--value-clip", 2), ("--quality-start", 10), ("--fail-policy", "bc"),
-                    ("--return-norm", "fixed"), ("--decay-frac", 0.3)):
+                    ("--return-norm", "fixed"), ("--decay-frac", 0.3), ("--weight-decay", 0.05)):
         try:
             T.check_resume_args(parse(flag, v), was)
             raise AssertionError(f"{flag} was let through")
@@ -1708,6 +1720,17 @@ def test_resume_changes_refused():
         with contextlib.redirect_stdout(out):
             T.check_resume_args(parse(flag, v, "--allow-resume-changes"), was)
         assert "WARNING --allow-resume-changes" in out.getvalue(), flag
+    # never on the way: other optimiser groups, another state clip, other draws
+    old = {k: v for k, v in was.items() if k not in ("weight_decay", "state_clip", "turn_boost")}       # before 25 Dec
+    for args_, w_, what in ((("--weight-decay", 0), was, "weight_decay=0.01"), (("--state-clip", 1), was, "state_clip=5.0"),
+                            (("--turn-boost", 2, "--v2-data", "v2_frames:source"), was, "turn_boost=1"),
+                            ((), dict(old, state_clip=5.0), "weight_decay=0"), ((), old, "state_clip=1.0")):
+        try:
+            T.check_resume_args(parse(*args_, "--allow-resume-changes"), w_)
+            raise AssertionError(f"{args_} was let through")
+        except SystemExit as e:
+            assert what in str(e), (what, e)
+    T.check_resume_args(parse("--weight-decay", 0, "--state-clip", 1), old)
     T.check_resume_args(parse("--log-every", 5, "--high-text-weight"), was)        # made to be changed on the way
     T.check_resume_args(parse(), {k: v for k, v in was.items() if k not in ("seed", "value_clip")})      # an older one
     mix, a = _v2_loader_mix(), parse()
@@ -2452,7 +2475,8 @@ def test_wrist_off_identical():
         subprocess.run(["tar", "-x", "-C", str(ref)], input=arch.stdout, check=True)
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
-        out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0"]      # that code's image-text stream, and its padding (--pack rounds differently)
+        out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
+                         "--weight-decay", "0", "--state-clip", "1"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
@@ -3953,7 +3977,419 @@ def test_stage_reads_parts():
         Path("/tmp/data.bin").unlink(missing_ok=True)
 
 
-TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+# ---------- the three fixes after v1's diagnostic (25 Dec) ----------
+def test_no_motion_past_end():
+    """Past an episode's end a chunk of movement deltas holds still: raw arm deltas of 0 and the last gripper
+    command, on Bridge (loader, precomputed FAST codes, the refit's chunks) and on a delta store (DROID); its FAST codes
+    decode to the same. SO-100's absolute targets keep the last pose. Fractal's steps past its horizon but inside the
+    episode stay the last valid action, those past the end hold still. Steps inside the episode do not change."""
+    import contextlib
+    import io
+    import fast_codes as FC
+    import fast_tokens as FT
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    src = source()
+    f, fast = src.f, _CACHE["fast"]
+    moving = np.flatnonzero((f.frame == f.row_len - 3) & (np.abs(f.action[np.minimum(np.arange(len(f)) + 2, len(f) - 1), :6]).max(1) > 1e-3))
+    assert len(moving) >= 3, "no made-up episode ends in motion"
+    worst = 0.0
+    for i in moving[:20]:
+        i = int(i)
+        s = f[i]
+        raw, last = f.norm.action_inverse(s["actions"]), f.action[i + 2]
+        want = f.norm.action(np.r_[np.zeros(6, np.float32), last[6]])       # no motion, in the model's units
+        assert s["action_mask"].tolist() == [True] * 3 + [False] * 5
+        assert np.allclose(s["actions"][3:], want) and np.allclose(s["actions"][:3], f.norm.action(f.action[i:i + 3]))
+        assert np.array_equal(FC.chunk_at(f, i), s["actions"]) and np.array_equal(FT.chunks_of(f, [i])[0], s["actions"])
+        codes = src.get(i)["codes"]
+        assert codes == fast.encode(s["actions"])
+        worst = max(worst, float(np.abs(fast.decode([codes])[0][3:] - want).max()))
+    assert worst < 0.15, worst                       # the tokenizer's own round-trip bound (fast_refit.MAX_ERROR)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-pad-"))
+    try:
+        n, up = 20, np.linspace(0, 1, 20)
+        S = np.c_[0.01 * np.arange(n), 0.02 * up, 0.03 * up, 0.1 * up, 0.2 * up, 0.3 * up, np.where(np.arange(n) < 10, 1.0, 0.0)]
+        A = np.c_[np.tile([0.01, -0.02, 0.005, 0.03, 0.02, -0.04], (n, 1)) * (1 + 0.5 * up[:, None]), S[:, 6]]
+        eef = [TF.episode(n, S, A, robot="franka", fps=15.0, step=3) for _ in range(3)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for name, eps in (("droid", eef), ("fractal", [dict(e, robot="google_robot", fps=3.0, step=1) for e in eef]),
+                              ("so100_v1", [TF.episode(n, set_name="a/x") for _ in range(3)])):
+                TF.make_store(tmp, name, eps)
+            fr = {k: F.V2Frames(k, "train", root=tmp, labels="off", options=TF.opts()) for k in ("droid", "fractal", "so100_v1")}
+        nm = {k: x.norm_of[0] for k, x in fr.items()}
+        still = lambda k: nm[k].action(np.r_[np.zeros(6), A[-1, 6]])
+        a, m = fr["droid"].chunk(n - 3)
+        assert m.tolist() == [True] * 3 + [False] * 5
+        assert np.allclose(a[:3], nm["droid"].action(A[-3:])) and np.allclose(a[3:], still("droid"))
+        a, m = fr["fractal"].chunk(n - 6)            # 6 rows left, horizon 5: step 5 repeats step 4, 6 and 7 are past the end
+        assert m.tolist() == [True] * 5 + [False] * 3
+        assert np.allclose(a[5], a[4]) and np.allclose(a[6:], still("fractal")) and not np.allclose(a[5], a[6])
+        a, m = fr["so100_v1"].chunk(n - 3)
+        assert m.sum() == 3 and np.allclose(a[3:], a[2]) and np.allclose(a[2], nm["so100_v1"].action(fr["so100_v1"].action[n - 1]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(bridge_rows=len(moving), decoded_error=round(worst, 4))
+
+
+def test_state_clip():
+    """A state beyond p01 ... p99 reaches the model unclipped up to +-5: Bridge, a v2 store, and the server on a
+    v2 checkpoint; actions still clip at 1. A checkpoint without the setting (v1) is served clipped at 1."""
+    import contextlib
+    import io
+    import sim_server as SS
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from loader import BridgeFrames, Normaliser, load_stats, Paths
+    want = np.array([3.0, -4.5, 9.0, -9.0, 0.5, 1.7], np.float32)
+    v2, v1 = np.clip(want, -5, 5), np.clip(want, -1, 1)
+    raw_of = lambda n: np.r_[(want + 1) / 2 * (n.s_hi[:6] - n.s_lo[:6]) + n.s_lo[:6], 1.0].astype(np.float32)
+    f = source().f                                       # as --recipe v2
+    raw = raw_of(f.norm)
+    big = np.full((1, 7), 1e3, np.float32)
+    assert np.allclose(f.norm.state7(raw)[:6], v2, atol=1e-3) and np.abs(f.norm.action(big)[:, :6]).max() == 1
+    old = Normaliser(load_stats(Paths(DATA)))
+    assert old.state_clip == 1 and np.allclose(old.state7(raw)[:6], v1, atol=1e-3)
+    assert BridgeFrames("train", root=DATA).norm.state_clip == 1
+    # the loader's own samples: a stored state far outside gets through
+    fs = BridgeFrames("train", root=DATA, state_clip=5.0)
+    fs.state = np.array(fs.state)
+    fs.state[0, :6] = raw[:6]
+    assert np.allclose(fs[0]["state"][:6], v2, atol=1e-3)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-clip-"))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "so100_v1", [TF.episode(20, set_name="a/x") for _ in range(3)])
+            fr = F.V2Frames("so100_v1", "train", root=tmp, labels="off", options=TF.opts())
+            f1 = F.V2Frames("so100_v1", "train", root=tmp, labels="off", options=TF.opts(), state_clip=1.0)
+            n = fr.norm_of[0]
+            r = raw_of(n)
+            for x in (fr, f1):
+                x.state = np.array(x.state)
+                x.state[0] = r
+            rn = [SS.RobotNorm(tmp / "so100_v1", "so100_v1/a/x", calib="off", state_clip=c) for c in (5.0, 1.0)]
+        # SO-100's sixth slot is padding
+        assert np.allclose(n.state(r)[:5], v2[:5], atol=1e-3) and np.abs(n.action(big)[:, :6]).max() <= 1
+        assert np.allclose(fr[0]["state"][:5], v2[:5], atol=1e-3) and np.allclose(f1[0]["state"][:5], v1[:5], atol=1e-3)
+        assert np.allclose(rn[0].state7(r)[:5], v2[:5], atol=1e-3) and np.allclose(rn[1].state7(r)[:5], v1[:5], atol=1e-3)
+        # the policy server reads the checkpoint's own setting
+        m = V.build(LM, "2b", weights="random", tiny=True, seed=0)
+        for args, clip, out in ((dict(state_clip=5.0), 5.0, v2), ({}, 1.0, v1)):
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **args), step=1), tmp / "final.pt")
+            pol = _policy(tmp / "final.pt")
+            assert pol.info["state_clip"] == clip and np.allclose(pol.norm.state7(raw)[:6], out, atol=1e-3)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_weight_decay():
+    """--weight-decay reaches the weight matrices of the linear layers and the attention only: no norm, bias,
+    embedding or learned token, and the word table is in no group. Without it the groups are as before. A resume keeps
+    the run's value, a frozen group does not shrink, and the defaults are 0.01 for v2's 2b and 0 elsewhere."""
+    import multigpu as MG
+    import train as T
+    m = build(S_ALL)
+    name = {id(p): n for n, p in m.named_parameters()}
+    groups, table = T.groups_of(m)
+    decay = T.decay_ids(m)
+    pg = MG.optimizer_groups(groups, decay, 0.01)
+    assert [(g["name"], g["weight_decay"]) for g in pg] == [(n, w) for n in ("new", "lm", "vision") for w in (0.01, 0.0)]
+    on = {name[id(p)] for g in pg if g["weight_decay"] for p in g["params"]}
+    off = {name[id(p)] for g in pg if not g["weight_decay"] for p in g["params"]}
+    assert not on & off and len(on) + len(off) == len(name) - 1 and name[id(table[0])] not in on | off
+    P = dict(m.named_parameters())
+    assert all(P[n].dim() == 2 and n.endswith("weight") for n in on), [n for n in on if P[n].dim() != 2]
+    bad = [n for n in on if any(x in n.lower() for x in ("norm", "bias", "embed_tokens", "fast_embed", "position_embedding", "patch_embed"))]
+    assert not bad, bad
+    for n in off:                                    # what is left out: vectors, embeddings, the patch convolution, raw tokens
+        assert P[n].dim() != 2 or any(x in n for x in ("embed", "query", "null_text", "spatial", "offset", "tok", "probe", "norm")), n
+    must = ("self_attn.q_proj.weight", "mlp.up_proj.weight", "projector.fc1.weight", "state_lm.weight", "fast_head.weight")
+    assert all(any(x in n for n in on) for x in must), must
+    assert any(n.startswith("expert.") for n in on) and any("value" in n for n in on) and any(n.startswith("vision.") for n in on)
+    plain = MG.optimizer_groups(groups, decay, 0.0)
+    assert [(g["name"], len(g["params"])) for g in plain] == [(n, len(ps)) for n, ps in groups.items()]
+    # a step with zero gradients shrinks exactly the decayed weights of the groups that train
+    opt = torch.optim.AdamW(pg, betas=(0.9, 0.95))
+    before = {n: p.detach().clone() for n, p in P.items()}
+    vis = {name[id(p)] for p in groups["vision"]}
+    for g in opt.param_groups:
+        g["lr"] = 0.0 if g["name"] == "vision" else 0.1
+        for p in g["params"]:
+            p.grad = torch.zeros_like(p)
+    opt.step()
+    for n, p in P.items():
+        want = before[n] * (1 - 0.1 * 0.01) if n in on - vis else before[n]
+        assert torch.allclose(p, want, rtol=1e-6, atol=0), n
+    again = torch.optim.AdamW(MG.optimizer_groups(groups, decay, 0.02), betas=(0.9, 0.95))
+    MG.load_opt(again, opt.state_dict())
+    assert {g["weight_decay"] for g in again.param_groups} == {0.02, 0.0}
+    assert T.DEFAULTS["v2"]["2b"]["weight_decay"] == 0.01
+    assert not any(T.DEFAULTS[r][s].get("weight_decay") for r, s in (("v2", "2a"), ("pi1", "2a"), ("pi1", "2b"), ("old", "2b")))
+    return dict(decayed=len(on), not_decayed=len(off))
+
+
+def test_turn_boost():
+    """--turn-boost: the chunks with a large wrist turn are found (a hand's orientation, also across +-180 degrees; an SO-100's
+    wrist-roll joint), are drawn N times as often as the others of their source, and every source keeps its share; TD
+    partners stay true ones and a resumed sampler draws the same. Off, the draws are as before."""
+    import contextlib
+    import io
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from sources import SOURCES
+    joint = {s.embodiment for s in SOURCES.values() if s.action == "joint_abs"}
+    assert joint <= set(F.WRIST_ROLL) | set(F.ROTATIONS), joint
+    tmp = Path(tempfile.mkdtemp(prefix="opi-turn-"))
+    try:
+        n = 40
+        def eef(yaw):
+            S = np.c_[0.01 * np.arange(n), np.zeros((n, 4)), yaw, np.ones(n)]
+            return TF.episode(n, S, np.c_[np.full((n, 6), 0.01), np.ones(n)], robot="franka", fps=15.0, step=3)
+        # a turn of 100 degrees over rows 20 to 24, through +-180 degrees; and a hand that only passes +-180 by a little
+        yaw = np.radians(np.interp(np.arange(n), [0, 20, 24, n], [150, 150, 250, 250]))
+        slow = np.radians(np.interp(np.arange(n), [0, n], [170, 190]))
+        wrap = lambda x: (x + np.pi) % (2 * np.pi) - np.pi
+        t = np.linspace(0, 1, n)
+        so = np.c_[np.outer(t, [30, 40, 50, 20]), np.interp(np.arange(n), [0, 10, 14, n], [0, 0, 80, 80]), np.zeros(n), np.full(n, 40.0)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "droid", [eef(wrap(yaw)), eef(wrap(slow)), eef(wrap(slow))])
+            TF.make_store(tmp, "so100_v1", [TF.episode(n, so, set_name="a/x"), TF.episode(n, set_name="a/x")])
+            fr = {k: F.V2Frames(k, "train", root=tmp, labels="off", options=TF.opts()) for k in ("droid", "so100_v1")}
+        big = {k: F.large_turns(f, np.arange(len(f)), 45) for k, f in fr.items()}
+        # row r counts when row r + 1 ... r + 8 has turned over 45 degrees from row r: droid from row 14 (22 is 50 on) to 22
+        assert np.flatnonzero(big["droid"]).tolist() == list(range(14, 23)), np.flatnonzero(big["droid"])
+        assert np.flatnonzero(big["so100_v1"]).tolist() == list(range(5, 12)), np.flatnonzero(big["so100_v1"])
+        mix = F.V2Mix({k: F.V2Source(f) for k, f in fr.items()}, dict(droid=0.7, so100_v1=0.3))
+        assert mix.turn_shares(45) == {k: float(b.mean()) for k, b in big.items()}
+        assert "droid 7.5%" in mix.turn_report(45) and "off" in mix.turn_report(45) and "->" in mix.turn_report(45, 4)
+        turn = mix.turn_draws(4, 45, 0)
+        take = lambda start, m, **kw: list(itertools.islice(iter(W.PairedNumbered(np.arange(len(mix)), 0, mix.partner, start, **kw)), m))
+        draws = take(0, 40_000, turn=turn)
+        assert take(7, 50, turn=turn) == draws[7:57] and take(8, 50, turn=turn) == draws[8:58]
+        plain = take(0, 40_000)
+        where = lambda ds: [mix.locate(i) for i, _ in ds[::2]]          # the first draw of each pair
+        a, b = where(plain), where(draws)
+        assert [k for k, _ in a] == [k for k, _ in b]                   # the sources' shares, draw by draw
+        for k, name in enumerate(mix.names):
+            flag, rows = big[name], np.array([r for kk, r in b if kk == k])
+            s = flag.mean()
+            want = 4 * s / (1 + 3 * s)
+            assert abs(flag[rows].mean() - want) < 0.02, (name, flag[rows].mean(), want)
+        for (i, _), (p, _) in zip(draws[:2000:2], draws[1:2000:2]):
+            (k, r), (kp, rp) = mix.locate(i), mix.locate(p)
+            f = mix.sets[k].f
+            if f.frame[r] + F.VALUE_N < f.row_len[r]:
+                assert (kp, rp) == (k, r + F.VALUE_N)
+        assert mix.get(draws[0][0])["state"].shape == (7,)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(boosted=round(float(np.mean([big[mix.names[k]][r] for k, r in b])), 3),
+                plain=round(float(np.mean([big[mix.names[k]][r] for k, r in a])), 3))
+
+
+def test_turn_boost_run():
+    """train.py --turn-boost on the v2 loader, with reasoning views and a cool-down: the start-up log gives each source's
+    share before and after, validation gives its numbers per source and per robot, and a stopped run resumes bit for bit.
+    Without the flag the log still gives the shares."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    smoke_data.make_v2_root(DATA)
+    ids = ("v2turn-off", "v2turn-straight", "v2turn-resumed")
+    for r in ids:
+        _fresh(r)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-turnreason-"))
+    lab = tmp / "droid" / "label-off"
+    lab.mkdir(parents=True)
+    texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
+    pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]),
+                   lab / "reasoning.parquet")
+    run_ = lambda extra, rid: _v2_loader_run(extra, rid, OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
+                                              OPI_V2_MIX="droid=0.4,bridge=0.1,fractal=0.1,so100_v1=0.4")
+    base = ["--steps", "4", "--val-every", "2", "--cooldown-frac", "0.25", "--turn-deg", "2"]             # the smoke SO-100s turn by 2
+    try:
+        off = run_(base, ids[0])
+        out = run_(base + ["--turn-boost", "3"], ids[1])
+        run_(base + ["--turn-boost", "3", "--stop-at", "2"], ids[2])
+        assert "resumed from step 2" in run_(base + ["--turn-boost", "3"], ids[2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    line = lambda o: next(x for x in o.splitlines() if x.startswith("wrist turns over 2 degrees"))
+    assert "off" in line(off) and "->" not in line(off) and "boost 3)" in line(out) and "->" in line(out), (line(off), line(out))
+    assert all(f"{n} " in line(out) for n in ("droid", "droid+reason", "bridge", "fractal", "so100_v1")), line(out)
+    assert "weight decay 0.01 on" in out
+    a, b, c = (metrics(OUT / "run-page", r) for r in ids)
+    assert all(b[k] == c[k] for k in b) and any(a[k] != b[k] for k in b)
+    rows = [json.loads(x) for x in open(OUT / "run-page" / "runs" / ids[1] / "metrics.jsonl")]
+    d = [x["val_detail"] for x in rows if "val_detail" in x][-1]
+    assert {"droid", "bridge"} & {n for n in d["per_source"]} and set(d["per_robot"]) <= {"franka", "widowx", "google_robot", "so100", "so101"}
+    assert all({"samples", "flow", "fast", "chunk_mse", "chunk_rel"} <= set(x) for k in ("per_source", "per_robot") for x in d[k].values())
+    return dict(line=line(out))
+
+
+# ---------- the marker tokens' own rows (V2.md, section 6b) ----------
+def _real_4b_table():
+    """Qwen3-4B-Base's word table from the local Hugging Face cache, or from the safetensors file that
+    $OPI_4B_TABLE names; None if neither is here (nothing is downloaded)."""
+    from huggingface_hub import try_to_load_from_cache
+    from safetensors import safe_open
+    from common import REVISIONS
+    key, repo = "model.embed_tokens.weight", V.LMS["qwen3-4b"]["repo"]
+    path = os.environ.get("OPI_4B_TABLE")
+    if not path:
+        cached = lambda f: try_to_load_from_cache(repo, f, revision=REVISIONS[repo])
+        index = cached("model.safetensors.index.json")
+        path = cached(json.loads(Path(index).read_text())["weight_map"][key]) if isinstance(index, str) else None
+    if not isinstance(path, str):
+        return None
+    with safe_open(path, "pt") as f:
+        return f.get_tensor(key).float()
+
+
+def test_marker_rows():
+    """No special token our v2 text uses shares its word vector with another token, in the input or in the
+    output. (1) The special tokens in real v2 sequences are the ones with rows of their own, by the
+    tokenizer's ids. (2) With a word table as in Qwen3-4B-Base (one row for every never-trained token) and
+    with the real table where it is cached, the pretrained rows collide and the model's do not. (3) A
+    training step moves the markers and not the table. (4) An older checkpoint loads as it was trained."""
+    from batches import text_example
+    p, src, own = prompter(), source(), V.LMS["qwen3-4b"]["own_rows"]
+    assert p.tok.convert_tokens_to_ids(list(own)) == list(own.values())
+    ws, wsrc = dict(S_ALL, wrist=1), WristSource(src)
+    ex = [W.v2_example(p, src.get(i), S_ALL, None, mode=m) for i in (0, 4, 8, 40, 48) for m in ("full", "subtask", "none")]
+    ex += [W.v2_example(p, wsrc.get(i), ws, None, mode="full") for i in (0, 40)]
+    ex.append(text_example(p, [("Where is the cup? Give a box.", "[12, 30, 400, 500]"), ("Point to it.", "(206, 265)")], 200, None))
+    text = {i for e in ex for i, k in zip(e["ids"], e["kind"]) if k == V.KIND_TEXT}
+    special = {i for i in text if i >= V.QWEN_WORDS}
+    assert special == set(own.values()), p.tok.convert_ids_to_tokens(sorted(special))
+    ids = sorted(own.values())
+
+    torch.manual_seed(0)
+    m = V.build("qwen3-4b", "2b", weights="random", tiny=True, seed=0, v2=S_ALL, projector="merge")     # as prompter()
+    m.lm.word_table.requires_grad_(False)
+    with torch.no_grad():
+        m.lm.word_table[V.QWEN_WORDS + 1:] = m.lm.word_table[124].clone()      # <|endoftext|> has a row of its own
+    m.lm.init_markers()
+    bad = V.marker_collisions(m.lm.word_table, ids)
+    assert set(bad) == set(ids) and all(124 in v for v in bad.values()), {k: len(v) for k, v in bad.items()}
+    res = {}
+    everything = torch.arange(m.lm.word_table.shape[0])
+    with torch.no_grad():
+        taught = m.lm.embed(everything[None])[0]                       # the input rows as the LM gets them
+        out_rows = m.lm.logits(torch.eye(m.lm.width)).T * m.lm.logits_scaling      # and the output rows
+    for name, rows in (("input", taught), ("output", out_rows), ("rows()", m.lm.rows())):
+        assert V.marker_collisions(rows, ids) == {}, name
+        assert torch.allclose(rows, m.lm.rows(), atol=1e-6), name
+    keep = torch.ones(len(everything), dtype=torch.bool)
+    keep[ids] = False
+    assert torch.equal(taught[keep], m.lm.word_table[keep]) and torch.equal(out_rows[keep], m.lm.word_table[keep])
+    V.check_markers(m)
+    saved = m.lm.markers.detach().clone()
+    with torch.no_grad():
+        m.lm.markers[2] = m.lm.markers[3]
+    try:
+        V.check_markers(m)
+        raise RuntimeError("two markers with one row were not refused")
+    except SystemExit:
+        pass
+    with torch.no_grad():
+        m.lm.markers.copy_(saved)
+
+    real = _real_4b_table()
+    if real is not None:
+        lm = V.LanguageModel.__new__(V.LanguageModel)
+        torch.nn.Module.__init__(lm)
+        lm.hf = torch.nn.Module()
+        lm.hf.model = torch.nn.Module()
+        lm.hf.model.embed_tokens = torch.nn.Embedding.from_pretrained(real)
+        lm.register_buffer("marker_ids", torch.tensor(list(own.values())), persistent=False)
+        lm.markers = torch.nn.Parameter(torch.zeros(len(own), real.shape[1]))
+        lm.init_markers()
+        assert set(V.marker_collisions(real, ids)) == set(ids)
+        assert V.marker_collisions(lm.rows(), sorted(text)) == {}      # nor any ordinary token of these texts
+        u = torch.nn.functional.normalize(lm.rows(), dim=-1)
+        c = u[ids] @ u.T
+        c[range(len(ids)), ids] = -1
+        res.update(real_table_nearest_cosine=round(float(c.max()), 3), real_norms=[round(float(x), 3) for x in lm.markers.detach().norm(dim=-1)])
+    else:
+        res["real_table"] = "not cached"
+
+    # one training step: the thinking text's loss trains the markers; the table has no gradient
+    import train as T
+    groups, _ = T.groups_of(m)
+    assert any(q is m.lm.markers for q in groups["new"]) and not any(q is m.lm.markers for q in groups["lm"])
+    m.train()
+    b = W.collate([W.v2_example(p, src.get(i), S_ALL, None, mode="full") for i in (0, 8)])
+    before = m.lm.word_table.detach().clone()
+    opt = torch.optim.AdamW([q for q in m.parameters() if q.requires_grad], lr=1e-3, weight_decay=0.0)
+    W.Trainer(m, S_ALL, quality_start=0).robot_loss(b, torch.Generator().manual_seed(1), step=0)["reason_sum"].backward()
+    assert m.lm.word_table.grad is None and bool((m.lm.markers.grad.abs().sum(1) > 0).all())
+    opt.step()
+    assert torch.equal(before, m.lm.word_table) and not (m.lm.markers == saved).all(1).any()
+
+    # a checkpoint from before: the word table's rows, with which it was trained
+    old = {k: v for k, v in m.state_dict().items() if k != V.MARKERS_KEY}
+    assert V.load_weights(m, old) == [V.MARKERS_KEY] and torch.equal(m.lm.rows(), m.lm.word_table)
+    assert V.build(LM, "2b", weights="random", tiny=True).lm.markers is None      # v1's model has none
+    return dict(markers=own, special_tokens_in_text=p.tok.convert_ids_to_tokens(sorted(special)), **res)
+
+
+def test_marker_rows_run():
+    """train.py --smoke --lm qwen3-4b: a stage 2a trains the markers' rows, a 2b takes them from it, and a
+    stop and resume gives the same losses, rows and rows' EMA, on 1 process and on 2 (FSDP2). A 2a
+    checkpoint without them starts the 2b with fresh rows."""
+    page = OUT / "run-page"
+
+    def go(rid, *args, clean=True):
+        if clean:
+            shutil.rmtree(OUT / rid, ignore_errors=True)
+            shutil.rmtree(page / "runs" / rid, ignore_errors=True)
+        return run(["--smoke", "--lm", "qwen3-4b", "--run-id", rid, "--val-every", "3", *args])
+
+    final = lambda rid: torch.load(OUT / rid / "final.pt", weights_only=False)
+    table, key = "lm.hf.model.embed_tokens.weight", V.MARKERS_KEY
+    go("marks-2a", "--stage", "2a", "--steps", "4")
+    a = final("marks-2a")
+    fresh = V.build("qwen3-4b", "2a", weights="random", tiny=True, seed=a["args"]["seed"], projector=a["args"]["projector"])
+    assert torch.equal(a["model"][table], fresh.lm.word_table) and not torch.equal(a["model"][key], fresh.lm.markers)
+    base = ["--stage", "2b", "--recipe", "v2", "--steps", "4", "--quality-start", "2", "--text-ratio", "0.5",
+            "--init", OUT / "marks-2a" / "final.pt"]
+    res = {}
+    for gpus in (1, 2):
+        g = ["--gpus", gpus] if gpus > 1 else []
+        one, two = f"marks-{gpus}-straight", f"marks-{gpus}-resumed"
+        go(one, *base, *g)
+        go(two, *base, *g, "--stop-at", "2")
+        assert "resumed from step 2" in go(two, *base, *g, clean=False)
+        x, y = final(one), final(two)
+        assert metrics(page, one)[4]["loss"] == metrics(page, two)[4]["loss"]
+        for part in ("model", "ema"):
+            assert torch.equal(x[part][key], y[part][key]), (gpus, part)
+        assert torch.equal(x["model"][table], a["model"][table])
+        moved = (x["model"][key] - a["model"][key]).abs().amax(1)
+        assert bool((moved > 0).all()) and float(moved.max()) < 0.01, moved       # from the 2a's rows, by a few small steps
+        assert V.marker_collisions(_rows_of(x["model"]), list(V.LMS["qwen3-4b"]["own_rows"].values())) == {}
+        res[f"moved_{gpus}"] = [round(float(v), 6) for v in moved]
+    del a["model"][key]
+    torch.save(a, OUT / "marks-2a" / "old.pt")
+    go("marks-old", *base[:-1], OUT / "marks-2a" / "old.pt", "--stop-at", "1")
+    ck = torch.load(OUT / "marks-old" / "ckpt" / "latest.pt", weights_only=False)["model"]
+    assert V.marker_collisions(_rows_of(ck), list(V.LMS["qwen3-4b"]["own_rows"].values())) == {}
+    return res
+
+
+def _rows_of(sd):
+    """LanguageModel.rows from a state dict."""
+    t = sd["lm.hf.model.embed_tokens.weight"].clone()
+    t[list(V.LMS["qwen3-4b"]["own_rows"].values())] = sd[V.MARKERS_KEY]
+    return t
+
+
+TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
@@ -3968,7 +4404,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
-         test_v1_unchanged]
+         test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
 
 def main():

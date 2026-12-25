@@ -94,11 +94,12 @@ class Fast:
 
 def chunks_of(ds, idx) -> np.ndarray:
     """Normalised 8-action chunks at the given rows of a BridgeFrames split, padded past the
-    episode end with the last action as the loader does."""
+    episode end as the loader does (loader.delta_chunk)."""
+    from loader import delta_chunk
     out = np.empty((len(idx), CHUNK, ACT_DIM), np.float32)
     for n, i in enumerate(idx):
         s, L, j = int(ds.row_start[i]), int(ds.row_len[i]), int(ds.frame[i])
-        out[n] = ds.norm.action(ds.action[s + np.minimum(np.arange(j, j + CHUNK), L - 1)])
+        out[n] = ds.norm.action(delta_chunk(ds.action, s, L, j, CHUNK))
     return out
 
 

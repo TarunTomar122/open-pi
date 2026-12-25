@@ -17,9 +17,9 @@ Each entry holds, for the 7 state and 7 action slots: mean, std, p01, p99, min a
                 +-pi (DROID, Taco Play) does not jump from one end of the range to the other.
                 Its percentiles are those of the centred values.
 How the loader uses them (v2_frames.Normaliser): slots 0-5 of state and action map p01 ... p99 to
--1 ... 1 and are clipped; the gripper slot is left alone where the source already gives 1 = open
-and 0 = closed, and otherwise maps p01 ... p99 to 0 ... 1 (turned over for the community sets of
-sources.GRIPPER_LOW_OPEN_OWNERS). A community set whose gripper spans less than
+-1 ... 1; actions are clipped there and the state at +-5 (sources.STATE_CLIP); the gripper slot is
+left alone where the source already gives 1 = open and 0 = closed, and otherwise maps p01 ... p99 to
+0 ... 1 (turned over for the community sets of sources.GRIPPER_LOW_OPEN_OWNERS). A community set whose gripper spans less than
 sources.MIN_GRIPPER_SPAN (state or action, separately) takes the gripper p01 and p99 of its robot
 type's pooled entry, so a gripper that never moves stays near one end instead of having its noise
 stretched to 0 ... 1; those sets are listed under "gripper_static".

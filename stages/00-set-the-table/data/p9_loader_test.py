@@ -20,7 +20,7 @@
 Draws 10,000 random samples from each of train, val and test_env through a PyTorch DataLoader
 with 8 worker processes, the way training will, and reports failures and samples per second.
 It also checks the shapes, that every number is finite and inside -1 ... 1 after
-normalisation, and that the action chunk is padded with the last action past an episode's end.
+normalisation, and that the action chunk stands still (zero deltas, the last gripper command) past an episode's end.
 If the Wan latent cache of P8 exists, it also reads the stage-3 targets (frames j + 5 and
 j + 10) of 2,000 samples from each of train and val, and checks their shape and values.
 
@@ -83,7 +83,8 @@ def main():
         # Padding past the end: take the last frame of the first episode.
         last = int(ds.row_start[0] + ds.row_len[0] - 1)
         s = ds[last]
-        pad_ok = s["action_mask"].sum() == 1 and np.allclose(s["actions"], s["actions"][0])
+        pad_ok = s["action_mask"].sum() == 1 and np.allclose(
+            s["actions"][1:], ds.norm.action(np.r_[np.zeros(6, np.float32), ds.action[last, 6]]))
         n = min(args.samples, len(ds))
         dl = DataLoader(Guarded(ds), batch_size=args.batch, num_workers=args.workers,
                         sampler=RandomSampler(range(len(ds)), num_samples=n, generator=torch.Generator().manual_seed(0)),
@@ -106,7 +107,7 @@ def main():
                               build_s=round(build, 1), with_subtask=with_sub, with_text_row=with_text)
         checks.check(f"{split}: zero failures in {seen} samples", bad == 0 and seen == n,
                      dict(results[split], first_errors=errors[:2]))
-        checks.check(f"{split}: the chunk past an episode's end repeats the last action and is masked", bool(pad_ok))
+        checks.check(f"{split}: the chunk past an episode's end stands still and is masked", bool(pad_ok))
     from latents import latents_dir
     if (latents_dir(paths) / "index.parquet").exists():
         for split in ("train", "val"):
