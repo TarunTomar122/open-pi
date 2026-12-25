@@ -50,7 +50,9 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                              frame (the reasoning state is kept per episode and starts at step 0)
               and builds the sample training builds (v2.v2_example: 256 + 5 x 16 image tokens, the
               "widowx" tag, the Bridge numbers padded to 32), with
-                --quality q       the quality token (default 1.0: the best quantile; 0 = behaviour cloning)
+                --quality q       the quality token (default 0: behaviour cloning. In training q stays 0 on
+                                  demonstrations unless --quality-start is reached, and only failures see a q
+                                  above 0, so 1.0 needs a run whose quality token was switched on)
                 --reasoning m     off (default), subtask (the model writes its subtask first) or on
                                   (effort, think, subtask, memory and motion on P13's cadence: a task
                                   step every 8 frames, motion steps in between; the memory it writes
@@ -247,7 +249,7 @@ def load_model(args):
         V.apply_ema(vla, ck["ema"])
         which = f"EMA ({ck.get('ema_info', {}).get('decay', '?')})"
     p = Path(args.ckpt).resolve()
-    run = p.parent.parent if p.parent.name == "ckpt" else p.parent
+    run = p.parent.parent if p.parent.name in ("ckpt", "weights") else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
                      video=bool(a.get("video")), weights=which,
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
@@ -304,7 +306,7 @@ class Policy:
         import v2 as W
         self.W = W
         self.s = dict(self.v2.s)
-        self.quality = float(given.get("quality", 1.0)) if self.v2.quality is not None else None
+        self.quality = float(given.get("quality", 0.0)) if self.v2.quality is not None else None
         self.reasoning = given.get("reasoning", "off")
         if self.reasoning != "off" and not self.s.get("reasoning"):
             raise SystemExit("--reasoning needs a checkpoint trained with reasoning")
@@ -561,7 +563,7 @@ def self_test(policy: Policy, n=5):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--ckpt", help="a stage-2b (or stage-3) final.pt or ckpt/latest.pt")
+    g.add_argument("--ckpt", help="a stage-2b (or stage-3) final.pt, ckpt/latest.pt or weights/step<N>.pt")
     g.add_argument("--random", choices=list(V.LMS), help="random weights of this LM's stage-2b model (a smoke test)")
     ap.add_argument("--tiny", action="store_true", help="with --random: the small laptop config")
     ap.add_argument("--v2", action="store_true", help="with --random: the run-v2 parts (history, reasoning, value, quality)")
@@ -578,7 +580,7 @@ def main():
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--self-test", action="store_true", help="time a few calls on a made-up frame and exit")
     g2 = ap.add_argument_group("run v2 (a run-v2 checkpoint only; a v1 one refuses them)")
-    g2.add_argument("--quality", type=float, default=None, help="the quality token q (default 1.0, the best; 0 = BC)")
+    g2.add_argument("--quality", type=float, default=None, help="the quality token q (default 0 = BC; above 0 only for a run that passed --quality-start)")
     g2.add_argument("--reasoning", default=None, choices=["off", "subtask", "on"], help="written reasoning (default off)")
     g2.add_argument("--best-of", type=int, default=None, help="value-guided Best-of-N: N chunks, the best by Q (default 1)")
     g2.add_argument("--best-of-pick", default=None, choices=["mean", "q25"], help="rank by E[Q] (default) or its 25th percentile")

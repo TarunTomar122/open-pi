@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
-# dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "av==19.1.0"]
+# dependencies = ["numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "av==19.1.0", "scikit-learn==1.7.2"]
 # ///
 """Tests of the v2 data fixes (load_options.py, so100_calib.py, filter_v2.py and the load-time
 options of v2_frames.py), on small synthetic stores; no real data needed.
@@ -1419,6 +1419,29 @@ def test_paraphrases():
         src, log = source(name, **env)
         assert {src.get(0, d)["instruction"] for d in range(50)} == {texts[0]}, (name, env)
         assert ("WARNING no paraphrases" in log) == ("none.json" in str(env))
+
+
+def test_droid_text_check():
+    """droid_text_check.py: about 0.5 when wins and failures share their wording, near 1 when they do not (also on texts it never
+    saw); the filter's dropped episodes and episodes without a text stay out."""
+    import droid_text_check as T
+    things = [f"{c} {o}" for c in ("red", "blue", "green", "small", "large", "round", "wooden", "plastic") for o in
+              ("block", "cup", "bowl", "marker", "towel", "spoon", "lid", "box")]
+    g = np.random.default_rng(0)
+    long = lambda: ([f"Pick up the {things[g.integers(64)]} and put it on the {things[g.integers(64)]}."], "val" if g.random() < 0.1 else "train")
+    note = lambda: ([f"{things[g.integers(64)]} in {things[g.integers(64)]}"], "val" if g.random() < 0.2 else "train")
+    wins = [long() for _ in range(600)]
+    same = T.check(wins, [long() for _ in range(150)])
+    other = T.check(wins, [note() for _ in range(150)])
+    assert 0.4 < same["by_episode"] < T.LIMIT and 0.35 < same["by_text"] < 0.65, same
+    assert min(other[k] for k in ("by_episode", "by_text", "own_split")) > 0.95 and other["failure_texts_also_on_a_win"] == 0, other
+    root = Path(tempfile.mkdtemp(prefix="opi-text-"))
+    make_store(root, "droid", [eef_episode(12, text=t) for t in ("Open the drawer.", "", "Close the lid.")])
+    (root / "f").mkdir()
+    (root / "f" / "droid.csv").write_text("episode,keep\n0,yes\n1,yes\n2,no\n")
+    assert [t for t, _ in T.episodes(root, "droid")] == [["Open the drawer."], ["Close the lid."]]
+    assert [t for t, _ in T.episodes(root, "droid", root / "f")] == [["Open the drawer."]]
+    assert [t for t, _ in T.episodes(root, "droid", None, {2: "lid closed", 1: "x"})] == [["lid closed"]]       # the operator's text
 
 
 def test_roboarena_done():

@@ -60,8 +60,9 @@ MIXES = {
     "2a": dict(bridge_grounding=0.40, vqa=0.12, captions=0.48),
     "2b": dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12),
     # Run v2's 2b: the 2b shares with the large spatial bucket. VSR and CLEVR alone (28,397 records) would be seen
-    # hundreds of times in a 14-day run.
-    "2b-v2": dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_large=0.15, vqa=0.13, captions=0.12),
+    # hundreds of times in a 14-day run. 25 Dec: some of VQA's and the varied robot grounding's draws went to Bridge grounding
+    # and the spatial bucket, whose records are seen far less often in 750,000 steps (V2.md, section 2, has the passes).
+    "2b-v2": dict(bridge_grounding=0.45, robot_grounding=0.15, spatial_large=0.18, vqa=0.10, captions=0.12),
     "2a-old": "records",
     "2b-old": dict(bridge_grounding=0.40, visual_genome=0.20, spatial=0.10, vqa=0.15, captions=0.15),
 }

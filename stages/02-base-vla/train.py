@@ -113,6 +113,9 @@ What it writes (as stage 1 does):
                          continuation (a larger --steps) does not replace. With --eval-ema also
                          "ema" (parameter name -> float32 tensor) and "ema_info"; sim_server.py
                          --ema serves those weights
+  <out>/weights/step<N>.pt  run v2: the weights and the evaluation EMA every --weights-every steps, in
+                         bfloat16, never deleted; the same layout as final.pt
+  <out>/val-index.json   run v2: the fixed validation frames and their hash (fixed_val.py)
   <out>/results.json
   <page-out>/runs/<run id>/  the run page (tools/RUN_FORMAT.md) through tools/run_logger.py
 A run that has finished exits at once when started again, unless --steps asks for more steps;
@@ -232,11 +235,13 @@ DEFAULTS = {
 # 25 Dec, halved for the 750,000-step run so the image-text sets repeat about half as often) from the mix
 # with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
 # Its loss weighs 0.3 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/8 of v1's.
-# The quality token stays at q = 0 until step 3,000, so the value expert has 3,000 steps to settle
-# before q means anything (the LM reaches its full rate at step 500).
+# The quality token stays at q = 0 for the whole 750,000-step run (25 Dec; it was on from step 3,000): Q learns to spot the
+# made-up negatives, so the ranks of Q - V are not to steer the policy. Failures still train the policy at their low q,
+# whatever the step (v2.Trainer.robot_loss). Switching to an advantage of V alone, by a resume: V2.md, section 5.
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
-                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
+                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
+                             val_fixed_every=5, weights_every=50_000,
                              weight_decay=0.01, new_warmup=300)}      # the new parts (and the value expert) warm up from 0
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
@@ -250,7 +255,7 @@ LM_NAMES = {k: v["name"] for k, v in V.LMS.items()}
 # are short so that the unfreezing and the ramps also run within 8 steps.
 SMOKE = dict(steps=8, batch=4, micro_batch=2, freeze_steps=2, ramp_steps=2, new_warmup=2, log_every=1, val_every=4,
              val_samples=8, val_batch=4, gate_vqa=8, gate_box=8, examples=2, sample_steps=3, device="cpu")
-SMOKE_2B = dict(vision_freeze_steps=3, vision_ramp_steps=2, val_video_samples=8, latent_stats_frames=64, grad_diag_every=2,
+SMOKE_2B = dict(val_fixed="4,8,4,2", vision_freeze_steps=3, vision_ramp_steps=2, val_video_samples=8, latent_stats_frames=64, grad_diag_every=2,
                 grad_diag_samples=2, eval_ema_every=1)
 
 
@@ -904,6 +909,15 @@ def parse_args(argv=None):
     ap.add_argument("--val-every", type=int, default=5000)
     ap.add_argument("--val-samples", type=int, default=2048, help="2b: validation frames; 2a: held-out records")
     ap.add_argument("--val-batch", type=int, default=64)
+    ap.add_argument("--val-fixed-every", type=int, default=None,
+                    help="v2 loader: every n-th validation (step 0 and the last step too) also measures the fixed validation frames of "
+                         "fixed_val.py, the same in every run and after a resume (0 = never; 5 with --recipe v2, so every "
+                         "25,000 steps)")
+    ap.add_argument("--val-fixed", default="256,500,512,64",
+                    help="their numbers: frames per source, frames per value domain, wrist turns over 45 degrees in all, "
+                         "frames per labelled source for the reasoning loss")
+    ap.add_argument("--val-index", default=None,
+                    help="take the fixed frames from this val-index.json of another run instead of choosing them")
     ap.add_argument("--gate-every", type=int, default=1, help="run the short gate check at every n-th validation (0 = never)")
     ap.add_argument("--gate-vqa", type=int, default=1000, help="questions in the short gate check during training")
     ap.add_argument("--gate-box", type=int, default=1000)
@@ -918,6 +932,9 @@ def parse_args(argv=None):
     ap.add_argument("--keep-ckpts", type=int, default=1,
                     help="several GPUs: how many checkpoints stay on the disk (1: ckpt/sharded alone; n: also the n - 1 before "
                          "it, as ckpt/sharded-step<step>; 94 GB each for the 4B run, and one more during a save)")
+    ap.add_argument("--weights-every", type=int, default=None,
+                    help="2b: every n steps, the weights and the evaluation EMA alone go to <out>/weights/step<step>.pt, in bfloat16, and "
+                         "are never deleted (0 = never; 50000 with --recipe v2). The last step's are final.pt")
     ap.add_argument("--max-bad-steps", type=int, default=10,
                     help="a step whose gradient is not finite is left out (no optimiser step, no EMA); this many in a row stop "
                          "the run without a save, so the last checkpoint stays")
@@ -1030,7 +1047,7 @@ def parse_args(argv=None):
     wg.add_argument("--fail-q-max", type=float, default=None)
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
     wg.add_argument("--quality-start", type=int, default=None,
-                    help="q stays 0 before this step (value warm-up; default 3000 with --recipe v2, else 1000)")
+                    help="q stays 0 before this step (failures keep their low q; default 750001 with --recipe v2, so never in the launch run, else 1000)")
     wg.add_argument("--act-dim", type=int, default=None, help="shared action and state size (7 = Bridge, v1)")
     wg.add_argument("--pad-mask", type=int, default=None,
                     help="1: padded action steps are no attention key (action and value experts) and video "
@@ -1152,6 +1169,7 @@ def parse_args(argv=None):
         if a.wrist_dropout is None:
             a.wrist_dropout = V2_WRIST_DROPOUT
     a.weight_decay = a.weight_decay or 0.0
+    a.val_fixed_every, a.weights_every = a.val_fixed_every or 0, a.weights_every or 0
     if a.weight_decay < 0:
         ap.error("--weight-decay must be 0 or more")
     if a.turn_boost < 1 or not 0 < a.turn_deg < 180:
@@ -1179,7 +1197,7 @@ def parse_args(argv=None):
             setattr(a, k, 0.0)
     if a.frame_importance and a.stage != "2b":
         ap.error("--frame-importance belongs to stage 2b")
-    if a.quality_start is None:      # recipe v2 sets 3000 (V2.md, section 5); 1000 outside it
+    if a.quality_start is None:      # recipe v2 sets 750,001, never (V2.md, section 5); 1000 outside it
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
         a.video = True
@@ -1789,6 +1807,7 @@ def train(a, dist):
     swap = None
     video_val_loader = None
     v2_val_raws, v2_view_raws, v2_source_loader = [], None, None
+    fixed_loaders = {}
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
@@ -1867,8 +1886,18 @@ def train(a, dist):
         cooling = cool_at is not None and step >= cool_at          # a run resumed inside the phase
         src, robot_it = cooldown_stream(step) if cooling else robot_stream(src, step, v2s)
         val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
-        val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
-                                batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
+        val_batches = lambda idx: DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), idx),
+                                             batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
+        if a.val_fixed_every and hasattr(vsrc, "locate") and dist.main:      # GPU 0 validates and writes the checkpoint's arguments
+            import fixed_val as FV
+            fixed_doc, fixed_idx = FV.settle(vsrc, out / FV.FILE, FV.parse_sizes(a.val_fixed), 45.0, val_idx if a.val_samples > 0 else (),
+                                             a.val_index, resume, (was_args or {}).get("val_index_used"), lambda what: refuse_change(a, what))
+            a.val_index_used = fixed_doc["hash"]
+            print(FV.describe(fixed_doc), flush=True)
+            drawn = fixed_idx.pop("mix")
+            val_idx = drawn.tolist() if len(drawn) else val_idx
+            fixed_loaders = {k: val_batches(v.tolist()) for k, v in fixed_idx.items() if len(v)}
+        val_loader = val_batches(val_idx)
         if a.video:      # the video checks per source (v2.source_checks)
             v2_source_loader = DataLoader(W.V2Samples(vsrc, prompter, v2s, train=False), collate_fn=W.collate, num_workers=workers,
                                           batch_sampler=W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4),
@@ -1913,7 +1942,7 @@ def train(a, dist):
         print(f"v2: {len(src):,} robot training samples from {a.v2_data}; history {a.history} x {a.history_tokens} tokens "
               f"(vision graph on past frames: {'yes' if a.history_grad else 'no'}); reasoning "
               f"{'on' if a.reasoning else 'off'} (weight {a.reason_weight:g}); value expert {'on' if a.value else 'off'} "
-              f"(weight {a.value_weight:g}); quality token {'on from step ' + str(a.quality_start) if a.quality else 'off'}; "
+              f"(weight {a.value_weight:g}); quality token {'off' if not a.quality else 'at q = 0 all run' if a.quality_start >= a.steps else 'on from step ' + str(a.quality_start)}; "
               f"action and state size {a.act_dim}", flush=True)
     elif a.stage == "2b":
         train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
@@ -2077,6 +2106,26 @@ def train(a, dist):
                                         torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
                                         starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))
 
+    def keep_weights(at):
+        """<out>/weights/step<at>.pt: final.pt's layout, the parameters in bfloat16 (buffers as they are). Every GPU calls it."""
+        t0, path = time.time(), out / "weights" / f"step{at:07d}.pt"
+        if dist.max([not all_finite([vla.state_dict(), ema.shadow if ema is not None else None])])[0]:
+            raise SystemExit(f"step {at}: a weight or an EMA is not finite, so nothing is saved: the last checkpoint stays as it is")
+        names = {n for n, _ in vla.named_parameters()}
+        small = lambda sd: {k: v.detach().to("cpu", torch.bfloat16 if k in names and v.is_floating_point() else v.dtype, copy=True)
+                            for k, v in sd.items()} if dist.main else {}
+        obj = dict(model=small(shards.full(vla.state_dict()) if shards else vla.state_dict()))
+        if ema is not None:
+            obj.update(ema=small(shards.full_shadow(ema.shadow) if shards else ema.shadow), ema_info=ema.info())
+        if dist.main:
+            try:
+                save_checkpoint(path, dict(obj, step=at, args=vars(a), params=counts, starts_from=starts_from,
+                                           note="weights stored in bfloat16; they load into the float32 model as usual"))
+                print(f"kept the weights of step {at}: {path} ({path.stat().st_size / 1e9:.1f} GB, {time.time() - t0:.0f} s)", flush=True)
+            except (OSError, RuntimeError) as e:      # a full disk: torch.save raises RuntimeError. The run goes on
+                path.with_name(path.name + f".tmp{os.getpid()}").unlink(missing_ok=True)
+                print(f"WARNING step {at}: the weights could not be kept in {path}: {e}", flush=True)
+
     def run_validation(at):
         log.status(at, "evaluating", message=f"validating at step {at}")
         t0 = time.time()
@@ -2100,6 +2149,15 @@ def train(a, dist):
                   + (f" | views {res['views']}" if "views" in res else ""), flush=True)
             for name, ps in [*res["per_source"].items(), *((f"robot {n}", x) for n, x in res["per_robot"].items())]:
                 print(f"[val {at}] v2 {name}: " + " | ".join(f"{k} {v}" for k, v in ps.items() if v is not None), flush=True)
+            if fixed_loaders and (at == a.steps or not a.val_every or (at % a.val_every == 0 and at // a.val_every % a.val_fixed_every == 0)):
+                import fixed_val as FV
+                t2 = time.time()
+                detail["fixed"] = FV.evaluate(vla, v2s, fixed_loaders, prompter, device, amp, a.sample_steps)
+                detail["fixed_seconds"] = round(time.time() - t2, 1)
+                for name, ps in detail["fixed"].items():
+                    for sub, x in (ps.items() if name in ("source", "domain") else [("", ps)]):
+                        print(f"[fixed {at}] {name} {sub}".rstrip() + ": " + " | ".join(
+                            f"{k} {v}" for k, v in x.items() if v is not None and not isinstance(v, dict)), flush=True)
         elif a.stage == "2b":
             res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx,
                                       vit_text=a.vit_head_text)
@@ -2579,6 +2637,9 @@ def train(a, dist):
                 due, over, sig = dist.max([due and dist.main, over and dist.main, bool(stop.get("sig"))])
                 if sig:
                     stop["why"] = stop.get("sig") or "a signal on another GPU"
+            if a.weights_every and step % a.weights_every == 0 and step < a.steps:      # before the checkpoint: a resume from it is past this step
+                keep_weights(step)
+                t_log = time.time()
             if due:
                 checkpoint(step)
                 last_ckpt = time.time()

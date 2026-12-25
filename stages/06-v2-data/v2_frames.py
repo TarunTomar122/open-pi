@@ -122,7 +122,8 @@ from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT,
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
-VALUE_N = 4                      # the TD partner: 4 model steps later (stages/02-base-vla/v2.py)
+VALUE_N = 4                      # the TD partner on the 5 Hz grid: 4 rows later (td_frames for any rate)
+VALUE_STEP_S = 0.8               # the TD step (stages/02-base-vla/v2.VALUE_STEP_S)
 FUTURE_SECONDS = (1, 2)
 LATENT_SHAPE = (3, 16, 32, 32)
 LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistics (V2Source latent_stats)
@@ -140,6 +141,7 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
 # The value pool (stage 5; docs/pilots/2026-12-21-real-failures.md) trains V, Q and the low-q policy only, SOAR (used
 # with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves the pool out. At 0:
+# droid_fail, whose instructions alone give its failures away (README.md, D2; its 1.85% went to the next three on 25 Dec),
 # roboarena_fail, which roboarena_paired replaces, and sim_practice, left out on merit: the real paired failure
 # sets now cover the value expert, and simulator pictures are a different domain.
 # Trimmed on 25 Dec for 750,000 steps of 256 (V2.md, section 5f): no demonstration source above about 10 passes over its
@@ -155,9 +157,9 @@ MIX_GROUPS = {
     "SO-100/101": {"so100_v1": 0.0235, "so100_v2": 0.024, "so100_v3": 0.0649, "armnetbench": 0.003},     # 11.54
     "Bimanual": {"yam_abc": 0.1035, "fineart": 0.057, "agibot": 0.0442, "yam_molmoact": 0.0192},     # 22.39
     HUMAN: {"human1m_real": 0.065, "human1m_studio": 0.035, "egodex": 0.02, "epic_kitchens": 0.02, "holoassist": 0.01},     # 15
-    VALUE_POOL: {"droid_fail": 0.0185, "soar": 0.0412, "roboarena_paired": 0.0129, "robocolosseum_franka": 0.0144,
+    VALUE_POOL: {"soar": 0.0523, "roboarena_paired": 0.0164, "robocolosseum_franka": 0.0183,
                  "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055,                       # 10
-                 "roboarena_fail": 0.0, "sim_practice": 0.0},
+                 "droid_fail": 0.0, "roboarena_fail": 0.0, "sim_practice": 0.0},
 }
 DEFAULT_MIX = {n: v for group in MIX_GROUPS.values() for n, v in group.items()}
 GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}
@@ -243,6 +245,12 @@ ROBOARENA_DONE = HERE / "roboarena_done.csv"      # rollouts called failures who
 PARAPHRASES = HERE / "paraphrase" / "google_paraphrases.json"
 PARAPHRASED, PARAPHRASE_P, PARAPHRASE_STREAM = ("fractal", "bc_z"), 0.3, 6161
 WRIST_AUG_SEED = 1_000_003       # stages/02-base-vla/v2.WRIST_AUG_SEED: the wrist view's own colour draw
+
+
+def td_frames(fps: float) -> int:
+    """Rows from a sample to its TD partner at this row rate, as stages/02-base-vla/v2.td_frames counts them (4 at 5 Hz, 2 at
+    Fractal's 3 Hz): v2.collate pairs two samples only when they are exactly that far apart."""
+    return max(1, int(round(VALUE_STEP_S * float(fps))))
 
 
 def _task(text) -> str:
@@ -1515,7 +1523,8 @@ class V2Source:
         f, i = self.f, self.row(k)
         if f.video_only or f.human_pose:              # no value, so no TD pair: another random draw instead
             return -1
-        p = i + VALUE_N if int(f.frame[i]) + VALUE_N < int(f.row_len[i]) else -1
+        n = td_frames(f.fps[int(f.ep[i])])
+        p = i + n if int(f.frame[i]) + n < int(f.row_len[i]) else -1
         return int(self.pos_of[p]) if p >= 0 and self.rows is not None else p
 
     def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
@@ -1619,7 +1628,7 @@ class V2Mix:
     """Several sources as one pool of indices for v2.PairedNumbered, which permutes range(len(mix))
     and pairs each draw with partner(). Source k gets n_k = share_k * N slots, and slot j of it is
     row j * L_k // n_k: when n_k >= L_k every row has at least one slot (a source with a larger share
-    than its size repeats rows), so the partner of a slot is the first slot of row + 4. N is the
+    than its size repeats rows), so the partner of a slot is the first slot of its row's partner. N is the
     smallest pool that gives every source at least one slot per row, up to MAX_POOL; a source that
     would still need more is subsampled at a fixed stride (describe() says so). The rows its stride skips are drawn only as
     TD partners, in no epoch as a draw of their own, so MAX_POOL is far above what the launch mix needs. They have no slot, so an

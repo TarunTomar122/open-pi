@@ -148,8 +148,8 @@ def past_frames(small, hz, past_seconds, side=256):
 
 
 def v2_tag(v2: dict | None) -> str:
-    """The output folder's suffix for run-time settings other than the defaults (q 1, reasoning off,
-    best of 1, guidance 1), so two settings never write into one folder."""
+    """The output folder's suffix for run-time settings other than q 1, reasoning off, best of 1 and
+    guidance 1 (the server's default q is 0 since 25 Dec: -q0), so two settings never write into one folder."""
     if not v2:
         return ""
     t = ""

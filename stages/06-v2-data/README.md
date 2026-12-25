@@ -15,7 +15,7 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist 20.3 GB |
 | `fineart` | two ALOHA arms (`aloha`) | `lerobot/FineART`, camera from above, at most 4 h of each task | CC BY 4.0 | about 470 GB (on Modal) | 180.0 GB, wrist 189.6 GB |
 | `agibot` | two AgiBot G1 arms (`agibot`) | `OpenWAM/AgiBotWorld-Beta`, head camera, about 350 h over 192 tasks | CC BY-NC-SA 4.0: non-commercial, private, never redistributed | about 3.9 TB, read as a stream (on Modal) | 127.9 GB, wrist 147.2 GB |
-| `droid_fail` | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
+| `droid_fail` (at 0 in the mix, D2) | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 | `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
 | `fmb` | Franka (`franka`; split `franka_fmb`) | `IPEC-COMMUNITY/fmb_dataset_lerobot`, camera `image_side_1`, multi-stage clips only | CC BY 4.0 (FMB) | about 4 GB | see "Tier-1 sets" |
@@ -50,6 +50,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `v2_frames.py` | `V2Frames` (like v1's `BridgeFrames`), `V2Source` (V2.md's `get` and `partner`), `V2Mix` (the weighted robot mix), `source` for `train.py --v2-data` (`source_cooldown` is the cool-down's mix from the first step, for tests), and `chunks` for `fast_refit.py` |
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
+| `droid_text_check.py` | Whether the instruction alone tells DROID's failures from its wins (D2 below); exits with 1 above an AUROC of 0.6 |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters are on by default, the rest off (below) |
@@ -333,7 +334,33 @@ These rules were written before the converters; each is now in `tier1.py` or `ro
 - **R1, RoboArena: personal data.** `evaluator_name` is an email address, and free-text feedback may hold names (docs/data.md, section 9.2). On arrival, keep only the instruction, binary and partial success, preference, duration and policy name. Strip every other metadata field, and test that no `@` survives in the packed metadata.
 - **R2, RoboArena: pickles.** Never call plain `pickle.load` on a downloaded file. Use a `pickle.Unpickler` subclass whose `find_class` allows only builtin containers and scalars plus what numpy needs to rebuild arrays (`numpy.ndarray`, `numpy.dtype`, `numpy._core.multiarray._reconstruct` and `scalar`, and the `numpy.core` names on older pickles), and raises `pickle.UnpicklingError` for anything else. Test it with a pickle that names `os.system`.
 - **D1, DROID failures with relabelled text.** If a relabeller (a VLM, say) ever names DROID's unlabelled failures, rewrite their matched DROID successes with the same relabeller, so V cannot tell them apart by wording. "Matched" means the same lab and scene, or the nearest by the GUI category and length. `pack_v2.load_task_map` enforces the first half today: it refuses any `droid_task_map` row whose kind is not one of `free`, `category`, `unusable` or `none`. A relabeller must therefore write its own kind (for example `vlm`), not `free`, and it needs a path that rewrites the successes before that refusal is lifted. A JSON task map has no kind and is read as the operator's own text, so do not use JSON for relabelled tasks.
-- **D2, the same concern today.** The free-text failures that `droid_task_map.py` keeps are the operator's typed `current_task` ("put pen in cup"). DROID's successes carry crowdsourced language instead. That is a small wording-style gap already, on about 19% of the matched failures. Before the failure stores train V for real, either compare `auroc` with and without them, or give their successes the operator's `current_task` as well where it is free text.
+- **D2, DROID's failures can be told from their text alone (measured 25 December).** The free-text failures that `droid_task_map.py` keeps are the operator's typed `current_task` ("pen in cup"). DROID's successes carry crowdsourced sentences instead. `droid_text_check.py` fits a classifier that sees only the text (TF-IDF, logistic regression; 73,081 wins and 3,074 failures after the filter):
+
+  | Held out | AUROC |
+  |---|---|
+  | episodes, 5 folds | **0.994** |
+  | texts never seen in the fit, 5 folds | 0.969 |
+  | the stores' own validation episodes | 0.995 |
+  | no classifier, the shorter text is the failure | 0.678 |
+
+  Only 3% of the failures have a text that also occurs on a win, and one text ("do anything you like that takes multiple steps to complete") is 11% of them. V reads the instruction, so on DROID it can score near 1 without looking at the picture. `auroc_franka_droid` says nothing about V until this is fixed.
+
+  **We tried the operator's own text on the successes too (25 December), and it is not enough.** We matched DROID's 59,740 public success records to the packed successes the way the failures were matched, and kept free text by the same rule (`droid_task_map.py ... --outcome success`, then `droid_text_check.py --win-tasks`). The bar was an AUROC of 0.65 on held-out episodes.
+
+  | Packed successes after the filter | 73,081 |
+  |---|---|
+  | operator's free text | 6,131 (8.4%), two thirds of them from one lab |
+  | only a menu category, such as "Move object into or out of container (ex: ...)" | 46,103 (63.1%) |
+  | no public record that matches | 19,189 (26.3%) |
+  | text that breaks the instruction rules | 1,658 (2.3%) |
+
+  With the operator's text on both sides the AUROC falls from 0.994 to **0.755** on held-out episodes and to 0.598 on unseen texts. So the style is mostly gone, and what is left is the task: some tasks failed far more often than others.
+
+  **Decision: `droid_fail` is at 0 in the mix.** Its 1.85% went to `soar`, `roboarena_paired` and `robocolosseum_franka` in proportion (stage 2's V2.md, section 5f). DROID's successes stay in the value loss with their crowdsourced text.
+
+  *To use it later*: draw as many successes as failures of each text. 2,183 failures have a success with the same text to go with them. The text then says nothing about the outcome, by construction. It needs a second text column for V, its own rows in the instruction embeddings and negatives from the same texts. It also changes the mix, so a resume needs `--allow-resume-changes`.
+
+  *Not recommended*: one relabeller for both (D1). It sees the clip, so it can describe the failure, and the check would have to be passed all the same.
 
 **BC-Z** (corrected 25 December; it was thought to need nothing, since its deltas follow the state change). Two things were wrong. The slots named roll, pitch, yaw hold an axis-angle vector. And the stored deltas aim about a second ahead of the arm: two of them summed are 5.3 times as large as the arm's real step (rms, 120,107 rows). So the state's rotation is now turned into roll, pitch, yaw, and the action is the measured pose's change, as Hydra's (`convert.bc_z`). A store packed before needs `fix_bcz.py` once: it rewrites the numbers from the store's own poses, not the pictures, and makes `stats.json` again. Until then the loader refuses the store. Run `filter_v2.py --sources bc_z` after it.
 

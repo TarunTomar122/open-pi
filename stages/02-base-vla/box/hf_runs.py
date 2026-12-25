@@ -71,7 +71,8 @@ STATE = Path(os.environ.get("OPI_PUSH_STATE", "~/.cache/open-pi-runs-push.json")
 BIG = 1 << 30                                  # files above this trigger a history squash when replaced
 # *.old/*: the sharded checkpoint folder a multi-GPU save is replacing (multigpu.save), for a moment
 # *-step*/*: the older checkpoints that --keep-ckpts leaves beside it (94 GB each)
-SKIP = ("*.tmp*", "*.old/*", "*/sharded-step*/*", "*/final-step*.pt", "final-step*.pt")
+SKIP = ("*.tmp*", "*.old/*", "*/sharded-step*/*", "*/final-step*.pt", "final-step*.pt",
+        "weights/*")        # train.py --weights-every: 14 files of 21.5 GB for the 4B run, over the repository's cap
 
 
 def say(*a):

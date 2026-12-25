@@ -20,7 +20,7 @@ Without OPI_V2_SAMPLE only the synthetic tests run. The packed test store goes t
                  normaliser's inverse gives the action back
   loader         every key and shape of V2.md, section 2; past frames 1 s apart in real time
                  (native frame numbers 1 s x fps apart); Fractal's horizon of 5; SO-100's slot 5
-                 masked; partner() is 4 rows later in the same episode
+                 masked; partner() is 0.8 s (4 rows, Fractal 2) later in the same episode
   mix            shares as asked, every row reachable, partners map to row + 4 of the same episode,
                  a Bridge-like source without fps gets fps and time
   fast hook      chunks() for fast_refit.py: per robot tag, [N, 8, D] at the robot's own width,
@@ -326,10 +326,11 @@ def test_loader():
                 if ok[k]:
                     assert abs((here - nat[k]) - sec * e["fps"]) <= e["step"] / 2 + 1e-9, (name, here, nat, e["fps"])
             p = src.partner(int(i))
+            n = 2 if name == "fractal" else 4               # 0.8 s at 3 and at 5 Hz
             if p >= 0:
-                assert fr.ep[p] == fr.ep[i] and fr.frame[p] == fr.frame[i] + 4
+                assert fr.ep[p] == fr.ep[i] and fr.frame[p] == fr.frame[i] + n
             else:
-                assert fr.frame[i] + 4 >= fr.row_len[i]
+                assert fr.frame[i] + n >= fr.row_len[i]
             if name == "fractal":
                 assert s["fps"] == 3.0 and not s["action_mask"][5:].any()
             if name.startswith("so100"):
@@ -664,13 +665,13 @@ def test_robot_mix():
     finally:
         del F.SOURCES["_h"]
     # V2Mix.cooldown: the same sources reweighted, more reasoning, failures at 4% of the draws
-    sources = {n: FakeSource(10, 12, n) for n in ("bridge", "droid", "fractal", "droid_fail")}
+    sources = {n: FakeSource(10, 12, n) for n in ("bridge", "droid", "fractal", "soar")}
     sources["droid+reason"] = F.ReasonView(sources["droid"], fake_labels(range(4), 12))
     table = {n: F.DEFAULT_MIX[n] for n in sources if n in F.DEFAULT_MIX}
     mix = F.V2Mix(sources, F.with_reasoning(table, ["droid"]))
     mix.table = table
     c = mix.cooldown()
-    assert abs(c.share["droid_fail"] - 0.04) < 0.005 and mix.share["droid_fail"] > 0.05, c.share
+    assert abs(c.share["soar"] - 0.04) < 0.005 and mix.share["soar"] > 0.05, c.share
     assert abs((c.share["droid"] + c.share["droid+reason"]) / c.share["bridge"] - 16.27 / 5.84) < 0.03
     assert c.share["droid+reason"] > mix.share["droid+reason"] and c.sets[0] is mix.sets[0]
     assert any("WidowX" in x and "reasoning" in x for x in c.describe())
@@ -850,7 +851,7 @@ def test_failure_mix():
     from v2_frames import V2Mix, reference_times
     os.environ.pop("OPI_V2_FAILURES", None)
     fail = {k: v for k, v in F.DEFAULT_MIX.items() if F.is_failure(k)}
-    assert fail == {"droid_fail": 0.0185, "soar": 0.0412, "roboarena_paired": 0.0129, "robocolosseum_franka": 0.0144,
+    assert fail == {"droid_fail": 0.0, "soar": 0.0523, "roboarena_paired": 0.0164, "robocolosseum_franka": 0.0183,
                     "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055, "roboarena_fail": 0.0, "sim_practice": 0.0}
     assert F.without_failures(F.DEFAULT_MIX) == F.DEFAULT_MIX
     os.environ["OPI_V2_FAILURES"] = "off"
@@ -995,7 +996,7 @@ def test_droid_task_map():
             dict(user_id="u1", trajectory_length=51, success=True, current_task="x",
                  **{a: ext[i] for i, (a, _) in enumerate(M.CAMS)})]
     real = M.lerobot_failures
-    M.lerobot_failures = lambda root: lr
+    M.lerobot_failures = lambda root, success=False: lr
     try:
         with tempfile.TemporaryDirectory() as d:
             for k, m in enumerate(meta):
@@ -1005,6 +1006,7 @@ def test_droid_task_map():
             rows = list(csv.DictReader(open(Path(d) / "t.csv")))
             assert [(r["episode_index"], r["kind"]) for r in rows] == [("7", "free"), ("8", "category")]
             assert pack_v2.load_task_map(Path(d) / "t.csv") == {7: "put pen in cup"}
+            assert dict(M.build(Path(d), Path(d), Path(d) / "s.csv", True)) == {"unusable": 1, "no match": 2}      # the successes' text
             # a relabeller's rows are refused: its successes would need the same relabelling
             with open(Path(d) / "t.csv", "a", newline="") as f:
                 csv.writer(f).writerow([9, "fold the towel", "vlm"])
@@ -1015,6 +1017,21 @@ def test_droid_task_map():
                 assert "relabeller" in str(e) and "vlm" in str(e)
     finally:
         M.lerobot_failures = real
+    # the published folder's leftover data files: a row counts only in the file meta/episodes names
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for sub in ("meta/episodes/chunk-000", "data/chunk-000"):
+            (root / sub).mkdir(parents=True)
+        pq.write_table(pa.Table.from_pylist([{"episode_index": e, "length": 50 + e, "data/chunk_index": 0, "data/file_index": 0} for e in (0, 1)]),
+                       root / "meta/episodes/chunk-000/file-000.parquet")
+        for k, who in enumerate(("right", "stale")):
+            pq.write_table(pa.Table.from_pylist([dict(episode_index=e, frame_index=0, is_episode_successful=bool(e), collector_id=who,
+                                                      **{b: ext[i] for i, (_, b) in enumerate(M.CAMS)}) for e in (0, 1)]),
+                           root / f"data/chunk-000/file-{k:03d}.parquet")
+        got = lambda s: [(r["episode_index"], r["collector_id"], r["length"]) for r in M.lerobot_failures(root, s)]
+        assert got(False) == [(0, "right", 50)] and got(True) == [(1, "right", 51)]
 
 
 # ---------- gripper and labels: a small synthetic community store ----------

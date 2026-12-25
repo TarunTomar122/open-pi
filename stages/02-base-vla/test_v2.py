@@ -522,6 +522,37 @@ def test_value_seconds():
                 reward=round(ref[1][0], 4), value_sum=sums)
 
 
+def test_td_partner_rates():
+    """The v2 loader's TD partner sits as many rows on as v2.collate looks for, at each source's own rate: Fractal's 3 Hz
+    samples (2 rows; until 25 Dec the loader gave 4) bootstrap from the next state like the 5 Hz ones, plain and in the mix."""
+    import contextlib
+    import io
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    smoke_data.make_v2_root(DATA)
+    import v2_frames as F
+    from load_options import LoadOptions
+    assert F.VALUE_STEP_S == W.VALUE_STEP_S and all(F.td_frames(hz) == W.td_frames(hz) for hz in (3, 3.0, 5, 10, 15, 30))
+    p, out, srcs = prompter(), {}, {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        for name in ("fractal", "droid", "so100_v1"):
+            srcs[name] = F.V2Source(F.V2Frames(name, "train", root=DATA / "datasets" / "v2", labels="off", options=LoadOptions()))
+    mix = F.V2Mix(srcs, dict(fractal=0.5, droid=0.3, so100_v1=0.2))
+    for s_ in (*srcs.values(), mix):
+        for i in range(0, len(s_), max(1, len(s_) // 40)):
+            j = s_.partner(i)
+            a = s_.get(i)
+            n = W.td_frames(a["fps"])
+            assert (j >= 0) == (a["value"]["frame"] + n < a["value"]["ep_len"]), (a["source"], i, j)
+            if j < 0:
+                continue
+            b = W.collate([W.v2_example(p, x, S5, None) for x in (a, s_.get(j))])
+            assert b["v_next"].tolist() == [1, -1], (a["source"], a["value"]["frame"])
+            assert abs(float(b["v_reward"][0]) + 0.4 * (n / a["fps"]) / a["value"]["t_ref"]) < 1e-6
+            out[a["source"]] = n
+    assert out == dict(fractal=2, droid=4, so100_v1=4), out
+    return dict(rows=out)
+
+
 def test_history_pool_deterministic():
     """train.py --deterministic pools the past frames another way (the usual one's backward pass on a GPU changes from run
     to run): the same tokens and gradients, to rounding."""
@@ -1137,6 +1168,61 @@ def test_armnetbench_balance():
     return dict(shared_domain=round(share[True], 3), as_real=round(share[False], 3))
 
 
+def test_real_without_failures():
+    """The launch mix has no failure in "real" (droid_fail is at 0). On the mix's own draws (TD pairs, micro-batches of 32 on 8
+    ranks, a tenth of the demonstrations without value data) its wins keep about a third of the value weight, as they had
+    with droid_fail, instead of 89%, and every paired domain stays near half and half. A real failure brings the 40% rule
+    back; Bridge on its own is unweighted; the weight comes from the saved counts, so a resume gives the same one."""
+    sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from sources import SOURCES
+    from v2_frames import COOLDOWN_MIX, DEFAULT_MIX
+    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)
+    assert not [n for n, v in DEFAULT_MIX.items() if v > 0 and SOURCES[n].role == "value" and SOURCES[n].domain == "real"]
+    old = dict(DEFAULT_MIX, droid_fail=0.0185, soar=0.0412, roboarena_paired=0.0129, robocolosseum_franka=0.0144)
+
+    def run(mix, alone=W.REAL_ALONE, steps=900):
+        p = {n: v * (1.0 if SOURCES[n].role == "value" else 0.9) for n, v in mix.items() if v > 0 and SOURCES[n].role in ("bc", "value")}
+        names, q = list(p), np.array(list(p.values())) / sum(p.values())
+        rng, bal, tot = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5, real_alone=alone), {}
+        for step in range(steps):
+            ranks = []
+            for _ in range(8):
+                src = [names[j] for j in np.repeat(rng.choice(len(names), 16, p=q), 2)]
+                u = np.repeat(rng.random(16), 2)
+                ok = [bool(x < wins[s]) if s in wins else SOURCES[s].role == "bc" for s, x in zip(src, u)]
+                ranks.append(([SOURCES[s].domain for s in src], ok))
+                bal.update(*ranks[-1], [True] * 32)
+            for dom, ok in ranks if step >= 300 else ():
+                for d, o, x in zip(dom, ok, bal.weights(dom, ok, [True] * 32)):
+                    c = tot.setdefault(d, [0.0, 0.0])
+                    c[o] += float(x)
+        n = sum(map(sum, tot.values()))
+        return bal, tot["real"][1] / n, {d: f / (f + w) for d, (f, w) in tot.items()}
+    bal, now, fails = run(DEFAULT_MIX)
+    was, plain, cool, cool_was = run(old)[1], run(DEFAULT_MIX, 1 - 1e-9)[1], run(COOLDOWN_MIX)[1], run(_cooldown(old))[1]
+    assert plain > 0.8 and abs(now - was) < 0.05 and abs(cool - cool_was) < 0.06, (plain, now, was, cool, cool_was)
+    assert all(abs(fails[d] - 0.5) < 0.1 for d in W.PAIRED_DOMAINS), fails
+    b2 = W.OutcomeBalance(0.4, 0.5)
+    b2.load_state_dict(bal.state_dict())
+    assert b2.alone() == bal.alone() and 0 < bal.alone() < 0.1
+    dom, ok = ["real", "real", "soar_paired", "soar_paired"], [True, True, True, False]
+    a, b = bal.weights(dom, ok, [True] * 4), b2.weights(dom, ok, [True] * 4)
+    assert (a == b).all() and a[0] == a[1] < a[2] and abs(a.mean() - 1) < 1e-5
+    for _ in range(500):                              # real failures come: 40% of the real weight again
+        bal.update(["real"] * 10, [True] * 9 + [False], [True] * 10)
+    w = bal.weights(["real"] * 10, [True] * 9 + [False], [True] * 10)
+    assert abs(w[9] / w.sum() - 0.4) < 0.01, w
+    solo = W.OutcomeBalance(0.4, 0.5)
+    solo.update(["real"] * 4, [True] * 4, [True] * 4)
+    assert solo.alone() == 1.0 and (solo.weights(["real"] * 4, [True] * 4, [True] * 4) == 1).all()
+    return dict(real_share=round(now, 3), with_droid_fail=round(was, 3), unscaled=round(plain, 3), cooldown=round(cool, 3))
+
+
+def _cooldown(mix):
+    from v2_frames import cooldown_weights
+    return cooldown_weights(mix)
+
+
 def test_stage5_wrong_instruction():
     """Wrong-instruction negatives: with the share at 1 every value sample takes another instruction
     of its own source, aims at the failure return, has no policy target and no video target, forms
@@ -1187,6 +1273,35 @@ def test_stage5_wrong_instruction():
     q = seen[-1]
     assert bool(((q > 0) & (q <= 0.2)).all()), q
     return dict(negatives=len(negs), q_fail=[round(float(x), 3) for x in q], value_n=o["value_n"])
+
+
+def test_quality_stays_off():
+    """--recipe v2 never switches the quality token on by itself: at every step of the launch run a demonstration sees q = 0,
+    however large its advantage, and a failure a low q; the policy server's default is q = 0. A start inside the run still
+    switches it on."""
+    import train as T
+    v2 = ["--stage", "2b", "--recipe", "v2", "--steps", "750000"]
+    a = T.parse_args(v2)
+    assert a.quality == 1 and a.quality_start == 750_001 > a.steps, a.quality_start
+    assert T.parse_args([*v2, "--quality-start", "3000"]).quality_start == 3000
+    p, src, m = prompter(), source(outcomes={0: False}), build(S5)
+    ok = np.flatnonzero(src.f.ep != 0)[:3]
+    b = W.collate([W.v2_example(p, src.get(int(i)), S5, None) for i in [*ok, 2]])
+    assert b["v_fail_q"].tolist() == [False] * 3 + [True]
+    def seen(start, step):
+        got, orig = [], W.with_quality
+        W.with_quality = lambda vla, emb, kind, q: got.append(q.clone()) or orig(vla, emb, kind, q)
+        try:
+            with torch.no_grad():
+                W.Trainer(m, S5, quality_start=start).robot_loss(b, torch.Generator().manual_seed(1), step=step)
+        finally:
+            W.with_quality = orig
+        return got[-1]
+    for step in (0, 3000, a.steps - 1):
+        q = seen(a.quality_start, step)
+        assert float(q[:3].abs().max()) == 0.0 and 0 < float(q[3]) <= S5["fail_q_max"], (step, q)
+    assert float(seen(3000, 3000)[:3].max()) > 0
+    return dict(fail_q=round(float(q[3]), 3))
 
 
 def test_stage5_diagnostics():
@@ -2384,6 +2499,12 @@ def test_action_negatives():
     extra = -(W.two_hot(b["v_fail_return"][neg["idx"]]) * neg["q"].float().log_softmax(-1)).sum()
     assert abs(float((o_neg["value_sum"] - o_plain["value_sum"]).detach()) - float(extra.detach())) < 1e-3
     assert o_neg["neg_n"] == 3.0
+    # each negative weighs what its own sample does (OutcomeBalance): the balance between wins and failures holds in Q
+    w = np.linspace(0.1, 2.0, len(picked)).astype(np.float32)
+    each = -(W.two_hot(b["v_fail_return"][neg["idx"]]) * neg["q"].float().log_softmax(-1)).sum(-1).detach()
+    got = W.value_loss(b, vl, ql, None, w, neg)["value_sum"] - W.value_loss(b, vl, ql, None, w, None)["value_sum"]
+    assert abs(float(got.detach()) - float((each * torch.tensor(w)[neg["idx"]]).sum())) < 1e-3
+    assert abs(float(got.detach()) - float(each.sum())) > 0.1
     m.zero_grad()
     extra.backward()
     gv = sum(float(x.grad.abs().sum()) for x in m.v2.value.v_head.parameters() if x.grad is not None)
@@ -2779,7 +2900,7 @@ def test_serve_v2():
         args = dict(lm=LM, stage="2b", tiny=True, **{k: v for k, v in SS.RANDOM_V2.items()})
         torch.save(dict(model=m.state_dict(), args=args, step=7), path)
         pol = _policy(path)
-        assert pol.v2 is not None and pol.info["v2"]["quality"] == 1.0 and pol.info["v2"]["best_of"] == 1
+        assert pol.v2 is not None and pol.info["v2"]["quality"] == 0.0 and pol.info["v2"]["best_of"] == 1
         src = source()
         rawf = BridgeFrames("train", root=DATA, normalise=False)
         sm = pol.vla
@@ -2793,7 +2914,7 @@ def test_serve_v2():
             assert np.allclose(out["state_norm"], x["state"], atol=1e-6)
             # at run time every step of the chunk is real (a training sample near its episode's end hides the last ones)
             full = dict(x, reason=None, value=None, action_mask=np.ones(V.CHUNK, bool))
-            want, _ = W.act(sm, pol.p, full, S, mode="off", q=1.0, noise=pol.noises(nz)[:1], steps=4)
+            want, _ = W.act(sm, pol.p, full, S, mode="off", q=0.0, noise=pol.noises(nz)[:1], steps=4)
             worst = max(worst, float(np.abs(out["chunk_norm"] - want[:, :V.ACT_DIM].numpy()).max()))
             assert out["best"] == 0 and len(out["scores"]) == 1
         assert worst < 1e-5, worst
@@ -2805,7 +2926,7 @@ def test_serve_v2():
         four = pol4.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"])
         assert len(four["scores"]) == 4 and four["best"] == int(np.argmax(four["scores"]))
         raw = dict(x, reason=None, value=None)
-        plan = W.act_plan(pol4.vla, pol4.p, raw, S, q=1.0, noise=pol4.noises(nz), steps=4)
+        plan = W.act_plan(pol4.vla, pol4.p, raw, S, q=0.0, noise=pol4.noises(nz), steps=4)
         assert np.allclose(plan["chunks"][0][:, :7].numpy(), one["chunk_norm"], atol=1e-5)
         assert np.allclose(plan["chunks"][four["best"]][:, :7].numpy(), four["chunk_norm"], atol=1e-5)
         assert float(plan["chunks"].std(0).mean()) > 1e-3          # the candidates differ
@@ -2814,8 +2935,8 @@ def test_serve_v2():
         sharp[0, 150] = 30.0
         assert abs(float(W.pick_score(sharp, "q25")[0]) - float(W.atoms(n=W.N_BINS)[150])) < 1e-6
         # guidance
-        g1 = W.act_plan(sm, pol.p, raw, S, q=1.0, noise=pol.noises(nz)[:1], steps=4, cfg=1.0)
-        g3 = W.act_plan(sm, pol.p, raw, S, q=1.0, noise=pol.noises(nz)[:1], steps=4, cfg=3.0)
+        g1 = W.act_plan(sm, pol.p, raw, S, q=0.0, noise=pol.noises(nz)[:1], steps=4, cfg=1.0)
+        g3 = W.act_plan(sm, pol.p, raw, S, q=0.0, noise=pol.noises(nz)[:1], steps=4, cfg=3.0)
         assert torch.allclose(g1["actions"][:, :7], torch.from_numpy(one["chunk_norm"]), atol=1e-5)
         assert float((g3["actions"] - g1["actions"]).abs().max()) > 1e-4
         # the reasoning state
@@ -2839,7 +2960,7 @@ def test_serve_v2():
         past, valid = C.past_frames(small, 5.0, W.PAST_SECONDS)
         assert valid.tolist() == [False, False, False, True, True] and past[3, 0, 0, 0] == 1 and past[4, 0, 0, 0] == 6
         assert not past[:3].any()
-        assert C.v2_tag(pol.info["v2"]) == "" and C.v2_tag(pol4.info["v2"]) == "-bo4"
+        assert C.v2_tag(pol.info["v2"]) == "-q0" and C.v2_tag(pol4.info["v2"]) == "-q0-bo4"
         srv = HTTPServer(("127.0.0.1", 0), SS.make_handler(pol))
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
@@ -3361,8 +3482,8 @@ def test_serve_wrist():
         crop = dict(x, image=SS.center_crop(x["image"], 0.9),
                     past_images=np.stack([SS.center_crop(f, 0.9) for f in x["past_images"]]),
                     reason=None, value=None, action_mask=np.ones(V.CHUNK, bool))
-        want_w, _ = W.act(sm, pol.p, dict(crop, has_wrist=True, wrist_image=wimg), S, q=1.0, noise=pol.noises(nz)[:1], steps=4)
-        want_n, _ = W.act(sm, pol.p, crop, S, q=1.0, noise=pol.noises(nz)[:1], steps=4)
+        want_w, _ = W.act(sm, pol.p, dict(crop, has_wrist=True, wrist_image=wimg), S, q=0.0, noise=pol.noises(nz)[:1], steps=4)
+        want_n, _ = W.act(sm, pol.p, crop, S, q=0.0, noise=pol.noises(nz)[:1], steps=4)
         dw = float(np.abs(out_w["chunk_norm"] - want_w[:, :V.ACT_DIM].numpy()).max())
         dn = float(np.abs(out_n["chunk_norm"] - want_n[:, :V.ACT_DIM].numpy()).max())
         assert dw < 1e-5 and dn < 1e-5, (dw, dn)
@@ -3557,6 +3678,154 @@ def _with_human(fn):
         return fn()
     finally:
         shutil.rmtree(v2 / "holoassist", ignore_errors=True)
+
+
+def test_fixed_val():
+    """fixed_val.py: the sizes asked for (every source, every value domain with wins and failures, wrist turns, frames the
+    model writes at); the same frames whatever the mix's shares and the run's seed, and a new source moves nobody else's;
+    the index finds the very frames again; a changed file, a lost frame and another index are refused."""
+    import contextlib
+    import io
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import fixed_val as FV
+    import test_v2_fixes as TF
+    import v2_frames as F
+    tmp = Path(tempfile.mkdtemp(prefix="opi-fixed-"))
+    try:
+        n = 40
+        yaw = np.interp(np.arange(n), [0, 10, 14, n], [0.0, 0.0, 1.6, 1.6])
+        turn = TF.episode(n, np.c_[0.01 * np.arange(n), np.zeros((n, 4)), yaw, np.ones(n)], np.c_[np.full((n, 6), 0.01), np.ones(n)],
+                          robot="franka", fps=15.0, step=3)
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "droid", [turn, *(TF.eef_episode(n) for _ in range(5))])
+            TF.make_store(tmp, "droid_fail", [TF.eef_episode(n, success=False) for _ in range(4)])
+            TF.make_store(tmp, "fractal", [TF.eef_episode(n, robot="google_robot", fps=3.0, step=1) for _ in range(3)])
+            src = {k: F.V2Source(F.V2Frames(k, "train", root=tmp, labels="off", options=TF.opts())) for k in ("droid", "droid_fail", "fractal")}
+        view = F.ReasonView(src["droid"], TF.reason_rows({k: n for k in range(6)}, 4, 2, TF.TEXT))
+        src["droid" + F.REASON_SUFFIX] = view
+        mix = F.V2Mix(src, {"droid": 0.6, "droid_fail": 0.1, "fractal": 0.2, "droid+reason": 0.1})
+        size = dict(source=50, domain=120, turn=6, reason=5)
+        doc = FV.build(mix, size, drawn=[3, 1, 3])
+        g = FV.groups(doc)
+        idx = FV.resolve(mix, doc)
+        for what, rows in g.items():
+            for i, (name, e, r) in zip(idx[what].tolist(), rows):
+                x = mix.get(i)
+                assert x["source"] == name and x["episode"] == e and x["frame"] == r, (what, name, e, r)
+        count = lambda d: {k: len(v) for k, v in d.items()}
+        s = doc["sets"]
+        assert count(s["source"]) == dict(droid=50, droid_fail=50, fractal=50) and not doc["short"], doc["short"]
+        assert all(len({tuple(x) for x in v}) == len(v) for v in s["source"].values())
+        dom = [mix.get(int(i))["value"] for i in idx["domain real"]]
+        assert len(dom) == 120 and sum(v["success"] for v in dom) == 60 and {v["domain"] for v in dom} == {"real"}
+        fails = [v for v in dom if not v["success"]]
+        assert min(sum(v["episode"] == e for v in fails) for e in {v["episode"] for v in fails}) >= FV.PER_EPISODE
+        big = F.large_turns(src["droid"].f, np.arange(len(src["droid"])))
+        assert count(s["turn"]) == dict(droid=6) and all(big[mix.locate(int(i))[1]] for i in idx["turn"])
+        assert count(s["reason"]) == {"droid+reason": 5} and all(mix.get(int(i))["reason"]["role"] != "context" for i in idx["reason"])
+        assert [mix.locate(int(i)) for i in idx["mix"]] == [mix.locate(i) for i in (3, 1, 3)]
+        # other shares, and one source fewer: the same frames
+        other = F.V2Mix(src, {"droid": 0.2, "droid_fail": 0.4, "fractal": 0.3, "droid+reason": 0.1})
+        assert FV.build(other, size, drawn=())["sets"] == dict(s, mix=[])
+        less = F.V2Mix({k: v for k, v in src.items() if k != "fractal"}, {"droid": 0.6, "droid_fail": 0.3, "droid+reason": 0.1})
+        assert FV.build(less, size)["sets"]["source"] == {k: v for k, v in s["source"].items() if k != "fractal"}
+        same = [other.get(int(i)) for i in FV.resolve(other, doc)["source"][:20]]
+        assert all(np.array_equal(x["image"], mix.get(int(i))["image"]) for x, i in zip(same, idx["source"]))
+        short = FV.build(mix, dict(size, source=130))
+        assert short["short"] == {"source fractal": 3 * n} and "fewer than asked" in FV.describe(short), short["short"]
+        # the file, and a resume
+        path, said = tmp / "run" / FV.FILE, []
+        def stop(what):
+            said.append(what)
+            raise SystemExit(what)
+        first, _ = FV.settle(mix, path, size, drawn=[3, 1, 3])
+        assert first["hash"] == doc["hash"] and FV.load(path) == first
+        again, i2 = FV.settle(other, path, dict(size, source=9), resume=True, was=doc["hash"], refuse=stop)      # the file decides
+        assert again == first and [other.get(int(i))["frame"] for i in i2["source"][:9]] == [r for _, _, r in g["source"][:9]]
+        taken, _ = FV.settle(other, tmp / "run2" / FV.FILE, size, given=path)
+        assert taken["hash"] == doc["hash"] and (tmp / "run2" / FV.FILE).exists()
+        path.unlink()                                 # lost: chosen again, and the hash says that they are the same
+        assert FV.settle(mix, path, size, drawn=[3, 1, 3], resume=True, was=doc["hash"], refuse=stop)[0] == first and not said
+        _refused(lambda: FV.settle(mix, path, size, resume=True, was="0" * 16, refuse=stop), "other fixed validation frames")
+        text = path.read_text()
+        path.write_text(text.replace('"droid":[[', '"droid":[[0,0],[', 1))
+        for fn, words in ((lambda: FV.load(path), "changed since"), (lambda: FV.resolve(less, doc), "not in this validation split: fractal")):
+            try:
+                fn()
+                raise AssertionError(f"{words}: not refused")
+            except ValueError as e:
+                assert words in str(e), e
+        assert FV.evenly(dict(a=2, b=100, c=100), 103) == dict(a=2, b=51, c=50) and FV.evenly(dict(a=1), 5) == dict(a=1)
+        return dict(hash=doc["hash"], sizes={k: len(v) for k, v in g.items()})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_fixed_val_run():
+    """train.py with the fixed frames: measured at step 0 and at the end with the numbers of every set; a stopped run finds the
+    same frames and gives the same numbers; the checkpoint holds the hash, and another index is refused on the resume."""
+    import fixed_val as FV
+    ids = ("fixed-straight", "fixed-resumed", "fixed-other")
+    for r in ids:
+        _fresh(r)
+    base = ["--steps", "4", "--val-every", "2", "--batch", "4", "--micro-batch", "4"]
+    out = _v2_loader_run(base, ids[0])
+    _v2_loader_run([*base, "--stop-at", "2"], ids[1])
+    ck = torch.load(OUT / ids[1] / "ckpt" / "latest.pt", weights_only=False)["args"]
+    doc = FV.load(OUT / ids[1] / FV.FILE)
+    assert ck["val_index_used"] == doc["hash"] and f"index {doc['hash']}" in out, out[-3000:]
+    _v2_loader_run(base, ids[1])
+    rows = lambda r: {x["step"]: x["val_detail"] for x in map(json.loads, open(OUT / "run-page" / "runs" / r / "metrics.jsonl")) if "val_detail" in x}
+    a, b = rows(ids[0]), rows(ids[1])
+    assert [s_ for s_ in a if "fixed" in a[s_]] == [0, 4] and a[0]["fixed"] == b[0]["fixed"] and a[4]["fixed"] == b[4]["fixed"], (a, b)
+    f = a[4]["fixed"]
+    assert set(f["source"]) == {"bridge", "droid", "fractal", "so100_v1"} and all(x["samples"] == 4 and x["chunk_rel"] > 0 for x in f["source"].values()), f
+    assert f["domain"]["real"]["value_real_n"] == 8 and "value" in f["domain"]["real"] and set(f["robot"]) >= {"widowx", "franka"}, f
+    _v2_loader_run([*base, "--seed", "7", "--stop-at", "2"], ids[2])      # another seed: other draws from the mix, the same fixed sets
+    other = FV.load(OUT / ids[2] / FV.FILE)["sets"]
+    assert {k: v for k, v in other.items() if k != "mix"} == {k: v for k, v in doc["sets"].items() if k != "mix"} and other["mix"] != doc["sets"]["mix"]
+    shutil.copy(OUT / ids[2] / FV.FILE, OUT / ids[1] / FV.FILE)
+    err = _smoke_fail(["--steps", "6", "--val-every", "2", "--batch", "4", "--micro-batch", "4"], ids[1])
+    assert "other fixed validation frames" in err, err[-2000:]
+    return dict(hash=doc["hash"], fixed_seconds=a[4]["fixed_seconds"])
+
+
+def test_weights_every():
+    """--weights-every: the kept file is the checkpoint of the same step in bfloat16 (buffers exact), with the EMA; no later save
+    or resume deletes one; the last step has none (final.pt is it); sim_server.py loads it under the run's name."""
+    import argparse
+    import fnmatch
+    import sim_server as SS
+    import train as T
+    sys.path.insert(0, str(HERE / "box"))
+    want = lambda *x: T.parse_args(["--stage", "2b", *x]).weights_every
+    assert want("--recipe", "v2") == 50_000 and want() == 0 and want("--recipe", "v2", "--weights-every", "0") == 0
+    rid = "keep-weights"
+    _fresh(rid)
+    base = ["--steps", "6", "--val-every", "0", "--weights-every", "2"]
+    _v2_loader_run([*base, "--stop-at", "4"], rid)
+    d = OUT / rid / "weights"
+    assert sorted(p.name for p in d.iterdir()) == ["step0000002.pt", "step0000004.pt"]
+    k = torch.load(d / "step0000004.pt", weights_only=False)
+    c = torch.load(OUT / rid / "ckpt" / "latest.pt", weights_only=False)
+    first = (d / "step0000002.pt").stat().st_mtime_ns
+    m, info = SS.load_model(argparse.Namespace(random=None, ckpt=str(d / "step0000004.pt"), ema=False, tiny=False))
+    params = {n for n, _ in m.named_parameters()}
+    assert set(k["model"]) == set(c["model"]) and k["step"] == 4 and info["run_id"] == rid and "opt" not in k, info
+    for n, v in c["model"].items():
+        low = v.is_floating_point() and n in params
+        assert k["model"][n].dtype == (torch.bfloat16 if low else v.dtype) and torch.equal(k["model"][n], v.to(k["model"][n].dtype)), n
+    shadow = c["eval_ema"]["shadow"]
+    assert set(k["ema"]) == set(shadow) and all(torch.equal(k["ema"][n], v.to(torch.bfloat16)) for n, v in shadow.items())
+    e, info = SS.load_model(argparse.Namespace(random=None, ckpt=str(d / "step0000004.pt"), ema=True, tiny=False))
+    assert info["weights"].startswith("EMA") and all(torch.equal(p, shadow[n].to(torch.bfloat16).to(p.dtype))
+                                                     for n, p in e.named_parameters() if n in shadow)
+    _v2_loader_run(base, rid)
+    assert sorted(p.name for p in d.iterdir()) == ["step0000002.pt", "step0000004.pt"] and (d / "step0000002.pt").stat().st_mtime_ns == first
+    assert (OUT / rid / "final.pt").exists()
+    text = (HERE / "box" / "hf_runs.py").read_text()
+    assert '"weights/*"' in text and fnmatch.fnmatch("weights/step0000002.pt", "weights/*")
+    return dict(mb=round((d / "step0000004.pt").stat().st_size / 1e6, 1))
 
 
 def test_human_video():
@@ -3919,7 +4188,7 @@ def test_serve_action_latent():
         assert pol.info["v2"]["clean_latent"] == "read" and pol.vla.clean_route()
         full = pol.noises(n7)[:1]
         m.skip_clean_latent = False
-        want = lambda **k: W.act_plan(m, p, dict(raw, **k), S_LAT, noise=full, q=1.0, steps=4)["actions"][:, :7].numpy()
+        want = lambda **k: W.act_plan(m, p, dict(raw, **k), S_LAT, noise=full, q=0.0, steps=4)["actions"][:, :7].numpy()
         assert np.allclose(call(pol), want(), atol=1e-5)
         crop = _policy(path, center_crop=0.8)
         cv = lambda f: SS.center_crop(f, 0.8)
@@ -3936,7 +4205,7 @@ def test_serve_action_latent():
         assert sk.info["v2"]["clean_latent"] == "skipped" and sk.vla.latent_encoder is None
         m.skip_clean_latent = True
         assert np.allclose(call(sk), want(), atol=1e-5) and not np.allclose(call(sk), call(pol), atol=1e-4)
-        assert _client_module().v2_tag(sk.info["v2"]) == "-nolatent" and _client_module().v2_tag(pol.info["v2"]) == ""
+        assert _client_module().v2_tag(sk.info["v2"]) == "-q0-nolatent" and _client_module().v2_tag(pol.info["v2"]) == "-q0"
         # a robot's store: its own statistics, checked against the run's
         import types
         store = tmp / "droid"
@@ -4001,6 +4270,12 @@ def test_image_text_ratio():
     v2 = ["--stage", "2b", "--recipe", "v2"]
     got = lambda *x: (lambda a: (a.text_every, a.mix))(T.parse_args([*x]))
     assert got(*v2) == (8, "2b-v2") and T.parse_args(v2).text_ratio == 0.125
+    m, v1 = IT.MIXES["2b-v2"], IT.MIXES["2b"]
+    assert abs(sum(m.values()) - 1) < 1e-9 and v1 == dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12)
+    # 25 Dec: passes over each bucket in the launch run (records counted on the training volume): the small ones no longer above 22
+    records = dict(bridge_grounding=2_219_701, robot_grounding=196_349, spatial_large=483_790, vqa=112_426, captions=199_829)
+    passes = {k: round(750_000 / 8 * 256 * m[k] / n, 1) for k, n in records.items()}
+    assert passes == dict(bridge_grounding=4.9, robot_grounding=18.3, spatial_large=8.9, vqa=21.3, captions=14.4), passes
     weight = lambda *x: T.parse_args([*x]).text_weight
     assert weight(*v2) == 0.3 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
     assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
@@ -5150,10 +5425,10 @@ def _rows_of(sd):
 
 
 TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_refit_steps, test_video_targets,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
-         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
+         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_real_without_failures, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,
          test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
@@ -5161,7 +5436,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_mismatched_everywhere, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
-         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
+         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,

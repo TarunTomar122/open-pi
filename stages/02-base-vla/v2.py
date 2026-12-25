@@ -391,6 +391,9 @@ PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paire
                   "armnetbench_paired")
 
 
+REAL_ALONE = 0.25                # OutcomeBalance: the share of the value weight for "real" when it has no failures
+
+
 class OutcomeBalance:
     """Weights for the value loss that give real failures `real` and simulated failures `sim` of the
     value weight within their own domain (V2.md, section 5b), so V learns success against failure
@@ -403,15 +406,34 @@ class OutcomeBalance:
     Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),
     so SOAR, say, as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over the value samples of the whole step (Trainer.balance_step: every
     micro-batch of every GPU), so the loss keeps its size. Over each micro-batch of 32 on its own, one with a
-    failure was scaled down and one without was scaled up: real failures got 25% of the real weight, not 40%."""
+    failure was scaled down and one without was scaled up: real failures got 25% of the real weight, not 40%.
 
-    def __init__(self, real=0.0, sim=0.0, decay=0.99):
+    "real" may have no failure at all (droid_fail is at 0 since 25 December). Its wins then have nothing to be balanced
+    against; at weight 1 they would hold 89% of the value weight. They are scaled down (never up) to `real_alone` of the expected
+    value weight instead, which comes to 35% once each micro-batch is rescaled: what real wins held with droid_fail (34%)."""
+
+    def __init__(self, real=0.0, sim=0.0, decay=0.99, real_alone=REAL_ALONE):
         self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS})
-        self.decay = decay
+        self.decay, self.real_alone = decay, float(real_alone)
         self.counts = {d: [0.0, 0.0] for d in self.target}      # [failures, all]
 
     def active(self):
         return any(t > 0 for t in self.target.values())
+
+    def total(self, d):
+        """The running value weight of domain d: its samples times the weights below."""
+        (f, n), t = self.counts[d], self.target[d]
+        if t <= 0 or f <= 0 or f >= n:
+            return n
+        return f / t if f / n < t else (n - f) / (1 - t)
+
+    def alone(self):
+        """The weight of a win of "real" while no real failure has been counted."""
+        n = self.counts["real"][1]
+        rest = sum(self.total(d) for d in self.target if d != "real")
+        if n <= 0 or rest <= 0:                       # nothing else to weigh it against (Bridge on its own)
+            return 1.0
+        return min(1.0, self.real_alone / (1 - self.real_alone) * rest / n)
 
     def update(self, domains, success, genuine):
         for d in self.target:
@@ -431,6 +453,9 @@ class OutcomeBalance:
                 continue
             f, n = self.counts[d]
             p = f / n if n > 0 else 0.0
+            if d == "real" and f <= 0:
+                w[i] = self.alone()
+                continue
             if p <= 0.0 or p >= 1.0:
                 continue
             if p < t:
@@ -1686,12 +1711,14 @@ def value_loss(b, vl, ql, ev, weight=None, neg=None):
                td_share=V.number((V.up((nxt >= 0).float(), vl.device) * has).sum() / has.sum().clamp(min=1.0), b))
     if neg is not None and "q" in neg and len(neg["idx"]):
         # perturbed-action negatives: Q only, towards the return the state would have had the episode
-        # failed (v_fail_return), as a point mass: no TD target (the perturbed chunk has no next state)
+        # failed (v_fail_return), as a point mass: no TD target (the perturbed chunk has no next state). They do not
+        # count in value_n, as before
         idx = V.up(neg["idx"], vl.device)
         fr = b.get("v_fail_return")
         fr = torch.full((len(idx),), -1.0, device=vl.device) if fr is None else fr.to(vl.device)[idx]
         qn = neg["q"].float()
-        out["value_sum"] = out["value_sum"] + (-(two_hot(fr) * qn.log_softmax(-1)).sum(-1)).sum()
+        # each at its own sample's weight, so a down-weighted demonstration does not bring a full-weight failure to Q
+        out["value_sum"] = out["value_sum"] + (-(two_hot(fr) * qn.log_softmax(-1)).sum(-1) * has[idx]).sum()
         out["neg_n"] = float(len(idx))
         out["neg_gap_sum"] = V.number((expectation(ql.detach()[idx]) - expectation(qn.detach())).sum(), b)
     return out
@@ -2614,7 +2641,7 @@ def source_report(vla, loader, device, amp, steps=10) -> tuple[dict, dict]:
 
 @torch.no_grad()
 def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None,
-             source_loader=None):
+             source_loader=None, value_only=False):
     """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
     chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
     value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
@@ -2623,7 +2650,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     chunk_mse over zero_action_mse (1: no better than not moving). per_robot: the same by robot tag. With the
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
     off and swapped, and the instruction swapped. source_loader (a run with video): source_report's numbers join
-    per_source and per_robot."""
+    per_source and per_robot. value_only: the value terms alone, no policy pass
+    (fixed_val.py's domains)."""
     vla.eval()
     acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
     raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
@@ -2632,7 +2660,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     per: dict[tuple, dict] = {}                     # (source, robot tag) -> sums
     vs, fr, ln, ok, hz, dm, ky, ep = [], [], [], [], [], [], [], []
     for bi, b in enumerate(loader):
-        b = clean_ready(vla, B.to_device(b, device))
+        b = B.to_device(b, device)
+        b = b if value_only else clean_ready(vla, b)
         g = torch.Generator().manual_seed(10_000 + bi)
         Bn = b["ids"].shape[0]
         names = list(zip(b.get("source") or b["embodiment"], b["embodiment"]))
@@ -2662,6 +2691,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                 dm += [x for x, h_ in zip(b.get("v_domain", [""] * Bn), hl) if h_]
                 ky += [x for x, h_ in zip(b["v_key"], hl) if h_]
                 ep += b["v_epid"][has].cpu().tolist() if "v_epid" in b else [0] * int(sum(hl))
+            if value_only:
+                continue
             q = torch.zeros(Bn) if vla.v2.quality is not None else None
             emb = lm_inputs(vla, b, img, q)
             o = policy_terms(vla, b, emb, feats, g, vit=False)
