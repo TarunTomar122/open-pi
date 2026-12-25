@@ -1,7 +1,8 @@
 """The frozen encoder of run v2's video targets (V2.md, section 5c).
 
-Bridge's video targets come from the P8 latent cache. Every other robot's come as frames (the
-v2 loader's `video_frames`: the current frame and the target frames, not augmented), and the
+Every source's video targets come as frames (the v2 loader's `video_frames`: the current frame and the
+target frames, with the crop and jitter of the model's picture; with train.py --video-augment 0 as stored,
+and Bridge's from the P8 latent cache), and the
 training step encodes them on its own GPU just before the forward pass (v2.encode_video), with no
 graph. So no latent of DROID, Fractal, BC-Z, Taco Play or SO-100 is ever stored.
 

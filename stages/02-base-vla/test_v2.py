@@ -54,6 +54,8 @@ Tests:
                   in the step; their offsets at each source's rate; targets past the end weigh 0; no
                   video for negatives; the encoder is no part of the model; train.py with the v2 loader
                   trains, logs the encoder, and resumes bit for bit
+  video, 25 Dec   the clean video frame and the targets get the crop and jitter of the model's picture, Bridge
+                  as frames too
   upgrades        (24 Dec, V2.md 5d) the value expert's own clip; the expert width under --recipe v2;
                   instruction dropout (demonstrations only, nothing else changes); perturbed-action
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
@@ -1288,9 +1290,9 @@ def test_v2_run_and_resume():
 
 
 # ---------- video targets on every robot source (V2.md, section 5c) ----------
-def _v2_loader_mix(video_all=1, split="train", seconds=None, idle=None):
-    """v2_frames.build_mix over the smoke root: Bridge (BridgeV2Source with the latent cache) and the
-    small DROID, Fractal and SO-100 stores of smoke_data.make_v2_root."""
+def _v2_loader_mix(video_all=1, split="train", seconds=None, idle=None, video_augment=1):
+    """v2_frames.build_mix over the smoke root: Bridge (BridgeV2Source; with video_augment 0 its video from the
+    latent cache) and the small DROID, Fractal and SO-100 stores of smoke_data.make_v2_root."""
     import contextlib
     import io
     from common import Paths
@@ -1306,7 +1308,7 @@ def _v2_loader_mix(video_all=1, split="train", seconds=None, idle=None):
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
     try:
-        args = argparse.Namespace(data_root=str(DATA), video_all=video_all, reasoning=0)
+        args = argparse.Namespace(data_root=str(DATA), video_all=video_all, reasoning=0, video_augment=video_augment)
         with contextlib.redirect_stdout(io.StringIO()):
             from batches import ImageAug
             return F.build_mix(split, args, fast=None, augment=ImageAug(seed=0), latents=LatentCache(paths=Paths(DATA)))
@@ -1363,7 +1365,8 @@ def test_thinned_bridge():
 
 
 def test_video_all_sources():
-    """With --video-all every robot source carries video targets: Bridge's latents from the cache, and
+    """--video-augment 0 (before 25 December; test_video_same_view has the default).
+    With --video-all every robot source carries video targets: Bridge's latents from the cache, and
     DROID's, Fractal's and SO-100's as frames (the current frame and the targets, never augmented)
     that v2.encode_video turns into latents with the frozen encoder, in place of zero placeholders;
     the targets sit at their seconds at each source's rate (5 Hz: steps 5 and 10, or 4 and 8 for 0.8
@@ -1372,7 +1375,7 @@ def test_video_all_sources():
     nothing to encode; the loss counts video tokens of every source; the encoder is no part of the
     model (no parameter of it in VLA, no graph to it); and a batch still holding frames is refused."""
     import video_encoder as VE
-    mix = _v2_loader_mix()
+    mix = _v2_loader_mix(video_augment=0)
     assert set(mix.names) == {"bridge", "droid", "fractal", "so100_v1"}, mix.names
     p = prompter()
     rate = {"droid": 5.0, "fractal": 3.0, "so100_v1": 5.0}
@@ -1401,13 +1404,13 @@ def test_video_all_sources():
         assert not drop["has_video"] and "video_frames" not in drop
     assert offsets == {"droid": [4, 8], "fractal": [2, 5], "so100_v1": [4, 8]}, offsets   # 0.8 and 1.6 s at 5 and 3 Hz
     # 0.8 and 1.6 s: 4 and 8 steps at 5 Hz, 2 and 5 at 3 Hz (frames and positions alike)
-    mix8 = _v2_loader_mix(seconds=(0.8, 1.6))
+    mix8 = _v2_loader_mix(seconds=(0.8, 1.6), video_augment=0)
     for name, want in (("droid", [4, 8]), ("fractal", [2, 5])):
         r = mix8.get(_first_rows(mix8, name, lambda r: r["video_valid"].all())[0])
         assert W.v2_example(p, r, S_ALL, None)["video_offsets"].tolist() == want
         assert (r["future_frames"] - r["frame"]).tolist() == want
     # Bridge (5 Hz) names its targets' times as the others do: 4 and 8 steps here, 5 and 10 with v1's (1, 2) s
-    for m_, want in ((mix, [4, 8]), (_v2_loader_mix(seconds=(1, 2)), [5, 10])):
+    for m_, want in ((mix, [4, 8]), (_v2_loader_mix(seconds=(1, 2), video_augment=0), [5, 10])):
         r = m_.get(_first_rows(m_, "bridge", lambda r: r["has_video"] and r["video_valid"].all())[0])
         assert W.v2_example(p, r, S_ALL, None)["video_offsets"].tolist() == want, want
         k = m_.locate(r["index"])[1]
@@ -1458,10 +1461,60 @@ def test_video_all_sources():
     assert enc.n_params() > 0 and not any(t.requires_grad for t in enc.net.parameters())
     assert be["latents"].grad_fn is None and not be["latents"].requires_grad
     # video_all 0: the earlier behaviour (zeros, no video outside Bridge)
-    old = _v2_loader_mix(video_all=0)
+    old = _v2_loader_mix(video_all=0, video_augment=0)
     r0 = old.get(_first_rows(old, "droid", lambda r: True)[0])
     assert not r0["has_video"] and not r0["latents"].any() and "video_frames" not in r0
     return dict(offsets=offsets, video_n=o["video_n"])
+
+
+def test_video_same_view():
+    """--video-augment 1 (the default with --recipe v2 and the v2 loader): on every source, Bridge included, the clean
+    video frame is the picture the model sees, pixel for pixel, and the targets have the same crop and jitter; without a
+    draw (validation) all are the stored frames. Every Bridge sample then brings frames, in the cache or not, and Bridge
+    is encoded as it was cached: its latents keep the training statistics. A resumed run draws the same frames. The
+    settings: refused without the v2 loader, and on a resume that changes them; the policy server gives the encoder the
+    policy's own (centre-cropped) view."""
+    import train as T
+    import video_encoder as VE
+    from batches import ImageAug
+    p, aug, seen = prompter(), ImageAug(seed=0), {}
+    mix, val, old_val = _v2_loader_mix(), _v2_loader_mix(split="val"), _v2_loader_mix(split="val", video_augment=0)
+    for name, src in zip(mix.names, mix.sets):
+        assert src.video == "frames", name
+        for i in _first_rows(mix, name, lambda r: r["video_valid"].all())[:2]:
+            r, plain = mix.get(i, draw=11), mix.get(i)
+            if name == "bridge":
+                f, row = src.f, mix.locate(i)[1]
+                stored = np.stack([src.image(row + k) for k in (0, *f.future)])
+                assert np.array_equal(plain["image"], src.augment(stored[0], row))        # Bridge jitters without a draw too
+            else:
+                f, row = src.f, src.row(mix.locate(i)[1])
+                stored = np.concatenate([f.image(row)[None], f.future_images(row)])
+                assert np.array_equal(plain["video_frames"], stored)
+            assert np.array_equal(r["video_frames"][0], r["image"]) and "latents" not in r
+            assert np.array_equal(r["video_frames"], aug(stored, 11)) and not np.array_equal(r["video_frames"], stored)
+            assert np.array_equal(r["video_frames"], mix.get(i, draw=11)["video_frames"])
+        seen[name] = r["video_frames"].shape
+    # Bridge's validation: the stored frames, on every row
+    b, o = (m.sets[m.names.index("bridge")] for m in (val, old_val))
+    raws, was = [[m.get(int(i)) for i in range(0, len(m), max(1, len(m) // 40))] for m in (b, o)]
+    ex = [W.v2_example(p, r, S_LAT, None) for r in raws]
+    assert all(e["has_clean"] and "video_frames" in e for e in ex)
+    assert all(np.array_equal(r["video_frames"][0], r["image"]) for r in raws)
+    hidden = 1 - np.mean([W.v2_example(p, r, S_LAT, None)["has_clean"] for r in was])
+    be = W.collate(ex[:2])
+    assert "video_stats" not in be
+    z = W.encode_video(be, VE.VideoEncoder("tiny", "cpu"), (torch.ones(16), torch.ones(16)))["latents"][0, 0]
+    assert torch.equal(z, VE.VideoEncoder("tiny", "cpu")(torch.from_numpy(raws[0]["image"][None]))[0])
+    # train.py's settings
+    v2 = ["--stage", "2b", "--init", "none", "--recipe", "v2"]
+    assert [T.parse_args(x).video_augment for x in (v2, v2 + ["--v2-data", "a:b"], v2 + ["--v2-data", "a:b", "--no-video"],
+                                                    v2[:4], v2 + ["--v2-data", "a:b", "--video-augment", "0"])] == [0, 1, 0, 0, 0]
+    _refused(lambda: T.parse_args(v2 + ["--video-augment", "1"]), "--video-all 1")
+    a = T.parse_args(v2 + ["--v2-data", "a:b"])
+    T.check_resume_args(a, dict(vars(a)))
+    _refused(lambda: T.check_resume_args(a, {n: x for n, x in vars(a).items() if n != "video_augment"}), "video_augment")
+    return dict(frames=seen, bridge_val_hidden_before=round(float(hidden), 3), bridge_val_hidden=0.0)
 
 
 def _v2_loader_run(extra, run_id, gpus=1, **more_env):
@@ -1773,8 +1826,8 @@ def test_video_all_run():
     _v2_loader_run(base + ["--stop-at", "3"], ids[1])
     out2 = _v2_loader_run(base, ids[1])
     assert "resumed from step 3" in out2
-    assert "video targets: Bridge from the latent cache; " in out and "as frames, encoded in each step by a fixed tiny" in out
-    for name in ("droid", "fractal", "so100_v1"):
+    assert "video targets: bridge, " in out and "like the model's picture, as frames, encoded in each step by a fixed tiny" in out
+    for name in ("bridge", "droid", "fractal", "so100_v1"):
         assert f"latents {name} (" in out, name
     a, b = metrics(page, ids[0]), metrics(page, ids[1])
     for s_ in range(1, 7):
@@ -1783,6 +1836,9 @@ def test_video_all_run():
     enc = [r for r in rows if "video_encode_s" in r]
     assert len(enc) == 6 and sum(r["video_encoded_frames"] for r in enc) > 0 and all(r["video_fallbacks"] == 0 for r in enc)
     assert any("video" in r.get("loss", {}) for r in rows)
+    shutil.rmtree(OUT / "v2all-cache", ignore_errors=True)
+    old = _v2_loader_run(["--steps", "2", "--val-every", "2", "--video-augment", "0"], "v2all-cache")
+    assert "video targets: Bridge from the latent cache; " in old and "latents bridge (" not in old
     return dict(step6=a[6]["loss"], frames_per_step=[r["video_encoded_frames"] for r in enc],
                 video_share=[r.get("video_share") for r in enc])
 
@@ -3364,6 +3420,13 @@ def test_serve_action_latent():
         cv = lambda f: SS.center_crop(f, 0.8)
         assert np.allclose(call(crop), want(image=cv(raw["image"]), past_images=np.stack([cv(f) for f in raw["past_images"]]),
                                             video_frames=raw["image"][None], has_video=False), atol=1e-5)
+        # a run with --video-augment 1: the encoder gets the policy's own view
+        torch.save(dict(model=sd, args=dict(args, video_augment=1), step=1), path)
+        own = _policy(path, center_crop=0.8)
+        assert np.allclose(call(own), want(image=cv(raw["image"]), past_images=np.stack([cv(f) for f in raw["past_images"]]),
+                                           video_frames=cv(raw["image"])[None], has_video=False), atol=1e-5)
+        assert not np.allclose(call(own), call(crop), atol=1e-5)
+        torch.save(dict(model=sd, args=args, step=1), path)
         sk = _policy(path, clean_latent="skip")
         assert sk.info["v2"]["clean_latent"] == "skipped" and sk.vla.latent_encoder is None
         m.skip_clean_latent = True
@@ -4397,7 +4460,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_video_same_view, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_resume_changes_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,

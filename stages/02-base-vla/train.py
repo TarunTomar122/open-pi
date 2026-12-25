@@ -953,6 +953,10 @@ def parse_args(argv=None):
                     help="run v2 with a v2 loader: 1 = every robot source gets video targets, Bridge's from the latent "
                          "cache, the others' as frames encoded by the frozen Wan VAE on each GPU in the step (V2.md, "
                          "section 5c); 0 = Bridge only (default 1 with --recipe v2, else 0)")
+    vg.add_argument("--video-augment", type=int, default=None, choices=[0, 1],
+                    help="with --video-all 1 and a v2 loader: 1 = the clean video frame and the targets get the crop and jitter "
+                         "of the picture the model sees, and Bridge comes as frames too; 0 = the stored frames, Bridge from the "
+                         "latent cache (before 25 Dec; default 1 with --recipe v2, else 0)")
     vg.add_argument("--video-encoder", default="auto", choices=["auto", "wan", "tiny"],
                     help="the encoder of those frames: wan (P8's; weights from p8_latents.py --fetch) or a tiny fixed "
                          "stand-in; auto = tiny with --smoke, else wan")
@@ -1161,6 +1165,11 @@ def parse_args(argv=None):
         a.video = True
     # The clean current-frame latent as an input of the actions (V2.md, section 5g): it needs the video
     # parts' clean tokens, and a latent for every robot, as the policy server gives it one.
+    coupled = bool(a.video and a.video_all) and a.v2_data != "bridge"
+    if a.video_augment and not coupled:
+        ap.error("--video-augment 1 needs --video, --video-all 1 and a v2 loader")
+    if a.video_augment is None:
+        a.video_augment = int(a.recipe == "v2" and coupled)
     can = (bool(a.video) and not a.no_video_context and a.stage == "2b" and v2_settings(a) is not None and (a.v2_data == "bridge" or bool(a.video_all)))
     if a.action_latent is None:
         a.action_latent = int(a.recipe == "v2" and can)
@@ -1433,7 +1442,7 @@ def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text", "state_clip", "turn_boost"):
+              "video_clean_actions", "video_blind_text", "state_clip", "turn_boost", "video_augment"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
@@ -1443,7 +1452,7 @@ def check_resume_args(a, was_args):
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
                                "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0,
-                               "turn_boost": 1.0}.get(k, getattr(a, k)))
+                               "turn_boost": 1.0, "video_augment": 0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
@@ -1812,11 +1821,13 @@ def train(a, dist):
         train_frames = getattr(src, "f", tf_)
         if venc is not None:
             on = [n for n, s_ in zip(getattr(src, "names", []), getattr(src, "sets", [])) if getattr(s_, "video", "") == "frames"]
-            own = settle_latent_stats(a, src, vsrc, on, VE.encoder_id(venc), was_args) if a.latent_stats == "per_source" else {}
-            print(f"video targets: Bridge from the latent cache; {', '.join(on) or 'no other source'} as frames, encoded in "
+            # Bridge as frames keeps the training statistics: they are of its own latents by the same encoder
+            own = settle_latent_stats(a, src, vsrc, [n for n in on if n != "bridge"], VE.encoder_id(venc), was_args) if a.latent_stats == "per_source" else {}
+            print(f"video targets: {'' if 'bridge' in on else 'Bridge from the latent cache; '}{', '.join(on) or 'no other source'} "
+                  + ("cropped and jittered like the model's picture, " if a.video_augment and aug else "") + "as frames, encoded in "
                   f"each step by {venc.describe()}, outside the model (no gradient, no optimiser state, not sharded); "
                   + ("normalised with the training statistics, as Bridge's" if not own else
-                     f"normalised with each source's own statistics ({', '.join(sorted(own))}; Bridge with the cache's)"),
+                     f"normalised with each source's own statistics ({', '.join(sorted(own))}; Bridge with the training statistics)"),
                   flush=True)
             if a.latent_check_frames > 0 and on and dist.main:
                 sets = {n: s_ for n, s_ in zip(src.names, src.sets) if n in on}

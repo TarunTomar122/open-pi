@@ -249,7 +249,7 @@ def load_model(args):
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
                      video=bool(a.get("video")), weights=which,
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
-                     latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used")})
+                     latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")})
 
 
 class Policy:
@@ -385,7 +385,7 @@ class Policy:
                 raise ValueError(f"wrist_image must be {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
                                  f"{wrist_image.shape} {wrist_image.dtype}")
         t0 = time.time()
-        whole = image                # the clean latent is of the whole frame, as training encodes the stored one
+        whole = image
         if self.crop < 1:            # the external view only: the wrist view is never cropped (nor in training)
             image = center_crop(image, self.crop)
             past_images = np.stack([center_crop(f, self.crop) for f in past_images])
@@ -401,7 +401,10 @@ class Policy:
         if wrist_image is not None:
             raw.update(wrist_image=wrist_image, has_wrist=True)
         if self.latent:
-            raw.update(video_frames=whole[None], has_video=False)          # the current frame, no target
+            # the current frame, no target: the picture the policy sees, or for a run without --video-augment the
+            # whole frame, as that run encoded the stored one
+            same = bool((self.info.get("latent") or {}).get("video_augment"))
+            raw.update(video_frames=(image if same else whole)[None], has_video=False)
             if self.latent_stats is not None:
                 raw["video_stats"] = self.latent_stats
         rs, role = None, None

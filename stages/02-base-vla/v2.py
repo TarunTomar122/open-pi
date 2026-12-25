@@ -1120,7 +1120,13 @@ class BridgeV2Source:
 
     def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
                  source="demo", fps=5, value_step=VALUE_STEP_S, text=None, text_dropout=0.0, text_seed=0,
-                 real_failures=None, video_past_end="keep"):
+                 real_failures=None, video_past_end="keep", video="cache"):
+        # video (with latents given): "cache" gives the latents of the stage-3 cache (the stored frames; an episode
+        # outside it has none), "frames" the current frame and the targets as video_frames with the crop and jitter
+        # of `image`, for encode_video (v2_frames.build_mix, train.py --video-augment 1).
+        if video not in ("cache", "frames"):
+            raise ValueError(f"video={video!r}: use cache or frames")
+        self.video = video
         # outcomes: {episode: success} marks episodes as simulated practice runs (domain "sim", key
         # widowx/practice); real_failures: episodes that count as real failures (tests and smoke runs;
         # real failures otherwise come from SOAR and DROID through the v2 loader).
@@ -1243,7 +1249,14 @@ class BridgeV2Source:
                               key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}",
                               domain="sim" if ep in self.outcomes else "real", task=self.ep_task.get(ep, ""),
                               t_ref=self.t_ref.get(ep)))
-        if self.latents is not None:
+        if self.latents is not None and self.video == "frames":
+            fut = np.stack([self.image(i - j + int(k)) for k in s["future_frames"]])
+            if self.augment is not None:
+                fut = self.augment(fut, i if draw is None else draw)
+            valid = np.array([j + k <= L - 1 for k in f.future], bool)
+            out.update(video_frames=np.concatenate([image[None], fut]), video_valid=valid,
+                       has_video=bool(valid.all()) or self.video_past_end != "drop")
+        elif self.latents is not None:
             has = ep in self.latents
             out["latents"] = (self.latents.frames(ep, np.r_[j, s["future_frames"]]) if has else
                               np.zeros((1 + len(s["future_frames"]), 16, 32, 32), np.float16))
@@ -1797,9 +1810,9 @@ def _act_raw(raw, D, vla):
         if "latents" not in raw:
             raw.pop("has_video", None)
     elif "latents" not in raw and "video_frames" not in raw:
-        # the actions read the current frame's latent: this one picture, no target frame. A caller whose
-        # raw["image"] is cropped gives the whole frame as video_frames itself (training encodes the stored
-        # frame), and a robot with its own latent statistics its video_stats.
+        # the actions read the current frame's latent: this one picture, no target frame. For a run without
+        # --video-augment a caller whose raw["image"] is cropped gives the whole frame as video_frames itself
+        # (training encoded the stored frame), and a robot with its own latent statistics its video_stats.
         raw.update(video_frames=np.asarray(raw["image"])[None], has_video=False)
     raw.setdefault("actions", np.zeros((V.CHUNK, D), np.float32))      # not read: only fills the batch layout
     # with pad_mask the steps outside this are hidden from attention, as in training: give a robot
