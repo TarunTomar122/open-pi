@@ -1665,11 +1665,18 @@ class Trainer:
         self.balance = OutcomeBalance(s.get("value_fail_share", 0.0), s.get("value_sim_fail_share", 0.0))
         self.qgen = torch.Generator().manual_seed(seed + 11)
         self.quality_start, self.ema_decay, self.p_zero = quality_start, ema_decay, p_zero
+        self.last_step = None              # the run's --steps (train.py sets it); None: not known
 
     def to(self, device):
         if self.ema is not None:
             self.ema.to(device)
         return self
+
+    def ranks_needed(self) -> bool:
+        """Whether some step of this run reads the advantage buffer. With --quality-start at or past --steps none does:
+        the buffer then stays empty, and the GPUs do not exchange their advantages. (A run that is later resumed with
+        the quality token on starts with an empty buffer, as a new run does.)"""
+        return self.last_step is None or self.quality_start < self.last_step
 
     def one_lm_pass(self, b, step, q=None) -> bool:
         """Whether the value expert may read the policy's LM pass, so the LM runs once and not twice. The policy's pass
@@ -1713,7 +1720,9 @@ class Trainer:
             keys = [k for k, h_ in zip(b["v_key"], push) if h_]
             tasks = ([t for t, h_ in zip(b["v_task"], push) if h_]
                      if self.s.get("adv_key", "source") == "source_task" else None)
-            if self.gather is None:
+            if not self.ranks_needed():
+                pass
+            elif self.gather is None:
                 if push.any():
                     r[push] = self.buffer.rank_and_push(keys, adv[push], tasks)
             else:                              # rank against the shared buffer, then add every rank's

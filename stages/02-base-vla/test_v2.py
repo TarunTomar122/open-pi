@@ -3758,6 +3758,15 @@ def test_one_lm_pass():
     assert torch.equal(t0.qgen.get_state(), t1.qgen.get_state())
     r0, r1 = (np.concatenate([np.asarray(v) for _, v in sorted(t.buffer.data.items())]) for t in (t0, t1))
     assert len(r0) and np.allclose(r0, r1, atol=1e-5)
+    # a run whose quality token never starts keeps no advantages and asks no other GPU for them; nothing else changes
+    for start, last, kept in ((100, 100, 0), (100, 101, len(r1)), (100, None, len(r1))):
+        asked = []
+        t2 = W.Trainer(m, dict(s, value_fail_share=0.0, value_sim_fail_share=0.0), quality_start=start,
+                       gather=lambda x: (asked.append(1), [x])[1])
+        t2.last_step = last
+        _, o2, g2, _ = go(True, tr=t2)
+        assert sum(len(v) for v in t2.buffer.data.values()) == kept and len(asked) == bool(kept)
+        assert o2 == o1 and all(torch.equal(g2[k], g1[k]) for k in g1)
     # the stop-gradient: the value loss alone reaches the value expert and nothing else
     _, _, gv, _ = go(True, terms=("value",))
     live = {k for k, g in gv.items() if bool(g.any())}

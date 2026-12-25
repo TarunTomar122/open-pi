@@ -1695,6 +1695,8 @@ def train(a, dist):
     if a.stage == "2a" and not a.steps:
         a.steps = max(1, math.ceil(a.passes * len(text_recs) / a.batch))
     a.steps = a.steps or 5000
+    if v2t is not None:
+        v2t.last_step = a.steps      # with --quality-start past it, no advantage is kept (v2.Trainer.ranks_needed)
     if a.overfit:
         text_pool = np.array(fixed_subset(len(text_recs), a.overfit, a.seed))
         text_inner = lambda start: ResumableOrder(text_pool, a.seed, start)
