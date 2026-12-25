@@ -14,6 +14,10 @@ of a successful episode may say so. On every other step (`clean_ends`, which bot
   and so is any other "done" from the step on that first called the task done; a text with nothing left names the open step;
 - "stop" becomes "hold still": the arm may rest for a moment, and nothing says that it is over.
 
+Before that, load_clean leaves out the episodes whose instruction the labeller did not see in the video (`matching`), and makes each
+episode of a Bridge chain an episode of its own (`own_episodes`): the plan is its own step only, its first memory is empty, and nothing
+speaks of other episodes ("A new episode starts", "Next: ...").
+
 The label files stay as they are. `claims` finds what is left; after clean_ends it finds nothing.
 """
 from __future__ import annotations
@@ -283,15 +287,135 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
     return out
 
 
-NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end")       # what clean_ends reads beside the texts
+NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end", "instruction_matches_video")       # what the cleaning reads beside the texts
+
+
+# ---------- Episodes that stand for themselves ----------
+_NTH = r"(?:first|second|third|fourth|last|final|one|two|three|four)"
+# "A new episode starts in the same scene:", "Next episode begins.", "Starting episode two;"
+_NEW = re.compile(rf"(?:^|(?<=[.!?;:]\s))\W*(?:(?:the\s+|a\s+)?(?:new|next|{_NTH})\s+episode|episode\s+{_NTH})(?:\s+(?:now\s+)?(?:starts?|started|begins?|starting|beginning))?"
+                  rf"(?:\s+(?:in|with|from)\s+the\s+same\s+scene)?\s*(?:[.:;,]+\s*|$)|"
+                  rf"(?:^|(?<=[.!?;:]\s))\W*(?:start(?:ing|ed)?|begin(?:ning)?|began)\s+(?:of\s+)?(?:the\s+|a\s+)?(?:(?:new|next|{_NTH})\s+episode|episode\s+{_NTH})\s*(?:[.:;,]+\s*|$)", re.I)
+_OTHER = re.compile(rf"\b(?:next|new|following|another|later|previous|prior|earlier)\s+episodes?\b|\b(?:next|new|following|another)\s+(?:task|instruction|command)s?\b|^\W*next\s*[:,]|"
+                    rf"\b(?:ready|prepar\w+|wait\w*|await\w*|proceed\w*|transition\w*|move|moving|start\w*|begin\w*)\s+(?:on\s+)?(?:for|to|until)?\s*(?:the\s+)?(?:{_NTH}\s+episode|episode\s+{_NTH})\b", re.I)
+_AFTER = re.compile(r"\bnext\s+(?:plan\s+|task\s+)?step\b", re.I)         # of what comes after the own step, once that is done
+_BEFORE = re.compile(rf",?\s*\b(?:(?:so|and)\s+)?(?:its|that|the|this)?\s*(?:{_NTH}\s+)?(?:plan\s+)?steps?\s+(?:{_NTH}\s+)?(?:stays?|remains?|is\s+still|is\s+already)\s+(?:done|complete\w*|finished)\b|"
+                     r"^\W*(?:previous|prior|earlier)\s+(?:plan\s+)?(?:step|task)s?\s+(?:(?:is|are|was|were|stays?|remains?)\s+)?(?:done|complete\w*|finished)\b", re.I)
+_EPISODE_N = re.compile(rf"\b(?P<the>the\s+)?(?:{_NTH}\s+(?P<a>episode|task|step)(?!\s+{_NTH}\b)|(?P<b>episode|task|step)\s+(?:one|two|three|four))\b", re.I)
+_ALL = re.compile(r"\b(all|both|every)\s+(?:of\s+the\s+)?(?:(?:\w+)\s+)?(?:episodes?|tasks?|steps?)\b(?:\s+(?:for|in)\s+this\s+episode)?(\s+are\b|\s+were\b)?", re.I)
+_SPLIT = re.compile(r"(?<=[.!?;])\s+")
+_WORDS = re.compile(r"[a-z]+")
+
+
+def _speaks_of(part: str, things: list[str], step: str) -> bool:
+    """Does a sentence name the object of another step, and not the own step's? things: those objects."""
+    words, own = set(_WORDS.findall(part.lower())), set(_WORDS.findall(step.lower()))
+    if words & set(_WORDS.findall(thing(step).lower())):
+        return False
+    return any(w and w[-1] in words and (w[-1] not in own or set(w) <= words and not set(w) <= own) for w in (_WORDS.findall(x.lower()) for x in things))
+
+
+def own_text(text: str | None, step: str, others: list[str], done: bool) -> str:
+    """A text of a chain without what it says about its other episodes. others: the objects of the later steps; done: the
+    own step is ticked, so a sentence that names only one of those is about what comes next."""
+    out = []
+    for part in _SPLIT.split(_NEW.sub("", (text or "").strip())):
+        part = _BEFORE.sub("", part) if not done else part
+        if _WORDS.search(part.lower()) and not _OTHER.search(part) and not (done and (_AFTER.search(part) or _speaks_of(part, others, step))):
+            if out and out[-1][-1:] == ";" and part[0].isupper():
+                out[-1] = out[-1][:-1] + "."
+            out.append(part)
+    text = " ".join(out)
+
+    def one(m):
+        x = ("the " if m["the"] else "") + (m["a"] or m["b"]).lower()
+        return x[0].upper() + x[1:] if m[0][0].isupper() else x
+
+    def whole(m):
+        x = "the task" + (" is" if m[2] else "")
+        return x[0].upper() + x[1:] if m[0][0].isupper() else x
+    text = _ALL.sub(whole, text)
+    text = _EPISODE_N.sub(one, text).strip()
+    text = text[:-1] + "." if text.endswith((";", ":", ",")) else text
+    return text[:1].upper() + text[1:]
+
+
+def matching(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
+    """The rows without the episodes of which the labeller said that the instruction does not match the video."""
+    bad = {int(r["episode_index"]) for r in rows if r.get("instruction_matches_video") is False}
+    out = [r for r in rows if int(r["episode_index"]) not in bad] if bad else rows
+    if count is not None:
+        count["episodes dropped"] += len(bad)
+        count["rows dropped"] += len(rows) - len(out)
+    return out
+
+
+def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
+    """The rows (any order, kept; the ones given are not changed) with every chain of several episodes cut into its episodes: each
+    reads as a chain of one, its plan is its own step, "done" once that is ticked. clean_ends comes after."""
+    out, by = list(rows), collections.defaultdict(list)
+    for i, r in enumerate(rows):
+        if (r.get("chain_len") or 1) > 1:
+            by[int(r["episode_index"])].append(i)
+    count = collections.Counter() if count is None else count
+    for idx in by.values():
+        idx.sort(key=lambda i: int(rows[i]["frame"]))
+        task = next((rows[i] for i in idx if rows[i]["is_task"]), None)
+        steps = [x[1].strip() for x in _BOX.findall((task or {}).get("memory_out") or "")]
+        if not steps:
+            continue
+        own = min(int(rows[idx[0]].get("position") or 0), len(steps) - 1)
+        step, first, sub, done = steps[own], True, None, False
+        others = [thing(x) for x in steps[own + 1:]]
+
+        def memory(text):
+            head, event, rest = _event(text)
+            k = iter(range(10_000))
+            rest = re.sub(r"^\[[x ]\] .*\n", lambda m: m[0] if next(k) == own else "", rest, flags=re.M)
+            ticked = re.search(r"^\[x\] ", rest, re.M) is not None
+            event = own_text(event, step, others, ticked) or ("The step is done." if event and ticked else "")
+            return head + (event + "\n" if event else "") + rest
+        for i in idx:
+            r = rows[i]
+            new = dict(r, chain_len=1, position=0)
+            if r["is_task"]:
+                ticks = _BOX.findall(r.get("memory_out") or "")
+                done = own < len(ticks) and ticks[own][0] == "x"
+                new["memory_in"] = "<memory>\n</memory>" if first else memory(r["memory_in"]) if r.get("memory_in") else r.get("memory_in")
+                if r.get("memory_out"):
+                    new["memory_out"] = memory(r["memory_out"])
+                new["think"] = own_text(r.get("think"), step, others, done) or own_text(r.get("think"), step, [], done) or ("The step is done." if done else f"Next: {step.lower().rstrip('.')}.")
+                sub = DONE if done else step.lower().rstrip(".") if _speaks_of(r.get("subtask") or "", others, step) else r.get("subtask")
+                new["subtask"], first = sub, False
+            if r.get("latest_subtask") and sub:
+                new["latest_subtask"] = sub
+            if r.get("motion"):
+                state, goal, move = _GOAL.fullmatch(r["motion"]).groups()
+                if goal is None:
+                    new["motion"] = own_text(r["motion"], step, others, done)
+                else:
+                    state, goal = own_text(state, step, others, done) or own_text(state, step, [], done), own_text(goal, step, others, done)
+                    if not _WORDS.search(goal.lower()):
+                        goal = (act(r["motion"], step, _names(r.get("memory_out")), r.get("think")) if done else step.lower().rstrip(".")) + "."
+                    new["motion"] = f"{state} Goal: {goal[0].lower() + goal[1:]}{move or ''}".strip()
+            out[i] = new
+            diff = [k for k in ("memory_in", "think", "subtask", "memory_out", "motion", "latest_subtask") if new.get(k) != r.get(k)]
+            count["rows cut to their own episode"] += bool(diff)
+            count.update(f"{k} cut" for k in diff)
+        count["episodes cut from a chain"] += 1
+    return out
 
 
 def load_clean(path, columns, optional=(), count: collections.Counter | None = None) -> list[dict]:
-    """The columns of a reasoning.parquet (the optional ones if it has them) after clean_ends."""
+    """The columns of a reasoning.parquet (the optional ones if it has them) after matching, own_episodes and clean_ends."""
     import pyarrow.parquet as pq
     have, count = pq.read_schema(path).names, collections.Counter() if count is None else count
     keep = [*columns, *(c for c in optional if c in have)]
-    rows = clean_ends(pq.read_table(path, columns=[*keep, *(c for c in NEEDS if c in have and c not in keep)]).to_pylist(), count)
+    rows = pq.read_table(path, columns=[*keep, *(c for c in NEEDS if c in have and c not in keep)]).to_pylist()
+    rows = clean_ends(own_episodes(matching(rows, count), count), count)
+    if count["episodes dropped"] or count["episodes cut from a chain"]:
+        print(f"reasoning labels: {path}: {count['episodes dropped']:,} episodes left out, their instruction does not match their video; "
+              f"{count['episodes cut from a chain']:,} episodes of longer chains cut to their own plan step", flush=True)
     if count["rows with an early end"]:
         print(f"reasoning labels: {path}: the task was called over too early in {count['episodes with an early end']:,} of {count['episodes']:,} "
               f"episodes ({count['rows with an early end']:,} of {count['rows']:,} rows): rewritten", flush=True)
@@ -299,7 +423,7 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
 
 
 def main():
-    """python reason_ends.py <reasoning.parquet> ...: what clean_ends changes in each file (nothing is written)."""
+    """python reason_ends.py <reasoning.parquet> ...: what load_clean changes in each file (nothing is written)."""
     import json
     import sys
     total = collections.Counter()

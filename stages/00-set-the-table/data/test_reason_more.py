@@ -259,6 +259,56 @@ def test_no_contradiction():
     assert early["motion"] == "The block is near. Goal: put the block in the bowl. Move left." and early["think"] == "The block (412, 388) is held."
 
 
+def chain_rows():
+    """Bridge's shape: a chain of two episodes with one plan step each, called done early, and speaking of each other."""
+    plan = lambda a, b, e: f"<memory>\n{e}\n<plan>\n[{a}] open the drawer\n[{b}] lift the red spoon onto the tray\n</plan>\ndrawer: open\n</memory>"
+    rows, prev = [], "<memory>\n</memory>"
+    for e, f, a, b, sub, event, think, motion in (
+            (0, 0, " ", " ", "pull the handle", "The drawer is shut.", "The drawer (100, 200) is shut. Pull it.", "The gripper is near. Goal: pull. Move back."),
+            (0, 8, "x", " ", "reach for the red spoon", "Episode one complete.", "The drawer is open, so the first step is done. The red spoon is on the table. Ready for the next episode.",
+             "The open gripper is clear. Goal: go to the red spoon (5, 6). Move left."),
+            (0, 16, "x", " ", "reach for the red spoon", "Drawer open; episode one done.", "The drawer is open. Episode one is complete. Next: the spoon.", "The gripper is clear. Goal: end episode. Stop."),
+            (1, 0, "x", " ", "reach for the red spoon", "Starting episode two: gripper free.", "A new episode starts: the drawer stays open, so step one stays done. Reach for the spoon.",
+             "The gripper is open. Goal: reach the spoon. Move left."),
+            (1, 8, "x", "x", "done", "All episodes complete.", "The spoon is on the tray. All steps are done.", "The gripper is open. Goal: stop. Stop.")):
+        mem = plan(a, b, event)
+        rows.append(dict(episode_index=e, chain_id="c", chain_len=2, position=e, task_done_at_end=True, instruction_matches_video=True, instruction=["open the drawer", "lift the red spoon"][e],
+                         frame=f, is_task=True, memory_in=prev, effort="low", think=think, subtask=sub, latest_subtask=sub, motion=motion, memory_out=mem))
+        prev = mem
+        rows.append(dict(rows[-1], frame=f + 4, is_task=False, memory_in=None, effort=None, think=None, subtask=None, memory_out=None, motion="The arm rests. Goal: wait. Stop."))
+    return rows[:-1]
+
+
+def test_own_episodes():
+    import collections
+    from reason_ends import clean_ends, matching, own_episodes
+    rows = chain_rows()
+    keep, count = [dict(r) for r in rows], collections.Counter()
+    new = own_episodes(rows, count)
+    assert rows == keep and own_episodes(new) == new and count["episodes cut from a chain"] == 2
+    t = [r for r in new if r["is_task"]]
+    assert t[0]["memory_out"] == "<memory>\nThe drawer is shut.\n<plan>\n[ ] open the drawer\n</plan>\ndrawer: open\n</memory>"
+    assert t[3]["memory_in"] == "<memory>\n</memory>"                      # an episode starts with an empty memory, as at run time
+    assert t[3]["memory_out"] == "<memory>\nGripper free.\n<plan>\n[ ] lift the red spoon onto the tray\n</plan>\ndrawer: open\n</memory>"
+    assert all(b["memory_in"] == a["memory_out"] for a, b in ((t[0], t[1]), (t[1], t[2]), (t[3], t[4])))
+    assert [r["subtask"] for r in t] == ["pull the handle", "done", "done", "reach for the red spoon", "done"]
+    assert [r["latest_subtask"] for r in new if not r["is_task"]] == ["pull the handle", "done", "done", "reach for the red spoon"]
+    assert t[0]["think"] == rows[0]["think"] and t[1]["think"] == "The drawer is open, so the step is done." and t[2]["think"] == "The drawer is open. Episode is complete."
+    assert t[3]["think"] == "The drawer stays open. Reach for the spoon." and t[4]["think"] == "The spoon is on the tray. The task is done."
+    assert t[1]["motion"] == "The open gripper is clear. Goal: let go and move clear of the drawer. Move left." and t[3]["motion"] == rows[6]["motion"]
+    # with clean_ends after it: the first episode ends with "done" and says it nowhere before
+    end = [r for r in clean_ends(new) if r["is_task"]]
+    assert [r["subtask"] for r in end] == ["pull the handle", "open the drawer", "done", "reach for the red spoon", "done"]
+    assert "[ ] open the drawer" in end[1]["memory_out"] and end[1]["memory_out"] == end[2]["memory_in"] and "[x] open the drawer" in end[2]["memory_out"]
+    assert end[1]["think"] == "The drawer is open. Let go and move clear of the drawer."
+    # a chain of one is left as it is; an episode whose instruction the video does not show is dropped, its neighbour stays
+    one = ended_early()
+    assert own_episodes(one) == one
+    bad, count = [dict(r, instruction_matches_video=r["episode_index"] != 0) for r in rows], collections.Counter()
+    assert {r["episode_index"] for r in matching(bad, count)} == {1} and count == dict(count, **{"episodes dropped": 1, "rows dropped": 6})
+    assert matching(one) == one
+
+
 def test_loaders_clean(tmp_path):
     """Both loaders give the cleaned rows, whatever the file."""
     sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "06-v2-data")]
@@ -267,6 +317,10 @@ def test_loaders_clean(tmp_path):
     pq.write_table(pa.Table.from_pylist(ended_early()), p)
     rows = F.load_reasoning(p)
     assert early_claims(rows, 32) == [] and rows[-1]["subtask"] == "done" and set(rows[0]) == {*F.REASON_COLUMNS, "instruction"}
+    pq.write_table(pa.Table.from_pylist([dict(r, instruction_matches_video=r["episode_index"] == 1) for r in chain_rows()]), p)
+    rows = F.load_reasoning(p)
+    assert {r["episode_index"] for r in rows} == {1} and set(rows[0]) == {*F.REASON_COLUMNS, "instruction"}
+    assert "open the drawer" not in str(rows) and "episode" not in str(rows).replace("episode_index", "")
 
 
 def test_prompt_end_rule():
