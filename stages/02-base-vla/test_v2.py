@@ -55,7 +55,7 @@ Tests:
                   video for negatives; the encoder is no part of the model; train.py with the v2 loader
                   trains, logs the encoder, and resumes bit for bit
   video, 25 Dec   the clean video frame and the targets get the crop and jitter of the model's picture, Bridge
-                  as frames too; clean-latent dropout by the draw number
+                  as frames too; clean-latent dropout by the draw number; the video checks per source
   upgrades        (24 Dec, V2.md 5d) the value expert's own clip; the expert width under --recipe v2;
                   instruction dropout (demonstrations only, nothing else changes); perturbed-action
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
@@ -1579,6 +1579,96 @@ def test_clean_latent_dropout():
     return dict(share=float(hid.mean()))
 
 
+@torch.no_grad()
+def test_source_checks():
+    """The video checks per source in validation (v2.source_checks). Batches hold one source, no reasoning view, and
+    every source equally; a partner is of the same source and robot and, where there is one, of another episode; the
+    numbers are those of a direct computation; equal actions, latents or targets in the pair make the swapped arm the
+    true one; human video without actions gives target checks only; a sample past its episode's end is left out; and
+    validate() puts them beside the other numbers of each source and robot without changing those."""
+    import contextlib
+    import video_encoder as VE
+    p, mix = prompter(), _v2_loader_mix(split="val")
+    bs = W.source_batches(mix, 24, 4, seed=1)
+    where = [{mix.names[mix.locate(i)[0]] for i in x} for x in bs]
+    assert all(len(x) == 1 for x in where) and set.union(*where) == set(mix.names) and bs == W.source_batches(mix, 24, 4, seed=1)
+    assert all(2 <= len(x) <= 4 for x in bs) and len({i for x in bs for i in x}) == sum(map(len, bs)) == 24, bs
+    assert W.source_batches(source(), 6, 4)[0] and sum(map(len, W.source_batches(source(), 6, 4))) == 6
+    tags = dict(index=[0] * 6, source=["a", "a", "a", "a", "b", "b"], embodiment=["x", "x", "y", "x", "x", "x"],
+                v_epid=torch.tensor([5, 5, 5, 7, -1, -1]))
+    assert W.same_robot(tags, [True] * 6) == [3, 3, -1, 0, 5, 4]
+    assert W.same_robot(tags, [True, True, True, False, True, False]) == [1, 0, -1, -1, -1, -1]
+    # DROID rows of two episodes, all inside
+    train = _v2_loader_mix()
+    pick = _first_rows(train, "droid", lambda r: r["video_valid"].all() and r["action_mask"].all())
+    first = {}
+    for i in pick:
+        first.setdefault(train.get(i)["value"]["episode"], []).append(i)
+    ids = [x[0] for x in list(first.values())[:2]] + [x[3] for x in list(first.values())[:2]]
+    m = latent_model()
+    m.expert.action_in.weight.mul_(50)                 # untrained, the actions hardly move the video tokens
+    m.latent_encoder = VE.VideoEncoder("tiny", "cpu")
+    ex = [W.v2_example(p, train.get(i), S_LAT, None) for i in ids]
+    b = W.encode_video(W.collate(ex), m.latent_encoder)          # the made-up episodes all move alike: other actions
+    b["actions"] = V.mask_dims(b["actions"] + torch.randn(b["actions"].shape, generator=torch.Generator().manual_seed(6)), b)
+    run = lambda bb: W.source_checks(m, bb, torch.Generator().manual_seed(4), steps=2)
+    mean = lambda x: float(x[0].sum() / x[1].sum())
+    got = run(b)
+    names = {"moving_true", "moving_noise", "moving_swapped", "moving_target_swapped", "moving_target_noise",
+             "mae_clean_real", "mae_clean_swapped", "mae_clean_hidden"}
+    assert set(got) == names and all((x[1] > 0).all() and torch.isfinite(x[0]).all() for x in got.values())
+    assert len({round(mean(x), 7) for x in got.values()}) == len(names), {k: mean(x) for k, x in got.items()}
+    assert (got["moving_true"][1] >= 0.2 * 2 * V.N_PER_FRAME).all() and (got["mae_clean_real"][1] == V.CHUNK).all()
+    # by hand: sample 0 alone in each arm
+    q = W.same_robot(b, [True] * 4)
+    ctx, _ = _ctx(m, b)
+    g = torch.Generator().manual_seed(4)
+    vd = m.video_draws(b, g, tau_t=torch.full((4,), 0.95))
+    noise = torch.randn(b["actions"].shape, generator=g)
+    torch.randn(vd["x"].shape, generator=g)
+    nz = torch.randn(b["actions"].shape, generator=g)
+    tok = (vd["x"] - m.video.normalise(b["latents"])[:, :1])[0].pow(2)
+    tok = V.patchify(tok[None]).mean(-1)[0]
+    top = tok >= tok.quantile(0.8)
+    for name, x, t in (("true", b["actions"], 0.0), ("noise", noise, 1.0), ("swapped", b["actions"][q], 0.0)):
+        t = torch.full((4,), t)
+        _, e = m.expert(ctx, V.mask_dims(x, b), t, b["state"], b["act_pos"], m.lm.rope, video=m.video_inputs(b, vd, t),
+                        act_keys=b["action_valid"])
+        pred = m.video.video_out(e["video_h"][:, V.N_PER_FRAME:])[0]
+        want = (pred - V.patchify(vd["noise"] - vd["x"])[0]).pow(2).mean(-1)[top].sum()
+        assert abs(float(got["moving_" + name][0][0]) - float(want)) < 1e-2 * float(want), name
+    dm = b["action_dim_mask"][0]
+    for name, bb in (("real", b), ("swapped", dict(b, latents=b["latents"][q])), ("hidden", None)):
+        m.skip_clean_latent = bb is None
+        x = V.S1.sample_actions(V._Velocity(m, bb or b), ctx, nz, steps=2)
+        want = (x - b["actions"])[0][:, dm].abs().mean()
+        m.skip_clean_latent = False
+        assert abs(float(got["mae_clean_" + name][0][0]) / V.CHUNK - float(want)) < 1e-4, name
+    # a pair with the same actions, latents and targets: nothing to tell apart
+    one = {k: (x[:1].expand_as(x).clone() if torch.is_tensor(x) and x.shape[:1] == (4,) and k in ("actions", "latents", "action_valid") else x)
+           for k, x in b.items()}
+    s = run(one)
+    for a_, b_ in (("moving_true", "moving_swapped"), ("moving_true", "moving_target_swapped"), ("mae_clean_real", "mae_clean_swapped")):
+        assert torch.equal(s[a_][0], s[b_][0]), (a_, b_)
+    # a target past the end holds no moving token; without any the sample does not count
+    end = run(dict(b, video_valid=torch.tensor([[True, False], [False, False], [True, True], [True, True]])))
+    assert end["moving_true"][1].tolist()[:2] == [26.0, 0.0] and (end["moving_true"][1][2:] == 26).all(), end["moving_true"][1]
+    human = run(dict(b, action_mask=torch.zeros_like(b["action_mask"])))
+    assert not any(k.startswith("mae") for k in human) and human["moving_true"][1].sum() > 0 == human["moving_swapped"][1].sum()
+    # validate(): the same numbers of before, the new ones beside them
+    loader = [W.collate(ex)]
+    args = (m, S_LAT, loader, [], p, "cpu", contextlib.nullcontext())
+    was = W.validate(*args, sample_steps=2, copycat=False)
+    now = W.validate(*args, sample_steps=2, copycat=False,
+                     source_loader=[W.collate([W.v2_example(p, mix.get(i), S_LAT, None) for i in x]) for x in bs])
+    assert set(now["per_source"]) == set(mix.names) and now["per_source"]["droid"]["samples"] == 4
+    assert all(now["per_source"][n]["check_samples"] == 6 and names <= set(now["per_source"][n]) for n in mix.names)
+    assert all(now["per_source"]["droid"][k] == x for k, x in was["per_source"]["droid"].items())
+    assert {k: x for k, x in now.items() if isinstance(x, float)} == {k: x for k, x in was.items() if isinstance(x, float)}
+    assert "widowx" in now["per_robot"] and now["per_robot"]["widowx"]["mae_clean_real"] == now["per_source"]["bridge"]["mae_clean_real"]
+    return {k: round(mean(x), 4) for k, x in got.items()}
+
+
 def _v2_loader_run(extra, run_id, gpus=1, **more_env):
     env = {**ENV, "PYTHONPATH": os.pathsep.join(filter(None, [str(smoke_data.V2_DATA), ENV.get("PYTHONPATH")])),
            "OPI_V2_ALLOW_NO_FAST": "1", "OPI_V2_LABELS": "off", "OPI_V2_RESEARCH_UNFILTERED": "1", **NO_FILTERS, **more_env}
@@ -1898,6 +1988,10 @@ def test_video_all_run():
     enc = [r for r in rows if "video_encode_s" in r]
     assert len(enc) == 6 and sum(r["video_encoded_frames"] for r in enc) > 0 and all(r["video_fallbacks"] == 0 for r in enc)
     assert any("video" in r.get("loss", {}) for r in rows)
+    checks = [r["val_detail"]["per_source"] for r in rows if "val_detail" in r]
+    assert checks and all(np.isfinite(c[n][k]) for c in checks for n in ("bridge", "droid", "fractal", "so100_v1")
+                          for k in ("moving_true", "moving_noise", "moving_swapped", "mae_clean_real", "mae_clean_swapped",
+                                    "mae_clean_hidden")), checks[-1]
     shutil.rmtree(OUT / "v2all-cache", ignore_errors=True)
     old = _v2_loader_run(["--steps", "2", "--val-every", "2", "--video-augment", "0"], "v2all-cache")
     assert "video targets: Bridge from the latent cache; " in old and "latents bridge (" not in old
@@ -4523,7 +4617,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_video_same_view,
-         test_clean_latent_dropout, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
+         test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_resume_changes_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,

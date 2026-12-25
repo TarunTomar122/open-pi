@@ -946,7 +946,8 @@ def parse_args(argv=None):
     vg.add_argument("--no-expert-checkpointing", action="store_true",
                     help="with --video: keep the action expert's activations instead of recomputing them")
     vg.add_argument("--latent-stats-frames", type=int, default=4096, help="frames for the per-channel latent statistics")
-    vg.add_argument("--val-video-samples", type=int, default=1024, help="held-out frames with latents for the video checks")
+    vg.add_argument("--val-video-samples", type=int, default=1024,
+                    help="held-out frames with latents for the video checks (a v2 loader: shared evenly by its sources)")
     vg.add_argument("--video-debug-from", default=None,
                     help="a short debug run: start every non-video part from this stage-2b checkpoint (not the comparison run)")
     vg.add_argument("--video-all", type=int, default=None,
@@ -1729,7 +1730,7 @@ def train(a, dist):
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
     swap = None
     video_val_loader = None
-    v2_val_raws, v2_view_raws = [], None
+    v2_val_raws, v2_view_raws, v2_source_loader = [], None, None
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
@@ -1807,6 +1808,10 @@ def train(a, dist):
         val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
         val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
                                 batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
+        if a.video:      # the video checks per source (v2.source_checks)
+            v2_source_loader = DataLoader(W.V2Samples(vsrc, prompter, v2s, train=False), collate_fn=W.collate, num_workers=workers,
+                                          batch_sampler=W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4),
+                                          worker_init_fn=stay_through_a_stop)
         v2_val_raws = [W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
         if a.wrist:
             # the view checks (v2.view_report): the copycat samples plus up to 32 held-out samples with a
@@ -2021,8 +2026,11 @@ def train(a, dist):
         t1 = time.time()
         if v2t is not None:
             import v2 as W
+            spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
-                             view_raws=v2_view_raws)
+                             view_raws=v2_view_raws, source_loader=v2_source_loader)
+            if venc is not None:
+                venc.frames, venc.seconds = spent
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
