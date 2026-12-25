@@ -323,18 +323,17 @@ SETS: list[Set] = [
         optional=True, base="derived/reason_public", own_card=False, repo_name="open-pi-bridge-reasoning"),
     Set("reasoning-v2", False, "our reasoning text (Apache-2.0) on episodes of openly licensed sets (CC BY 4.0, Apache-2.0, MIT)",
         [Part("derived/reason-v2", include=[
-            "status-off.json", "*/chains.parquet", "*/chains.json", "*/keyframes.parquet",
-            "*/label-off/reasoning.parquet", "*/label-off/replies.jsonl", "*/label-off/quality.json",
-            "*/label-off/status.json", "*/label-off/expect.json", "*/label-off/reasoning-first.parquet",
-            "*/label-off/quality-more.json"],
+            "*/chains*.parquet", "*/chains*.json", "*/keyframes*.parquet", "*/label-off/reasoning.parquet"],
             exclude=["code/*", "pilot*/*", "gripcheck/*", "*.log", "*.pid"])], "apache-2.0",
         "open-π1: reasoning labels on the v2 robot sets",
         "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID and "
         "Fractal episodes of run v2, written by Qwen 3.5 397B without coordinate hints: per source the chosen "
-        "chains, the keyframes with their gripper and motion hints, the checked replies and `reasoning.parquet` "
-        "(one row per keyframe), with `quality.json`. The second round (25 December 2026) adds DROID and Fractal chains "
-        "and the first on the community SO-100/101 sets and the two-arm YAM sets (`reason_more.py`); "
-        "`reasoning-first.parquet` is the table before it. Frames are referenced by their place in the v2 packed store.",
+        "chains, the keyframes with their gripper and motion hints, and `reasoning.parquet` (one row per keyframe). "
+        "**The end of a task:** the subtask \"done\", a fully ticked plan and any text that says the task is over appear only at the final step "
+        "of successful episodes. The labeller often wrote them earlier, while the arm was still moving away, and a policy "
+        "trained on that stopped too early; `reason_ends.py` rewrote those steps. The second round (25 December 2026) adds DROID and Fractal chains "
+        "and the first on the community SO-100/101 sets and the two-arm YAM sets (`reason_more.py`; their chains and keyframes "
+        "are the `-more` files). Frames are referenced by their place in the v2 packed store.",
         f"{script('reason_v2.py')} (docs/reasoning.md, section 7).",
         "Text: Apache-2.0 (written by Qwen 3.5 397B, Apache-2.0). Instructions: DROID (Khazatsky et al., 2024) "
         "and Fractal / RT-1 (Brohan et al., 2022, through Open X-Embodiment), both CC BY 4.0; ABC-130k (XDOF) and MolmoAct2-BimanualYAM (Ai2), "
@@ -789,6 +788,23 @@ def cmd_plan(api, sets, root, args):
             f"{' + card' if card_todo else ''}")
 
 
+def early_ends(root: Path, files) -> list[str]:
+    """The reasoning tables that are not reason_more.py export's: with raw columns, or with a text that says too early
+    that the task is over."""
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from reason_ends import clean_ends
+    from reason_more import RAW_COLUMNS
+    out = []
+    for f in files:
+        if f.endswith("/reasoning.parquet"):
+            t = pq.read_table(root / f)
+            rows = t.to_pylist()
+            if set(RAW_COLUMNS) & set(t.column_names) or clean_ends(rows) != rows:
+                out.append(f)
+    return out
+
+
 def cmd_sync(api, sets, root, args):
     from huggingface_hub import create_repo
     results = {}
@@ -809,6 +825,10 @@ def cmd_sync(api, sets, root, args):
                 continue
             if s.private and used + nb > limit:
                 results[s.name] = f"SKIPPED: private limit ({used/1e9:.1f} + {nb/1e9:.1f} GB > {limit/1e9:.0f} GB)"
+                say(results[s.name])
+                continue
+            if s.name == "reasoning-v2" and (early := early_ends(root, todo)):
+                results[s.name] = f"STOPPED: raw labels, publish the output of reason_more.py export: {', '.join(early)[:300]}"
                 say(results[s.name])
                 continue
             if not s.private and not s.raw and todo:

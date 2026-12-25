@@ -262,3 +262,19 @@ def test_restart_keeps_accepted_replies():
     assert V.stored_check(dict(reply=copy(), errors=["x"]), e)[1] == []            # an early end alone
     bad = dict(copy(), plan=[])
     assert V.stored_check(dict(reply=bad, errors=["x"]), e)[1]
+
+
+def test_export_is_clean(tmp_path):
+    """The public copy has no early end and no raw column; hf_backup refuses the raw table and takes the export."""
+    import hf_backup as H
+    d = tmp_path / "derived/reason-v2/s/label-off"
+    d.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist(ended_early(raw_reply="Task complete.", think_raw="Task complete.")), d / "reasoning.parquet")
+    (d / "replies.jsonl").write_text("{}")
+    f = "derived/reason-v2/s/label-off/reasoning.parquet"
+    assert H.early_ends(tmp_path, [f]) == [f]
+    M.cmd_export(type("A", (), dict(root=tmp_path)))
+    clean = tmp_path / "derived/reason-v2-clean"
+    assert [p.relative_to(clean).as_posix() for p in clean.rglob("*") if p.is_file()] == [f] and H.early_ends(clean, [f]) == []
+    rows = pq.read_table(clean / f).to_pylist()
+    assert early_claims(rows, 32) == [] and rows[-1]["subtask"] == "done" and not set(M.RAW_COLUMNS) & set(rows[0])

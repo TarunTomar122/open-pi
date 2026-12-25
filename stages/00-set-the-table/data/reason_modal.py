@@ -4,11 +4,11 @@
   modal run stages/00-set-the-table/data/reason_modal.py::label --run pilot --max-chains 6 --sheet pilot.jpg
   nohup modal run --detach stages/00-set-the-table/data/reason_modal.py::label &       # the full run; ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
-  modal run stages/00-set-the-table/data/reason_modal.py::publish                      # to the loader's folder and the Hub
+  modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
 
 label talks to the labeller's endpoint with the key and address in the open-pi folder of the user's config, sent as a secret of this run
-and never printed. It stops feeding after 22 hours and starts again where it was (a Modal call lasts at most 24), and
-publishes at the end. A quota error ends it for good: publish then has what there is. To stop it by hand, stop the app.
+and never printed. It stops feeding after 22 hours and starts again where it was (a Modal call lasts at most 24). A run
+publishes nothing by itself. To stop it by hand, stop the app.
 """
 from __future__ import annotations
 
@@ -87,9 +87,8 @@ def plan(sources: str = SOURCES):
         print(json.dumps(r) if isinstance(r, dict) else f"FAILED {type(r).__name__}: {str(r)[:300]}", flush=True)
 
 
-def may_publish(st: dict) -> bool:
-    """A run publishes when it has gone through its chains, or when the labeller's quota ended it for good; not when it
-    stopped because too many chains failed (25 December: a restart did, and published 445 chains of 32,941)."""
+def finished(st: dict) -> bool:
+    """The run went through its chains, or the labeller's quota ended it for good."""
     return not st["stopped"] or st["stopped"].startswith("quota")
 
 
@@ -119,10 +118,8 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
         run("reason_v2.py", "sheet", "--root", top, "--sources", sources, "--run", run_name, "--chains", str(chains), "--out", f"sheet-{run_name}")
         sheet = Path(f"{top}/derived/reason-v2/sheet-{run_name}/contact_sheet.jpg").read_bytes()
         vol.commit()
-    elif run_name == "off" and may_publish(st):
-        publish_remote.spawn(sources)
     elif run_name == "off":
-        print(f"NOT published: {st['stopped']}, {st['chains_left']:,} chains left", flush=True)
+        print(f"{'finished' if finished(st) else 'STOPPED: ' + st['stopped']}, {st['chains_left']:,} chains left; nothing is published (see `publish`)", flush=True)
     return json.dumps(st), sheet
 
 
@@ -137,8 +134,9 @@ def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=49152, timeout=4 * 3600, max_containers=1,
               secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
-def publish_remote(sources: str, hub: bool = True) -> str:
-    """The joined tables to the loader's folder, then hf_backup.py's two sets (it scans the public one for leaks first)."""
+def publish_remote(sources: str, hub: bool) -> str:
+    """The joined raw tables to the loader's folder (the loaders clean them as they read). hub: then, in this order, the raw
+    files to the private set, the cleaned export to the public set, and the raw files the public set still has are deleted."""
     view()
     run("reason_more.py", "publish", "--root", ROOT, "--sources", sources)
     vol.commit()
@@ -148,16 +146,52 @@ def publish_remote(sources: str, hub: bool = True) -> str:
     if not patterns:
         raise RuntimeError("no private patterns in the opi-private secret: nothing may be pushed")
     Path("/tmp/patterns.txt").write_text(patterns + "\n")
-    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", "reasoning-v2,reasoning-v2-runs"],
-                       capture_output=True, text=True, env={**os.environ, "OPI_DATA": ROOT, "OPI_LEAK_PATTERNS": "/tmp/patterns.txt"})
-    print(p.stdout[-4000:], p.stderr[-2000:], flush=True)
-    if p.returncode:
-        raise RuntimeError("hf_backup.py failed")
-    return p.stdout[-1500:]
+
+    def sync(name: str, root: str):
+        p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", name],
+                           capture_output=True, text=True, env={**os.environ, "OPI_DATA": root, "OPI_LEAK_PATTERNS": "/tmp/patterns.txt"})
+        print(p.stdout[-4000:], p.stderr[-2000:], flush=True)
+        last = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""
+        if p.returncode or not last.endswith(("OK", "in sync")):
+            raise RuntimeError(f"{name} was not synced: {last[-300:]}")
+
+    sync("reasoning-v2-runs", ROOT)
+    run("reason_more.py", "export", "--root", ROOT)
+    vol.commit()
+    clean = f"{ROOT}/derived/reason-v2-clean"
+    sync("reasoning-v2", clean)
+    return retire(clean)
+
+
+def retire(clean: str) -> str:
+    """Delete the files of the public set that are not in the cleaned export (raw replies, first tables), once the private
+    set has every one of them or a newer copy."""
+    from huggingface_hub import HfApi
+    sys.path.insert(0, f"{REPO}/stages/00-set-the-table/data")
+    import hf_backup as H
+    api, sets = HfApi(token=H.token()), {s.name: s for s in H.SETS}
+    public, private = (sets[n].repo for n in ("reasoning-v2", "reasoning-v2-runs"))
+    have = {p.relative_to(clean).as_posix() for p in Path(clean).rglob("*") if p.is_file()}
+    kept = set(api.list_repo_files(private, repo_type="dataset"))
+    old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith("derived/") and f not in have]
+    lost = [f for f in old if f not in kept]
+    if lost:
+        raise RuntimeError(f"not in the private set, so nothing was deleted: {lost[:5]}")
+    if old:
+        api.delete_files(public, old, repo_type="dataset", commit_message="Raw labels replaced by the cleaned ones")
+    return f"public set: {len(have)} files, {len(old)} raw files deleted"
 
 
 @app.local_entrypoint()
-def publish(sources: str = SOURCES, hub: bool = True):
+def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True):
+    """--cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
+    if hub:
+        path = "stages/00-set-the-table/data/reason_ends.py"
+        if not cleaner:
+            raise SystemExit("give --cleaner <commit>: the public labels need the agreed cleaner")
+        agreed = subprocess.run(["git", "show", f"{cleaner}:{path}"], cwd=LOCAL_REPO, capture_output=True, check=True).stdout
+        if agreed != (LOCAL_REPO / path).read_bytes():
+            raise SystemExit(f"{path} here is not the one of {cleaner}: merge it first")
     print(publish_remote.remote(sources, hub))
 
 
