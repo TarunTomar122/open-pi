@@ -1516,6 +1516,8 @@ def main(argv=None):
             extra["branch"], extra["opt_names"] = branch, optimiser_names(vla, groups)
         if slow is not None:
             extra["value_slow"] = slow.state_dict()
+        if a.merged_final:      # a short run on a full disk: never two of these files (about 46 GB each) at once
+            ckpt_path.unlink(missing_ok=True)
         save_checkpoint(ckpt_path, dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
                                         torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
                                         starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))
