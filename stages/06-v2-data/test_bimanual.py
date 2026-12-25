@@ -138,7 +138,7 @@ def test_rotation():
         a, _ = fr.chunk(i)
         raw = fr.action[int(fr.row_start[i]) + np.minimum(int(fr.frame[i]) + np.arange(8), int(fr.row_len[i]) - 1)]
         d = C.relative_target(raw, fr.state[i], ROT)[:, T.ARM]
-        assert np.allclose(a[:, T.ARM], np.clip(2 * (d - lo) / (hi - lo) - 1, -1, 1), atol=1e-4)
+        assert np.allclose(a[:, T.ARM], np.clip(2 * (d - lo) / (hi - lo) - 1, -2, 2), atol=1e-4)
         ok = (np.abs(a[:, T.ARM]) < 0.999).all(1)
         back = nm.action_inverse(a, fr.state[i])
         assert np.allclose(R(back[ok][:, 3:6]), R(raw[ok][:, 3:6]), atol=2e-3) and np.allclose(back[ok][:, :3], raw[ok][:, :3], atol=0.05)

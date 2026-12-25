@@ -257,6 +257,7 @@ def codes_remote(name: str) -> str:
     out = Path(BASE) / "derived" / "fast_codes" / name
     if out.exists():
         raise SystemExit(f"{out.name} exists in the volume")
+    # v1's tokenizer was fitted on actions clipped at 1, so these codes are for runs with --action-clip 1 only (fast_codes.load)
     tok = ["--fast-dir", f"{BASE}/derived/fast/{BRIDGE_FAST}"]
     rc, text = sh([VENV, "stages/02-base-vla/fast_codes.py", "build", *tok, "--out", "/opi/codes", "--workers", "8"], e, "fast-codes")
     if rc == 0 and text.count('"ok": true') == 2:       # train and val, each compared with live encoding

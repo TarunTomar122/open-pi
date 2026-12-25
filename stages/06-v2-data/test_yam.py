@@ -124,7 +124,7 @@ def test_normaliser():
         a, m = fr.chunk(i)
         assert a.shape == (8, 14) and m.all() or not m.all()
         raw = fr.action[int(fr.row_start[i]) + np.minimum(int(fr.frame[i]) + np.arange(8), int(fr.row_len[i]) - 1)]
-        want = np.clip(2 * (raw[:, ARM] - fr.state[i][ARM] - lo) / (hi - lo) - 1, -1, 1)          # target - state
+        want = np.clip(2 * (raw[:, ARM] - fr.state[i][ARM] - lo) / (hi - lo) - 1, -2, 2)          # target - state
         assert np.allclose(a[:, ARM], want, atol=1e-4)
         for g in (6, 13):                                                                         # absolute, 0 ... 1
             glo, ghi = nm.a_lo[g], nm.a_hi[g]
@@ -135,14 +135,14 @@ def test_normaliser():
         acts.append(a)
     s = nm.state(fr.state)
     A = np.concatenate(acts)
-    assert np.abs(s[:, ARM]).max() <= 5 and np.abs(A[:, ARM]).max() <= 1
+    assert np.abs(s[:, ARM]).max() <= 5 and np.abs(A[:, ARM]).max() <= 2
     assert s[:, [6, 13]].min() >= 0 and s[:, [6, 13]].max() <= 1
     # the right arm is scaled like the left: it spans its range (raw degrees would be tens)
     assert (s[:, 7:13].std(0) > 0.2).all() and (A[:, 7:13].std(0) > 0.1).all()
     from v2_frames import V2Source
     d = V2Source(fr).get(5)
     assert d["state"].shape == d["prev_action"].shape == (14,) and d["actions"].shape == (8, 14)
-    assert np.abs(d["prev_action"]).max() <= 1
+    assert np.abs(d["prev_action"]).max() <= 2
     # val uses the same numbers; statistics made before the relative part are refused
     assert np.array_equal(frames_of(root, split="val").norm_of[7].rel[0], nm.rel[0])
     del st["relative"]
@@ -422,7 +422,11 @@ from load_options import LoadOptions
 assert F.__file__.startswith(code), F.__file__
 F.FAST_MAX = 32                                   # the cap is an intended change
 # So are (25 Dec) the state's clip at 5, not 1, and delta chunks that hold still past the episode's end: the state is
-# compared within +-1, and the steps past the end are left out.
+# compared within +-1, and the steps past the end are left out. And the actions' clip at 2: here at 1, as it was.
+import inspect
+if "action_clip" in inspect.signature(F.V2Frames).parameters:
+    init = F.V2Frames.__init__
+    F.V2Frames.__init__ = lambda self, *a, **k: init(self, *a, **{"action_clip": 1.0, **k})
 R = {}
 def put(k, v):
     v = np.asarray(v)

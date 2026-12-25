@@ -129,8 +129,8 @@ def source(outcomes=None, fps=1):
     from common import Paths
     from loader import BridgeFrames
     if "frames" not in _CACHE:
-        _CACHE["frames"] = BridgeFrames("train", root=DATA, state_clip=5.0)          # as --recipe v2
-        _CACHE["fast"] = FT.Fast(FT.ensure(Paths(DATA)))
+        _CACHE["frames"] = BridgeFrames("train", root=DATA, state_clip=5.0, action_clip=2.0)      # as --recipe v2
+        _CACHE["fast"] = FT.Fast(FT.ensure(Paths(DATA), action_clip=2.0))
     fr = _CACHE["frames"]
     return W.BridgeV2Source(fr, _CACHE["fast"], reasoning=W.synthetic_reasoning(fr), outcomes=outcomes, fps=fps)
 
@@ -1205,7 +1205,7 @@ def test_v2_old_behaviour():
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
                "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0",
-               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1"]
+               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -1721,16 +1721,16 @@ def test_resume_changes_refused():
             T.check_resume_args(parse(flag, v, "--allow-resume-changes"), was)
         assert "WARNING --allow-resume-changes" in out.getvalue(), flag
     # never on the way: other optimiser groups, another state clip, other draws
-    old = {k: v for k, v in was.items() if k not in ("weight_decay", "state_clip", "turn_boost")}       # before 25 Dec
-    for args_, w_, what in ((("--weight-decay", 0), was, "weight_decay=0.01"), (("--state-clip", 1), was, "state_clip=5.0"),
+    old = {k: v for k, v in was.items() if k not in ("weight_decay", "state_clip", "action_clip", "turn_boost")}       # before 25 Dec
+    for args_, w_, what in ((("--weight-decay", 0), was, "weight_decay=0.01"), (("--state-clip", 1), was, "state_clip=5.0"), (("--action-clip", 1), was, "action_clip=2.0"),
                             (("--turn-boost", 2, "--v2-data", "v2_frames:source"), was, "turn_boost=1"),
-                            ((), dict(old, state_clip=5.0), "weight_decay=0"), ((), old, "state_clip=1.0")):
+                            ((), dict(old, state_clip=5.0, action_clip=2.0), "weight_decay=0"), ((), old, "state_clip=1.0")):
         try:
             T.check_resume_args(parse(*args_, "--allow-resume-changes"), w_)
             raise AssertionError(f"{args_} was let through")
         except SystemExit as e:
             assert what in str(e), (what, e)
-    T.check_resume_args(parse("--weight-decay", 0, "--state-clip", 1), old)
+    T.check_resume_args(parse("--weight-decay", 0, "--state-clip", 1, "--action-clip", 1), old)
     T.check_resume_args(parse("--log-every", 5, "--high-text-weight"), was)        # made to be changed on the way
     T.check_resume_args(parse(), {k: v for k, v in was.items() if k not in ("seed", "value_clip")})      # an older one
     mix, a = _v2_loader_mix(), parse()
@@ -2476,7 +2476,7 @@ def test_wrist_off_identical():
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
         out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
-                         "--weight-decay", "0", "--state-clip", "1"]
+                         "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
@@ -2963,7 +2963,7 @@ def test_serve_calibration():
                 o = ps.act_v2(x["image"], st, "pick up the red block", nz, x["past_images"], x["past_valid"], "s", 0)
                 assert np.allclose(o["state_norm"], fr.norm_of[e].state(st), atol=1e-6)
                 again = fr.norm_of[e].action(o["chunk_raw"])
-                want = np.clip(o["chunk_norm"], [-1] * 6 + [0], 1)
+                want = np.clip(o["chunk_norm"], [-2] * 6 + [0], [2] * 6 + [1])
                 k = [z for z in range(V.ACT_DIM) if fr.dim_mask[z]]
                 assert np.allclose(again[:, k], want[:, k], atol=1e-4), key
         for kw in (dict(so100_calib=str(calib)),):
@@ -4035,7 +4035,7 @@ def test_no_motion_past_end():
 
 def test_state_clip():
     """A state beyond p01 ... p99 reaches the model unclipped up to +-5: Bridge, a v2 store, and the server on a
-    v2 checkpoint; actions still clip at 1. A checkpoint without the setting (v1) is served clipped at 1."""
+    v2 checkpoint; actions clip at 2 (test_action_clip). A checkpoint without the setting (v1) is served clipped at 1."""
     import contextlib
     import io
     import sim_server as SS
@@ -4049,7 +4049,7 @@ def test_state_clip():
     f = source().f                                       # as --recipe v2
     raw = raw_of(f.norm)
     big = np.full((1, 7), 1e3, np.float32)
-    assert np.allclose(f.norm.state7(raw)[:6], v2, atol=1e-3) and np.abs(f.norm.action(big)[:, :6]).max() == 1
+    assert np.allclose(f.norm.state7(raw)[:6], v2, atol=1e-3) and np.abs(f.norm.action(big)[:, :6]).max() == 2
     old = Normaliser(load_stats(Paths(DATA)))
     assert old.state_clip == 1 and np.allclose(old.state7(raw)[:6], v1, atol=1e-3)
     assert BridgeFrames("train", root=DATA).norm.state_clip == 1
@@ -4071,7 +4071,7 @@ def test_state_clip():
                 x.state[0] = r
             rn = [SS.RobotNorm(tmp / "so100_v1", "so100_v1/a/x", calib="off", state_clip=c) for c in (5.0, 1.0)]
         # SO-100's sixth slot is padding
-        assert np.allclose(n.state(r)[:5], v2[:5], atol=1e-3) and np.abs(n.action(big)[:, :6]).max() <= 1
+        assert np.allclose(n.state(r)[:5], v2[:5], atol=1e-3) and np.abs(n.action(big)[:, :6]).max() <= 2
         assert np.allclose(fr[0]["state"][:5], v2[:5], atol=1e-3) and np.allclose(f1[0]["state"][:5], v1[:5], atol=1e-3)
         assert np.allclose(rn[0].state7(r)[:5], v2[:5], atol=1e-3) and np.allclose(rn[1].state7(r)[:5], v1[:5], atol=1e-3)
         # the policy server reads the checkpoint's own setting
@@ -4082,6 +4082,95 @@ def test_state_clip():
             assert pol.info["state_clip"] == clip and np.allclose(pol.norm.state7(raw)[:6], out, atol=1e-3)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_action_clip():
+    """Actions keep the p01 ... p99 scaling and clip at +-2 in a v2 run: a target twice as far as p99 trains and comes back
+    from the policy whole, on Bridge, on a delta store and on two arms with relative targets; FAST codes it within its
+    bound. The value is the checkpoint's (none, or v1: 1), part of the mix cache's key, and a tokenizer or codes made at
+    another clip are not used."""
+    import contextlib
+    import io
+    import types
+    import fast_codes as FC
+    import fast_refit as R
+    import fast_tokens as FT
+    import sim_server as SS
+    import train as T
+    from common import Paths
+    from loader import BridgeFrames, Normaliser, load_stats
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import mix_cache as MC
+    import test_v2_fixes as TF
+    import v2_frames as F
+    want = np.array([1.5, -1.9, 3.0, -9.0, 0.5, 1.7], np.float32)
+    clip = lambda c: np.clip(want, -c, c)
+    raw_of = lambda n: np.r_[(want + 1) / 2 * (n.a_hi[:6] - n.a_lo[:6]) + n.a_lo[:6], 1.0].astype(np.float32)
+    quiet = lambda: contextlib.redirect_stdout(io.StringIO())
+    a2, a1 = T.parse_args(["--stage", "2b", "--recipe", "v2"]), T.parse_args(["--stage", "2b"])
+    assert (a2.action_clip, a1.action_clip, F.ACTION_CLIP, SS.RANDOM_V2["action_clip"]) == (2.0, 1.0, 2.0, 2.0)
+    f = source().f
+    raw = raw_of(f.norm)
+    assert np.allclose(f.norm.action(raw)[:6], clip(2), atol=1e-4)
+    assert np.allclose(f.norm.action_inverse(np.r_[clip(2), 1.0])[:6], f.norm.action_inverse(np.r_[want, 1.0])[:6], atol=1e-6)
+    v1 = Normaliser(load_stats(Paths(DATA)))
+    assert v1.action_clip == 1 and np.allclose(v1.action(raw)[:6], clip(1), atol=1e-4)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-aclip-"))
+    try:
+        with quiet():
+            g = np.random.default_rng(0)
+            TF.make_store(tmp, "droid", [TF.episode(20, np.c_[np.cumsum(x := g.normal(0, 0.02, (20, 6)), 0), np.arange(20) % 2],
+                                                    np.c_[x, np.arange(20) % 2], robot="franka", fps=15.0, step=3) for _ in range(3)])
+            fr = {c: F.V2Frames("droid", "train", root=tmp, options=TF.opts(), action_clip=c) for c in (2.0, 1.0)}
+            rn = {c: SS.RobotNorm(tmp / "droid", action_clip=c) for c in (2.0, 1.0, None)}
+        n = fr[2.0].norm_of[0]
+        r = raw_of(n)
+        for c, x in fr.items():
+            x.action = np.array(x.action)
+            x.action[0] = r
+            assert np.allclose(x.chunk(0)[0][0, :6], clip(c), atol=1e-3) and np.allclose(x.norm_action(0, r)[:6], clip(c), atol=1e-3)
+            assert np.allclose(rn[c].action_inverse(np.r_[want, 1.0])[:6], n.action_inverse(np.r_[clip(c), 1.0])[:6], atol=1e-6)
+        assert rn[None].n.action_clip == 2
+        # relative targets (two arms): a wrist turned 1.8 times as far as p99 is served whole, and comes back whole
+        e = dict(p01=[-1.0] * 14, p99=[1.0] * 14)
+        st = dict(source="yam_abc", keys=dict(yam_abc=dict(state=e, action=e, state_center=[0.0] * 14)), state_angles=[],
+                  gripper_action="minmax", gripper_state="minmax",
+                  relative=dict(slots=[k for k in range(14) if k % 7 != 6], keys=dict(yam_abc=dict(p01=[-45.0] * 12, p99=[45.0] * 12))))
+        two = {c: F.Normaliser(st, "yam_abc", action_clip=c) for c in (2.0, 1.0)}
+        s14, a14 = np.full(14, 10.0, np.float32), np.full(14, 10.0, np.float32)
+        a14[5] += 81.0
+        got = {c: x.action_inverse(x.action(a14, s14), s14)[5] - 10 for c, x in two.items()}
+        assert abs(got[2.0] - 81) < 1e-3 and abs(got[1.0] - 45) < 1e-3, got
+        # the policy server reads the checkpoint's own setting
+        m = V.build(LM, "2b", weights="random", tiny=True, seed=0)
+        for args, c in ((dict(state_clip=5.0, action_clip=2.0), 2.0), (dict(state_clip=5.0), 1.0), ({}, 1.0)):
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **args), step=1), tmp / "final.pt")
+            pol = _policy(tmp / "final.pt")
+            assert pol.info["action_clip"] == c == pol.norm.action_clip
+        # the mix cache: another clip, another file
+        key = lambda c: MC.fingerprint("train", types.SimpleNamespace(action_clip=c, data_root=None), tmp)
+        assert key(2.0) == key(2.0) != key(1.0)
+        # FAST on made-up chunks that reach +-2: within its bound, and every number of the alphabet one byte
+        big = {k: {n_: 2 * x for n_, x in R.synthetic_chunks(k, 4_000, 0, dict(arm7=7, bimanual14=14)).items()} for k in ("train", "val")}
+        with quiet():
+            man = R.refit(big["train"], big["val"], tmp / "fast", n_fit=4_000, log=lambda *_: None)
+        errs = {k: v["check_shared"]["max_error"] for k, v in man["robots"].items()}
+        assert max(errs.values()) < R.MAX_ERROR and all(v["check_shared"]["decode_failures"] == 0 for v in man["robots"].values()), man
+        # Bridge's own tokenizer and its precomputed codes
+        tok = FT.ensure(Paths(DATA), action_clip=2.0)
+        assert FT.fitted_clip(tok) == 2 and tok != FT.ensure(Paths(DATA)) and FT.fitted_clip(FT.ensure(Paths(DATA))) == 1
+        try:
+            FT.ensure(Paths(DATA), folder=tok)
+            raise AssertionError("a tokenizer fitted at another clip was taken")
+        except SystemExit as e_:
+            assert "--action-clip" in str(e_)
+        FC.build(Paths(DATA), tok, "val", out=tmp / "codes")
+        val = {c: BridgeFrames("val", root=DATA, action_clip=c) for c in (2.0, 1.0)}
+        assert FC.load_checked(tmp / "codes", val[2.0], FT.Fast(tok), "val", quiet=True) is not None
+        assert FC.load(tmp / "codes", val[1.0], FT.Fast(tok), "val", quiet=True) is None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(fast_max_error={k: round(v, 3) for k, v in errs.items()})
 
 
 def test_weight_decay():
@@ -4389,7 +4478,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_weight_decay, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

@@ -37,6 +37,7 @@ def arm_slots(dim_mask) -> list[int]:
 
 
 STATE_CLIP = 5.0           # the scaled arm state is clipped here (p01 ... p99 is -1 ... 1): train.py --state-clip under --recipe v2
+ACTION_CLIP = 2.0          # the scaled arm actions are clipped here: train.py --action-clip under --recipe v2 (1 cut big wrist turns in half)
 N_PAST = 5                 # past frames, 1 s apart (decisions.md, section 13)
 PAST_SECONDS = (5, 4, 3, 2, 1)
 IMAGE_SIZE = 256
