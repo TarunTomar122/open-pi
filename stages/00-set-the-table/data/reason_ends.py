@@ -23,6 +23,7 @@ The label files stay as they are. `claims` finds what is left; after clean_ends 
 from __future__ import annotations
 
 import collections
+import os
 import re
 
 DONE = "done"
@@ -312,8 +313,9 @@ def crop_text(text: str | None, box, W: int, H: int, count: collections.Counter 
 
 
 def crop_reason(reason: dict | None, augment, draw, H: int, W: int) -> dict | None:
-    """The reasoning of a sample whose picture augment (a batches.ImageAug) crops with this draw: the same crop for its points."""
-    if reason is None or augment is None or draw is None or not hasattr(augment, "params"):
+    """The reasoning of a sample whose picture augment (a batches.ImageAug) crops with this draw: the same crop for its points.
+    OPI_TEST_POINTS_STAY=1 leaves them (only for the tests that compare a run with the code from before this)."""
+    if reason is None or augment is None or draw is None or not hasattr(augment, "params") or os.environ.get("OPI_TEST_POINTS_STAY") == "1":
         return reason
     box = augment.params(draw, H, W)["box"]
     return dict(reason, **{k: crop_text(reason[k], box, W, H) for k in CROPPED if reason.get(k)})

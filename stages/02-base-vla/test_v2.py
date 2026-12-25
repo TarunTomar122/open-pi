@@ -176,9 +176,9 @@ def grads(m):
     return out
 
 
-def run(args, script="train.py", root=HERE):
+def run(args, script="train.py", root=HERE, **more_env):
     cmd = [sys.executable, str(root / script)] + [str(a) for a in args]
-    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=V.REPO, env={**ENV, **more_env}, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
     return p.stdout
 
@@ -1212,7 +1212,7 @@ def test_v2_old_behaviour():
             o, page = tmp / "out" / rid, tmp / "page"
             run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
                  "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
-                root=root)
+                root=root, OPI_TEST_POINTS_STAY="1")
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
         (mr, wr), (mn, wn) = out["ref"], out["now"]
         assert mr == mn, (mr, mn)
@@ -2647,7 +2647,7 @@ def test_wrist_off_identical():
             o, page = tmp / "out" / rid, tmp / "page"
             txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
                        "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
-                      root=root)
+                      root=root, OPI_TEST_POINTS_STAY="1")
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
             if which == "on":
                 assert "no held-out sample has a wrist view" in txt, txt[-2000:]
