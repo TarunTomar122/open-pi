@@ -133,7 +133,7 @@ def run(a):
 
 def table(a):
     R = [json.loads(p.read_text()) for p in sorted(Path(a.folder).glob("*.json"))]
-    R = sorted((r for r in R if "main" in r), key=lambda r: (r["name"].rsplit("-", 1)[0], r["step"]))
+    R = sorted((r for r in R if "main" in r and "name" in r), key=lambda r: (r["name"].rsplit("-", 1)[0], r["step"]))
     if len({r["index"] for r in R}) != 1:
         sys.exit("these files are not from one index")
     c = lambda x, k=1, d=3: f"{x[0] * k:.{d}f} [{x[1] * k:.{d}f}, {x[2] * k:.{d}f}]" if x else "-"
