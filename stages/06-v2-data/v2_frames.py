@@ -66,7 +66,7 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   video_frames, has_video, video_valid      in a run with video (a latent cache is passed) and
                     uint8 [1 + F, 256, 256, 3], bool, bool [F]
                                             video "frames" (train.py --video-all 1, the v2 recipe):
-                                            the current frame and the target frames, not augmented,
+                                            the current frame and the target frames, augmented as `image`,
                                             which the model side encodes with the Wan VAE on the GPU
                                             (stages/02-base-vla/video_encoder.py); has_video True
                                             (False with OPI_V2_VIDEO_PAST_END=drop when a target is
@@ -1426,7 +1426,8 @@ class V2Source:
     draw for the current and the past frames; draw=None means no augmentation). latents: pass the
     run's latent cache when the run has video, so that every sample carries its video targets:
     with video="frames" (train.py --video-all 1) as video_frames, the current frame and the target
-    frames as stored, never augmented, for the model side's encoder (V2.md, section 5c); with
+    frames for the model side's encoder (V2.md, section 5c), with the crop and jitter of the picture the
+    model sees (video_augment, train.py --video-augment 1) or as stored (0, before 25 December); with
     video="zeros" (the earlier behaviour) as zero latents with has_video False. past_end="drop"
     ($OPI_V2_VIDEO_PAST_END) gives a sample whose target falls past the episode's end no video, as
     BridgeV2Source does; "keep" trains it with the clamped frame weighted 0 (video_valid False).
@@ -1445,9 +1446,10 @@ class V2Source:
 
     def __init__(self, frames: V2Frames, augment=None, latents=None, fast=None, video: str = "zeros",
                  past_end: str = "keep", latent_stats: bool = False, wrist: bool = False, text=None,
-                 text_dropout: float = 0.0, text_seed: int = 0):
+                 text_dropout: float = 0.0, text_seed: int = 0, video_augment: bool = True):
         if video not in ("zeros", "frames"):
             raise ValueError(f"video={video!r}: use zeros or frames")
+        self.video_augment = bool(video_augment)
         self.f, self.augment, self.latents = frames, augment, latents
         self.video, self.past_end = video, past_end
         self.text, self.text_row = text if text is not None else (None, {})
@@ -1526,7 +1528,7 @@ class V2Source:
     def get(self, k: int, draw=None) -> dict:
         f, i = self.f, self.row(k)
         s = f[(i, draw) if draw is not None else i]
-        current = s["image"]                  # the video context frame is the stored one, never augmented
+        current = s["image"]                  # the stored frame
         if self.augment is not None and draw is not None:
             stack = self.augment(np.concatenate([s["past_images"], s["image"][None]]), draw)
             s["past_images"], s["image"] = stack[:-1], stack[-1]
@@ -1556,7 +1558,10 @@ class V2Source:
             s["value"]["value_only"] = True
         if self.latents is not None and self.video == "frames":
             fut = s.pop("future_images", None)
-            s["video_frames"] = np.concatenate([current[None], fut if fut is not None else f.future_images(i)])
+            fut = f.future_images(i) if fut is None else fut
+            if self.video_augment and self.augment is not None and draw is not None and not f.no_video:
+                current, fut = s["image"], self.augment(fut, draw)          # the draw's one crop and jitter, on every frame
+            s["video_frames"] = np.concatenate([current[None], fut])
             s["video_valid"] = s["future_valid"].copy()
             s["has_video"] = bool(s["video_valid"].all()) or self.past_end != "drop"
             if self.latent_src is not None:
@@ -2220,9 +2225,11 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     the model side's BridgeV2Source (its frames, reasoning and latents, as with --v2-data bridge).
     fast: v1's Bridge tokenizer gives codes on Bridge only; the refit tokenizer (fast_refit.MultiFast,
     fitted on chunks() below) gives codes on every robot it knows. $OPI_V2_MIX overrides the weights,
-    $OPI_V2_SOURCES limits the sources. In a run with video (latents given), Bridge's targets come
-    from the latent cache and, with args.video_all (train.py --video-all 1), every other source's as
-    frames for the model side's encoder; without it they have no video, as before.
+    $OPI_V2_SOURCES limits the sources. In a run with video (latents given) and args.video_all (train.py
+    --video-all 1), every source's targets come as frames for the model side's encoder, cropped and jittered as
+    the picture the model sees. With args.video_augment 0 (before 25 December) the frames are the stored ones and
+    Bridge's targets come from the latent cache, which holds 300 validation episodes; without video_all only
+    Bridge has video, from the cache.
 
     Reasoning (with --reasoning): Bridge's labels from --reasoning-parquet, every other source's from
     reason_dir()/<source>/label-off/reasoning.parquet when it exists. The labelled rows of each source
@@ -2245,6 +2252,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     only = os.environ.get("OPI_V2_SOURCES")
     only = set(only.split(",")) if only else None
     use_reason = bool(getattr(args, "reasoning", 0))
+    same_view = bool(getattr(args, "video_augment", 1))
     sources, labels = {}, {}
     opts = LoadOptions.from_env().resolved(root)
     state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
@@ -2264,6 +2272,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             None if is_multi(fast) else fast)
         sources["bridge"] = W.BridgeV2Source(frames, bfast, augment=augment if split == "train" else None,
                                              reasoning=None, latents=latents, video_past_end=opts.video_past_end,
+                                             video="frames" if getattr(args, "video_all", 0) and same_view else "cache",
                                              text=text, text_seed=getattr(args, "seed", 0),
                                              text_dropout=getattr(args, "vit_text_dropout", 0.0) if split == "train" else 0.0)
         if opts.idle > 0:
@@ -2294,7 +2303,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast,
                                      text=text, text_seed=getattr(args, "seed", 0),
                                      text_dropout=getattr(args, "vit_text_dropout", 0.0) if split == "train" else 0.0,
-                                     video="frames" if getattr(args, "video_all", 0) else "zeros",
+                                     video="frames" if getattr(args, "video_all", 0) else "zeros", video_augment=same_view,
                                      past_end=opts.video_past_end,
                                      latent_stats=getattr(args, "latent_stats", "bridge") == "per_source",
                                      wrist=bool(getattr(args, "wrist", 0)))

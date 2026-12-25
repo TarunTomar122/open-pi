@@ -1037,7 +1037,8 @@ def test_video():
 
 def test_video_frames():
     """V2Source(video="frames") (train.py --video-all 1): every sample of a run with video carries the
-    current frame and the target frames as stored, never augmented, for the model side's encoder;
+    current frame and the target frames for the model side's encoder, augmented by the draw as the model's picture
+    is (video_augment False, before 25 December: as stored);
     the targets at future_seconds at the source's own rate (DROID's 5 Hz grid: rows +5 and +10, or +4
     and +8 for 0.8 and 1.6 s; Fractal at 3 Hz: +3 and +6, or +2 and +5); a target past the episode's
     end is a clamped copy with video_valid False, and past_end="drop" gives that sample no video; no
@@ -1054,7 +1055,7 @@ def test_video_frames():
     for (name, sec), rows in want.items():
         with redirect_stdout(io.StringIO()):
             fr = V2Frames(name, "train", root=root, options=opts(video_seconds=sec))
-        src = V2Source(fr, augment=Flip(), latents=object(), video="frames")
+        src = V2Source(fr, augment=Flip(), latents=object(), video="frames", video_augment=False)
         e = next(iter(fr.ep_start))
         i0, L = fr.ep_start[e], fr.ep_len[e]
         s = src.get(i0 + 1, draw=3)
@@ -1066,6 +1067,9 @@ def test_video_frames():
         for k, r in enumerate(rows):
             assert np.array_equal(s["video_frames"][1 + k], fr.image(i0 + 1 + r))
         np.testing.assert_allclose(s["future_seconds"], sec)
+        same = V2Source(fr, augment=Flip(), latents=object(), video="frames")
+        assert np.array_equal(same.get(i0 + 1, draw=3)["video_frames"], 255 - s["video_frames"])
+        assert np.array_equal(same.get(i0 + 1)["video_frames"], s["video_frames"])          # no draw: as stored
         late = src.get(i0 + L - rows[1] + (rows[1] - rows[0]) // 2)            # the first target inside, the second past
         assert late["video_valid"].tolist() == [True, False] and late["has_video"]
         assert np.array_equal(late["video_frames"][2], fr.image(i0 + L - 1))    # a clamped copy of the last frame

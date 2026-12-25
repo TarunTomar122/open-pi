@@ -64,6 +64,7 @@ HANDS_TASK_CAP = 48         # tokens of "Task: ..." for tracked human hands: bat
 WRIST_TAG = "Wrist camera:"
 WRIST_AUG_SEED = 1_000_003  # the wrist view's colour jitter: ImageAug(seed + this), a draw apart from the external one
 WRIST_STREAM = 67           # V2Samples' random stream for wrist dropout (61, 71, 73: the other per-sample streams)
+CLEAN_STREAM = 79           # the same for clean-latent dropout
 # Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
 CAPS = dict(memory=240, effort=12, think=160, subtask=48, motion=100)     # subtask 24 -> 48 on 24 Dec: human step texts run longer
 REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5)
@@ -100,7 +101,7 @@ def settings_from_args(a) -> dict | None:
 
 # The upgrades of 24 Dec (V2.md, section 5d) that change what a v2 sample or step trains. A missing
 # key is 0 (off), so older checkpoints and runs without the flags train exactly as before.
-UPGRADES_OLD = dict(instruction_dropout=0.0, action_negatives=0.0)
+UPGRADES_OLD = dict(instruction_dropout=0.0, action_negatives=0.0, clean_latent_dropout=0.0)
 NEG_STD = 0.5            # one standard deviation of a normalised action number (1st-99th percentile -> -1 ... 1)
 NEG_MIN = 0.25           # a perturbed chunk moves at least this far per valid step (root mean square), or is scaled up
 
@@ -950,6 +951,14 @@ class V2Samples(Dataset):
                 raw = dict(raw, has_wrist=False)
         rng = np.random.default_rng((self.seed, 9, i if draw is None else draw)) if self.train else None
         ex = v2_example(self.p, raw, self.s, rng)
+        p_clean = float(self.s.get("clean_latent_dropout", 0.0))
+        if self.train and p_clean > 0 and ex.get("has_clean") and np.any(ex["action_mask"]):
+            # clean-latent dropout, from its own stream: the actions do not see the current frame's latent. The video
+            # loss stays, so the frames are left unencoded only where no video target needs them.
+            if np.random.default_rng((self.seed, CLEAN_STREAM, i if draw is None else draw)).random() < p_clean:
+                ex["has_clean"] = False
+                if not ex["has_video"]:
+                    ex.pop("video_frames", None), ex.pop("video_stats", None)
         p_neg = float(self.s.get("action_negatives", 0.0))
         if self.train and p_neg > 0:
             # perturbed-action negatives (Trainer: v2.negatives): whether this sample brings one, and the
@@ -1120,7 +1129,13 @@ class BridgeV2Source:
 
     def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
                  source="demo", fps=5, value_step=VALUE_STEP_S, text=None, text_dropout=0.0, text_seed=0,
-                 real_failures=None, video_past_end="keep"):
+                 real_failures=None, video_past_end="keep", video="cache"):
+        # video (with latents given): "cache" gives the latents of the stage-3 cache (the stored frames; an episode
+        # outside it has none), "frames" the current frame and the targets as video_frames with the crop and jitter
+        # of `image`, for encode_video (v2_frames.build_mix, train.py --video-augment 1).
+        if video not in ("cache", "frames"):
+            raise ValueError(f"video={video!r}: use cache or frames")
+        self.video = video
         # outcomes: {episode: success} marks episodes as simulated practice runs (domain "sim", key
         # widowx/practice); real_failures: episodes that count as real failures (tests and smoke runs;
         # real failures otherwise come from SOAR and DROID through the v2 loader).
@@ -1243,7 +1258,14 @@ class BridgeV2Source:
                               key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}",
                               domain="sim" if ep in self.outcomes else "real", task=self.ep_task.get(ep, ""),
                               t_ref=self.t_ref.get(ep)))
-        if self.latents is not None:
+        if self.latents is not None and self.video == "frames":
+            fut = np.stack([self.image(i - j + int(k)) for k in s["future_frames"]])
+            if self.augment is not None:
+                fut = self.augment(fut, i if draw is None else draw)
+            valid = np.array([j + k <= L - 1 for k in f.future], bool)
+            out.update(video_frames=np.concatenate([image[None], fut]), video_valid=valid,
+                       has_video=bool(valid.all()) or self.video_past_end != "drop")
+        elif self.latents is not None:
             has = ep in self.latents
             out["latents"] = (self.latents.frames(ep, np.r_[j, s["future_frames"]]) if has else
                               np.zeros((1 + len(s["future_frames"]), 16, 32, 32), np.float16))
@@ -1797,9 +1819,9 @@ def _act_raw(raw, D, vla):
         if "latents" not in raw:
             raw.pop("has_video", None)
     elif "latents" not in raw and "video_frames" not in raw:
-        # the actions read the current frame's latent: this one picture, no target frame. A caller whose
-        # raw["image"] is cropped gives the whole frame as video_frames itself (training encodes the stored
-        # frame), and a robot with its own latent statistics its video_stats.
+        # the actions read the current frame's latent: this one picture, no target frame. For a run without
+        # --video-augment a caller whose raw["image"] is cropped gives the whole frame as video_frames itself
+        # (training encoded the stored frame), and a robot with its own latent statistics its video_stats.
         raw.update(video_frames=np.asarray(raw["image"])[None], has_video=False)
     raw.setdefault("actions", np.zeros((V.CHUNK, D), np.float32))      # not read: only fills the batch layout
     # with pad_mask the steps outside this are hidden from attention, as in training: give a robot
@@ -2344,8 +2366,110 @@ def _per_source_terms(vla, b, h, ctx, seed):
     return fast_sum, fast_n, (err * mask).sum(1), mask.sum(1)
 
 
+def source_batches(src, n, batch, seed=0) -> list[list[int]]:
+    """Index batches for source_report: about n fixed samples spread evenly over the sources of a mix (without their
+    reasoning views, which hold the same rows, and the value-only sources), each batch from one source, so that a
+    sample finds a partner of its own robot. A single source gives n of its own."""
+    sets = [(k, x) for k, x in enumerate(getattr(src, "sets", []))
+            if not src.names[k].endswith("+reason") and not getattr(x.f, "value_only", False)]
+    parts = [(len(src) + int(src.raw[k]), len(x)) for k, x in sets] or [(0, len(src))]
+    each, out = max(2, n // len(parts)), []
+    for j, (first, size) in enumerate(parts):         # past the pool an index names a row directly (V2Mix.locate)
+        pick = first + np.sort(np.random.default_rng((seed, 89, j)).choice(size, min(each, size), replace=False))
+        out += [x.tolist() for x in np.array_split(pick, -(-len(pick) // max(2, batch)))]
+    return out
+
+
+def same_robot(b, ok) -> list[int]:
+    """Per sample with ok, another ok sample of its source and robot tag: the next one of another episode, else the
+    next one; -1 without any."""
+    tag, ep, B_ = list(zip(b["source"], b["embodiment"])), b["v_epid"].tolist(), len(b["index"])
+    ok, out = [bool(x) for x in ok], []
+    for i in range(B_):
+        c = [j % B_ for j in range(i + 1, i + B_) if ok[i] and ok[j % B_] and tag[j % B_] == tag[i]]
+        out.append(next((j for j in c if ep[j] != ep[i] or ep[j] < 0), c[0] if c else -1))      # -1: human video
+    return out
+
+
 @torch.no_grad()
-def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None):
+def source_checks(vla, b, gen, steps=10) -> dict:
+    """What the video part does on a batch, name -> (sum, count) per sample.
+    moving_*: the video loss at noise 0.95 on the fifth of the target tokens that change most, all with the same video
+    noise. With the sample's true actions (true), pure noise at noise time 1 (noise) or the true actions of another
+    sample of its robot (swapped) to read; and the prediction made with the true actions held against other targets:
+    that other sample's frames (target_swapped) or noise (target_noise). true below swapped: the actions are used;
+    true below target_swapped: the prediction is of this scene.
+    mae_clean_*: the mean absolute error of the sampled actions (normalised units, valid steps) with the current
+    frame's own clean latent (real), that of another sample of its robot (swapped) or none (hidden)."""
+    b = encode_video(b, vla.latent_encoder, (vla.video.lat_mean, vla.video.lat_std)) if vla.latent_encoder is not None else b
+    dev, Bn, out = b["actions"].device, len(b["index"]), {}
+    _, img = image_tokens(vla, b, False)
+    emb = lm_inputs(vla, b, img, torch.zeros(Bn) if vla.v2.quality is not None else None)
+    _, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
+    ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
+    acts = b["action_mask"].any(1)
+    f = lambda x: x.float().cpu()
+
+    p = torch.tensor(same_robot(b, b["has_video"]), device=dev)
+    if bool((p >= 0).any()):
+        q = p.clamp(min=0)
+        vd = vla.video_draws(b, gen, tau_t=torch.full((Bn,), 0.95, device=dev))
+        noise, other = (torch.randn(x.shape, generator=gen).to(dev) for x in (b["actions"], vd["x"]))
+        change = (vd["x"] - vla.video.normalise(b["latents"])[:, :1]).pow(2)
+        change = V.patchify(change).mean(-1)
+        w = V.VLA.video_token_weight(vd)
+        w = torch.ones_like(change) if w is None else w
+        change = change.masked_fill(w == 0, -1.0)     # a target past the episode's end is no moving token
+        w = w * (change >= change.quantile(0.8, dim=1, keepdim=True)) * (p >= 0)[:, None]
+        zero, keys = torch.zeros(Bn, device=dev), b.get("action_valid")
+        for name, x, ta, ak in (("true", b["actions"], zero, keys), ("noise", noise, zero + 1, keys),
+                                ("swapped", b["actions"][q], zero, None if keys is None else keys[q])):
+            _, extra = vla.expert(ctx, V.mask_dims(x, b), ta, b["state"], b["act_pos"], vla.lm.rope,
+                                  video=vla.video_inputs(b, vd, ta), act_keys=ak)
+            pred = vla.video.video_out(vla.video_target_rows(extra["video_h"], vd)).float()
+            err = lambda x0: ((pred - V.patchify(vd["noise"] - x0)).pow(2).mean(-1) * w).sum(1)
+            if name == "true":
+                out.update(moving_true=(f(err(vd["x"])), f(w.sum(1))), moving_target_swapped=(f(err(vd["x"][q])), f(w.sum(1))),
+                           moving_target_noise=(f(err(other)), f(w.sum(1))))
+            else:                                     # human video without actions has none to swap
+                out["moving_" + name] = f(err(vd["x"]) * acts), f(w.sum(1) * acts)
+
+    if vla.clean_route():
+        p = torch.tensor(same_robot(b, vla.clean_ok(b) & acts), device=dev)
+        if bool((p >= 0).any()):
+            nz = torch.randn(b["actions"].shape, generator=gen).to(dev)
+            m = b["action_mask"].float() * (p >= 0)[:, None]
+            swapped = b["latents"].clone()
+            swapped[:, 0] = b["latents"][p.clamp(min=0), 0]
+            for name, bb in (("real", b), ("swapped", dict(b, latents=swapped)),
+                             ("hidden", dict(b, has_clean=torch.zeros_like(vla.clean_ok(b))))):
+                x = V.S1.sample_actions(V._Velocity(vla, bb), ctx, nz, steps=steps).float()
+                out["mae_clean_" + name] = f((V.dim_mean((x - b["actions"]).abs(), b) * m).sum(1)), f(m.sum(1))
+    return out
+
+
+def source_report(vla, loader, device, amp, steps=10) -> tuple[dict, dict]:
+    """source_checks over a loader of source_batches, with fixed draws: ({source: numbers}, {robot tag: numbers}),
+    each with check_samples, the samples it saw."""
+    per: tuple[dict, dict] = ({}, {})
+    for bi, b in enumerate(loader):
+        b = B.to_device(b, device)
+        with amp:
+            got = source_checks(vla, b, torch.Generator().manual_seed(30_000 + bi), steps)
+        for i, names in enumerate(zip(b["source"], b["embodiment"])):
+            for tot, nm in zip(per, names):
+                t = tot.setdefault(nm, {"check_samples": 0})
+                t["check_samples"] += 1
+                for k, (x, n) in got.items():
+                    a = t.setdefault(k, [0.0, 0.0])
+                    a[0], a[1] = a[0] + float(x[i]), a[1] + float(n[i])
+    return tuple({nm: {k: x if k == "check_samples" else round(x[0] / x[1], 5) if x[1] else None for k, x in t.items()}
+                  for nm, t in sorted(tot.items())} for tot in per)
+
+
+@torch.no_grad()
+def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None,
+             source_loader=None):
     """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
     chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
     value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
@@ -2353,7 +2477,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     name, else the robot tag), with its sample count; its flow uses its own noise draws. chunk_rel is
     chunk_mse over zero_action_mse (1: no better than not moving). per_robot: the same by robot tag. With the
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
-    off and swapped, and the instruction swapped."""
+    off and swapped, and the instruction swapped. source_loader (a run with video): source_report's numbers join
+    per_source and per_robot."""
     vla.eval()
     acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
     raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
@@ -2432,6 +2557,10 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                          chunk_rel=r5(p["mse"], p["base"]), value=r5(p["value"], p["value_n"]))
                 for nm, p in sorted(tot.items())}
     out["per_source"], out["per_robot"] = split(0), split(1)
+    if source_loader is not None:
+        for part, got in zip((out["per_source"], out["per_robot"]), source_report(vla, source_loader, device, amp, sample_steps)):
+            for nm, x in got.items():
+                part.setdefault(nm, dict(samples=0)).update(x)
     if acc["reason_n"]:
         out.update(reason=acc["reason"] / acc["reason_n"], reason_acc=acc["reason_ok"] / acc["reason_n"])
     if acc["value_n"]:

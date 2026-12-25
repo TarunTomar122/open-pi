@@ -947,13 +947,18 @@ def parse_args(argv=None):
     vg.add_argument("--no-expert-checkpointing", action="store_true",
                     help="with --video: keep the action expert's activations instead of recomputing them")
     vg.add_argument("--latent-stats-frames", type=int, default=4096, help="frames for the per-channel latent statistics")
-    vg.add_argument("--val-video-samples", type=int, default=1024, help="held-out frames with latents for the video checks")
+    vg.add_argument("--val-video-samples", type=int, default=1024,
+                    help="held-out frames with latents for the video checks (a v2 loader: shared evenly by its sources)")
     vg.add_argument("--video-debug-from", default=None,
                     help="a short debug run: start every non-video part from this stage-2b checkpoint (not the comparison run)")
     vg.add_argument("--video-all", type=int, default=None,
                     help="run v2 with a v2 loader: 1 = every robot source gets video targets, Bridge's from the latent "
                          "cache, the others' as frames encoded by the frozen Wan VAE on each GPU in the step (V2.md, "
                          "section 5c); 0 = Bridge only (default 1 with --recipe v2, else 0)")
+    vg.add_argument("--video-augment", type=int, default=None, choices=[0, 1],
+                    help="with --video-all 1 and a v2 loader: 1 = the clean video frame and the targets get the crop and jitter "
+                         "of the picture the model sees, and Bridge comes as frames too; 0 = the stored frames, Bridge from the "
+                         "latent cache (before 25 Dec; default 1 with --recipe v2, else 0)")
     vg.add_argument("--video-encoder", default="auto", choices=["auto", "wan", "tiny"],
                     help="the encoder of those frames: wan (P8's; weights from p8_latents.py --fetch) or a tiny fixed "
                          "stand-in; auto = tiny with --smoke, else wan")
@@ -1024,6 +1029,9 @@ def parse_args(argv=None):
     wg.add_argument("--action-latent", type=int, default=None, choices=[0, 1],
                     help="1: the action tokens read the clean latent of the current frame, never a noisy or future one "
                          "(V2.md, section 5g; default 1 with --recipe v2 and video on every robot, else 0)")
+    wg.add_argument("--clean-latent-dropout", type=float, default=None,
+                    help="share of the samples with an action loss whose actions do not see that latent, by the draw number "
+                         "(default 0.15 with --recipe v2 and --action-latent 1, else 0)")
     wg.add_argument("--video-clean-actions", type=float, default=None,
                     help="share of video samples whose video tokens read the true actions instead of the noisy ones "
                          "(default 0.5 with --action-latent 1, else 0)")
@@ -1168,12 +1176,21 @@ def parse_args(argv=None):
         a.video = True
     # The clean current-frame latent as an input of the actions (V2.md, section 5g): it needs the video
     # parts' clean tokens, and a latent for every robot, as the policy server gives it one.
+    coupled = bool(a.video and a.video_all) and a.v2_data != "bridge"
+    if a.video_augment and not coupled:
+        ap.error("--video-augment 1 needs --video, --video-all 1 and a v2 loader")
+    if a.video_augment is None:
+        a.video_augment = int(a.recipe == "v2" and coupled)
     can = (bool(a.video) and not a.no_video_context and a.stage == "2b" and v2_settings(a) is not None and (a.v2_data == "bridge" or bool(a.video_all)))
     if a.action_latent is None:
         a.action_latent = int(a.recipe == "v2" and can)
     if a.action_latent and not can:
         ap.error("--action-latent 1 needs a run-v2 stage 2b with --video, its clean current-frame tokens (no "
                  "--no-video-context) and, with a v2 loader, --video-all 1")
+    if a.clean_latent_dropout is None:
+        a.clean_latent_dropout = 0.15 if a.recipe == "v2" and a.action_latent else 0.0
+    if not 0.0 <= a.clean_latent_dropout < 1.0 or (a.clean_latent_dropout and not a.action_latent):
+        ap.error("--clean-latent-dropout must be in [0, 1), and above 0 only with --action-latent 1")
     for k in ("video_clean_actions", "video_blind_text"):
         if getattr(a, k) is None:
             setattr(a, k, 0.5 if a.action_latent else 0.0)
@@ -1462,7 +1479,8 @@ def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text", "state_clip", "action_clip", "turn_boost"):
+              "video_clean_actions", "video_blind_text", "state_clip", "action_clip", "turn_boost", "video_augment",
+              "clean_latent_dropout"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
@@ -1472,7 +1490,7 @@ def check_resume_args(a, was_args):
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
                                "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0, "action_clip": 1.0,
-                               "turn_boost": 1.0}.get(k, getattr(a, k)))
+                               "turn_boost": 1.0, "video_augment": 0, "clean_latent_dropout": 0.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
@@ -1741,7 +1759,7 @@ def train(a, dist):
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
     swap = None
     video_val_loader = None
-    v2_val_raws, v2_view_raws = [], None
+    v2_val_raws, v2_view_raws, v2_source_loader = [], None, None
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
@@ -1821,6 +1839,10 @@ def train(a, dist):
         val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
         val_loader = DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), val_idx),
                                 batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
+        if a.video:      # the video checks per source (v2.source_checks)
+            v2_source_loader = DataLoader(W.V2Samples(vsrc, prompter, v2s, train=False), collate_fn=W.collate, num_workers=workers,
+                                          batch_sampler=W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4),
+                                          worker_init_fn=stay_through_a_stop)
         v2_val_raws = [W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
         if a.wrist:
             # the view checks (v2.view_report): the copycat samples plus up to 32 held-out samples with a
@@ -1843,11 +1865,13 @@ def train(a, dist):
         train_frames = getattr(src, "f", tf_)
         if venc is not None:
             on = [n for n, s_ in zip(getattr(src, "names", []), getattr(src, "sets", [])) if getattr(s_, "video", "") == "frames"]
-            own = settle_latent_stats(a, src, vsrc, on, VE.encoder_id(venc), was_args) if a.latent_stats == "per_source" else {}
-            print(f"video targets: Bridge from the latent cache; {', '.join(on) or 'no other source'} as frames, encoded in "
+            # Bridge as frames keeps the training statistics: they are of its own latents by the same encoder
+            own = settle_latent_stats(a, src, vsrc, [n for n in on if n != "bridge"], VE.encoder_id(venc), was_args) if a.latent_stats == "per_source" else {}
+            print(f"video targets: {'' if 'bridge' in on else 'Bridge from the latent cache; '}{', '.join(on) or 'no other source'} "
+                  + ("cropped and jittered like the model's picture, " if a.video_augment and aug else "") + "as frames, encoded in "
                   f"each step by {venc.describe()}, outside the model (no gradient, no optimiser state, not sharded); "
                   + ("normalised with the training statistics, as Bridge's" if not own else
-                     f"normalised with each source's own statistics ({', '.join(sorted(own))}; Bridge with the cache's)"),
+                     f"normalised with each source's own statistics ({', '.join(sorted(own))}; Bridge with the training statistics)"),
                   flush=True)
             if a.latent_check_frames > 0 and on and dist.main:
                 sets = {n: s_ for n, s_ in zip(src.names, src.sets) if n in on}
@@ -2033,8 +2057,11 @@ def train(a, dist):
         t1 = time.time()
         if v2t is not None:
             import v2 as W
+            spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
-                             view_raws=v2_view_raws)
+                             view_raws=v2_view_raws, source_loader=v2_source_loader)
+            if venc is not None:
+                venc.frames, venc.seconds = spent
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
