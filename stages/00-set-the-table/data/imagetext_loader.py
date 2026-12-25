@@ -35,6 +35,7 @@ import pyarrow.parquet as pq
 from PIL import Image
 
 from common import Paths
+from fd_lru import lru_open
 
 # ---------- The image-text mixes (decisions.md, section 8) ----------
 # A bucket picks records by group (imagetext.py: A Bridge grounding, B Visual Genome, C spatial,
@@ -145,10 +146,7 @@ class TarReader:
     def read(self, rel_path: str, offset: int, size: int) -> bytes:
         if self._pid != os.getpid():
             self._fds, self._pid = {}, os.getpid()
-        fd = self._fds.get(rel_path)
-        if fd is None:
-            fd = self._fds[rel_path] = os.open(self.root / rel_path, os.O_RDONLY)
-        data = os.pread(fd, size, offset)
+        data = os.pread(lru_open(self._fds, rel_path, self.root / rel_path), size, offset)
         if len(data) != size:
             raise IOError(f"short read in {rel_path} at {offset}: {len(data)} of {size} bytes")
         return data

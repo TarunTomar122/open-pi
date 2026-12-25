@@ -54,6 +54,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -1548,6 +1549,55 @@ def test_frame_importance_ends():
     # a short episode still has rows to keep: at most half of it is its end
     ep = np.repeat([0, 1], [6, 40])
     assert FI.tail_rows(ep, 8).sum() == 3 + 8
+
+
+def test_open_files_bounded():
+    """A reader of many shards keeps at most fd_lru.MAX_FDS of them open (the v2 stores, Bridge's frames, the image-text
+    tars, the latent cache's memory maps), closes the ones it drops, and reads the same bytes; the start-up check raises
+    the soft limit and warns when it stays low."""
+    import resource
+    from types import SimpleNamespace
+    import v2_frames as F          # puts the Bridge readers' folder on the path
+    import fd_lru
+    import imagetext_loader as IL
+    import latents as LA
+    import loader as BL
+    is_open = lambda: len(os.listdir("/dev/fd"))
+    n = 3 * fd_lru.MAX_FDS
+    tmp = Path(tempfile.mkdtemp(prefix="opi-fds-"))
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        for k in range(n):
+            (tmp / f"shard-{k:04d}.tar").write_bytes(f"{k:08d}".encode())
+        (tmp / "datasets" / "bridge_latents" / "shards").mkdir(parents=True)
+        for k in range(n):
+            np.save(tmp / "datasets" / "bridge_latents" / "shards" / f"shard-{k:03d}.npy", np.full((2, 4), k, np.float16))
+        name = lambda k: f"shard-{k:04d}.tar"
+        cache = LA.LatentCache.__new__(LA.LatentCache)
+        cache.paths, cache._maps, cache._pid = SimpleNamespace(root=tmp), {}, None
+        tars = lambda st, key=lambda k: k: lambda k: int(st.read(key(k), 0, 8))
+        readers = {"v2 store": tars(F.ShardStore(tmp)), "bridge": tars(BL.FrameStore(SimpleNamespace(chunk_tar=lambda k: tmp / name(k)))),
+                   "image-text": tars(IL.TarReader(tmp), name), "latents": lambda k: int(cache._shard(k)[1, 0])}
+        order = [*range(n), *np.random.default_rng(0).integers(0, n, 500).tolist()]
+        for what, read in readers.items():
+            before = is_open()
+            assert all(read(k) == k for k in order), what
+            grown = is_open() - before
+            assert grown <= fd_lru.MAX_FDS + 2, (what, grown)
+        fds: dict = {}                                       # the least recently used goes first, and is closed
+        a, b = (fd_lru.lru_open(fds, k, tmp / name(k), limit=2) for k in (0, 1))
+        assert fd_lru.lru_open(fds, 0, tmp / name(0), limit=2) == a
+        fd_lru.lru_open(fds, 2, tmp / name(2), limit=2)
+        assert list(fds) == [0, 2]
+        hard = limits[1]
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
+        line = fd_lru.raise_nofile()
+        assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 1024 and "was 1,024" in line and "WARNING" not in line, line
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
+        assert "WARNING" in fd_lru.raise_nofile(want=1024)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_every_row_has_a_slot():

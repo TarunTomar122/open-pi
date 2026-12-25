@@ -1274,6 +1274,10 @@ def main(argv=None):
         return
     MG.relaunch(a.gpus, Path(__file__).resolve(), sys.argv[1:] if argv is None else argv)
     dist = MG.Dist()
+    from fd_lru import raise_nofile
+    files = raise_nofile()              # before the data workers start: they inherit it
+    if dist.main:
+        print(files, flush=True)
     try:
         train(a, dist)
     finally:

@@ -111,8 +111,10 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.append(str(HERE.parent / "00-set-the-table" / "data"))
 import hand_pose as H  # noqa: E402
 from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
+from fd_lru import lru_open  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
@@ -315,7 +317,7 @@ class EmptySplit(ValueError):
 
 class ShardStore:
     """Reads JPEG bytes out of the shard tar files with one pread each; handles are opened lazily
-    and per process, so the object is safe in DataLoader workers."""
+    and per process (fd_lru: at most 128 at a time), so the object is safe in DataLoader workers."""
 
     def __init__(self, folder: Path):
         self.folder = Path(folder)
@@ -324,10 +326,7 @@ class ShardStore:
     def read(self, shard: int, offset: int, size: int) -> bytes:
         if self._pid != os.getpid():
             self._fds, self._pid = {}, os.getpid()
-        fd = self._fds.get(shard)
-        if fd is None:
-            fd = self._fds[shard] = os.open(self.folder / f"shard-{shard:04d}.tar", os.O_RDONLY)
-        data = os.pread(fd, size, offset)
+        data = os.pread(lru_open(self._fds, shard, self.folder / f"shard-{shard:04d}.tar"), size, offset)
         if len(data) != size:
             raise IOError(f"short read in shard {shard} at {offset}: {len(data)} of {size} bytes")
         return data
