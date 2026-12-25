@@ -1027,6 +1027,9 @@ def parse_args(argv=None):
     wg.add_argument("--action-latent", type=int, default=None, choices=[0, 1],
                     help="1: the action tokens read the clean latent of the current frame, never a noisy or future one "
                          "(V2.md, section 5g; default 1 with --recipe v2 and video on every robot, else 0)")
+    wg.add_argument("--clean-latent-dropout", type=float, default=None,
+                    help="share of the samples with an action loss whose actions do not see that latent, by the draw number "
+                         "(default 0.15 with --recipe v2 and --action-latent 1, else 0)")
     wg.add_argument("--video-clean-actions", type=float, default=None,
                     help="share of video samples whose video tokens read the true actions instead of the noisy ones "
                          "(default 0.5 with --action-latent 1, else 0)")
@@ -1176,6 +1179,10 @@ def parse_args(argv=None):
     if a.action_latent and not can:
         ap.error("--action-latent 1 needs a run-v2 stage 2b with --video, its clean current-frame tokens (no "
                  "--no-video-context) and, with a v2 loader, --video-all 1")
+    if a.clean_latent_dropout is None:
+        a.clean_latent_dropout = 0.15 if a.recipe == "v2" and a.action_latent else 0.0
+    if not 0.0 <= a.clean_latent_dropout < 1.0 or (a.clean_latent_dropout and not a.action_latent):
+        ap.error("--clean-latent-dropout must be in [0, 1), and above 0 only with --action-latent 1")
     for k in ("video_clean_actions", "video_blind_text"):
         if getattr(a, k) is None:
             setattr(a, k, 0.5 if a.action_latent else 0.0)
@@ -1442,7 +1449,8 @@ def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text", "state_clip", "turn_boost", "video_augment"):
+              "video_clean_actions", "video_blind_text", "state_clip", "turn_boost", "video_augment",
+              "clean_latent_dropout"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
@@ -1452,7 +1460,7 @@ def check_resume_args(a, was_args):
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
                                "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0,
-                               "turn_boost": 1.0, "video_augment": 0}.get(k, getattr(a, k)))
+                               "turn_boost": 1.0, "video_augment": 0, "clean_latent_dropout": 0.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())

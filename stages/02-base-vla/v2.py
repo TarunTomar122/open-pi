@@ -64,6 +64,7 @@ HANDS_TASK_CAP = 48         # tokens of "Task: ..." for tracked human hands: bat
 WRIST_TAG = "Wrist camera:"
 WRIST_AUG_SEED = 1_000_003  # the wrist view's colour jitter: ImageAug(seed + this), a draw apart from the external one
 WRIST_STREAM = 67           # V2Samples' random stream for wrist dropout (61, 71, 73: the other per-sample streams)
+CLEAN_STREAM = 79           # the same for clean-latent dropout
 # Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
 CAPS = dict(memory=240, effort=12, think=160, subtask=48, motion=100)     # subtask 24 -> 48 on 24 Dec: human step texts run longer
 REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5)
@@ -100,7 +101,7 @@ def settings_from_args(a) -> dict | None:
 
 # The upgrades of 24 Dec (V2.md, section 5d) that change what a v2 sample or step trains. A missing
 # key is 0 (off), so older checkpoints and runs without the flags train exactly as before.
-UPGRADES_OLD = dict(instruction_dropout=0.0, action_negatives=0.0)
+UPGRADES_OLD = dict(instruction_dropout=0.0, action_negatives=0.0, clean_latent_dropout=0.0)
 NEG_STD = 0.5            # one standard deviation of a normalised action number (1st-99th percentile -> -1 ... 1)
 NEG_MIN = 0.25           # a perturbed chunk moves at least this far per valid step (root mean square), or is scaled up
 
@@ -950,6 +951,14 @@ class V2Samples(Dataset):
                 raw = dict(raw, has_wrist=False)
         rng = np.random.default_rng((self.seed, 9, i if draw is None else draw)) if self.train else None
         ex = v2_example(self.p, raw, self.s, rng)
+        p_clean = float(self.s.get("clean_latent_dropout", 0.0))
+        if self.train and p_clean > 0 and ex.get("has_clean") and np.any(ex["action_mask"]):
+            # clean-latent dropout, from its own stream: the actions do not see the current frame's latent. The video
+            # loss stays, so the frames are left unencoded only where no video target needs them.
+            if np.random.default_rng((self.seed, CLEAN_STREAM, i if draw is None else draw)).random() < p_clean:
+                ex["has_clean"] = False
+                if not ex["has_video"]:
+                    ex.pop("video_frames", None), ex.pop("video_stats", None)
         p_neg = float(self.s.get("action_negatives", 0.0))
         if self.train and p_neg > 0:
             # perturbed-action negatives (Trainer: v2.negatives): whether this sample brings one, and the

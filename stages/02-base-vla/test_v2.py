@@ -55,7 +55,7 @@ Tests:
                   video for negatives; the encoder is no part of the model; train.py with the v2 loader
                   trains, logs the encoder, and resumes bit for bit
   video, 25 Dec   the clean video frame and the targets get the crop and jitter of the model's picture, Bridge
-                  as frames too
+                  as frames too; clean-latent dropout by the draw number
   upgrades        (24 Dec, V2.md 5d) the value expert's own clip; the expert width under --recipe v2;
                   instruction dropout (demonstrations only, nothing else changes); perturbed-action
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
@@ -1515,6 +1515,68 @@ def test_video_same_view():
     T.check_resume_args(a, dict(vars(a)))
     _refused(lambda: T.check_resume_args(a, {n: x for n, x in vars(a).items() if n != "video_augment"}), "video_augment")
     return dict(frames=seen, bridge_val_hidden_before=round(float(hidden), 3), bridge_val_hidden=0.0)
+
+
+def test_clean_latent_dropout():
+    """--clean-latent-dropout: on that share of the samples with an action loss the actions do not see the current
+    frame's latent, chosen by the draw number (a resumed run hides the same ones), and nothing else of the sample
+    changes. The video loss keeps its frames; a sample without a video target has none encoded. Never in validation, nor
+    on samples without an action loss. The hidden latent moves no action."""
+    p, s = prompter(), dict(S_LAT, clean_latent_dropout=0.15)
+    assert W.settings_from_args(dict(history=5, clean_latent_dropout=0.15))["clean_latent_dropout"] == 0.15
+    assert W.settings_from_args(dict(history=5))["clean_latent_dropout"] == 0.0
+    r = {k: v for k, v in latent_rows()[0].items() if k not in ("latents", "has_clean")}
+    small = np.random.default_rng(0).integers(0, 256, (3, 256, 256, 3), dtype=np.uint8)
+    r.update(video_frames=small, has_video=True)
+    kinds = [r, dict(r, has_video=False), dict(r, action_mask=np.zeros(V.CHUNK, bool))]      # the last: human video
+
+    class Src:
+        def __len__(self):
+            return len(kinds)
+
+        def get(self, i, draw=None):
+            return dict(kinds[i])
+    new, off = W.V2Samples(Src(), p, s, seed=3), W.V2Samples(Src(), p, dict(s, clean_latent_dropout=0.0), seed=3)
+    n = 1500
+    hid = np.array([not new[(k % 2, k)]["has_clean"] for k in range(n)])
+    again = W.V2Samples(Src(), p, s, seed=3)
+    late = range(n // 2, n // 2 + 200)                                      # as after a resume
+    assert [not again[(k % 2, k)]["has_clean"] for k in late] == hid[late.start:late.stop].tolist()
+    assert abs(hid.mean() - 0.15) < 4 * np.sqrt(0.15 * 0.85 / n), hid.mean()
+    for k in [*np.flatnonzero(hid)[:6].tolist(), *np.flatnonzero(~hid)[:4].tolist()]:
+        a, b = new[(k % 2, k)], off[(k % 2, k)]
+        gone = {"video_frames"} if hid[k] and k % 2 else set()
+        assert b["has_clean"] and set(b) - set(a) == gone and set(a) <= set(b), (k, set(a) ^ set(b))
+        for x in set(a) - {"has_clean"}:
+            assert np.array_equal(np.asarray(a[x]), np.asarray(b[x])), x
+    k = int(np.flatnonzero(hid)[0])
+    assert all(new[(2, int(j))]["has_clean"] for j in np.flatnonzero(hid)[:20])
+    ev = W.V2Samples(Src(), p, s, seed=3, train=False)
+    assert all(ev[(0, int(j))]["has_clean"] for j in np.flatnonzero(hid)[:20])
+    # train.py's setting
+    import train as T
+    v2 = ["--stage", "2b", "--init", "none", "--recipe", "v2"]
+    assert [T.parse_args(x).clean_latent_dropout for x in (v2, v2 + ["--no-video"], v2[:4], v2 + ["--clean-latent-dropout", "0"])] == \
+        [0.15, 0.0, 0.0, 0.0]
+    _refused(lambda: T.parse_args(v2 + ["--action-latent", "0", "--clean-latent-dropout", "0.1"]), "--action-latent 1")
+    a = T.parse_args(v2)
+    T.check_resume_args(a, dict(vars(a)))
+    _refused(lambda: T.check_resume_args(a, {n: x for n, x in vars(a).items() if n != "clean_latent_dropout"}), "clean_latent_dropout")
+    # through the model: the hidden latent moves no action, the video loss still counts every token
+    import video_encoder as VE
+    m, ks = latent_model(), [int(np.flatnonzero(hid)[0]), int(np.flatnonzero(~hid)[0])]
+    b = W.encode_video(W.collate([new[(0, k)] for k in ks]), VE.VideoEncoder("tiny", "cpu"))
+    if not (hid[ks[0]] and not hid[ks[1]]):
+        raise AssertionError(ks)
+    with torch.no_grad():
+        ctx, _ = _ctx(m, b)
+        x, t = torch.randn(b["actions"].shape, generator=torch.Generator().manual_seed(1)), torch.tensor([0.5, 0.5])
+        v = [m.action_velocity(ctx, x, t, dict(b, latents=z)) for z in (b["latents"], b["latents"] + 1)]
+        o = W.Trainer(m, s).robot_loss(b, torch.Generator().manual_seed(1), step=0, video_gen=torch.Generator().manual_seed(3))
+    assert b["has_clean"].tolist() == [False, True]
+    assert torch.equal(v[0][0], v[1][0]) and not torch.equal(v[0][1], v[1][1])
+    assert o["video_n"] == V.video_tokens(b) > 0
+    return dict(share=float(hid.mean()))
 
 
 def _v2_loader_run(extra, run_id, gpus=1, **more_env):
@@ -4460,7 +4522,8 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_video_same_view, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_video_same_view,
+         test_clean_latent_dropout, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_resume_changes_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
