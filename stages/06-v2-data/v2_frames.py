@@ -598,7 +598,7 @@ class V2Frames:
         # soar and the paired sources: no policy or video target at all
         self.value_only = value_only(source, self.info)
         self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, <x>_paired
-        if source == "soar" and self.domain != SOURCES[source].domain:
+        if self.domain != SOURCES[source].domain:      # a store packed before its source had a domain of its own
             print(f"{source} ({split}): WARNING its info.json says domain {self.domain}; {SOURCES[source].domain} is used "
                   "(correct the store's meta/info.json)", flush=True)
             self.domain = SOURCES[source].domain

@@ -62,7 +62,7 @@ Flow, FAST and video fall on every source that has them. The value loss falls on
 
 ## To look at before the launch
 
-1. **ArmnetBench's successes get a worse value loss** (10.5 to 11.4, then 11.1) while its failures fall from 10.0 to 8.5. It is the only source that rises. Its failures have twice its share of the draws, and the outcome weights add to that, so the judge may be learning "ArmnetBench means failure". Not investigated.
+1. **ArmnetBench's successes get a worse value loss** (10.5 to 11.4, then 11.1) while its failures fall from 10.0 to 8.5. It is the only source that rises. Its failures have twice its share of the draws, and the outcome weights add to that, so the judge may be learning "ArmnetBench means failure". **Cause found on 25 December, after this run:** the outcome weights put 94% of ArmnetBench's value weight on its failures. Both sources now share the balance domain `armnetbench_paired` (about 53%, on simulated draws); no training run has tested it yet.
 2. **A slow patch every 180 seconds**: 2 to 5 steps lose about 6 s together, about 4% of the time. The container's CPU use drops then, no process of ours takes over, and our code has no such timer, so the Modal machine is the likely cause; that is not proven. Check for it on the training machine.
 3. **Not covered**: validation (`--val-every 0`), a resume on the 8 GPUs with this code (it passed on 2 small GPUs with the tiny model), pretrained weights, and anything past 3,800 steps.
 

@@ -18,7 +18,8 @@ Run from the repo root:
                  short, spike, label, duplicate across community sources), with 2 worker processes;
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
                  told to, and with trims serves the trimmed episode numbered from 0
-  soar domain    SOAR is the value domain "soar_paired", also from a store packed before that
+  soar domain    SOAR is the value domain "soar_paired", also from a store packed before that; ArmnetBench's wins
+                 and failures share "armnetbench_paired" in the same way
   paraphrases    Fractal and BC-Z: 30% of training draws show a paraphrase, the value task stays
   roboarena done the 44 rollouts called failures whose task was done never load
   reason rows    reasoning text stays on its own picture with trims, idle chunks and half-weight sets; the
@@ -1163,7 +1164,8 @@ def test_soar_domain():
     loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""
     from v2_frames import V2Frames, V2Source
     assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real" and s.kind != "paired"} == {
-        "soar": "soar_paired", "sim_practice": "sim"}             # the paired sources: test_paired.py
+        "soar": "soar_paired", "sim_practice": "sim", "armnetbench": "armnetbench_paired",
+        "armnetbench_fail": "armnetbench_paired"}                 # the paired sources: test_paired.py
     assert "domain=src.domain" in (HERE / "pack_v2.py").read_text()
     tmp = Path(tempfile.mkdtemp(prefix="opi-soar-"))
     make_store(tmp, "soar", [eef_episode(30, robot="widowx", fps=5.0, step=1, success=k % 2 == 0) for k in range(4)])
@@ -1176,6 +1178,19 @@ def test_soar_domain():
             s = V2Source(V2Frames("soar", "train", root=tmp, options=opts())).get(0)
         assert s["value"]["domain"] == "soar_paired" and s["value"]["key"] == "widowx/soar"
         assert ("info.json says domain real" in buf.getvalue()) == (domain == "real")
+    # ArmnetBench's two stores were packed as "real": both load as the one shared domain, under one value key
+    tmp = Path(tempfile.mkdtemp(prefix="opi-armdom-"))
+    for name, ok in (("armnetbench", True), ("armnetbench_fail", False)):
+        s = np.c_[np.cumsum(np.ones((60, 6)), 0), np.r_[np.full(30, 30.0), np.full(30, 2.0)]]
+        make_store(tmp, name, [episode(60, s + k, np.r_[s[1:], s[-1:]] + k, robot="so101", success=ok) for k in range(4)])
+        p = tmp / name / "meta" / "info.json"
+        info = dict(json.load(open(p)), domain="real")
+        json.dump(info, open(p, "w"))
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        v = {n: V2Source(V2Frames(n, "train", root=tmp, options=opts())).get(0)["value"] for n in ("armnetbench", "armnetbench_fail")}
+    assert {x["domain"] for x in v.values()} == {"armnetbench_paired"} and len({x["key"] for x in v.values()}) == 1
+    assert [v[n]["success"] for n in v] == [True, False] and buf.getvalue().count("info.json says domain real") == 2
 
 
 def test_paraphrases():

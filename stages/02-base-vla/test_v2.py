@@ -992,7 +992,7 @@ def test_soar_paired_balance():
 
 
 def test_paired_domains_balance():
-    """The approved value pool with all four paired sources in one mix, on the mix's own draws (the draws with a
+    """The approved value pool with all the paired domains in one mix, on the mix's own draws (the draws with a
     value target): each paired domain gets half its weight for its failures and half for its wins, whatever the
     filters left of them, while the real failures keep their 40%, and no domain changes another's share. The
     names are the ones the data sources write."""
@@ -1000,14 +1000,14 @@ def test_paired_domains_balance():
     from sources import SOURCES
     assert {s.domain for s in SOURCES.values()} == {"real", "sim", *W.PAIRED_DOMAINS}
     wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)       # of the draws
-    p = dict(demo=78, droid_fail=4, soar=3.5, roboarena_paired=1.5, robocolosseum_franka=1, robocolosseum_yam=1, armnetbench_fail=1)
+    p = dict(demo=78, droid_fail=4, soar=3.5, roboarena_paired=1.5, robocolosseum_franka=1, robocolosseum_yam=1, armnetbench=0.5, armnetbench_fail=1)
     n = sum(p.values())
     rng, bal = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5)
     tot = {}
     for step in range(2500):
         src = rng.choice(list(p), 256, p=[v / n for v in p.values()])
-        succ = [s == "demo" or (s in wins and rng.random() < wins[s]) for s in src]
-        dom = [SOURCES[s].domain if s in wins else "real" for s in src]
+        succ = [s in ("demo", "armnetbench") or (s in wins and rng.random() < wins[s]) for s in src]
+        dom = [SOURCES[s].domain if s in SOURCES else "real" for s in src]
         bal.update(dom, succ, [True] * 256)
         w = bal.weights(dom, succ, [True] * 256)
         assert abs(w.mean() - 1) < 1e-5
@@ -1029,6 +1029,44 @@ def test_paired_domains_balance():
                                  np.repeat(W.PAIRED_DOMAINS, 40), np.repeat([f"x/{q}" for q in W.PAIRED_DOMAINS], 40), np.repeat(np.arange(2 * k), 20))
     assert all(d[f"{q}_auroc"] > 0.9 and d[f"{q}_fail_share"] == 0.5 for q in W.PAIRED_DOMAINS), d
     return {q: round(x, 3) for q, x in share.items()}
+
+
+def test_armnetbench_balance():
+    """ArmnetBench's wins (demonstrations) and failures (value only) on the launch mix's own draws, in micro-batches of
+    16 TD pairs on 8 ranks, with instruction dropout taking a tenth of the demonstrations out of the value loss: in their
+    shared domain the failures carry about half of its value weight; as "real" they carried over 90%, which teaches V
+    that this booth means failure. The two draws' shares come from the mix, the domains from sources.py."""
+    sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from sources import SOURCES
+    from v2_frames import DEFAULT_MIX
+    names = ("armnetbench", "armnetbench_fail")
+    assert {SOURCES[n].domain for n in names} == {"armnetbench_paired"} and "armnetbench_paired" in W.PAIRED_DOMAINS
+    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)
+    p = {n: v * (1.0 if n in wins or n.endswith("_fail") else 0.9) for n, v in DEFAULT_MIX.items()
+         if v > 0 and SOURCES[n].role in ("bc", "value")}
+    src_p = np.array(list(p.values())) / sum(p.values())
+    share = {}
+    for fixed in (True, False):
+        rng, bal, tot = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5), [0.0, 0.0]
+        for step in range(3000):
+            ranks = []
+            for _ in range(8):
+                src = np.repeat(rng.choice(list(p), 16, p=src_p), 2)
+                win = np.repeat(rng.random(16), 2)
+                ok = [bool(win[i] < wins[s]) if s in wins else not s.endswith("_fail") for i, s in enumerate(src)]
+                ranks.append((src, [SOURCES[s].domain if fixed or s not in names else "real" for s in src], ok))
+            for _, dom, ok in ranks:
+                bal.update(dom, ok, [True] * 32)
+            if step < 300:
+                continue
+            for src, dom, ok in ranks:
+                for s, o, x in zip(src, ok, bal.weights(dom, ok, [True] * 32)):
+                    if s in names:
+                        tot[0] += x * (not o)
+                        tot[1] += x
+        share[fixed] = tot[0] / tot[1]
+    assert abs(share[True] - 0.5) < 0.07 and share[False] > 0.9, share
+    return dict(shared_domain=round(share[True], 3), as_real=round(share[False], 3))
 
 
 def test_stage5_wrong_instruction():
@@ -3702,7 +3740,7 @@ TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_lay
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
-         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
+         test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,

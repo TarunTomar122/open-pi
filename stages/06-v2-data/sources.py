@@ -221,13 +221,15 @@ SOURCES = {s.name: s for s in [
     # (wins, 62,909 rows) and -0.89 (failures, 214,074); the community sets' reference sign is +.
     # ArmnetBench v0.1 (SO-101): human-judged wins (teleoperation and policy successes) train as
     # demonstrations; failures go to armnetbench_fail for the value expert. "suboptimal" (52) is left out.
+    # Both are one value domain at 50/50 (v2.OutcomeBalance): as "real", the wins were turned down with every
+    # demonstration and the failures were not, so 94% of this booth's value weight said failure.
     Source("armnetbench", "tier1_v3", "armnet/armnetbench_v01_lerobot_so101", "1db69c82b589c7172ee31a6b8f7ef58d1fc2c663",
            ARMNET_LICENCE, "so100", "observation.images.front", 20, 4, 8, "joint_abs", 17.4,
-           attribution=ARMNET_ATTRIBUTION, turn=(1,)),
+           attribution=ARMNET_ATTRIBUTION, turn=(1,), domain="armnetbench_paired"),
     Source("armnetbench_fail", "tier1_v3", "armnet/armnetbench_v01_lerobot_so101", "1db69c82b589c7172ee31a6b8f7ef58d1fc2c663",
            ARMNET_LICENCE, "so100", "observation.images.front", 20, 4, 8, "joint_abs", 0.0,
            role="value", family="armnetbench", raw_from="armnetbench", stats_from="armnetbench",
-           attribution=ARMNET_ATTRIBUTION, turn=(1,)),
+           attribution=ARMNET_ATTRIBUTION, turn=(1,), domain="armnetbench_paired"),
     # RoboArena: policy rollouts on DROID's platform that the evaluator scored binary_success 0. Value
     # only, ranked with droid and scaled with droid's statistics, like droid_fail. Pickled NPZ (R2) and
     # personal metadata (R1): roboarena.py.

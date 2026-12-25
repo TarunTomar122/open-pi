@@ -377,7 +377,9 @@ class AdvantageBuffer:
 
 # Value sources that hold as many successes as failures of the same robots, scenes and tasks. Each is a balance
 # domain of its own, at 50/50 (stages/06-v2-data/sources.py names them; test_v2 checks that the two agree).
-PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paired", "robocolosseum_yam_paired")
+# ArmnetBench's wins and failures are two sources (demonstrations and value only) of one booth: they share one.
+PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paired", "robocolosseum_yam_paired",
+                  "armnetbench_paired")
 
 
 class OutcomeBalance:
@@ -386,7 +388,7 @@ class OutcomeBalance:
     inside each domain and not "simulator picture = bad". The failure rate of each domain is a running
     count (decay per step) over the genuine value samples (not the wrong-instruction negatives); the
     rarer outcome keeps weight 1 and the commoner one is scaled down. A share of 0 leaves that domain
-    unweighted. Every paired source (PAIRED_DOMAINS: SOAR, RoboArena, RoboColosseum's Franka and its YAM) is a
+    unweighted. Every paired source (PAIRED_DOMAINS: SOAR, RoboArena, RoboColosseum's Franka and its YAM, ArmnetBench) is a
     domain of its own when `real` is weighted: its store holds as many
     successes as failures, and at a target of 0.5 they stay equal in weight whatever the filters took.
     Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),
