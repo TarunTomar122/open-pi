@@ -30,13 +30,13 @@ Most robot models start from a vision-language model someone else trained. π1 s
 | Adds | seeing, acting, predicting video, then reasoning and a value expert (stage 4) | memory of the last five seconds, with video, reasoning and the value expert from the start |
 | Data | about 53,000 Bridge clips | about 3,950 hours of robot and human video |
 | Compute | about 150 GPU-hours | about 2,500 H100-hours on 8 H100s |
-| Status | stage 4 training now | data ready, and the code passed its check on 8 H100s; run length and batch size still being decided; starts around 27 to 28 December |
+| Status | stage 4 training now | data ready, and the code passed its check on 8 H100s; 750,000 steps at batch 256; starting soon |
 
 **Where v1 is now.** Stage 2a, which teaches the language model to see, is done: it boxes 69% of objects well (2% before) and answers 59% of held-out picture questions (43% before). Stage 2b, which teaches it to move the arm, is training towards 30,000 steps. Stage 3, which adds video prediction, stopped at step 21,200 on 24 December. At 15,000 steps, on the standard SimplerEnv WidowX test (96 episodes), stage 3 succeeded 32% of the time and stage 2b 27%, a gap inside the noise. Stage 3's last test, at 20,000 steps, gave 31.2%, and 37.5% with adaptive decoding.
 
 Stage 4 started on 24 December at 23:43 UTC from stage 3's full checkpoint at step 20,800. It adds reasoning text on Bridge, a value expert, and best-of-N action choice, which we use only if the value expert passes its checks. It runs on 2 H100s and ends at step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Results will be posted; weights stay private for now. The live numbers for stage 2b are on the [run page](https://taruntomar122.github.io/open-pi/run.html).
 
-**Where v2 is now.** On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages. We are still deciding the run length and the batch size.
+**Where v2 is now.** On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16. Before it starts, we are labelling more reasoning for DROID, Fractal, SO-100 and the two-armed robots, so no robot's reasoning repeats too often.
 
 ## The data
 

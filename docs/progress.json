@@ -438,7 +438,7 @@
           "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
           "status": "todo",
-          "note": "The run length and the batch size are still being decided."
+          "note": "750,000 steps at batch 256, about 25 days on 8 H100s or about 13 on 16; it starts as soon as the machine is ready."
         },
         {
           "name": "Run the full simulator test on every stage's final model and publish the result of every test episode.",
@@ -746,7 +746,7 @@
             },
             "status": "todo",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the code passed its check on 8 H100s on 25 December, and we are deciding the run length and the batch size"
+            "status_note": "the code passed its check on 8 H100s on 25 December, and we picked 750,000 steps at batch 256; first we label more reasoning for every robot"
           },
           {
             "k": "ev",
