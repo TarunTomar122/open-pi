@@ -128,6 +128,7 @@ import itertools
 import json
 import math
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -912,6 +913,7 @@ def parse_args(argv=None):
                          "picture, to see whether the actions depend on them (0 = off)")
     ap.add_argument("--examples", type=int, default=3)
     ap.add_argument("--sample-steps", type=int, default=10)
+    ap.add_argument("--keep-free-gb", type=float, default=0, help="with --merged-final: no full checkpoint that would leave less than this")
     ap.add_argument("--ckpt-every-min", type=float, default=60)
     ap.add_argument("--keep-weights-at", type=int, nargs="*", default=[],
                     help="also keep the weights of these steps (weights-stepNNNNNN.pt), for simulator checks during the run")
@@ -1516,8 +1518,12 @@ def main(argv=None):
             extra["branch"], extra["opt_names"] = branch, optimiser_names(vla, groups)
         if slow is not None:
             extra["value_slow"] = slow.state_dict()
-        if a.merged_final:      # a short run on a full disk: never two of these files (about 46 GB each) at once
-            ckpt_path.unlink(missing_ok=True)
+        if a.merged_final:      # a short run on a disk others fill too: the new file stands beside the old one until it is whole
+            size = 1.2 * sum(p.numel() for p in vla.parameters()) * 4 * 4       # weights, two moments, the evaluation EMA
+            free = shutil.disk_usage(out).free
+            if free - size < a.keep_free_gb * 1e9:
+                print(f"NOT saved at step {at}: {free / 1e9:.0f} GB free on the disk, {size / 1e9:.0f} needed and {a.keep_free_gb:.0f} to be left", flush=True)
+                return
         save_checkpoint(ckpt_path, dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
                                         torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
                                         starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))

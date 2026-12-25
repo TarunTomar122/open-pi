@@ -112,6 +112,13 @@ class Driver:
         self.ports = 20300
         self.jobs, self.sent, self.lock = set(), {}, threading.Lock()      # the farm: array jobs, weights in use
 
+    def room(self, what):
+        """Others fill this disk too: stop before a part that writes a lot, not in the middle of a file."""
+        free = shutil.disk_usage(self.root).free / 1e9
+        if free < self.a.keep_free_gb:
+            QUIT["why"] = f"only {free:.0f} GB free on the disk of {self.root}, less than {self.a.keep_free_gb:.0f}, before {what}"
+            raise SystemExit(QUIT["why"])
+
     # ---- one part each
     def train(self, out: Path, init: Path, seed: int, last=False):
         if (out / "results.json").exists() and (out / "final.pt").exists():
@@ -125,10 +132,13 @@ class Driver:
                "--vision-freeze-steps", 0, "--vision-ramp-steps", 100, "--new-warmup", 100, "--weight-decay", 0.01, "--eval-ema", 0.998,
                "--eval-ema-every", 1, "--eval-ema-device", "model", "--fast-scale", 10, "--video", "--think-rows", "--still-pad",
                "--state-clip", 5, "--turn-share", 0.3, "--reasoning", a.reasoning, "--reason-share", 0.225, "--reason-done-last",
-               "--no-expert-checkpointing", "--no-publish", "--val-every", 0, "--ckpt-every-min", 30, "--workers", a.workers]
+               "--no-expert-checkpointing", "--no-publish", "--val-every", 0, "--ckpt-every-min", 40, "--keep-free-gb", a.keep_free_gb, "--workers", a.workers]
         cmd += (["--compile"] if a.compile else []) + (["--decay-frac", 1.0] if last else []) + a.train_args
+        self.room(f"the training of {out.name}")
         log = out.with_name(out.name + "-train.log")
         for attempt in range(3):
+            for f in [*out.glob("*.tmp*"), *(out / "ckpt").glob("*.tmp*")]:      # half a file, of a save that failed
+                f.unlink()
             p = start(cmd, log, self.env)
             yield p
             if p.wait() == 0 and (out / "final.pt").exists():
@@ -342,13 +352,14 @@ class Driver:
         say(f"{name}: {i['kept']} of {i['episodes_read']} episodes kept, {i['steps']:,} steps, {i['outcomes']}")
         self.copy(out)
 
-    def copy(self, path: Path):
-        """To the backup folder, in the background; copies() waits for all of them."""
+    def copy(self, path: Path, then_remove=None):
+        """To the backup folder, in the background; wait_copies() waits for all of them. then_remove: a file of the
+        backup that goes once the copy is whole."""
         if self.a.backup:
             to = self.a.backup / path.relative_to(self.root)
             to.parent.mkdir(parents=True, exist_ok=True)
-            p = subprocess.Popen(["bash", "-c", 'mkdir -p "$(dirname "$2")"; rm -rf "$2.part"; cp -r "$1" "$2.part" && rm -rf "$2" && mv "$2.part" "$2"',
-                                  "copy", str(path), str(to)])
+            p = subprocess.Popen(["bash", "-c", 'mkdir -p "$(dirname "$2")"; rm -rf "$2.part"; cp -r "$1" "$2.part" && rm -rf "$2" && mv "$2.part" "$2" && { [ -z "$3" ] || rm -f "$3"; }',
+                                  "copy", str(path), str(to), str(then_remove or "")])
             self.copies.append((p, path))
 
     def wait_copies(self):
@@ -405,13 +416,10 @@ class Driver:
                 state.update(best=str(folder / "final.pt"), best_name=name, best_rate=c["holdout"]["rate"])
             record(keep)
             save()
-            if keep:
-                self.copy(folder / "final.pt")
-                self.wait_copies()
+            if keep:                         # the backup holds the best weights alone
+                self.copy(folder / "final.pt", then_remove=a.backup / gone.relative_to(self.root) if a.backup and gone else None)
             if gone:
                 gone.unlink(missing_ok=True)
-                if a.backup and keep:        # the backup holds the best weights alone
-                    (a.backup / gone.relative_to(self.root)).unlink(missing_ok=True)
             shutil.rmtree(folder / "ckpt", ignore_errors=True)
 
         while True:
@@ -499,6 +507,7 @@ def main():
     ap.add_argument("--slow", type=int, default=800)
     ap.add_argument("--dev-holdout", type=int, default=60)
     ap.add_argument("--dev-train", type=int, default=9)
+    ap.add_argument("--keep-free-gb", type=float, default=60, help="stop before a part, and skip a full checkpoint (~46 GB), that would leave less")
     ap.add_argument("--farm", type=Path, help="run the episodes on other machines' GPUs through Slurm, from this shared folder")
     ap.add_argument("--farm-gpus", type=int, default=8, help="GPUs of one array; two arrays run at a time")
     ap.add_argument("--farm-sims", type=int, default=4, help="simulators on each of them")

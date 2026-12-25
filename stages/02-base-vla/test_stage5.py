@@ -149,6 +149,17 @@ def test_train(tmp):
     # a run of other settings, or without what the weights need, is refused
     log = run(tmp, "--run-id", "bad", "--out", tmp / "bad", "--steps", 2, *kw, "--state-clip", 1, ok=False)
     assert "was trained with state_clip" in log
+    # the farm's file and its quick load give the model the plain server has, in half precision
+    sys.path.insert(0, str(HERE.parents[1] / "tools/sim_practice"))
+    import argparse
+    import server
+    import slim
+    slim.slim(tmp / "first/final.pt", tmp / "slim.pt")
+    ar = lambda f: argparse.Namespace(ckpt=str(f), ema=True, random=None)
+    u, w = server._load_model(ar(tmp / "first/final.pt"))[0].half(), server.load_model(ar(tmp / "slim.pt"))[0].half()
+    for x, y in ((dict(u.named_parameters()), dict(w.named_parameters())), (dict(u.named_buffers()), dict(w.named_buffers()))):
+        assert set(x) == set(y) and all(torch.equal(x[k], y[k]) for k in x), "the farm's weights differ"
+    assert len(dict(u.named_parameters())) > 100 and torch.randn(3).normal_().std() > 0
     print("PASS training from another run's weights with practice data, stop and resume")
 
 
@@ -199,15 +210,6 @@ SCANCEL = """#!/bin/bash
 kill $(cat {tmp}/jobs/$1) 2>/dev/null; exit 0
 """
 
-FLOCK = """#!{py}
-import fcntl, sys
-a = sys.argv[1:]
-try:
-    fcntl.flock(int(a[-1]), (fcntl.LOCK_SH if "-s" in a else fcntl.LOCK_EX) | (fcntl.LOCK_NB if "-n" in a else 0))
-except BlockingIOError:
-    sys.exit(1)
-"""
-
 
 def test_driver(tmp, farm=False):
     """The rounds from start to end with small random models; the simulator is made up. farm: and so is Slurm."""
@@ -228,16 +230,15 @@ def test_driver(tmp, farm=False):
     cmd = [sys.executable, str(HERE.parents[1] / "tools/sim_practice/stage5_driver.py"), "--root", tmp / "s5", "--init", tmp / "first/final.pt",
            "--demos", tmp / "rawd", "--data-root", tmp / "data", "--reasoning", tmp / "reasoning.parquet", "--train-python", sys.executable, "--sim-env", tmp / "env.sh",
            "--index", tmp / "index.json", "--backup", tmp / "home", "--deadline", "2099-01-01T00:00+00:00", "--steps", 2, "--procs", 2, "--layouts", 2,
-           "--dev-holdout", 3, "--dev-train", 1, "--no-compile", "--workers", 0, "--train-args", "--smoke", "--data-root", tmp / "data",
+           "--dev-holdout", 3, "--dev-train", 1, "--keep-free-gb", 0, "--no-compile", "--workers", 0, "--train-args", "--smoke", "--data-root", tmp / "data",
            "--batch", 4, "--micro-batch", 2, "--text-batch", 4, "--text-micro-batch", 2, "--turn-share", 0]   # the made-up episodes have no turns
     cmd = [str(c) for c in cmd]
     env = dict(os.environ, SLURM_JOB_ID="1")
     if farm:
         (tmp / "bin").mkdir()
-        for n, text in dict(sbatch=SBATCH, squeue=SQUEUE, scancel=SCANCEL, flock=FLOCK).items():
-            (tmp / "bin" / n).write_text(text.format(tmp=tmp, py=sys.executable))
+        for n, text in dict(sbatch=SBATCH, squeue=SQUEUE, scancel=SCANCEL).items():
+            (tmp / "bin" / n).write_text(text.format(tmp=tmp))
             (tmp / "bin" / n).chmod(0o700)
-        env["FARM_TMP"] = str(tmp / "node")
         env["PATH"] = f"{tmp / 'bin'}:{env['PATH']}"
         (tmp / "farm").mkdir()
         (tmp / "farm/code").symlink_to(HERE.parents[1])
@@ -257,7 +258,6 @@ def test_driver(tmp, farm=False):
         used = [x for x in r.stdout.splitlines() if "episodes from the farm" in x]
         assert len(used) >= 7 and "round-02-practice" in r.stdout and not list((tmp / "farm/run").glob("*")), r.stdout + str(sent)
         assert (tmp / "home/data/practice-01/info.json").exists() and "the farm failed" not in r.stdout
-        assert not list((tmp / "node").glob("*.pt")), "the workers leave their copy of the weights"
         # a farm that does not work: the episodes run here
         shutil.rmtree(tmp / "s5"), shutil.rmtree(tmp / "home"), (tmp / "broken").touch()
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)

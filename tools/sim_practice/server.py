@@ -107,5 +107,28 @@ SS.HTTPServer = ThreadingHTTPServer
 ThreadingHTTPServer.daemon_threads = True
 ThreadingHTTPServer.request_queue_size = 64
 
+_load_model = SS.load_model
+
+
+def load_model(args):
+    """Without the random start values: every weight comes from the file (a strict load), and drawing 2.5 billion
+    numbers first takes two minutes on an old CPU."""
+    if args.random:
+        return _load_model(args)
+    names = ("normal_", "uniform_")
+    old, scale = {n: getattr(torch.Tensor, n) for n in names}, SS.V.VLA.match_input_scale
+    try:
+        SS.V.VLA.match_input_scale = lambda self, *a, **k: None      # sizes of start values, which there are none of
+        for n in names:
+            setattr(torch.Tensor, n, lambda self, *a, **k: self)
+        return _load_model(args)
+    finally:
+        SS.V.VLA.match_input_scale = scale
+        for n, f in old.items():
+            setattr(torch.Tensor, n, f)
+
+
+SS.load_model = load_model
+
 if __name__ == "__main__":
     SS.main()
