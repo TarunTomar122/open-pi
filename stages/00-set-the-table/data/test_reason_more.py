@@ -249,3 +249,16 @@ def test_prompt_end_rule():
     got = V.check(y, dict(task_ids=[s["id"] for s in y["task_steps"]], motion_ids=[s["id"] for s in y["motion_steps"]], episodes=1,
                                                           names=[], plan_range=[1, 5], ordered=True, parts=2))
     assert [x.split(":")[0] for x in got[1]] == ["e1f24 subtask, memory done, think", "e1f28 motion"] and "then hold still" in y["motion_steps"][7]["motion"]
+
+
+def test_restart_keeps_accepted_replies():
+    y = json.loads(json.dumps(V.EXAMPLE))
+    y["task_steps"][3].update(subtask="done")
+    y["task_steps"][3]["memory"]["done"] = [True, True]
+    e = dict(task_ids=[s["id"] for s in y["task_steps"]], motion_ids=[s["id"] for s in y["motion_steps"]], episodes=1, names=[], plan_range=[1, 5],
+             ordered=True, parts=2)
+    copy = lambda: json.loads(json.dumps(y))
+    assert V.check(copy(), e)[1] and V.stored_check(dict(reply=copy(), errors=[]), e)[1] == []
+    assert V.stored_check(dict(reply=copy(), errors=["x"]), e)[1] == []            # an early end alone
+    bad = dict(copy(), plan=[])
+    assert V.stored_check(dict(reply=bad, errors=["x"]), e)[1]

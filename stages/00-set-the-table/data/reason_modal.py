@@ -87,6 +87,12 @@ def plan(sources: str = SOURCES):
         print(json.dumps(r) if isinstance(r, dict) else f"FAILED {type(r).__name__}: {str(r)[:300]}", flush=True)
 
 
+def may_publish(st: dict) -> bool:
+    """A run publishes when it has gone through its chains, or when the labeller's quota ended it for good; not when it
+    stopped because too many chains failed (25 December: a restart did, and published 445 chains of 32,941)."""
+    return not st["stopped"] or st["stopped"].startswith("quota")
+
+
 # one at a time; a call that ends with an error starts again and goes on where it was
 @app.function(image=image, volumes={DATA: vol}, cpu=3.0, memory=32768, timeout=24 * 3600, max_containers=1, secrets=endpoint,
               retries=modal.Retries(max_retries=5, initial_delay=60.0, backoff_coefficient=1.0))
@@ -113,8 +119,10 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
         run("reason_v2.py", "sheet", "--root", top, "--sources", sources, "--run", run_name, "--chains", str(chains), "--out", f"sheet-{run_name}")
         sheet = Path(f"{top}/derived/reason-v2/sheet-{run_name}/contact_sheet.jpg").read_bytes()
         vol.commit()
-    elif run_name == "off":
+    elif run_name == "off" and may_publish(st):
         publish_remote.spawn(sources)
+    elif run_name == "off":
+        print(f"NOT published: {st['stopped']}, {st['chains_left']:,} chains left", flush=True)
     return json.dumps(st), sheet
 
 

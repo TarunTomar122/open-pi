@@ -886,6 +886,13 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
     return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply)
 
 
+def stored_check(a: dict, expect: dict) -> tuple[list[str], list[str]]:
+    """check() of a reply from an earlier start of the run. One that was accepted stays accepted, and an early end alone
+    fails none: the loader takes it out (reason_ends.clean_ends), so a new rule about it does not undo old labels."""
+    fixes, errs = check(a["reply"], expect)
+    return fixes, [] if not a.get("errors") else [e for e in errs if EARLY not in e]
+
+
 OPEN_NOTE = " (nothing held in this frame)"   # pilot 7: fewer replies that narrate the coming close
 
 
@@ -1055,7 +1062,7 @@ class SourceRun:
         atomic_write_json(self.dir / "expect.json", self.expects)
         for a in self.attempts:                 # check stored replies again under the current rules
             if a["type"] == "reply" and a.get("reply") and a["chain_id"] in self.expects:
-                fixes, errs = check(a["reply"], self.expects[a["chain_id"]])
+                fixes, errs = stored_check(a, self.expects[a["chain_id"]])
                 a["fixes"] = (a.get("fixes") or []) + fixes
                 if a.get("finish_reason") not in ("stop", None):
                     errs = [f"finish reason {a.get('finish_reason')}"] + errs
