@@ -1,0 +1,4 @@
+{"step": 0, "time": "2026-12-20T17:53:14Z", "val": {"text": 2.25467}, "val_detail": {"text_acc": 0.4009, "gate_seconds": 164.0}, "gate": {"vqa": 0.5, "box_iou50": 0.0}}
+{"step": 25, "time": "2026-12-20T17:56:12Z", "loss": {"text": 1.79546}, "lr": 0.0, "lrs": {"new": 0.0001, "lm": 0.0, "vision": 0.0}, "grad_norm": 6.2929, "samples_per_s": 14.3, "text_acc": 0.4732, "peak_gib": 17.8}
+{"step": 40, "time": "2026-12-20T17:57:56Z", "loss": {"text": 1.63987}, "lr": 0.0, "lrs": {"new": 0.0001, "lm": 0.0, "vision": 0.0}, "grad_norm": 0.7878, "samples_per_s": 37.1, "text_acc": 0.5064, "peak_gib": 17.8}
+{"step": 40, "time": "2026-12-20T17:59:18Z", "val": {"text": 1.35986}, "val_detail": {"text_acc": 0.5534, "gate_seconds": 67.4}, "gate": {"vqa": 28.0, "box_iou50": 0.4}}

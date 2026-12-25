@@ -1,0 +1,122 @@
+{
+ "sets": [
+  {
+   "heading": "SimplerEnv test tasks",
+   "suite": "test",
+   "step": 15000,
+   "weights": "EMA",
+   "finished": "2026-12-24T11:16:26Z",
+   "layouts": "the 24 standard SimplerEnv layouts of each task",
+   "episodes": 96,
+   "mean_success": 0.3229,
+   "tasks": [
+    {
+     "task": "put the spoon on the towel",
+     "episodes": 24,
+     "successes": 14,
+     "grasped": 0.625,
+     "moved_target": 0.9583,
+     "gif": "heldout/test-spoon.gif",
+     "layout": 0,
+     "clip_success": false,
+     "speed": "2x real time",
+     "pick": "first"
+    },
+    {
+     "task": "put carrot on plate",
+     "episodes": 24,
+     "successes": 9,
+     "grasped": 0.375,
+     "moved_target": 0.875,
+     "gif": "heldout/test-carrot.gif",
+     "layout": 0,
+     "clip_success": true,
+     "speed": "2x real time",
+     "pick": "first"
+    },
+    {
+     "task": "stack the green block on the yellow block",
+     "episodes": 24,
+     "successes": 7,
+     "grasped": 0.8333,
+     "moved_target": 0.7917,
+     "gif": "heldout/test-stack.gif",
+     "layout": 0,
+     "clip_success": false,
+     "speed": "2x real time",
+     "pick": "first"
+    },
+    {
+     "task": "put eggplant into yellow basket",
+     "episodes": 24,
+     "successes": 1,
+     "grasped": 0.375,
+     "moved_target": 0.7917,
+     "gif": "heldout/test-eggplant.gif",
+     "layout": 0,
+     "clip_success": false,
+     "speed": "2x real time",
+     "pick": "first"
+    }
+   ]
+  }
+ ],
+ "heading": "SimplerEnv test tasks",
+ "suite": "test",
+ "step": 15000,
+ "weights": "EMA",
+ "finished": "2026-12-24T11:16:26Z",
+ "layouts": "the 24 standard SimplerEnv layouts of each task",
+ "episodes": 96,
+ "mean_success": 0.3229,
+ "tasks": [
+  {
+   "task": "put the spoon on the towel",
+   "episodes": 24,
+   "successes": 14,
+   "grasped": 0.625,
+   "moved_target": 0.9583,
+   "gif": "heldout/test-spoon.gif",
+   "layout": 0,
+   "clip_success": false,
+   "speed": "2x real time",
+   "pick": "first"
+  },
+  {
+   "task": "put carrot on plate",
+   "episodes": 24,
+   "successes": 9,
+   "grasped": 0.375,
+   "moved_target": 0.875,
+   "gif": "heldout/test-carrot.gif",
+   "layout": 0,
+   "clip_success": true,
+   "speed": "2x real time",
+   "pick": "first"
+  },
+  {
+   "task": "stack the green block on the yellow block",
+   "episodes": 24,
+   "successes": 7,
+   "grasped": 0.8333,
+   "moved_target": 0.7917,
+   "gif": "heldout/test-stack.gif",
+   "layout": 0,
+   "clip_success": false,
+   "speed": "2x real time",
+   "pick": "first"
+  },
+  {
+   "task": "put eggplant into yellow basket",
+   "episodes": 24,
+   "successes": 1,
+   "grasped": 0.375,
+   "moved_target": 0.7917,
+   "gif": "heldout/test-eggplant.gif",
+   "layout": 0,
+   "clip_success": false,
+   "speed": "2x real time",
+   "pick": "first"
+  }
+ ]
+}

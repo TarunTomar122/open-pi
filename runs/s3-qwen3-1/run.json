@@ -1,0 +1,54 @@
+{
+ "started": "2026-12-22T16:46:46Z",
+ "stage": 3,
+ "stage_name": "Imagining the future",
+ "title": "Stage 2b with video: Qwen3-1.7B-Base learns to act and to predict the next 2 seconds",
+ "model": "Qwen3-1.7B-Base with SigLIP 2 and an action expert",
+ "params": "2.52B",
+ "cards": 1,
+ "card": "75 GB GPU slice",
+ "batch_size": 256,
+ "data": "the Bridge training split (34,699 episodes, 1,177,052 frames), with image-text examples on every step",
+ "starts_from": "the stage-2a checkpoint (step 2000); new action expert, state token and FAST parts",
+ "losses": [
+  {
+   "key": "flow",
+   "label": "Flow matching (action expert)"
+  },
+  {
+   "key": "fast",
+   "label": "FAST action tokens (language model)"
+  },
+  {
+   "key": "text",
+   "label": "Image-text answers (language model)"
+  },
+  {
+   "key": "vit",
+   "label": "Actions from the vision encoder alone (l1)"
+  },
+  {
+   "key": "video",
+   "label": "Future video latents (action expert)"
+  },
+  {
+   "key": "selfflow",
+   "label": "Self-flow, 1 - cosine (action expert)"
+  }
+ ],
+ "architecture": "base",
+ "highlight": [
+  "vision",
+  "projector",
+  "lm",
+  "fast",
+  "expert",
+  "video"
+ ],
+ "notes": "The joint run: robot actions and image-text train together from the first step. Knowledge insulation keeps the action expert's gradient out of the language model, which learns about actions only from FAST action tokens. The vision encoder starts training at step 200, the language model at step 200; then their learning rates rise. Image-text examples come in on every step at a loss weight of 0.1. A small head on the vision encoder also predicts the action chunk (an l1 loss at weight 0.25), as in \u03c01, so the vision encoder learns from actions directly. The learning-rate chart shows the language model's rate. Video prediction (\u03c01, section 3.3): in the same pass the action expert also predicts the Wan 2.1 latents of the frames 1 and 2 seconds ahead, by flow matching, at a loss weight of 0.1. Video tokens see the action tokens, never the other way round, so the robot runs without them. Everything else is the plain stage-2b run, step for step.",
+ "lm_name": "Qwen3-1.7B-Base",
+ "lm_params": "about 1.72B",
+ "id": "s3-qwen3-1",
+ "total_steps": 5000,
+ "fake": false
+}

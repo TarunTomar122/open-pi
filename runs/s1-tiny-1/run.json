@@ -1,0 +1,28 @@
+{
+ "started": "2026-12-20T16:42:58Z",
+ "stage": 1,
+ "stage_name": "Turning noise into motion",
+ "title": "Tiny policy on Bridge",
+ "model": "a tiny flow-matching policy",
+ "params": "37.6M",
+ "cards": 1,
+ "card": "70 GB card",
+ "batch_size": 256,
+ "data": "the Bridge training split, teleoperated episodes with an instruction (34,699 episodes, 1,177,052 frames)",
+ "starts_from": "ImageNet weights for the ResNet-18, random weights elsewhere",
+ "losses": [
+  {
+   "key": "flow",
+   "label": "Flow matching"
+  }
+ ],
+ "architecture": "tiny",
+ "highlight": [
+  "image",
+  "transformer"
+ ],
+ "notes": "A ResNet-18 reads the camera frame, a frozen SigLIP 2 text embedding stands for the instruction, and a small transformer turns random noise into the next 8 actions in 10 steps. It should beat always predicting the average action on held-out episodes.",
+ "id": "s1-tiny-1",
+ "total_steps": 20000,
+ "fake": false
+}

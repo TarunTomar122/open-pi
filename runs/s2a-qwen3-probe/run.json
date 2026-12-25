@@ -1,0 +1,31 @@
+{
+ "started": "2026-12-20T17:48:45Z",
+ "stage": 2,
+ "stage_name": "The base model",
+ "title": "Stage 2a: Qwen3-1.7B-Base learns to read images",
+ "model": "Qwen3-1.7B-Base with SigLIP 2",
+ "params": "2.05B",
+ "cards": 1,
+ "card": "75 GB GPU slice",
+ "batch_size": 256,
+ "data": "817,862 image-text training records, about 2 passes",
+ "starts_from": "the pretrained Qwen3-1.7B-Base and SigLIP 2; a new projector",
+ "losses": [
+  {
+   "key": "text",
+   "label": "Answers to image questions (language model)"
+  }
+ ],
+ "architecture": "base",
+ "highlight": [
+  "vision",
+  "projector",
+  "lm"
+ ],
+ "notes": "The text-only language model Qwen3-1.7B-Base learns to read the image tokens that a new projector makes from SigLIP 2 features. This part uses image-text examples only, with the loss on the answers. For the first 500 steps only the projector trains. The learning-rate chart shows the language model's rate. Before robot training starts, the model must pass three checks on held-out questions.",
+ "lm_name": "Qwen3-1.7B-Base",
+ "lm_params": "about 1.72B",
+ "id": "s2a-qwen3-probe",
+ "total_steps": 40,
+ "fake": false
+}

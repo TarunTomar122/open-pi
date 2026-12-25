@@ -1,0 +1,450 @@
+{
+ "run_id": "s1-tiny-1",
+ "tag": "step020000-quick",
+ "sim": "original SimplerEnv",
+ "protocol_name": "quick",
+ "finished": "2026-12-20T18:04:45Z",
+ "wall_seconds": 1373.6,
+ "card": "47 GB card",
+ "checkpoint": {
+  "file": "final.pt",
+  "step": 20000,
+  "params": 37627975
+ },
+ "mean_success": 0.0209,
+ "episodes_total": 96,
+ "tasks": {
+  "widowx_spoon_on_towel": {
+   "instruction": "put the spoon on the towel",
+   "episodes": 24,
+   "success": 0.0417,
+   "success_ever": 0.0417,
+   "successes": 1,
+   "per_layout": {
+    "0": [
+     0
+    ],
+    "1": [
+     0
+    ],
+    "2": [
+     0
+    ],
+    "3": [
+     0
+    ],
+    "4": [
+     0
+    ],
+    "5": [
+     0
+    ],
+    "6": [
+     0
+    ],
+    "7": [
+     0
+    ],
+    "8": [
+     0
+    ],
+    "9": [
+     0
+    ],
+    "10": [
+     0
+    ],
+    "11": [
+     0
+    ],
+    "12": [
+     0
+    ],
+    "13": [
+     0
+    ],
+    "14": [
+     0
+    ],
+    "15": [
+     0
+    ],
+    "16": [
+     1
+    ],
+    "17": [
+     0
+    ],
+    "18": [
+     0
+    ],
+    "19": [
+     0
+    ],
+    "20": [
+     0
+    ],
+    "21": [
+     0
+    ],
+    "22": [
+     0
+    ],
+    "23": [
+     0
+    ]
+   },
+   "text_source": "bridge cache (P7)",
+   "step_limit": 60,
+   "control_mode": "arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos",
+   "control_freq": 5,
+   "sim_freq": 500
+  },
+  "widowx_carrot_on_plate": {
+   "instruction": "put carrot on plate",
+   "episodes": 24,
+   "success": 0.0417,
+   "success_ever": 0.0417,
+   "successes": 1,
+   "per_layout": {
+    "0": [
+     0
+    ],
+    "1": [
+     0
+    ],
+    "2": [
+     0
+    ],
+    "3": [
+     0
+    ],
+    "4": [
+     1
+    ],
+    "5": [
+     0
+    ],
+    "6": [
+     0
+    ],
+    "7": [
+     0
+    ],
+    "8": [
+     0
+    ],
+    "9": [
+     0
+    ],
+    "10": [
+     0
+    ],
+    "11": [
+     0
+    ],
+    "12": [
+     0
+    ],
+    "13": [
+     0
+    ],
+    "14": [
+     0
+    ],
+    "15": [
+     0
+    ],
+    "16": [
+     0
+    ],
+    "17": [
+     0
+    ],
+    "18": [
+     0
+    ],
+    "19": [
+     0
+    ],
+    "20": [
+     0
+    ],
+    "21": [
+     0
+    ],
+    "22": [
+     0
+    ],
+    "23": [
+     0
+    ]
+   },
+   "text_source": "bridge cache (P7)",
+   "step_limit": 60,
+   "control_mode": "arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos",
+   "control_freq": 5,
+   "sim_freq": 500
+  },
+  "widowx_stack_cube": {
+   "instruction": "stack the green block on the yellow block",
+   "episodes": 24,
+   "success": 0.0,
+   "success_ever": 0.0,
+   "successes": 0,
+   "per_layout": {
+    "0": [
+     0
+    ],
+    "1": [
+     0
+    ],
+    "2": [
+     0
+    ],
+    "3": [
+     0
+    ],
+    "4": [
+     0
+    ],
+    "5": [
+     0
+    ],
+    "6": [
+     0
+    ],
+    "7": [
+     0
+    ],
+    "8": [
+     0
+    ],
+    "9": [
+     0
+    ],
+    "10": [
+     0
+    ],
+    "11": [
+     0
+    ],
+    "12": [
+     0
+    ],
+    "13": [
+     0
+    ],
+    "14": [
+     0
+    ],
+    "15": [
+     0
+    ],
+    "16": [
+     0
+    ],
+    "17": [
+     0
+    ],
+    "18": [
+     0
+    ],
+    "19": [
+     0
+    ],
+    "20": [
+     0
+    ],
+    "21": [
+     0
+    ],
+    "22": [
+     0
+    ],
+    "23": [
+     0
+    ]
+   },
+   "text_source": "sim_text.py (computed)",
+   "step_limit": 60,
+   "control_mode": "arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos",
+   "control_freq": 5,
+   "sim_freq": 500
+  },
+  "widowx_put_eggplant_in_basket": {
+   "instruction": "put eggplant into yellow basket",
+   "episodes": 24,
+   "success": 0.0,
+   "success_ever": 0.0,
+   "successes": 0,
+   "per_layout": {
+    "0": [
+     0
+    ],
+    "1": [
+     0
+    ],
+    "2": [
+     0
+    ],
+    "3": [
+     0
+    ],
+    "4": [
+     0
+    ],
+    "5": [
+     0
+    ],
+    "6": [
+     0
+    ],
+    "7": [
+     0
+    ],
+    "8": [
+     0
+    ],
+    "9": [
+     0
+    ],
+    "10": [
+     0
+    ],
+    "11": [
+     0
+    ],
+    "12": [
+     0
+    ],
+    "13": [
+     0
+    ],
+    "14": [
+     0
+    ],
+    "15": [
+     0
+    ],
+    "16": [
+     0
+    ],
+    "17": [
+     0
+    ],
+    "18": [
+     0
+    ],
+    "19": [
+     0
+    ],
+    "20": [
+     0
+    ],
+    "21": [
+     0
+    ],
+    "22": [
+     0
+    ],
+    "23": [
+     0
+    ]
+   },
+   "text_source": "sim_text.py (computed)",
+   "step_limit": 120,
+   "control_mode": "arm_pd_ee_target_delta_pose_align2_gripper_pd_joint_pos",
+   "control_freq": 5,
+   "sim_freq": 500
+  }
+ },
+ "protocol": {
+  "sim": "original SimplerEnv (open-pi-zero authors' fork, ManiSkill2_real2sim on SAPIEN 2)",
+  "layouts": "episode_id 0 to 23 of simpler_env.make(task)",
+  "eval_seeds": [
+   0
+  ],
+  "success_rule": "task condition at the last step; ever-succeeded also logged",
+  "step_limit": "60, eggplant 120 (the simulator's registered limits)",
+  "control": "5 actions a second",
+  "chunk": 8,
+  "executed_per_chunk": 4,
+  "blending": "none",
+  "flow_steps": 10,
+  "precision": "fp32",
+  "noise": "torch.randn from a generator seeded by sha256(task|layout|seed|call)",
+  "image": "3rd_view_camera 640x480 -> 256x256, cv2 Lanczos, squashed; no augmentation",
+  "state": "eef_pos -> xyz, sxyz Euler of R @ DEFAULT_ROT.T, gripper opening; first 6 normalised with stats.json p01/p99",
+  "action": "action_inverse (p01/p99), roll-pitch-yaw -> axis-angle, gripper > 0.5 -> +1 open else -1",
+  "stats_json_sha256": "42ac8fc20150d543327559ff19a08801ba08aa75053558dcdd3fd10595c4ae96"
+ },
+ "clips": [
+  {
+   "task": "widowx_spoon_on_towel",
+   "layout": 0,
+   "seed": 0,
+   "success": false,
+   "gif": "spoon.gif",
+   "gif_bytes": 2384287,
+   "gif_width": 480,
+   "gif_frame_stride": 2,
+   "mp4": "spoon.mp4",
+   "page_gif_bytes": 784604,
+   "speed": "2x real time"
+  },
+  {
+   "task": "widowx_carrot_on_plate",
+   "layout": 0,
+   "seed": 0,
+   "success": false,
+   "gif": "carrot.gif",
+   "gif_bytes": 2201025,
+   "gif_width": 480,
+   "gif_frame_stride": 2,
+   "mp4": "carrot.mp4",
+   "page_gif_bytes": 723910,
+   "speed": "2x real time"
+  },
+  {
+   "task": "widowx_stack_cube",
+   "layout": 0,
+   "seed": 0,
+   "success": false,
+   "gif": "stack.gif",
+   "gif_bytes": 2509607,
+   "gif_width": 480,
+   "gif_frame_stride": 2,
+   "mp4": "stack.mp4",
+   "page_gif_bytes": 827538,
+   "speed": "2x real time"
+  },
+  {
+   "task": "widowx_put_eggplant_in_basket",
+   "layout": 0,
+   "seed": 0,
+   "success": false,
+   "gif": "eggplant.gif",
+   "gif_bytes": 3657814,
+   "gif_width": 480,
+   "gif_frame_stride": 2,
+   "mp4": "eggplant.mp4",
+   "page_gif_bytes": 891188,
+   "speed": "2x real time"
+  }
+ ],
+ "versions": {
+  "python": "3.10.22",
+  "torch": "2.5.0+cu124",
+  "numpy": "1.26.4",
+  "opencv": "4.11.0",
+  "sapien": "2.2.2",
+  "torchvision": "0.20.0",
+  "transforms3d": "0.4.2",
+  "pillow": "11.1.0",
+  "cuda": "12.4",
+  "simpler_commit": "59ad9e1539042ed333fd8ebba1b0395f5662f0bd",
+  "ms2_commit": "91d154bfd864577f8d2e80f3fc2f8b4d9df9ae5c",
+  "opz_commit": "c3df7fb062175c16f69d7ca4ce042958ea238fb7"
+ }
+}

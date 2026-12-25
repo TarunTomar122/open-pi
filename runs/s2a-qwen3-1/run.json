@@ -1,0 +1,30 @@
+{
+ "started": "2026-12-21T19:23:56Z",
+ "stage": 2,
+ "stage_name": "The base model",
+ "title": "Stage 2a: Qwen3-1.7B-Base connects to the image",
+ "model": "Qwen3-1.7B-Base with SigLIP 2",
+ "params": "2.05B",
+ "cards": 1,
+ "card": "47 GB card",
+ "batch_size": 256,
+ "data": "2,983,912 image-text training records, 512,000 draws with the 2a mix",
+ "starts_from": "the pretrained Qwen3-1.7B-Base and SigLIP 2; a new projector",
+ "losses": [
+  {
+   "key": "text",
+   "label": "Answers to image questions (language model)"
+  }
+ ],
+ "architecture": "base",
+ "highlight": [
+  "projector",
+  "lm"
+ ],
+ "notes": "The text-only language model Qwen3-1.7B-Base learns to read the image tokens that a new projector makes from SigLIP 2 features. This short part uses image-text examples only, with the loss on the answers. For the first 400 steps only the projector trains; then the language model joins. The SigLIP 2 vision encoder stays fixed throughout. We score the gate on the projector-only model first, so the final gate can show how much the language model's training added. The learning-rate chart shows the language model's rate.",
+ "lm_name": "Qwen3-1.7B-Base",
+ "lm_params": "about 1.72B",
+ "id": "s2a-qwen3-1",
+ "total_steps": 2000,
+ "fake": false
+}
