@@ -1099,6 +1099,12 @@ def compile_layers(vla, dynamic=True):
     for name in ("recompile_limit", "cache_size_limit"):
         if hasattr(cfg, name):
             setattr(cfg, name, max(getattr(cfg, name), 64))
+    # A setting holds for this thread only, and the backward pass recomputes the checkpointed layers in
+    # autograd's own thread: there the limit was still 8, and a layer past it ran uncompiled, which no
+    # longer matches its forward pass (CheckpointError). So raise the default, which every thread reads.
+    entry = getattr(cfg, "_config", {}).get("recompile_limit")
+    if entry is not None and isinstance(getattr(entry, "default", None), int):
+        entry.default = max(entry.default, 64)
     mods = list(vla.lm.hf.model.layers)
     if vla.action_parts:
         mods += list(vla.expert.layers)
