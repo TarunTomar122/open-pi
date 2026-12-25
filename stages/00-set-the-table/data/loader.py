@@ -7,8 +7,8 @@ pyarrow and Pillow.
 What one sample is (docs/data.md, P9 and section 5): for frame j of an episode of length L,
   image        the camera frame j, uint8, 256 x 256 x 3
   state        the 7 state numbers at frame j (the padding number is dropped)
-  actions      the 8-action chunk action[j : j + 8]. Past the episode's end the last action is
-               repeated, and action_mask is False there
+  actions      the 8-action chunk action[j : j + 8]. Past the episode's end the arm stands still (its
+               movement deltas are 0), the gripper keeps its last command, and action_mask is False
   instruction  the normalised task sentence, and text_row, its row in the stage-1 text
                embedding cache (-1 if the cache is not built)
   subtask      the label of P7 at this frame ("" if none) and its source: steer, ecot or none
@@ -102,6 +102,17 @@ def fixed_list_to_numpy(col: pa.ChunkedArray, width: int) -> np.ndarray:
     return arr.values.to_numpy(zero_copy_only=False).reshape(-1, width)
 
 
+def delta_chunk(action, start: int, length: int, j: int, steps: int) -> np.ndarray:
+    """Rows j ... j + steps - 1 of an episode (`length` rows from `start`) whose first 6 action numbers are
+    movement deltas, in the dataset's units. Past the end the arm deltas are 0 (no motion) and the gripper
+    keeps its last command. Repeating the last delta would go on moving the arm, and the FAST codes, which
+    have no step mask, would teach that motion."""
+    idx = np.arange(j, j + steps)
+    a = action[start + np.minimum(idx, length - 1)]          # a copy (fancy indexing)
+    a[idx >= length, :6] = 0
+    return a
+
+
 class BridgeFrames:
     """Every frame of the chosen episodes, as one flat list of samples.
 
@@ -187,7 +198,7 @@ class BridgeFrames:
         s, L, j = int(self.row_start[i]), int(self.row_len[i]), int(self.frame[i])
         idx = np.arange(j, j + self.chunk_len)
         mask = idx < L
-        actions = self.action[s + np.minimum(idx, L - 1)]       # past the end: the last action, repeated
+        actions = delta_chunk(self.action, s, L, j, self.chunk_len)
         state7 = self.state[i, STATE_KEEP]
         if self.normalise:
             actions, state7 = self.norm.action(actions), self.norm.state7(state7)

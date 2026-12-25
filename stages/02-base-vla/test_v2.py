@@ -27,6 +27,7 @@ Run from the repo root:
   uv run stages/02-base-vla/test_v2.py -k value     # only tests whose name holds "value"
 
 Tests:
+  end of episode  a chunk of movement deltas holds still past the episode's end, in the FAST codes too
   v1 unchanged    train.py --smoke for 2a, 2b and 2b --video, from the committed code (git HEAD) and
                   from the working tree: every logged loss and every final weight is bit-identical
   history         the time embedding is 0 at 0 s; a sample with no past frame gives the same sequence
@@ -3953,7 +3954,63 @@ def test_stage_reads_parts():
         Path("/tmp/data.bin").unlink(missing_ok=True)
 
 
-TESTS = [test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+# ---------- the three fixes after v1's diagnostic (25 Dec) ----------
+def test_no_motion_past_end():
+    """Past an episode's end a chunk of movement deltas holds still: raw arm deltas of 0 and the last gripper
+    command, on Bridge (loader, precomputed FAST codes, the refit's chunks) and on a delta store (DROID); its FAST codes
+    decode to the same. SO-100's absolute targets keep the last pose. Fractal's steps past its horizon but inside the
+    episode stay the last valid action, those past the end hold still. Steps inside the episode do not change."""
+    import contextlib
+    import io
+    import fast_codes as FC
+    import fast_tokens as FT
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    src = source()
+    f, fast = src.f, _CACHE["fast"]
+    moving = np.flatnonzero((f.frame == f.row_len - 3) & (np.abs(f.action[np.minimum(np.arange(len(f)) + 2, len(f) - 1), :6]).max(1) > 1e-3))
+    assert len(moving) >= 3, "no made-up episode ends in motion"
+    worst = 0.0
+    for i in moving[:20]:
+        i = int(i)
+        s = f[i]
+        raw, last = f.norm.action_inverse(s["actions"]), f.action[i + 2]
+        want = f.norm.action(np.r_[np.zeros(6, np.float32), last[6]])       # no motion, in the model's units
+        assert s["action_mask"].tolist() == [True] * 3 + [False] * 5
+        assert np.allclose(s["actions"][3:], want) and np.allclose(s["actions"][:3], f.norm.action(f.action[i:i + 3]))
+        assert np.array_equal(FC.chunk_at(f, i), s["actions"]) and np.array_equal(FT.chunks_of(f, [i])[0], s["actions"])
+        codes = src.get(i)["codes"]
+        assert codes == fast.encode(s["actions"])
+        worst = max(worst, float(np.abs(fast.decode([codes])[0][3:] - want).max()))
+    assert worst < 0.15, worst                       # the tokenizer's own round-trip bound (fast_refit.MAX_ERROR)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-pad-"))
+    try:
+        n, up = 20, np.linspace(0, 1, 20)
+        S = np.c_[0.01 * np.arange(n), 0.02 * up, 0.03 * up, 0.1 * up, 0.2 * up, 0.3 * up, np.where(np.arange(n) < 10, 1.0, 0.0)]
+        A = np.c_[np.tile([0.01, -0.02, 0.005, 0.03, 0.02, -0.04], (n, 1)) * (1 + 0.5 * up[:, None]), S[:, 6]]
+        eef = [TF.episode(n, S, A, robot="franka", fps=15.0, step=3) for _ in range(3)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for name, eps in (("droid", eef), ("fractal", [dict(e, robot="google_robot", fps=3.0, step=1) for e in eef]),
+                              ("so100_v1", [TF.episode(n, set_name="a/x") for _ in range(3)])):
+                TF.make_store(tmp, name, eps)
+            fr = {k: F.V2Frames(k, "train", root=tmp, labels="off", options=TF.opts()) for k in ("droid", "fractal", "so100_v1")}
+        nm = {k: x.norm_of[0] for k, x in fr.items()}
+        still = lambda k: nm[k].action(np.r_[np.zeros(6), A[-1, 6]])
+        a, m = fr["droid"].chunk(n - 3)
+        assert m.tolist() == [True] * 3 + [False] * 5
+        assert np.allclose(a[:3], nm["droid"].action(A[-3:])) and np.allclose(a[3:], still("droid"))
+        a, m = fr["fractal"].chunk(n - 6)            # 6 rows left, horizon 5: step 5 repeats step 4, 6 and 7 are past the end
+        assert m.tolist() == [True] * 5 + [False] * 3
+        assert np.allclose(a[5], a[4]) and np.allclose(a[6:], still("fractal")) and not np.allclose(a[5], a[6])
+        a, m = fr["so100_v1"].chunk(n - 3)
+        assert m.sum() == 3 and np.allclose(a[3:], a[2]) and np.allclose(a[2], nm["so100_v1"].action(fr["so100_v1"].action[n - 1]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(bridge_rows=len(moving), decoded_error=round(worst, 4))
+
+
+TESTS = [test_no_motion_past_end, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

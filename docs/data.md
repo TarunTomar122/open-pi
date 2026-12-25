@@ -301,7 +301,7 @@ Section 4 explains the join in full. This is the processing step.
 ### P9. Loader smoke test
 
 - **Where:** an 11 GB-card job. **Time:** about 15 minutes. **Disk:** none.
-- **Do:** iterate 10,000 random samples from each of `train`, `val` and `test_env` with 8 loader workers. The loader reads `action[j : j+8]` for the 8-action chunk, pads past the episode end by repeating the last action with a mask, and for stage 3 reads the latent rows of frames `j+5` and `j+10`, clamped to the last frame.
+- **Do:** iterate 10,000 random samples from each of `train`, `val` and `test_env` with 8 loader workers. The loader reads `action[j : j+8]` for the 8-action chunk, pads past the episode end with no motion (zero arm deltas, the last gripper command) and a mask, and for stage 3 reads the latent rows of frames `j+5` and `j+10`, clamped to the last frame.
 - **Check:** zero failures; report samples per second.
 
 ### P10. Simulator rollouts (stage 5)

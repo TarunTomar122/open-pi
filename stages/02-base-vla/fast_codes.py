@@ -24,8 +24,8 @@ encoder on the CPU for every draw.
 
 For each frame of a BridgeFrames split (the stage-2 episodes: teleoperated, with an instruction)
 it writes the FAST codes of that frame's normalised 8-action chunk, exactly as
-batches.RobotSamples would encode it while loading: the same chunk (the last action repeated past
-the episode's end), the same normalisation and the same fitted tokenizer (fast_tokens.py). Every
+batches.RobotSamples would encode it while loading: the same chunk (past the episode's
+end the arm stands still: loader.delta_chunk), the same normalisation and the same fitted tokenizer (fast_tokens.py). Every
 code is kept, also for chunks with more than 48 codes, which training leaves out of the FAST loss.
 
   derived/fast_codes/<tokenizer folder>/<split>.parquet   episode_index, frame_index, codes (list of int16)
@@ -60,8 +60,9 @@ sys.path.insert(1, str(REPO / "stages" / "00-set-the-table" / "data"))
 sys.path.insert(0, str(HERE))
 from common import Paths  # noqa: E402
 import fast_tokens as FT  # noqa: E402
+from loader import delta_chunk  # noqa: E402
 
-VERSION = 1
+VERSION = 2       # 2: no motion past the episode's end (1 repeated the last arm delta); older files are refused
 SPLITS = ("train", "val")
 
 
@@ -82,7 +83,7 @@ def fingerprint(tok_folder, paths: Paths) -> str:
 def chunk_at(frames, i: int) -> np.ndarray:
     """Row i's normalised chunk, computed as BridgeFrames.__getitem__ does (without reading the image)."""
     s, L, j = int(frames.row_start[i]), int(frames.row_len[i]), int(frames.frame[i])
-    actions = frames.action[s + np.minimum(np.arange(j, j + frames.chunk_len), L - 1)]
+    actions = delta_chunk(frames.action, s, L, j, frames.chunk_len)
     if frames.normalise:
         actions = frames.norm.action(actions)
     return actions.astype(np.float32)

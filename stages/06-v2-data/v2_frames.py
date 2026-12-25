@@ -27,8 +27,10 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             for the community data); zeros under state dropout
   state_dim_mask    bool [7]                which slots the robot uses (SO-100: not slot 5); all
                                             False under state dropout (OPI_V2_STATE_DROPOUT)
-  actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end or
-                                            the source's horizon (Fractal: 5) the last valid action;
+  actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end no motion:
+                                            zero arm deltas (the last target where actions are absolute)
+                                            and the last gripper command; past the source's horizon
+                                            (Fractal: 5) but inside the episode the last valid action;
                                             SO-100 arm slots relative to the state with
                                             OPI_V2_SO100_RELATIVE
   action_mask       bool [8]                the valid steps: False past the episode's end and past
@@ -1179,7 +1181,9 @@ class V2Frames:
             return np.where(self.sample_dim_mask(i), a, 0).astype(np.float32), np.full(self.chunk_len, ok)
         idx = np.arange(r, r + self.chunk_len)
         mask = (idx < L) & (np.arange(self.chunk_len) < self.horizon) & (not self.video_only)
-        actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]
+        actions = self.action[s + np.minimum(idx, min(L - 1, r + self.horizon - 1))]          # a copy
+        if self.info.get("action") != "joint_abs":      # past the end the arm stands still; an absolute target is held
+            actions[np.ix_(idx >= L, arm_slots(np.ones(actions.shape[1], bool)))] = 0
         return np.asarray(self.norm_action(i, actions), np.float32), mask
 
     def __getitem__(self, key) -> dict:
@@ -2289,7 +2293,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
     and SO-101), T = 8, or the source's horizon with OPI_V2_FAST_STEPS=valid (Fractal: 5; its tag
     must then be its own, OPI_V2_TAGS=split). Within a tag the sources are drawn by their mix share;
     Bridge (widowx) comes from v1's BridgeFrames when its store exists. Steps past an episode's end
-    repeat the last action, as in training. The load-time options (load_options.py) apply as in
+    hold still, as in training (V2Frames.chunk, loader.delta_chunk). The load-time options (load_options.py) apply as in
     training: filters, calibration, tags, relative targets, idle chunks left out.
     by="source": {(source, robot tag): chunks} instead, n of each source and tag, for the per-source check."""
     rng = np.random.default_rng((seed, 31, 0 if split == "train" else 1))
@@ -2319,13 +2323,13 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             pools.setdefault((name, str(tag)) if by == "source" else str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.sample_dim_mask(int(rows[0])), fr.fast_steps))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
-        from loader import BridgeFrames
+        from loader import BridgeFrames, delta_chunk
         bf = BridgeFrames(split, root=data_root)
 
         def bridge_chunk(i, bf=bf):
             s, L, j = int(bf.row_start[i]), int(bf.row_len[i]), int(bf.frame[i])
             idx = np.arange(j, j + bf.chunk_len)
-            a = bf.action[s + np.minimum(idx, L - 1)]
+            a = delta_chunk(bf.action, s, L, j, bf.chunk_len)
             return (bf.norm.action(a) if bf.norm is not None else a).astype(np.float32), idx < L
         idle = (options if options is not None else LoadOptions.from_env()).idle
         rows = np.flatnonzero(~bridge_still(bf, idle)) if idle > 0 else np.arange(len(bf))
