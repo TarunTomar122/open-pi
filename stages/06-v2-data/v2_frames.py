@@ -24,7 +24,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
   embodiment        str                     widowx, google_robot, franka, so100, so101 (with
                                             OPI_V2_TAGS=split one per source: sources.SPLIT_TAGS)
   state             float32 [7]             normalised with this source's own statistics (per set
-                                            for the community data); zeros under state dropout
+                                            for the community data): p01 ... p99 to -1 ... 1, the arm
+                                            clipped at +-5 (train.py --state-clip); zeros under state dropout
   state_dim_mask    bool [7]                which slots the robot uses (SO-100: not slot 5); all
                                             False under state dropout (OPI_V2_STATE_DROPOUT)
   actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end no motion:
@@ -113,7 +114,7 @@ sys.path.insert(0, str(HERE))
 import hand_pose as H  # noqa: E402
 from convert import GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, wrap  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, arm_slots, gripper_low_open,  # noqa: E402
+from sources import (CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -345,9 +346,11 @@ class Normaliser:
     same numbers as statistics computed after the turn, so no statistics change.
     A two-arm robot (14 slots) has every arm slot scaled like slots 0-5 and both grippers (6 and 13)
     like slot 6. Statistics with a "relative" part (convert.RELATIVE) make the arm targets relative to
-    the state always."""
+    the state always. state_clip: where the scaled arm state is clipped (actions at 1, a min-max gripper to
+    0 ... 1); a policy must be served with the value it was trained with."""
 
-    def __init__(self, stats: dict, key: str, turn=()):
+    def __init__(self, stats: dict, key: str, turn=(), state_clip: float = STATE_CLIP):
+        self.state_clip = float(state_clip)
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
         f = lambda d, q: np.array(e[d][q], np.float32)
         self.a_lo, self.a_hi = f("action", "p01"), f("action", "p99")
@@ -375,9 +378,9 @@ class Normaliser:
         self.rel_rot = [self.rel_slots.index(k) for k in rotations]      # convert.ROTATIONS, as positions in rel_slots
 
     @staticmethod
-    def _scale(x, lo, hi):
+    def _scale(x, lo, hi, clip=1.0):
         span = np.where(hi - lo > 1e-8, hi - lo, 1.0)
-        return np.clip(2 * (x - lo) / span - 1, -1, 1)
+        return np.clip(2 * (x - lo) / span - 1, -clip, clip)
 
     @staticmethod
     def _unit(x, lo, hi):
@@ -388,7 +391,7 @@ class Normaliser:
         s = np.array(s, np.float32, copy=True)
         for k in self.angles:
             s[..., k] = wrap(s[..., k] - self.center[k])
-        s[..., self.arm] = self._scale(s[..., self.arm], self.s_lo[self.arm], self.s_hi[self.arm])
+        s[..., self.arm] = self._scale(s[..., self.arm], self.s_lo[self.arm], self.s_hi[self.arm], self.state_clip)
         for g in self.grips if self.grip_s == "minmax" else ():
             s[..., g] = self._unit(s[..., g], self.s_lo[g], self.s_hi[g])
             if self.flip:
@@ -569,11 +572,13 @@ class V2Frames:
     labels:  community sets only: "off", "drop" or "strict" (sources.label_mode; default
              $OPI_V2_LABELS, else "drop"): episodes whose instruction is unusable are left out
     options: load_options.LoadOptions (default: from the environment, the quality filters on)
+    state_clip: where the scaled arm state is clipped (Normaliser)
     """
 
     def __init__(self, source: str, split: str = "train", root=None, normalise: bool = True,
                  chunk_len: int = CHUNK, past_seconds=PAST_SECONDS, future_seconds=None,
-                 prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None):
+                 prev: dict[int, int] | None = None, labels: str | None = None, options: LoadOptions | None = None,
+                 state_clip: float = STATE_CLIP):
         root = Path(root if root is not None else store_root())
         self.opts = (options if options is not None else LoadOptions.from_env()).resolved(root)
         self.quality_problems: list[str] = []         # filters that could not run here (train.py refuses to start)
@@ -767,7 +772,7 @@ class V2Frames:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
             turn = self.calib_turn
-            norms = {k: Normaliser(stats, k, turn.get(k, ())) for k in set(stats_key.values())}
+            norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
                 rel = relative_stats(self.dir, self.chunk_len, self.horizon)
                 for k, nm in norms.items():
@@ -2111,13 +2116,14 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     use_reason = bool(getattr(args, "reasoning", 0))
     sources, labels = {}, {}
     opts = LoadOptions.from_env().resolved(root)
+    state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         from loader import BridgeFrames
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
-                              future=tuple(int(round(5 * x)) for x in opts.video_seconds))
+                              future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip)
         text = None
         if getattr(args, "vit_head_text", False):
             from batches import require_text_table
@@ -2148,7 +2154,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             continue
         if (root / name / "meta" / "stats.json").exists():
             try:
-                fr = V2Frames(name, split, root=root, options=opts)
+                fr = V2Frames(name, split, root=root, options=opts, state_clip=state_clip)
             except EmptySplit as e:                   # drift() refuses it in the training mix
                 print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
                 continue

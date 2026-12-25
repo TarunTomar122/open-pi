@@ -36,6 +36,7 @@ def arm_slots(dim_mask) -> list[int]:
     return [k for k, used in enumerate(dim_mask) if used and k not in grips]
 
 
+STATE_CLIP = 5.0           # the scaled arm state is clipped here (p01 ... p99 is -1 ... 1): train.py --state-clip under --recipe v2
 N_PAST = 5                 # past frames, 1 s apart (decisions.md, section 13)
 PAST_SECONDS = (5, 4, 3, 2, 1)
 IMAGE_SIZE = 256

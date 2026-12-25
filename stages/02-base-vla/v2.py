@@ -2289,7 +2289,7 @@ def make_source(a, split, frames_cls, fast, codes, augment, latents, text=None):
     (V2.md, "Interface"). text: the ViT head's instruction embeddings for Bridge (--vit-head-text;
     a v2 loader gives its own optional text_emb / has_text)."""
     if a.v2_data == "bridge":
-        frames = frames_cls(split, root=a.data_root)
+        frames = frames_cls(split, root=a.data_root, state_clip=getattr(a, "state_clip", None) or 1.0)
         reasoning = None
         if a.reasoning:
             if a.reasoning_parquet:

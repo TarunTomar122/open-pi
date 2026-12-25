@@ -124,7 +124,7 @@ def source(outcomes=None, fps=1):
     from common import Paths
     from loader import BridgeFrames
     if "frames" not in _CACHE:
-        _CACHE["frames"] = BridgeFrames("train", root=DATA)
+        _CACHE["frames"] = BridgeFrames("train", root=DATA, state_clip=5.0)          # as --recipe v2
         _CACHE["fast"] = FT.Fast(FT.ensure(Paths(DATA)))
     fr = _CACHE["frames"]
     return W.BridgeV2Source(fr, _CACHE["fast"], reasoning=W.synthetic_reasoning(fr), outcomes=outcomes, fps=fps)
@@ -4010,7 +4010,58 @@ def test_no_motion_past_end():
     return dict(bridge_rows=len(moving), decoded_error=round(worst, 4))
 
 
-TESTS = [test_no_motion_past_end, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+def test_state_clip():
+    """A state beyond p01 ... p99 reaches the model unclipped up to +-5: Bridge, a v2 store, and the server on a
+    v2 checkpoint; actions still clip at 1. A checkpoint without the setting (v1) is served clipped at 1."""
+    import contextlib
+    import io
+    import sim_server as SS
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from loader import BridgeFrames, Normaliser, load_stats, Paths
+    want = np.array([3.0, -4.5, 9.0, -9.0, 0.5, 1.7], np.float32)
+    v2, v1 = np.clip(want, -5, 5), np.clip(want, -1, 1)
+    raw_of = lambda n: np.r_[(want + 1) / 2 * (n.s_hi[:6] - n.s_lo[:6]) + n.s_lo[:6], 1.0].astype(np.float32)
+    f = source().f                                       # as --recipe v2
+    raw = raw_of(f.norm)
+    big = np.full((1, 7), 1e3, np.float32)
+    assert np.allclose(f.norm.state7(raw)[:6], v2, atol=1e-3) and np.abs(f.norm.action(big)[:, :6]).max() == 1
+    old = Normaliser(load_stats(Paths(DATA)))
+    assert old.state_clip == 1 and np.allclose(old.state7(raw)[:6], v1, atol=1e-3)
+    assert BridgeFrames("train", root=DATA).norm.state_clip == 1
+    # the loader's own samples: a stored state far outside gets through
+    fs = BridgeFrames("train", root=DATA, state_clip=5.0)
+    fs.state = np.array(fs.state)
+    fs.state[0, :6] = raw[:6]
+    assert np.allclose(fs[0]["state"][:6], v2, atol=1e-3)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-clip-"))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "so100_v1", [TF.episode(20, set_name="a/x") for _ in range(3)])
+            fr = F.V2Frames("so100_v1", "train", root=tmp, labels="off", options=TF.opts())
+            f1 = F.V2Frames("so100_v1", "train", root=tmp, labels="off", options=TF.opts(), state_clip=1.0)
+            n = fr.norm_of[0]
+            r = raw_of(n)
+            for x in (fr, f1):
+                x.state = np.array(x.state)
+                x.state[0] = r
+            rn = [SS.RobotNorm(tmp / "so100_v1", "so100_v1/a/x", calib="off", state_clip=c) for c in (5.0, 1.0)]
+        # SO-100's sixth slot is padding
+        assert np.allclose(n.state(r)[:5], v2[:5], atol=1e-3) and np.abs(n.action(big)[:, :6]).max() <= 1
+        assert np.allclose(fr[0]["state"][:5], v2[:5], atol=1e-3) and np.allclose(f1[0]["state"][:5], v1[:5], atol=1e-3)
+        assert np.allclose(rn[0].state7(r)[:5], v2[:5], atol=1e-3) and np.allclose(rn[1].state7(r)[:5], v1[:5], atol=1e-3)
+        # the policy server reads the checkpoint's own setting
+        m = V.build(LM, "2b", weights="random", tiny=True, seed=0)
+        for args, clip, out in ((dict(state_clip=5.0), 5.0, v2), ({}, 1.0, v1)):
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **args), step=1), tmp / "final.pt")
+            pol = _policy(tmp / "final.pt")
+            assert pol.info["state_clip"] == clip and np.allclose(pol.norm.state7(raw)[:6], out, atol=1e-3)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+TESTS = [test_no_motion_past_end, test_state_clip, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

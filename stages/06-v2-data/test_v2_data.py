@@ -298,7 +298,7 @@ def check_sample(s, empty_text_ok=False):
     assert {"episode", "frame", "ep_len", "success", "key"} <= set(v)
     assert s["fps"] > 0 and abs(s["time"] - s["frame"] / s["fps"]) < 1e-9
     assert np.allclose(s["past_seconds"], [5, 4, 3, 2, 1])
-    assert np.all(np.abs(s["actions"][:, :6]) <= 1) and np.all(np.abs(s["state"][:6]) <= 1)
+    assert np.all(np.abs(s["actions"][:, :6]) <= 1) and np.all(np.abs(s["state"][:6]) <= 5)       # sources.STATE_CLIP
 
 
 def test_loader():

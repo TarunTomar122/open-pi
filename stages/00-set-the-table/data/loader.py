@@ -18,7 +18,8 @@ What one sample is (docs/data.md, P9 and section 5): for frame j of an episode o
                samples to the episodes in the cache, the stage-3 subset.
 With normalise=True the first 6 numbers of the state and of each action are mapped from their
 1st-99th percentile range to -1 ... 1 and clipped (docs/data.md, P6); the gripper numbers are
-left as they are.
+left as they are. state_clip widens the state's clip: run v2 clips at 5 (train.py --state-clip), so a
+pose beyond the percentiles is still seen; v1, and every checkpoint without the setting, clips at 1.
 """
 from __future__ import annotations
 
@@ -69,9 +70,12 @@ def load_stats(paths: Paths) -> dict:
 
 class Normaliser:
     """Maps actions and states to -1 ... 1 (first 6 numbers only), from stats.json. A class rather
-    than closures so that it can be sent to DataLoader worker processes."""
+    than closures so that it can be sent to DataLoader worker processes. The state is clipped at
+    +-state_clip after the same scaling (actions always at 1); a policy must be served with the value it
+    was trained with."""
 
-    def __init__(self, stats: dict):
+    def __init__(self, stats: dict, state_clip: float = 1.0):
+        self.state_clip = float(state_clip)
         self.a_lo = np.array(stats["action"]["p01"][:6], np.float32)
         self.a_hi = np.array(stats["action"]["p99"][:6], np.float32)
         self.s_lo = np.array(stats["state"]["p01"][:6], np.float32)
@@ -84,7 +88,8 @@ class Normaliser:
 
     def state7(self, s7):   # s7: the 7-number state (padding already dropped)
         s7 = np.array(s7, np.float32, copy=True)
-        s7[..., :6] = np.clip(2 * (s7[..., :6] - self.s_lo) / (self.s_hi - self.s_lo) - 1, -1, 1)
+        s7[..., :6] = np.clip(2 * (s7[..., :6] - self.s_lo) / (self.s_hi - self.s_lo) - 1,
+                              -self.state_clip, self.state_clip)
         return s7
 
     def action_inverse(self, a):
@@ -123,7 +128,8 @@ class BridgeFrames:
     """
 
     def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
-                 normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False):
+                 normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False,
+                 state_clip: float = 1.0):
         self.paths = paths = Paths(root)
         self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
         et = pq.read_table(paths.store_meta / "episode_table.parquet")
@@ -189,7 +195,7 @@ class BridgeFrames:
             self.text_row = dict(zip(tt["instruction"].to_pylist(), tt["row"].to_pylist()))
 
         self.store = FrameStore(paths)
-        self.norm = Normaliser(load_stats(paths)) if normalise else None
+        self.norm = Normaliser(load_stats(paths), state_clip) if normalise else None
 
     def __len__(self):
         return len(self.ep)

@@ -235,7 +235,7 @@ DEFAULTS = {
 # before q means anything (the LM reaches its full rate at step 500).
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
-                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12)}
+                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
 # recipe: the run is as before.
@@ -1011,6 +1011,9 @@ def parse_args(argv=None):
                          "(default 0.5 with --action-latent 1, else 0)")
     wg.add_argument("--video-blind-text", type=float, default=None,
                     help="share of those whose video tokens see neither the instruction nor any text (default 0.5, same)")
+    wg.add_argument("--state-clip", type=float, default=None,
+                    help="clip the scaled state (p01 ... p99 is -1 ... 1) at this size; saved in the checkpoint, and sim_server.py "
+                         "serves with it (default 5 with --recipe v2, else 1)")
     wg.add_argument("--v2-data", default="bridge", help="robot samples for v2: bridge, or <module>:<function>")
     wg.add_argument("--no-video", action="store_true", help="--recipe v2 without video prediction")
     ug = ap.add_argument_group("run v2's upgrades of 24 Dec (V2.md, section 5d; each off outside --recipe v2, "
@@ -1106,6 +1109,9 @@ def parse_args(argv=None):
                 setattr(a, k, v)
         if a.wrist_dropout is None:
             a.wrist_dropout = V2_WRIST_DROPOUT
+    a.state_clip = 1.0 if a.state_clip is None else a.state_clip
+    if a.state_clip < 1:
+        ap.error("--state-clip must be at least 1")
     if a.wrist_dropout is None:
         a.wrist_dropout = 0.0
     if not 0.0 <= a.wrist_dropout < 1.0:
@@ -1395,15 +1401,16 @@ def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text"):
+              "video_clean_actions", "video_blind_text", "state_clip"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
         # Nor (before 24 Dec) an expert width: it had the default one; nor action_latent: it was off.
+        # Nor (before 25 Dec) a state clip: it was 1.
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
-                               "video_clean_actions": 0.0, "video_blind_text": 0.0}.get(k, getattr(a, k)))
+                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
@@ -1661,7 +1668,7 @@ def train(a, dist):
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
-        tf_ = BridgeFrames("train", root=a.data_root)
+        tf_ = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip)
         train_codes = FC.load_checked(codes_dir, tf_, fast, "train", seed=a.seed) if codes_dir and a.v2_data == "bridge" else None
         # The ViT head's instruction (--vit-head-text): every sample gets the cached SigLIP 2 text embedding
         # of its instruction, Bridge's here or in the v2 loader, the others' in the loader (v2_frames.build_mix).
@@ -1773,8 +1780,8 @@ def train(a, dist):
               f"(weight {a.value_weight:g}); quality token {'on from step ' + str(a.quality_start) if a.quality else 'off'}; "
               f"action and state size {a.act_dim}", flush=True)
     elif a.stage == "2b":
-        train_frames = BridgeFrames("train", root=a.data_root)
-        val_frames = BridgeFrames("val", root=a.data_root)
+        train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip)
+        val_frames = BridgeFrames("val", root=a.data_root, state_clip=a.state_clip)
         norm = train_frames.norm
         mean_raw = np.array(json.load(open(paths.store_meta / "stats.json"))["action"]["mean"], np.float32)
         pool = np.arange(len(train_frames)) if not a.overfit else np.array(fixed_subset(len(train_frames), a.overfit, a.seed))
@@ -1810,7 +1817,7 @@ def train(a, dist):
                   + (f"; no {' or '.join(swap.skipped)} swap (one value on more than half the frames)" if swap.skipped else ""),
                   flush=True)
         if a.video:      # the video checks: held-out frames of the cached validation episodes
-            vval = BridgeFrames("val", root=a.data_root, latents=True)
+            vval = BridgeFrames("val", root=a.data_root, latents=True, state_clip=a.state_clip)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
             vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
             video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache,

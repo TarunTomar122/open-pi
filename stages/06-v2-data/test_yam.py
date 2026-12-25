@@ -135,7 +135,7 @@ def test_normaliser():
         acts.append(a)
     s = nm.state(fr.state)
     A = np.concatenate(acts)
-    assert np.abs(s[:, ARM]).max() <= 1 and np.abs(A[:, ARM]).max() <= 1
+    assert np.abs(s[:, ARM]).max() <= 5 and np.abs(A[:, ARM]).max() <= 1
     assert s[:, [6, 13]].min() >= 0 and s[:, [6, 13]].max() <= 1
     # the right arm is scaled like the left: it spans its range (raw degrees would be tens)
     assert (s[:, 7:13].std(0) > 0.2).all() and (A[:, 7:13].std(0) > 0.1).all()
@@ -420,7 +420,9 @@ sys.path.insert(0, code + "/stages/06-v2-data")
 import v2_frames as F, filter_v2, frame_importance as FI, stats_v2
 from load_options import LoadOptions
 assert F.__file__.startswith(code), F.__file__
-F.FAST_MAX = 32                                   # the cap is the one intended change
+F.FAST_MAX = 32                                   # the cap is an intended change
+# So are (25 Dec) the state's clip at 5, not 1, and delta chunks that hold still past the episode's end: the state is
+# compared within +-1, and the steps past the end are left out.
 R = {}
 def put(k, v):
     v = np.asarray(v)
@@ -449,11 +451,13 @@ with redirect_stdout(buf):
                 src = F.V2Source(fr, fast=Fast())
                 for i in range(0, len(src), 7):
                     x = src.get(i)
+                    j = src.row(i)
+                    inside = np.arange(8) < int(fr.row_len[j]) - int(fr.frame[j])
+                    x["state"], x["actions"] = np.clip(x["state"], -1, 1), np.where(inside[:, None], x["actions"], np.float32(0))
                     for f in ("image", "past_images", "past_valid", "state", "state_dim_mask", "actions", "action_mask", "action_dim_mask", "prev_action"):
                         put(f"{k}{i}/{f}", x[f])
-                    c = src.codes_at(i)
+                    c = src.codes_at(i) if inside.all() else None
                     put(f"{k}{i}/codes", [-1] if c is None else c)
-                    j = src.row(i)
                     nm = fr.norm_of[int(fr.ep[j])]
                     put(f"{k}{i}/inverse", nm.action_inverse(x["actions"], fr.state[j]))
         path, info = FI.score_v2_source(s, root)

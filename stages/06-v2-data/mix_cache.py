@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 STAGES = HERE.parent
 ENV = "OPI_V2_MIX_CACHE"
 ARGS = ("video_all", "pad_mask", "reasoning", "reasoning_parquet", "latent_stats", "wrist", "data_root", "value_step",
-        "seed", "crop_scale", "crop_ratio", "image_aug", "vit_head_text", "vit_text_dropout", "smoke")      # what build_mix and its sources read, or are handed
+        "seed", "crop_scale", "crop_ratio", "image_aug", "vit_head_text", "vit_text_dropout", "smoke", "state_clip")      # what build_mix and its sources read, or are handed
 CODE = ("06-v2-data/*.py", "06-v2-data/*.csv", "06-v2-data/paraphrase/*.json", "00-set-the-table/data/*.py",
         "02-base-vla/v2.py", "02-base-vla/batches.py")
 ALIGN = 4096

@@ -242,7 +242,7 @@ Section 4 explains the join in full. This is the processing step.
 - **Input:** the training split of the stage 1–4 episode set (teleoperated, with an instruction, matched).
 - **Output:** `meta/stats.json` with the mean, standard deviation, 1st and 99th percentiles, minimum and maximum of each action and state number.
 - **Rules:**
-  - The first 6 action numbers and the 6 motion numbers of the state are mapped from their 1st–99th percentile range to −1 … 1 and clipped.
+  - The first 6 action numbers and the 6 motion numbers of the state are mapped from their 1st–99th percentile range to −1 … 1. Actions are clipped at ±1. The state is clipped at ±1 in v1 and at ±5 in v2 (`--state-clip`), so v2 still sees a pose beyond the percentiles.
   - The gripper action is not normalised. It is already 1 = open, 0 = closed.
   - The state's padding number is always 0 and is dropped, giving the 7-number state of decisions.md.
   - Simulator data reuses these statistics. There are never separate simulator statistics.
