@@ -178,9 +178,9 @@ def grads(m):
     return out
 
 
-def run(args, script="train.py", root=HERE):
+def run(args, script="train.py", root=HERE, **more_env):
     cmd = [sys.executable, str(root / script)] + [str(a) for a in args]
-    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=V.REPO, env={**ENV, **more_env}, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
     return p.stdout
 
@@ -1230,7 +1230,7 @@ def test_v2_old_behaviour():
             o, page = tmp / "out" / rid, tmp / "page"
             run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
                  "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
-                root=root)
+                root=root, OPI_TEST_POINTS_STAY="1")
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
         (mr, wr), (mn, wn) = out["ref"], out["now"]
         assert mr == mn, (mr, mn)
@@ -1378,6 +1378,43 @@ def test_thinned_bridge():
     tail = FI.tail_rows(f.ep, 8)[thin.rows]
     assert (m[tail] == np.flatnonzero(tail)).all() and not tail[m[~tail & (m != np.arange(len(m)))]].any()
     return dict(bridge_rows=len(whole), sampled=len(thin), kept=info["kept"])
+
+
+def test_reason_points_follow_crop():
+    """The points of Bridge's reasoning texts stay on their object under the random crop, through ReasonView (the v2 loader,
+    near-still rows left out or not) and through BridgeV2Source's own labels (--v2-data bridge): a dot painted on the frame
+    is where the text says, for 60 draws; a point outside the crop is dropped, and the plain text is the label's."""
+    from batches import ImageAug
+    sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from v2_frames import ReasonView
+    aug, src = ImageAug(seed=3, brightness=0, contrast=0, saturation=0, hue=0), source()
+    f = src.f
+    x, y = 180, 60                                    # pixels
+    frame = np.zeros((256, 256, 3), np.uint8)
+    frame[y - 4: y + 5, x - 4: x + 5] = 255
+    say = f"The cup ({round(1000 * (x + 0.5) / 256)}, {round(1000 * (y + 0.5) / 256)}) and the pot (4, 996)."
+    rows = [dict(r, motion=say) for r in W.synthetic_reasoning(f)]
+
+    class Dot(W.BridgeV2Source):
+        def image(self, row):
+            return frame
+    painted = type("Frames", (), {"__getattr__": lambda s, n: getattr(f, n), "__len__": lambda s: len(f),
+                                  "__getitem__": lambda s, i: dict(f[i], image=frame)})()
+    direct = Dot(painted, None, augment=aug, reasoning=rows, fps=1)
+    view = ReasonView(Dot(painted, None, augment=aug, fps=1), rows)
+    moved, dropped = 0, 0
+    for draw in [*range(60), None]:
+        i = 5 if draw is None else draw % len(view)
+        s, t = view.get(i, draw), direct.get(int(view.rows[i]), draw)
+        assert s["reason"] == t["reason"] and np.array_equal(s["image"], t["image"])
+        m = re.fullmatch(r"The cup \((\d+), (\d+)\) and the pot(.*)\.", s["reason"]["motion"])
+        at = np.argwhere(s["image"][..., 0] > 127).mean(0) + 0.5
+        assert abs(int(m[1]) * 0.256 - at[1]) < 1 and abs(int(m[2]) * 0.256 - at[0]) < 1, (draw, m[0], at)
+        moved += m[0] != say
+        dropped += not m[3]
+    assert moved > 50 and 5 < dropped, (moved, dropped)
+    assert ReasonView(Dot(painted, None, fps=1), rows).get(5, 7)["reason"]["motion"] == say            # no crop, no change
+    return dict(moved=moved, corner_points_dropped=dropped)
 
 
 def test_video_all_sources():
@@ -1978,6 +2015,62 @@ def test_resume_changes_refused():
     assert "resumed from step 2" in _v2_loader_run(cmd, "v2chg")
 
 
+def test_label_files_refused():
+    """The hash of each source's reasoning label file is in the checkpoint: a resume on a changed, added or missing file
+    stops, naming the source, also when the same rows have labels (so the mix is the same); unchanged files go on."""
+    import contextlib
+    import io
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from types import SimpleNamespace
+    import train as T
+    src = lambda **h: SimpleNamespace(label_files=h)
+    a = argparse.Namespace(allow_resume_changes=False)
+    T.settle_labels(a, src(bridge="aa", droid="bb"))
+    assert a.label_files == dict(bridge="aa", droid="bb")
+    was = vars(a)
+    new = lambda allow=False: argparse.Namespace(allow_resume_changes=allow)
+    T.settle_labels(new(), src(droid="bb", bridge="aa"), was)
+    for h, what in ((dict(bridge="aa", droid="cc"), "droid bb, now cc"), (dict(bridge="aa"), "droid bb, now none"),
+                    (dict(bridge="aa", droid="bb", fmb="dd"), "fmb none, now dd")):
+        try:
+            T.settle_labels(new(), src(**h), was)
+            raise AssertionError(f"{h} was let through")
+        except SystemExit as e:
+            assert what in str(e) and "bridge" not in str(e), e
+    for b_, w_ in ((new(True), was), (new(), {})):                    # let through; a checkpoint from before
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            T.settle_labels(b_, src(bridge="zz"), w_)
+        assert "WARNING" in out.getvalue() and b_.label_files == dict(bridge="zz")
+    # through train.py and v2_frames.build_mix
+    smoke_data.make_v2_root(DATA)
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    tmp = Path(tempfile.mkdtemp(prefix="opi-labelfiles-"))
+    try:
+        lab = tmp / "droid" / "label-off" / "reasoning.parquet"
+        lab.parent.mkdir(parents=True)
+        texts = ["Pick up the red block.", "Put the cup on the plate."]                   # smoke_data.make_v2_root's
+        rows = [r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]
+        pq.write_table(pa.Table.from_pylist(rows), lab)
+        env = dict(OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
+                   OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
+        _fresh("v2lab")
+        cmd = ["--steps", "4", "--val-every", "0"]
+        _v2_loader_run(cmd + ["--stop-at", "2"], "v2lab", **env)
+        kept = torch.load(OUT / "v2lab" / "ckpt" / "latest.pt", weights_only=False)["args"]["label_files"]
+        assert list(kept) == ["droid"] and len(kept["droid"]) == 16, kept
+        same = lab.read_bytes()
+        pq.write_table(pa.Table.from_pylist([dict(r, motion=r["motion"] + " now") for r in rows]), lab)
+        said = _smoke_fail(cmd, "v2lab", **env)
+        assert "other reasoning label files (droid " + kept["droid"] in said and "another robot mix" not in said, said
+        lab.write_bytes(same)
+        assert "resumed from step 2" in _v2_loader_run(cmd, "v2lab", **env)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_video_all_run():
     """train.py --smoke --recipe v2 with the v2 loader (Bridge plus small DROID, Fractal and SO-100
     stores): every source's video targets, the encoder logged per step with its frames, the start-up
@@ -2501,6 +2594,77 @@ def _policy(path, **kw):
     return SS.Policy(ap.Namespace(**a))
 
 
+def _task_text(plan, ticks, subtask, think, motion, event="- Holding the carrot."):
+    boxes = "\n".join(f"[{'x' if k < ticks else ' '}] {x}" for k, x in enumerate(plan))
+    return (f"<effort>low</effort>\n<think>{think}</think>\n<subtask>{subtask}</subtask>\n<memory>\n<plan>\n{boxes}\n</plan>\n"
+            f"<events>\n{event}\n</events>\n</memory>\n<motion>{motion}</motion>\n")
+
+
+def test_reason_done_guard():
+    """Reasoner: one early "the task is done" is not acted on. It counts at the last step of a plan of several with the
+    others ticked before, or when the task step before said it too. The text the actions read has the open step in its
+    place, with no claim left; act_plan returns the model's own text."""
+    import reason_format as RF
+    three = ["Pick up the carrot.", "Move it over the plate.", "Put the carrot on the plate."]
+    done = lambda plan: _task_text(plan, len(plan), RF.DONE_SUBTASK, "The carrot is on the plate. The task is complete.",
+                                   "Goal: hold position. Stay still.")
+    work = lambda plan, n: _task_text(plan, n, plan[n].lower().rstrip("."), "The gripper is near the carrot.",
+                                      "Goal: reach the carrot. Move left.")
+    # a plan of one step: the first is held back, the second in a row is taken
+    rs = W.Reasoner()
+    assert rs.guard(work(three[2:], 0)) == work(three[2:], 0)          # nothing claimed, nothing changed
+    rs.update(0, "task", work(three[2:], 0))
+    said = rs.reason(8)["guard"](done(three[2:]))
+    assert not rs.over(said) and "put the carrot on the plate" in W._TAG.search(said).group(1) and "[ ] Put" in said, said
+    assert "<motion>Goal: put the carrot on the plate.</motion>" in said and "old position" not in said, said
+    moving = _task_text(three[2:], 1, RF.DONE_SUBTASK, "The task is complete.", "Goal: done. Move up.")
+    assert "Goal: put the carrot on the plate. Move up." in rs.guard(moving), rs.guard(moving)
+    assert W._FIELD.findall(said) and "".join(W._FIELD.findall(said)) == said
+    rs.update(8, "task", done(three[2:]))
+    assert rs.subtask == "put the carrot on the plate" and "[ ] Put" in rs.memory and "[x]" not in rs.memory, rs.memory
+    assert rs.guard(done(three[2:])) == done(three[2:])
+    rs.update(16, "task", done(three[2:]))
+    assert rs.subtask == RF.DONE_SUBTASK and "[x] Put" in rs.memory
+    # not in a row: held back again
+    rs = W.Reasoner()
+    for f, t in ((0, work(three[2:], 0)), (8, done(three[2:])), (16, work(three[2:], 0)), (24, done(three[2:]))):
+        rs.update(f, "task", t)
+    assert rs.subtask == "put the carrot on the plate" and "[x]" not in rs.memory
+    # a plan of three: held back at its first step and at the second, taken at the last
+    for n, taken in ((0, False), (1, False), (2, True)):
+        rs = W.Reasoner()
+        rs.update(0, "task", work(three, n))
+        rs.update(8, "task", done(three))
+        assert (rs.subtask == RF.DONE_SUBTASK) == taken, (n, rs.subtask)
+        assert W._BOX.findall(rs.memory) == [("x" if taken or k < n else " ", x) for k, x in enumerate(three)], (n, rs.memory)
+        assert taken or rs.subtask == three[n].lower().rstrip(".")
+    # the very first call, and text with no plan or cut short: no crash, no claim left
+    for t in (done(three), "<think>The task is complete.</think>", f"<subtask>{RF.DONE_SUBTASK}</subtask>", "", None):
+        rs = W.Reasoner()
+        assert t is None or not rs.over(rs.guard(t)), t
+        rs.update(0, "task", t)
+        assert rs.subtask != RF.DONE_SUBTASK
+    # through act: the actions read the guarded text, the caller gets the model's
+    m = wake(build())
+    src = source()
+    p = prompter()
+    S = dict(m.v2.s)
+    raw = dict(src.get(40), value=None)
+    noise = torch.randn(1, V.CHUNK, 32, generator=torch.Generator().manual_seed(0))
+    text = done(three[2:])
+    old = W.decode
+    W.decode = lambda *a, **k: p.ids(text)
+    try:
+        res = {}
+        for name, g in (("raw", None), ("guard", W.Reasoner().guard), ("own", lambda t: t)):
+            r = dict(role="task", memory_in=None, **({"guard": g} if g else {}))
+            res[name] = W.act(m, p, dict(raw, reason=r), S, mode="on", q=1.0, noise=noise, steps=4)
+    finally:
+        W.decode = old
+    assert res["guard"][1] == res["raw"][1] == text, res["guard"][1]
+    assert torch.equal(res["raw"][0], res["own"][0]) and float((res["raw"][0] - res["guard"][0]).abs().max()) > 1e-5
+
+
 def test_serve_v2():
     """sim_server.py with a run-v2 checkpoint: the sample it builds from the client's frame, past
     frames and raw state is the training sample's (the state as BridgeV2Source normalises it; the
@@ -2711,7 +2875,7 @@ def test_wrist_off_identical():
             o, page = tmp / "out" / rid, tmp / "page"
             txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
                        "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
-                      root=root)
+                      root=root, OPI_TEST_POINTS_STAY="1")
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
             if which == "on":
                 assert "no held-out sample has a wrist view" in txt, txt[-2000:]
@@ -4786,11 +4950,11 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_stage5_wrong_instruction, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
-         test_serve_v2, test_latent_stats_per_source,
+         test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_video_same_view,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
-         test_resume_changes_refused, test_cooldown_run, test_video_all_run,
+         test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,

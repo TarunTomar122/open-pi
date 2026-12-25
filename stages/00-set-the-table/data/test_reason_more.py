@@ -205,7 +205,7 @@ def test_clean_ends():
     assert all(b["memory_in"] == a["memory_out"] for a, b in zip(tasks, tasks[1:])) and new[-1]["subtask"] == "done"
     # what is true stays: the step before is ticked and said to be done, the scene, the way the arm moves
     assert new[0]["think"] == rows[0]["think"] and "[x] pick up the block" in new[4]["memory_out"]
-    assert new[4]["think"] == "The block rests in the bowl. Keep going: put the block in the bowl." and new[4]["subtask"] == "put the block in the bowl"
+    assert new[4]["think"] == "The block rests in the bowl. Hold position." and new[4]["subtask"] == "put the block in the bowl"
     assert new[0]["motion"].endswith("Move left, then hold still.") and "\nBlock in the bowl.\n" in new[4]["memory_out"]
     # an episode that fails has no step that may say it
     failed = clean_ends(ended_early(ok=False))
@@ -226,6 +226,106 @@ def test_clean_ends():
         assert claims(x), x
 
 
+def test_no_contradiction():
+    """A cleaned row says "let go and move clear" where the arm moves and "hold position" only where it is still."""
+    from reason_ends import act, clean_ends, claims, moves, thing
+    for x, want in (("Goal: idle. Move back, then stop.", True), ("Goal: stop. Stop.", False), ("Goal: rest. Hold still, then lift.", True),
+                    ("Goal: rest. Move wrist flex +, elbow -.", True), ("Goal: x. Right arm holds still; left arm holds still.", False),
+                    ("Goal: x. Right arm moves up.", True), ("The gripper is retreating. Goal: idle.", True), ("No motion. Goal: stop.", False), ("Goal: x. No motion.", False),
+                    ("The gripper stops moving. Goal: stop.", False), (None, False)):
+        assert moves(x) == want, x
+    assert thing("put the red block in the bowl", ["bowl", "block"]) == "red block" and thing("put spoon on tray") == "spoon"
+    assert thing("close the oven door", ["oven"]) == "oven door" and thing("pick up the marker and put it in the cup") == "marker"
+    assert thing("stand the bottle upright on the table") == "bottle" and thing("wait") == "object"
+    assert act("Goal: stop. Move up.", "pick up the can") == "keep hold of the can"                       # letting go would undo the task
+    assert act("The gripper opens. Goal: stop. Move up.", "pick up the can") == act("Goal: stop. Move up.", "pick up the can and place it on the tray") \
+        == "let go and move clear of the can"
+    rows = ended_early()
+    for r in rows:
+        if 16 <= r["frame"] < 24:
+            r["motion"] = "The open gripper is clear. Goal: hold position. Move backward."
+        if r["frame"] == 24:
+            r["think"], r["memory_out"] = "Task complete.", r["memory_out"].replace("Task completed; block in the bowl.", "Task completed.")
+    new = {r["frame"]: r for r in clean_ends(rows)}
+    clear = "et go and move clear of the block."
+    assert new[16]["think"] == f"The block rests in the bowl. L{clear}" and new[16]["motion"] == f"The open gripper is clear. Goal: l{clear} Move backward."
+    assert new[20]["motion"] == new[16]["motion"] and new[24]["motion"] == "The block is in the bowl. Goal: hold position. Hold still."
+    assert new[24]["think"] == "Hold position." and "<memory>\nHold position.\n<plan>" in new[24]["memory_out"]
+    assert clean_ends(list(new.values())) == list(new.values())
+    text = str([{k: r[k] for k in ("think", "motion", "memory_in", "memory_out")} for f, r in new.items() if f < 32])
+    assert "Keep going" not in text and "Still working" not in text and not claims(new[24]["think"], True)
+    # before the first "done", a goal that only says "stop" while the arm moves names the step; a point is never cut in two
+    early = clean_ends([dict(rows[0], motion="The block is near. Goal: stop. Move left.", think="The block (412, 388) is held, task done."), *rows[1:]])[0]
+    assert early["motion"] == "The block is near. Goal: put the block in the bowl. Move left." and early["think"] == "The block (412, 388) is held."
+
+
+def chain_rows():
+    """Bridge's shape: a chain of two episodes with one plan step each, called done early, and speaking of each other."""
+    plan = lambda a, b, e: f"<memory>\n{e}\n<plan>\n[{a}] open the drawer\n[{b}] lift the red spoon onto the tray\n</plan>\ndrawer: open\n</memory>"
+    rows, prev = [], "<memory>\n</memory>"
+    for e, f, a, b, sub, event, think, motion in (
+            (0, 0, " ", " ", "pull the handle", "The drawer is shut.", "The drawer (100, 200) is shut. Pull it.", "The gripper is near. Goal: pull. Move back."),
+            (0, 8, "x", " ", "reach for the red spoon", "Episode one complete.", "The drawer is open, so the first step is done. The red spoon is on the table. Ready for the next episode.",
+             "The open gripper is clear. Goal: go to the red spoon (5, 6). Move left."),
+            (0, 16, "x", " ", "reach for the red spoon", "Drawer open; episode one done.", "The drawer is open. Episode one is complete. Next: the spoon.", "The gripper is clear. Goal: end episode. Stop."),
+            (1, 0, "x", " ", "reach for the red spoon", "Starting episode two: gripper free.", "A new episode starts: the drawer stays open, so step one stays done. Reach for the spoon.",
+             "The gripper is open. Goal: reach the spoon. Move left."),
+            (1, 8, "x", "x", "done", "All episodes complete.", "The spoon is on the tray. All steps are done.", "The gripper is open. Goal: stop. Stop.")):
+        mem = plan(a, b, event)
+        rows.append(dict(episode_index=e, chain_id="c", chain_len=2, position=e, task_done_at_end=True, instruction_matches_video=True, instruction=["open the drawer", "lift the red spoon"][e],
+                         frame=f, is_task=True, memory_in=prev, effort="low", think=think, subtask=sub, latest_subtask=sub, motion=motion, memory_out=mem))
+        prev = mem
+        rows.append(dict(rows[-1], frame=f + 4, is_task=False, memory_in=None, effort=None, think=None, subtask=None, memory_out=None, motion="The arm rests. Goal: wait. Stop."))
+    return rows[:-1]
+
+
+def test_own_episodes():
+    import collections
+    from reason_ends import clean_ends, matching, own_episodes
+    rows = chain_rows()
+    keep, count = [dict(r) for r in rows], collections.Counter()
+    new = own_episodes(rows, count)
+    assert rows == keep and own_episodes(new) == new and count["episodes cut from a chain"] == 2
+    t = [r for r in new if r["is_task"]]
+    assert t[0]["memory_out"] == "<memory>\nThe drawer is shut.\n<plan>\n[ ] open the drawer\n</plan>\ndrawer: open\n</memory>"
+    assert t[3]["memory_in"] == "<memory>\n</memory>"                      # an episode starts with an empty memory, as at run time
+    assert t[3]["memory_out"] == "<memory>\nGripper free.\n<plan>\n[ ] lift the red spoon onto the tray\n</plan>\ndrawer: open\n</memory>"
+    assert all(b["memory_in"] == a["memory_out"] for a, b in ((t[0], t[1]), (t[1], t[2]), (t[3], t[4])))
+    assert [r["subtask"] for r in t] == ["pull the handle", "done", "done", "reach for the red spoon", "done"]
+    assert [r["latest_subtask"] for r in new if not r["is_task"]] == ["pull the handle", "done", "done", "reach for the red spoon"]
+    assert t[0]["think"] == rows[0]["think"] and t[1]["think"] == "The drawer is open, so the step is done." and t[2]["think"] == "The drawer is open. Episode is complete."
+    assert t[3]["think"] == "The drawer stays open. Reach for the spoon." and t[4]["think"] == "The spoon is on the tray. The task is done."
+    assert t[1]["motion"] == "The open gripper is clear. Goal: let go and move clear of the drawer. Move left." and t[3]["motion"] == rows[6]["motion"]
+    # with clean_ends after it: the first episode ends with "done" and says it nowhere before
+    end = [r for r in clean_ends(new) if r["is_task"]]
+    assert [r["subtask"] for r in end] == ["pull the handle", "open the drawer", "done", "reach for the red spoon", "done"]
+    assert "[ ] open the drawer" in end[1]["memory_out"] and end[1]["memory_out"] == end[2]["memory_in"] and "[x] open the drawer" in end[2]["memory_out"]
+    assert end[1]["think"] == "The drawer is open. Let go and move clear of the drawer."
+    # a chain of one is left as it is; an episode whose instruction the video does not show is dropped, its neighbour stays
+    one = ended_early()
+    assert own_episodes(one) == one
+    bad, count = [dict(r, instruction_matches_video=r["episode_index"] != 0) for r in rows], collections.Counter()
+    assert {r["episode_index"] for r in matching(bad, count)} == {1} and count == dict(count, **{"episodes dropped": 1, "rows dropped": 6})
+    assert matching(one) == one
+
+
+def test_crop_points():
+    """Points and boxes move with the crop; what falls outside goes and its name stays."""
+    import collections
+    from types import SimpleNamespace
+    from reason_ends import crop_reason, crop_text
+    n = collections.Counter()
+    box = (32, 64, 224, 256)                                             # 192 x 192 of 256 x 256
+    text = "The cup (500, 500) is left of the pot (100, 900). The tap (999, 999)."
+    assert crop_text(text, box, 256, 256, n) == "The cup (500, 333) is left of the pot. The tap." and n == {"points": 3, "points dropped": 2}
+    assert crop_text(text, (0, 0, 256, 256), 256, 256) == text and crop_text(None, box, 256, 256) is None and crop_text("No (big) point.", box, 256, 256) == "No (big) point."
+    assert crop_text("cup (0, 250, 500, 750) and pot (0, 0, 100, 100)", box, 256, 256) == "cup (0, 0, 500, 667) and pot"          # boxes
+    r = dict(role="task", think=text, motion="Goal: x (500, 500).", memory_in="<memory>\n</memory>", memory_out=None, subtask="s")
+    aug = SimpleNamespace(params=lambda draw, H, W: dict(box=(0, 0, W // draw, H // draw)))
+    assert crop_reason(r, aug, 1, 256, 256) == r and crop_reason(r, None, 2, 256, 256) is r and crop_reason(None, aug, 2, 256, 256) is None
+    assert crop_reason(r, aug, 2, 256, 256)["motion"] == "Goal: x (1000, 1000)." and r["motion"] == "Goal: x (500, 500)."
+
+
 def test_loaders_clean(tmp_path):
     """Both loaders give the cleaned rows, whatever the file."""
     sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "06-v2-data")]
@@ -234,6 +334,10 @@ def test_loaders_clean(tmp_path):
     pq.write_table(pa.Table.from_pylist(ended_early()), p)
     rows = F.load_reasoning(p)
     assert early_claims(rows, 32) == [] and rows[-1]["subtask"] == "done" and set(rows[0]) == {*F.REASON_COLUMNS, "instruction"}
+    pq.write_table(pa.Table.from_pylist([dict(r, instruction_matches_video=r["episode_index"] == 1) for r in chain_rows()]), p)
+    rows = F.load_reasoning(p)
+    assert {r["episode_index"] for r in rows} == {1} and set(rows[0]) == {*F.REASON_COLUMNS, "instruction"}
+    assert "open the drawer" not in str(rows) and "episode" not in str(rows).replace("episode_index", "")
 
 
 def test_prompt_end_rule():

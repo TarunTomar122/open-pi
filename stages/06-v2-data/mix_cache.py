@@ -57,6 +57,8 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     add("bridge", list(_files(data / "datasets", ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet"))))
     for name in ("v2-quality", "reason-v2", "reason"):
         add(name, list(_files(data / "derived" / name, ("*", "*/*", "*/*/*"))))
+    if os.environ.get("OPI_V2_REASON_DIR"):          # labels kept elsewhere
+        add("labels", list(_files(Path(os.environ["OPI_V2_REASON_DIR"]), ("*/label-off/reasoning.parquet",))))
     for f in extra:
         if f and Path(f).exists():
             s = Path(f).stat()

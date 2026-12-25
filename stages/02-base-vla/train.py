@@ -1436,6 +1436,22 @@ def refuse_change(a, what):
     print(f"WARNING --allow-resume-changes: the checkpoint was made with {what}", flush=True)
 
 
+def settle_labels(a, src, was_args=None):
+    """The hashes of the reasoning label files the source was built from go into the run's arguments; a resume on changed,
+    added or missing label files is refused (the mix's hash sees only which rows have labels, not their text)."""
+    a.label_files = dict(getattr(src, "label_files", None) or {})
+    if was_args is None:
+        return
+    was = was_args.get("label_files")
+    if was is None:
+        if a.label_files:
+            print("WARNING the checkpoint does not say which reasoning labels it was made on (before 25 Dec): not compared", flush=True)
+    elif was != a.label_files:
+        diff = [f"{n} {was.get(n, 'none')}, now {a.label_files.get(n, 'none')}" for n in dict.fromkeys([*was, *a.label_files])
+                if was.get(n) != a.label_files.get(n)]
+        refuse_change(a, "other reasoning label files (" + "; ".join(diff) + ")")
+
+
 def settle_mix(a, src, was_args=None):
     """What the robot draws come from (v2_frames.V2Mix.contents) goes into the run's arguments, so into every checkpoint;
     a resume on another mix is refused: the draws after it would not be the run's."""
@@ -1786,6 +1802,7 @@ def train(a, dist):
             phases = {"main mix": src, **({"cool-down": src.cooldown()} if cooldown_start(a) is not None else {})}
             print(check_drift(phases, a.allow_mix_drift), flush=True)
             print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
+        settle_labels(a, src, was_args)
         settle_mix(a, src, was_args)
         if hasattr(fast, "manifest"):
             check_fast_record(a, src, fast, was_args)

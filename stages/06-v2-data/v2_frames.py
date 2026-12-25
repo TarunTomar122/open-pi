@@ -193,7 +193,7 @@ REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb":
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
-# No labelled row is drawn more than REASON_PASSES times on average over the launch run (25 Dec: over 750,000 steps
+# No labelled row is drawn more than REASON_PASSES times on average, its plain draws counted, over the launch run (25 Dec: over 750,000 steps
 # Fractal's 152k labelled rows would have come round 92 times). A view above that is scaled down, by one factor in
 # both phases, and its source's plain samples take the draws, so every source keeps its share (reason_keep). The
 # run is written here and not read from --steps: a short test, a resume and the launch then draw from one mix.
@@ -1616,6 +1616,7 @@ class V2Mix:
         self.sources, self.table = dict(sources), dict(weights)      # for cooldown(); build_mix sets the table
         self.target = dict(weights)                    # the shares drift() compares with; build_mix: DEFAULT_MIX
         self.no_labels: list[str] = []                 # build_mix with --reasoning: sources of REASON_MIX without labels
+        self.label_files: dict[str, str] = {}          # build_mix: {source: hash of its label file}, for a resume
         self.reason_keep: dict[str, float] = {}        # build_mix: the views scaled down for REASON_PASSES, and by how much
 
     def __len__(self):
@@ -1715,7 +1716,8 @@ class V2Mix:
         return lines, problems
 
     def reason_table(self, steps: int, batch: int, cooldown: float) -> list[str]:
-        """Log lines for train.py: how often each labelled row is drawn in a run of this length (both phases)."""
+        """Log lines for train.py: how often each labelled row is drawn in a run of this length (both phases), by its view
+        and as one of its source's plain samples."""
         cool = self.cooldown().share if cooldown > 0 else self.share
         views = [n for n in self.names if n.endswith(REASON_SUFFIX)]
         if not views:
@@ -1723,11 +1725,13 @@ class V2Mix:
         limit = reason_limit()
         lines = [f"v2 reasoning passes over {steps:,} steps of {batch}, the last {cooldown:.0%} as the cool-down "
                  f"(limit {f'{limit:g}' if limit > 0 else 'off'}):",
-                 f"  {'':22}{'rows':>10}{'main':>8}{'cool':>8}{'passes':>8}"]
+                 f"  {'':22}{'rows':>10}{'main':>8}{'cool':>8}{'view':>8}{'plain':>8}{'passes':>8}"]
         for n in views:
             rows = len(self.sources[n])
-            x = view_passes(self.share[n], cool.get(n, 0.0), rows, steps, batch, cooldown)
-            lines.append(f"  {n.removesuffix(REASON_SUFFIX):22}{rows:>10,}{100 * self.share[n]:7.2f}%{100 * cool.get(n, 0.0):7.2f}%{x:8.1f}"
+            v, s = view_passes(self.share[n], cool.get(n, 0.0), rows, steps, batch, cooldown), n.removesuffix(REASON_SUFFIX)
+            p = view_passes(self.share.get(s, 0.0), cool.get(s, 0.0), len(self.sources[s]), steps, batch, cooldown) if s in self.sources else 0.0
+            x = v + p
+            lines.append(f"  {n.removesuffix(REASON_SUFFIX):22}{rows:>10,}{100 * self.share[n]:7.2f}%{100 * cool.get(n, 0.0):7.2f}% {v:7.1f} {p:7.1f} {x:7.1f}"
                          + ("  <- WARNING above the limit" if x > 1.05 * (limit or REASON_PASSES) else ""))
         lines.append(f"  {'all':22}{'':10}{100 * sum(self.share[n] for n in views):7.2f}%{100 * sum(cool.get(n, 0.0) for n in views):7.2f}%")
         return lines
@@ -2024,20 +2028,29 @@ def view_passes(main: float, cool: float, rows: int, steps: int, batch: int, coo
     return steps * batch * ((1 - cooldown) * main + cooldown * cool) / rows
 
 
-def reason_keep(weights: dict[str, float], rows: dict[str, int], limit: float | None = None) -> dict[str, float]:
-    """{source: factor below 1} for the views (rows: labelled samples of each source) that would be drawn more than
-    `limit` times a row over REASON_RUN, both phases counted. weights: the mix before with_reasoning."""
+def reason_keep(weights: dict[str, float], rows: dict[str, int], limit: float | None = None, sizes: dict[str, int] | None = None) -> dict[str, float]:
+    """{source: factor below 1} for the views (rows: labelled samples of each source) whose rows would be drawn more than
+    `limit` times over REASON_RUN, both phases counted. weights: the mix before with_reasoning. sizes: all samples of each
+    source; a labelled row is one of them and is drawn there too, so those passes count towards the limit (0 for a view
+    whose source alone reaches it). Without sizes only the view's own draws count."""
     limit = reason_limit() if limit is None else limit
     if limit <= 0 or not rows:
         return {}
     main = with_reasoning(weights, list(rows), reason_share())
     cool = with_reasoning(cooldown_weights(weights), list(rows), reason_share(cooldown=True))
     tot = sum(main.values()), sum(cool.values())
+    later, tot_w = cooldown_weights(weights), sum(weights.values())
     out = {}
     for s, n in rows.items():
         x = view_passes(main.get(s + REASON_SUFFIX, 0.0) / tot[0], cool.get(s + REASON_SUFFIX, 0.0) / tot[1], n, **REASON_RUN)
-        if x > limit:
-            out[s] = limit / x
+        room = limit
+        if sizes is not None:
+            # every sample of s is drawn `whole` times without a view; a view of x passes adds x to its rows and takes x n / size
+            # from every row of s, so a labelled row comes round whole + x (1 - n / size) times
+            room -= view_passes(weights.get(s, 0.0) / tot_w, later.get(s, 0.0), sizes[s], **REASON_RUN)
+            x *= 1 - n / sizes[s]
+        if x > max(room, 0.0) + 1e-12:
+            out[s] = max(room, 0.0) / x
     return out
 
 
@@ -2089,12 +2102,18 @@ REASON_COLUMNS = ["episode_index", "frame", "is_task", "memory_in", "effort", "t
                   "latest_subtask"]
 
 
+def _reason_ends():
+    p = str(HERE.parent / "00-set-the-table" / "data")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import reason_ends
+    return reason_ends
+
+
 def load_reasoning(path) -> list[dict]:
     """The rows of a reasoning.parquet, with every claim that the task is over taken out except on the last task step of a
     successful episode (stages/00-set-the-table/data/reason_ends.py)."""
-    sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
-    from reason_ends import load_clean
-    return load_clean(path, REASON_COLUMNS, ("instruction",))
+    return _reason_ends().load_clean(path, REASON_COLUMNS, ("instruction",))
 
 
 _SIGNS = {"plus": "minus", "+": "-", "up": "down", "positive": "negative"}
@@ -2122,7 +2141,8 @@ class ReasonView:
     """The samples of a source (V2Source, or the model side's BridgeV2Source) that have reasoning labels,
     as a source of their own for V2Mix: get() is the base sample with `reason` set from the labels,
     partner() maps the base partner into the view (-1 if that sample has no labels). Samples count from
-    an episode's first keyframe.
+    an episode's first keyframe. Where the base crops the picture at random, the points in the text move with it
+    (reason_ends.crop_reason).
 
     Three row numbers are in play, and mixing them up puts a text on the wrong picture without an error:
     the labels name the row as packed (V2Frames.stored_row, not the row after OPI_V2_TRIM); self.rows
@@ -2195,7 +2215,11 @@ class ReasonView:
     def get(self, i: int, draw=None) -> dict:
         s = self.base.get(int(self.rows[i]), draw)
         row = int(self.frame_rows[i])
-        s["reason"] = reason_at(self.index.get(int(self.f.ep[row])), int(self.stored[row]))
+        reason = reason_at(self.index.get(int(self.f.ep[row])), int(self.stored[row]))
+        if draw is None and not isinstance(self.base, V2Source):      # BridgeV2Source crops by the row's number then
+            draw = row
+        aug = getattr(self.base, "augment", None)
+        s["reason"] = _reason_ends().crop_reason(reason, aug, draw, *s["image"].shape[:2]) if aug is not None else reason
         return s
 
 
@@ -2253,7 +2277,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     only = set(only.split(",")) if only else None
     use_reason = bool(getattr(args, "reasoning", 0))
     same_view = bool(getattr(args, "video_augment", 1))
-    sources, labels = {}, {}
+    sources, labels, label_files = {}, {}, {}
     opts = LoadOptions.from_env().resolved(root)
     state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
     action_clip = float(getattr(args, "action_clip", None) or ACTION_CLIP)
@@ -2281,6 +2305,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                   "gripper change and are not sampled", flush=True)
         if use_reason and getattr(args, "reasoning_parquet", None):
             labels["bridge"] = load_reasoning(args.reasoning_parquet)
+            label_files["bridge"] = _reason_ends().file_hash(args.reasoning_parquet)
         elif use_reason:
             print(f"v2 reasoning ({split}): WARNING no labels for bridge (--reasoning-parquet)", flush=True)
     rdir = reason_dir(args)
@@ -2313,6 +2338,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             lab = rdir / name / "label-off" / "reasoning.parquet"
             if use_reason and lab.exists():
                 labels[name] = load_reasoning(lab)
+                label_files[name] = _reason_ends().file_hash(lab)
             elif use_reason and name in REASON_MIX:
                 print(f"v2 reasoning ({split}): WARNING no labels for {name} at {lab}", flush=True)
     for name, rows in labels.items():
@@ -2352,13 +2378,17 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     if not any(k.endswith(REASON_SUFFIX) for k in w):
         w = with_reasoning(w, labelled_in(sources))
         if split == "train":                          # validation draws a fixed set once: nothing repeats there
-            keep = reason_keep(table, {s: len(sources[s + REASON_SUFFIX]) for s in labelled_in(sources)})
+            named_ = labelled_in(sources)
+            keep = reason_keep(table, {s: len(sources[s + REASON_SUFFIX]) for s in named_}, sizes={s: len(sources[s]) for s in named_})
             w = scale_reasoning(w, keep)
+            for s in (s for s, f in keep.items() if f == 0):
+                print(f"v2 reasoning ({split}): WARNING no reasoning draws for {s}: its plain draws alone come round "
+                      f"{reason_limit():g} times or more", flush=True)
     for line in mix_warnings(sources, {**named, **w}):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     mix = V2Mix(sources, w)
     mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
-    mix.reason_keep = keep
+    mix.reason_keep, mix.label_files = keep, label_files
     if use_reason:                                    # a source that is not here at all is reported as missing instead
         mix.no_labels = [n for n in REASON_MIX if n in sources and n + REASON_SUFFIX not in sources]
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]

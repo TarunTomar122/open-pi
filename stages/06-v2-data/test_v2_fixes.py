@@ -1296,6 +1296,13 @@ def test_reason_rows():
                 assert q["episode"] == e and int(round((float(q["image"].mean()) - 20) / 3)) == shown + 4
             assert src.get(int(view.rows[i]))["reason"] is None
         assert "context" in kinds and "task" in kinds, kinds
+    # a random crop moves the points of the text with the picture, by the sample's own draw; without a draw there is no crop
+    class Aug:
+        params = staticmethod(lambda draw, H, W: dict(box=(0, 0, W // 2, H // 2) if draw % 2 else (0, 0, W, H)))
+        __call__ = staticmethod(lambda frames, draw: frames)
+    view = ReasonView(V2Source(cases[0][1], augment=Aug()), [dict(r, motion="The cup (400, 100) is by the pot (800, 100).") for r in reason_rows({0: 50})])
+    said = [view.get(0, d)["reason"]["motion"] for d in (1, 2, None)]
+    assert said == ["The cup (800, 200) is by the pot.", "The cup (400, 100) is by the pot (800, 100).", "The cup (400, 100) is by the pot (800, 100)."], said
     # FAST: a mix with views passes the start-up report, each view with its base's tags and codes
     fast = FakeMulti(("franka", "so100"))
     with redirect_stdout(io.StringIO()):
