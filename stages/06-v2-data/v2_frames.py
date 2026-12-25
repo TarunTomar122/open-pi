@@ -1991,8 +1991,10 @@ class ReasonView:
     def __init__(self, base, reasoning):
         self.base = base
         f = base.f
-        if any(1 in n.turn for n in getattr(f, "norm_of", {}).values() if hasattr(n, "turn")):      # ArmnetBench
-            reasoning = [dict(r, motion=turn_lift_text(r["motion"])) for r in reasoning]
+        # Episode by episode: all of ArmnetBench, and the community sets so100_calib.py marks "flip" but not their neighbours.
+        turned = {e for e, n in getattr(f, "norm_of", {}).items() if 1 in getattr(n, "turn", ())}
+        if turned:
+            reasoning = [dict(r, motion=turn_lift_text(r["motion"])) if int(r["episode_index"]) in turned else r for r in reasoning]
         self.index = reason_index(reasoning)
         # Labels made for another packing of the store name other episodes: a chain whose own instruction is
         # not one of its episode's is left out.

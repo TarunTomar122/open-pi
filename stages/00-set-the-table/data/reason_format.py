@@ -129,11 +129,13 @@ def content_words(text: str) -> set:
 def validate(reply: dict, expect: dict) -> list[str]:
     """Every problem with a parsed reply, as short sentences the model can act on (empty = valid).
     expect: {"task_ids": [...], "motion_ids": [...], "episodes": n, "names": [hint names]}, and optionally
+    "grippers": the names a text may use for the grippers (default: "gripper"),
     "plan_range": (lo, hi) for a plan of lo..hi steps instead of one per episode, and "ordered": True when
     the steps must be done in plan order (run v2's one-episode chains)."""
     err = []
     names = [norm_name(n) for n in reply.get("objects", [])]
-    known = set(names) | {"gripper"}
+    grippers = set(expect.get("grippers") or ["gripper"])      # a two-arm robot: "left gripper" and "right gripper"
+    known = set(names) | grippers
     for n in names:
         if not n or over(words(n), "object_name") or re.search(r"\d", n):
             err.append(f"object name {n!r}: 1-{LIMITS['object_name']} words, no digits")
@@ -202,7 +204,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
         if len(objs) > LIMITS["objects"]:
             err.append(f"{sid} memory objects: at most {LIMITS['objects']} lines")
         for o in objs:
-            if norm_name(o.get("name", "")) not in known - {"gripper"}:
+            if norm_name(o.get("name", "")) not in known - grippers:
                 err.append(f"{sid} memory object {o.get('name')!r} is not in the objects list")
             st = o.get("state", "")
             if not st.strip() or "{" in st or re.search(r"\d", st) or over(words(st), "object_state"):

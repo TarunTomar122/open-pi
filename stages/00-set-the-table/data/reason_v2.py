@@ -51,6 +51,10 @@ Commands (outputs under derived/reason-v2/<source>/ of the data root):
           derived/reason-v2/<out>/.
   status  print every source's status.json for a run.
 
+More labels (25 December 2026): reason_more.py picks episodes through the training loader and writes a plan;
+`chains --plan <json>` takes exactly those, and reason_modal.py runs it all on Modal. Two YAM arms: hints per arm,
+the moves from yam_fk.py's gripper poses, "{left gripper}" and "{right gripper}" in the text (TWO_ARMS).
+
 The key and the endpoint come from ~/.config/open-pi/elm_key and elm_base_url (or $OPI_LLM_KEY,
 $OPI_LLM_BASE_URL) and are never printed, logged or written: error texts are scrubbed of both.
 
@@ -83,6 +87,7 @@ import pyarrow.parquet as pq
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reason_format as rf  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
+from yam_fk import gripper_pose, turned  # noqa: E402
 
 MODEL = "Qwen/Qwen3.5-397B-A17B-FP8"
 MAX_TOKENS = 14000
@@ -93,6 +98,7 @@ LONG_TRIES = 4                   # on DROID, chains of 40+ keyframes failed 12 t
 WORKERS = 48
 MIN_WORKERS = 32
 MAX_WORKERS = 64
+TIME_UP = "time limit"           # label --hours: stopped to be started again, not by a fault
 CFG = Path("~/.config/open-pi").expanduser()
 MOTION_S, LAST_GAP_S, AHEAD_S = 0.8, 0.6, 0.8
 HINTS = "none"                   # no coordinate hints on the v2 sets (module notes)
@@ -161,7 +167,14 @@ PROFILES = {
         scene="desks and tabletops with small objects",
         camera="one fixed camera views the desk",
         moves="joint", jaws=False, joint_min=4.0, open_at=0.15, measured=False),
+    "yam_bimanual": dict(
+        robot="two YAM arms side by side, a left and a right one, each with a two-finger gripper (the ABC-130k and "
+              "MolmoAct2-BimanualYAM datasets)",
+        scene="a tabletop in front of both arms: clothes, boxes, bags, dishes, tools, toys and household objects",
+        camera="one fixed camera above looks at the table, with the left arm on the left of the image and the right arm on the right",
+        moves="two_arms", jaws=True),
 }
+SIDES = ("left", "right")
 
 
 def profile_for(embodiment: str) -> dict:
@@ -307,8 +320,60 @@ def gripper_text(state: np.ndarray, action: np.ndarray, r: int, rate: float, jaw
 
 
 def holds_nothing(gripper: str) -> bool:
-    """The gripper field says the jaws are open in this frame, so nothing can be held."""
-    return gripper == "open" or gripper == CLOSING
+    """The gripper field says the jaws are open in this frame, so nothing can be held (two arms: neither can)."""
+    arms = arm_grippers(gripper)
+    return all(holds_nothing(g) for g in arms.values()) if arms else gripper == "open" or gripper == CLOSING
+
+
+def arm_grippers(gripper: str) -> dict:
+    """{"left": ..., "right": ...} of a two-arm gripper field ("left: open | right: closed"), {} for one arm."""
+    return dict(x.split(": ", 1) for x in gripper.split(" | ")) if gripper.startswith("left: ") else {}
+
+
+PARTLY = "partly open (it may be around something)"
+SHUTTING = "closing (the jaws are moving shut in this frame)"
+
+
+def aperture_text(state: np.ndarray, action: np.ndarray, r: int) -> str:
+    """gripper_text for the YAM arms, whose operators set the jaws to any opening (a third of the rows lie between
+    a tenth and nine tenths), so "commanded below half" says little. Jaws that stand still wider than their
+    command are stopped by an object: seen in every grasp of the pilot (measured 0.45, commanded 0)."""
+    o, cmd = float(state[r, 6]), float(action[max(r - 1, 0), 6])
+    steady = r > 0 and abs(o - float(state[r - 1, 6])) < 0.05
+    if o <= 0.1:
+        return OPENING if cmd >= 0.3 else "closed"
+    if cmd <= o - 0.1:
+        return "closed" + PART_WAY if steady else CLOSING if o >= OPEN_JAWS else SHUTTING
+    if o >= OPEN_JAWS:
+        return "open"
+    return "opening (the jaws are moving open in this frame)" if cmd >= o + 0.1 else PARTLY
+
+
+def two_arm_hints(state: np.ndarray, action: np.ndarray, rows, rate: float) -> dict[int, tuple[str, str, list[str]]]:
+    """{row: (gripper, gripper command, moves)} for two arms of seven slots each (joints in degrees, the gripper
+    already 0 ... 1). The moves are those of each gripper in its own arm's base frame (yam_fk.py), in the same
+    halves and words as moves_ahead's."""
+    n, half = len(state), max(1, round(AHEAD_S * rate / 2))
+    arms = [(state[:, k:k + 7], action[:, k:k + 7], *gripper_pose(state[:, k:k + 6])) for k in (0, 7)]
+    out = {}
+    for r in rows:
+        moves, a = [], r
+        for _ in range(2):
+            b = min(a + half, n - 1)
+            if b <= a:
+                moves.append("end")
+                break
+            words = []
+            for side, (_, A, p, R) in zip(SIDES, arms):
+                w = eef_words(np.r_[p[b] - p[a], turned(R[a], R[b])], 0, 0)
+                change = A[b - 1, 6] - A[max(a - 1, 0), 6]
+                w += ["close gripper"] if change <= -0.3 else ["open gripper"] if change >= 0.3 else []
+                words.append(f"{side} arm: {', '.join(w) if w else 'stop'}")
+            moves.append("; ".join(words))
+            a = b
+        out[r] = (" | ".join(f"{side}: {aperture_text(S, A, r)}" for side, (S, A, _, _) in zip(SIDES, arms)),
+                  " | ".join(f"{side}: {gripper_command(A, r)}" for side, (_, A, _, _) in zip(SIDES, arms)), moves)
+    return out
 
 
 # The instruction's parts: an action verb after "and", "then", "after that", ... or a semicolon.
@@ -343,8 +408,10 @@ def gripper_scales(src: Path) -> dict:
         pair = []
         for field, mode in (("state", st.get("gripper_state")), ("action", st.get("gripper_action"))):
             q = v.get(field) or {}
-            ok = mode == "minmax" and "p01" in q and q["p99"][6] - q["p01"][6] > 1e-6
-            pair.append((float(q["p01"][6]), float(q["p99"][6])) if ok else None)
+            ok = mode == "minmax" and "p01" in q and all(q["p99"][g] - q["p01"][g] > 1e-6 for g in range(6, len(q["p01"]), 7))
+            two = ok and len(q["p01"]) == 14           # one (lo, hi) for one arm, two of them for two
+            lo, hi = (([float(q[k][6]), float(q[k][13])] if two else float(q[k][6])) if ok else None for k in ("p01", "p99"))
+            pair.append((lo, hi) if ok else None)
         out[key] = tuple(pair)
     return out
 
@@ -353,7 +420,8 @@ def scale_gripper(S: np.ndarray, A: np.ndarray, scales) -> None:
     """Map the gripper slot of state S and action A (in place) to 0 = closed, 1 = open."""
     for M, sc in zip((S, A), scales or (None, None)):
         if sc:
-            M[:, 6] = (M[:, 6] - sc[0]) / (sc[1] - sc[0])
+            slots = slice(6, None, 7) if isinstance(sc[0], list) else 6
+            M[:, slots] = (M[:, slots] - np.asarray(sc[0])) / (np.asarray(sc[1]) - np.asarray(sc[0]))
 
 
 def norm_instr(t: str) -> str:
@@ -385,6 +453,17 @@ def pick_episodes(et: list[dict], sel: dict, seed: int) -> list[dict]:
     return out
 
 
+def step_notes(e: dict, rows) -> dict[int, str]:
+    """{row: the step an annotator of the dataset marked there} from episodes.parquet's subtask_rows (yam_abc)."""
+    at, names = e.get("subtask_rows") or [], e.get("subtasks") or []
+    out = {}
+    for r in rows:
+        k = int(np.searchsorted(at, r, side="right")) - 1
+        if k >= 0 and names[k].strip():
+            out[r] = names[k].strip().rstrip(".")
+    return out
+
+
 def cmd_chains(args):
     src = store(args.source, args.root)
     info = json.load(open(src / "meta" / "info.json"))
@@ -394,7 +473,13 @@ def cmd_chains(args):
     sel = dict(SELECT.get(args.source, DEFAULT_SELECT))
     if args.n:
         sel["n"] = args.n
-    eps = pick_episodes(et, sel, args.seed)
+    low_open, plan = set(), json.load(open(args.plan)) if getattr(args, "plan", None) else None
+    if plan is None:
+        eps = pick_episodes(et, sel, args.seed)
+    else:                                    # reason_more.py's pick, with the texts the loader shows
+        by = {e["episode"]: e for e in et}
+        eps = [dict(by[x["episode"]], instruction=x["instructions"][0], instructions=x["instructions"]) for x in plan["episodes"]]
+        sel, low_open = plan["select"], set(plan.get("gripper_low_open", []))
     order = {e["episode"]: k for k, e in enumerate(eps)}
     by_shard = collections.defaultdict(list)
     for e in eps:
@@ -417,11 +502,17 @@ def cmd_chains(args):
             rate = e["fps"] / e["step"]
             S, A = st[idx].astype(np.float64), ac[idx].astype(np.float64)
             scale_gripper(S, A, scales.get(e.get("stats_key") or args.source))
+            if e.get("stats_key") in low_open:           # a community set whose value falls as the jaws open
+                S[:, 6], A[:, 6] = 1 - S[:, 6], 1 - A[:, 6]
             if prof.get("open_at"):              # so that 0.5 means "open" on this robot too
                 S[:, 6] *= 0.5 / prof["open_at"]
                 A[:, 6] *= 0.5 / prof["open_at"]
             task, motion = keyframes(len(idx), rate)
-            tset = set(task)
+            tset, two = set(task), prof["moves"] == "two_arms"
+            hint = two_arm_hints(S, A, motion, rate) if two else {
+                r: (gripper_text(S, A, r, rate, prof["jaws"], prof.get("measured", True)), gripper_command(A, r),
+                    moves_ahead(S, A, r, rate, prof["moves"], prof.get("joint_min", 0.08))) for r in motion}
+            notes = step_notes(e, motion)
             for r in motion:
                 rows.append(dict(
                     chain_id=f"{args.source}-{ep}", chain_len=1, position=0, order=order[ep], source=args.source,
@@ -429,9 +520,7 @@ def cmd_chains(args):
                     frame=int(r), step_id=sid(r), is_task=r in tset, length=int(len(idx)), rate=float(rate),
                     instruction=e["instruction"], instructions=list(e.get("instructions") or [e["instruction"]]),
                     shard=int(shard), image_offset=int(off[idx[r]]), image_size=int(size[idx[r]]),
-                    gripper=gripper_text(S, A, r, rate, prof["jaws"], prof.get("measured", True)),
-                    gripper_cmd=gripper_command(A, r),
-                    moves=moves_ahead(S, A, r, rate, prof["moves"], prof.get("joint_min", 0.08)), hints=HINTS))
+                    gripper=hint[r][0], gripper_cmd=hint[r][1], moves=hint[r][2], note=notes.get(r), hints=HINTS))
         if n_done % 20 == 0:
             print(f"   shard {n_done + 1}/{len(by_shard)}, {len(rows):,} keyframes, {time.time() - t0:.0f} s", flush=True)
     rows.sort(key=lambda r: (r["order"], r["frame"]))
@@ -539,13 +628,52 @@ EXAMPLE = {
 }
 
 
+# The two-arm version of RULES: (text of the one-arm rules, its replacement). Every one must be found.
+TWO_ARMS = (
+    ("Our robot has one arm and one gripper; ignore any base or torso.",
+     "Our robot has two arms, left and right, with one gripper each; ignore any base or torso."),
+    ("and to the gripper as {{gripper}}.", "and to the grippers only as {{left gripper}} and {{right gripper}}, never as {{gripper}}."),
+    ("Never list the robot, the arm, the gripper,", "Never list the robot, an arm, a gripper,"),
+    ("describe the gripper's motion with the words of the \"move\" hints", "describe each gripper's motion with the words of the \"move\" hints for its arm"),
+    ("When the hint says \"stop\", the arm holds still.", "When the hint says \"stop\", that arm holds still. Say in a few words what each arm does; an idle arm needs only \"the right arm holds still\"."),
+    ("5. Gripper: the gripper hint says what this frame shows.", "5. Grippers: the gripper hint says for each gripper, left and right, what this frame shows. \"partly open\": the jaws stand at an opening between shut and wide; look at the frame to see whether something is between them. Read the rest of this rule for each gripper on its own, and never mix up left and right. \"motion\" must agree with the hints too: never say a gripper holds something where its hint is \"open\"."),
+    ("and what the gripper holds; (b)", "and what each gripper holds; (b)"),
+    ("(within reach, gripper free or holding the right object)", "(within reach, a gripper free or holding the right object)"),
+    ("\"{{gripper}} still carries the {{cup}} toward the {{sink}}; keep going.\"", "\"{{right gripper}} still carries the {{cup}} toward the {{sink}}; keep going.\""),
+    ("never the gripper. Drop an object", "never a gripper. Drop an object"),
+    ("the open {{gripper}} is just above it, no contact yet", "the open {{right gripper}} is just above it, no contact yet"),
+    ("(c) the gripper's motion, from the move hints (\"move down and slightly left, then close gripper\").",
+     "(c) each gripper's motion, from the move hints (\"right arm moves down and slightly left, then closes; left arm holds still\")."),
+)
+NOTE_RULE = ("\n9. Some keyframes carry the step an annotator marked there (\"annotated step\"). Use it to follow the task and to order the "
+             "plan; it may begin or end a second early or late, and the image decides. The plan still has at most five steps: put repeated "
+             "steps into one (\"put the chess pieces on the board\"), and leave out \"adjust\" and \"reset\" steps.")
+
+
+def two_arm_example() -> dict:
+    """EXAMPLE done by the right arm while the left one holds still."""
+    y = json.loads(json.dumps(EXAMPLE).replace("{gripper}", "{right gripper}"))
+    for m in y["motion_steps"]:
+        a, b = m["motion"].rsplit(". ", 1)
+        m["motion"] = f"{a}. Right arm: {b[0].lower() + b[1:].rstrip('.')}. Left arm holds still."
+    return y
+
+
 def system_prompt(embodiment: str) -> str:
     p = profile_for(embodiment)
-    frame = (" (forward is away from the robot's base, left is the robot's left, up is away from the table)"
+    rules, example, two = RULES, EXAMPLE, p["moves"] == "two_arms"
+    if two:
+        example = two_arm_example()
+        for a, b in TWO_ARMS:
+            assert rules.count(a) == 1, a
+            rules = rules.replace(a, b)
+        rules = rules.replace("\n\nTASK STEPS", NOTE_RULE + "\n\nTASK STEPS", 1)
+    frame = (" (for each arm on its own: forward is away from that arm's base, left is that arm's left, up is away from the table)" if two
+             else " (forward is away from the robot's base, left is the robot's left, up is away from the table)"
              if p["moves"] == "eef" else " (joint names with + or - for the direction of each joint)")
     jaws = (", and whether the jaws stopped part-way on something" if p["jaws"] else "")
-    text = RULES.format(robot=p["robot"][0].upper() + p["robot"][1:], scene=p["scene"], camera=p["camera"],
-                        frame=frame, jaws=jaws, example=json.dumps(EXAMPLE, separators=(",", ":")))
+    text = rules.format(robot=p["robot"][0].upper() + p["robot"][1:], scene=p["scene"], camera=p["camera"],
+                        frame=frame, jaws=jaws, example=json.dumps(example, separators=(",", ":")))
     return text + json.dumps(rf.REPLY_SCHEMA, separators=(",", ":"))
 
 
@@ -577,14 +705,64 @@ def tries_for(expect: dict) -> int:
     return LONG_TRIES if len(expect["motion_ids"]) >= LONG_KEYFRAMES else 2
 
 
+def grip_changes(task) -> list[str]:
+    """The task steps of a two-arm chain at which a gripper has shut or let go since the step before, or is stopped
+    part-way on something: the arms are still at work there."""
+    shut = [{side: g.startswith("closed") for side, g in arm_grippers(r["gripper"]).items()} for r in task]
+    return [r["step_id"] for k, r in enumerate(task) if PART_WAY in r["gripper"] or (k and shut[k] != shut[k - 1])]
+
+
+HIDE_NOTES = os.environ.get("OPI_HIDE_NOTES") == "1"     # a blind test: label annotated episodes without their steps, then score
+NOTE_SLACK_S = 3.5              # an annotated step may begin or end this much earlier or later than the reply has it
+
+
+def note_spans(krs) -> list[tuple[str, int, int]]:
+    """The annotated steps of a chain in order: (step, its first frame, the frame the next one begins at)."""
+    out = []
+    for r in sorted(krs, key=lambda r: r["frame"]):
+        if out:
+            out[-1][2] = r["frame"]
+        if r.get("note") and (not out or out[-1][0] != r["note"]):
+            out.append([r["note"], r["frame"], r["frame"]])
+    return [tuple(x) for x in out]
+
+
+def note_errors(steps: list[dict], notes, slack: float) -> list[str]:
+    """Task steps whose subtask an annotator marked at another time: the annotated steps with the same verb that share
+    the most words with the subtask all lie more than `slack` frames away. "done" may not come before the last step ends."""
+    err, words = [], [(rf.content_words(n), n.lower().split()[0], n, a, b) for n, a, b in notes]
+    work = [w for w in words if w[1] not in ("reset", "adjust")]
+    for st in steps:
+        sub, at = rf.norm_step(st.get("subtask", "")), int(str(st.get("id")).split("f")[-1])
+        if sub == rf.DONE_SUBTASK:
+            if work and at < work[-1][4] - slack:
+                err.append(f"{st['id']}: the subtask is 'done', but the annotated step {work[-1][2]!r} goes on until frame {work[-1][4]}")
+            continue
+        verb, mine = (sub.split() or [""])[0], rf.content_words(sub)
+        hits = [(len((mine & w[0]) - {verb}), w) for w in words if w[1] == verb]
+        best = max((n for n, _ in hits), default=0)
+        near = [w for n, w in hits if n == best and best]
+        if near and not any(a - slack <= at <= b + slack for *_, a, b in near):
+            err.append(f"{st['id']}: the subtask is {sub!r}, but the annotator marked {near[0][2]!r} from frame {near[0][3]} to {near[0][4]}: "
+                       f"follow the annotated step of this frame")
+    return err
+
+
 def expect_for(krs) -> dict:
     """What a reply must have (reason_format.validate), and what check() needs: the instruction's parts and
     the task steps whose gripper hint says the jaws are open."""
     krs = sorted(krs, key=lambda r: r["frame"])
+    two = bool(arm_grippers(krs[0]["gripper"]))
+    arms = {r["step_id"]: {k: g for k, g in arm_grippers(r["gripper"]).items() if holds_nothing(g)} for r in krs if r["is_task"]}
+    busy = grip_changes([r for r in krs if r["is_task"]]) if two else []
+    more = dict(grippers=[f"{s} gripper" for s in SIDES], open_arms={k: v for k, v in arms.items() if v}, busy=busy) if two else {}
+    if (notes := note_spans(krs)) and not HIDE_NOTES:
+        more.update(notes=notes, note_slack=NOTE_SLACK_S * krs[0]["rate"])
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
                 episodes=1, names=[], plan_range=[1, 5], ordered=True,
                 parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
-                open_rows={r["step_id"]: r["gripper"] for r in krs if r["is_task"] and holds_nothing(r["gripper"])})
+                open_rows={r["step_id"]: (CLOSING if CLOSING in r["gripper"] else "open") if two else r["gripper"]
+                           for r in krs if r["is_task"] and holds_nothing(r["gripper"])}, **more)
 
 
 # "held" / "grasped" (said of an object) always count; "holds" / "carries" only with the gripper as the
@@ -611,6 +789,15 @@ def held_claims(text: str, gripper: str = "closing") -> list[str]:
             if any(p.search(x) for p in pats) and not _NOT_HELD.search(x)]
 
 
+def arm_claims(text: str, side: str) -> list[str]:
+    """The sentences that say the gripper of this side holds something ("the {left gripper} holds the shirt", "held by
+    the {left gripper}"), for a two-arm robot whose other gripper may well hold it."""
+    part = rf"\{{?{side}\s+(?:gripper|hand|arm|fingers|jaws)\}}?"
+    pat = re.compile(rf"{part}\W+(?:(?:is|still|now|firmly|already)\W+){{0,3}}(?:holds|holding|grips|gripping|grasps|carries|carrying|clutches)\b|"
+                     rf"\b(?:held|grasped|gripped|carried|clutched)\s+(?:\w+\s+)?(?:by|in|between|with)\s+(?:\w+\s+)?{part}", re.I)
+    return [x.strip() for x in re.split(r"(?<=[.;!?])\s+", text or "") if pat.search(x) and not _NOT_HELD.search(x)]
+
+
 _PICK = re.compile(r"(?:pick(?:\s+up)?|grasp|grab|take|lift|get|reach(?:\s+for)?)\b", re.I)
 
 
@@ -635,6 +822,15 @@ def v2_errors(reply: dict, expect: dict) -> list[str]:
     for t in plan:
         if re.search(r"\b(?:it|them|there)\b", str(t), re.I):
             err.append(f"plan step {t!r}: name the object instead of 'it', 'them' or 'there'")
+    ids = [st.get("id") for st in reply.get("task_steps", [])]
+    done = next((k for k, st in enumerate(reply.get("task_steps", [])) if rf.norm_step(st.get("subtask", "")) == rf.DONE_SUBTASK), len(ids))
+    after = [i for i in ids[done + 1:] if i in set(expect.get("busy") or [])]
+    if len(after) >= 2:         # two arms: long episodes of many small steps, called done after the first few (the pilot)
+        err.append(f"the subtask is 'done' from {ids[done]}, but the hints show the grippers still taking, holding or letting go of objects at "
+                   f"{', '.join(after[:6])}: the task goes on. Look at those frames again, keep the plan step open until its goal is "
+                   f"reached for good, and give those steps their real subtask")
+    if expect.get("notes"):
+        err += note_errors(reply.get("task_steps", []), expect["notes"], expect["note_slack"])
     for st in reply.get("task_steps", []):
         g = (expect.get("open_rows") or {}).get(st.get("id"))
         claims = held_claims(st.get("think", ""), g) if g else []
@@ -643,6 +839,12 @@ def v2_errors(reply: dict, expect: dict) -> list[str]:
                        f"this frame and hold nothing; describe this frame (the fingers around, above or beside the "
                        f"object) and never say the gripper holds, grasps or carries anything"
                        + (" or that it is closing or closed" if g == "open" else "") + f": {claims[0][:120]!r}")
+            continue
+        for side, h in ((expect.get("open_arms") or {}).get(st.get("id")) or {}).items():
+            c = arm_claims(st.get("think", ""), side)
+            if c:
+                err.append(f"{st.get('id')} think: the {side} gripper's hint here is {h.split(' (')[0]!r}, so it holds nothing in this "
+                           f"frame; never say it holds, grasps or carries anything: {c[0][:120]!r}")
     return err
 
 
@@ -657,6 +859,9 @@ OPEN_NOTE = " (nothing held in this frame)"   # pilot 7: fewer replies that narr
 
 def grip_line(gripper: str) -> str:
     """The gripper hint as the request shows it: an "open" keyframe says that nothing is held."""
+    arms = arm_grippers(gripper)
+    if arms:
+        return "; ".join(f"{side} gripper {grip_line(g)}" for side, g in arms.items())
     return gripper + OPEN_NOTE if gripper == "open" else gripper
 
 
@@ -677,7 +882,8 @@ def build_messages(cid: str, krs, frames: Frames, system: str):
         mv = r["moves"]
         move = " / then ".join(mv) if mv else "end"
         text = (f"{r['step_id']} | frame {r['frame']}, {r['frame'] / rate:.1f} s | {kind}\n"
-                f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}")
+                f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}"
+                + (f"\n- annotated step: {r['note']}" if r.get("note") and not HIDE_NOTES else ""))
         content.append({"type": "text", "text": text})
         data = base64.standard_b64encode(frames.jpeg(r["shard"], r["image_offset"], r["image_size"])).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
@@ -859,13 +1065,14 @@ def cmd_label(args):
     t_job = time.time()
     state = dict(stop=None, in_a_row=0, pauses=0, workers=max(1, min(args.workers, MAX_WORKERS)),
                  rate_limits=collections.deque())
+    top_workers, raised, hours = state["workers"], time.time(), getattr(args, "hours", None)
 
     def write_status(final=False):
         per = {s: r.status(t_job, state["workers"], state["stop"], final) for s, r in runs.items()}
         tot = {k: sum(p[k] for p in per.values()) for k in ("chains_total", "chains_done", "chains_failed", "chains_left",
                                                             "tokens_in", "tokens_out", "job_chains_done")}
         tried = tot["chains_done"] + tot["chains_failed"]
-        atomic_write_json(top / f"status-{args.run}.json", dict(
+        atomic_write_json(top / f"status-{getattr(args, 'status_name', None) or args.run}.json", dict(
             updated=time.strftime("%Y-%m-%d %H:%M:%S"), run=args.run, pid=os.getpid(), **tot,
             fail_rate=round(tot["chains_failed"] / max(1, tried), 4), workers=state["workers"],
             job_hours=round((time.time() - t_job) / 3600, 2), stopped=state["stop"], final=final, sources=per))
@@ -881,8 +1088,8 @@ def cmd_label(args):
             run.tok_out += b
 
     def one(run, cid, messages, tr):
-        delay = 10.0
-        for _ in range(TRIES):
+        delay, spent = 10.0, 0.0
+        while spent < TRIES:
             if state["stop"]:
                 return None
             status, res, secs = ep.chat(body_for(messages))
@@ -901,13 +1108,14 @@ def cmd_label(args):
                     while state["rate_limits"] and now - state["rate_limits"][0] > 600:
                         state["rate_limits"].popleft()
                     if len(state["rate_limits"]) >= 20 and state["workers"] > args.min_workers:
-                        state["workers"] = args.min_workers
+                        state["workers"], state["dropped"] = args.min_workers, now
                         print(f"   {len(state['rate_limits'])} rate limits in 10 minutes: down to {args.min_workers} workers",
                               flush=True)
             if status in (400, 401, 404):
                 return None
+            spent += 0.2 if status == 429 else 1        # a rate limit says nothing about this chain: wait longer for it
             time.sleep(delay + random.random() * delay)
-            delay = min(delay * 2, 300)
+            delay = min(delay * 2, 120 if status == 429 else 300)
         return None
 
     def label(run: SourceRun, cid: str):
@@ -942,13 +1150,10 @@ def cmd_label(args):
                                         + "\nWrite the whole JSON reply again with every problem fixed."}]
         return False
 
-    # Interleave the sources so that both advance together.
+    # Interleave the sources in proportion, so that all of them end together.
     queues = {s: r.todo() for s, r in runs.items()}
-    order = []
-    while any(queues.values()):
-        for s in sources:
-            if queues[s]:
-                order.append((s, queues[s].pop(0)))
+    order = [(s, c) for _, _, s, c in sorted(((k + 0.5) / len(q), sources.index(s), s, c) for s, q in queues.items()
+                                             for k, c in enumerate(q))]
     print(f"label {args.run}: " + "; ".join(f"{s} {len(r.chains):,} chains, {len(r.done):,} done, {len(r.failed):,} failed"
                                             for s, r in runs.items()) + f"; {len(order):,} to do, {state['workers']} workers",
           flush=True)
@@ -994,9 +1199,15 @@ def cmd_label(args):
                     state["stop"] = state["stop"] or f"{fail_n} of {done_n + fail_n} chains failed"
                 pause = state["in_a_row"] >= 8 and not state["stop"]
             since += 1
+            if hours and time.time() - t_job > hours * 3600:
+                state["stop"] = state["stop"] or TIME_UP
+            with lock:                          # after a quiet quarter of an hour, a few more requests at once
+                now, last = time.time(), max(raised, state.get("dropped", 0), *list(state["rate_limits"])[-1:])
+                if state["workers"] < top_workers and now - last > 900:
+                    state["workers"], raised = min(top_workers, state["workers"] + 4), now
             if since % 10 == 0:
                 write_status()
-            if since % 100 == 0:
+            if since % 500 == 0:
                 for r in runs.values():
                     write_replies(r.dir, r.attempts)
                 print(f"   {done_n:,} done, {fail_n:,} failed | " + ", ".join(
@@ -1260,6 +1471,9 @@ def main():
     ap.add_argument("--sources", default="droid,fractal", help="label, build, sheet: comma-separated sources")
     ap.add_argument("--n", type=int, default=None, help="chains: episodes to pick (default SELECT)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--plan", default=None, help="chains: take the episodes and texts of this reason_more.py plan")
+    ap.add_argument("--status-name", default=None, help="label: write status-<name>.json (two processes on one run)")
+    ap.add_argument("--hours", type=float, default=None, help="label: stop feeding after this many hours (resumable)")
     ap.add_argument("--run", default="off", help="the run folder label-<run>")
     ap.add_argument("--max-chains", type=int, default=None, help="label: only the first N chains of each source")
     ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")

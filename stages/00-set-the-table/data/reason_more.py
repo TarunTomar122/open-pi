@@ -1,0 +1,184 @@
+"""More reasoning labels for run v2 (25 December 2026): which episodes, and putting them beside the first ones.
+
+Goal: every robot family has reasoning on about 20 to 25% of its draws, and each labelled row comes round about
+3 to 12 times over the run (RUN: 750,000 steps of 256). TARGET_ROWS below is what that needs at about 8 passes;
+the picks are in random or round-robin order and the sources advance together, so a run that stops early has the
+same balance with fewer rows (at 60% of the way it is about 12 passes).
+
+  plan     pick the episodes through the training loader (v2_frames.V2Frames), so that only episodes, rows and
+           texts the run really uses are labelled: the quality lists, the SO-100 checks and the "mistake" segments
+           apply. Episodes that have labels are left out. Writes derived/reason-v2-more/plans/<source>.json for
+           reason_v2.py chains --plan. About VAL_SHARE of the rows come from the validation split.
+  publish  build reasoning.parquet of the new chains and join it to the first labels (kept as
+           label-off/reasoning-first.parquet) in derived/reason-v2/<source>/label-off/, where the loader looks.
+
+The new chains live under derived/reason-v2-more/, a data root of its own for reason_v2.py ($OPI_DATA/derived/
+reason-v2-more/derived/reason-v2/<source>/), so the first run's files stay as they are.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+import random
+import sys
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / "06-v2-data")]
+import reason_v2 as V  # noqa: E402
+from common import atomic_write_json, data_root, write_parquet  # noqa: E402
+
+RUN = dict(steps=750_000, batch=256)
+VAL_SHARE = 0.02
+# New sampled training rows per source. Family draws at 25% reasoning, over 192M draws: Google (Fractal carries it
+# for BC-Z too) 6.6M, Franka 10.4M (with FMB, Hydra and MolmoAct as they are), SO-100/101 5.7M, YAM 4.5M.
+# min_s, max_s: the episode's length. YAM episodes run to minutes; on those of 45 to 90 s the labeller's text ran
+# ahead of the frames in the pilots (a task called done half way), so only the shorter ones are taken.
+TARGET_ROWS = {
+    "droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random"),
+    "fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction"),
+    "so100_v1": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
+    "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
+    "so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set"),
+    "yam_abc": dict(rows=480_000, min_s=5.0, max_s=40.0, by="instruction"),
+    "yam_molmoact": dict(rows=120_000, min_s=5.0, max_s=45.0, by="instruction"),
+}
+
+
+def more_root(root: Path) -> Path:
+    return Path(root) / "derived" / "reason-v2-more"
+
+
+def pick(eps: list[dict], target: int, by: str, seed: int = 0) -> list[dict]:
+    """Episodes (episode, rows, group) up to `target` sampled rows: a uniform draw, or one of each group in turn
+    (a group's episodes marked `later` after its others)."""
+    eps = sorted(eps, key=lambda e: e["episode"])
+    random.Random(seed).shuffle(eps)
+    if by != "random":
+        eps.sort(key=lambda e: e.get("later", False))
+        groups = collections.OrderedDict()
+        for e in eps:
+            groups.setdefault(e["group"], []).append(e)
+        turn = [(k, i, e) for i, g in enumerate(groups.values()) for k, e in enumerate(g)]
+        eps = [e for _, _, e in sorted(turn, key=lambda x: x[:2])]
+    out, n = [], 0
+    for e in eps:
+        if n >= target:
+            break
+        out.append(e)
+        n += e["rows"]
+    return out
+
+
+def loader_episodes(source: str, split: str, root: Path) -> tuple[list[dict], set]:
+    """The episodes of a split as the training loader serves them: sampled rows, seconds, texts; and the statistics
+    keys whose gripper value falls as the jaws open."""
+    import v2_frames as F
+    from load_options import LoadOptions
+    from sources import gripper_low_open
+    store = Path(root) / "datasets" / "v2"
+    f = F.V2Frames(source, split, root=store, options=LoadOptions.from_env().resolved(store))
+    if f.quality_problems:
+        raise SystemExit(f"{source}: {f.quality_problems}")
+    rows = np.arange(len(f.ep)) if f.sample_rows is None else f.sample_rows
+    count = dict(zip(*(x.tolist() for x in np.unique(f.ep[rows], return_counts=True))))
+    et = {e["episode"]: e for e in pq.read_table(store / source / "meta" / "episodes.parquet").to_pylist()}
+    out = []
+    for e, n in count.items():
+        m, texts = et[e], [t for t in f.instructions[e] if t and V.norm_instr(t)]
+        if not texts or m.get("skip_rows"):              # yam_abc: no episode with a "mistake" segment
+            continue
+        out.append(dict(episode=e, rows=n, seconds=(m["n_rows"] - 1) / (m["fps"] / m["step"]), instructions=texts,
+                        group=m.get("set") or V.norm_instr(texts[0]), set=m.get("set") or "", stats_key=m.get("stats_key") or source,
+                        later=m.get("has_subtasks") is False))   # yam_abc: 37 of its 196 tasks have annotated steps
+    return out, {x["stats_key"] for x in out if gripper_low_open(x["stats_key"])}
+
+
+KEY, JOINED = b"open-pi reasoning", b"with the labels of 25 December"      # marks a table publish wrote
+
+
+def first_labels(source: str, root: Path) -> Path | None:
+    """The first run's table of a source, before or after a publish; None if it had no labels."""
+    d = Path(root) / "derived" / "reason-v2" / source / "label-off"
+    if (d / "reasoning-first.parquet").exists():
+        return d / "reasoning-first.parquet"
+    p = d / "reasoning.parquet"
+    return p if p.exists() and (pq.read_schema(p).metadata or {}).get(KEY) != JOINED else None
+
+
+def cmd_plan(a):
+    for s in a.sources.split(","):
+        want = TARGET_ROWS[s]
+        p = first_labels(s, a.root)
+        old = set(pq.read_table(p, columns=["episode_index"])["episode_index"].to_pylist()) if p else set()
+        eps, low, info = [], set(), {}
+        for split, share in (("train", 1.0), ("val", VAL_SHARE)):
+            have, lo = loader_episodes(s, split, a.root)
+            ok = [e for e in have if e["episode"] not in old and want["min_s"] <= e["seconds"] <= want["max_s"]]
+            got = pick(ok, int(want["rows"] * share), want["by"], a.seed)
+            info[split] = dict(loader_episodes=len(have), loader_rows=sum(e["rows"] for e in have), available=len(ok),
+                               available_rows=sum(e["rows"] for e in ok), picked=len(got), picked_rows=sum(e["rows"] for e in got),
+                               groups=len({e["group"] for e in got}))
+            low |= lo
+            eps += [((k + 0.5) / max(1, len(got)), e) for k, e in enumerate(got)]
+        eps = [e for _, e in sorted(eps, key=lambda x: x[0])]       # validation episodes spread over the order
+        out = more_root(a.root) / "plans" / f"{s}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(out, dict(source=s, select=want, seed=a.seed, gripper_low_open=sorted(low), info=info,
+                                    episodes=[dict(episode=e["episode"], instructions=e["instructions"]) for e in eps]))
+        print(json.dumps(dict(source=s, labelled_before=len(old), **info)), flush=True)
+
+
+def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
+    """The new rows after the first ones, without any episode that is in both; a column only one of them has is null."""
+    if first is None:
+        return new
+    seen = pa.array(sorted(set(first["episode_index"].to_pylist())), new["episode_index"].type)
+    return pa.concat_tables([first, new.filter(pc.invert(pc.is_in(new["episode_index"], seen)))], promote_options="permissive")
+
+
+def cmd_publish(a):
+    base = more_root(a.root)
+    for s in a.sources.split(","):
+        run = base / "derived" / "reason-v2" / s / "label-off"
+        if not (run / "replies.jsonl").exists():
+            continue
+        rows, replies = V.build_rows(base, s, "off")
+        if not rows:
+            continue
+        q = V.quality(rows, replies, V.read_jsonl(run / "attempts.jsonl"))
+        atomic_write_json(run / "quality.json", q)
+        dst = Path(a.root) / "derived" / "reason-v2" / s / "label-off"
+        dst.mkdir(parents=True, exist_ok=True)
+        keep, now, first = dst / "reasoning-first.parquet", dst / "reasoning.parquet", first_labels(s, a.root)
+        if first == now:                                 # the first publish: keep the first run's table as it is
+            tmp = keep.with_suffix(".tmp")
+            tmp.write_bytes(now.read_bytes())
+            os.replace(tmp, keep)
+        t = join(pq.read_table(keep) if first else None, pa.Table.from_pylist(rows))
+        write_parquet(t.replace_schema_metadata({KEY: JOINED}), now)
+        atomic_write_json(dst / "quality-more.json", q)
+        print(f"{s}: {q['valid']:,} new chains valid of {q['chains_tried']:,} ({q['fail_rate']:.1%} failed), {q['rows']:,} new keyframes; "
+              f"{len(t):,} keyframes of {len(set(t['episode_index'].to_pylist())):,} chains -> {now}", flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("command", choices=("plan", "publish"))
+    ap.add_argument("--root", type=Path, default=None)
+    ap.add_argument("--sources", default=",".join(TARGET_ROWS))
+    ap.add_argument("--seed", type=int, default=0)
+    a = ap.parse_args()
+    a.root = Path(a.root or data_root())
+    dict(plan=cmd_plan, publish=cmd_publish)[a.command](a)
+
+
+if __name__ == "__main__":
+    main()
