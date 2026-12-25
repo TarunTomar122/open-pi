@@ -89,13 +89,17 @@
   // real target, and the end time is rescaled from the trainer's own speed.
   function applyTarget(d, t) {
     var st = d.status, old = st.total_steps || d.run.total_steps || 0, step = st.step || 0;
-    if (!t || !t.total_steps || t.total_steps <= old) return;
-    if (st.eta && st.updated && old > step) {
-      var per = (new Date(st.eta) - new Date(st.updated)) / (old - step);
-      st.eta = new Date(new Date(st.updated).getTime() + per * (t.total_steps - step)).toISOString();
+    if (!t) return;
+    if (t.total_steps && t.total_steps > old) {
+      if (st.eta && st.updated && old > step) {
+        var per = (new Date(st.eta) - new Date(st.updated)) / (old - step);
+        st.eta = new Date(new Date(st.updated).getTime() + per * (t.total_steps - step)).toISOString();
+      }
+      if (st.status === "done") { st.status = "paused"; st.eta = null; }
+      st.total_steps = t.total_steps; d.run.total_steps = t.total_steps;
     }
-    if (st.status === "done") { st.status = "paused"; st.eta = null; }
-    st.total_steps = t.total_steps; d.run.total_steps = t.total_steps; d.target = t;
+    if (t.status) { st.status = t.status; st.eta = null; }       // e.g. "stopped": ended early on purpose
+    d.target = t;
   }
 
   // ---------- overview: status bar and four number tiles ----------
@@ -104,7 +108,7 @@
     var box = $("#status"); box.innerHTML = "";
     var total = st.total_steps || run.total_steps || 0, step = st.step || 0, frac = total ? Math.min(1, step / total) : 0;
     var age = Date.now() - new Date(st.updated).getTime();
-    var stale = age > STALE_HOURS * 3.6e6 && st.status !== "done" && st.status !== "failed";
+    var stale = age > STALE_HOURS * 3.6e6 && st.status !== "done" && st.status !== "stopped" && st.status !== "failed";
 
     var head = el("div", "shead");
     var left = el("div", "sleft");
@@ -117,6 +121,7 @@
     var bar = el("div", "dbar"), fill = el("i"); fill.style.width = (frac * 100).toFixed(1) + "%"; bar.appendChild(fill); box.appendChild(bar);
     var line = num(step) + " of " + num(total) + " training steps";
     if (st.status === "done") line += ", finished";
+    else if (st.status === "stopped") line += ", stopped";
     else if (st.eta) line += ", ends about " + when(st.eta);
     if (d.target && d.target.note) line += "; " + d.target.note;
     box.appendChild(el("p", "snote", line + "."));

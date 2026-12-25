@@ -937,7 +937,13 @@
     "_about": "The run page's step target per run id, when the run was started with a shorter --steps than it will train to (the trainer's own target shows otherwise).",
     "s3-qwen3-1": {
       "total_steps": 30000,
-      "note": "stopped at 21,200 on 24 December; Stage 4 continues from step 20,800"
+      "status": "stopped",
+      "note": "we stopped it at 21,200 on 24 December. Stage 4 went on from its step 20,800 checkpoint and added reasoning and a value expert. That showed four problems in the recipe: fake arm motion in the padding, a state limit that was too tight, too few wrist turns and reasoning that said it was done too early. Since 25 December a short fixed rerun trains from this run's step 21,042 checkpoint for 5,000 steps, with those four fixes and our reasoning text, and no value expert. Its first test comes at 2,500 steps"
+    },
+    "s2b-qwen3-1": {
+      "total_steps": 30000,
+      "status": "stopped",
+      "note": "we stopped it at 27,172 on 25 December. Its last steps were learning Bridge by heart rather than getting better at the test, so the GPU now runs the tests of stage 3's fixed rerun"
     }
   },
   "v2_prep": {
