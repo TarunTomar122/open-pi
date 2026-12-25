@@ -391,7 +391,7 @@ PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paire
                   "armnetbench_paired")
 
 
-REAL_ALONE = 0.25                # OutcomeBalance: the share of the value weight for "real" when it has no failures
+REAL_ALONE = 0.24                # OutcomeBalance: the share of the value weight for "real" when it has no failures
 
 
 class OutcomeBalance:
@@ -409,8 +409,8 @@ class OutcomeBalance:
     failure was scaled down and one without was scaled up: real failures got 25% of the real weight, not 40%.
 
     "real" may have no failure at all (droid_fail is at 0 since 25 December). Its wins then have nothing to be balanced
-    against; at weight 1 they would hold 89% of the value weight. They are scaled down (never up) to `real_alone` of the expected
-    value weight instead, which comes to 35% once each micro-batch is rescaled: what real wins held with droid_fail (34%)."""
+    against; at weight 1 they would hold 89% of the value weight. They are scaled down (never up) to `real_alone` of the
+    expected value weight instead: 25% of the weight on the launch mix's draws, what real wins held with droid_fail."""
 
     def __init__(self, real=0.0, sim=0.0, decay=0.99, real_alone=REAL_ALONE):
         self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS})

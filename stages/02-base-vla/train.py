@@ -236,8 +236,8 @@ DEFAULTS = {
 # with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
 # Its loss weighs 0.3 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/8 of v1's.
 # The quality token stays at q = 0 for the whole 750,000-step run (25 Dec; it was on from step 3,000): Q learns to spot the
-# made-up negatives, so the ranks of Q - V are not to steer the policy. Failures still train the policy at their low q,
-# whatever the step (v2.Trainer.robot_loss). Switching to an advantage of V alone, by a resume: V2.md, section 5.
+# made-up negatives, so the ranks of Q - V are not to steer the policy. Failures train the value
+# expert only (--fail-policy none). Switching to an advantage of V alone, by a resume: V2.md, section 5.
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
                              history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
@@ -1047,7 +1047,7 @@ def parse_args(argv=None):
     wg.add_argument("--fail-q-max", type=float, default=None)
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
     wg.add_argument("--quality-start", type=int, default=None,
-                    help="q stays 0 before this step (failures keep their low q; default 750001 with --recipe v2, so never in the launch run, else 1000)")
+                    help="q stays 0 before this step (with --fail-policy low_q failures keep their low q; default 750001 with --recipe v2, so never in the launch run, else 1000)")
     wg.add_argument("--act-dim", type=int, default=None, help="shared action and state size (7 = Bridge, v1)")
     wg.add_argument("--pad-mask", type=int, default=None,
                     help="1: padded action steps are no attention key (action and value experts) and video "

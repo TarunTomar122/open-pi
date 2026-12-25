@@ -100,7 +100,7 @@ class Source:
     action: str             # delta_eef | joint_abs
     gb_download: float      # what fetch_v2.sh downloads (main camera, tables, meta), from the Hub listing
     # Real failures for stage 5 (docs/pilots/2026-12-21-real-failures.md). role "bc": demonstrations,
-    # trained as successes; "value": failures that train only V, Q and the low-q policy, never as
+    # trained as successes; "value": failures that train only V and Q (and the policy at a low q under --fail-policy low_q), never as
     # demonstrations. family: the source key the value expert and the advantage ranks use (droid_fail
     # ranks with droid). raw_from: another source's raw download (droid_fail reads droid's).
     # stats_from: whose normalisation it uses, so V cannot tell a failure by its scaling ("bridge_v1":
@@ -257,7 +257,7 @@ if "SPLIT_TAGS" in globals():
 
 # Simulated practice runs, half wins and half failures on 8 tasks (tools/sim_practice on main), at 0 in the
 # mix: real paired failure sets now cover the value expert, and simulator pictures are another domain. Value
-# expert and the low-q policy only, like droid_fail; its store's info.json says domain "sim" and sim_data.
+# expert only, like droid_fail; its store's info.json says domain "sim" and sim_data.
 SOURCES["sim_practice"] = Source(
     "sim_practice", "sim", "tarat122/open-pi-sim-practice", "main", "private: ManiSkill assets, treated as "
     "CC BY-NC 4.0", "widowx_bridge", "3rd_view_camera", 5, 1, 8, "delta_eef", 3.0, role="value", family="practice",

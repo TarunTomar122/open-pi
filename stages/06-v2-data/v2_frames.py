@@ -139,7 +139,7 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # bridge_ivy (bridge_ivy.py): Bridge's teleoperated train episodes without an instruction, with one written by
 # Ivy (GPT 6.1 Sol). TO REVIEW: OpenAI's terms on training with its models' output. To switch it off, give its
 # share back to bridge here, or name a mix without it in $OPI_V2_MIX.
-# The value pool (stage 5; docs/pilots/2026-12-21-real-failures.md) trains V, Q and the low-q policy only, SOAR (used
+# The value pool (stage 5; docs/pilots/2026-12-21-real-failures.md) trains V and Q only (train.py --fail-policy none), SOAR (used
 # with approval, never redistributed) the value expert only; $OPI_V2_FAILURES=off leaves the pool out. At 0:
 # droid_fail, whose instructions alone give its failures away (README.md, D2; its 1.85% went to the next three on 25 Dec),
 # roboarena_fail, which roboarena_paired replaces, and sim_practice, left out on merit: the real paired failure

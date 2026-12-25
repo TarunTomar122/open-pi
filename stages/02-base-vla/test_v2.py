@@ -1169,11 +1169,13 @@ def test_armnetbench_balance():
 
 
 def test_real_without_failures():
-    """The launch mix has no failure in "real" (droid_fail is at 0). On the mix's own draws (TD pairs, micro-batches of 32 on 8
-    ranks, a tenth of the demonstrations without value data) its wins keep about a third of the value weight, as they had
-    with droid_fail, instead of 89%, and every paired domain stays near half and half. A real failure brings the 40% rule
+    """The launch mix has no failure in "real" (droid_fail is at 0). On the mix's own draws (TD pairs, 8 micro-batches of 32,
+    a tenth of the demonstrations without value data, 15% wrong instructions), weighted over the whole step by
+    Trainer.balance_step, its wins keep a quarter of the value weight, as they had with droid_fail, instead of 89%, and
+    every paired domain stays at half and half. A real failure brings the 40% rule
     back; Bridge on its own is unweighted; the weight comes from the saved counts, so a resume gives the same one."""
     sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from types import SimpleNamespace
     from sources import SOURCES
     from v2_frames import COOLDOWN_MIX, DEFAULT_MIX
     wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)
@@ -1183,25 +1185,34 @@ def test_real_without_failures():
     def run(mix, alone=W.REAL_ALONE, steps=900):
         p = {n: v * (1.0 if SOURCES[n].role == "value" else 0.9) for n, v in mix.items() if v > 0 and SOURCES[n].role in ("bc", "value")}
         names, q = list(p), np.array(list(p.values())) / sum(p.values())
+        tr = W.Trainer(SimpleNamespace(v2=SimpleNamespace(value=torch.nn.Linear(1, 1), quality=None)),
+                       dict(value_fail_share=0.4, value_sim_fail_share=0.5))
         rng, bal, tot = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5, real_alone=alone), {}
+        tr.balance = bal
         for step in range(steps):
-            ranks = []
+            parts = []
             for _ in range(8):
                 src = [names[j] for j in np.repeat(rng.choice(len(names), 16, p=q), 2)]
-                u = np.repeat(rng.random(16), 2)
-                ok = [bool(x < wins[s]) if s in wins else SOURCES[s].role == "bc" for s, x in zip(src, u)]
-                ranks.append(([SOURCES[s].domain for s in src], ok))
-                bal.update(*ranks[-1], [True] * 32)
-            for dom, ok in ranks if step >= 300 else ():
-                for d, o, x in zip(dom, ok, bal.weights(dom, ok, [True] * 32)):
+                u, neg = np.repeat(rng.random(16), 2), torch.tensor(np.repeat(rng.random(16) < 0.15, 2))
+                ok = torch.tensor([bool(x < wins[s]) if s in wins else SOURCES[s].role == "bc" for s, x in zip(src, u)])
+                parts.append(dict(v_has=torch.ones(32, dtype=torch.bool), v_neg=neg, v_domain=[SOURCES[s].domain for s in src],
+                                  v_success=ok & ~neg, v_orig_success=ok))
+            tr.balance_step(parts)
+            mean = 0.0
+            for b in parts:
+                dom, ok = b["v_domain"], b["v_orig_success"].tolist()
+                w = bal.weights(dom, ok, [True] * 32, tr.balance_scale)
+                mean += float(w.mean()) / 8
+                for d, o, x in zip(dom, ok, w) if step >= 300 else ():
                     c = tot.setdefault(d, [0.0, 0.0])
                     c[o] += float(x)
+            assert abs(mean - 1) < 1e-4, (step, mean)
         n = sum(map(sum, tot.values()))
         return bal, tot["real"][1] / n, {d: f / (f + w) for d, (f, w) in tot.items()}
     bal, now, fails = run(DEFAULT_MIX)
     was, plain, cool, cool_was = run(old)[1], run(DEFAULT_MIX, 1 - 1e-9)[1], run(COOLDOWN_MIX)[1], run(_cooldown(old))[1]
-    assert plain > 0.8 and abs(now - was) < 0.05 and abs(cool - cool_was) < 0.06, (plain, now, was, cool, cool_was)
-    assert all(abs(fails[d] - 0.5) < 0.1 for d in W.PAIRED_DOMAINS), fails
+    assert plain > 0.8 and abs(now - 0.25) < 0.02 and abs(now - was) < 0.02 and abs(cool - cool_was) < 0.03, (plain, now, was, cool, cool_was)
+    assert all(abs(fails[d] - 0.5) < 0.03 for d in W.PAIRED_DOMAINS), fails
     b2 = W.OutcomeBalance(0.4, 0.5)
     b2.load_state_dict(bal.state_dict())
     assert b2.alone() == bal.alone() and 0 < bal.alone() < 0.1
@@ -1276,9 +1287,9 @@ def test_stage5_wrong_instruction():
 
 
 def test_quality_stays_off():
-    """--recipe v2 never switches the quality token on by itself: at every step of the launch run a demonstration sees q = 0,
-    however large its advantage, and a failure a low q; the policy server's default is q = 0. A start inside the run still
-    switches it on."""
+    """--recipe v2 never switches the quality token on by itself: at every step of the launch run every sample sees q = 0,
+    however large its advantage, and a failure trains the value expert only; the policy server's default is q = 0. A start
+    inside the run still switches it on, and --fail-policy low_q still gives a failure a low q."""
     import train as T
     v2 = ["--stage", "2b", "--recipe", "v2", "--steps", "750000"]
     a = T.parse_args(v2)
@@ -1286,21 +1297,26 @@ def test_quality_stays_off():
     assert T.parse_args([*v2, "--quality-start", "3000"]).quality_start == 3000
     p, src, m = prompter(), source(outcomes={0: False}), build(S5)
     ok = np.flatnonzero(src.f.ep != 0)[:3]
-    b = W.collate([W.v2_example(p, src.get(int(i)), S5, None) for i in [*ok, 2]])
-    assert b["v_fail_q"].tolist() == [False] * 3 + [True]
-    def seen(start, step):
+    low = dict(S5, fail_policy="low_q")
+    batch = lambda s: W.collate([W.v2_example(p, src.get(int(i)), s, None) for i in [*ok, 2]])
+    b, bl = batch(S5), batch(low)
+    assert b["v_fail_q"].tolist() == [False] * 4 and bl["v_fail_q"].tolist() == [False] * 3 + [True]
+    assert b["v_has"].all() and b["v_success"].tolist() == [True] * 3 + [False]
+    def seen(start, step, b=b, s=S5):
         got, orig = [], W.with_quality
         W.with_quality = lambda vla, emb, kind, q: got.append(q.clone()) or orig(vla, emb, kind, q)
         try:
             with torch.no_grad():
-                W.Trainer(m, S5, quality_start=start).robot_loss(b, torch.Generator().manual_seed(1), step=step)
+                W.Trainer(m, s, quality_start=start).robot_loss(b, torch.Generator().manual_seed(1), step=step)
         finally:
             W.with_quality = orig
         return got[-1]
     for step in (0, 3000, a.steps - 1):
-        q = seen(a.quality_start, step)
+        assert float(seen(a.quality_start, step).abs().max()) == 0.0, step
+        q = seen(a.quality_start, step, bl, low)
         assert float(q[:3].abs().max()) == 0.0 and 0 < float(q[3]) <= S5["fail_q_max"], (step, q)
-    assert float(seen(3000, 3000)[:3].max()) > 0
+    on = seen(3000, 3000)
+    assert float(on[:3].max()) > 0
     return dict(fail_q=round(float(q[3]), 3))
 
 

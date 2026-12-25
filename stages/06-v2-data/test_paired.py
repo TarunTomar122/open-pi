@@ -199,7 +199,7 @@ def arms(source):
 def test_spikes_kept():
     """filter_v2.py's spike rule: off on every store that trains the value expert alone (the paired sources and any
     whose info.json says value_only), wins and failures alike, the other rules still on; on for demonstrations and
-    for failures that also train the policy at a low quality level (droid_fail, armnetbench_fail)."""
+    for failures that --fail-policy low_q would also train the policy on (droid_fail, armnetbench_fail)."""
     import filter_v2 as Fl
     tmp = Path(tempfile.mkdtemp(prefix="opi-pspike-"))
 
