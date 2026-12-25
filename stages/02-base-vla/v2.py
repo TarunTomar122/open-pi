@@ -386,6 +386,9 @@ PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paire
                   "armnetbench_paired")
 
 
+REAL_ALONE = 0.25                # OutcomeBalance: the share of the value weight for "real" when it has no failures
+
+
 class OutcomeBalance:
     """Weights for the value loss that give real failures `real` and simulated failures `sim` of the
     value weight within their own domain (V2.md, section 5b), so V learns success against failure
@@ -397,15 +400,34 @@ class OutcomeBalance:
     successes as failures, and at a target of 0.5 they stay equal in weight whatever the filters took.
     Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),
     so SOAR, say, as a whole would vote for failure, and V could learn SOAR's look instead. Weights are rescaled to mean 1 over a micro-batch's value samples, so the loss keeps
-    its size."""
+    its size.
 
-    def __init__(self, real=0.0, sim=0.0, decay=0.99):
+    "real" may have no failure at all (droid_fail is at 0 since 25 December). Its wins then have nothing to be balanced
+    against; at weight 1 they would hold 89% of the value weight. They are scaled down (never up) to `real_alone` of the expected
+    value weight instead, which comes to 35% once each micro-batch is rescaled: what real wins held with droid_fail (34%)."""
+
+    def __init__(self, real=0.0, sim=0.0, decay=0.99, real_alone=REAL_ALONE):
         self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS})
-        self.decay = decay
+        self.decay, self.real_alone = decay, float(real_alone)
         self.counts = {d: [0.0, 0.0] for d in self.target}      # [failures, all]
 
     def active(self):
         return any(t > 0 for t in self.target.values())
+
+    def total(self, d):
+        """The running value weight of domain d: its samples times the weights below."""
+        (f, n), t = self.counts[d], self.target[d]
+        if t <= 0 or f <= 0 or f >= n:
+            return n
+        return f / t if f / n < t else (n - f) / (1 - t)
+
+    def alone(self):
+        """The weight of a win of "real" while no real failure has been counted."""
+        n = self.counts["real"][1]
+        rest = sum(self.total(d) for d in self.target if d != "real")
+        if n <= 0 or rest <= 0:                       # nothing else to weigh it against (Bridge on its own)
+            return 1.0
+        return min(1.0, self.real_alone / (1 - self.real_alone) * rest / n)
 
     def update(self, domains, success, genuine):
         for d in self.target:
@@ -424,6 +446,9 @@ class OutcomeBalance:
                 continue
             f, n = self.counts[d]
             p = f / n if n > 0 else 0.0
+            if d == "real" and f <= 0:
+                w[i] = self.alone()
+                continue
             if p <= 0.0 or p >= 1.0:
                 continue
             if p < t:
