@@ -309,6 +309,23 @@ def test_own_episodes():
     assert matching(one) == one
 
 
+def test_crop_points():
+    """Points and boxes move with the crop; what falls outside goes and its name stays."""
+    import collections
+    from types import SimpleNamespace
+    from reason_ends import crop_reason, crop_text
+    n = collections.Counter()
+    box = (32, 64, 224, 256)                                             # 192 x 192 of 256 x 256
+    text = "The cup (500, 500) is left of the pot (100, 900). The tap (999, 999)."
+    assert crop_text(text, box, 256, 256, n) == "The cup (500, 333) is left of the pot. The tap." and n == {"points": 3, "points dropped": 2}
+    assert crop_text(text, (0, 0, 256, 256), 256, 256) == text and crop_text(None, box, 256, 256) is None and crop_text("No (big) point.", box, 256, 256) == "No (big) point."
+    assert crop_text("cup (0, 250, 500, 750) and pot (0, 0, 100, 100)", box, 256, 256) == "cup (0, 0, 500, 667) and pot"          # boxes
+    r = dict(role="task", think=text, motion="Goal: x (500, 500).", memory_in="<memory>\n</memory>", memory_out=None, subtask="s")
+    aug = SimpleNamespace(params=lambda draw, H, W: dict(box=(0, 0, W // draw, H // draw)))
+    assert crop_reason(r, aug, 1, 256, 256) == r and crop_reason(r, None, 2, 256, 256) is r and crop_reason(None, aug, 2, 256, 256) is None
+    assert crop_reason(r, aug, 2, 256, 256)["motion"] == "Goal: x (1000, 1000)." and r["motion"] == "Goal: x (500, 500)."
+
+
 def test_loaders_clean(tmp_path):
     """Both loaders give the cleaned rows, whatever the file."""
     sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "06-v2-data")]

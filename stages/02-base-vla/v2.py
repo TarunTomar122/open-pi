@@ -38,6 +38,7 @@ from torch.utils.data import Dataset, Sampler
 import vla as V
 import batches as B
 import reason_format as RF   # noqa: E402  (vla puts the stage-0 data folder on the path)
+from reason_ends import crop_reason   # noqa: E402
 
 KIND_QUALITY = 5            # the quality token's slot (vla's kinds are 0 ... 4)
 N_PAST = 5                  # past frames in a sample, oldest first
@@ -1238,7 +1239,8 @@ class BridgeV2Source:
                    prev_action=prev.astype(np.float32), index=i, fps=float(self.fps),
                    # the video targets' own times (0.8 and 1.6 s in the v2 loader): their place on the action axis
                    future_seconds=np.array(getattr(f, "future", (5, 10)), np.float32) / float(self.fps),
-                   reason=reason_at(self.reason.get(ep), j),
+                   # the points in the text follow the picture's random crop
+                   reason=crop_reason(reason_at(self.reason.get(ep), j), self.augment, i if draw is None else draw, h, w),
                    value=dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=self._success(ep),
                               key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}",
                               domain="sim" if ep in self.outcomes else "real", task=self.ep_task.get(ep, ""),

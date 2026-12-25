@@ -2055,12 +2055,18 @@ REASON_COLUMNS = ["episode_index", "frame", "is_task", "memory_in", "effort", "t
                   "latest_subtask"]
 
 
+def _reason_ends():
+    p = str(HERE.parent / "00-set-the-table" / "data")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import reason_ends
+    return reason_ends
+
+
 def load_reasoning(path) -> list[dict]:
     """The rows of a reasoning.parquet, with every claim that the task is over taken out except on the last task step of a
     successful episode (stages/00-set-the-table/data/reason_ends.py)."""
-    sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
-    from reason_ends import load_clean
-    return load_clean(path, REASON_COLUMNS, ("instruction",))
+    return _reason_ends().load_clean(path, REASON_COLUMNS, ("instruction",))
 
 
 _SIGNS = {"plus": "minus", "+": "-", "up": "down", "positive": "negative"}
@@ -2088,7 +2094,8 @@ class ReasonView:
     """The samples of a source (V2Source, or the model side's BridgeV2Source) that have reasoning labels,
     as a source of their own for V2Mix: get() is the base sample with `reason` set from the labels,
     partner() maps the base partner into the view (-1 if that sample has no labels). Samples count from
-    an episode's first keyframe.
+    an episode's first keyframe. Where the base crops the picture at random, the points in the text move with it
+    (reason_ends.crop_reason).
 
     Three row numbers are in play, and mixing them up puts a text on the wrong picture without an error:
     the labels name the row as packed (V2Frames.stored_row, not the row after OPI_V2_TRIM); self.rows
@@ -2161,7 +2168,11 @@ class ReasonView:
     def get(self, i: int, draw=None) -> dict:
         s = self.base.get(int(self.rows[i]), draw)
         row = int(self.frame_rows[i])
-        s["reason"] = reason_at(self.index.get(int(self.f.ep[row])), int(self.stored[row]))
+        reason = reason_at(self.index.get(int(self.f.ep[row])), int(self.stored[row]))
+        if draw is None and not isinstance(self.base, V2Source):      # BridgeV2Source crops by the row's number then
+            draw = row
+        aug = getattr(self.base, "augment", None)
+        s["reason"] = _reason_ends().crop_reason(reason, aug, draw, *s["image"].shape[:2]) if aug is not None else reason
         return s
 
 

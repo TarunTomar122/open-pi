@@ -287,6 +287,38 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
     return out
 
 
+# ---------- Points and the random crop ----------
+_SPOT = re.compile(r"\s*\((\d{1,4}(?:, ?\d{1,4}){3}|\d{1,4}, ?\d{1,4})\)")
+CROPPED = ("think", "motion", "memory_in", "memory_out")
+
+
+def crop_text(text: str | None, box, W: int, H: int, count: collections.Counter | None = None) -> str | None:
+    """A text with its points (x, y) and boxes (x0, y0, x1, y1), on the 0-1000 grid of the whole W x H frame, moved to
+    the grid of the crop `box` (left, top, right, bottom in pixels). What falls outside the crop is dropped and its name
+    stays; a box is cut at the crop's edges, and dropped when its middle is outside."""
+    if not text:
+        return text
+    x0, y0, x1, y1 = box
+
+    def move(m):
+        v = [int(x) for x in m[1].split(",")]
+        new = [(1000 * (a * (H if k % 2 else W) / 1000 - (y0 if k % 2 else x0)) / ((y1 - y0) if k % 2 else (x1 - x0))) for k, a in enumerate(v)]
+        inside = all(0 <= (new[k] + new[k - 2]) / 2 <= 1000 for k in (len(v) - 2, len(v) - 1))
+        if count is not None:
+            count["points"] += 1
+            count["points dropped"] += not inside
+        return f"{m[0][:m[0].index('(')]}({', '.join(str(min(1000, max(0, round(a)))) for a in new)})" if inside else ""
+    return _SPOT.sub(move, text)
+
+
+def crop_reason(reason: dict | None, augment, draw, H: int, W: int) -> dict | None:
+    """The reasoning of a sample whose picture augment (a batches.ImageAug) crops with this draw: the same crop for its points."""
+    if reason is None or augment is None or draw is None or not hasattr(augment, "params"):
+        return reason
+    box = augment.params(draw, H, W)["box"]
+    return dict(reason, **{k: crop_text(reason[k], box, W, H) for k in CROPPED if reason.get(k)})
+
+
 NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end", "instruction_matches_video")       # what the cleaning reads beside the texts
 
 

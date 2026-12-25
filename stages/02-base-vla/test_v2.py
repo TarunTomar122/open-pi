@@ -1362,6 +1362,43 @@ def test_thinned_bridge():
     return dict(bridge_rows=len(whole), sampled=len(thin), kept=info["kept"])
 
 
+def test_reason_points_follow_crop():
+    """The points of Bridge's reasoning texts stay on their object under the random crop, through ReasonView (the v2 loader,
+    near-still rows left out or not) and through BridgeV2Source's own labels (--v2-data bridge): a dot painted on the frame
+    is where the text says, for 60 draws; a point outside the crop is dropped, and the plain text is the label's."""
+    from batches import ImageAug
+    sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from v2_frames import ReasonView
+    aug, src = ImageAug(seed=3, brightness=0, contrast=0, saturation=0, hue=0), source()
+    f = src.f
+    x, y = 180, 60                                    # pixels
+    frame = np.zeros((256, 256, 3), np.uint8)
+    frame[y - 4: y + 5, x - 4: x + 5] = 255
+    say = f"The cup ({round(1000 * (x + 0.5) / 256)}, {round(1000 * (y + 0.5) / 256)}) and the pot (4, 996)."
+    rows = [dict(r, motion=say) for r in W.synthetic_reasoning(f)]
+
+    class Dot(W.BridgeV2Source):
+        def image(self, row):
+            return frame
+    painted = type("Frames", (), {"__getattr__": lambda s, n: getattr(f, n), "__len__": lambda s: len(f),
+                                  "__getitem__": lambda s, i: dict(f[i], image=frame)})()
+    direct = Dot(painted, None, augment=aug, reasoning=rows, fps=1)
+    view = ReasonView(Dot(painted, None, augment=aug, fps=1), rows)
+    moved, dropped = 0, 0
+    for draw in [*range(60), None]:
+        i = 5 if draw is None else draw % len(view)
+        s, t = view.get(i, draw), direct.get(int(view.rows[i]), draw)
+        assert s["reason"] == t["reason"] and np.array_equal(s["image"], t["image"])
+        m = re.fullmatch(r"The cup \((\d+), (\d+)\) and the pot(.*)\.", s["reason"]["motion"])
+        at = np.argwhere(s["image"][..., 0] > 127).mean(0) + 0.5
+        assert abs(int(m[1]) * 0.256 - at[1]) < 1 and abs(int(m[2]) * 0.256 - at[0]) < 1, (draw, m[0], at)
+        moved += m[0] != say
+        dropped += not m[3]
+    assert moved > 50 and 5 < dropped, (moved, dropped)
+    assert ReasonView(Dot(painted, None, fps=1), rows).get(5, 7)["reason"]["motion"] == say            # no crop, no change
+    return dict(moved=moved, corner_points_dropped=dropped)
+
+
 def test_video_all_sources():
     """With --video-all every robot source carries video targets: Bridge's latents from the cache, and
     DROID's, Fractal's and SO-100's as frames (the current frame and the targets, never augmented)
@@ -4397,7 +4434,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_frame_importance_sampler,
          test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour,
-         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
+         test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_resume_changes_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_human_video, test_human_video_run, test_human_hands,
