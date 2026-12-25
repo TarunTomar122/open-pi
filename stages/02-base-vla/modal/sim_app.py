@@ -474,7 +474,8 @@ def run_eval(ckpt: str, run_id: str, label: str, client_args: list[str], ema: bo
         shutil.copytree(out_root, dest / "out" / run_id)
     if page and (page_root / "runs" / run_id).exists():
         shutil.copytree(page_root / "runs" / run_id, dest / "page" / run_id)
-    for f in (Path(REPO) / "outputs" / "stage2" / "sim-logs").glob("server-*.log"):
+    logs_dir = Path(REPO) / "outputs" / "stage2" / "sim-logs"      # and the written texts of --reason
+    for f in [*logs_dir.glob("server-*.log"), *logs_dir.glob("texts-*.jsonl")]:
         shutil.copy2(f, dest / f.name)
     for f in (Path(REPO) / "outputs" / "stage2" / "sim-preflight").glob("*/preflight_*"):
         shutil.copy2(f, dest / f.name)

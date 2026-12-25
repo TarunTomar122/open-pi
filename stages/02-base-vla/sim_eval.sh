@@ -14,6 +14,8 @@
 #
 #   bash stages/02-base-vla/sim_eval.sh CKPT --best-of 8                  # the value expert picks one of 8 chunks (stage 4)
 #
+#   bash stages/02-base-vla/sim_eval.sh CKPT --reason                     # stage 4 with reasoning on (sim_reason.py)
+#
 # --center-crop and --best-of go to the server, wherever they stand after CKPT; every other argument to the client.
 # CKPT is a stage-2b (or stage-3) final.pt or ckpt/latest.pt, or random:<lm> for random weights.
 # --setup readies a fresh Linux machine with an NVIDIA GPU and internet (a cloud box or a Colab
@@ -32,12 +34,13 @@ while [ "${1:-}" = "--setup" ] || [ "${1:-}" = "--ema" ]; do
   shift
 done
 CKPT="${1:?usage: bash stages/02-base-vla/sim_eval.sh [--setup] [--ema] CKPT|random:LM [sim_client.py arguments]}"; shift
-CROP=(); BEST=(); REST=()
+CROP=(); BEST=(); REST=(); REASON=0
 while [ $# -gt 0 ]; do case "$1" in
   --center-crop) CROP=(--center-crop "${2:?--center-crop needs a share of the area, e.g. 0.9}"); shift 2 ;;
   --center-crop=*) CROP=(--center-crop "${1#*=}"); shift ;;
   --best-of) BEST=(--best-of "${2:?--best-of needs a number of chunks, e.g. 8}"); shift 2 ;;
   --best-of=*) BEST=(--best-of "${1#*=}"); shift ;;
+  --reason) REASON=1; shift ;;
   *) REST+=("$1"); shift ;;
 esac; done
 set -- ${REST[@]+"${REST[@]}"}
@@ -95,7 +98,11 @@ SLOG="$LOGS/server-$ID.log"
 say "starting the policy server on port $PORT (log $SLOG)"
 # Without TRANSFORMERS_CACHE: env.sh points it at the reference model's folder, and the server reads
 # the LM's tokenizer and config from the usual Hugging Face cache.
-env -u TRANSFORMERS_CACHE uv run stages/02-base-vla/sim_server.py "${SERVER_ARGS[@]}" --port "$PORT" --stats "$STATS" \
+SERVE=(uv run stages/02-base-vla/sim_server.py)
+if [ "$REASON" = 1 ]; then   # the same packages, so the same environment; every written text goes to the log
+  SERVE=("$(uv python find --script stages/02-base-vla/sim_server.py)" stages/02-base-vla/sim_reason.py --text-log "$LOGS/texts-$ID.jsonl")
+fi
+env -u TRANSFORMERS_CACHE "${SERVE[@]}" "${SERVER_ARGS[@]}" --port "$PORT" --stats "$STATS" \
   > "$SLOG" 2>&1 &
 SPID=$!
 stop_server() { kill "$SPID" 2>/dev/null || true; pkill -P "$SPID" 2>/dev/null || true; }

@@ -588,7 +588,7 @@ def main():
                                      f"{info['precision']}); the client sends the 256 x 256 frame, the raw state, "
                                      "the instruction text and the noise")
     summary["protocol"]["state"] = "eef_pos -> xyz, sxyz Euler of R @ DEFAULT_ROT.T, gripper opening; normalised by the server"
-    summary["server"] = {k: info.get(k) for k in ("lm", "precision", "torch", "warm_call_ms", "load_seconds", "video",
+    summary["server"] = {k: info.get(k) for k in ("lm", "precision", "torch", "warm_call_ms", "load_seconds", "state_clip", "reasoning", "video",
                                                   "weights")}
     summary["nonfinite_calls"] = int(sum(e["nonfinite_calls"] for e in episodes))
     summary["weights"] = info.get("weights", "raw")
