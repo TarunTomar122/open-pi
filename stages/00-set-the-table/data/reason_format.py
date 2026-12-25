@@ -36,6 +36,7 @@ LIMITS = dict(
     think_high=70, think_low=20, subtask=12, motion=45, event=20,
     plan_step=15, objects=6, object_name=4, object_state=10, chain_task=60,
 )
+TWO_ARM_THINK_LOW = 32  # a low-effort "think" that has two arms to speak of (the words allowed, tolerance included)
 TOLERANCE = 1.25        # a field fails only beyond its limit x 1.25; the lengths report counts every overshoot
 EFFORTS = ("low", "high")
 DONE_SUBTASK = "done"   # the subtask once every plan step is done
@@ -129,11 +130,13 @@ def content_words(text: str) -> set:
 def validate(reply: dict, expect: dict) -> list[str]:
     """Every problem with a parsed reply, as short sentences the model can act on (empty = valid).
     expect: {"task_ids": [...], "motion_ids": [...], "episodes": n, "names": [hint names]}, and optionally
+    "grippers": the names a text may use for the grippers (default: "gripper"),
     "plan_range": (lo, hi) for a plan of lo..hi steps instead of one per episode, and "ordered": True when
     the steps must be done in plan order (run v2's one-episode chains)."""
     err = []
     names = [norm_name(n) for n in reply.get("objects", [])]
-    known = set(names) | {"gripper"}
+    grippers = set(expect.get("grippers") or ["gripper"])      # a two-arm robot: "left gripper" and "right gripper"
+    known = set(names) | grippers
     for n in names:
         if not n or over(words(n), "object_name") or re.search(r"\d", n):
             err.append(f"object name {n!r}: 1-{LIMITS['object_name']} words, no digits")
@@ -169,7 +172,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
             return
         if re.search(r"\d", _BRACE.sub("", text)):
             err.append(f"{where}: contains a digit; never write numbers or coordinates")
-        if over(words(text), key):
+        if words(text) > TWO_ARM_THINK_LOW if key == "think_low" and expect.get("grippers") else over(words(text), key):
             err.append(f"{where}: {words(text)} words, the limit is {limit}")
         for m in _BRACE.findall(text):
             if norm_name(m) not in known:
@@ -202,7 +205,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
         if len(objs) > LIMITS["objects"]:
             err.append(f"{sid} memory objects: at most {LIMITS['objects']} lines")
         for o in objs:
-            if norm_name(o.get("name", "")) not in known - {"gripper"}:
+            if norm_name(o.get("name", "")) not in known - grippers:
                 err.append(f"{sid} memory object {o.get('name')!r} is not in the objects list")
             st = o.get("state", "")
             if not st.strip() or "{" in st or re.search(r"\d", st) or over(words(st), "object_state"):
@@ -236,13 +239,43 @@ def validate(reply: dict, expect: dict) -> list[str]:
     return err
 
 
+def other_number(name: str, listed: set) -> str | None:
+    """The listed object that differs from `name` only by a plural s ("fake fruit" of "fake fruits")."""
+    return next((x for x in (name + "s", name + "es", name.removesuffix("s"), name.removesuffix("es")) if x != name and x in listed), None)
+
+
+def fix_number(reply: dict) -> list[str]:
+    """One of several listed objects ("{fake fruit}" with "fake fruits" in the list) is no unknown object: a text
+    keeps the words without the braces, a memory line gets the listed name."""
+    listed, fixes = {norm_name(n) for n in reply.get("objects") or []}, []
+
+    def plain_word(m):
+        n = norm_name(m.group(1))
+        if n in listed or not other_number(n, listed):
+            return m.group(0)
+        fixes.append(f"{m.group(0)} -> no braces")
+        return m.group(1)
+
+    for steps, key in (("task_steps", "think"), ("motion_steps", "motion")):
+        for s in reply.get(steps) or []:
+            if isinstance(s.get(key), str):
+                s[key] = _BRACE.sub(plain_word, s[key])
+    for s in reply.get("task_steps") or []:
+        for o in (s.get("memory") or {}).get("objects") or []:
+            n = norm_name(str(o.get("name", "")))
+            if n not in listed and (to := other_number(n, listed)):
+                fixes.append(f"{s.get('id')}: memory object {n!r} -> {to!r}")
+                o["name"] = to
+    return fixes
+
+
 def normalise(reply: dict, later_episodes: bool = True) -> list[str]:
     """Fix, in place, the slips that have one right answer, and return what changed: a "done" list
     that stops before the plan steps of later episodes gets false for each of them (the plan has one
     step per episode, so they have not begun); "done" while a plan step is still open becomes the
     first open step; any other subtask once every step is done becomes "done". later_episodes=False
-    (run v2, one episode with a plan of several steps) skips the first fix."""
-    fixes = []
+    (run v2, one episode with a plan of several steps) skips the first fix. Names first: fix_number."""
+    fixes = fix_number(reply)
     plan = reply.get("plan") or []
     for s in reply.get("task_steps", []):
         done = (s.get("memory") or {}).get("done")

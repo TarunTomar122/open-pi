@@ -136,7 +136,7 @@ $PY code/reason_v2.py build --sources hydra,fmb,molmoact_household,molmoact_tabl
 
 The run of 24 December labelled 2,900 of the 2,915 chains (559 Hydra, 1,000 FMB, 309 and 117 MolmoAct, 915 ArmnetBench) after two retry passes; the [pilot report](../../../docs/pilots/2026-12-23-reasoning-v2-pilot.md) has the numbers.
 
-In training, Hydra, FMB and the two MolmoAct sets share Franka's 10% of the reasoning draws in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
+In training, Hydra, FMB and the two MolmoAct sets share 7.7% of the reasoning draws, about in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
 
 If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training.
 

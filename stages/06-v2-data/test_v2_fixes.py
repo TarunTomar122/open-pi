@@ -383,6 +383,11 @@ def test_armnet_turn():
             Path(tempfile.mkdtemp(prefix="opi-armnet-")), "droid", [eef_episode(40)]), options=opts())
     assert ReasonView(V2Source(a), lab).get(0)["reason"]["motion"] == "Move shoulder lift minus, elbow minus."
     assert ReasonView(V2Source(d), lab).get(0)["reason"]["motion"] == lab[0]["motion"] == text
+    # a source with turned and unturned episodes (the community sets): each text follows its own episode
+    from types import SimpleNamespace as NS
+    mixed = NS(rows=np.arange(4), f=NS(ep=np.array([0, 0, 1, 1]), frame=np.array([0, 1, 0, 1]), norm_of={0: NS(turn=[1]), 1: NS(turn=[])}))
+    view = ReasonView(mixed, lab + [dict(lab[0], episode_index=1)])
+    assert [view.index[e][0][1]["motion"] for e in (0, 1)] == ["Move shoulder lift minus, elbow minus.", text]
     for r in (raw, right):
         shutil.rmtree(r)
 
