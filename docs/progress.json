@@ -736,7 +736,7 @@
               "text": "A short rerun of stage 4 from an earlier stage 3 checkpoint, with the four fixes we found. It tells us whether the fixes work before we use them in the main run."
             },
             "status": "now",
-            "progress": 0.647,
+            "progress": 0.612,
             "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, before the model began to memorise Bridge. It has the four fixes we found in stage 4: no fake arm motion in the padding, a wider limit for arm poses, reasoning markers with word vectors of their own and no early \"done\" in the reasoning text, plus more examples with big wrist turns and a small weight decay. It runs on a university GPU and should finish around 22:00 UTC on 25 Dec, with its first test at 2,500 steps around 18:30; we test it with reasoning off and on",
             "name": "4 · fixed rerun"
           }
@@ -940,10 +940,10 @@
       "text": "Training the pilot",
       "block": "4f",
       "from_step": 21042,
-      "step": 24275,
+      "step": 24100,
       "to_step": 26042,
-      "eta": "2026-12-25T22:50:00Z",
-      "updated": "2026-12-25T19:12:00Z"
+      "eta": "2026-12-25T23:00:00Z",
+      "updated": "2026-12-25T19:23:00Z"
     },
     "pilot_blocks": [
       "2a",
