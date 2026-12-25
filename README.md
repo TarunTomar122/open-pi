@@ -29,7 +29,7 @@ Most robot models start from a vision-language model someone else trained. π1 s
 | Robots | one (WidowX, from BridgeData V2) | seven kinds, with one or two arms (Franka, Google robot, WidowX, SO-100/101, YAM, ALOHA, AgiBot G1) |
 | Adds | seeing, acting, predicting video, then reasoning and a value expert (stage 4) | memory of the last five seconds, with video, reasoning and the value expert from the start |
 | Data | about 53,000 Bridge clips | about 3,950 hours of robot and human video |
-| Compute | about 150 GPU-hours | about 2,500 H100-hours on 8 H100s |
+| Compute | about 150 GPU-hours | about 4,800 to 5,000 H100-hours (about 25 days on 8 H100s, or about 13 on 16) |
 | Status | stage 4 training now | data ready, and the code passed its check on 8 H100s; 750,000 steps at batch 256; starting soon |
 
 **Where v1 is now.** Stage 2a, which teaches the language model to see, is done: it boxes 69% of objects well (2% before) and answers 59% of held-out picture questions (43% before). Stage 2b, which teaches it to move the arm, is training towards 30,000 steps. Stage 3, which adds video prediction, stopped at step 21,200 on 24 December. At 15,000 steps, on the standard SimplerEnv WidowX test (96 episodes), stage 3 succeeded 32% of the time and stage 2b 27%, a gap inside the noise. Stage 3's last test, at 20,000 steps, gave 31.2%, and 37.5% with adaptive decoding.
@@ -108,7 +108,7 @@ Every GPU-hour and tool here was given to us. Thank you to everyone who backs th
 - **[Momentum](https://www.momentumbots.io/)** gives us 8 H100s on GCP for the main run: full multi-robot Qwen3-4B training with memory, video prediction, reasoning and learning from failures.
 - **[Interlatent](https://interlatent.com/)** gives us Ivy, which watches our multi-robot video clips with an open-weights vision model, so we can audit, filter and verify them before the main run learns from them.
 
-Both runs are covered now. Extra H100s would go toward longer training, more ablations or a future 8B run.
+The pilot is covered. The main run is about half covered: Momentum's 8 H100s give about 1,920 H100-hours, Nidus about 350 more, and a sponsor we will name soon has promised about 400. We still need about 2,300 to 2,700 H100-hours (about 12 to 14 days on 8 H100s) to train all 750,000 steps without cutting them short.
 
 Want to help? Email tomartarun2001@gmail.com.
 

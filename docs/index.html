@@ -344,7 +344,7 @@
         <div class="sp"><b><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></b><span>8 H100s on GCP</span><p>They power the main run: full multi-robot Qwen3-4B training with memory, video prediction, reasoning and learning from failures.</p></div>
         <div class="sp"><b><a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a></b><span>Ivy, for data quality</span><p>Ivy watches our multi-robot video clips with an open-weights vision model, so we can audit, filter and verify them before the main run learns from them.</p></div>
       </div>
-      <p class="help">Both runs are covered now <span class="emo">🙌</span>. Extra H100s would go toward longer training, more ablations or a future 8B run. If you can lend some, message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>.</p>
+      <p class="help">The pilot is covered <span class="emo">🙌</span>. The main run is about half covered: we still need about 2,300 to 2,700 H100-hours to train all 750,000 steps without cutting them short. If you can lend some, message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>.</p>
     </div>
   </section>
 
@@ -355,7 +355,7 @@
 
     <div id="pilot-why">
       <h3 class="sub3">Why a pilot</h3>
-      <p>The main run costs about 2,500 H100-hours, so we test the whole recipe small first. The pilot uses the same code and the same steps on one robot, the WidowX arm from BridgeData V2, with a 2.5B model. If an idea breaks, it breaks here for about 150 GPU-hours, not in the big run. It also answers one question early: does predicting the future (video) help the robot act better? To find out, we train the same model twice from the same start, once with video and once without.</p>
+      <p>The main run costs about 4,800 to 5,000 H100-hours, so we test the whole recipe small first. The pilot uses the same code and the same steps on one robot, the WidowX arm from BridgeData V2, with a 2.5B model. If an idea breaks, it breaks here for about 150 GPU-hours, not in the big run. It also answers one question early: does predicting the future (video) help the robot act better? To find out, we train the same model twice from the same start, once with video and once without.</p>
     </div>
 
     <div id="pilot-model">
@@ -424,7 +424,7 @@
   <!-- ============ MAIN RUN ============ -->
   <section id="main" class="part">
     <p class="kicker">Part 2</p>
-    <h2>Main run <span class="h2s">about 5.4B, many robots, about 2,500 H100-hours</span></h2>
+    <h2>Main run <span class="h2s">about 5.4B, many robots, about 4,900 H100-hours</span></h2>
     <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It starts as soon as the training machine is ready. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16. Its data is ready.</p>
     <p><b>The code is checked.</b> On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages.</p>
   </section>
@@ -444,15 +444,16 @@
     <h3 class="sub3">Compute</h3>
     <div class="gap" aria-label="Where the main run's compute comes from">
       <div class="gaprow">
-        <h4>Main run<span>about 2,500 H100-hours</span></h4>
+        <h4>Main run<span>about 4,800 to 5,000 H100-hours</span></h4>
         <div>
           <div class="sbar">
-            <div class="seg momentum" style="flex:72"><b>Momentum</b><small>8 H100s on GCP, about 1,920 H100-hours</small></div>
-            <div class="seg nidus" style="flex:13"><b>Nidus</b><small>about 350</small></div>
-            <div class="seg promised" style="flex:15"><b>promised</b><small>about 400</small></div>
+            <div class="seg momentum" style="flex:39"><b>Momentum</b><small>about 1,920</small></div>
+            <div class="seg nidus" style="flex:7;min-width:78px"><b>Nidus</b><small>350</small></div>
+            <div class="seg promised" style="flex:8;min-width:92px"><b>promised</b><small>400</small></div>
+            <div class="seg miss" style="flex:46"><b>still needed</b><small>about 2,300 to 2,700</small></div>
           </div>
-          <div class="skey"><span><i class="momentum"></i><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a>, 8 H100s on GCP</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></span><span><i class="promised"></i>promised by a sponsor we will name soon</span></div>
-          <p class="gsum ok"><span class="emo">✅</span> Fully covered once the promised GPUs spin up. We train across all 8 GPUs with FSDP2.</p>
+          <div class="skey"><span><i class="momentum"></i><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a>, 8 H100s on GCP</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></span><span><i class="promised"></i>promised by a sponsor we will name soon</span><span><i class="miss"></i>still needed</span></div>
+          <p class="gsum">About half is covered. The full run is 750,000 steps, about 25 days on 8 H100s or about 13 on 16. We still need <b>about 2,300 to 2,700 H100-hours</b>, about 12 to 14 days on 8 H100s: 2,300 once the promised GPUs arrive, 2,700 without them. We train with FSDP2 across all the GPUs.</p>
         </div>
       </div>
     </div>
