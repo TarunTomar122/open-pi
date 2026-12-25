@@ -16,6 +16,8 @@ held-out episodes (0.5: nothing to learn from the text; above LIMIT: change the 
 
   uv run stages/06-v2-data/droid_text_check.py --root <data root>/datasets/v2 [--filter <data root>/derived/v2-quality/filter]
 
+  ... --win-tasks <csv>     the wins with the operator's own text instead (droid_task_map.py build --outcome success)
+
 It reads meta/episodes.parquet of the two stores and nothing else, writes nothing, and exits with 1 above LIMIT.
 """
 from __future__ import annotations
@@ -32,15 +34,19 @@ import pyarrow.parquet as pq
 LIMIT = 0.6
 
 
-def episodes(root: Path, name: str, filters: Path | None = None) -> list[tuple[list[str], str]]:
-    """[(phrasings, split)] of a store's episodes that have a text and that filter_v2.py's list keeps."""
+def episodes(root: Path, name: str, filters: Path | None = None,
+             tasks: dict | None = None) -> list[tuple[list[str], str]]:
+    """[(phrasings, split)] of a store's episodes that have a text and that filter_v2.py's list keeps.
+    tasks: {the source's episode number: text}: these texts instead, and only the episodes that have one."""
     drop = set()
     if filters is not None:
         with open(filters / f"{name}.csv") as f:
             drop = {int(r["episode"]) for r in csv.DictReader(f) if r["keep"] == "no"}
     out = []
-    for r in pq.read_table(root / name / "meta" / "episodes.parquet", columns=["episode", "instruction", "instructions", "split"]).to_pylist():
+    for r in pq.read_table(root / name / "meta" / "episodes.parquet", columns=["episode", "instruction", "instructions", "split", "src_episode"]).to_pylist():
         texts = [t for t in (r["instructions"] or [r["instruction"]]) if (t or "").strip()]
+        if tasks is not None:
+            texts = [tasks[r["src_episode"]]] if texts and r["src_episode"] in tasks else []
         if texts and r["episode"] not in drop:
             out.append((texts, r["split"]))
     return out
@@ -86,9 +92,14 @@ def main():
     ap.add_argument("--wins", default="droid")
     ap.add_argument("--failures", default="droid_fail")
     ap.add_argument("--filter", type=Path, default=None, help="filter_v2.py's lists: leave out the episodes the loader drops")
+    ap.add_argument("--win-tasks", type=Path, default=None, help="CSV of episode_index, task, kind: its free texts replace the wins'")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
-    r = check(episodes(a.root, a.wins, a.filter), episodes(a.root, a.failures, a.filter), a.seed)
+    tasks = None
+    if a.win_tasks is not None:
+        with open(a.win_tasks) as f:
+            tasks = {int(r["episode_index"]): r["task"] for r in csv.DictReader(f) if r["kind"] == "free"}
+    r = check(episodes(a.root, a.wins, a.filter, tasks), episodes(a.root, a.failures, a.filter), a.seed)
     print(json.dumps(r, indent=1))
     if r["by_episode"] > LIMIT:
         sys.exit(f"the text alone separates {a.failures} from {a.wins}: AUROC {r['by_episode']:.3f}, limit {LIMIT} (README.md, D2)")

@@ -1254,6 +1254,7 @@ def test_droid_text_check():
     (root / "f" / "droid.csv").write_text("episode,keep\n0,yes\n1,yes\n2,no\n")
     assert [t for t, _ in T.episodes(root, "droid")] == [["Open the drawer."], ["Close the lid."]]
     assert [t for t, _ in T.episodes(root, "droid", root / "f")] == [["Open the drawer."]]
+    assert [t for t, _ in T.episodes(root, "droid", None, {2: "lid closed", 1: "x"})] == [["lid closed"]]       # the operator's text
 
 
 def test_roboarena_done():

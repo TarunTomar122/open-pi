@@ -980,7 +980,7 @@ def test_droid_task_map():
             dict(user_id="u1", trajectory_length=51, success=True, current_task="x",
                  **{a: ext[i] for i, (a, _) in enumerate(M.CAMS)})]
     real = M.lerobot_failures
-    M.lerobot_failures = lambda root: lr
+    M.lerobot_failures = lambda root, success=False: lr
     try:
         with tempfile.TemporaryDirectory() as d:
             for k, m in enumerate(meta):
@@ -990,6 +990,7 @@ def test_droid_task_map():
             rows = list(csv.DictReader(open(Path(d) / "t.csv")))
             assert [(r["episode_index"], r["kind"]) for r in rows] == [("7", "free"), ("8", "category")]
             assert pack_v2.load_task_map(Path(d) / "t.csv") == {7: "put pen in cup"}
+            assert dict(M.build(Path(d), Path(d), Path(d) / "s.csv", True)) == {"unusable": 1, "no match": 2}      # the successes' text
             # a relabeller's rows are refused: its successes would need the same relabelling
             with open(Path(d) / "t.csv", "a", newline="") as f:
                 csv.writer(f).writerow([9, "fold the towel", "vlm"])
@@ -1000,6 +1001,21 @@ def test_droid_task_map():
                 assert "relabeller" in str(e) and "vlm" in str(e)
     finally:
         M.lerobot_failures = real
+    # the published folder's leftover data files: a row counts only in the file meta/episodes names
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for sub in ("meta/episodes/chunk-000", "data/chunk-000"):
+            (root / sub).mkdir(parents=True)
+        pq.write_table(pa.Table.from_pylist([{"episode_index": e, "length": 50 + e, "data/chunk_index": 0, "data/file_index": 0} for e in (0, 1)]),
+                       root / "meta/episodes/chunk-000/file-000.parquet")
+        for k, who in enumerate(("right", "stale")):
+            pq.write_table(pa.Table.from_pylist([dict(episode_index=e, frame_index=0, is_episode_successful=bool(e), collector_id=who,
+                                                      **{b: ext[i] for i, (_, b) in enumerate(M.CAMS)}) for e in (0, 1)]),
+                           root / f"data/chunk-000/file-{k:03d}.parquet")
+        got = lambda s: [(r["episode_index"], r["collector_id"], r["length"]) for r in M.lerobot_failures(root, s)]
+        assert got(False) == [(0, "right", 50)] and got(True) == [(1, "right", 51)]
 
 
 # ---------- gripper and labels: a small synthetic community store ----------

@@ -342,13 +342,20 @@ These rules were written before the converters; each is now in `tier1.py` or `ro
 
   Only 3% of the failures have a text that also occurs on a win, and one text ("do anything you like that takes multiple steps to complete") is 11% of them. V reads the instruction, so on DROID it can score near 1 without looking at the picture. `auroc_franka_droid` says nothing about V until this is fixed.
 
-  **Proposal (not applied; it needs a decision before the launch, because V trains from step 0).**
-  1. *Give V one kind of text on DROID: the operator's.* Fetch the raw metadata of DROID's successes as `droid_task_map.py` does for the failures, match it the same way, and keep the same free-text rule. Store it as `value_instruction` in `droid`'s `meta/episodes.parquet`.
-  2. In the loader, a share of `droid`'s draws shows that text and carries the value entry. Every other `droid` draw keeps its crowdsourced sentence and trains the policy only (`value` None). V then never sees a crowdsourced sentence on DROID. The operator's text needs its own rows in the instruction embeddings (`text_embed.py`). A wrong-instruction negative must take its text from the operator's texts too.
-  3. Draw those wins to match the failures: the same operator text first, then the same lab, then the nearest length. Leave out a failure whose text has no win, and texts that name no task ("do anything you like ...", "pick and place").
-  4. Run `droid_text_check.py` on what V sees. Use the pair only at 0.6 or below on both the episode and the text folds.
+  **We tried the operator's own text on the successes too (25 December), and it is not enough.** We matched DROID's 59,740 public success records to the packed successes the way the failures were matched, and kept free text by the same rule (`droid_task_map.py ... --outcome success`, then `droid_text_check.py --win-tasks`). The bar was an AUROC of 0.65 on held-out episodes.
 
-  *If that is not ready at the launch*: set `droid_fail` to 0 and give its 1.85% to `soar`, `roboarena_paired` and `robocolosseum_franka` in proportion. The last two are the same robot platform with wins and failures of the same scene. Switching it on later changes the mix, so a resume then needs `--allow-resume-changes`.
+  | Packed successes after the filter | 73,081 |
+  |---|---|
+  | operator's free text | 6,131 (8.4%), two thirds of them from one lab |
+  | only a menu category, such as "Move object into or out of container (ex: ...)" | 46,103 (63.1%) |
+  | no public record that matches | 19,189 (26.3%) |
+  | text that breaks the instruction rules | 1,658 (2.3%) |
+
+  With the operator's text on both sides the AUROC falls from 0.994 to **0.755** on held-out episodes and to 0.598 on unseen texts. So the style is mostly gone, and what is left is the task: some tasks failed far more often than others.
+
+  **Decision: `droid_fail` is at 0 in the mix.** Its 1.85% went to `soar`, `roboarena_paired` and `robocolosseum_franka` in proportion (stage 2's V2.md, section 5f). DROID's successes stay in the value loss with their crowdsourced text.
+
+  *To use it later*: draw as many successes as failures of each text. 2,183 failures have a success with the same text to go with them. The text then says nothing about the outcome, by construction. It needs a second text column for V, its own rows in the instruction embeddings and negatives from the same texts. It also changes the mix, so a resume needs `--allow-resume-changes`.
 
   *Not recommended*: one relabeller for both (D1). It sees the clip, so it can describe the failure, and the check would have to be passed all the same.
 
