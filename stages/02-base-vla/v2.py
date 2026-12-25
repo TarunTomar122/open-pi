@@ -1585,12 +1585,14 @@ def value_loss(b, vl, ql, ev, weight=None, neg=None):
                td_share=V.number((V.up((nxt >= 0).float(), vl.device) * has).sum() / has.sum().clamp(min=1.0), b))
     if neg is not None and "q" in neg and len(neg["idx"]):
         # perturbed-action negatives: Q only, towards the return the state would have had the episode
-        # failed (v_fail_return), as a point mass: no TD target (the perturbed chunk has no next state)
+        # failed (v_fail_return), as a point mass: no TD target (the perturbed chunk has no next state). They do not
+        # count in value_n, as before
         idx = V.up(neg["idx"], vl.device)
         fr = b.get("v_fail_return")
         fr = torch.full((len(idx),), -1.0, device=vl.device) if fr is None else fr.to(vl.device)[idx]
         qn = neg["q"].float()
-        out["value_sum"] = out["value_sum"] + (-(two_hot(fr) * qn.log_softmax(-1)).sum(-1)).sum()
+        # each at its own sample's weight, so a down-weighted demonstration does not bring a full-weight failure to Q
+        out["value_sum"] = out["value_sum"] + (-(two_hot(fr) * qn.log_softmax(-1)).sum(-1) * has[idx]).sum()
         out["neg_n"] = float(len(idx))
         out["neg_gap_sum"] = V.number((expectation(ql.detach()[idx]) - expectation(qn.detach())).sum(), b)
     return out

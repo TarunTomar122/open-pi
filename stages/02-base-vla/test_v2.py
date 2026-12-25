@@ -2036,6 +2036,12 @@ def test_action_negatives():
     extra = -(W.two_hot(b["v_fail_return"][neg["idx"]]) * neg["q"].float().log_softmax(-1)).sum()
     assert abs(float((o_neg["value_sum"] - o_plain["value_sum"]).detach()) - float(extra.detach())) < 1e-3
     assert o_neg["neg_n"] == 3.0
+    # each negative weighs what its own sample does (OutcomeBalance): the balance between wins and failures holds in Q
+    w = np.linspace(0.1, 2.0, len(picked)).astype(np.float32)
+    each = -(W.two_hot(b["v_fail_return"][neg["idx"]]) * neg["q"].float().log_softmax(-1)).sum(-1).detach()
+    got = W.value_loss(b, vl, ql, None, w, neg)["value_sum"] - W.value_loss(b, vl, ql, None, w, None)["value_sum"]
+    assert abs(float(got.detach()) - float((each * torch.tensor(w)[neg["idx"]]).sum())) < 1e-3
+    assert abs(float(got.detach()) - float(each.sum())) > 0.1
     m.zero_grad()
     extra.backward()
     gv = sum(float(x.grad.abs().sum()) for x in m.v2.value.v_head.parameters() if x.grad is not None)
