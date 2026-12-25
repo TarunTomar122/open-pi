@@ -195,6 +195,20 @@ def test_redact(root):
     assert rep["matched"] == [["grasp the blue spoon in the basket", 5]]
 
 
+def test_clean_export(root, tmp_path):
+    """The public copy: no raw column and no early end, the same rows; hf_backup refuses the raw export and takes the copy."""
+    raw, dst = tmp_path / "raw", tmp_path / "clean"
+    rp.build_export(root, "off", raw, scan=False)
+    stats = rp.clean_export(raw, dst)
+    rows, was = ([r for f in stats["shards"] for r in pq.read_table(d / f).to_pylist()] for d in (dst, raw))
+    key = lambda r: (r["chain_id"], r["episode_index"], r["frame"])
+    assert [key(r) for r in rows] == [key(r) for r in was] and stats["rows"] == len(rows)
+    assert not {"think_raw", "motion_raw", "memory_json", "raw_reply"} & set(rows[0]) and stats["columns"] == list(rows[0])
+    assert hf_backup.early_ends(raw, stats["shards"]) == ["data"] and hf_backup.early_ends(dst, stats["shards"]) == []
+    card = (dst / "README.md").read_text()
+    assert "only at the final step of successful episodes" in " ".join(card.split()) and "think_raw" not in card
+
+
 def test_drop(root):
     dst = root.root / "derived" / "reason_public"
     stats = rp.build_export(root, "off", dst, on_match="drop", min_words=4)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -33,7 +34,7 @@ CFG = Path.home() / ".config" / "open-pi"
 app = modal.App("open-pi-v2-reason")
 vol = modal.Volume.from_name("opi-data", create_if_missing=False, version=2)
 image = (modal.Image.debian_slim(python_version="3.12").apt_install("fonts-dejavu-core")
-         .pip_install("numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "requests==2.34.2", "huggingface_hub==2.8.0")
+         .pip_install("numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "requests==2.34.2", "huggingface_hub==2.8.0", "orjson==3.13.0")
          .env({"PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1"})
          .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages",
                         ignore=lambda p: "__pycache__" in p.as_posix() or p.suffix in (".pyc", ".jpg", ".png", ".gif", ".mp4"))
@@ -139,12 +140,14 @@ def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=49152, timeout=4 * 3600, max_containers=1,
               secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
-def publish_remote(sources: str, hub: bool) -> str:
+def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge") -> str:
     """The joined raw tables to the loader's folder (the loaders clean them as they read). hub: then, in this order, the raw
-    files to the private set, the cleaned export to the public set, and the raw files the public set still has are deleted."""
+    files to the private set, the cleaned export to the public set, and the raw files the public set still has are deleted.
+    sets: v2 (all that), bridge (the public Bridge set, in the same order; it needs nothing of the runs)."""
     view()
-    run("reason_more.py", "publish", "--root", ROOT, "--sources", sources)
-    vol.commit()
+    if "v2" in sets.split(",") or not hub:
+        run("reason_more.py", "publish", "--root", ROOT, "--sources", sources)
+        vol.commit()
     if not hub:
         return "published to the volume"
     patterns = os.environ.get("OPI_PRIVATE_PATTERNS_TEXT", "").strip()
@@ -160,36 +163,72 @@ def publish_remote(sources: str, hub: bool) -> str:
         if p.returncode or not last.endswith(("OK", "in sync")):
             raise RuntimeError(f"{name} was not synced: {last[-300:]}")
 
-    sync("reasoning-v2-runs", ROOT)
-    run("reason_more.py", "export", "--root", ROOT)
-    vol.commit()
-    clean = f"{ROOT}/derived/reason-v2-clean"
-    sync("reasoning-v2", clean)
-    return retire(clean)
+    out = []
+    if "v2" in sets.split(","):
+        sync("reasoning-v2-runs", ROOT)
+        run("reason_more.py", "export", "--root", ROOT)
+        vol.commit()
+        clean = f"{ROOT}/derived/reason-v2-clean"
+        sync("reasoning-v2", clean)
+        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/"))
+    if "bridge" in sets.split(","):
+        raw, clean = bridge_raw(), "/opi/bridge"
+        run("reason_public.py", "--clean-from", raw, "--out", f"{clean}/derived/reason_public", OPI_DATA=clean)
+        sync("reasoning-public", clean)
+        out.append(retire(f"{clean}/derived/reason_public", "reasoning-public", "reasoning", "data/", BRIDGE_RAW))
+    return "\n".join(out)
 
 
-def retire(clean: str) -> str:
-    """Delete the files of the public set that are not in the cleaned export (raw replies, first tables), once the private
-    set has every one of them or a newer copy."""
+BRIDGE_RAW = "raw-public/"                # in the private set "reasoning": the public Bridge set as it was before the cleaning
+
+
+def bridge_raw() -> str:
+    """The raw Bridge export, from its private backup; the first time, that backup is made from the public set and checked."""
+    from huggingface_hub import HfApi, snapshot_download
+    import hf_backup as H
+    api, sets, to = HfApi(token=H.token()), {s.name: s for s in H.SETS}, Path("/opi/bridge-raw")
+    public, private = sets["reasoning-public"].repo, sets["reasoning"].repo
+    if not api.repo_info(private, repo_type="dataset").private:
+        raise RuntimeError(f"{private} is not private")
+    if BRIDGE_RAW + "stats.json" not in api.list_repo_files(private, repo_type="dataset"):
+        rev = api.repo_info(public, repo_type="dataset").sha
+        snapshot_download(public, repo_type="dataset", revision=rev, local_dir=to, token=H.token(),
+                          allow_patterns=["data/*", "stats.json", "README.md"])
+        if "think_raw" not in json.loads((to / "stats.json").read_text())["columns"]:
+            raise RuntimeError("the public Bridge set is not the raw one, and there is no private backup of it")
+        api.upload_folder(repo_id=private, repo_type="dataset", folder_path=to, path_in_repo=BRIDGE_RAW.rstrip("/"),
+                          ignore_patterns=[".cache/*"], commit_message="The public Bridge reasoning set before the cleaning")
+        def blobs(repo, at, **kw):
+            return {f.path.removeprefix(at): f.blob_id for f in api.list_repo_tree(repo, repo_type="dataset", recursive=True, **kw)
+                    if hasattr(f, "blob_id") and f.path.startswith(at) and not f.path.endswith(".gitattributes")}
+        if (was := blobs(public, "", revision=rev)) != blobs(private, BRIDGE_RAW):
+            raise RuntimeError(f"the private backup differs from the public set ({len(was)} files): nothing was changed there")
+        shutil.rmtree(to)
+    snapshot_download(private, repo_type="dataset", local_dir=to, token=H.token(), allow_patterns=[BRIDGE_RAW + "*"])
+    return f"{to}/{BRIDGE_RAW.rstrip('/')}"
+
+
+def retire(clean: str, public: str, private: str, under: str, kept_at: str = "") -> str:
+    """Delete the files of the public set (in the folder `under`) that are not in the cleaned export, once the private set
+    has every one of them (in the folder kept_at)."""
     from huggingface_hub import HfApi
-    sys.path.insert(0, f"{REPO}/stages/00-set-the-table/data")
     import hf_backup as H
     api, sets = HfApi(token=H.token()), {s.name: s for s in H.SETS}
-    public, private = (sets[n].repo for n in ("reasoning-v2", "reasoning-v2-runs"))
+    public, private = sets[public].repo, sets[private].repo
     have = {p.relative_to(clean).as_posix() for p in Path(clean).rglob("*") if p.is_file()}
     kept = set(api.list_repo_files(private, repo_type="dataset"))
-    old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith("derived/") and f not in have]
-    lost = [f for f in old if f not in kept]
+    old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith(under) and f not in have]
+    lost = [f for f in old if kept_at + f not in kept]
     if lost:
         raise RuntimeError(f"not in the private set, so nothing was deleted: {lost[:5]}")
     if old:
         api.delete_files(public, old, repo_type="dataset", commit_message="Raw labels replaced by the cleaned ones")
-    return f"public set: {len(have)} files, {len(old)} raw files deleted"
+    return f"{public}: {len(have)} files, {len(old)} raw files deleted"
 
 
 @app.local_entrypoint()
-def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True):
-    """--cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
+def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True, sets: str = "v2,bridge"):
+    """--sets bridge: only the public Bridge set. --cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
     if hub:
         path = "stages/00-set-the-table/data/reason_ends.py"
         if not cleaner:
@@ -197,7 +236,7 @@ def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True):
         agreed = subprocess.run(["git", "show", f"{cleaner}:{path}"], cwd=LOCAL_REPO, capture_output=True, check=True).stdout
         if agreed != (LOCAL_REPO / path).read_bytes():
             raise SystemExit(f"{path} here is not the one of {cleaner}: merge it first")
-    print(publish_remote.remote(sources, hub))
+    print(publish_remote.remote(sources, hub, sets))
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=0.5, memory=1024, timeout=300)

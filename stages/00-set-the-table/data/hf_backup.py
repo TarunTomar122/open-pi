@@ -316,7 +316,7 @@ SETS: list[Set] = [
         [Part("derived/reason_public")], "apache-2.0",
         "open-π1: Bridge reasoning",
         "The public export of the reasoning labels: one row per keyframe with the memory, task-level and "
-        "motion-level reasoning written by Qwen 3.5 397B, the filled points, and references to the Bridge frame.",
+        "motion-level reasoning written by Qwen 3.5 397B (after reason_ends.py), the filled points, and references to the Bridge frame.",
         f"{script('reason_public.py')}, from the private `reasoning` set.",
         "Text: Apache-2.0. Bridge references and instructions: CC BY 4.0. Points: ECoT (MIT). The card "
         "(README.md, written by reason_public.py) has the full credits.",
@@ -789,19 +789,20 @@ def cmd_plan(api, sets, root, args):
 
 
 def early_ends(root: Path, files) -> list[str]:
-    """The reasoning tables that are not reason_more.py export's: with raw columns, or with a text that says too early
-    that the task is over."""
+    """The reasoning tables that are not cleaned: with raw columns, or with a text that says too early that the task is over.
+    The shards of the Bridge export (data/*.parquet) count as one table: a chain can go over a shard's edge."""
     import pyarrow.parquet as pq
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from reason_ends import clean_ends
     from reason_more import RAW_COLUMNS
+    tables = {f: [root / f] for f in files if f.endswith("/reasoning.parquet")}
+    if any(f.startswith("data/") for f in files):
+        tables["data"] = sorted((root / "data").glob("*.parquet"))
     out = []
-    for f in files:
-        if f.endswith("/reasoning.parquet"):
-            t = pq.read_table(root / f)
-            rows = t.to_pylist()
-            if set(RAW_COLUMNS) & set(t.column_names) or clean_ends(rows) != rows:
-                out.append(f)
+    for f, parts in tables.items():
+        rows = [r for p in parts for r in pq.read_table(p).to_pylist()]
+        if any(set(RAW_COLUMNS) & set(pq.read_schema(p).names) for p in parts) or clean_ends(rows) != rows:
+            out.append(f)
     return out
 
 
@@ -827,8 +828,8 @@ def cmd_sync(api, sets, root, args):
                 results[s.name] = f"SKIPPED: private limit ({used/1e9:.1f} + {nb/1e9:.1f} GB > {limit/1e9:.0f} GB)"
                 say(results[s.name])
                 continue
-            if s.name == "reasoning-v2" and (early := early_ends(root, todo)):
-                results[s.name] = f"STOPPED: raw labels, publish the output of reason_more.py export: {', '.join(early)[:300]}"
+            if s.name in ("reasoning-v2", "reasoning-public") and (early := early_ends(root / s.base, todo)):
+                results[s.name] = f"STOPPED: raw labels, publish the output of reason_more.py export or reason_public.py: {', '.join(early)[:300]}"
                 say(results[s.name])
                 continue
             if not s.private and not s.raw and todo:

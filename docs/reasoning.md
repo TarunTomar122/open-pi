@@ -157,7 +157,7 @@ All scripts are in `stages/00-set-the-table/data/` and write to `derived/reason/
 - **Episode inputs:** `instruction` and the steering and ECoT subtasks.
 - **Chain-level output:** `chain_task`, `objects`, `instruction_matches_video`, `task_done_at_end`.
 - **Model and attempt:** `model`, `mode`, `round`, plus `raw_reply` (the full reply, on the chain's first row only).
-- **The text fields:** `memory_in`, `effort`, `think`, `subtask`, `memory_out`, `motion`. `think` and `motion` are also kept unfilled (`think_raw`, `motion_raw`), and `points` lists every filled point with its source.
+- **The text fields:** `memory_in`, `effort`, `think`, `subtask`, `memory_out`, `motion`. `think` and `motion` are also kept unfilled (`think_raw`, `motion_raw`), and `points` lists every filled point with its source. The public sets hold neither the unfilled texts nor the raw replies, and their text is the one after `reason_ends.py`.
 
 ## 5. Pilot
 

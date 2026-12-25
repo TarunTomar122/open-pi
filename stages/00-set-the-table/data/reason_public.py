@@ -33,6 +33,10 @@ never into the export.
 Last, it runs the leak scan that hf_backup.py runs before a public upload (tools/leak_patterns.txt,
 plus the file named by $OPI_LEAK_PATTERNS) on the whole export and exits non-zero on a hit.
 
+All that goes to derived/reason_public_raw/, which stays private: its text often says too early that the task is over. The
+public copy, derived/reason_public/, is made from it by clean_export (reason_ends.clean_ends, without RAW_COLUMNS).
+--clean-from <folder> does only that last step, from an earlier export; hf_backup.py refuses to publish the raw one.
+
 Outputs, in derived/reason_public/:
   data/<split>-NNNNN-of-MMMMM.parquet   one row per keyframe (columns in COLUMNS below); split is
                                         train or validation, from the chain's first episode
@@ -40,7 +44,7 @@ Outputs, in derived/reason_public/:
   README.md                             the dataset card, with the counts filled in
 
 Run from the repo root (CPU only, a few minutes):
-  uv run stages/00-set-the-table/data/reason_public.py [--run off] [--on-match redact|drop]
+  uv run stages/00-set-the-table/data/reason_public.py [--run off] [--on-match redact|drop] [--clean-from <folder>]
 """
 from __future__ import annotations
 
@@ -316,7 +320,7 @@ def export_rows(rows: list[dict], splits: dict[int, str]) -> list[dict]:
     return out
 
 
-def write_shards(rows: list[dict], dst: Path, per: int = ROWS_PER_SHARD) -> list[str]:
+def write_shards(rows: list[dict], dst: Path, per: int = ROWS_PER_SHARD, schema: pa.Schema = COLUMNS) -> list[str]:
     d = dst / "data"
     d.mkdir(parents=True, exist_ok=True)
     for f in d.glob("*.parquet"):
@@ -327,7 +331,7 @@ def write_shards(rows: list[dict], dst: Path, per: int = ROWS_PER_SHARD) -> list
         n = max(1, -(-len(part) // per))
         for k in range(n):
             rel = f"data/{split}-{k:05d}-of-{n:05d}.parquet"
-            write_parquet(pa.Table.from_pylist(part[k * per:(k + 1) * per], schema=COLUMNS), dst / rel)
+            write_parquet(pa.Table.from_pylist(part[k * per:(k + 1) * per], schema=schema), dst / rel)
             files.append(rel)
     return files
 
@@ -379,15 +383,17 @@ The text format, the cadence, the word limits and the coordinate rules are descr
 
 - **Memory** (`memory_in`, `memory_out`): a line on what just happened, the plan with one step per
   episode of the chain (open `[ ]` or done `[x]`), and one state line per task-relevant object.
-  `memory_json` holds the same memory as JSON.
 - **Task-level reasoning** (`effort`, `think`, `subtask`): written every 8 frames (1.6 s) and on an
   episode's last frame.
 - **Motion-level reasoning** (`motion`): written every 4 frames (0.8 s) and at every task step.
   `latest_subtask` is the subtask in force at a motion step.
+- **The end of a task**: the subtask "done", a ticked step for the episode's own task and any text that says
+  the task is over appear only at the final step of successful episodes. The labeller often wrote them earlier,
+  while the arm was still moving away, and a policy trained on that stopped too early; `reason_ends.py`
+  rewrote those steps.
 
 Points appear only in `think` and `motion`, as `name (x, y)` on a 0 to 1000 grid (x to the right, y
-down). `think_raw` and `motion_raw` are the same text before the points were filled in, with object
-names in braces; `points` lists every filled point and where it came from.
+down). `points` lists every filled point and where it came from, also those of text that was rewritten.
 
 | Column | Meaning |
 |---|---|
@@ -397,7 +403,7 @@ names in braces; `points` lists every filled point and where it came from.
 | `split` | train or validation, from the open-π1 episode splits |
 | `instruction` | the episode's Bridge instruction |
 | `chain_task`, `objects`, `instruction_matches_video`, `task_done_at_end` | the labeller's chain-level output |
-| `memory_in`, `effort`, `think`, `subtask`, `memory_out`, `memory_json`, `latest_subtask`, `motion`, `think_raw`, `motion_raw` | the reasoning text |
+| `memory_in`, `effort`, `think`, `subtask`, `memory_out`, `latest_subtask`, `motion` | the reasoning text |
 | `points`, `gripper` | the filled points per field, and the gripper's tracked point at this frame |
 
 Rows of a chain are meant to be read in order of `position` and `frame`: each task step's
@@ -422,7 +428,7 @@ Rows of a chain are meant to be read in order of `position` and `frame`: each ta
    before upload.
 
 The code is in [`stages/00-set-the-table/data`](@@GH@@/tree/main/stages/00-set-the-table/data)
-(`p13_*.py`, `reason_format.py`, `reason_public.py`).
+(`p13_*.py`, `reason_format.py`, `reason_ends.py`, `reason_public.py`).
 
 ## Known limits
 
@@ -513,6 +519,24 @@ def render_card(stats: dict, files: list[str], user: str) -> str:
     return text
 
 
+def clean_export(src: Path, dst: Path) -> dict:
+    """The public copy of an export: no text says before an episode's last step that its task is over, no RAW_COLUMNS."""
+    from hf_backup import USER
+    from reason_ends import clean_ends
+    from reason_more import RAW_COLUMNS
+    stats, count = json.loads((src / "stats.json").read_text()), collections.Counter()
+    rows = [r for f in stats["shards"] for r in pq.read_table(src / f).to_pylist()]
+    assert len(rows) == stats["rows"], f"{len(rows)} rows in {src}, {stats['rows']} in its stats.json"
+    schema = pa.schema([f for f in COLUMNS if f.name not in RAW_COLUMNS])
+    files = write_shards(clean_ends(rows, count), dst, schema=schema)
+    stats.update(shards=files, columns=schema.names, dropped_columns=[*DROPPED, *(c for c in RAW_COLUMNS if c not in DROPPED)],
+                 early_ends=dict(count))
+    stats.pop("leak_scan", None)
+    atomic_write_json(dst / "stats.json", stats)
+    (dst / "README.md").write_text(render_card(stats, files, USER))
+    return stats
+
+
 def leak_scan(root: Path, dst: Path, files: list[str]) -> list[str]:
     """hf_backup.py's scan of a public set, on the export."""
     import hf_backup
@@ -573,15 +597,24 @@ def main():
                     help="a steering phrase in the kept text: redact the phrase (keep the row), or drop the chain")
     ap.add_argument("--min-words", type=int, default=MIN_WORDS, help="shortest steering phrase checked, in words")
     ap.add_argument("--out", type=Path, default=None, help="default: $OPI_DATA/derived/reason_public")
+    ap.add_argument("--clean-from", type=Path, default=None, help="only make the public copy of this earlier export")
     ap.add_argument("--no-leak-scan", action="store_true")
     args = ap.parse_args()
     paths = Paths()
     dst = args.out or paths.root / "derived" / "reason_public"
-    import os
-    stats = build_export(paths, args.run, dst, args.on_match, args.min_words, not args.no_leak_scan,
-                         os.environ.get("OPI_HF_USER", "tarat122"))
+    raw = args.clean_from
+    if raw is None:
+        raw = dst.with_name(dst.name + "_raw")
+        build_export(paths, args.run, raw, args.on_match, args.min_words, False)
+    stats = clean_export(raw, dst)
+    if not args.no_leak_scan:
+        hits = leak_scan(paths.root, dst, stats["shards"] + ["stats.json", "README.md"])
+        stats["leak_scan"] = dict(files=len(stats["shards"]) + 2, hits=len(hits), status="clean" if not hits else "MATCHED")
+        atomic_write_json(dst / "stats.json", stats)
+        for h in hits[:50]:
+            print("   leak:", h, flush=True)
     show = {k: stats[k] for k in ("rows", "task_rows", "rows_by_split", "chains", "episodes", "chains_total",
-                                  "chains_labelled", "chains_by_length")}
+                                  "chains_labelled", "chains_by_length", "early_ends")}
     show["steering_check"] = {k: v for k, v in stats["steering_check"].items() if k != "fields_checked"}
     show["leak_scan"] = stats.get("leak_scan", "skipped")
     print(json.dumps(show, indent=1))
