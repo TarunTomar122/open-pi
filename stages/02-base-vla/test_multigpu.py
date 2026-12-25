@@ -168,8 +168,12 @@ def test_uniform_video():
         m.uniform_video = uni
         with torch.no_grad():
             out[uni] = tr.robot_loss(b, torch.Generator().manual_seed(1), step=0, video_gen=torch.Generator().manual_seed(7))
-    for k in ("flow_sum", "fast_sum", "reason_sum", "value_sum", "vit_sum"):
+    for k in ("fast_sum", "reason_sum", "value_sum", "vit_sum"):
         assert torch.equal(torch.as_tensor(out[False][k]), torch.as_tensor(out[True][k])), k
+    # the flow pass runs the samples without latents apart when uniform_video is off, so its last float32 digit depends on
+    # the numbers (one step, 1e-7, on some noise draws; in float64 the two agree exactly)
+    flow = [float(out[u]["flow_sum"]) for u in (False, True)]
+    assert abs(flow[1] / flow[0] - 1) < 1e-6, flow
     assert out[True]["video_n"] == out[False]["video_n"] == 2 * V.N_PER_FRAME * len(V.VIDEO_OFFSETS)
     return dict(video_n=out[True]["video_n"], video_sum=[round(float(out[u]["video_sum"]), 4) for u in (False, True)])
 
