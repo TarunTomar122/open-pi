@@ -377,6 +377,19 @@ class Encoder:
                 z = self._encode(self.fp32(), x_uint8)
         return z
 
+    def encode_chunks(self, xs):
+        """encode() on each batch of the list xs, with one read from the GPU for all of them and not one each: the
+        same latents, and a batch that went non-finite is again encoded in float32, on its own."""
+        import torch
+        with torch.inference_mode():
+            zs = [self._encode(self.vae, x) for x in xs]
+            ok = torch.stack([torch.isfinite(z).all() for z in zs]).tolist() if zs else []
+            for i, good in enumerate(ok):
+                if not good:
+                    self.fallbacks += 1
+                    zs[i] = self._encode(self.fp32(), xs[i])
+        return zs
+
     def decode(self, z_norm, vae=None):
         """Normalised latents [B, 16, h, w] -> uint8 frames [B, 8h, 8w, 3] on the CPU."""
         import torch

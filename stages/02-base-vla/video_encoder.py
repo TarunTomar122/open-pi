@@ -66,13 +66,14 @@ class VideoEncoder:
     frame cache until the chunk is done: about 0.8 GB a frame in float32 on the CPU, so about 0.4 in
     float16; 8 frames, about 3.3 GB). It runs before each forward pass, when the previous micro-batch's
     activations are freed, and the caching allocator reuses that memory for the forward pass.
-    frames and seconds count the work done, for the log (seconds include a device sync)."""
+    frames and seconds count the work done, for the log. On a GPU seconds is the GPU's own time, from events that
+    are read when seconds is (once a log line): the step never waits for them."""
 
     def __init__(self, kind: str, device, paths=None, dtype: str = "auto", chunk: int = 8):
         if kind not in KINDS:
             raise ValueError(f"video encoder {kind!r}: use one of {KINDS}")
         self.kind, self.device, self.chunk = kind, torch.device(device), max(1, int(chunk))
-        self.frames, self.seconds = 0, 0.0
+        self.frames, self.seconds = 0, 0.0          # seconds = x also forgets the events not read yet
         if kind == "tiny":
             self.net = TinyEncoder().to(self.device).eval()
             self.dtype = "float32"
@@ -80,6 +81,18 @@ class VideoEncoder:
             import p8_latents as P8
             self.net = P8.Encoder(paths, str(self.device), dtype)     # checks z_dim == 16
             self.dtype = str(self.net.dtype).replace("torch.", "")
+
+    @property
+    def seconds(self) -> float:
+        for a, b in self._events:
+            b.synchronize()
+            self._seconds += a.elapsed_time(b) / 1000
+        self._events = []
+        return self._seconds
+
+    @seconds.setter
+    def seconds(self, x):
+        self._seconds, self._events = float(x), []
 
     @property
     def fallbacks(self) -> int:
@@ -106,22 +119,26 @@ class VideoEncoder:
         frames = torch.as_tensor(frames)
         if frames.dtype != torch.uint8 or frames.dim() != 4 or frames.shape[-1] != 3:
             raise ValueError(f"the video encoder takes uint8 frames [N, H, W, 3], not {tuple(frames.shape)} {frames.dtype}")
-        t0 = time.perf_counter()
-        outs = []
-        for s in range(0, len(frames), self.chunk):
-            x = frames[s:s + self.chunk]
-            z = self.net(x) if self.kind == "tiny" else self.net.encode(x)
-            # float16 as the cache stores them; clone: an ordinary tensor (encode runs in inference mode)
-            outs.append(z.to(torch.float16).clone())
+        cuda = self.device.type == "cuda"
+        t0 = torch.cuda.Event(enable_timing=True) if cuda else time.perf_counter()
+        if cuda:
+            t0.record(torch.cuda.current_stream(self.device))
+        xs = list(frames.split(self.chunk)) if len(frames) else []
+        zs = [self.net(x) for x in xs] if self.kind == "tiny" else self.net.encode_chunks(xs)
+        # float16 as the cache stores them; clone: an ordinary tensor (encode runs in inference mode)
+        outs = [z.to(torch.float16).clone() for z in zs]
         z = torch.cat(outs) if outs else torch.zeros((0, V.LAT_C, V.LAT_SIDE, V.LAT_SIDE), dtype=torch.float16,
                                                      device=self.device)
         if z.shape[1:] != (V.LAT_C, V.LAT_SIDE, V.LAT_SIDE):
             raise ValueError(f"latents {tuple(z.shape[1:])}, the video parts take {(V.LAT_C, V.LAT_SIDE, V.LAT_SIDE)}: "
                              "frames must be 256 x 256")
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
         self.frames += len(frames)
-        self.seconds += time.perf_counter() - t0
+        if cuda:
+            t1 = torch.cuda.Event(enable_timing=True)
+            t1.record(torch.cuda.current_stream(self.device))
+            self._events.append((t0, t1))
+        else:
+            self._seconds += time.perf_counter() - t0
         return z
 
 
