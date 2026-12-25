@@ -227,13 +227,14 @@ DEFAULTS = {
 # clips, the evaluation EMA, the instruction-conditioned ViT head, the crop) with every v2 piece on.
 # The last 12% of the steps are a cool-down (24 Dec): the rates fall to a tenth while the robot draws keep
 # the same shares per robot with fewer failures and more reasoning and wrist views (V2.md, section 5e).
-# One image-text example for every 4 robot samples (--text-ratio 0.25: a batch on every 4th step) from the mix
+# One image-text example for every 8 robot samples (--text-ratio 0.125: a batch on every 8th step; 0.25 until
+# 25 Dec, halved for the 750,000-step run so the image-text sets repeat about half as often) from the mix
 # with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
-# Its loss weighs 0.3 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/4 of v1's.
+# Its loss weighs 0.3 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/8 of v1's.
 # The quality token stays at q = 0 until step 3,000, so the value expert has 3,000 steps to settle
 # before q means anything (the LM reaches its full rate at step 500).
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
-                  "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.25, text_every=None, mix="2b-v2", history=5,
+                  "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
                              history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=3000, decay_frac=0.12, cooldown_frac=0.12)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the

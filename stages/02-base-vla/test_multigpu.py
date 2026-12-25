@@ -467,7 +467,7 @@ def test_wrist_run():
     ids = ("mg-wrist-one", "mg-wrist-two")
     fresh(*ids)
     smoke_data.make_v2_root(DATA)
-    base = ["--steps", "4", "--val-every", "2", "--wrist", "1"]
+    base = ["--steps", "4", "--val-every", "2", "--wrist", "1", "--text-ratio", "0.25"]
     out1 = T._v2_loader_run(base, ids[0])
     out2 = T._v2_loader_run(base, ids[1], gpus=2)
     assert "wrist camera: on" in out1 and "wrist camera: on" in out2
@@ -477,7 +477,7 @@ def test_wrist_run():
     two = [r for r in two if "fast" in r.get("loss", {})]
     assert len(one) == len(two) == 4, (len(one), len(two))
     for r1, r2 in zip(one, two):
-        assert ("text" in r1["loss"]) == ("text" in r2["loss"]) == (r1["step"] % 4 == 0)      # --text-ratio 0.25
+        assert ("text" in r1["loss"]) == ("text" in r2["loss"]) == (r1["step"] % 4 == 0)      # --text-ratio 0.25, pinned in base (the launch uses 0.125)
         for k in ("fast", "vit", "value", *(["text"] if "text" in r1["loss"] else [])):
             assert abs(r1["loss"][k] - r2["loss"][k]) <= 2e-4, (r1["step"], k, r1["loss"], r2["loss"])
     return dict(step4_one=one[-1]["loss"], step4_two=two[-1]["loss"])
@@ -594,7 +594,7 @@ def test_run_and_resume():
     ids = ("mg-one", "mg-straight", "mg-resumed")
     fresh(*ids)
     base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "6", "--quality-start", "2",
-            "--val-every", "3"]
+            "--val-every", "3", "--text-ratio", "0.25"]      # as checked on 25 Dec; the launch uses 0.125
     t0 = time.time()
     run(base + ["--run-id", ids[0]])
     t1 = time.time()
@@ -688,7 +688,7 @@ def test_video_all():
     import test_v2 as T
     ids = ("mg-vall-one", "mg-vall-two")
     fresh(*ids)
-    base = ["--steps", "4", "--val-every", "2"]
+    base = ["--steps", "4", "--val-every", "2", "--text-ratio", "0.25"]
     out1 = T._v2_loader_run(base, ids[0])
     out2 = T._v2_loader_run(base + ["--source-losses", "2"], ids[1], gpus=2)
     by = [json.loads(x)["by_source"] for x in open(PAGE / "runs" / ids[1] / "metrics.jsonl") if "by_source" in x]
@@ -701,7 +701,7 @@ def test_video_all():
     assert [r["video_share"] for r in one] == [r["video_share"] for r in two], ([r["video_share"] for r in one],
                                                                              [r["video_share"] for r in two])
     for r1, r2 in zip(one, two):
-        assert ("text" in r1["loss"]) == ("text" in r2["loss"]) == (r1["step"] % 4 == 0)      # --text-ratio 0.25
+        assert ("text" in r1["loss"]) == ("text" in r2["loss"]) == (r1["step"] % 4 == 0)      # --text-ratio 0.25, pinned in base (the launch uses 0.125)
         for k in ("fast", "vit", "value", *(["text"] if "text" in r1["loss"] else [])):
             assert abs(r1["loss"][k] - r2["loss"][k]) <= 2e-4, (r1["step"], k, r1["loss"], r2["loss"])
     assert any("video" in r["loss"] for r in two)

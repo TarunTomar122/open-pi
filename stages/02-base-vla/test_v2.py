@@ -1260,7 +1260,7 @@ def test_v2_run_and_resume():
         shutil.rmtree(OUT / r, ignore_errors=True)
         shutil.rmtree(page / "runs" / r, ignore_errors=True)
     base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "6", "--quality-start", "2",
-            "--val-every", "3"]
+            "--val-every", "3", "--text-ratio", "0.25"]      # an image-text step inside the 6 (the launch's 0.125 is every 8th)
     t0 = time.time()
     out = run(base + ["--run-id", ids[0]])
     secs = time.time() - t0
@@ -3397,7 +3397,7 @@ def _refused(fn, *words):
 
 
 def test_image_text_ratio():
-    """--text-ratio (0.25 under --recipe v2) and the 2b-v2 mix, on the made-up records plus a made-up pool set: the
+    """--text-ratio (0.125 under --recipe v2) and the 2b-v2 mix, on the made-up records plus a made-up pool set: the
     steps that take a batch, a resume's place in the stream, v2_stage_reads.text_draws, the shares, the refusals."""
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -3408,7 +3408,7 @@ def test_image_text_ratio():
     import v2_stage_reads as R
     v2 = ["--stage", "2b", "--recipe", "v2"]
     got = lambda *x: (lambda a: (a.text_every, a.mix))(T.parse_args([*x]))
-    assert got(*v2) == (4, "2b-v2") and T.parse_args(v2).text_ratio == 0.25
+    assert got(*v2) == (8, "2b-v2") and T.parse_args(v2).text_ratio == 0.125
     weight = lambda *x: T.parse_args([*x]).text_weight
     assert weight(*v2) == 0.3 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
     assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
@@ -3461,12 +3461,12 @@ def test_image_text_ratio():
                     out.append([next(it) for _ in range(a.text_batch)])
             return out
         whole = used(0, 21)
-        assert len(whole) == 5
+        assert len(whole) == 21 // a.text_every       # 2 at the launch's 0.125 (5 at 0.25)
         for cut in range(22):
             assert used(0, cut) + used(cut, 21) == whole, cut
         flat = [x for b in whole for x in b]
         assert R.text_draws(recs, a, 21) == flat and R.text_draws(recs, a, 21, 3)[:len(flat)] == flat
-        assert len(R.text_draws(recs, a, 21, 3)) == (5 + 3) * a.text_batch
+        assert len(R.text_draws(recs, a, 21, 3)) == (len(whole) + 3) * a.text_batch
         return dict(shares={k: v["share"] for k, v in n.items()})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
