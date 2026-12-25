@@ -359,7 +359,7 @@ class EvalEma:
         params = dict(vla.named_parameters())
         src = [params[n].detach() for n in self.names]
         dst = [self.shadow[n] for n in self.names]
-        if src[0].device != self.device:
+        if src[0].device.type != self.device.type:      # "cuda" and "cuda:0" are not equal
             # Through one small reusable buffer, a few tensors at a time: a buffer the size of the
             # model would add about 9 GB of pinned memory, and the job would swap (21 Dec test).
             size = max(self.STAGE_VALUES, max(t.numel() for t in dst))
