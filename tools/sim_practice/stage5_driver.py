@@ -35,6 +35,11 @@ sys.path.insert(0, str(S2))
 import practice_tasks as P  # noqa: E402
 
 MAE_SLACK, FLAT = 1.05, 2
+# The simulator crashes now and then when it starts (a segmentation fault in its renderer): it is started again at once,
+# and goes on with the episodes nobody has claimed yet. Those of the crashed process come in the next pass.
+SIM = """source "{env}"; cd "{repo}"; trap 'kill $CHILD 2>/dev/null; exit 143' TERM
+exec_sim() {{ for go in $(seq 12); do "$PY" tools/sim_practice/rollout.py "$@" & CHILD=$!; wait $CHILD; rc=$?; [ $rc = 0 ] && return 0; echo "rollout.py: code $rc"; sleep 2; done; return $rc; }}
+"""
 RUNNING: list[subprocess.Popen] = []
 QUIT = {"why": None}
 
@@ -156,7 +161,7 @@ class Driver:
                     jobs = " && ".join(f"exec_sim --policy 2b --server http://127.0.0.1:{self.ports} {'--dev' if dev else '--takeover'} --tasks "
                                        f"{' '.join(tasks)} --layouts {lo}-{hi} --claims {stamp}-{g} --tag {name} --seconds 36000 --out {out}"
                                        for g, (tasks, (lo, hi)) in enumerate(groups))
-                    ps.append(start(["bash", "-c", f'source "{a.sim_env}"; cd "{REPO}"; exec_sim() {{ "$PY" tools/sim_practice/rollout.py "$@"; }}; {jobs}'],
+                    ps.append(start(["bash", "-c", SIM.format(env=a.sim_env, repo=REPO) + jobs],
                                     log / f"sim-{k}.log"))
                 while any(p.poll() is None for p in ps):
                     time.sleep(5)

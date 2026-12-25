@@ -255,9 +255,10 @@ class PracticeInScene(PutOnBridgeInSceneEnv):
                 inside = bool((np.abs(at[:2]) <= half[:2] - P.WALL).all() and abs(at[2]) <= half[2] + RIM_MARGIN)
                 rim = tgt[2] + half[2]
             else:
-                ext = np.abs(self.episode_target_obj_bbox_world)
-                inside = np.linalg.norm(src[:2] - tgt[:2]) <= 0.5 * min(ext[0], ext[1]) - 0.005
-                rim = tgt[2] + 0.5 * ext[2]
+                # A bowl or a cup: its own width. (Until 25 Dec the turned bounding box of SimplerEnv stood here,
+                # which shrinks as the container turns: at 30 degrees only the middle third of a bowl counted.)
+                inside = np.linalg.norm(src[:2] - tgt[:2]) <= 0.5 * min(spec["size"][:2]) - 0.005
+                rim = tgt[2] + 0.5 * spec["size"][2]
             robot = {link.name for link in self.agent.robot.get_links()}
             touch = self._contacts_of_source()
             success = bool(inside and src[2] <= rim + RIM_MARGIN

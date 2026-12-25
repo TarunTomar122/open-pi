@@ -14,8 +14,11 @@ Tests:
                a test object (spoon, towel, carrot, plate, block, eggplant, basket, ...)
   seeding      the same (task, layout id) gives the same layout; other ids and other tasks differ
   layouts      on 100 dev and 50 rollout ids per task: every object inside the 7.5 cm region,
-               footprints apart, turns within 30 degrees, at most one distractor and only from the
-               allowed four, never one the instruction names; the task's own objects always there
+               footprints apart, turns within 30 degrees (the object to grasp in family a: any turn),
+               at most one distractor and only from the allowed four, never one the instruction
+               names; the task's own objects always there; family d keeps 3 cm from the eggplant test's points
+  stage 5      the amended rule R4: no banned mesh, photo, colour, shape, word or test layout in any practice
+               task, as the registry and the simulator code have it; the held-out tasks are never trained on
   ids          practice tasks refuse layout ids 0 to 999; test tasks refuse every practice layout;
                split_of gives test, dev and rollout
   client       sim_client.check_suite: the test suite refuses practice tasks and ids above 23; the
@@ -68,7 +71,7 @@ def test_registry():
         check(t not in tables["TASKS"], f"{t} is a test task name")
         check(P.instruction(t) not in tables["INSTRUCTIONS"].values(), f"{t} has a test instruction")
         check(P.short(t) not in tables["SHORT"].values(), f"{t} has a test short name")
-    check(len(P.PRACTICE_TASKS) == 8 and len(P.VALUE_CHECK_TASKS) == 2, "8 practice and 2 value-check tasks")
+    check(len(P.FIRST_TASKS) == 8 and len(P.VALUE_CHECK_TASKS) == 2, "8 first practice tasks and 2 value-check tasks")
     check(all(P.REGISTRY[t]["cls"] == P.PRACTICE for t in P.PROBE["tasks"]), "probe tasks are practice tasks")
 
 
@@ -81,7 +84,7 @@ def test_objects():
         check(P.OBJECTS[d]["model"] in ("sprite_can", "fanta_can", "redbull_can", "sponge"),
               f"distractor {d} is one of R3's four")
     banned = re.compile(r"\b(spoon|towel|carrot|plate|block|cube|eggplant|basket|sink|apple|orange|coke|pepsi|"
-                        r"7up|bottle|banana|green|yellow)\b")
+                        r"7up|bottle|banana|green|yellow|stack|stacked|stacking|towels?|blocks|cubes)\b")
     for t in P.RUNNABLE:
         check(not banned.search(P.instruction(t)), f"{t}: instruction names a test object or colour")
 
@@ -100,8 +103,8 @@ def test_seeding():
 
 
 def test_layouts():
-    cx, cy = P.REGION_CENTER
     for t in P.RUNNABLE:
+        cx, cy = P.RIG_CENTER if P.on_rig(t) else P.REGION_CENTER
         own = P.task_objects(t)
         words = set(P.instruction(t).split())
         n_dist = []
@@ -109,7 +112,7 @@ def test_layouts():
             lay = P.layout(t, lid)
             objs = lay["objects"]
             names = [o["name"] for o in objs]
-            check(names[:len(own)] == own, f"{t} {lid}: own objects missing or out of order")
+            check(all(n in P.VARIANTS.get(o, (o,)) for n, o in zip(names, own)) and len(names) >= len(own), f"{t} {lid}: own objects missing or out of order")
             dist = [o for o in objs if o["role"] == "distractor"]
             n_dist.append(len(dist))
             check(len(dist) <= P.MAX_DISTRACTORS, f"{t} {lid}: too many distractors")
@@ -118,7 +121,8 @@ def test_layouts():
                 check(abs(o["xy"][0] - cx) <= P.REGION_HALF + 1e-9 and abs(o["xy"][1] - cy) <= P.REGION_HALF + 1e-9,
                       f"{t} {lid}: {o['name']} outside the region")
                 yaw0 = P.OBJECTS[o["name"]].get("yaw0", 0.0)
-                check(abs(o["yaw"] - yaw0) <= P.MAX_TURN + 1e-6, f"{t} {lid}: {o['name']} turned too far")
+                most = math.pi if P.family(t) == "a" and o["role"] == "source" else P.MAX_TURN
+                check(abs(o["yaw"] - yaw0) <= most + 1e-5, f"{t} {lid}: {o['name']} turned too far")
                 check(o["model"] not in P.TEST_MODELS, f"{t} {lid}: test model {o['model']}")
             for o in dist:
                 check(o["name"] in P.DISTRACTORS, f"{t} {lid}: {o['name']} is not an allowed distractor")
@@ -129,6 +133,52 @@ def test_layouts():
                     need = P.footprint_radius(objs[i]["name"]) + P.footprint_radius(objs[j]["name"]) + P.GAP
                     check(d >= need - 1e-4, f"{t} {lid}: {objs[i]['name']} and {objs[j]['name']} overlap")
         check(0 < np.mean(n_dist) < 1, f"{t}: distractors never or always present")
+
+
+def test_stage5():
+    """Rule R4 as amended on 25 December 2026, checked on what a practice scene is really made of."""
+    from collections import Counter
+    fam = Counter(P.family(t) for t in P.STAGE5_TASKS)
+    check(set(fam) == set("abcd") and {P.family(t) for t in P.HOLDOUT_TASKS} == set("abcd"), "every family has training and held-out tasks")
+    check(not set(P.HOLDOUT_TASKS) & set(P.PRACTICE_TASKS), "a held-out task is a training task")
+    # layouts: turns cover the circle in family a; the rig tasks keep away from the eggplant test's points
+    turns = [o["yaw"] for t in P.STAGE5_TASKS if P.family(t) == "a" for i in range(1100, 1200) for o in P.layout(t, i)["objects"][:1]]
+    check(max(turns) - min(turns) > math.radians(350), "family a turns the object any way")
+    for t in P.RUNNABLE:
+        for i in range(1000, 1200):
+            objs = P.layout(t, i)["objects"]
+            for o in objs:
+                check(o["model"] not in P.TEST_MODELS and not P.looks_like_test(o["name"]), f"{t} {i}: {o['name']} is or looks like a test object")
+                if P.on_rig(t):
+                    check(all(math.dist(o["xy"], q) >= P.RIG_CLEAR - 1e-4 for q in P.RIG_KEEP_OUT), f"{t} {i}: {o['name']} on an eggplant test point")
+    # shapes and colours that would copy a test object are caught
+    keep = dict(P.OBJECTS)
+    try:
+        for name, o in (("a green block", dict(model="x", source="shape", shape="bar", size=(0.05, 0.05, 0.05), paint=(0.05, 0.6, 0.1))),
+                        ("a yellow box", dict(model="x", source="shape", shape="open box", size=(0.13, 0.13, 0.07), paint=(0.8, 0.7, 0.05))),
+                        ("a 3 cm cube", dict(model="x", source="shape", shape="bar", size=(0.03, 0.03, 0.03), paint=(0.5, 0.1, 0.1))),
+                        ("an unpainted green brick", dict(model="073-a_lego_duplo", source="ycb", size=(0.0655, 0.0327, 0.0249)))):
+            P.OBJECTS[name] = o
+            check(P.looks_like_test(name), f"looks_like_test misses {name}")
+        for w in ("stack the pink lego on the brick", "put the lego on the green mat", "put the ball in the basket"):
+            P.REGISTRY["practice_bad"] = dict(P.REGISTRY[P.STAGE5_TASKS[0]], instruction=w, short="bad")
+            check(any("practice_bad" in b for b in P.check_registry()), f"check_registry misses {w!r}")
+    finally:
+        P.OBJECTS.clear()
+        P.OBJECTS.update(keep)
+        P.REGISTRY.pop("practice_bad", None)
+    # the simulator code loads none of the banned files, and takes only the robot and camera of the sink rig
+    for f in (HERE / "practice_envs.py", REPO / "tools/sim_practice/rollout.py", REPO / "tools/sim_practice/scripted.py"):
+        tree = ast.parse(f.read_text())
+        doc = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef)) and n.body
+               and isinstance(n.body[0], ast.Expr)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in doc:
+                hit = [m for m in P.TEST_MODELS | P.TEST_PHOTOS | {"bridge_table_1_v2", "sink"} if m in n.value and n.value != "test photo"]
+                check(not hit, f"{f.name}:{n.lineno} names {hit}")
+    check(set(P.RIG) == {"robot", "robot_init_xy", "step_limit"}, "the rig is a robot pose and a camera, nothing else")
+    photos = sorted(p.name for p in (REPO / "tools/sim_practice/backgrounds").glob("*.jpg"))
+    check(photos == [f"bg-{k:02d}.jpg" for k in range(P.BACKGROUNDS)], "our own 16 table photos")
 
 
 def test_ids():
@@ -195,7 +245,7 @@ def test_client():
     check(refused(C, tasks=["practice_strawberry_in_bowl"]), "test suite refuses practice tasks")
     a = client_args(suite="practice")
     C.check_suite(a)
-    check(a.tasks == P.PRACTICE_TASKS and a.state_start == 1000, "practice suite defaults: 8 tasks from 1000")
+    check(a.tasks == P.FIRST_TASKS and a.state_start == 1000, "practice suite defaults: 8 tasks from 1000")
     check(refused(C, suite="practice", state_start=0), "practice suite refuses id 0")
     check(refused(C, suite="practice", state_start=990, states=24), "practice suite refuses ids below 1000")
     g = lambda **k: {key: {"ever": v, "final": False} for key, v in k.items()}
@@ -225,7 +275,7 @@ def test_pins():
 
 
 if __name__ == "__main__":
-    for fn in (test_registry, test_objects, test_seeding, test_layouts, test_ids, test_client, test_pins):
+    for fn in (test_registry, test_objects, test_seeding, test_layouts, test_stage5, test_ids, test_client, test_pins):
         n = len(FAILS)
         fn()
         print(f"{fn.__name__[5:]:10s} {'ok' if len(FAILS) == n else 'FAILED'}", flush=True)

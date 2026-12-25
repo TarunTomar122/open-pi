@@ -209,7 +209,7 @@ def test_driver(tmp):
     s, final = (json.loads((tmp / "home" / n).read_text()) for n in ("state.json", "FINAL.json"))
     assert [x["kept"] for x in s["rounds"]] == [True, False, False], r.stdout
     assert final["name"] == "round-01" and (tmp / "home/round-01/final.pt").exists() and (tmp / "home/data/practice-02/info.json").exists()
-    assert len(list((tmp / "s5").glob("**/*.pt"))) == 1 and "simulator processes ended with" in r.stdout
+    assert len(list((tmp / "s5").glob("**/*.pt"))) == 1 and any("rollout.py: code 139" in p.read_text() for p in (tmp / "s5/logs").glob("*/sim-*.log"))
     assert "done" in subprocess.run(cmd, capture_output=True, text=True).stdout           # again: nothing left to do
     print("PASS the driver: a kept round, two flat ones, a simulator crash, the last run, the backup")
 
