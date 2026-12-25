@@ -4,6 +4,8 @@ Everything is written to a new temporary folder."""
 import io
 import itertools
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -181,8 +183,34 @@ for t in tasks:
 """
 
 
-def test_driver(tmp):
-    """The rounds from start to end with small random models; the simulator is made up."""
+SBATCH = """#!/bin/bash
+# stands in for sbatch: runs every task of the array at once, here
+[ -e {tmp}/broken ] && {{ echo "no such partition" >&2; exit 1; }}
+echo "$*" >> {tmp}/sbatch.log; [ -z "${{SLURM_JOB_ID:-}}" ] || exit 9
+while [ "${{1#-}}" != "$1" ]; do case $1 in --array=*) last=${{1##*-}};; -p|-c|-t) shift;; esac; shift; done
+J=$(( $$ * 100 )); mkdir -p {tmp}/jobs
+for k in $(seq 0 $last); do SLURM_JOB_ID=$((J + k)) SLURM_ARRAY_TASK_ID=$k "$@" > {tmp}/jobs/$J-$k.out 2>&1 & echo $! >> {tmp}/jobs/$J; done
+echo "$J;cluster"
+"""
+SQUEUE = """#!/bin/bash
+for p in $(cat {tmp}/jobs/$3); do kill -0 $p 2>/dev/null && echo RUNNING; done; exit 0
+"""
+SCANCEL = """#!/bin/bash
+kill $(cat {tmp}/jobs/$1) 2>/dev/null; exit 0
+"""
+
+FLOCK = """#!{py}
+import fcntl, sys
+a = sys.argv[1:]
+try:
+    fcntl.flock(int(a[-1]), (fcntl.LOCK_SH if "-s" in a else fcntl.LOCK_EX) | (fcntl.LOCK_NB if "-n" in a else 0))
+except BlockingIOError:
+    sys.exit(1)
+"""
+
+
+def test_driver(tmp, farm=False):
+    """The rounds from start to end with small random models; the simulator is made up. farm: and so is Slurm."""
     for t in P.PRACTICE_TASKS[:3]:
         episode(tmp / "rawd", t, 1100)
     run(tmp, "--run-id", "first", "--out", tmp / "first", "--steps", 2, "--think-rows")
@@ -203,19 +231,44 @@ def test_driver(tmp):
            "--dev-holdout", 3, "--dev-train", 1, "--no-compile", "--workers", 0, "--train-args", "--smoke", "--data-root", tmp / "data",
            "--batch", 4, "--micro-batch", 2, "--text-batch", 4, "--text-micro-batch", 2, "--turn-share", 0]   # the made-up episodes have no turns
     cmd = [str(c) for c in cmd]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    env = dict(os.environ, SLURM_JOB_ID="1")
+    if farm:
+        (tmp / "bin").mkdir()
+        for n, text in dict(sbatch=SBATCH, squeue=SQUEUE, scancel=SCANCEL, flock=FLOCK).items():
+            (tmp / "bin" / n).write_text(text.format(tmp=tmp, py=sys.executable))
+            (tmp / "bin" / n).chmod(0o700)
+        env["FARM_TMP"] = str(tmp / "node")
+        env["PATH"] = f"{tmp / 'bin'}:{env['PATH']}"
+        (tmp / "farm").mkdir()
+        (tmp / "farm/code").symlink_to(HERE.parents[1])
+        (tmp / "farm/simenv.sh").write_text((tmp / "env.sh").read_text())
+        i = cmd.index("--no-compile")
+        cmd[i:i] = ["--farm", str(tmp / "farm"), "--farm-gpus", "2", "--farm-sims", "2", "--farm-poll", "1"]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     logs = "\n".join(f"== {p}\n{p.read_text()[-1500:]}" for p in tmp.glob("s5/**/*.log")) if r.returncode else ""
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:] + logs[-6000:]
     s, final = (json.loads((tmp / "home" / n).read_text()) for n in ("state.json", "FINAL.json"))
     assert [x["kept"] for x in s["rounds"]] == [True, False, False], r.stdout
     assert final["name"] == "round-01" and (tmp / "home/round-01/final.pt").exists() and (tmp / "home/data/practice-02/info.json").exists()
-    assert len(list((tmp / "s5").glob("**/*.pt"))) == 1 and any("rollout.py: code 139" in p.read_text() for p in (tmp / "s5/logs").glob("*/sim-*.log"))
+    assert len(list((tmp / "s5").glob("**/*.pt"))) == 1 and any("rollout.py: code 139" in p.read_text() for p in (tmp / "s5/logs").glob("**/sim-*.log"))
     assert "done" in subprocess.run(cmd, capture_output=True, text=True).stdout           # again: nothing left to do
+    if farm:
+        sent = (tmp / "sbatch.log").read_text().splitlines()
+        used = [x for x in r.stdout.splitlines() if "episodes from the farm" in x]
+        assert len(used) >= 7 and "round-02-practice" in r.stdout and not list((tmp / "farm/run").glob("*")), r.stdout + str(sent)
+        assert (tmp / "home/data/practice-01/info.json").exists() and "the farm failed" not in r.stdout
+        assert not list((tmp / "node").glob("*.pt")), "the workers leave their copy of the weights"
+        # a farm that does not work: the episodes run here
+        shutil.rmtree(tmp / "s5"), shutil.rmtree(tmp / "home"), (tmp / "broken").touch()
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        assert r.returncode == 0 and "the farm failed: sbatch: no such partition" in r.stdout and "episodes from the farm" not in r.stdout, r.stdout + r.stderr[-1500:]
+        print("PASS the driver with the farm, and with one that fails")
+        return
     print("PASS the driver: a kept round, two flat ones, a simulator crash, the last run, the backup")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="opi-stage5-") as d:
-        test_data(Path(d) / "a")
-        test_train(Path(d) / "b")
-        test_driver(Path(d) / "c")
+        for n, (name, f) in enumerate(dict(data=test_data, train=test_train, driver=test_driver, farm=lambda t: test_driver(t, farm=True)).items()):
+            if len(sys.argv) < 2 or name in sys.argv[1:]:
+                f(Path(d) / str(n))

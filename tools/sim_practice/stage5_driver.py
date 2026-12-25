@@ -13,6 +13,12 @@ learning rate starts from the best weights, and the same check decides whether i
 
 Every part leaves a file when it is done, so the same command goes on where it stopped. A TERM signal stops the
 training after its current step (it saves) and ends the rest. Everything under --root is private (sim_data).
+
+--farm DIR: the episodes run on other machines' small GPUs, as a Slurm array of farm_worker.sh, one policy server in half
+precision and --farm-sims simulators on each. DIR is on a disk that all machines share and holds code/ (this repository),
+simenv.sh and whatever that reads. The weights go there once per use (slim.py), and the practice for the next round
+already runs beside a round's dev check: it is thrown away if the round is dropped. If no GPU comes free within
+--farm-wait seconds, or the farm fails, the episodes run here as without it.
 Run it with the training environment's python (practice_tasks.py needs numpy).
 """
 from __future__ import annotations
@@ -25,6 +31,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -103,6 +110,7 @@ class Driver:
                         PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True", PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
         self.deadline = datetime.fromisoformat(a.deadline).timestamp()
         self.ports = 20300
+        self.jobs, self.sent, self.lock = set(), {}, threading.Lock()      # the farm: array jobs, weights in use
 
     # ---- one part each
     def train(self, out: Path, init: Path, seed: int, last=False):
@@ -144,6 +152,8 @@ class Driver:
                 for t in tasks for i in range(lo, hi + 1)]
         have = lambda: sum(f.exists() for f in want)
         if have() == len(want) or (out / "DONE").exists():
+            return
+        if a.farm and self.farm(name, ckpt, out, groups, dev, want):
             return
         self.ports += 1
         log = self.root / "logs" / name
@@ -195,6 +205,107 @@ class Driver:
         (out / "DONE").write_text(f"{n} of {len(want)}\n")
         say(f"{name}: {n} episodes" + (f", {(n - n1) / max(time.time() - t0, 1) * 3600:.0f} an hour" if t0 else ""))
 
+    # ---- the farm
+    def slurm(self, *cmd):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "SBATCH_", "SRUN_"))}     # not this step's own settings
+        r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, env=env, timeout=120)
+        if r.returncode:
+            raise RuntimeError(f"{cmd[0]}: {r.stderr.strip()[-300:]}")
+        return r.stdout
+
+    def cancel(self, job):
+        if job in self.jobs:                 # only jobs of our own
+            self.jobs.discard(job)
+            subprocess.run(["scancel", job], capture_output=True)
+
+    def farm(self, name, ckpt: Path, out: Path, groups, dev: bool, want) -> bool:
+        """The episodes of simulate() on the farm. False: not all of them came; what came is in `out`."""
+        try:
+            return self._farm(name, ckpt, out, groups, dev, want)
+        except (RuntimeError, OSError, subprocess.SubprocessError, shutil.Error) as e:
+            say(f"{name}: the farm failed: {e}")
+            return False
+
+    def _farm(self, name, ckpt, out, groups, dev, want):
+        a = self.a
+        share = a.farm / "run" / name
+        shutil.rmtree(share, ignore_errors=True)
+        (share / "out").mkdir(parents=True)
+        (share / "groups").write_text("".join(f"{lo}-{hi} {' '.join(tasks)}\n" for tasks, (lo, hi) in groups))
+        t0 = time.time()
+        with self.lock:
+            key = f"{ckpt.parent.name}-{int(ckpt.stat().st_mtime)}.pt"
+            weights = a.farm / "run" / key
+            self.sent[key] = self.sent.get(key, 0) + 1
+            if not weights.exists():
+                r = subprocess.run([str(x) for x in (a.train_python, REPO / "tools/sim_practice/slim.py", ckpt, weights)], capture_output=True, text=True, env=self.env)
+                if r.returncode:
+                    self.sent[key] -= 1
+                    raise RuntimeError(f"slim.py: {(r.stdout + r.stderr).strip()[-300:]}")
+        rel = [f.relative_to(out) for f in want]
+        got = lambda: sum((share / "out" / f).exists() for f in rel)
+        job, n, first = None, 0, None
+        try:
+            for go in range(3):              # a second and a third pass for the episodes of crashed simulators
+                n0 = n = got()
+                if n == len(want):
+                    break
+                size = a.farm_gpus if go == 0 else min(4, a.farm_gpus)
+                job = self.slurm("sbatch", "--parsable", f"--array=0-{size - 1}", "--job-name=opi-s5-farm", f"--output={share}/slurm-%A-%a.out", *a.farm_sbatch.split(),
+                                 a.farm / "code/tools/sim_practice/farm_worker.sh", a.farm / "code", a.farm / "simenv.sh", a.train_python, weights,
+                                 Path(a.data_root) / "datasets/bridge_jpeg/meta/stats.json", share, f"{go}-{int(time.time())}", a.farm_sims,
+                                 "--dev" if dev else "--takeover", name).strip().split(";")[0]
+                self.jobs.add(job)
+                last, bad = time.time(), 0
+                while True:
+                    time.sleep(a.farm_poll)
+                    if QUIT["why"]:
+                        raise SystemExit(f"stopped: {QUIT['why']}")
+                    m = got()
+                    if m > n:
+                        n, last, first = m, time.time(), first or time.time()
+                    if n == len(want):
+                        break
+                    try:
+                        states = self.slurm("squeue", "-h", "-j", job, "-o", "%T").split()
+                        bad = 0
+                    except (RuntimeError, subprocess.SubprocessError) as e:      # an array that is over is unknown after a while
+                        bad += 1
+                        states = [] if "Invalid job" in str(e) or bad > 10 else ["UNKNOWN"]
+                    if not states:
+                        break
+                    if time.time() - last > a.farm_wait:
+                        say(f"{name}: no new episode from the farm in {a.farm_wait:.0f} s ({n} of {len(want)}; jobs {sorted(set(states))})")
+                        go = None
+                        break
+                self.cancel(job)
+                n = got()
+                if go is None or n == n0:
+                    break
+            for f in rel:                    # what came, to its place; whole files only
+                src, to = share / "out" / f, out / f
+                if src.exists() and not to.exists():
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, to.with_name(to.name + ".part"))
+                    os.replace(to.with_name(to.name + ".part"), to)
+            if (share / "logs").exists():
+                shutil.copytree(share / "logs", self.root / "logs" / name / "farm", dirs_exist_ok=True)
+        finally:
+            if job:
+                self.cancel(job)
+            with self.lock:
+                self.sent[key] -= 1
+                if not self.sent[key]:
+                    weights.unlink(missing_ok=True)
+        if n < 0.97 * len(want):
+            say(f"{name}: {n} of {len(want)} episodes came from the farm")
+            return False
+        (out / "DONE").write_text(f"{n} of {len(want)}, farm\n")
+        shutil.rmtree(share, ignore_errors=True)
+        say(f"{name}: {n} of {len(want)} episodes from the farm in {(time.time() - t0) / 60:.1f} min"
+            + (f", {n / max(time.time() - first, 1) * 3600:.0f} an hour once running" if first else ""))
+        return True
+
     def check(self, name, ckpt: Path, out: Path, procs=None) -> dict:
         """The dev check and the Bridge error of one set of weights."""
         done = read(out / "check.json")
@@ -245,6 +356,24 @@ class Driver:
             if p.wait():
                 say(f"WARNING: the copy of {path} failed (code {p.returncode})")
         self.copies = []
+
+    def practice(self, r):
+        """Round r's practice episodes: layouts no other round uses."""
+        lo = P.ROLLOUT_START + 900 + 200 * (r - 2)
+        return [(P.PRACTICE_TASKS, (lo, lo + self.a.layouts - 1))]
+
+    def practise_ahead(self, r, ckpt: Path):
+        """On the farm, beside the dev check of the same weights: round r's practice, in case they are kept."""
+        out = self.root / "ahead"                    # not yet the round's folder: that would count as begun
+        want = [out / "2b" / t / f"{i}-0.npz" for tasks, (lo, hi) in self.practice(r) for t in tasks for i in range(lo, hi + 1)]
+        if (out / "DONE").exists() and (out / "FROM").read_text() == ckpt.parent.name:
+            return None
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir()
+        (out / "FROM").write_text(ckpt.parent.name)
+        t = threading.Thread(target=self.farm, args=(f"round-{r:02d}-practice", ckpt, out, self.practice(r), False, want), daemon=True)
+        t.start()
+        return t
 
     # ---- all of it
     def run(self):
@@ -302,12 +431,15 @@ class Driver:
             folder.mkdir(exist_ok=True)
             # the practice of the best weights so far, on layouts no round has used; round 1 has the demonstrations alone
             if r > 1:
-                n, lo, pack = a.layouts, P.ROLLOUT_START + 900 + 200 * (r - 2), f"practice-{r - 1:02d}"
+                pack = f"practice-{r - 1:02d}"
+                ahead = self.root / "ahead"
                 if not (self.root / "data" / pack / "info.json").exists():
-                    self.simulate(f"{name}-practice", Path(state["best"]), folder / "raw", [(P.PRACTICE_TASKS, (lo, lo + n - 1))], False,
-                                  a.procs, slow=a.slow)
+                    if (ahead / "FROM").exists() and not (folder / "raw").exists() and (ahead / "FROM").read_text() == state["best_name"]:
+                        os.replace(ahead, folder / "raw")
+                    self.simulate(f"{name}-practice", Path(state["best"]), folder / "raw", self.practice(r), False, a.procs, slow=a.slow)
                     self.packed(folder / "raw", pack, r - 1)
                 shutil.rmtree(folder / "raw", ignore_errors=True)
+                shutil.rmtree(ahead, ignore_errors=True)          # or practice of weights that were dropped
             say(f"{name}: training from {state['best_name']}")
             t = self.train(folder, Path(state["best"]), 100 + r)
             first = next(t, None)
@@ -316,7 +448,10 @@ class Driver:
             if first is not None:
                 for _ in t:
                     pass
+            ahead = self.practise_ahead(r + 1, folder / "final.pt") if a.farm and r < a.max_rounds else None
             c = self.check(name, folder / "final.pt", folder)
+            if ahead:
+                ahead.join()
             came, hours = state["best_name"], (time.time() - t0) / 3600
             judge(name, folder, c, lambda kept: (state["rounds"].append(dict(name=name, kept=kept, start=came, check=c, hours=hours)),
                                                  state["hours"].append(hours)))
@@ -364,6 +499,12 @@ def main():
     ap.add_argument("--slow", type=int, default=800)
     ap.add_argument("--dev-holdout", type=int, default=60)
     ap.add_argument("--dev-train", type=int, default=9)
+    ap.add_argument("--farm", type=Path, help="run the episodes on other machines' GPUs through Slurm, from this shared folder")
+    ap.add_argument("--farm-gpus", type=int, default=8, help="GPUs of one array; two arrays run at a time")
+    ap.add_argument("--farm-sims", type=int, default=4, help="simulators on each of them")
+    ap.add_argument("--farm-sbatch", default="-p Teaching --gres=gpu:nvidia_geforce_rtx_2080_ti:1 -c 5 --mem=20000 -t 02:00:00")
+    ap.add_argument("--farm-wait", type=float, default=900, help="give the farm up after this many seconds without a new episode")
+    ap.add_argument("--farm-poll", type=float, default=10)
     ap.add_argument("--no-compile", dest="compile", action="store_false")
     ap.add_argument("--train-args", nargs=argparse.REMAINDER, default=[], help="tests: more arguments for train.py, last")
     a = ap.parse_args()
@@ -374,6 +515,8 @@ def main():
     try:
         d.run()
     except BaseException as e:
+        for job in list(d.jobs):
+            d.cancel(job)
         for p in list(RUNNING):
             end(p, 300 if QUIT["why"] else 60)
         if QUIT["why"]:
