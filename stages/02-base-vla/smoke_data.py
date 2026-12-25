@@ -62,6 +62,12 @@ def make_root(root, n_train_eps=24, n_val_eps=4, ep_len=16, n_records=160, n_hel
                 n_heldout=n_heldout, seed=seed)
     if stamp.exists() and json.loads(stamp.read_text()) == want:
         return root
+    # This function writes files with the names of the real data. Never into a root that holds anything
+    # it did not make, and never through a link (25 Dec: a root of links overwrote the real files).
+    if not stamp.exists() and any((root / d).exists() or (root / d).is_symlink() for d in ("datasets", "derived")):
+        raise SystemExit(f"{root} already holds data that is not made up: --smoke needs a new folder")
+    if stamp.exists() and any(p.is_symlink() for p in root.rglob("*")):
+        raise SystemExit(f"{root} holds links: --smoke needs a folder of its own")
     rng = np.random.default_rng(seed)
     store = root / "datasets" / "bridge_jpeg"
     for d in ("meta", "data", "frames"):
