@@ -372,7 +372,7 @@ def test_swap_check():
     assert loss(off) == loss(on) and len(loss(off)) == 8, (loss(off), loss(on))
     new = {"swap_norm_mae", "swap_per_dim", "swap_samples", "swap_seconds"} | {
         f"{k}_swap_{m}" for k in ("instr", "image") for m in ("mae", "step0_mae", "val_mae")}
-    clocks = {"gate_seconds", "text_seconds"}
+    clocks = {"gate_seconds", "text_seconds", "robot_seconds"}
     vals = lambda rs: [(x["step"], x["val"], {k: v for k, v in x["val_detail"].items() if k not in new | clocks})
                        for x in rs if "val" in x]
     assert vals(off) == vals(on) and len(vals(off)) == 3, (vals(off), vals(on))
