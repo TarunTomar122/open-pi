@@ -158,7 +158,7 @@ GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}
 # the value pool at 4% of all draws, human video at 4.5%, so the robots' demonstrations go from 75 to 91.5%, each
 # source by the same factor (no lean to any arm), with more reasoning (cooldown_weights, COOLDOWN_MIX).
 COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
-# Reasoning draws by robot (the user's decision, 23 December 2026): of the robot samples that carry
+# Reasoning draws by robot, as first decided (the user, 23 December 2026; REASON_MIX below has today's numbers): of the robot samples that carry
 # reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
 # Stanford Hydra, FMB and MolmoAct Household and Tabletop, split by their chain counts, 570, 1,000, 310
 # and 120; the keys are the store's source names), 20% Google robot
@@ -172,10 +172,19 @@ COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
 # its share of DEFAULT_MIX (24 Dec; before, they came on top and took WidowX to about 20%). At most
 # REASON_CAP of a source's share can carry reasoning; what does not fit (ArmnetBench: 10% of the reasoning
 # would be five times its 0.5% of the mix) goes to the other labelled sources, its robot's first.
-REASON_MIX = {"bridge": 0.35, "droid": 0.25, "hydra": 0.0285, "fmb": 0.05, "molmoact_household": 0.0155,
-              "molmoact_tabletop": 0.006, "fractal": 0.20, "armnetbench": 0.10}
+# 25 Dec, with the second round of labels (stages/00-set-the-table/data/reason_more.py): the community SO-100 sets and
+# YAM joined. WidowX, Franka and Google keep their ratio to each other (35 : 35 : 20), and SO-100/101 and YAM get as much
+# as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
+# draws. That part is 27 to 33% at REASON_SHARE; $OPI_V2_REASON_SHARE=0.19 with $OPI_V2_REASON_SHARE_COOLDOWN=0.24 makes it
+# 23 to 26% (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+REASON_MIX = {"bridge": 0.27,
+              "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
+              "fractal": 0.154,
+              "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
+              "yam_abc": 0.142, "yam_molmoact": 0.011}                                                                   # 15.3
 REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
-                "molmoact_tabletop": "franka", "fractal": "google_robot", "armnetbench": "so100/so101"}
+                "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",
+                "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam", "yam_molmoact": "yam"}
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"

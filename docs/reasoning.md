@@ -202,7 +202,7 @@ Run v2 trains reasoning on several robots. On top of the 14.2k Bridge chains, we
 
 **The long-horizon and SO-101 sets** (23 and 24 December) labelled 2,900 of 2,915 chains (99.5%): 559 of 570 Stanford Hydra, 1,000 of 1,000 FMB, 309 of 310 MolmoAct Household, 117 of 120 MolmoAct Tabletop and 915 of 915 ArmnetBench, with 56M tokens in and 19.5M out. Their operators often do a task's steps in another order than the instruction gives, so the plan follows the video's order and a failed chain can be given a fresh set of tries (`label --retry-failed`). 533 of 559 Hydra plans have 3 to 5 steps from a one-line instruction, and no row says the gripper holds something on an open or closing keyframe.
 
-**In training.** `v2_frames.build_mix` reads `derived/reason-v2/<source>/label-off/reasoning.parquet` and gives each labelled source a view of its labelled rows. Reasoning draws take 25% of robot draws by default and split by robot: 35% WidowX, 35% Franka (25% DROID, 10% Stanford Hydra, FMB and MolmoAct), 20% Google robot and 10% SO-100/101 (stages/02-base-vla/V2.md, section 2).
+**In training.** `v2_frames.build_mix` reads `derived/reason-v2/<source>/label-off/reasoning.parquet` and gives each labelled source a view of its labelled rows. Reasoning draws take 25% of robot draws by default and split by robot: 27% WidowX, 26.9% Franka (19.2% DROID, 7.7% Stanford Hydra, FMB and MolmoAct), 15.4% Google robot, 15.4% SO-100/101 (the three community sets and ArmnetBench) and 15.3% YAM (stages/02-base-vla/V2.md, section 2).
 
 | Part (v2 sets) | Licence |
 |---|---|
