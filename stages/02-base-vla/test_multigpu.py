@@ -597,7 +597,7 @@ def test_run_and_resume():
     ids = ("mg-one", "mg-straight", "mg-resumed")
     fresh(*ids)
     base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "6", "--quality-start", "2",
-            "--val-every", "3", "--text-ratio", "0.25"]      # as checked on 25 Dec; the launch uses 0.125
+            "--val-every", "3", "--text-ratio", "0.25", "--weights-every", "4"]      # as checked on 25 Dec; the launch uses 0.125
     t0 = time.time()
     run(base + ["--run-id", ids[0]])
     t1 = time.time()
@@ -658,6 +658,12 @@ def test_run_and_resume():
         want = fa["ema"] if ema else fa["model"]
         sd = m.state_dict()
         assert all(torch.equal(sd[k], want[k].to(sd[k].dtype)) for k in want), ema
+    # --weights-every: gathered whole, the same after a resume, and in a one-GPU file's layout
+    w1, wa, wb = (torch.load(OUT / r / "weights" / "step0000004.pt", weights_only=False) for r in ids)
+    for part in ("model", "ema"):
+        assert {k: (v.shape, v.dtype) for k, v in wa[part].items()} == {k: (v.shape, v.dtype) for k, v in w1[part].items()}, part
+        assert all(torch.equal(wa[part][k], wb[part][k]) for k in wa[part]), part
+    assert wa["step"] == 4 and wa["ema_info"] == w1["ema_info"]
     checked = _check_final(OUT / ids[1])
     return dict(check_final=checked, seconds_one=round(t1 - t0, 1), seconds_two=round(t2 - t1, 1), step1_one=one[1]["loss"],
                 step1_two=a[1]["loss"], step6_two=a[6]["loss"], ema_info=fa["ema_info"])

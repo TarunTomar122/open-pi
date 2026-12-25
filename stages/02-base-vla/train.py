@@ -113,6 +113,8 @@ What it writes (as stage 1 does):
                          continuation (a larger --steps) does not replace. With --eval-ema also
                          "ema" (parameter name -> float32 tensor) and "ema_info"; sim_server.py
                          --ema serves those weights
+  <out>/weights/step<N>.pt  run v2: the weights and the evaluation EMA every --weights-every steps, in
+                         bfloat16, never deleted; the same layout as final.pt
   <out>/val-index.json   run v2: the fixed validation frames and their hash (fixed_val.py)
   <out>/results.json
   <page-out>/runs/<run id>/  the run page (tools/RUN_FORMAT.md) through tools/run_logger.py
@@ -238,7 +240,7 @@ DEFAULTS = {
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
                              history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0,
-                             val_fixed_every=5,
+                             val_fixed_every=5, weights_every=50_000,
                              weight_decay=0.01)}
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
 # but frame importance, which needs its offline scores (frame_importance.py). Unset outside the
@@ -920,6 +922,9 @@ def parse_args(argv=None):
     ap.add_argument("--keep-ckpts", type=int, default=1,
                     help="several GPUs: how many checkpoints stay on the disk (1: ckpt/sharded alone; n: also the n - 1 before "
                          "it, as ckpt/sharded-step<step>; 94 GB each for the 4B run, and one more during a save)")
+    ap.add_argument("--weights-every", type=int, default=None,
+                    help="2b: every n steps, the weights and the evaluation EMA alone go to <out>/weights/step<step>.pt, in bfloat16, and "
+                         "are never deleted (0 = never; 50000 with --recipe v2). The last step's are final.pt")
     ap.add_argument("--max-bad-steps", type=int, default=10,
                     help="a step whose gradient is not finite is left out (no optimiser step, no EMA); this many in a row stop "
                          "the run without a save, so the last checkpoint stays")
@@ -1143,7 +1148,7 @@ def parse_args(argv=None):
         if a.wrist_dropout is None:
             a.wrist_dropout = V2_WRIST_DROPOUT
     a.weight_decay = a.weight_decay or 0.0
-    a.val_fixed_every = a.val_fixed_every or 0
+    a.val_fixed_every, a.weights_every = a.val_fixed_every or 0, a.weights_every or 0
     if a.weight_decay < 0:
         ap.error("--weight-decay must be 0 or more")
     if a.turn_boost < 1 or not 0 < a.turn_deg < 180:
@@ -2016,6 +2021,26 @@ def train(a, dist):
                                         torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
                                         starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))
 
+    def keep_weights(at):
+        """<out>/weights/step<at>.pt: final.pt's layout, the parameters in bfloat16 (buffers as they are). Every GPU calls it."""
+        t0, path = time.time(), out / "weights" / f"step{at:07d}.pt"
+        if dist.max([not all_finite([vla.state_dict(), ema.shadow if ema is not None else None])])[0]:
+            raise SystemExit(f"step {at}: a weight or an EMA is not finite, so nothing is saved: the last checkpoint stays as it is")
+        names = {n for n, _ in vla.named_parameters()}
+        small = lambda sd: {k: v.detach().to("cpu", torch.bfloat16 if k in names and v.is_floating_point() else v.dtype, copy=True)
+                            for k, v in sd.items()} if dist.main else {}
+        obj = dict(model=small(shards.full(vla.state_dict()) if shards else vla.state_dict()))
+        if ema is not None:
+            obj.update(ema=small(shards.full_shadow(ema.shadow) if shards else ema.shadow), ema_info=ema.info())
+        if dist.main:
+            try:
+                save_checkpoint(path, dict(obj, step=at, args=vars(a), params=counts, starts_from=starts_from,
+                                           note="weights stored in bfloat16; they load into the float32 model as usual"))
+                print(f"kept the weights of step {at}: {path} ({path.stat().st_size / 1e9:.1f} GB, {time.time() - t0:.0f} s)", flush=True)
+            except (OSError, RuntimeError) as e:      # a full disk: torch.save raises RuntimeError. The run goes on
+                path.with_name(path.name + f".tmp{os.getpid()}").unlink(missing_ok=True)
+                print(f"WARNING step {at}: the weights could not be kept in {path}: {e}", flush=True)
+
     def run_validation(at):
         log.status(at, "evaluating", message=f"validating at step {at}")
         t0 = time.time()
@@ -2521,6 +2546,9 @@ def train(a, dist):
                 due, over, sig = dist.max([due and dist.main, over and dist.main, bool(stop.get("sig"))])
                 if sig:
                     stop["why"] = stop.get("sig") or "a signal on another GPU"
+            if a.weights_every and step % a.weights_every == 0 and step < a.steps:      # before the checkpoint: a resume from it is past this step
+                keep_weights(step)
+                t_log = time.time()
             if due:
                 checkpoint(step)
                 last_ckpt = time.time()

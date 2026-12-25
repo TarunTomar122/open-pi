@@ -3174,6 +3174,44 @@ def test_fixed_val_run():
     return dict(hash=doc["hash"], fixed_seconds=a[4]["fixed_seconds"])
 
 
+def test_weights_every():
+    """--weights-every: the kept file is the checkpoint of the same step in bfloat16 (buffers exact), with the EMA; no later save
+    or resume deletes one; the last step has none (final.pt is it); sim_server.py loads it under the run's name."""
+    import argparse
+    import fnmatch
+    import sim_server as SS
+    import train as T
+    sys.path.insert(0, str(HERE / "box"))
+    want = lambda *x: T.parse_args(["--stage", "2b", *x]).weights_every
+    assert want("--recipe", "v2") == 50_000 and want() == 0 and want("--recipe", "v2", "--weights-every", "0") == 0
+    rid = "keep-weights"
+    _fresh(rid)
+    base = ["--steps", "6", "--val-every", "0", "--weights-every", "2"]
+    _v2_loader_run([*base, "--stop-at", "4"], rid)
+    d = OUT / rid / "weights"
+    assert sorted(p.name for p in d.iterdir()) == ["step0000002.pt", "step0000004.pt"]
+    k = torch.load(d / "step0000004.pt", weights_only=False)
+    c = torch.load(OUT / rid / "ckpt" / "latest.pt", weights_only=False)
+    first = (d / "step0000002.pt").stat().st_mtime_ns
+    m, info = SS.load_model(argparse.Namespace(random=None, ckpt=str(d / "step0000004.pt"), ema=False, tiny=False))
+    params = {n for n, _ in m.named_parameters()}
+    assert set(k["model"]) == set(c["model"]) and k["step"] == 4 and info["run_id"] == rid and "opt" not in k, info
+    for n, v in c["model"].items():
+        low = v.is_floating_point() and n in params
+        assert k["model"][n].dtype == (torch.bfloat16 if low else v.dtype) and torch.equal(k["model"][n], v.to(k["model"][n].dtype)), n
+    shadow = c["eval_ema"]["shadow"]
+    assert set(k["ema"]) == set(shadow) and all(torch.equal(k["ema"][n], v.to(torch.bfloat16)) for n, v in shadow.items())
+    e, info = SS.load_model(argparse.Namespace(random=None, ckpt=str(d / "step0000004.pt"), ema=True, tiny=False))
+    assert info["weights"].startswith("EMA") and all(torch.equal(p, shadow[n].to(torch.bfloat16).to(p.dtype))
+                                                     for n, p in e.named_parameters() if n in shadow)
+    _v2_loader_run(base, rid)
+    assert sorted(p.name for p in d.iterdir()) == ["step0000002.pt", "step0000004.pt"] and (d / "step0000002.pt").stat().st_mtime_ns == first
+    assert (OUT / rid / "final.pt").exists()
+    text = (HERE / "box" / "hf_runs.py").read_text()
+    assert '"weights/*"' in text and fnmatch.fnmatch("weights/step0000002.pt", "weights/*")
+    return dict(mb=round((d / "step0000004.pt").stat().st_size / 1e6, 1))
+
+
 def test_human_video():
     """Human video rows (role video_only) in a batch with robot rows: a batch of them alone has a video loss
     and no action, FAST, ViT-head or value loss; its gradient reaches the video parts and the action expert
@@ -4576,7 +4614,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_weight_decay, test_turn_
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_video_all_sources, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_resume_changes_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
-         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_run, test_human_video, test_human_video_run, test_human_hands,
+         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,

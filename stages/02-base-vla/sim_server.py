@@ -247,7 +247,7 @@ def load_model(args):
         V.apply_ema(vla, ck["ema"])
         which = f"EMA ({ck.get('ema_info', {}).get('decay', '?')})"
     p = Path(args.ckpt).resolve()
-    run = p.parent.parent if p.parent.name == "ckpt" else p.parent
+    run = p.parent.parent if p.parent.name in ("ckpt", "weights") else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
                      video=bool(a.get("video")), weights=which,
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
@@ -556,7 +556,7 @@ def self_test(policy: Policy, n=5):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--ckpt", help="a stage-2b (or stage-3) final.pt or ckpt/latest.pt")
+    g.add_argument("--ckpt", help="a stage-2b (or stage-3) final.pt, ckpt/latest.pt or weights/step<N>.pt")
     g.add_argument("--random", choices=list(V.LMS), help="random weights of this LM's stage-2b model (a smoke test)")
     ap.add_argument("--tiny", action="store_true", help="with --random: the small laptop config")
     ap.add_argument("--v2", action="store_true", help="with --random: the run-v2 parts (history, reasoning, value, quality)")
