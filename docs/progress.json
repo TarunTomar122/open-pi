@@ -736,7 +736,7 @@
               "text": "A short rerun of stage 4 from an earlier stage 3 checkpoint, with the four fixes we found. It tells us whether the fixes work before we use them in the main run."
             },
             "status": "now",
-            "progress": 0.24,
+            "progress": 0.3,
             "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, before the model began to memorise Bridge. It has the four fixes we found in stage 4: no fake arm motion in the padding, a wider limit for arm poses, reasoning markers with word vectors of their own and no early \"done\" in the reasoning text, plus more examples with big wrist turns and a small weight decay. It runs on a university GPU and should finish around 21:30 UTC on 25 Dec, with its first test at 2,500 steps around 17:40; we test it with reasoning off and on",
             "name": "4 · fixed rerun"
           }
