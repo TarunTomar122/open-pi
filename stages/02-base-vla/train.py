@@ -1797,7 +1797,10 @@ def check_resume_args(a, was_args):
         import v2 as W
         was, now = W.reason_split(was_args.get("reason_split")), W.reason_split(a.reason_split)      # none: before 26 Dec
         if was != now:
-            changed.append(f"reason_split={was}, not {now}")
+            changed.append(f"reason_split={was}, not {now} (--reason-split {' '.join(f'{x:g}' for x in was)} keeps the checkpoint's)")
+    if "text_weight" in was_args and was_args["text_weight"] is not None and not same(was_args["text_weight"], a.text_weight):
+        print(f"WARNING text_weight was {was_args['text_weight']:g} in the checkpoint, now {a.text_weight:g} "     # allowed: made to change
+              f"(--text-weight {was_args['text_weight']:g} keeps it)", flush=True)
     if changed:
         refuse_change(a, "; ".join(changed))
     if a.turn_boost > 1 and was_args.get("turn_deg") != a.turn_deg:

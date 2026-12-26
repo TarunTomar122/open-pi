@@ -2,7 +2,7 @@
 
 Three flags could be judged in a short run; `--decay-to` and `--eval-ema` were not tested. Eight arms of 2,000 steps, batch 64, on one 71 GB GPU slice, code 5212d96 plus this folder. The model is the 1.7B with the v2 recipe, from v1's stage 2a. The data is Bridge only, with cached latents, image-text mix `2b`. So the numbers give the direction of an effect, not its size at launch.
 
-A = the defaults. B = `--video-motion-weight 1.5 --reason-split 0.65 0.30 0.05 --text-weight 0.6`. Motion, split and text = one of them alone. Each entry is the arm minus A of the same seed.
+A = the defaults before 26 December (`--text-weight 0.3 --reason-split 0.5 0.25 0.25`; the v2 recipe has 0.6 and 0.65 0.30 0.05 since, from this check). B = `--video-motion-weight 1.5 --reason-split 0.65 0.30 0.05 --text-weight 0.6`. Motion, split and text = one of them alone. Each entry is the arm minus A of the same seed.
 
 **Validation at step 2,000**
 

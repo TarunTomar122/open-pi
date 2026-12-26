@@ -2765,22 +2765,23 @@ def count(vla) -> dict:
     return V.count_parts(vla)
 
 
-def estimate_cost(past_frames=4.0, labelled=1.0, video=True):
+def estimate_cost(past_frames=4.0, labelled=1.0, video=True, split=None):
     """Training FLOPs per optimiser step of 256 robot and 256 image-text samples, v2 against v1's
     plain 2b and 2b with video, from token counts: 8 N T for a part that trains with its activations
     recomputed (forward, backward, forward again), 6 N T without recomputing, 2 N T for a pass
     without a graph. Attention's own T^2 term is left out (about 2% at these lengths). Token counts
     are our estimates (architecture.md, sections 1.3 and 8.2); past_frames is the mean number of
     valid past frames after history dropout; labelled the share of robot samples with reasoning
-    labels. An estimate, not a measurement: the v2 pilot measures it."""
+    labels; split the run's --reason-split (None: REASON_SPLIT). An estimate, not a measurement: the v2 pilot measures it."""
+    split = reason_split(split)
     lm, vis, exp, val = 1.4094e9, 303.4e6, 443.6e6, 154.4e6
     fast, prompt_v1, prompt_v2 = 22, 18 + 1, 22 + 1
     # reasoning tokens per labelled sample in the full mode, by role, over a 40-frame episode:
     # 6 task steps (~315 tokens: memory in 90, effort 6, think ~50, subtask 12, memory out 90, motion 65),
     # 34 motion or context frames (~167: memory 90, subtask 12, motion 65)
     full = (6 * 315 + 34 * 167) / 40
-    reason = labelled * (REASON_SPLIT[0] * full + REASON_SPLIT[1] * 12)
-    mem_in = labelled * REASON_SPLIT[0] * 90
+    reason = labelled * (split[0] * full + split[1] * 12)
+    mem_in = labelled * split[0] * 90
     img_v1, img_v2 = 2 + V.N_IMAGE_MERGE, 2 + V.N_IMAGE_MERGE + past_frames * HISTORY_TOKENS     # the 1.7B model of V2.md
     t_v1 = img_v1 + prompt_v1 + fast
     t_v2 = img_v2 + prompt_v2 + 1 + reason + fast

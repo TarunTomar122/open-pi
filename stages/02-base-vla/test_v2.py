@@ -1381,7 +1381,8 @@ def test_v2_old_behaviour():
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
                "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0",
-               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1"]
+               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1",
+               "--reason-split", "0.5", "0.25", "0.25"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -3502,7 +3503,8 @@ def test_wrist_off_identical():
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
         out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
-                         "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1"]
+                         "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1",
+                         "--reason-split", "0.5", "0.25", "0.25"]
         same = ["--fail-policy", "low_q", "--value-fail-share", "0", "--value-sim-fail-share", "0", "--action-negatives", "0", "--wrong-instruction", "0"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
@@ -4671,6 +4673,14 @@ def test_reason_split():
     _refused(lambda: T.check_resume_args(a, was), "reason_split=(0.5, 0.25, 0.25)")
     _refused(lambda: T.check_resume_args(parse(), was), "reason_split=(0.5, 0.25, 0.25)")
     T.check_resume_args(parse(), vars(parse()))
+    import contextlib, io
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):         # the text weight may change on a resume, but never silently
+        T.check_resume_args(parse(), dict(vars(parse()), text_weight=0.3))
+    assert "text_weight was 0.3 in the checkpoint, now 0.6" in log.getvalue(), log.getvalue()
+    _refused(lambda: T.check_resume_args(parse(), was), "--reason-split 0.5 0.25 0.25 keeps")
+    a65 = W.estimate_cost(split=(0.65, 0.30, 0.05))
+    assert W.estimate_cost() == W.estimate_cost(split=W.REASON_SPLIT) and a65["ratio_robot"] > W.estimate_cost()["ratio_robot"]
     return share
 
 

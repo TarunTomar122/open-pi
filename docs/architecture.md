@@ -646,7 +646,7 @@ So a full task-level sample adds about 300 to 450 LM tokens to plain 2b's prefix
 
 ### 8.5 Dropout and corrupted memory
 
-- **Reasoning dropout of about 50%** [dec]. We split the dropped half between no text at all and the subtask alone, so both π1's "no reasoning" mode (instruction to subtask to action) and a bare policy are in the training distribution [ours; split open: 50 / 25 / 25].
+- **Reasoning dropout of about 50%** [dec]. We split the dropped half between no text at all and the subtask alone, so both π1's "no reasoning" mode (instruction to subtask to action) and a bare policy are in the training distribution [ours; split open: 50 / 25 / 25; the v2 recipe uses 65 / 30 / 5 since 26 December, after a paired check gave about 2% lower reasoning loss].
 - **The effort token:** at `low` effort the label's `<think>` is the short one [src: π1; P13]. Whether the model chooses its own effort at test time is open.
 - **Stale or corrupted input memory:** 10 to 20% of samples get the memory from an earlier step, or one with a wrong plan flag or object state, with the correct updated memory as the target [dec; src: MEM].
 
