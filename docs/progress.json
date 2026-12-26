@@ -1215,10 +1215,16 @@
         "note": "wrong-arm wrist views, mislabelled grippers, duplicate clips, wrong-object boxes, instruction shortcuts the value expert could cheat on, and failures that must never train the policy: all fixed and tested (128 tests) on 26 December"
       },
       {
+        "name": "Loss weight check",
+        "status": "done",
+        "progress": 1.0,
+        "note": "eight short paired runs of the 1.7B on Bridge, two seeds: we now weigh image-text twice as much (it forgets less) and train most reasoning samples with the full text (about 2% lower reasoning loss). Extra weight on moving patches made the video worse, so it stays off"
+      },
+      {
         "name": "Speed options",
         "status": "now",
-        "progress": 0.5,
-        "note": "lossless options merged and off by default until the 8-GPU check: prefetching, sorted batches and faster expert attention. A test on one B200 measured 1.73 times an H100 per step. A free one-GPU A/B now tests several noise draws per action sample"
+        "progress": 0.6,
+        "note": "lossless options merged and off by default until the 8-GPU check: prefetching, sorted batches, faster expert attention and several noise draws per action sample. On one GPU the 4B steps about 10% faster with variable-length attention and less recomputation, with the same numbers; more if the memory allows. A test on one B200 measured 1.73 times an H100 per step. A free A/B now tests the noise draws"
       }
     ]
   }
