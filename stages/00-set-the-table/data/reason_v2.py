@@ -866,6 +866,7 @@ def tries_for(expect: dict, errors: list[str] | None = None) -> int:
     long gets one more."""
     if len(expect["motion_ids"]) >= LONG_KEYFRAMES or expect.get("grippers"):
         return LONG_TRIES
+    errors = [e for e in errors or [] if JAWS not in e]
     return 3 if errors and all(map(_TOO_LONG.search, errors)) else 2
 
 
@@ -955,6 +956,7 @@ def expect_for(krs, ask: dict | None = None) -> dict:
         more.update(notes=notes, note_slack=NOTE_SLACK_S * krs[0]["rate"])
     if ask is not None:
         more.update(plain=" ".join([krs[0]["instruction"], *(krs[0].get("instructions") or [])]), obs=bool(ask.get("arm_obs")), digits=own_digits(krs))
+        more["jaws"] = {r["step_id"]: r["jaws"] for r in krs if r.get("jaws")}
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
@@ -1141,6 +1143,35 @@ def end_errors(reply: dict) -> list[str]:
     return err
 
 
+JAWS = "but the gripper was measured"
+
+
+def jaw_errors(reply: dict, expect: dict) -> list[str]:
+    """The texts that call jaws open which the sensors are sure are shut, or say that open jaws hold something: the drop list's own reading and words
+    (reason_sensors.check), so that a repair turn can save the step. They fail no chain: cmd_label sends them back once."""
+    if not expect.get("jaws"):
+        return []
+    import reason_sensors as sensors
+    kinds, err = {"shut, said open": "shut", "held, jaws open": "open"}, []
+    texts = [(s.get("id"), "motion", s.get("motion")) for s in reply.get("motion_steps") or []]
+    for s in reply.get("task_steps") or []:
+        mem = s.get("memory") or {}
+        texts += [(s.get("id"), k, x) for k, x in (("think", s.get("think")), ("subtask", s.get("subtask")), ("memory event", mem.get("event")))]
+        texts += [(s.get("id"), "memory objects", f"{o.get('name')}: {o.get('state')}") for o in mem.get("objects") or [] if isinstance(o, dict)]
+    for i, col, text in texts:
+        if not isinstance(text, str) or not (jaws := expect["jaws"].get(i)):
+            continue
+        arms = arm_grippers(jaws)
+        for side, now in (arms or {"": jaws}).items():
+            found = sensors.against_arm(text, side, now, True, arm_claims) if arms else sensors.against(text, now, None, None, "", held_claims)
+            for kind, x in found:
+                if kind in kinds and (col != "subtask" or kind.startswith("held")):        # "open the gripper" is an order
+                    is_ = "open, with nothing in it" if kinds[kind] == "open" else "shut on something" if now == "held" else "shut"
+                    err.append(f"{i} {col}: {x[:120]!r}, {JAWS} {is_} here{f' ({side} gripper)' if side else ''}. Look at this frame again and make the text agree")
+                    break
+    return err
+
+
 def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
     """(fixes, errors) of a parsed reply: reason_format's slip fixes and checks, then v2_errors and end_errors. A "stop"
     before the last task step becomes "hold still"."""
@@ -1152,14 +1183,14 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
                 s[key] = to
                 fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
     more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else []) + filler_errors(reply, expect)
-    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more + jaw_errors(reply, expect)
 
 
 def stored_check(a: dict, expect: dict) -> tuple[list[str], list[str]]:
     """check() of a reply from an earlier start of the run. One that was accepted stays accepted, and an early end alone
-    fails none: the loader takes it out (reason_ends.clean_ends), so a new rule about it does not undo old labels."""
+    fails none: the loader takes it out (reason_ends.clean_ends), and the drop list what goes against the jaws, so a new rule about it does not undo old labels."""
     fixes, errs = check(a["reply"], expect)
-    return fixes, [] if not a.get("errors") else [e for e in errs if EARLY not in e]
+    return fixes, [] if not a.get("errors") else [e for e in errs if EARLY not in e and JAWS not in e]
 
 
 OPEN_NOTE = " (nothing held in this frame)"   # pilot 7: fewer replies that narrate the coming close
@@ -1500,10 +1531,11 @@ def cmd_label(args):
         messages = build_messages(cid, run.by_chain[cid], run.frames, run.system, run.wrist)
         expect = run.expects[cid]
         base, tr, tries = messages, run.tried[cid], LONG_TRIES
+        kept = told = False             # a reply is accepted already; the jaws' readings were sent back
         while tr < tries:
             got = one(run, cid, messages, tr)
             if got is None:
-                return None
+                return kept or None
             res, secs = got
             ch = res["choices"][0]
             text = ch["message"].get("content") or ""
@@ -1516,14 +1548,22 @@ def cmd_label(args):
             if ch.get("finish_reason") not in ("stop", None):
                 errors = [f"finish reason {ch.get('finish_reason')}"] + errors
             tries = tries_for(expect, errors)
-            if errors and tr >= tries - 1 and all(EARLY in e for e in errors):      # the loader takes these out (reason_ends.clean_ends)
+            again, soft = [], [e for e in errors if EARLY in e or JAWS in e]
+            if errors and len(soft) == len(errors) and (tr >= tries - 1 or all(JAWS in e for e in errors)):
+                # the loader takes these out (reason_ends.clean_ends, drop_steps). What goes against the jaws has one repair turn first; this reply
+                # stays the chain's if the next one is wrong
+                again = errors if not told and not kept and any(JAWS in e for e in errors) else []
                 fixes, errors = fixes + errors, []
             log(run, {"chain_id": cid, "try": tr, "type": "reply", "seconds": round(secs, 1),
                       "usage": res.get("usage") or {}, "finish_reason": ch.get("finish_reason"), "raw": text,
                       "reply": reply, "errors": errors, "fixes": fixes,
                       "keyframes": len(expect["motion_ids"]), "task_steps": len(expect["task_ids"])})
-            if not errors:
+            if kept or not errors and not again:
                 return True
+            if again:
+                kept, tries = True, tr + 2
+            errors = errors or again
+            told = told or any(JAWS in e for e in errors[:40])
             if tr < tries - 1:                # the repair turn answers the latest reply only
                 messages = base + [{"role": "assistant", "content": text},
                                        {"role": "user", "content": "Your reply has these problems:\n"

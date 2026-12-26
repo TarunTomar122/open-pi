@@ -1,6 +1,8 @@
 """What a label request adds to the main camera's keyframes and their hints (reason_v2.py label --ask sensors; reason_v2.ASKS says what each robot
 gets). All of it comes from the packed store: the numbers of data/, and the places of the pictures in frames/ and wrist/.
 
+  jaws         what the drop list's reader (reason_sensors) is sure the jaws do at the keyframe. It is not in the request: a reply that says otherwise
+               goes back once (reason_v2.jaw_errors)
   gripper      SO-100: the gripper hint from the whole episode's readings (reason_sensors.Jaws). The command alone said "open (nothing held in this
                frame)" of jaws that stand still on a thick object (so100_v3 24386, 6640; the audit of 26 December).
   timeline     one line for the header: at which keyframes the jaws are shut and whether something stopped them; for one arm also when they
@@ -30,13 +32,14 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-4"             # one more whenever what is added can change
+RULE = "sensors-5"             # one more whenever what is added can change
 FILE = "asks.parquet"
 JUST_S = 2.5
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
-FIELDS = dict(gripper=None, timeline=None, not_lifted=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
+FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
+NOT_SURE = "not sure"
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
-SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()),
+SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()),
                     ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
 
@@ -169,15 +172,17 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                 raise SystemExit(f"{source}: episode {e} has {len(S)} rows, its keyframes were made for {krs[0]['length']}: another packing of the store")
             ids, two = [(r["frame"], r["step_id"]) for r in krs], bool(V.arm_grippers(krs[0]["gripper"]))
             j = None if two else R.Jaws(V, S, S[:, 6] / wide, cmd, wide, robot)
+            arms = {side: R.ArmJaws(V, S[:, k:k + 7], A[:, k:k + 7]) for side, k in zip(V.SIDES, (0, 7))} if two else {}
             if j is not None and j.kind == "joint":
                 for k, n in enumerate((*j.gaps(), len(S))):
                     sets[m.get("stats_key") or source][k] += n
             line = None
             if ask.get("timeline"):
-                line = " ".join(f"{side} gripper {arm_line(R.ArmJaws(V, S[:, k:k + 7], A[:, k:k + 7]), ids)}." for side, k in zip(V.SIDES, (0, 7))) if two else (
+                line = " ".join(f"{side} gripper {arm_line(arm, ids)}." for side, arm in arms.items()) if two else (
                     one_arm_line(j, robot not in R.ONLY_OPEN_OR_SHUT, ids) if j.known else None)
             for k, r in enumerate(krs):
-                f, x = r["frame"], dict(FIELDS, episode_index=e, frame=r["frame"], gripper=r["gripper"], timeline=line if k == 0 else None)
+                f, x = r["frame"], dict(FIELDS, episode_index=e, frame=r["frame"], gripper=r["gripper"], timeline=line if k == 0 else None,
+                                       jaws=" | ".join(f"{side}: {arm.at(r['frame']) or NOT_SURE}" for side, arm in arms.items()) if two else j.at(r["frame"]))
                 if ask.get("grip") and not two:
                     x["gripper"] = jaw_hint(V, j, cmd, f)
                 if ask.get("lift_note") and not two and (c := j.now(f)) and (c["held"] or robot in R.ONLY_OPEN_OR_SHUT) and (up := R.risen(S, c, f)) is not None:

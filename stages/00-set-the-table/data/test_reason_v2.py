@@ -175,7 +175,7 @@ def test_chains_label_inputs_and_build(tmp_path):
         for c in run.chains:
             e = run.expects[c]
             y = fake_reply(e["task_ids"], e["motion_ids"])
-            assert V.check(y, e)[1] == []
+            assert [x for x in V.check(y, e)[1] if V.JAWS not in x] == []
             f.write(json.dumps(dict(chain_id=c, try_=0, type="reply", raw="{}", reply=y, errors=[], usage=dict(
                 prompt_tokens=1000, completion_tokens=200), seconds=1.0, finish_reason="stop") | {"try": 0}) + "\n")
     run.f.close()

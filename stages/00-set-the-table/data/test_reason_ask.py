@@ -293,12 +293,21 @@ def test_digits_of_the_instruction():
     assert line in words(V.build_messages("c", krs(timeline=None), Pics(), "s")) and line not in words(V.build_messages("c", krs(), Pics(), "s"))
 
 
+def reply_for(e):
+    """fake_reply, with no word about jaws that are shut."""
+    y = fake_reply(e["task_ids"], e["motion_ids"])
+    for m in y["motion_steps"]:
+        if e["jaws"].get(m["id"]) != "open":
+            m["motion"] = "The {gripper} is above the {block}. Goal: reach it. Move forward."
+    return y
+
+
 def test_a_long_sentence_gets_another_turn(tmp_path, monkeypatch):
     """label: a chain whose only fault is a long sentence gets a third reply, any other fault two."""
     make_store(tmp_path)
     V.cmd_chains(args(tmp_path))
     e = V.SourceRun(tmp_path, "droid", "x", None).expects["droid-0"]
-    good = fake_reply(e["task_ids"], e["motion_ids"])
+    good = reply_for(e)
     wordy, wrong = copy.deepcopy(good), copy.deepcopy(good)
     wordy["motion_steps"][0]["motion"] = "The open {gripper} is " + "very " * 60 + "near the {block}. Goal: reach it. Move forward."
     wrong["motion_steps"][0]["motion"] = "The open {gripper} is near the {plate}. Goal: reach it. Move forward."
@@ -319,3 +328,56 @@ def test_a_long_sentence_gets_another_turn(tmp_path, monkeypatch):
     assert n == 2 and run.failed == {"droid-0"}
     n, run = go("c", [wordy] * 5)
     assert n == 3 and run.failed == {"droid-0"}
+
+
+def test_against_the_jaws():
+    """The drop list's kinds "shut, said open" and "held, jaws open", in every text of a reply, by the arm it names; no other request has them."""
+    y = copy.deepcopy(V.EXAMPLE)
+    a, b = (s["id"] for s in y["task_steps"][:2])
+    m = y["motion_steps"]
+    for s in y["task_steps"]:
+        s["think"], s["memory"]["event"], s["memory"]["objects"] = "Go on.", "Nothing yet.", []
+    for s in m:
+        s["motion"] = "Goal: reach it. Move down."
+    got = lambda jaws: [x.split(": ")[0] for x in V.jaw_errors(y, dict(jaws=jaws))]
+    assert got({a: "held", b: "open"}) == [] and V.jaw_errors(y, {}) == []
+    y["task_steps"][0]["think"] = "The open {gripper} is above the {cup}. Grasp it now."
+    y["task_steps"][1]["memory"]["objects"] = [dict(name="cup", state="held by the {gripper}")]
+    y["task_steps"][1]["subtask"] = "open the gripper"
+    assert got({a: "held", b: "open"}) == [f"{a} think", f"{b} memory objects"] and got({a: "open", b: "held"}) == [] and got({}) == []
+    assert "shut on something here" in V.jaw_errors(y, dict(jaws={a: "held"}))[0] and "open, with nothing in it here" in V.jaw_errors(y, dict(jaws={b: "open"}))[0]
+    y["task_steps"][0]["think"] = "The open {right gripper} surrounds the {cup}."
+    y["task_steps"][1]["memory"]["objects"][0]["state"] = "held by the {left gripper}"
+    two = lambda l, r: f"left: {l} | right: {r}"
+    assert got({a: two("open", "held"), b: two("open", "held")}) == [f"{a} think", f"{b} memory objects"]
+    assert got({a: two("held", "open"), b: two("held", "open")}) == [] == got({a: two("open", Q.NOT_SURE), b: two(Q.NOT_SURE, "open")})
+
+
+def test_one_repair_turn_for_the_jaws(tmp_path, monkeypatch):
+    """label: what goes against the jaws goes back once, with the reading. The chain is never lost by it."""
+    make_store(tmp_path)
+    V.cmd_chains(args(tmp_path))
+    e = V.SourceRun(tmp_path, "droid", "x", None).expects["droid-0"]
+    shut = [i for i, j in e["jaws"].items() if j in ("held", "shut", "empty") and i in e["task_ids"]]
+    assert shut and set(e["jaws"].values()) & {"open"}
+    good = reply_for(e)
+    said, wrong = copy.deepcopy(good), copy.deepcopy(good)
+    next(s for s in said["task_steps"] if s["id"] == shut[0])["think"] = "The open {gripper} is above the {block}."
+    wrong["motion_steps"][0]["motion"] = "The open {gripper} is near the {plate}. Goal: reach it. Move forward."
+
+    def go(name, replies):
+        left, sent = list(replies), []
+
+        class Fake:
+            def chat(self, body):
+                sent.append(json.dumps(body["messages"][-1]["content"]))
+                return 200, dict(choices=[dict(message=dict(content=json.dumps(left.pop(0))), finish_reason="stop")], usage={}), 0.1
+        monkeypatch.setattr(V, "Endpoint", Fake)
+        V.cmd_label(args(tmp_path, run=name, ids="droid-0", retry_failed=False, hours=1.0, status_name=name, give_up_hours=1.0, ask="sensors", backend="elm", workers=1, min_workers=1))
+        run = V.SourceRun(tmp_path, "droid", name, None, {"droid-0"})
+        return sent, run, V.best_replies(run.attempts).get("droid-0")
+    for name, replies, n, best in (("a", [said, good, good], 2, 1), ("b", [said, said, good], 2, 1), ("c", [said, wrong, good], 2, 0), ("d", [wrong, said, good, good], 3, 2), ("f", [good], 1, 0)):
+        sent, run, a = go(name, replies)
+        assert (len(sent), run.done, a["try"], a["errors"]) == (n, {"droid-0"}, best, []), name
+        assert any(V.JAWS in x for x in sent) == (name != "f"), name
+    assert go("g", [wrong, wrong, good])[1].failed == {"droid-0"}
