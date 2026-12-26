@@ -165,6 +165,10 @@ def store_root(args=None) -> Path:
     return Path(root) / "datasets" / "v2"
 
 
+class EmptySplit(ValueError):
+    """A packed source has no episodes in the requested split after label filtering."""
+
+
 class V2Frames:
     """Every grid row of one packed source's episodes in a split, as one flat list of samples.
 
@@ -217,7 +221,7 @@ class V2Frames:
                 print(f"{source} ({split}): {sum(self.label_drops.values())} episodes left out for their instruction "
                       f"({', '.join(f'{k} {v}' for k, v in sorted(self.label_drops.items()))})", flush=True)
         if len(et) == 0:
-            raise ValueError(f"{self.dir}: no {split} episodes")
+            raise EmptySplit(f"{self.dir}: no {split} episodes")
         eps = et["episode"].to_numpy().tolist()
         col = lambda name: dict(zip(eps, et[name].to_pylist()))
         self.instructions, stats_key, self.tag = col("instructions"), col("stats_key"), col("tag")
@@ -509,7 +513,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         if (root / name / "meta" / "stats.json").exists():
             try:
                 fr = V2Frames(name, split, root=root)
-            except ValueError:                        # no episodes in this split (small test stores)
+            except EmptySplit:
                 continue
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast)
     w = parse_mix(os.environ.get("OPI_V2_MIX")) or weights or DEFAULT_MIX
@@ -545,7 +549,7 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             continue
         try:
             fr = V2Frames(name, split, root=root)
-        except ValueError:
+        except EmptySplit:
             continue
         tags = np.array([fr.tag[int(e)] for e in fr.ep])
         for tag in np.unique(tags):
