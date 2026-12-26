@@ -9,8 +9,8 @@ of a successful episode may say so. On every other step (`clean_ends`, which bot
 - the subtask is that plan step instead of "done";
 - once the task was first called done, "think", the memory's event and the motion's goal say what the arm still does: "let go and move
   clear of the <object>" when the row's motion moves it ("keep hold of the <object>" where the step is only to pick it up; where
-  the gripper is shut and stays shut, "keep hold of the <object>" if it still holds it, else "move clear of the <object>"), "hold position"
-  only when it is still;
+  the gripper is shut and stays shut, "keep hold of the <object>" if it still holds it, else "move clear of the <object>", as also where the jaws
+  have been open for LET_GO_S: they let go before), "hold position" only when it is still;
 - a sentence, or part of one, that says the task, the plan or every step is done is taken out of "think" and of the memory's event,
   and so is any other "done" from the step on that first called the task done; a text with nothing left names the open step;
 - "stop" becomes "hold still": the arm may rest for a moment, and nothing says that it is over.
@@ -179,9 +179,29 @@ def thing(step: str, names=()) -> str:
     return min(got)[2] if got else "object"
 
 
-def act(motion: str | None, step: str, names=(), think: str | None = None, gripper=None) -> str:
+LET_GO_S = 0.8           # jaws open for this long have let go already (reason_sensors.LATE_S)
+
+
+def wide(gripper) -> bool:
+    """The gripper field of a v2 row says that the jaws, of both arms if there are two, are open."""
+    return isinstance(gripper, str) and all(g == "open" for g in re.sub(r"\b(?:left|right): ", "", gripper).split(" | "))
+
+
+def open_long(rows: list[dict]) -> list[bool]:
+    """For each row of one episode, in order: have the jaws been open for LET_GO_S? Counted from the first keyframe that shows them open, so
+    never too early. False without the gripper's words and the rate (Bridge: run v1's labels)."""
+    out, since = [], None
+    for r in rows:
+        since = (r["frame"] if since is None else since) if wide(r.get("gripper")) and r.get("rate") else None
+        out.append(since is not None and (r["frame"] - since) / r["rate"] >= LET_GO_S - 1e-6)
+    return out
+
+
+def act(motion: str | None, step: str, names=(), think: str | None = None, gripper=None, gone: bool = False) -> str:
     """What the arm does on a step after the task was called done and before the episode's end. gripper: the row's gripper field; jaws that
-    are shut, and that the motion does not open, have nothing to let go of: they hold it still, or are clear of it."""
+    are shut, and that the motion does not open, have nothing to let go of: they hold it still, or are clear of it. gone: the jaws have been
+    open for a while (open_long), so they let go before, unless a text says that they hold something (SO-100 jaws count as open from 15%
+    on, also around a wide object) or the motion opens them now."""
     if not moves(motion):
         return "hold position"
     state, goal, move = _GOAL.fullmatch(motion).groups()
@@ -189,7 +209,10 @@ def act(motion: str | None, step: str, names=(), think: str | None = None, gripp
         has = in_grip(gripper, step, names, think, state)
         return f"keep hold of the {has}" if has else f"move clear of the {thing(step, names)}"
     held = _PICK.search(step) and not _OPENED.search(f"{motion} {think or ''}")
-    return f"keep hold of the {thing(step, names)}" if held else f"let go and move clear of the {thing(step, names)}"
+    if held:
+        return f"keep hold of the {thing(step, names)}"
+    clear = gone and not _OPENED.search(move or ("" if goal else state)) and not in_grip(gripper, step, names, think, state)
+    return f"{'' if clear else 'let go and '}move clear of the {thing(step, names)}"
 
 
 def _names(memory: str | None) -> list[str]:
@@ -296,10 +319,12 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
         own = min(int(rows[tasks[0]].get("position") or 0), len(steps) - 1) if many else len(steps) - 1
         step = steps[own].lower().rstrip(".") if steps else (rows[tasks[0]].get("instruction") or "the task").lower().rstrip(".")
         chain, late, changed, names = rows[idx[0]].get("chain_id"), False, False, []
+        gone = dict(zip(idx, open_long([rows[i] for i in idx])))
         prev = after.get(chain)             # (the memory the episode before ended with, the same after cleaning)
         for i in idx:
             r = rows[i]
             new = dict(r)
+            clear = gone[i] and not in_grip(r["gripper"], step, names, r.get("think"))
             if r["is_task"] and prev and r.get("memory_in") == prev[0]:
                 new["memory_in"] = prev[1]
             if int(r["frame"]) < last:
@@ -312,14 +337,14 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
                     new["subtask"] = still(sub) if sub != step else sub
                     latest = new["subtask"]
                     names = _names(r.get("memory_out"))
-                    now = act(r.get("motion"), step, names, r.get("think"), r.get("gripper"))
+                    now = act(r.get("motion"), step, names, r.get("think"), r.get("gripper"), clear)
                     new["memory_out"] = clean_memory(r.get("memory_out"), max(own, 0), late, now)
                     new["think"] = clean_think(r.get("think"), latest, late, now)
                 elif r.get("latest_subtask"):
                     latest = latest if any(int(rows[t]["frame"]) < int(r["frame"]) for t in tasks) else r["latest_subtask"]
                 if r.get("latest_subtask"):
                     new["latest_subtask"] = latest
-                new["motion"] = clean_motion(r.get("motion"), late, step, act(r.get("motion"), step, names, r.get("think") if shut(r.get("gripper")) else None, r.get("gripper")))
+                new["motion"] = clean_motion(r.get("motion"), late, step, act(r.get("motion"), step, names, r.get("think") if shut(r.get("gripper")) else None, r.get("gripper"), clear))
             if r["is_task"]:
                 prev = (r.get("memory_out"), new.get("memory_out"))
             diff = [k for k in ("memory_in", "think", "subtask", "memory_out", "motion", "latest_subtask") if new.get(k) != r.get(k)]
@@ -482,7 +507,7 @@ def clear_points(rows: list[dict], count: collections.Counter | None = None) -> 
     return out
 
 
-NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end", "instruction_matches_video", "points", "gripper")       # what the cleaning reads beside the texts
+NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end", "instruction_matches_video", "points", "gripper", "rate")       # what the cleaning reads beside the texts
 
 
 # ---------- Episodes that stand for themselves ----------

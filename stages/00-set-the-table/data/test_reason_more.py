@@ -292,6 +292,38 @@ def test_a_shut_gripper_does_not_let_go():
     assert clean_ends(list(new.values())) == list(new.values())
 
 
+def test_open_jaws_have_let_go():
+    """Once the jaws have been open for 0.8 s the cleaner says "move clear", not "let go and move clear"; not where a text says that they
+    hold something, or the motion opens them now, and never for Bridge, whose gripper field is a point (run v1's records)."""
+    from reason_ends import act, clean_ends, open_long
+    up, step = "The gripper is still. Goal: stop. Move up.", "put the peg in the box"
+    say = lambda think=None, motion=up, grip="open", gone=True: act(motion, step, ["peg", "box"], think, grip, gone)
+    assert say() == say("The gripper is empty.") == "move clear of the peg" and say(gone=False) == "let go and move clear of the peg"
+    assert say("The peg is held in the gripper.") == say(motion="The gripper holds the peg. Goal: stop. Move up.") == "let go and move clear of the peg"
+    assert say(motion="The gripper is still. Goal: stop. Open gripper, then move up.") == "let go and move clear of the peg"
+    jaws = lambda words, rate=5.0, every=4: open_long([dict(frame=every * k, gripper=g, rate=rate) for k, g in enumerate(words)])
+    assert jaws(["open", "open", "closed", "opening (commanded to open)", "open", "open", "open"]) == [False, True, False, False, False, True, True]
+    assert jaws(["open"] * 3, every=2) == [False, False, True] and jaws(["open"] * 3, rate=3.0, every=2) == [False, False, True] and not any(jaws(["open"] * 3, rate=None))
+    assert jaws(["left: open | right: open"] * 2)[1] and not any(jaws(["left: open | right: closed"] * 3)) and not any(jaws([[412, 388], None, [1, 2]]))
+
+    def episode(grip, **more):
+        rows = [dict(r, gripper=grip(r["frame"]), **more) for r in ended_early()]
+        return [dict(r, motion="The gripper is above the bowl. Goal: hold position. Move backward.") if 16 <= r["frame"] < 32 else r for r in rows]
+    new = {r["frame"]: r for r in clean_ends(episode(lambda f: "open" if f >= 16 else "closed", rate=5.0))}
+    let, clear = "Let go and move clear of the block.", "Move clear of the block."
+    assert let in new[16]["think"] and let not in new[24]["think"] and clear in new[24]["think"] and f"Goal: {clear[0].lower()}{clear[1:]}" in new[20]["motion"]
+    assert clean_ends(list(new.values())) == list(new.values())
+    # a step that only picks up: "open" in the think does not turn the motion's "keep hold" into "let go" (so100_v3, 4394@24)
+    pick = [dict(r, memory_out=(r["memory_out"] or "").replace("[x] pick up the block\n", "").replace("put the block in the bowl", "pick up the block") or None,
+                 think=r["think"] and "The block is balanced on the open fingers of the gripper. Task complete.") for r in episode(lambda f: "open", rate=5.0)]
+    new = {r["frame"]: r for r in clean_ends(pick)}
+    assert "Goal: keep hold of the block." in new[24]["motion"] and new[24]["motion"] == {r["frame"]: r for r in clean_ends([dict(r, rate=None) for r in pick])}[24]["motion"]
+    # run v1: a point for a gripper, or none, with or without a rate: the same records
+    for grip in (lambda f: [500, 400], lambda f: None):
+        a, b = clean_ends(episode(grip)), clean_ends(episode(grip, rate=5.0))
+        assert [{k: v for k, v in r.items() if k != "rate"} for r in b] == a and let in a[4]["think"] and let in a[6]["think"]
+
+
 def chain_rows():
     """Bridge's shape: a chain of two episodes with one plan step each, called done early, and speaking of each other."""
     plan = lambda a, b, e: f"<memory>\n{e}\n<plan>\n[{a}] open the drawer\n[{b}] lift the red spoon onto the tray\n</plan>\ndrawer: open\n</memory>"
