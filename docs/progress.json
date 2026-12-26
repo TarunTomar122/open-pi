@@ -477,7 +477,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "The pilot is finished. The fixed rerun scored 33.3% over three test seeds at 2,500 steps and 33.0% at 5,000, about level with Stage 4, so the fixes did not lift the score. Stage 5 then practised in the simulator on tasks it never trains on: success there rose from 32% to 73%, 81%, 82%, 82.4% and 85% over five rounds (500 tries each), but a check of round 4 on the four official test tasks gave 30 of 96 (one seed), no better than before, so we stopped Stage 5 on 26 December. Stage 2b (acting only) keeps the best score, 37.2% over three test seeds. Now a spare university GPU trains v2's fresh 4B stage 2a and times the v2 speed options, so the main run can start from it.",
+    "now": "The pilot is finished. The fixed rerun scored 33.3% over three test seeds at 2,500 steps and 33.0% at 5,000, about level with Stage 4, so the fixes did not lift the score. Stage 5 then practised in the simulator on tasks it never trains on: success there rose from 32% to 73%, 81%, 82%, 82.4% and 85% over five rounds (500 tries each), but a check of round 4 on the four official test tasks gave 30 of 96 (one seed), no better than before, so we stopped Stage 5 on 26 December. Stage 2b (acting only) keeps the best score, 37.2% over three test seeds. Now a spare university GPU trains v2's fresh 4B stage 2a (step 1,000 of 2,000 on 26 December, text loss 1.02), so the main run can start from it, and we fix the data and reasoning labels for the launch.",
     "open": "4",
     "lanes": [
       {
@@ -786,9 +786,9 @@
               "pass": "beats v1 on the WidowX tasks and does not fall apart on the other robots",
               "text": "One run trains everything from the 2a checkpoint: several robots, the last 5 frames as memory, plans and thoughts in words, future frames and a value model."
             },
-            "status": "next",
+            "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the code passed its check on 8 H100s on 25 December, and we picked 750,000 steps at batch 256; first we label more reasoning for every robot"
+            "status_note": "the fresh 4B stage 2a is training on a spare university GPU: step 1,000 of 2,000 on 26 December, text loss down from 1.56 to 1.02; meanwhile we fix the data and the reasoning labels for the launch"
           },
           {
             "k": "ev",
