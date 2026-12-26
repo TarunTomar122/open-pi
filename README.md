@@ -17,9 +17,18 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 
 ## Now, next, then
 
-- **Now, finishing the pilot (v1).** Our best version finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. A rerun with four targeted fixes (wrist turning and cleaner reasoning among them) is done, and now the model practises in simulation on tasks it has never seen, without touching the test tasks.
-- **Next, a release for SO-100 and SO-101 arms.** We fine-tune our best pilot on about 220 hours of community demos and release a base model and a LeRobot kit on Hugging Face for these low-cost arms.
-- **Then, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 7 kinds of robot, some with two arms. The code and data have passed their checks; we are labelling more reasoning before it starts.
+- **Now, getting v2 ready.** The pilot (v1) is finished: our best version finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. Practice in the simulator on other tasks rose from 32% to 85% there but did not lift the test tasks, so we stopped it after five rounds. Now we teach v2's language model to see and time its speed options.
+- **Next, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 7 kinds of robot, some with two arms.
+- **Then, a release for SO-100 and SO-101 arms.** v2 learns from about 220 hours of their community demos from the start; then we release a base model and a LeRobot kit on Hugging Face for these low-cost arms.
+
+<details><summary><b>What the pilot taught us</b></summary>
+
+- **Text-only works.** A text-only language model learned to see and act from about 65 hours of real demos.
+- **It needs a sharper view.** 64 image pieces per frame miss grasps that need a turned wrist; v2 uses 256, a wrist camera and a short memory.
+- **Silent bugs, caught early.** Fake arm motion in the padding, cut-off arm poses, reasoning markers without word vectors of their own, and an early "done" in the reasoning text. All fixed for v2.
+- **Practice did not carry over.** Simulator practice on other objects and tables did not lift the four test tasks (30 of 96 tries on one round), so v2 learns from real variety instead.
+
+</details>
 
 ## The idea
 

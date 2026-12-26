@@ -49,12 +49,23 @@
     </ol>
   </section>
 
+  <section id="lessons" class="part">
+    <h2>What the pilot taught us</h2>
+    <p class="sub2">The pilot ended on 26 December. Four lessons go straight into v2.</p>
+    <ol class="miles">
+      <li><b>Text-only works</b><span>A language model that had only read text learned to see and act from about 65 hours of real demos. It finishes 37% of the simulator test tries without ever training in the simulator.</span></li>
+      <li><b>It needs a sharper view</b><span>Each camera frame reaches the model as only 64 image pieces, a blurry view, and it often misses grasps that need a turned wrist. v2 uses 256 pieces per frame, adds a wrist camera and remembers the last few frames.</span></li>
+      <li><b>Silent bugs, caught early</b><span>Padding after an episode added fake arm motion, extreme arm poses were cut off, the reasoning markers shared word vectors with hundreds of other words, and the reasoning said "done" too early. All four are fixed for v2.</span></li>
+      <li><b>Practice did not carry over</b><span>Practising in the simulator on other objects and tables raised success there from 32% to 85% in five rounds, but not on the four test tasks (30 of 96 tries on one test round). So we stopped it. v2 learns from real variety instead: seven kinds of robot plus human video.</span></li>
+    </ol>
+  </section>
+
   <section id="next" class="part">
     <h2>What's next</h2>
     <ol class="nexts">
-      <li><b class="when">Now</b><div><h3>Finishing the pilot</h3><p>The fixed rerun with better wrist turning and cleaner reasoning is done. Now the model practises in simulation on tasks it has never seen, so it learns from its own mistakes without touching the test tasks.</p></div></li>
-      <li><b class="when">Next</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>We will fine-tune our best pilot on about 220 hours of demos shared by the SO&#8209;100 and SO&#8209;101 community. Then we will release a base model and a LeRobot kit on Hugging Face for these low-cost arms.</p></div></li>
-      <li><b class="when">Then</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 7 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
+      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The pilot is finished. On a spare university GPU we first teach v2's larger language model to see, and we time its speed options, so the big run can start right away.</p></div></li>
+      <li><b class="when">Next</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 7 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
+      <li><b class="when">Then</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>Short tests of the pilot on these low-cost arms did not yet beat simply holding the arm still, on demos from people it had not seen. v2 learns from about 220 hours of their community demos from the start. Then we will release a base model and a LeRobot kit for them on Hugging Face.</p></div></li>
     </ol>
   </section>
 
@@ -62,6 +73,6 @@
 </div>
 </main>
 
-<script src="assets/js/run.js?v=9"></script>
+<script src="assets/js/run.js?v=10"></script>
 </body>
 </html>
