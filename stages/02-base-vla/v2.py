@@ -1275,7 +1275,7 @@ class BridgeV2Source:
 
     def __init__(self, frames, fast=None, codes=None, augment=None, reasoning=None, latents=None, outcomes=None,
                  source="demo", fps=5, value_step=VALUE_STEP_S, text=None, text_dropout=0.0, text_seed=0,
-                 real_failures=None, video_past_end="keep", video="cache"):
+                 real_failures=None, video_past_end="keep", video="cache", unrated=None):
         # video (with latents given): "cache" gives the latents of the stage-3 cache (the stored frames; an episode
         # outside it has none), "frames" the current frame and the targets as video_frames with the crop and jitter
         # of `image`, for encode_video (v2_frames.build_mix, train.py --video-augment 1).
@@ -1285,12 +1285,15 @@ class BridgeV2Source:
         # outcomes: {episode: success} marks episodes as simulated practice runs (domain "sim", key
         # widowx/practice); real_failures: episodes that count as real failures (tests and smoke runs;
         # real failures otherwise come from SOAR and DROID through the v2 loader).
+        # unrated: episodes that train the policy but give no value data (reason_ends.unfinished: demonstrations that
+        # end before their task is done; as successes they would teach V that the unfinished scene is the goal).
         # video_past_end: "keep" (as before) trains a video target past the episode's end on the clamped
         # last frame; "drop" gives such a sample has_video False. Either way video_valid says which
         # targets are real.
         self.video_past_end = video_past_end
         self.f, self.fast, self.codes, self.augment, self.latents = frames, fast, codes, augment, latents
         self.real_failures = set(int(e) for e in (real_failures or ()))
+        self.unrated = set(int(e) for e in (unrated or ()))
         # text: the cached SigLIP 2 instruction embeddings for the ViT head (batches.load_text_table),
         # given as text_emb / has_text with the same per-draw dropout as batches.RobotSamples.
         self.text, self.text_dropout, self.text_seed = text, float(text_dropout), int(text_seed)
@@ -1303,7 +1306,7 @@ class BridgeV2Source:
         lens = frames.row_len[starts].astype(int).tolist()
         instr = getattr(frames, "episode_instruction", {}) or {}
         self.ep_task = {e: task_text(instr.get(e, "")) for e in eps}
-        ok = {e: self._success(e) for e in eps}
+        ok = {e: self._success(e) and e not in self.unrated for e in eps}
         sec = {e: (L - 1) / float(fps) for e, L in zip(eps, lens)}
         self.t_ref = {}
         for practice in (False, True):            # practice runs and demonstrations are separate sources
@@ -1411,7 +1414,8 @@ class BridgeV2Source:
                    future_seconds=np.array(getattr(f, "future", (5, 10)), np.float32) / float(self.fps),
                    # the points in the text follow the picture's random crop
                    reason=crop_reason(reason_at(self.reason.get(ep), j), self.augment, i if draw is None else draw, h, w),
-                   value=dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=self._success(ep),
+                   value=None if ep in self.unrated else
+                         dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=self._success(ep),
                               key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}",
                               domain="sim" if ep in self.outcomes else "real", task=self.ep_task.get(ep, ""),
                               t_ref=self.t_ref.get(ep)))

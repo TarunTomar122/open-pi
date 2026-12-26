@@ -3450,6 +3450,15 @@ def test_mismatched_everywhere():
             for n, (e, rows) in gone.items():
                 assert f"{n} (train): 1 episodes ({rows:,} frames) left out, their instruction does not match" in said, said
         assert "bridge (val): 0 episodes (0 frames) left out" in mix(0, "val")[1]
+        # an episode that ends before its task is done keeps its rows and its policy targets, and gives no value data
+        t = pq.read_table(files["bridge"]).to_pylist()
+        pq.write_table(pa.Table.from_pylist([dict(r, task_done_at_end=r["episode_index"] != ep[2]["episode_index"]) for r in t]), files["bridge"])
+        m, said, _ = mix(1)
+        src = m.sets[m.names.index("bridge")]
+        i = {e: int(np.flatnonzero(np.asarray(src.f.ep) == e)[0]) for e in (ep[2]["episode_index"], ep[3]["episode_index"])}
+        a, b2 = (src.get(i[ep[k]["episode_index"]]) for k in (2, 3))
+        assert a["value"] is None and a["action_mask"].any() and W.is_demonstration(a) and b2["value"]["success"] is True
+        assert "1 episodes end before their task is done" in said and len(src) == len(whole[1][0].sets[whole[1][0].names.index("bridge")]) - b["length"], said
         # each file alone names another cache, at the same size and time too
         names = {mix(1)[2]}
         for bb, dd in (((), (d["episode"],)), ((b["episode_index"],), ())):

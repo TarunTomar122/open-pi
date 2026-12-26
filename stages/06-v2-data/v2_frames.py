@@ -2351,6 +2351,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         # Bridge's numbers are the dataset's own, so no packing can shift them.
         path = getattr(args, "reasoning_parquet", None)
         bad = _reason_ends().mismatched(path) if path else {}
+        open_end = _reason_ends().unfinished(path) if path else set()
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
                               future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip, action_clip=action_clip,
@@ -2367,7 +2368,11 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                                              reasoning=None, latents=latents, video_past_end=opts.video_past_end,
                                              video="frames" if getattr(args, "video_all", 0) and same_view else "cache",
                                              text=text, text_seed=getattr(args, "seed", 0),
-                                             text_dropout=getattr(args, "vit_text_dropout", 0.0) if split == "train" else 0.0)
+                                             text_dropout=getattr(args, "vit_text_dropout", 0.0) if split == "train" else 0.0,
+                                             unrated=open_end)
+        n = len(open_end & set(np.unique(frames.ep).tolist()))
+        if n:
+            print(f"bridge ({split}): {n:,} episodes end before their task is done (the reasoning labeller): no value data from them", flush=True)
         if opts.idle > 0:
             sources["bridge"] = ThinnedBridge(sources["bridge"], opts.idle)
             print(f"bridge ({split}): {100 * sources['bridge'].still_share:.1f}% of rows start a near-still chunk with no "

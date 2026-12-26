@@ -520,6 +520,17 @@ def mismatched(path) -> dict[int, str]:
     return out
 
 
+def unfinished(path) -> set[int]:
+    """The episodes of a label file whose last keyframe the labeller saw without the instruction's goal reached (`task_done_at_end`
+    false), for the loaders: a demonstration still, but no success for the value expert (v2_frames.build_mix)."""
+    import pyarrow.parquet as pq
+    t = pq.ParquetFile(path)
+    if "task_done_at_end" not in t.schema_arrow.names:
+        return set()
+    t = t.read(columns=["episode_index", "task_done_at_end"]).to_pydict()
+    return {int(e) for e, ok in zip(t["episode_index"], t["task_done_at_end"]) if ok is False}
+
+
 def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
     """The rows (any order, kept; the ones given are not changed) with every chain of several episodes cut into its episodes: each
     reads as a chain of one, its plan is its own step, "done" once that is ticked. clean_ends comes after."""
