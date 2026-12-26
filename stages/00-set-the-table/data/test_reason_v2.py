@@ -239,6 +239,6 @@ def test_gripper_scales_and_joint_words(tmp_path):
     assert V.joint_words(np.array([5.0, 2.0, -6.0, 0, 0, 0]), 1, 1, 4.0) == ["shoulder pan +", "elbow -"]
     long = dict(motion_ids=[f"e1f{k:02d}" for k in range(45)])
     assert V.tries_for(long) == V.LONG_TRIES and V.tries_for(dict(motion_ids=["e1f00"])) == 2
-    long_text, other = ["e1f72 think: 26 words, the limit is 20", "e1f08 subtask: 1-12 words, no braces, no digits"], ["e1f08: the subtask is wrong"]
+    long_text, other = ["e1f72 think: 26 words, the limit is 20", f"e1f08 subtask: 1-12 words, no braces, no digits; {rf.ONLY_LONG}: 19"], ["e1f08: the subtask is wrong"]
     short = dict(motion_ids=["e1f00"])
     assert V.tries_for(short, long_text) == 3 and V.tries_for(short, long_text + other) == V.tries_for(short, other) == V.tries_for(short, []) == 2 and V.tries_for(long, other) == V.LONG_TRIES

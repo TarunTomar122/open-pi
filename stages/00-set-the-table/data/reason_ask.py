@@ -32,9 +32,10 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-5"             # one more whenever what is added can change
+RULE = "sensors-6"             # one more whenever what is added can change
 FILE = "asks.parquet"
 JUST_S = 2.5
+BRIEF_S = 1.5                  # jaws told to close for no longer than this
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
 FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 NOT_SURE = "not sure"
@@ -79,7 +80,7 @@ def _shut(ids, a: int, z: int) -> str:
     return f"only between {_before(ids, a).removeprefix('after ')} and {after[0] if after else 'the end'}"
 
 
-def one_arm_line(j: R.Jaws, widths: bool, ids) -> str | None:
+def one_arm_line(j: R.Jaws, widths: bool, ids, rate: float) -> str | None:
     """The closings and openings of a one-arm episode; None where one of them cannot be read. ids: (frame, step id) of its keyframes, in order."""
     o, out, n = j.o, [], len(j.o)
     for c in j.cs:
@@ -93,7 +94,8 @@ def one_arm_line(j: R.Jaws, widths: bool, ids) -> str | None:
         text = "" if c["a"] == 0 else f"begin to close {_before(ids, go)}, "
         text += "shut " + _shut(ids, min(c["settle"], c["z"] - 1), opens)
         if c["settle"] >= c["z"] and o[c["a"]:c["z"]].min() >= R.EMPTY:
-            text += " (only part of the way, for a moment)"                 # opened again before they stood still
+            brief = c["z"] < n and c["z"] - c["a"] <= max(1, BRIEF_S * rate)                    # opened again before they stood still
+            text += " (only part of the way" + (", for a moment)" if brief else ")")
         else:
             text += "" if not widths else " (stopped on something, probably holding it)" if c["held"] else " (fully: empty, or on something thin)"
         if opens < n:
@@ -179,7 +181,7 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
             line = None
             if ask.get("timeline"):
                 line = " ".join(f"{side} gripper {arm_line(arm, ids)}." for side, arm in arms.items()) if two else (
-                    one_arm_line(j, robot not in R.ONLY_OPEN_OR_SHUT, ids) if j.known else None)
+                    one_arm_line(j, robot not in R.ONLY_OPEN_OR_SHUT, ids, rate) if j.known else None)
             for k, r in enumerate(krs):
                 f, x = r["frame"], dict(FIELDS, episode_index=e, frame=r["frame"], gripper=r["gripper"], timeline=line if k == 0 else None,
                                        jaws=" | ".join(f"{side}: {arm.at(r['frame']) or NOT_SURE}" for side, arm in arms.items()) if two else j.at(r["frame"]))

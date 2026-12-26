@@ -14,13 +14,14 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
                        not risen RISE since they were told to close (end-effector robots, also while the jaws still close, and where shut
                        jaws do not say whether they hold something)
   released, not opened (two arms) let go already, and the jaws that hold something have not opened since the step before
+  memory of a wrong step  a later step whose memory still has the wrong sentence of one of the kinds above
   not plain words      Chinese characters, or words of the request ("the hint says ...")
   let go too late      let go now, and the jaws let go a while ago (in the thinks; counted apart where the words are the cleaner's own)
 
   python reason_sensors.py [--root <root>] --sources so100_v1,droid [--out flags.json] [--drops]
 
 --drops writes dropped_steps.json beside each label file: the task steps with a text of a serious kind (serious()), and every step of an episode
-with too many of them (gone_whole()). Run v2's loader and reason_more.py export then leave their reasoning out
+with too many of them (gone_whole()). A source that would lose too many whole episodes gets the reason instead of a list, and gives no reasoning. Run v2's loader and reason_more.py export then leave their reasoning out
 (reason_ends.drop_steps); the label files stay as they are, and run v1 never reads the list.
 
 Rows near a change of the jaws are left out (sure()), and so is what the sensors cannot tell: FMB's and Fractal's jaws read as open or shut
@@ -89,12 +90,13 @@ def offsets(o: np.ndarray, near: np.ndarray, told_open: np.ndarray) -> tuple[flo
     """How far free jaws stand wider than their command (some SO-100 arms are off by a constant): (told open, told shut, is that known).
     Learned where nothing can be held yet: from the open jaws that stand still before the first closing. Later rows do not count, since a thick
     object held there looks the same. Too few such rows, rows that differ by GAP, or an offset of GAP or more: not known, and nothing is taken off,
-    since an episode may start with a thing in the jaws (no arm of 1,200 episodes was off by that much). Told shut, the jaws are off by
+    since an episode may start with a thing in the jaws (no arm of 1,200 episodes was off by that much). Jaws narrower than their command
+    only trail behind it while they open, so that counts as no difference. Told shut, the jaws are off by
     no more than that, nor by more than they are at their best when shut."""
     still, falls = calm(o) & calm(near), (np.maximum.accumulate(o) - o >= GAP) | (np.maximum.accumulate(near) - near >= GAP)
     first = int(np.argmax(falls)) if falls.any() else len(o)
     before = (o - near)[:first][(still & told_open)[:first]]
-    if len(before) < 2 or np.ptp(before) >= GAP or (free := max(0.0, float(np.percentile(before, 25)))) >= GAP:
+    if len(before) < 2 or np.ptp(np.maximum(before, 0)) >= GAP or (free := max(0.0, float(np.percentile(before, 25)))) >= GAP:
         return 0.0, 0.0, False
     shut = (o - near)[calm(o) & ~told_open]
     return free, float(np.clip(shut.min(), 0.0, free)) if len(shut) else free, True
@@ -405,6 +407,12 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
             for col, text in texts(r):
                 for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
                     flag(r, col, what, x, jaws, o[f])
+    # A wrong sentence of the memory is read by every step that still has it, also where the jaws no longer speak against it
+    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] != ODD and serious(x)]:
+        for r in sorted((r for r in by[x["episode"]] if r["is_task"] and r["frame"] > x["frame"]), key=lambda r: r["frame"]):
+            if x["sentence"] not in (r["memory_out"] or ""):
+                break
+            flag(r, x["column"], CARRIED, x["sentence"], "", 0)
     flagged = {(x["episode"], x["frame"]) for x in out if x["column"] == "think" and not x["kind"].endswith("cleaner's words")}
     count["steps with a flagged think"] = len(flagged)
     for key, x in sorted(sets.items()):
@@ -415,7 +423,8 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
 
 
 ODD = "not plain words"
-SERIOUS = ("lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
+CARRIED = "memory of a wrong step"
+SERIOUS = (CARRIED, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
 def serious(x: dict) -> bool:
@@ -441,10 +450,10 @@ def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
     """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}. steps (check's): with them, an episode whose texts go
     against the sensors on too many steps (gone_whole) is listed whole."""
     out, hit = {}, collections.defaultdict(set)
-    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] == ODD)):
+    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in (ODD, CARRIED))):
         kind = "open, jaws hold" if x["kind"] == "shut, said open" and x["jaws"].endswith("held") else x["kind"]
         out.setdefault(str(x["episode"]), {}).setdefault(str(x["frame"]), {"kind": kind, "says": x["sentence"]})
-        if x["kind"] != ODD:
+        if x["kind"] not in (ODD, CARRIED):
             hit[x["episode"]].add(x["frame"])
     for e, frames in hit.items():
         thinks = (steps or {}).get(e) or {}
@@ -481,9 +490,10 @@ def main():
             continue
         at = path.with_name(ends.DROPPED)
         if (why := too_many(listed, steps)) and not args.allow_many:
-            if at.exists():                      # made by other rules: it must not pass for this one
+            if at.exists() and not ends.refused(path):                      # made by other rules: it must not pass for this one
                 at.replace(at.with_name(f"before-{ends.DROPPED}"))
-            refused.append(f"{s}: {why}; no list written, and an older one set aside")
+            V.atomic_write_json(at, {"refused": why})                       # without a list the loader would take every step
+            refused.append(f"{s}: {why}; no list written, an older one set aside, and the loader takes no reasoning of this source")
         else:
             V.atomic_write_json(at, listed)
     if args.out:

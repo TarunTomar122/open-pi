@@ -858,7 +858,7 @@ class Frames:
         return data
 
 
-_TOO_LONG = re.compile(r"\b\d+ words, the limit is \d+|: (?:1-|at most )\d+ words\b")
+_TOO_LONG = re.compile(rf"\b\d+ words, the limit is \d+|{rf.ONLY_LONG}")
 
 
 def tries_for(expect: dict, errors: list[str] | None = None) -> int:
@@ -870,9 +870,18 @@ def tries_for(expect: dict, errors: list[str] | None = None) -> int:
     return 3 if errors and all(map(_TOO_LONG.search, errors)) else 2
 
 
+_UNIT = (r"(?:[cmk]?m|mms|cms|(?:centi|milli)?met(?:er|re)s?|in|inch(?:es)?|ft|foot|feet|deg|degrees?|rad(?:ian)?s?|s|secs?|seconds?|ms|mins?|minutes?|h|hours?|hz|fps|"
+         r"px|pixels?|percent|k?g|grams?|kilos?|kilograms?|ml|l|lit(?:er|re)s?|n|newtons?|frames?|rows?)")
+
+
 def own_digits(krs) -> list[str]:
-    """The words with a digit in the instruction and its other phrasings ("move the white pawn to d4"): the labels may use these."""
-    return sorted({w.lower() for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])] for w in re.findall(r"\w+", t or "") if re.search(r"\d", w)})
+    """What the labels may use of the digits in the instruction and its other phrasings: its words with letters and digits ("move the white pawn to
+    d4"), and a bare number only with the word after it ("4 blocks"), never one before a unit ("4 cm")."""
+    said, out = [t.lower() for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])] if t], set()
+    for t in said:
+        out |= {w for w in re.findall(r"\w+", t) if re.search(r"\d", w) and re.search(r"[a-z]", w) and not re.fullmatch(rf"\d+{_UNIT}", w)}
+        out |= {f"{n} {w}" for n, w in re.findall(r"(?<![\w.\-])(\d+)\s+([a-z]+)\b", t) if not re.fullmatch(_UNIT, w)}
+    return sorted(out)
 
 
 def grip_changes(task) -> list[str]:
@@ -1003,7 +1012,7 @@ _PICK = re.compile(r"(?:pick(?:\s+up)?|grasp|grab|take|lift|get|reach(?:\s+for)?
 
 
 # The request's own words, and Chinese, Japanese or Korean characters: no label may have them (the audit of 26 December)
-_ODD = re.compile(r"[\u2e80-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|\b(?:the|this|these|move|gripper|per|by)\s+(?:\w+\s+)?hints?\b|\bhints?\s+(?:\w+\s+)?(?:says?|said|shows?|reads?|gives?|tells?|means?)\b|\bkey ?frames?\b|\bframe \d+|\bsensors?\b|\btimelines?\b|\bprompts?\b", re.I)
+_ODD = re.compile(r"[\u2e80-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|\b(?:the|this|these|move|gripper|per|by|to|from|following)\s+(?:\w+\s+)?hints?\b(?!\s+of\b)|\bhints?\s+(?!of\b)(?:\w+\s+)?(?:says?|said|shows?|reads?|gives?|tells?|means?|suggest(?:s|ed)?|indicates?|indicated|impl(?:y|ies|ied)|states?|points?|confirms?)\b|\bkey ?frames?\b|\bframe \d+|\bsensors?\b|\btimelines?\b|\bprompts?\b", re.I)
 
 
 def odd_words(text: str | None, allowed: str = "") -> str | None:
@@ -1036,7 +1045,7 @@ _OBS_HOLDS = re.compile(r"\b(?:holds?|holding|held|grips?|gripping|grasps|graspi
 
 
 _BY_OTHER = {a: re.compile(rf"\b(?:held|gripped|grasped|carried|lifted)\s+(?:\w+\s+){{0,2}}?(?:by|in|between)\s+(?:the\s+)?(?:other|{b})\b|"
-                             rf"\b(?:other|{b})\s+(?:gripper|arm|hand)\s+(?:(?:still|now|already|firmly)\s+)*(?:holds?|holding|grips?|gripping|grasps|grasping|carries|carrying|lifts|lifting)\b", re.I)
+                             rf"\b(?:other|{b})\s+(?:gripper|arm|hand)\s+(?:(?:is|still|now|already|firmly)\s+)*(?:holds?|holding|grips?|gripping|grasps|grasping|carries|carrying|lifts|lifting)\b", re.I)
               for a, b in (SIDES, SIDES[::-1])}
 
 
@@ -1055,19 +1064,21 @@ def obs_errors(reply: dict, expect: dict) -> list[str]:
     return err
 
 
+_MEASURES = re.compile(r"\b(?:weigh|measur|scan|inspect|count)(?:e|s|es|ing)?\b", re.I)        # looking at a thing is a part of these tasks
 _FILLER = re.compile(r"^\W*(check|verify|inspect|confirm|adjust|re-?adjust|wait|observe|monitor)\b(.*)", re.I | re.S)
 
 
 def filler_errors(reply: dict, expect: dict) -> list[str]:
     """The subtasks that only fill a step while a gripper still has something to take (CYCLE_RULE). A word of the instruction is work ("check the
-    scale"), and so is "adjust <object>" while that arm, or any where none is named, moves."""
+    scale"), a look at one of its things where the task is to measure ("check scale reading": "weigh the bag on the scale"), and so is "adjust <object>" while that arm, or any where none is named, moves."""
     err, left = [], expect.get("unfinished") or {}
     for s in reply.get("task_steps") or []:
         x = s.get("subtask")
         if s.get("id") not in left or not isinstance(x, str) or not (m := _FILLER.match(x)):
             continue
         verb, rest, busy = m[1].lower(), m[2].strip(" ."), left[s["id"]]
-        if re.search(rf"\b{verb}", expect.get("plain") or "", re.I):
+        plain = expect.get("plain") or ""
+        if re.search(rf"\b{verb}(?:ing)?\b", plain, re.I) or _MEASURES.search(plain) and rf.content_words(rest) & rf.content_words(plain):
             continue
         named = [side for side in SIDES if re.search(rf"\b{side}\s+(?:gripper|arm|hand)\b", rest, re.I)]
         if "adjust" in verb and rest and any(side in busy for side in named or SIDES):
@@ -1252,7 +1263,7 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
     if others:
         head.append("Other phrasings of the same instruction: " + "; ".join(f"\"{t}\"" for t in others) + ".")
     if "timeline" in r0 and (own := own_digits(krs)):               # a request with the sensors' additions
-        head.append("Digits: these words of the instruction may be written as they are, " + ", ".join(f"\"{w}\"" for w in own) + "; no other digits.")
+        head.append("Digits: these words of the instruction may be written as they are, a number only together with its word: " + ", ".join(f"\"{w}\"" for w in own) + "; no other digits.")
     if r0.get("timeline"):
         head.append(f"Gripper timeline (sensors): {r0['timeline']}")
     head.append("Known objects: none from the hints; name the task-relevant objects you see.")

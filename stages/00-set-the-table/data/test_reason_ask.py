@@ -195,11 +195,15 @@ def test_real_units(tmp_path):
 def test_wide_box():
     """DROID jaws stopped at 0.88 by a box have closed; where a closing cannot be read there is no timeline."""
     S, ids = np.zeros((30, 7)), [(4 * k, f"e1f{4 * k:02d}") for k in range(8)]
-    line = lambda stop: Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [stop] * 10 + [1.0] * 10), np.array([1.0] * 10 + [0.0] * 10 + [1.0] * 10), 1.0, "franka_droid"), True, ids)
+    line = lambda stop: Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [stop] * 10 + [1.0] * 10), np.array([1.0] * 10 + [0.0] * 10 + [1.0] * 10), 1.0, "franka_droid"), True, ids, 5.0)
     assert "shut from e1f12 to e1f" in line(.88) and "probably holding" in line(.88) and line(.95) is None
-    dip = Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [.8, .5] + [1.0] * 18), np.array([1.0] * 10 + [0.0] * 2 + [1.0] * 18), 1.0, "franka_droid"), True, ids)
-    assert "only part of the way" in dip and "empty" not in dip
-    assert Q.one_arm_line(R.Jaws(V, S, np.ones(30), np.ones(30), 1.0, "franka_droid"), True, ids) == "the jaws never close in this episode."
+    dip = Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [.8, .5] + [1.0] * 18), np.array([1.0] * 10 + [0.0] * 2 + [1.0] * 18), 1.0, "franka_droid"), True, ids, 5.0)
+    assert "only part of the way, for a moment)" in dip and "empty" not in dip
+    ramp = [1.0] * 10 + [.8, .5]
+    late = Q.one_arm_line(R.Jaws(V, S[:12], np.array(ramp), np.array([1.0] * 10 + [0.0] * 2), 1.0, "franka_droid"), True, ids[:3], 5.0)       # the episode ends as they close
+    slow = Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + list(np.linspace(.9, .4, 12)) + [1.0] * 8), np.array([1.0] * 10 + [0.6 - 0.2] * 12 + [1.0] * 8), 1.0, "franka_droid"), True, ids, 5.0)
+    assert "(only part of the way)" in late and "for a moment" not in (slow or "")
+    assert Q.one_arm_line(R.Jaws(V, S, np.ones(30), np.ones(30), 1.0, "franka_droid"), True, ids, 5.0) == "the jaws never close in this episode."
 
 
 @pytest.mark.parametrize("robot", ["franka_droid", "google_fractal", "so100", "so101", "yam_bimanual", "franka_fmb"])
@@ -231,6 +235,8 @@ def test_arm_obs():
     fine = copy.deepcopy(y)
     fine["arm_obs"][1]["right"] = "open beside the marker held by the left gripper"
     assert V.check(fine, e)[1] == []
+    fine["arm_obs"][1]["right"] = "open while the left gripper is holding the marker"
+    assert V.check(fine, e)[1] == []
     fine["arm_obs"][1]["right"] = "open while the left gripper holds the marker"
     assert V.check(fine, e)[1] == []
     bad = {k: v for k, v in copy.deepcopy(y).items() if k != "arm_obs"}
@@ -249,12 +255,15 @@ def test_no_filler_before_the_last_cycle():
     assert bad("e1f00", "check the box") and not bad("e1f48", "check the box") and not bad("e1f00", "pick up the check card") and not bad("e1f00", "check scale reading", "weigh it and check the scale")
     assert not bad("e1f00", "adjust grip on the tank top") and bad("e1f16", "adjust the white cable") and bad("e1f00", "adjust") and bad("e1f00", "adjust the left gripper")
     assert V.filler_errors(dict(task_steps=[dict(id="a", subtask="wait")]), {}) == []
+    weigh = "weigh fifty grams on the scale"
+    assert not bad("e1f00", "check scale reading", weigh) and bad("e1f00", "check the lamp", weigh) and bad("e1f00", "check the box", "put the tops in the box")
+    assert bad("e1f00", "check the cloth", "fold the checkered cloth") and bad("e1f00", "wait", "give it to the waiter")
 
 
 def test_words_no_label_may_have():
-    for x in ("Must放回 it.", "The move hint says close.", "By the timeline it is shut.", "The hints say open.", "Hints say open.", "Per hint, close gripper.", "As in the last keyframe.", "Seen in frame 12.", "The sensor shows it.", "The prompt says so."):
+    for x in ("Must放回 it.", "The move hint says close.", "By the timeline it is shut.", "The hints say open.", "Hints say open.", "Per hint, close gripper.", "As in the last keyframe.", "Seen in frame 12.", "The sensor shows it.", "The hints suggest a grasp.", "Hints suggest it.", "According to hints it is shut.", "Close, following the move hint.", "The prompt says so."):
         assert V.odd_words("The {cup} stands there. " + x) == x
-    assert V.odd_words("A photo frame stands there. It\u2019s promptly done \u2013 fine. A hint of red shows.") is None and V.odd_words(None) is None
+    assert V.odd_words("A photo frame stands there. It\u2019s promptly done \u2013 fine. A hint of red shows. The hint of red is gone. It has a hint of shine.") is None and V.odd_words(None) is None
     assert V.odd_words("Pick up the sensor.", "put the motion sensors in the box") is None and V.odd_words("Pick up 放 the sensor.", "放 sensor")
     y = copy.deepcopy(V.EXAMPLE)
     e = dict(task_ids=[t["id"] for t in y["task_steps"]], motion_ids=[m["id"] for m in y["motion_steps"]], episodes=1, names=[], plan_range=[1, 5], ordered=True, parts=2)
@@ -285,6 +294,17 @@ def test_digits_of_the_instruction():
     assert V.check(copy.deepcopy(y), dict(e, digits=["d4"]))[1] == [] and len(V.check(copy.deepcopy(y), e)[1]) == 2
     y["task_steps"][1]["memory"]["event"] = "Near d5, 4 left."
     assert len(V.check(y, dict(e, digits=["d4"]))[1]) == 1
+
+    own = lambda *t: V.own_digits([dict(instruction=t[0], instructions=list(t[1:]))])
+    assert own("Put 4 blocks by the 7UP can", "move 4 cm to d4, 10cm up", "stack 2.5 times, item 3") == ["4 blocks", "7up", "d4"]
+    ok = lambda x: not V.rf.digit(x, ["4 blocks", "7up"])
+    assert ok("The 4 blocks and the 7up.") and ok("One of the 4 blocks, 4 block") and ok("no number")
+    for x in ("Moved 4 cm, frame 4.", "At frame 4 blocks lie there.", "Moved 4.", "14 blocks", "4 cups", "1.4 blocks", "4"):
+        assert not ok(x), x
+    y["task_steps"][1]["memory"]["event"] = "Near the bowl."
+    y["motion_steps"][0]["motion"] = "The open {gripper} is above 4 {%s}. Goal: reach it. Move down." % y["objects"][0]
+    pair = "4 " + y["objects"][0].split()[0]
+    assert V.check(copy.deepcopy(y), dict(e, digits=[pair]))[1] == [] and len(V.check(copy.deepcopy(y), dict(e, digits=[]))[1]) == 1
 
     class Pics:
         def jpeg(self, *a):
@@ -325,6 +345,12 @@ def test_a_long_sentence_gets_another_turn(tmp_path, monkeypatch):
     n, run = go("a", [wordy, wordy, good, good])
     assert n == 3 and run.done == {"droid-0"}
     n, run = go("b", [wordy, wrong, good])
+    assert n == 2 and run.failed == {"droid-0"}
+    event, digit = copy.deepcopy(good), copy.deepcopy(good)
+    event["task_steps"][1]["memory"]["event"], digit["task_steps"][1]["memory"]["event"] = "very " * 60 + "near.", "very " * 60 + "near 4."
+    n, run = go("e", [event, event, good, good])
+    assert n == 3 and run.done == {"droid-0"}
+    n, run = go("d", [digit, digit, good])                              # a digit is no matter of length
     assert n == 2 and run.failed == {"droid-0"}
     n, run = go("c", [wordy] * 5)
     assert n == 3 and run.failed == {"droid-0"}

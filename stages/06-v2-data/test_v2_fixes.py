@@ -1847,6 +1847,10 @@ def test_dropped_steps():
         assert (y == dict(x, memory_in="mem 1/8") if k == (1, 24) else x == y), k
     assert MC.fingerprint("train", a, store) != name
     assert _reason_ends().load_clean(lab, REASON_COLUMNS) == v1
+    lab.with_name(_reason_ends().DROPPED).write_text(json.dumps({"refused": "2 of 2 episodes"}))         # no list could be made: no reasoning at all
+    with redirect_stdout(io.StringIO()) as said:
+        assert len(ReasonView(src, load_reasoning(lab))) == 0 and "none used" in said.getvalue()
+    assert _reason_ends().load_clean(lab, REASON_COLUMNS) == v1
 
 
 def test_soar_domain():

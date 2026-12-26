@@ -629,9 +629,18 @@ def mismatched(path) -> dict[int, str]:
 DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
 
 
+def refused(path) -> str | None:
+    """Why the DROPPED file beside a label file holds no list: too much of the source goes against the sensors, so none of its reasoning is used."""
+    from pathlib import Path
+    beside = Path(path).with_name(DROPPED)
+    return json.loads(beside.read_text()).get("refused") if beside.exists() else None
+
+
 def dropped(path) -> dict[int, dict[int, dict]]:
     """The steps of the DROPPED file beside a label file (reason_sensors.py writes it), {} without one."""
     from pathlib import Path
+    if why := refused(path):
+        raise ValueError(f"{path}: no list of steps to drop: {why}")
     beside = Path(path).with_name(DROPPED)
     return {int(e): {int(f): x for f, x in fs.items()} for e, fs in json.loads(beside.read_text()).items()} if beside.exists() else {}
 
@@ -759,6 +768,9 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
     clear_points. drops: also without the steps of the DROPPED file beside it (drop_steps). grip: also without the gripper points of
     listed_grip. Run v2's loader asks for both; v1's reads its labels as before."""
     import pyarrow.parquet as pq
+    if drops and (why := refused(path)):
+        print(f"reasoning labels: {path}: WARNING none used, the sensors contradict too many ({why}): look at them, then reason_sensors.py --drops --allow-many", flush=True)
+        return []
     have, count = pq.read_schema(path).names, collections.Counter() if count is None else count
     keep = [*columns, *(c for c in optional if c in have)]
     rows = pq.read_table(path, columns=[*keep, *(c for c in NEEDS if c in have and c not in keep)]).to_pylist()
