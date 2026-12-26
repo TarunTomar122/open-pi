@@ -43,7 +43,7 @@ OFF = 0.15                                     # no arm's free jaws stand wider 
 AT, NEAR = dict(joint=12.0, eef=0.015), dict(joint=30.0, eef=0.05)       # how far the arm is from a spot: degrees of the joint that differs most, metres
 LATE_S = 0.8                                   # let go this long ago is over
 RISE = 0.02                                    # metres: a gripper that rose less than this since it closed has lifted nothing
-ALARM = 0.4                                    # a list that drops more of a source's episodes than this is not written unasked
+ALARM = 0.3                                    # a list that drops more of a source's episodes than this is not written unasked
 MANY, MOST = 2, 0.25                           # an episode with this many contradicted steps, or this share of them, gives no reasoning at all
 ONLY_OPEN_OR_SHUT = ("google_fractal", "franka_fmb")
 
@@ -60,12 +60,14 @@ _RAISED = re.compile(r"\b(?:lifted|raised|picked up)\b|\boff the (?:\w+ )?(?:tab
 _NOT_YET = re.compile(r"\b(?:not|never|yet|nothing|no longer|still on|lift (?:it|the)|to lift|ready|begin\w*|start\w*|keep|continue)\b|n't", re.I)
 _RELEASE = re.compile(rf"^\W*(?:now\s+)?(?:release|let\s+go|drop\s+(?:it|the)|open\s+the\s+{_G})\b(?!\s+(?:is|was|done|succe\w+|confirm\w+|complete\w*|worked))", re.I)
 _CLEANERS = re.compile(r"^\W*let go and move clear of\b", re.I)          # reason_ends.act's words, not the labeller's
-_STAYS = re.compile(r"\bholds?\s+(?:its|the|this)\s+(?:\w+\s+){0,2}(?:position|pose)\b|\bhold(?:s|ing)\b[^.;]*\b(?:door|drawer|lid|cabinet)\b|\bheld\s+(?:\w+\s+)?(?:still|open|clear|position|steady|stationary|above|near|over|at)\b|\bhold(?:s|ing)?\s+(?:above|near|over|at|here|clear|it\s+open)\b", re.I)
+_STAYS = re.compile(r"\bholds?\s+(?:its|the|this)\s+(?:\w+\s+){0,2}(?:position|pose)\b|\bhold(?:s|ing)\b[^.;]*\b(?:door|drawer|lid|cabinet)\b|\bheld\s+(?:\w+\s+)?(?:still|open|clear|position|steady|stationary|above|near|over|at)\b|\bhold(?:s|ing)?\s+(?:above|near|over|at|here|clear|it\s+open)\b|"
+                    # held, but not by the gripper: "held by a person", "held inside the drawer"; or it is the arm that is held still
+                    r"\bheld\s+(?:by|in|inside)\s+(?!(?:[\w-]+\s+){0,3}\{?(?:left |right )?(?:gripper|fingers|jaws|arm|hand|robot|air)\b)|\bgrasped\s+and\s+(?:placed|released|dropped)\b|\b(?:pose|position)\s+held\b|\bh(?:olds?|olding|eld)\s+(?:the\s+|its\s+)?(?:gripper|arm)\b", re.I)
 
 
 # "The open gripper is raised above the bowl.": the gripper went up, not an object
 _ITSELF = re.compile(r"\b(?:gripper|arm|hand|fingers|jaws)\}?\s+(?:(?:now|still|then|already|slightly)\s+)*(?:is|are|remains?|stays?)\s+(?:(?:now|still|then|already|slightly|open|closed|empty|and|fully|well)\s+)*"
-                     r"(?:raised|lifted)\b(?:\s+(?:\w+\s+){0,2}off\s+the\s+(?:\w+\s+)?(?:table|desk|counter|mat|surface|floor)\b)?|\b(?:raised|lifted)\s+\{?(?:gripper|arm|hand)\b", re.I)
+                     r"(?:raised|lifted)\b(?:\s+(?:\w+\s+){0,2}off\s+the\s+(?:\w+\s+)?(?:table|desk|counter|mat|surface|floor)\b)?|\b(?:raised|lifted)\s+\{?(?:gripper|arm|hand|surface|platform|shelf|edge)\b", re.I)
 
 
 def sentences(text: str | None) -> list[str]:
@@ -227,7 +229,7 @@ class ArmJaws:
 
 
 _LET_GO = re.compile(r"\b(?:released|dropped|let go|has let go|lets go|placed|no longer holds)\b", re.I)
-_WISH = re.compile(r"\b(?:to|not|never|yet|will|before|until|ready|prepare|about|must|should|next|now|then|once|when|if)\b|n't", re.I)
+_WISH = re.compile(r"\b(?:being|to|not|never|yet|will|before|until|ready|prepare|about|must|should|next|now|then|once|when|if)\b|n't", re.I)
 
 
 def against_arm(text: str | None, side: str, jaws: str | None, opened: bool, arm_claims) -> list[tuple[str, str]]:
@@ -330,9 +332,20 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                         task=bool(r["is_task"])))
 
     def texts(r):
-        for col in ("think", "motion", "memory_out"):
-            if col == "motion" or r["is_task"]:
-                yield col, (r[col] or "").replace("<memory>", "").strip().split("\n")[0] if col == "memory_out" else r[col]
+        """(column, text): the memory gives its event, and each object's state ("red cup: held above the tray")."""
+        if r["is_task"]:
+            yield "think", r["think"]
+            yield "subtask", r["subtask"]
+        yield "motion", r["motion"]
+        if r["is_task"]:
+            event, _, states = (r["memory_out"] or "").removeprefix("<memory>").removesuffix("</memory>").partition("</plan>")
+            yield "memory_out", event.partition("<plan>")[0].strip()
+            for x in states.strip().split("\n"):
+                yield "memory state", x
+
+    def agrees(col, found):
+        """A subtask is an order ("open the left gripper", "turn off the table lamp"): only what it says about a held thing counts."""
+        return [x for x in found if col != "subtask" or x[0].startswith(("held", "empty"))][:1]
 
     said = {e["episode"]: " ".join(e.get("instructions") or []) for e in pq.read_table(V.store(source, root) / "meta" / "episodes.parquet").to_pylist() if e["episode"] in by}
     sets = collections.defaultdict(lambda: [0, 0, 0])
@@ -355,7 +368,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 before = max((x for x in tasks if x < f), default=0)
                 for col, text in texts(r):
                     for side, arm in arms.items():
-                        for what, x in against_arm(text, side, jaws[side], arm.opened(before - 2, f), V.arm_claims)[:1]:
+                        for what, x in agrees(col, against_arm(text, side, jaws[side], arm.opened(before - 2, f), V.arm_claims)):
                             flag(r, col, what, x, f"{side}: {jaws[side]}", arm.o[f])
                     # "Dropped the marker in the box.", with no arm named: one of them must have opened since the step before
                     said = next((x for x in sentences(text) if _LET_GO.search(x) and not _WISH.search(x)), None) if col == "memory_out" else None
@@ -388,7 +401,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
             rise = risen(S, now, f) if kind == "eef" else None
             since = (f - gone[-1]["z"]) / rate if gone else None
             for col, text in texts(r):
-                for what, x in against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)[:1]:
+                for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
                     flag(r, col, what, x, jaws, o[f])
     flagged = {(x["episode"], x["frame"]) for x in out if x["column"] == "think" and not x["kind"].endswith("cleaner's words")}
     count["steps with a flagged think"] = len(flagged)
@@ -404,7 +417,7 @@ SERIOUS = ("lifted too early", "held, jaws empty", "empty, jaws hold", "shut, sa
 
 
 def serious(x: dict) -> bool:
-    """A flag whose step loses its reasoning: a text of a task step (its think, memory or motion) of the SERIOUS kinds, or of one YAM arm that
+    """A flag whose step loses its reasoning: a text of a task step (its think, subtask, memory or motion) of the SERIOUS kinds, or of one YAM arm that
     holds something while its jaws are open; or words that no label may have."""
     return x["task"] and (x["kind"] == ODD or x["kind"] in SERIOUS or x["kind"] == "held, jaws open" and ": " in x["jaws"])
 

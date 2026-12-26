@@ -30,7 +30,7 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-2"             # one more whenever what is added can change
+RULE = "sensors-3"             # one more whenever what is added can change
 FILE = "asks.parquet"
 JUST_S = 2.5
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open

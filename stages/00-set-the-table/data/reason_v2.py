@@ -190,12 +190,12 @@ SIDES = ("left", "right")
 # What the request adds with --ask sensors (reason_ask.py makes it), by the robot's embodiment. temperature: 0.7 without it. grip: the gripper hint
 # from the sensors' whole-episode reading (reason_sensors.Jaws), not from the command alone. timeline: when the jaws closed and opened, in the
 # header. lift_note: a line after the jaws closed, until the arm has risen. wrist: the wrist view at task keyframes, where there is one. between: the
-# main view halfway to the next keyframe. arm_obs: the reply first says what each arm does at every task keyframe.
+# main view halfway to the next keyframe. cycles: match the closings of the timeline to the objects, and no filler steps before the last one. arm_obs: the reply first says what each arm does at every task keyframe.
 ASKS = {
     "so100": dict(grip=True, wrist=True),
     "franka_droid": dict(temperature=0.25, timeline=True, lift_note=True),
     "google_fractal": dict(temperature=0.25, timeline=True, lift_note=True),
-    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True),
+    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True),
 }
 
 
@@ -771,7 +771,7 @@ TIMELINE_RULE = ("Where the request begins with a gripper timeline, the robot's 
                  "stopped them, and when they open. It is exact. Nothing is grasped, lifted or carried before the jaws have closed on it, and nothing is "
                  "released, dropped or placed before they open again: at each keyframe say only what is true by then, and nothing of a later closing or opening.")
 LIFT_RULE = "Where a keyframe says that the arm has not moved up yet, nothing is off its place there: do not say that the object is lifted, raised or carried."
-WRIST_RULE = ("After the main picture, a task keyframe can have a second picture from the camera on the wrist{two}. Use it to see what is between or under the "
+WRIST_RULE = ("After the main picture, a task keyframe can have {two}. Use it to see what is between or under the "
               "fingers; places (left, right, near the camera) are those of the main picture.")
 BETWEEN_RULE = ("Between two keyframes there is a picture of the main camera halfway, with no id: use it to follow which object is taken, moved and let go, and "
                 "write nothing for it.")
@@ -779,14 +779,21 @@ OBS_RULE = ("\"arm_obs\" comes first in the reply, one entry per task-step id: i
             "frame (\"open above the red cup\", \"shut on the shirt's collar\", \"open and idle\"), from the pictures and that keyframe's gripper hint, with no guess "
             "about the task. Tell objects of the same kind apart (\"the marker nearest the box\"). Then write the plan and every step so that they agree with these "
             "entries: a plan step is done only when they show its last move, and each of several like objects gets its own move.")
+CYCLE_RULE = ("Before you write the task steps, go through the gripper timeline and count each arm's cycles: a cycle is one closing of its jaws up to their next "
+              "opening. Match every cycle to the object it moves, from that arm's wrist view and the main picture where its jaws are shut, and to one move of the "
+              "plan. A cycle can also be a missed grasp or a new hold on the same object: say so only where the pictures show it. Each cycle is worked on in the "
+              "task steps at its own keyframes, in order. While a later cycle is still to come, the task goes on: never write a subtask such as \"check\", "
+              "\"adjust\", \"verify\" or \"wait\" to fill a step, but the reach, grasp, move or release that the arms do next. Do not write about cycles or "
+              "their number in the reply.")
 WORDS_RULE = "Never write about the request itself: no \"hint\", \"keyframe\", \"sensor\", \"timeline\" or \"prompt\" in any field, no frame numbers, and no Chinese."
 
 
 def ask_rules(ask: dict, two: bool) -> str:
     """The rules that go with a request's additions, one line each, numbered after rule 9 (two arms: rule 10)."""
     got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note"))
-    got += [WRIST_RULE.format(two="s: its left half is the left arm's view, its right half the right arm's; a black half has no picture" if two else "")] * bool(ask.get("wrist"))
-    got += [BETWEEN_RULE] * bool(ask.get("between")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [WORDS_RULE]
+    got += [WRIST_RULE.format(two="two more, \"Left wrist\" from the camera on the left arm's wrist and \"Right wrist\" from the right arm's" if two else
+                              "a second picture from the camera on the wrist")] * bool(ask.get("wrist"))
+    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [WORDS_RULE]
     return "".join(f"\n{k}. {x}" for k, x in enumerate(got, 11 if two else 10))
 
 
@@ -901,6 +908,18 @@ def note_errors(steps: list[dict], notes, slack: float) -> list[str]:
     return err
 
 
+def before_last_close(krs) -> list[str]:
+    """The task steps of a two-arm chain (rows in order) after which some gripper still closes: open at one keyframe, closed at a later one."""
+    last, was = -1, {}
+    for r in krs:
+        for side, g in arm_grippers(r["gripper"]).items():
+            if g.startswith("closed") and was.get(side, "closed") != "closed":
+                last = r["frame"]
+            if g.startswith("closed") or holds_nothing(g):
+                was[side] = "closed" if g.startswith("closed") else "open"
+    return [r["step_id"] for r in krs if r["is_task"] and r["frame"] < last]
+
+
 def expect_for(krs, ask: dict | None = None) -> dict:
     """What a reply must have (reason_format.validate), and what check() needs: the instruction's parts and
     the task steps whose gripper hint says the jaws are open."""
@@ -913,6 +932,8 @@ def expect_for(krs, ask: dict | None = None) -> dict:
         more.update(notes=notes, note_slack=NOTE_SLACK_S * krs[0]["rate"])
     if ask is not None:
         more.update(plain=" ".join([krs[0]["instruction"], *(krs[0].get("instructions") or [])]), obs=bool(ask.get("arm_obs")))
+        if ask.get("cycles") and two:
+            more.update(unfinished=before_last_close(krs))
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
                 episodes=1, names=[], plan_range=[1, 5], ordered=True,
                 parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
@@ -1007,6 +1028,16 @@ def obs_errors(reply: dict, expect: dict) -> list[str]:
     return err
 
 
+_FILLER = re.compile(r"^\W*(?:check|verify|inspect|confirm|adjust|re-?adjust|wait|observe|monitor)\b", re.I)
+
+
+def filler_errors(reply: dict, expect: dict) -> list[str]:
+    """The subtasks that only fill a step while a gripper still has something to take (CYCLE_RULE)."""
+    ids = set(expect.get("unfinished") or [])
+    return [f"{s['id']} subtask: a gripper still closes later, so the task goes on: name what the arms do next, not {s['subtask'][:60]!r}"
+            for s in reply.get("task_steps") or [] if s.get("id") in ids and isinstance(s.get("subtask"), str) and _FILLER.search(s["subtask"])]
+
+
 def v2_errors(reply: dict, expect: dict) -> list[str]:
     """Run v2's checks on top of reason_format.validate: a task with several parts gets a plan of several
     steps that name their objects, a single-part task does not split a pick-up from the place, and "think" never says the gripper holds something on a keyframe
@@ -1084,7 +1115,7 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
             if s.get("id") != last and isinstance(s.get(key), str) and (to := ends.still(s[key])) != s[key]:
                 s[key] = to
                 fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
-    more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else [])
+    more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else []) + filler_errors(reply, expect)
     return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more
 
 
@@ -1123,16 +1154,23 @@ def picture(frames: Frames, shard: int, offset: int, size: int) -> dict:
     return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
 
 
-def two_views(wrist: dict, r: dict) -> dict:
-    """The left and the right arm's wrist pictures of a row side by side, as one picture of the request; black where a camera has none."""
+def wrist_views(wrist: dict, r: dict, two: bool) -> list[tuple[str, dict]]:
+    """[(its label, the picture)] of a row's wrist cameras. Two arms: a picture for each, from the store's pair, or cut out of the old picture that
+    holds both and stretched back to its shape."""
+    if not two:
+        return [("wrist view", picture(wrist["wrist"], r["shard"], r["wrist_offset"], r["wrist_size"]))]
+    labels = [f"{side.capitalize()} wrist (the {side} arm's camera)" for side in SIDES]
+    if r["right_size"] >= 0:
+        places = (("wrist_left", r["wrist_offset"], r["wrist_size"]), ("wrist_right", r["right_offset"], r["right_size"]))
+        return [(label, picture(wrist[folder], r["shard"], off, size)) for label, (folder, off, size) in zip(labels, places) if size > 0]
     from PIL import Image
-    im = Image.new("RGB", (512, 256))
-    for k, (folder, off, size) in enumerate((("wrist_left", "wrist_offset", "wrist_size"), ("wrist_right", "right_offset", "right_size"))):
-        if r[size] > 0:
-            im.paste(Image.open(io.BytesIO(wrist[folder].jpeg(r["shard"], r[off], r[size]))).convert("RGB").resize((256, 256)), (256 * k, 0))
-    b = io.BytesIO()
-    im.save(b, "JPEG", quality=90)
-    return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.standard_b64encode(b.getvalue()).decode()}"}}
+    im, out = Image.open(io.BytesIO(wrist["wrist"].jpeg(r["shard"], r["wrist_offset"], r["wrist_size"]))).convert("RGB"), []
+    w, h = im.size
+    for k, label in enumerate(labels):
+        b = io.BytesIO()
+        im.crop((k * w // 2, 0, (k + 1) * w // 2, h)).resize((w, h), Image.Resampling.BICUBIC).save(b, "JPEG", quality=90)
+        out.append((label, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.standard_b64encode(b.getvalue()).decode()}"}}))
+    return out
 
 
 def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | None = None):
@@ -1161,9 +1199,8 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
         content.append({"type": "text", "text": text})
         content.append(picture(frames, r["shard"], r["image_offset"], r["image_size"]))
         if r.get("wrist_size", 0) > 0 or r.get("right_size", -1) > 0:
-            two = bool(arm_grippers(r["gripper"]))
-            content.append({"type": "text", "text": f"{r['step_id']}, wrist view" + (" (left half: left arm; right half: right arm)" if two else "")})
-            content.append(two_views(wrist, r) if r["right_size"] >= 0 else picture(wrist["wrist"], r["shard"], r["wrist_offset"], r["wrist_size"]))
+            for label, view in wrist_views(wrist, r, bool(arm_grippers(r["gripper"]))):
+                content += [{"type": "text", "text": f"{r['step_id']}, {label}"}, view]
         if r.get("mid_size"):
             content.append({"type": "text", "text": f"halfway to the next one, {r['mid_row'] / rate:.1f} s (no id)"})
             content.append(picture(frames, r["shard"], r["mid_offset"], r["mid_size"]))

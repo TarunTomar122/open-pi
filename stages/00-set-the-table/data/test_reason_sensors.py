@@ -51,6 +51,11 @@ def test_what_cannot_be_told():
     ("Open gripper, then move up.", "held", 40.0, None, None),           # an action
     ("Release done.", "open", None, 2.0, None),
     ("The closed {gripper} holds the drawer shut.", "empty", None, None, None),
+    ("carrot: held by person", "empty", None, None, None),
+    ("coffee cap: held inside the top drawer", "empty", None, None, None),
+    ("Task complete: red cube grasped and placed.", "empty", None, None, None),
+    ("Final pose held, task finished.", "empty", None, None, None),
+    ("white object: held in the closed gripper", "empty", None, None, "held, jaws empty"),
     ("Close the {gripper} until the {cup} is held.", "open", None, None, None),
 ])
 def test_sentences(text, jaws, moved, open_s, want):
@@ -139,7 +144,7 @@ def test_upside_down():
 def test_too_many():
     steps = {e: {0: "a", 8: "b"} for e in range(5)}
     whole = lambda k: {str(e): {"0": {}, "8": {}} for e in range(k)}
-    assert R.too_many(whole(2), steps) is None and "3 of 5" in R.too_many(whole(3), steps) and R.too_many({str(e): {"0": {}} for e in range(5)}, steps) is None
+    assert R.too_many(whole(1), steps) is None and "2 of 5" in R.too_many(whole(2), steps) and R.too_many({str(e): {"0": {}} for e in range(5)}, steps) is None
 
 
 def test_lifted_without_rising():
@@ -157,7 +162,7 @@ def test_lifted_without_rising():
     assert got(text, 0.003, "closing") == ["lifted too early"] and got(text, 0.05, "closing") == [] == got("The gripper holds the {glasses}.", 0.0, "closing")
     assert got("The held {can} is lifted off the counter.", 0.0) == ["lifted too early"] and got("The held {can} is lifted off the counter.", 0.05) == []
     assert got("The held {can} is carried left.", 0.0) == [] == got("The {can} is not lifted yet.", 0.0)      # it may slide
-    for x in ("The {gripper} is raised above the bowl.", "The raised gripper is shut.", "The closed gripper is lifted off the table."):
+    for x in ("The {gripper} is raised above the bowl.", "The raised gripper is shut.", "white container: on a raised surface", "The closed gripper is lifted off the table."):
         assert got(x, 0.0) == [], x
     assert got("The gripper has lifted the {can}.", 0.0) == got("The gripper with the {can} is raised.", 0.0) == ["lifted too early"]
 

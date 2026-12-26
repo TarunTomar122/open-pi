@@ -117,13 +117,16 @@ def yam_store(root, pair):
     pq.write_table(pa.Table.from_pylist(t), d / "data/shard-0000.parquet")
     q = dict(p01=([0.0] * 6 + [.01]) * 2, p99=([1.0] * 6 + [.09]) * 2)
     json.dump(dict(gripper_state="minmax", gripper_action="minmax", keys={"yam_x": dict(state=q, action=q)}), open(d / "meta/stats.json", "w"))
-    for name, shade in (("wrist_left", 30), ("wrist_right", 220)) if pair else (("wrist", 120),):
+    for name, shade in (("wrist_left", 30), ("wrist_right", 220)) if pair else (("wrist", 30),):
         (d / name).mkdir()
         rows = []
         with tarfile.open(d / name / "shard-0000.tar", "w", format=tarfile.USTAR_FORMAT) as tar:
             for r in t:
                 b = io.BytesIO()
-                Image.new("RGB", (256, 256), (shade,) * 3).save(b, "JPEG")
+                im = Image.new("RGB", (256, 256), (shade,) * 3)
+                if name == "wrist":
+                    im.paste((220,) * 3, (128, 0, 256, 256))
+                im.save(b, "JPEG", quality=95, subsampling=0)
                 ti = tarfile.TarInfo(f"{r['episode']}/{r['row']}.jpg")
                 ti.size = len(b.getvalue())
                 tar.addfile(ti, io.BytesIO(b.getvalue()))
@@ -150,17 +153,19 @@ def test_yam_request(tmp_path, pair, capsys):
     assert left.startswith("left gripper closes on something from e1f") and "fully" not in left and right.startswith("closes fully") and "on something from" not in right.replace("on something thin", "")
     def shades(c):
         m = V.build_messages(c, run.by_chain[c], run.frames, run.system, run.wrist)[1]["content"]
-        im = next(m[k + 1] for k, x in enumerate(m) if x["type"] == "text" and "wrist view" in x["text"])
-        a = np.asarray(Image.open(io.BytesIO(base64.b64decode(im["image_url"]["url"].split(",")[1]))).convert("L"), float)
-        return a.shape, round(a[:, :a.shape[1] // 2 - 8].mean(), -1), round(a[:, a.shape[1] // 2 + 8:].mean(), -1)
-    assert shades("yam_x-0") == (((256, 512), 30, 220) if pair else ((256, 256), 120, 120))
-    assert not pair or shades("yam_x-1") == ((256, 512), 30, 0)
+        got = {x["text"].split(", ")[1][:11]: m[k + 1] for k, x in enumerate(m) if x["type"] == "text" and " wrist (the" in x["text"] and x["text"].startswith("e1f00")}
+        im = {k: np.asarray(Image.open(io.BytesIO(base64.b64decode(v["image_url"]["url"].split(",")[1]))).convert("L"), float) for k, v in got.items()}
+        assert all(a.shape == (256, 256) for a in im.values())
+        return {k.strip(): float(round(a.mean(), -1)) for k, a in im.items()}
+    assert shades("yam_x-0") == {"Left wrist": 30, "Right wrist": 220}                       # the old picture is cut in two
+    assert not pair or shades("yam_x-1") == {"Left wrist": 30}                              # its right camera is dead
     # the check of the labels
     row = lambda f, think: dict(episode_index=0, frame=f, image_shard=0, image_offset=0, image_size=1, is_task=True, instruction="x", subtask="s", think=think, memory_out="", motion="")
     p = tmp_path / "t.parquet"
-    pq.write_table(pa.Table.from_pylist([row(4, "The {left gripper} holds the {block}."), row(14, "The {left gripper} holds the {block}."), row(16, "The {right gripper} holds the {block}.")]), p)
+    memory = "<memory>\nMoved.\n<plan>\n[ ] x\n</plan>\nblock: held by the right gripper\nbowl: placed on the table\n</memory>"
+    pq.write_table(pa.Table.from_pylist([row(4, "The {left gripper} holds the {block}."), dict(row(12, "x"), memory_out=memory), row(14, "The {left gripper} holds the {block}."), row(16, "The {right gripper} holds the {block}.")]), p)
     got = R.check(V, "yam_x", tmp_path, p, collections.Counter())
-    assert [(x["frame"], x["kind"], x["jaws"]) for x in got] == [(4, "held, jaws open", "left: open"), (16, "held, jaws open", "right: open")]
+    assert [(x["frame"], x["kind"], x["jaws"]) for x in got] == [(4, "held, jaws open", "left: open"), (12, "held, jaws open", "right: open"), (16, "held, jaws open", "right: open")]
 
 
 def test_real_units(tmp_path):
@@ -226,6 +231,15 @@ def test_arm_obs():
     assert V.check(fine, e)[1] == []
     bad = {k: v for k, v in copy.deepcopy(y).items() if k != "arm_obs"}
     assert any(x.startswith("arm_obs") for x in V.check(bad, e)[1]) and V.check(bad, dict(e, obs=False))[1] == []
+
+
+def test_no_filler_before_the_last_cycle():
+    rows = [dict(step_id=f"e1f{8 * k:02d}", frame=8 * k, is_task=k % 2 == 0, gripper=f"left: {a} | right: {b}") for k, (a, b) in enumerate(
+        [("open", "closed"), ("closed", "closed"), ("open", "open"), ("open", V.PARTLY), ("open", "closed" + V.PART_WAY), ("open", "closed"), ("closed", "open"), ("open", "open")])]
+    assert V.before_last_close(rows) == ["e1f00", "e1f16", "e1f32"] and V.before_last_close(rows[:1]) == []
+    step = lambda i, x: dict(id=i, subtask=x)
+    got = lambda *s: V.filler_errors(dict(task_steps=list(s)), dict(unfinished=["e1f16"]))
+    assert len(got(step("e1f16", "check the box"), step("e1f48", "check the box"), step("e1f16", "pick up the check card"))) == 1 and V.filler_errors(dict(task_steps=[step("a", "adjust it")]), {}) == []
 
 
 def test_words_no_label_may_have():
