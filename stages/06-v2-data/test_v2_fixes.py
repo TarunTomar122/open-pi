@@ -713,9 +713,9 @@ def filter_stores() -> Path:
     names = list(eps)
     other = lambda seed: [jpeg(50 + (r * 11) % 150, 20, seed + r) for r in range(60)]
     a = [episode(60, set_name="u/one"),
-         episode(60, set_name="u/tmpl", text="Grasp a lego block and put it in the bin.", frames=other(1000))]
+         episode(58, set_name="u/tmpl", text="Grasp a lego block and put it in the bin.", frames=other(1000))]
     make_store(root, "so100_v1", a)
-    b = [episode(60, set_name="w/other", frames=other(2000)), dict(a[0], set="w/copy")]   # a re-upload of u/one
+    b = [episode(59, set_name="w/other", frames=other(2000)), dict(a[0], set="w/copy", frames=other(3000))]      # a re-upload of u/one, seen by another camera
     make_store(root, "so100_v2", b)
     return root, names
 

@@ -125,11 +125,15 @@ class BridgeFrames:
     latents:  True for stage 3: only the episodes of the P8 latent cache, and each sample carries
               future_latents
     without:  episodes to leave out; left_out has how many of the split they were, and their frames
+    wrap_turns: rotation deltas beyond +-pi are brought back by 2 pi (103 rows whose yaw passed +-pi). Off for v1, whose runs
+              trained on the rows as they are; the v2 mix sets it
+    texts:    {instruction in the table: the one to show}; empty for v1
     """
 
     def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
                  normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False,
-                 state_clip: float = 1.0, action_clip: float = 1.0, without=()):
+                 state_clip: float = 1.0, action_clip: float = 1.0, without=(), wrap_turns: bool = False,
+                 texts: dict[str, str] | None = None):
         self.paths = paths = Paths(root)
         self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
         et = pq.read_table(paths.store_meta / "episode_table.parquet")
@@ -148,6 +152,8 @@ class BridgeFrames:
         et = et.filter(mask).sort_by("episode_index")
         eps = et["episode_index"].to_numpy()
         self.episode_instruction = dict(zip(eps.tolist(), et["instruction"].to_pylist()))
+        if texts:
+            self.episode_instruction = {e: texts.get(t, t) for e, t in self.episode_instruction.items()}
 
         # The frame table rows of these episodes, chunk by chunk.
         parts, label_parts = [], []
@@ -166,6 +172,14 @@ class BridgeFrames:
         self.frame = t["frame_index"].to_numpy().astype(np.int32)
         self.state = fixed_list_to_numpy(t["observation.state"], 8).astype(np.float32)
         self.action = fixed_list_to_numpy(t["action"], 7).astype(np.float32)
+        self.turns_wrapped = 0
+        if wrap_turns:
+            over = np.abs(self.action[:, 3:6]) > np.pi
+            self.turns_wrapped = int(over.any(1).sum())
+            if self.turns_wrapped:
+                self.action = self.action.copy()
+                turn = self.action[:, 3:6].astype(np.float64)
+                self.action[:, 3:6] = np.where(over, (turn + np.pi) % (2 * np.pi) - np.pi, turn)
         self.chunk = t["chunk"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
         self.size = t["jpeg_size"].to_numpy()

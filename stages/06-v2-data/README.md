@@ -70,13 +70,15 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `bridge_ivy.py` | packs `bridge_ivy` out of v1's Bridge frame store and Ivy's instructions, checks it row by row against `BridgeFrames`, and swaps it in; run it again when there are more labels |
 | `paired.py`, `paired_modal.py` | the paired value stores ("Paired rollouts"): which rollouts, how a win gets its failure, the packing of one, and the check of a finished store; and the CPU containers that pack and upload them |
 | `roboarena_done.csv` | the 44 RoboArena rollouts scored as failures whose video shows the task done; the loader never loads them |
+| `episode_faults.py`, `episode_faults.csv`, `fractal_failures.csv` | single episodes and sets with a fault no rule can see (audits of 26 December), and what the loader does about each: copies, wrong texts, dark or jumping episodes and staged failures leave, contradictory phrases are taken off, frozen wrist views are hidden, stale opening rows are cut |
+| `fractal_rewards.py` | makes `fractal_failures.csv`: reads the reward of every Fractal episode out of the original public files (111 GB streamed, nothing kept, about 7.5 minutes with 8 workers) and finds each in the store |
 | `human_video.py`, `human_segments.py`, `human_modal.py` | human video (below): which clips are packed, their instructions and the packing workers (the second: clips cut out of long recordings, EPIC-KITCHENS-100 and HoloAssist); the third runs them on Modal CPU containers |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
 | `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
 | `hours.py` | the hours of every source by group of the mix, packed and as the loader serves them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `test_bimanual.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; the eighth: FineART and AgiBot; all but the first on synthetic data), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `test_bimanual.py`, `test_episode_faults.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; the eighth: FineART and AgiBot; all but the first on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -192,7 +194,16 @@ uv run stages/06-v2-data/smoke_fixes.py --data $OPI_DATA/datasets/v2 [--fast-dir
 
 Then run `fast_refit.py --chunks v2_frames:chunks` once. It reads the filtered data, since it uses the same defaults; a tokenizer fitted before 24 December saw the unfiltered chunks. One fitted before the padding fix of 25 December (no motion past an episode's end) learned its codes and passed its check on the repeated deltas: fit it again. `stats.json` does not change, since its percentiles are over rows, not padded chunks.
 
-RoboArena's deny list (`roboarena_done.csv`) is always applied and has no switch.
+RoboArena's deny list (`roboarena_done.csv`) is always applied and has no switch. So are the lists of `episode_faults.py` and these repairs of 26 December, all at load time, with nothing to pack again:
+
+- **Turns.** An arm action that is a difference of roll, pitch and yaw has huge numbers for a small turn when the hand is level (pitch near ±90 degrees). `convert.short_turns` writes such rows small on DROID, MolmoAct, FMB, Hydra and BC-Z. `filter_v2.py`'s spike rule counts the true angle there, which brings back 1,369 good DROID episodes. The loader refuses lists of these sources made before that (they have no `spike_rule` column).
+- **Hydra's main camera** runs one row late (`v2_frames.MAIN_LATE`): each row takes the main picture of the next one. State, action and wrist picture stay.
+- **Bridge, in v2 only**: listed copies and wrong texts leave, yaw steps across ±180 degrees are wrapped, and scene names leave the texts ("put knife in pot cardboard fence"). v1 calls the same `BridgeFrames` without these switches and reads what it always read.
+- **`bridge_ivy`** keeps only episodes whose text the labeller was at least 85% sure of and that finish.
+
+A listed episode counts only while the store's episode of that number has the listed length. After another packing it does not, and train.py stops until the list is made again.
+
+**After taking this version**, once: run `filter_v2.py` again for `droid`, `fmb`, `hydra`, `molmoact_household`, `molmoact_tabletop`, `bc_z`, `droid_fail` and the three SO-100 sources (for these only once the camera faults of Chojins's sets are in `so100_cameras.csv`: the filter keeps one copy of a recording, and it must not be one that leaves later); `text_embed.py --sources bridge` (22 texts get a row at the end of Bridge's table; about a minute on a CPU); then build the mix cache and the fixed validation set again, and refit FAST, as after any change of the loaded rows.
 
 **SOAR's `info.json`.** A `soar` store packed before 24 December says `"domain": "real"`. The loader reads it as `soar_paired` and warns; change the field to `"soar_paired"` in the store's `meta/info.json` (nothing needs packing again).
 

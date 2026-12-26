@@ -20,19 +20,26 @@ Rules, each one a reason in the lists (an episode can have several):
                       Two arms (YAM): only a jump that the measured arm does not follow (unfollowed);
                       their fast real motions pass 8 SDs in 30% of yam_abc's long episodes.
                       Not on stores that train the value expert alone (sources.value_only): real failures
-                      hold collisions and jerks, and it must see them. Their max_spike_sd is still written
+                      hold collisions and jerks, and it must see them. Their max_spike_sd is still written.
+                      Measured arm poses (convert.MEASURED_TURNS: DROID, FMB, Hydra, MolmoAct, BC-Z): the three rotation
+                      numbers count as one, the true angle of the turn, and only over 20 degrees a row. Roll, pitch
+                      and yaw jump by 100 degrees on a small turn near pitch +-90, and until 26 Dec that threw
+                      1,369 good DROID episodes away (spike_rule in the lists: turn; lists without it are old)
   label_<rule>        the community sets' instruction rules (sources.label_problem), the default
                       text "Grasp a lego block and put it in the bin" included (label_template);
                       other sources: an empty instruction only
-  duplicate           the same states, actions and first and last frames as an earlier episode of a
-                      community set (across so100_v1, _v2 and _v3); the first one is kept
+  duplicate           the same states and actions as another episode of a community set (across so100_v1, _v2
+                      and _v3), whatever the camera; one stays: the validation copy if there is one, else the first. An
+                      episode that leaves for another reason never counts as the copy that stays
+  fault_<name>        the episode is on episode_faults.py's lists, or its set's camera is no good (so100_cameras.csv).
+                      The loader leaves these out by itself; here they decide which of two copies stays
 Trims (computed, not applied; the same rule on successes and failures, so the value expert cannot tell
 an outcome by its idle tail): the rows before the arm first moves and after it last moves, beyond
 --keep-idle seconds (default 1) at each end.
 
 It runs beside a training job: lowest CPU and I/O priority, --workers processes (default 2), one
 shard of one store per job, and it reads JPEG bytes only where two neighbouring frames have the same
-size (frozen video) and the first and last frame of community episodes (duplicates).
+size (frozen video).
 
   uv run stages/06-v2-data/filter_v2.py --data <datasets/v2> --out <folder> [--workers 2]
 Writes <out>/<source>.csv (one row per episode: keep, reasons, trims and the measures) and
@@ -61,13 +68,16 @@ import pyarrow.parquet as pq  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from sources import MIN_GRIPPER_SPAN, SOURCES, gripper_slots, label_problem, value_only  # noqa: E402
+from convert import MEASURED_TURNS, turn_angle  # noqa: E402
+from episode_faults import Faults  # noqa: E402
+from sources import MIN_GRIPPER_SPAN, SOURCES, camera_faults, gripper_slots, label_problem, value_only  # noqa: E402
 
-FORMAT = "open-pi v2 filter 1"
+FORMAT = "open-pi v2 filter 2"
 BLANK_STD, BLANK_SHARE = 5.0, 0.10
 FROZEN_S = 2.0
 MIN_SECONDS = 1.5
 SPIKE_SD = 8.0
+SPIKE_TURN = np.radians(20)      # a true turn below this in one row is never a spike: real wrists turn that fast
 KEEP_IDLE_S = 1.0
 # Motion thresholds in each embodiment's own units: end-effector robots in metres and radians,
 # SO-100 in joint units (degrees, or the newer -100 ... 100 range, about the same size).
@@ -77,9 +87,9 @@ GRASP = re.compile(r"\b(pick|picks|picking|put|puts|putting|place|places|placing
                    r"grasps|grab|grabs|lift|lifts|take|takes)\b")
 SAMPLE_PER_SHARD = 4000
 REASONS = ("blank_frames", "frozen_video", "no_motion", "gripper_never_moves", "short", "action_spike", "label",
-           "duplicate")
+           "duplicate", "fault")
 SHORT_NAMES = dict(blank_frames="blank", frozen_video="frozen", no_motion="no_motion", gripper_never_moves="no_grip",
-                   short="short", action_spike="spike", label="label", duplicate="duplicate")
+                   short="short", action_spike="spike", label="label", duplicate="duplicate", fault="fault")
 
 
 def low_priority(nice: int = 19):
@@ -104,13 +114,20 @@ def joint_arm(width: int) -> list[int]:
     return [0, 1, 2, 3, 4] if width == 7 else [k for k in range(width) if k not in gripper_slots(width)]
 
 
-def spike_values(state, action, joint: bool) -> np.ndarray:
-    """The numbers the spike rule looks at, per row: end-effector deltas as they are; SO-100's change
-    of joint target from the previous row (its absolute targets differ from set to set)."""
+def spike_values(state, action, joint: bool, turn: bool = False) -> np.ndarray:
+    """The numbers the spike rule looks at, per row: end-effector deltas as they are, with turn=True the
+    position's and the angle of the turn (4 numbers); SO-100's change of joint target from the previous
+    row (its absolute targets differ from set to set)."""
     if joint:
         a = action[:, joint_arm(action.shape[1])].astype(np.float64)
         return np.diff(a, axis=0) if len(a) > 1 else np.zeros((0, a.shape[1]))
+    if turn:
+        return np.concatenate([action[:, :3], turn_angle(state[:, 3:6], action[:, 3:6])[:, None]], 1).astype(np.float64)
     return action[:, :6].astype(np.float64)
+
+
+def turn_rule(info: dict) -> bool:
+    return info.get("embodiment") in MEASURED_TURNS
 
 
 def read_shard(store: Path, shard: int):
@@ -130,13 +147,13 @@ def read_shard(store: Path, shard: int):
 
 # ---------- pass 1: robust statistics of the actions, per statistics key ----------
 def sample_job(job):
-    store, shard, key_of, joint, seed = job
+    store, shard, key_of, joint, turn, seed = job
     low_priority()
     d = read_shard(Path(store), shard)
     rng = np.random.default_rng((seed, shard))
     by: dict[str, list] = {}
     for e, a, b in d["spans"]:
-        v = spike_values(d["state"][a:b], d["action"][a:b], joint)
+        v = spike_values(d["state"][a:b], d["action"][a:b], joint, turn)
         if len(v):
             by.setdefault(key_of.get(e, ""), []).append(v)
     out = {}
@@ -229,7 +246,7 @@ def frozen_seconds(store: Path, d: dict, a: int, b: int, hz: float, joint: bool,
 
 
 def episode_job(job):
-    store, shard, meta, stats, joint, community, bc, spikes, keep_idle = job
+    store, shard, meta, stats, joint, turn, community, bc, spikes, keep_idle = job
     low_priority()
     store = Path(store)
     d = read_shard(store, shard)
@@ -261,9 +278,11 @@ def episode_job(job):
                 reasons.append("short")
             st = stats.get(m["key"]) or stats.get("")
             spike = 0.0
-            v = spike_values(S, A, joint)
+            v = spike_values(S, A, joint, turn)
             if st is not None and len(v):
                 z = np.abs(v - np.array(st["median"])) / np.array(st["sd"])
+                if turn:
+                    z[v[:, 3] <= SPIKE_TURN, 3] = 0
                 if joint and A.shape[1] > 7:
                     z = np.where(unfollowed(S, A), z, 0.0)
                 spike = float(z.max())
@@ -278,11 +297,8 @@ def episode_job(job):
             if n - ts - te < 2:
                 ts = te = 0
             dup = ""
-            if community and n:
-                h = hashlib.sha1(np.ascontiguousarray(S, np.float32).tobytes() + np.ascontiguousarray(A, np.float32).tobytes())
-                for k in (0, n - 1):
-                    h.update(os.pread(fd, int(d["size"][a + k]), int(d["offset"][a + k])))
-                dup = h.hexdigest()
+            if community and motion >= th["path"]:                    # two arms at rest read alike and are not copies
+                dup = hashlib.sha1(np.ascontiguousarray(S, np.float32).tobytes() + np.ascontiguousarray(A, np.float32).tobytes()).hexdigest()
             out.append(dict(episode=int(e), n_rows=int(n), seconds=round(n / hz, 3), reasons=reasons,
                             trim_start=ts, trim_end=te, idle_start_s=round(lead / hz, 3), idle_end_s=round(tail / hz, 3),
                             blank_share=round(blank, 4), frozen_s=round(frozen, 3), motion=round(motion, 4),
@@ -297,7 +313,7 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
     info = json.load(open(store / "meta" / "info.json"))
     name = info["source"]
     src = SOURCES[name]
-    joint = joint_robot(info)
+    joint, turn = joint_robot(info), turn_rule(info)
     community = src.kind == "community"
     bc = info.get("role", src.role) == "bc"
     spikes = not value_only(name, info)              # every store whose actions the policy can learn keeps the spike rule
@@ -309,7 +325,7 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
     run = (lambda f, jobs: list(pool.map(f, jobs))) if pool else (lambda f, jobs: [f(j) for j in jobs])
     try:
         parts: dict[str, list] = {}
-        for res in run(sample_job, [(str(store), s, key_of, joint, seed) for s in shards]):
+        for res in run(sample_job, [(str(store), s, key_of, joint, turn, seed) for s in shards]):
             for k, v in res.items():
                 parts.setdefault(k, []).append(v)
                 parts.setdefault("", []).append(v)
@@ -321,25 +337,38 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
             meta_by.setdefault(r["shard"], {})[r["episode"]] = dict(
                 hz=float(r["fps"]) / int(r["step"]), text=r.get("instruction") or "", set=r.get("set") or "",
                 key=r["stats_key"])
-        jobs = [(str(store), s, meta_by[s], stats, joint, community, bc, spikes, keep_idle) for s in shards]
+        jobs = [(str(store), s, meta_by[s], stats, joint, turn, community, bc, spikes, keep_idle) for s in shards]
         found = [x for res in run(episode_job, jobs) for x in res]
     finally:
         if pool:
             pool.shutdown()
     by_ep = {r["episode"]: r for r in et}
+    listed = Faults(name, {e: r["n_rows"] for e, r in by_ep.items()}, {e: r.get("set") or "" for e, r in by_ep.items()} if community else None)
+    camera = camera_faults(name) if community else {}
+    dropped = dropped_sets(name) if community else ()
     for x in found:
         r = by_ep[x["episode"]]
-        x.update(source=name, set=r.get("set") or "", split=r["split"], success=bool(r.get("success", True)))
+        st = r.get("set") or ""
+        x.update(source=name, set=st, split=r["split"], success=bool(r.get("success", True)), last=st in dropped,
+                 spike_rule="turn" if turn else "number")
+        if x["episode"] in listed.drop or st in camera:
+            x["reasons"].append("fault_" + listed.drop.get(x["episode"], "camera"))
     log(f"{name}: {len(found)} episodes checked in {time.time() - t0:.0f} s", flush=True)
     return found
 
 
+def dropped_sets(source: str) -> set[str]:
+    """The community sets the per-set check leaves out (so100_ivy_sets.csv)."""
+    from so100_sets import load_rules
+    return {s for s, rule in load_rules("ivy", source).items() if rule == "drop"}
+
+
 def mark_duplicates(rows: list[dict]):
-    """The second and later episodes with the same hash (community sets, across sources) get the reason
-    duplicate and dup_of naming the kept one: the first with no other reason, in the order source,
-    set, episode."""
+    """All but one of the episodes with the same hash (community sets, across sources) get the reason
+    duplicate and dup_of naming the kept one: one with no other reason and whose set stays (last: it does not),
+    the validation split's first, then in the order source, set, episode."""
     first: dict[str, str] = {}
-    for x in sorted(rows, key=lambda r: (bool(r["reasons"]), r["source"], r["set"], r["episode"])):
+    for x in sorted(rows, key=lambda r: (bool(r["reasons"]), bool(r.get("last")), r.get("split") != "val", r["source"], r["set"], r["episode"])):
         x.setdefault("dup_of", "")
         h = x.get("hash")
         if not h:
@@ -353,7 +382,7 @@ def mark_duplicates(rows: list[dict]):
 
 
 COLUMNS = ("episode", "set", "split", "success", "keep", "reasons", "n_rows", "seconds", "trim_start", "trim_end",
-           "idle_start_s", "idle_end_s", "blank_share", "frozen_s", "motion", "gripper_span", "max_spike_sd", "dup_of")
+           "idle_start_s", "idle_end_s", "blank_share", "frozen_s", "motion", "gripper_span", "max_spike_sd", "dup_of", "spike_rule")
 
 
 def write_lists(out: Path, name: str, rows: list[dict]):
@@ -380,6 +409,14 @@ def read_lists(folder, source: str) -> dict[int, dict] | None:
     return out
 
 
+def old_spike_rule(folder, source: str) -> bool:
+    """Whether a list was made before the spike rule counted true turns (spike_rule), of a source it matters for."""
+    p = Path(folder) / f"{source}.csv"
+    with open(p, newline="") as f:
+        r = next(csv.DictReader(f), None)
+    return r is not None and r.get("spike_rule") != "turn"
+
+
 def summarise(rows_by: dict[str, list[dict]]) -> tuple[str, dict]:
     head = (f"{'source':<11} {'episodes':>8} {'kept':>8} {'dropped':>8} {'rows kept':>9} {'trimmed':>8}  "
             + " ".join(f"{SHORT_NAMES[r]:>9}" for r in REASONS))
@@ -398,6 +435,8 @@ def summarise(rows_by: dict[str, list[dict]]) -> tuple[str, dict]:
                 if r.startswith("label_"):
                     count["label"] += 1
                     labels[r] = labels.get(r, 0) + 1
+                elif r.startswith("fault_"):
+                    count["fault"] += 1
                 else:
                     count[r] += 1
         summ[name] = dict(episodes=n, kept=len(kept), dropped=n - len(kept), rows=rows_all, rows_kept=rows_kept,

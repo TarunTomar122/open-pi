@@ -51,14 +51,16 @@ def served(name: str, root: Path) -> dict:
 
 
 def bridge(root: Path) -> dict:
-    """v1's Bridge store, as BridgeFrames serves it (5 Hz), with the near-still rule of the run."""
+    """v1's Bridge store, as the v2 mix takes it (5 Hz) without the listed episodes, with the near-still rule of the run."""
     sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+    import episode_faults
     from loader import BridgeFrames
     from load_options import LoadOptions
     from v2_frames import bridge_still
     out, idle = {}, LoadOptions.from_env().idle
     for split in ("train", "val"):
-        f = BridgeFrames(split, root=root.parent.parent)
+        f = BridgeFrames(split, root=root.parent.parent, wrap_turns=True,
+                         without=episode_faults.bridge(root.parent / "bridge_jpeg" / "meta" / "episode_table.parquet", split)[0])
         out[split] = dict(episodes=int((np.asarray(f.frame) == 0).sum()), hours=len(f) / 5 / 3600,
                           drawn=float(1 - bridge_still(f, idle).mean()) if idle > 0 else 1.0)
     return out

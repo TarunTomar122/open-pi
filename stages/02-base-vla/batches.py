@@ -272,7 +272,8 @@ def require_text_table(frames, smoke=False):
     instruction out on purpose, so missing rows only warn."""
     meta = frames.paths.store_meta
     fix = ("Copy text_siglip2_base.npy and text_siglip2_base.parquet there, or build them with stages/00-set-the-table/data/"
-           "p7_text.py (a CPU is enough), or train without them (--no-vit-head-text)")
+           "p7_text.py (a CPU is enough) and then, for the texts v2 shows without their scene's name, stages/06-v2-data/text_embed.py "
+           "--sources bridge; or train without them (--no-vit-head-text)")
     table = load_text_table(frames.paths)
     if table is None:
         raise SystemExit(f"--vit-head-text: Bridge needs its cached instruction embeddings and {meta} does not have them "

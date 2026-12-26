@@ -27,9 +27,11 @@ before any filter, the Google robots' paraphrases, and the step texts of tracked
 train.py (--vit-head-text) stops when a store with instructions lacks the files or a row, so run this again after an
 instruction changes (relabel_so100.py, a new packing, new paraphrases).
 
-If Bridge's own table is there, 256 of its texts are encoded again first and must come out the same.
+If Bridge's own table is there, 256 of its texts are encoded again first and must come out the same. Then (source name "bridge") it
+gets a row more for every text v2 shows without the scene's name (episode_faults.scene_text: "put knife in pot" for "put knife in pot
+cardboard fence"), 22 in all. They go at the end: the rows that are there, which v1 reads, keep their numbers and their values.
 
-  uv run stages/06-v2-data/text_embed.py [--sources droid,fractal] [--weights <folder or Hub id>] [--report out.json]
+  uv run stages/06-v2-data/text_embed.py [--sources bridge,droid,fractal] [--weights <folder or Hub id>] [--report out.json]
 """
 from __future__ import annotations
 
@@ -44,6 +46,7 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "00-set-the-table" / "data")]
+import episode_faults  # noqa: E402
 import v2_frames as F  # noqa: E402
 
 
@@ -67,19 +70,36 @@ def check_bridge(meta: Path, encode, n: int = 256) -> dict:
     return dict(texts=len(at), worst_relative_difference=worst)
 
 
+def extend_bridge(meta: Path, encode, write) -> dict:
+    """Bridge's table with the texts v2 shows that it lacks, after its own rows."""
+    table, t = np.load(meta / f"{F.TEXT_TABLE}.npy"), pq.read_table(meta / f"{F.TEXT_TABLE}.parquet")
+    text = dict(zip(t["row"].to_pylist(), t["instruction"].to_pylist()))
+    have = [text[k] for k in range(len(table))]
+    shown = {x for split in ("train", "val") for x in episode_faults.bridge(meta / "episode_table.parquet", split)[1].values()}
+    new = sorted(shown - set(have))
+    if new:
+        emb = encode(new)
+        if emb.shape != (len(new), 768) or not np.isfinite(emb).all():
+            raise SystemExit(f"bad embeddings: {emb.shape} for {len(new)} texts of Bridge")
+        write(meta, have + new, np.concatenate([table, emb]))
+    return dict(rows=len(have) + len(new), new=len(new))
+
+
 def build(root: Path, sources, encode, write) -> dict:
     """The tables of these stores (None: every store there). encode: texts -> [n, 768]; write: (meta, texts, emb)."""
     v2 = root / "datasets" / "v2"
-    names = sources or sorted(p.name for p in v2.iterdir() if (p / "meta" / "episodes.parquet").exists())
+    names = [n for n in sources if n != "bridge"] if sources else sorted(p.name for p in v2.iterdir() if (p / "meta" / "episodes.parquet").exists())
     texts = {n: store_texts(v2 / n) for n in names}
     out = {}
     bridge = root / "datasets" / "bridge_jpeg" / "meta"
     if (bridge / f"{F.TEXT_TABLE}.npy").exists():
         out["bridge check"] = check_bridge(bridge, encode)
+        if (not sources or "bridge" in sources) and (bridge / "episode_table.parquet").exists():
+            out["bridge"] = extend_bridge(bridge, encode, write)
         print(json.dumps(out), flush=True)
     every = sorted({t for ts in texts.values() for t in ts})       # a text of several stores is encoded once
     t0 = time.time()
-    emb = encode(every)
+    emb = encode(every) if every else np.zeros((0, 768), np.float32)
     if emb.shape != (len(every), 768) or not np.isfinite(emb).all():
         raise SystemExit(f"bad embeddings: {emb.shape} for {len(every)} texts")
     at = {t: k for k, t in enumerate(every)}
@@ -95,7 +115,7 @@ def build(root: Path, sources, encode, write) -> dict:
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data-root", default=None, help="default $OPI_DATA")
-    ap.add_argument("--sources", default=None, help="comma list (default: every packed store)")
+    ap.add_argument("--sources", default=None, help="comma list (default: Bridge and every packed store)")
     ap.add_argument("--weights", default=None, help="SigLIP 2 base: a folder or Hub id (default: stage 0's copy, else the Hub)")
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--report", default=None)

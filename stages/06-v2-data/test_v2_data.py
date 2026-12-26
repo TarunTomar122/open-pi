@@ -672,7 +672,7 @@ def test_robot_mix():
     mix.table = table
     c = mix.cooldown()
     assert abs(c.share["soar"] - 0.04) < 0.005 and mix.share["soar"] > 0.05, c.share
-    assert abs((c.share["droid"] + c.share["droid+reason"]) / c.share["bridge"] - 16.27 / 5.84) < 0.03
+    assert abs((c.share["droid"] + c.share["droid+reason"]) / c.share["bridge"] - 16.53 / 5.84) < 0.03
     assert c.share["droid+reason"] > mix.share["droid+reason"] and c.sets[0] is mix.sets[0]
     assert any("WidowX" in x and "reasoning" in x for x in c.describe())
 
@@ -731,7 +731,7 @@ def test_mix_drift():
         F.check_drift({"main mix": m})
         raise AssertionError("a mix without hydra was let through")
     except SystemExit as e:
-        assert "hydra is missing: its target is 0.48%" in str(e)
+        assert "hydra is missing: its target is 0.49%" in str(e)
     # labels: a source of REASON_MIX without its view, in both phases
     m = mix(every, [n for n in F.REASON_MIX if n != "fractal"])
     m.no_labels = ["fractal"]

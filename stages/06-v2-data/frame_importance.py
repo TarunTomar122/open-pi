@@ -335,7 +335,7 @@ def score_v2_source(name: str, root=None, visual=True, workers=1) -> tuple[Path,
             n = fr.norm_of.get(int(fr.ep[s]))
             A[s:e] = n.action(fr.action[s:e], fr.state[s:e]) if n is not None else fr.action[s:e]
         ep_l.append(fr.ep)
-        row_l.append(fr.frame)
+        row_l.append(fr.stored_row)               # the packed row: the loader now cuts stale opening rows
         a_l.append(A[:, dims])
         g_l.append(A[:, gripper_slots(A.shape[1])])          # every robot uses its gripper slots
         loc_l.append(np.c_[fr.shard, fr.offset, fr.size])
@@ -363,7 +363,7 @@ def score_bridge(data_root=None, visual=True, workers=1) -> tuple[Path, dict]:
     fr = None
     for split in ("train", "val"):
         try:
-            fr = BridgeFrames(split, root=data_root)
+            fr = BridgeFrames(split, root=data_root, wrap_turns=True)
         except (ValueError, FileNotFoundError):
             continue
         A = fr.norm.action(fr.action) if fr.norm is not None else fr.action

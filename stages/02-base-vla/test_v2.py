@@ -4886,6 +4886,58 @@ def test_vit_text_required():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_bridge_v2_switches():
+    """The v2 mix leaves Bridge's listed episodes out, wraps the 2 pi jumps of its yaw and shows the texts without the scene's
+    name, with their own embedding row; BridgeFrames as v1 calls it reads what is stored (episode_faults.py)."""
+    import contextlib
+    import io
+    import types
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path[:0] = [str(smoke_data.V2_DATA)]
+    import episode_faults as E
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from loader import BridgeFrames
+    tmp = Path(tempfile.mkdtemp(prefix="opi-bridge-v2-"))
+    ep = lambda k, text, split="train": dict(episode_index=k, src="bridge_teleop", instruction=text, has_instruction=True, length=12, split=split)
+    TF.bridge_v1_store(tmp, [ep(0, "put knife in pot cardboard fence"), ep(1, "put eggplant in pot or pan"), ep(3, "put the pot down"),
+                             ep(5, "open small4fbox flaps", "val")])
+    p, meta = tmp / "datasets/bridge_jpeg/data/chunk-000.parquet", tmp / "datasets/bridge_jpeg/meta"
+    t = pq.read_table(p)
+    A = t["action"].combine_chunks().flatten().to_numpy().reshape(len(t), 7).copy()
+    A[3, 5] = 2 * np.pi - 0.05
+    pq.write_table(t.set_column(t.column_names.index("action"), "action", pa.FixedSizeListArray.from_arrays(pa.array(A.reshape(-1)), 7)), p)
+    (tmp / "list.csv").write_text("source,episode,split,fault,n_rows,set,detail\nbridge,1,train,wrong_text,12,,\n")
+    texts = ["put knife in pot cardboard fence", "put eggplant in pot or pan", "put the pot down", "open small4fbox flaps"]
+    vec = lambda x: np.random.default_rng(list(x.encode())).normal(0, 1, 768).astype(np.float32)
+    a = types.SimpleNamespace(data_root=str(tmp), video_all=0, reasoning=0, seed=0, smoke=False, vit_head_text=True, vit_text_dropout=0.0)
+    keep = {k: os.environ.get(k) for k in NO_FILTERS}
+    os.environ.update(NO_FILTERS)
+    files, E.FILES = E.FILES, (tmp / "list.csv",)
+    build = lambda split: F.build_mix(split, a, weights={"bridge": 1.0}, root=tmp / "none").sets[0]
+    try:
+        from p7_text import write_table
+        import text_embed
+        write_table(meta, texts, np.stack([vec(x) for x in texts]))
+        _refused(lambda: build("train"), "have no cached embedding", "text_embed.py --sources bridge")
+        (tmp / "datasets" / "v2").mkdir()
+        text_embed.build(tmp, ["bridge"], lambda ts: np.stack([vec(x) for x in ts]), write_table)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            train, val = build("train"), build("val")
+    finally:
+        E.FILES = files
+        for k, v in keep.items():
+            os.environ.pop(k) if v is None else os.environ.update({k: v})
+    assert set(np.unique(train.f.ep).tolist()) == {0, 3} and abs(train.f.action[3, 5] + 0.05) < 1e-5 and train.f.turns_wrapped == 1
+    x = train.get(0)
+    assert x["instruction"] == "put knife in pot" and np.array_equal(x["text_emb"], vec("put knife in pot"))
+    assert val.get(0)["instruction"] == "open small box flaps" and "1 episodes left out for a listed fault (wrong_text 1)" in out.getvalue()
+    v1 = BridgeFrames("train", root=tmp)
+    assert np.array_equal(v1.action, A[:36]) and set(v1.ep.tolist()) == {0, 1, 3} and v1[0]["instruction"] == texts[0] and v1[0]["text_row"] == 0
+
+
 def test_vit_text_every_source():
     """--vit-head-text beyond Bridge: a V2Source gives the embedding of the text it shows, whichever phrasing or
     paraphrase the draw picks; text_embed.py's files are what the loader reads; a store that has instructions and lacks
@@ -6264,7 +6316,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
-         test_video_motion_weight, test_reason_split,
+         test_video_motion_weight, test_reason_split, test_bridge_v2_switches,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
 

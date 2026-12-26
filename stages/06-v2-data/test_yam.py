@@ -423,7 +423,7 @@ def test_wrist():
 
 # ---------- one-arm robots: nothing changes ----------
 DUMP = r'''
-import io, json, os, sys, hashlib
+import csv, io, json, os, sys, hashlib
 from contextlib import redirect_stdout
 from pathlib import Path
 import numpy as np
@@ -491,7 +491,14 @@ with redirect_stdout(buf):
             assert not e.code, e
     for p in sorted(Path(out + ".lists").rglob("*")):
         if p.suffix == ".csv":
-            R["lists/" + p.name] = p.read_text()
+            # Two intended changes (26 Dec): the column spike_rule, and the spike's size where the true turn counts now.
+            # The decision (keep, reasons) and every other column are compared.
+            rows = list(csv.DictReader(p.read_text().splitlines()))
+            for r in rows:
+                r.pop("spike_rule", None)
+                if p.stem in ("droid", "bc_z"):
+                    r.pop("max_spike_sd")
+            R["lists/" + p.name] = json.dumps(rows)
     assert any(k.startswith("lists/") for k in R)
 json.dump(R, open(out, "w"))
 '''

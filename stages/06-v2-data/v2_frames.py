@@ -105,6 +105,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -117,6 +118,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.append(str(HERE.parent / "00-set-the-table" / "data"))
 sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_record
+from convert import MEASURED_TURNS, short_turns  # noqa: E402
+from episode_faults import Faults, weak_label  # noqa: E402
 import fast_record  # noqa: E402
 import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
@@ -152,11 +155,13 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # Trimmed on 25 Dec for 750,000 steps of 256 (V2.md, section 5f): no demonstration source above about 10 passes over its
 # rows, no value-only one above about 12, the large two-arm sets above 1.3. One group-level move, the rest inside groups:
 # WidowX 9.62 -> 6.46 (its 1.27M rows would have come round 15 times), Bimanual 19.23 -> 22.39.
+# taco_play is out since 26 December: the main picture runs about a row late and not by the same amount everywhere, half of its clips
+# repeat rows of another clip, and "switch on" and "switch off" name the same motion. Its 0.33% went to the rest of Franka.
 # armnetbench and armnetbench_fail are one balance domain: scale them together (test_v2.test_armnetbench_balance).
 HUMAN, VALUE_POOL = "Human video", "Value pool"
 MIX_GROUPS = {
-    "Franka": {"droid": 0.1627, "molmoact_household": 0.0155, "fmb": 0.0192, "molmoact_tabletop": 0.006,
-               "hydra": 0.0048, "taco_play": 0.0033},                                           # 21.15
+    "Franka": {"droid": 0.1653, "molmoact_household": 0.0157, "fmb": 0.0195, "molmoact_tabletop": 0.0061,
+               "hydra": 0.0049, "taco_play": 0.0},                                              # 21.15
     "Google": {"fractal": 0.1082, "bc_z": 0.0264},                                              # 13.46
     "WidowX": {"bridge": 0.0584, "bridge_ivy": 0.0062},                                         # 6.46
     "SO-100/101": {"so100_v1": 0.0235, "so100_v2": 0.024, "so100_v3": 0.0649, "armnetbench": 0.003},     # 11.54
@@ -248,6 +253,9 @@ WRIST_BLANK_STD = 5.0
 # Chojins and bensprenger chess games, Tier-1 eye check 23 Dec): their wrist views are ignored at load time.
 WRIST_DENY_SET = re.compile(r"/chess_game_")
 WRIST_DENY_SOURCE = ("taco_play",)     # its wrist camera is 84 x 84, a blur at 256: no wrist view (24 Dec)
+# Sources whose main camera runs late: the picture stored with row r shows the arm where the state and the wrist picture had it a row
+# (0.2 s) before (audit of 26 December 2026). Row r takes the main picture of row r + 1, the last row keeps its own.
+MAIN_LATE = {"hydra": 1}
 ROBOARENA_DONE = HERE / "roboarena_done.csv"      # rollouts called failures whose task was done (V2Frames._deny_done)
 # Other wordings of the Google robot's instructions (Fractal and BC-Z have few, each repeated thousands of
 # times): {"<instruction as stored>": [paraphrases]}, made by paraphrase/paraphrase.py. A training draw takes
@@ -704,8 +712,9 @@ class V2Frames:
                   "(correct the store's meta/info.json)", flush=True)
             self.domain = SOURCES[source].domain
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
+        packed = dict(zip(et["episode"].to_pylist(), et["n_rows"].to_pylist()))
         et = self._drop_mismatched(et, mismatched, split)
-        all_eps = et = self._drop_junk(et, split)
+        all_eps = et = self._listed_faults(self._drop_junk(et, split), packed, split)
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         et = self._deny_done(et, all_eps, split)
         et = self._set_rules(et, split)
@@ -722,6 +731,9 @@ class V2Frames:
                       f"({', '.join(f'{k} {v}' for k, v in sorted(self.label_drops.items()))})", flush=True)
         et = self._calibration(et, split)
         et, self.trims = self._filter_lists(et, split)
+        for e, k in self.stale_start.items():         # pictures from before the scene reset: cut, with or without OPI_V2_TRIM
+            a, b = self.trims.get(e, (0, 0))
+            self.trims[e] = (max(a, k), b)
         if len(et) == 0:
             raise EmptySplit(f"{self.dir}: no {split} episodes")
         eps = et["episode"].to_numpy().tolist()
@@ -800,6 +812,8 @@ class V2Frames:
                     self.wristless_shards.append(k)
                 parts.append(t)
         t = pa.concat_tables(parts).sort_by([("episode", "ascending"), ("row", "ascending")])
+        if source in MAIN_LATE:
+            t = self._later_pictures(t, MAIN_LATE[source])
         shift = np.zeros(len(t), np.int32)
         if self.trims:
             # The idle ends filter_v2.py found: rows before trim_start and the last trim_end rows go,
@@ -821,6 +835,7 @@ class V2Frames:
             seen = np.repeat(self.hand_ok, 7, 1) & self.dim_mask
             self.state = np.where(seen, H.in_head(self.wrist_pose, self.head, H.facing(self.head)), 0).astype(np.float32)
             self.action = self.state                  # targets depend on the chunk's first row: chunk() makes them
+        self.turns_mended = self._mend_turns(split)
         self.shard = t["shard"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
         self.size = t["jpeg_size"].to_numpy()
@@ -832,6 +847,8 @@ class V2Frames:
             deny = [e for e, st in zip(et["episode"].to_pylist(), et["set"].to_pylist()) if WRIST_DENY_SET.search(st or "")]
             if deny:
                 self.wrist_ok &= ~np.isin(self.ep, np.asarray(deny, dtype=self.ep.dtype))[:, None]   # [rows, cameras]
+        if self.no_wrist:                             # a frozen picture, or one of the scene (episode_faults.csv)
+            self.wrist_ok &= ~np.isin(self.ep, np.asarray(sorted(self.no_wrist), dtype=self.ep.dtype))[:, None]
         if source in WRIST_DENY_SOURCE:
             self.wrist_ok[:] = False
         self.wrist_store = ShardStore(wdir) if wdir.is_dir() else None
@@ -980,6 +997,72 @@ class V2Frames:
             et = et.set_column(et.column_names.index(c), et.schema.field(c), pa.array(v, et.schema.field(c).type))
         return et.filter(pa.array(keep, pa.bool_()))
 
+    def _listed_faults(self, et, packed, split):
+        """The episode table (every split) after episode_faults.py's lists, always on: listed episodes leave, listed phrases are taken
+        off (the episode leaves with its last one), and bridge_ivy's unsure or unfinished texts leave. self.no_wrist and
+        self.stale_start hold what __init__ does with the rows; self.fault_drops counts this split by fault. packed: {episode: n_rows} of
+        the whole store, for the check that the lists' numbers mean this packing."""
+        eps = et["episode"].to_pylist()
+        sets = dict(zip(eps, et["set"].to_pylist())) if SOURCES[self.source].kind == "community" and "set" in et.column_names else None
+        f = Faults(self.source, packed, sets)
+        self.no_wrist, self.stale_start, self.fault_drops = f.no_wrist, {}, {}
+        if f.unknown:
+            self.quality_problems.append(f"{self.source}: {f.unknown:,} of the {f.listed:,} episodes in episode_faults.py's lists are not in this "
+                                         "store, or have another length (another packing?): their faults stay in")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
+        why = [f.drop.get(e) for e in eps]
+        if "ivy_confidence" in et.column_names:
+            why = [w or ("weak_label" if weak_label(c, x) else None)
+                   for w, c, x in zip(why, et["ivy_completed"].to_pylist(), et["ivy_confidence"].to_pylist())]
+        texts = et["instructions"].to_pylist()
+        left = [[t for t in ts or [] if t not in f.phrases.get(e, ())] for e, ts in zip(eps, texts)]
+        why = [w or ("bad_phrase" if ts and not g else None) for w, g, ts in zip(why, left, texts)]
+        here = [s == split for s in et["split"].to_pylist()]
+        for w, h in zip(why, here):
+            if w and h:
+                self.fault_drops[w] = self.fault_drops.get(w, 0) + 1
+        self.phrase_drops = sum(h and not w and len(g) < len(ts or []) for h, w, g, ts in zip(here, why, left, texts))
+        self.stale_start = {e: k for e, w in zip(eps, why) if not w and (k := f.stale.get(e))}
+        if self.fault_drops or self.phrase_drops or self.stale_start or self.no_wrist:
+            print(f"{self.source} ({split}): listed faults leave out {sum(self.fault_drops.values()):,} episodes"
+                  + (f" ({', '.join(f'{k} {v:,}' for k, v in sorted(self.fault_drops.items()))})" if self.fault_drops else "")
+                  + (f"; a phrase taken off {self.phrase_drops:,} more" if self.phrase_drops else "")
+                  + f"; in every split {len(self.no_wrist):,} without their wrist view, {len(self.stale_start):,} without their first rows "
+                    "(episode_faults.py)", flush=True)
+        if self.phrase_drops or any(len(g) < len(ts or []) for g, ts in zip(left, texts)):
+            first = [g[0] if g else t for g, t in zip(left, et["instruction"].to_pylist())]
+            for c, v in (("instructions", left), ("instruction", first)):
+                et = et.set_column(et.column_names.index(c), et.schema.field(c), pa.array(v, et.schema.field(c).type))
+        return et.filter(pa.array([w is None for w in why], pa.bool_())) if any(why) else et
+
+    @staticmethod
+    def _later_pictures(t, late: int):
+        """The rows (sorted, whole episodes) with the main picture of `late` rows later in the episode, its last row's at the end. State,
+        action and wrist picture stay."""
+        ep = t["episode"].to_numpy()
+        last = np.r_[np.flatnonzero(ep[1:] != ep[:-1]), len(ep) - 1]
+        at = np.minimum(np.arange(len(ep)) + late, last[np.searchsorted(last, np.arange(len(ep)))])
+        for c in ("jpeg_offset", "jpeg_size"):
+            t = t.set_column(t.column_names.index(c), t.schema.field(c), t[c].take(pa.array(at)))
+        return t
+
+    def _mend_turns(self, split) -> int:
+        """Arm deltas whose roll, pitch and yaw are far larger than the turn they stand for: written small (convert.short_turns) on the
+        embodiments whose action is a measured pose change; on WidowX the plain 2 pi jumps. Wins and failures alike. Returns the rows."""
+        emb = self.info["embodiment"]
+        if emb not in (*MEASURED_TURNS, "widowx_bridge") or self.video_only or not len(self.action):
+            return 0
+        was = self.action[:, 3:6]
+        if emb == "widowx_bridge":
+            new = np.where(np.abs(was) > np.pi, wrap(was), was)
+        else:
+            new = short_turns(self.state[:, 3:6], was)
+        n = int((new != was).any(1).sum())
+        if n:
+            self.action[:, 3:6] = new
+            print(f"{self.source} ({split}): {n:,} rows with a false turn in their arm action mended (convert.short_turns)", flush=True)
+        return n
+
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
         docs/pilots/2026-12-24-ivy-labels.md): they would teach V that a finished task is a failure, so they
@@ -1089,12 +1172,16 @@ class V2Frames:
             return et.filter(pa.array(keep, pa.bool_())), {}
         if not self.opts.filter_dir:
             return et, {}
-        from filter_v2 import read_lists
+        from filter_v2 import old_spike_rule, read_lists
         lists = read_lists(self.opts.filter_dir, self.source)
         if lists is None:
             self.quality_problems.append(f"{self.source}: no filter list in {self.opts.filter_dir} (run filter_v2.py)")
             print(f"{self.source}: WARNING no filter list in {self.opts.filter_dir}; every episode kept", flush=True)
             return et, {}
+        if self.info["embodiment"] in MEASURED_TURNS and not self.value_only and old_spike_rule(self.opts.filter_dir, self.source):
+            self.quality_problems.append(f"{self.source}: its filter list is from before 26 December, when a small turn near pitch +-90 counted as a "
+                                         "spike (1,369 good DROID episodes lost): run filter_v2.py again")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
         ign = self.opts.filter_ignore
         keep = []
         self.template_recovered = 0
@@ -2588,6 +2675,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        import episode_faults
         import junk_text
         from common import Paths
         from loader import BridgeFrames
@@ -2596,11 +2684,16 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         path = getattr(args, "reasoning_parquet", None)
         bad = _reason_ends().mismatched(path) if path else {}
         open_end = _reason_ends().unfinished(path) if path else set()
-        no_task = junk_text.bridge_junk(Paths(getattr(args, "data_root", None)).store_meta / "episode_table.parquet", split)
+        table = Paths(getattr(args, "data_root", None)).store_meta / "episode_table.parquet"
+        no_task = junk_text.bridge_junk(table, split)
+        faulty, texts = episode_faults.bridge(table, split)      # copies, wrong texts; the scenes' names out of the texts
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
                               future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip, action_clip=action_clip,
-                              without={*bad, *no_task})
+                              without={*bad, *no_task, *faulty}, wrap_turns=True, texts=texts)
+        if faulty or texts:
+            print(f"bridge ({split}): {len(faulty):,} episodes left out for a listed fault ({', '.join(f'{k} {v:,}' for k, v in sorted(Counter(faulty.values()).items()))}); "
+                  f"{len(texts)} texts lose their scene's name; {frames.turns_wrapped:,} rows with a 2 pi jump wrapped (episode_faults.py)", flush=True)
         if bad or no_task:
             print(mismatched_line("bridge", split, *frames.left_out)
                   + (f" or is not a task ({len(no_task):,}, {len(no_task.keys() - bad.keys()):,} of them only for that: junk_text.csv)" if no_task else ""), flush=True)
@@ -2900,8 +2993,11 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
             pools.setdefault((name, str(tag)) if by == "source" else str(tag), []).append((w.get(name, 0.0) or 1e-6, fr.chunk, rows, fr.sample_dim_mask(int(rows[0])), fr.fast_steps))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        from common import Paths
+        from episode_faults import bridge as bridge_faults
         from loader import BridgeFrames, delta_chunk
-        bf = BridgeFrames(split, root=data_root, action_clip=action_clip)
+        bf = BridgeFrames(split, root=data_root, action_clip=action_clip, wrap_turns=True,
+                          without=bridge_faults(Paths(data_root).store_meta / "episode_table.parquet", split)[0])
 
         def bridge_chunk(i, bf=bf):
             s, L, j = int(bf.row_start[i]), int(bf.row_len[i]), int(bf.frame[i])
