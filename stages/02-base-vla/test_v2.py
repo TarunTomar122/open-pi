@@ -1973,7 +1973,8 @@ def test_source_checks():
     mean = lambda x: float(x[0].sum() / x[1].sum())
     got = run(b)
     names = {"moving_true", "moving_noise", "moving_swapped", "moving_target_swapped", "moving_target_noise",
-             "mae_clean_real", "mae_clean_swapped", "mae_clean_hidden"}
+             "mae_clean_real", "mae_clean_swapped", "mae_clean_hidden", "video"}
+    assert torch.equal(torch.stack(got.pop("moving_true_acts")), torch.stack(got["moving_true"]))      # every sample has actions
     assert set(got) == names and all((x[1] > 0).all() and torch.isfinite(x[0]).all() for x in got.values())
     assert len({round(mean(x), 7) for x in got.values()}) == len(names), {k: mean(x) for k, x in got.items()}
     assert (got["moving_true"][1] >= 0.2 * 2 * V.N_PER_FRAME).all() and (got["mae_clean_real"][1] == V.CHUNK).all()

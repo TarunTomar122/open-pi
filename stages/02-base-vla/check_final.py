@@ -106,7 +106,7 @@ def check(final: Path, sharded: Path | None = None, against: dict | None = None,
             own = m.state_dict()
             wrong += [f"{part}/{n}: the model holds something else after loading" for n, t in parts[part].items() if not torch.equal(own[n], t.to(own[n].dtype))]
         if "ema" in parts:
-            # --ema serves what the EMA lacks raw, without a word (vla.apply_ema): only the frozen word table may be missing
+            # each by name (vla.apply_ema refuses the first ones): only the frozen word table may be missing
             wrong += [f"ema/{n}: missing, though it trains" for n, p in m.named_parameters() if n not in parts["ema"] and p is not m.lm.word_table]
         rep["checks"].append("loads into the model of its settings")
     return dict(rep, problems=wrong, seconds=round(time.time() - t0, 1), digests={k: f["digest"] for k, f in seen.items()})

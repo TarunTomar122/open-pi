@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -70,7 +71,8 @@ def compare(a: Path, b: Path, workers: int = 8) -> dict:
     ranks = sorted(p.name for p in a.glob("rank*.pt"))
     if not ranks or ranks != sorted(p.name for p in b.glob("rank*.pt")):
         return dict(same=False, why="not the same files")
-    with ProcessPoolExecutor(min(workers, len(ranks))) as pool:
+    # spawn: Linux would fork, and a fork of a process whose torch threads have run can wait for ever (test_multigpu.py)
+    with ProcessPoolExecutor(min(workers, len(ranks)), mp_context=multiprocessing.get_context("spawn")) as pool:
         files = list(pool.map(compare_file, [(str(a / n), str(b / n)) for n in ranks]))
     parts = {}
     for f in files:

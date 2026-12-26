@@ -1647,14 +1647,52 @@ def load_weights(vla, state_dict) -> list:
     return filled
 
 
-def apply_ema(vla, ema: dict) -> int:
-    """Put the evaluation EMA weights that train.py --eval-ema saves in final.pt ("ema": parameter
-    name -> tensor) into the model, in place of the raw weights. Every name must be one of the
-    model's; the rest (the word table, buffers) stay as loaded. Returns the number of tensors."""
+def read_checkpoint(path) -> dict:
+    """One whole checkpoint file: final.pt, ckpt/latest.pt or weights/step<N>.pt. The sharded checkpoint of a run on several
+    GPUs (ckpt/sharded: a folder of one file per GPU, or one of those files) holds only pieces, and is refused by name."""
+    p = Path(path)
+    if p.is_dir() or (p.name.startswith("rank") and p.parent.name.startswith("sharded")):
+        raise SystemExit(f"{path} is the sharded checkpoint of a run on several GPUs, which only a resume can read: every file holds one "
+                         "GPU's piece. Give a weights/step<N>.pt (train.py --weights-every) or the final.pt of that run")
+    return torch.load(p, map_location="cpu", weights_only=False, mmap=True)
+
+
+def ema_weights(ck: dict, what="this checkpoint") -> tuple[dict, dict]:
+    """(name -> tensor, info) of the evaluation EMA that train.py --eval-ema keeps. The one place that says where it is:
+      ckpt/latest.pt                  "eval_ema": its "shadow", beside decay, every and updates
+      final.pt and weights/step<N>.pt "ema", always with "ema_info"
+    An "ema" without "ema_info" is the self-flow teacher of a video run (--ema-decay), under the same parameter names: it
+    would load without a word and is another model, so it is never used and the checkpoint is refused."""
+    kept = ck.get("eval_ema")
+    if isinstance(kept, dict) and kept.get("shadow"):
+        return kept["shadow"], {k: v for k, v in kept.items() if k != "shadow"}
+    if ck.get("ema") and ck.get("ema_info"):
+        return ck["ema"], dict(ck["ema_info"])
+    raise SystemExit(f"{what} holds no evaluation EMA, which train.py --eval-ema writes"
+                     + (". Its \"ema\" is the self-flow teacher that training resumes with, not weights to evaluate" if ck.get("ema") else ""))
+
+
+def has_eval_ema(ck: dict) -> bool:
+    """Whether ema_weights finds one."""
+    try:
+        return bool(ema_weights(ck))
+    except SystemExit:
+        return False
+
+
+def apply_ema(vla, ema: dict, filled=()) -> int:
+    """Put the evaluation EMA (ema_weights: parameter name -> tensor) into the model, in place of the raw weights. Every
+    name must be one of the model's, and every weight that trains must be there: what is missing would stay raw, and the
+    model would be neither the one nor the other. Two kinds may be missing: the word table, which never trains, and `filled`
+    (what load_weights filled in, because the checkpoint is older than those parts). Returns the number of tensors."""
     own = vla.state_dict()
     unknown = [k for k in ema if k not in own]
     if unknown:
         raise ValueError(f"EMA weights the model does not have: {unknown[:5]}")
+    table = getattr(getattr(vla, "lm", None), "word_table", None)
+    missing = [n for n, q in vla.named_parameters() if q is not table and n not in ema and n not in set(filled)]
+    if missing:
+        raise ValueError(f"the EMA lacks {len(missing)} of the model's trained weights: {missing[:5]}")
     vla.load_state_dict({**own, **{k: v.to(own[k].dtype) for k, v in ema.items()}}, strict=True)
     return len(ema)
 

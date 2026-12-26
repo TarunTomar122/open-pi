@@ -2246,7 +2246,7 @@ def train(a, dist):
             v2_source_loader = DataLoader(W.V2Samples(vsrc, prompter, v2s, train=False), collate_fn=W.collate, num_workers=workers,
                                           batch_sampler=share.mine(W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4)),
                                           worker_init_fn=stay_through_a_stop)
-        v2_val_raws = [W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
+        v2_val_raws = [r for r in (W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]) if W.shown_right(r)]
         if a.wrist:
             # the view checks (v2.view_report): the copycat samples plus up to 32 held-out samples with a
             # wrist view, the first ones found among the validation draws, at least 8 of them with two (a two-arm robot)
@@ -2258,7 +2258,7 @@ def train(a, dist):
                     break
                 if int(i) not in picked:
                     r_ = W.read_sample(vsrc, int(i), seed=a.seed)[1]
-                    if r_.get("has_wrist") and (len(wr) < 32 or len(W.wrist_views(r_)) == 2):
+                    if r_.get("has_wrist") and W.shown_right(r_) and (len(wr) < 32 or len(W.wrist_views(r_)) == 2):
                         wr.append(r_)
             v2_view_raws = [r for r in v2_val_raws if not r.get("has_wrist")] + wr
             print(f"wrist camera: on, dropout {a.wrist_dropout:g} in training; view checks on {len(v2_view_raws)} held-out "
@@ -2494,7 +2494,7 @@ def train(a, dist):
         row = {}
         tv = validate_text(vla, held_batches(), device, amp, share)
         row["val"] = {"text": round(tv["text"], 5)}
-        detail = dict(text_acc=round(tv["text_acc"], 4), text_seconds=round(time.time() - t0, 1))
+        detail = dict(weights="raw", text_acc=round(tv["text_acc"], 4), text_seconds=round(time.time() - t0, 1))
         t1 = time.time()
         if v2t is not None:
             import v2 as W
@@ -2509,6 +2509,8 @@ def train(a, dist):
                   + (f" | views {res['views']}" if "views" in res else ""), flush=True)
             for name, ps in [*res["per_source"].items(), *((f"robot {n}", x) for n, x in res["per_robot"].items())]:
                 print(f"[val {at}] v2 {name}: " + " | ".join(f"{k} {v}" for k, v in ps.items() if v is not None), flush=True)
+            for line in W.value_lines(res):
+                print(f"[val {at}] {line}", flush=True)
             if fixed_loaders and (at == a.steps or not a.val_every or (at % a.val_every == 0 and at // a.val_every % a.val_fixed_every == 0)):
                 import fixed_val as FV
                 t2 = time.time()
@@ -2518,6 +2520,8 @@ def train(a, dist):
                     for sub, x in (ps.items() if name in ("source", "domain") else [("", ps)]):
                         print(f"[fixed {at}] {name} {sub}".rstrip() + ": " + " | ".join(
                             f"{k} {v}" for k, v in x.items() if v is not None and not isinstance(v, dict)), flush=True)
+                for line in W.value_lines(FV.domain_numbers(detail["fixed"])):
+                    print(f"[fixed {at}] {line}", flush=True)
             if venc is not None:      # after the fixed frames, which are encoded too
                 venc.frames, venc.seconds = spent
         elif a.stage == "2b":

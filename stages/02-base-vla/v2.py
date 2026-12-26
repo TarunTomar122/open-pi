@@ -637,6 +637,14 @@ def is_demonstration(raw: dict) -> bool:
     return v is None or (bool(v.get("success", True)) and bool(v.get("bc", True)) and not v.get("wrong_instruction"))
 
 
+def shown_right(raw: dict) -> bool:
+    """A sample whose recorded actions show how the task is done, so a prediction may be measured against them (copycat_report,
+    view_report): it has actions, and it is a finished, successful demonstration. Not human video, a failure, a sample of a
+    value-only source, a wrong-instruction negative, or an episode that ends before its task is done (`completed`)."""
+    return (bool(np.asarray(raw["action_mask"]).any()) and is_demonstration(raw) and not (raw.get("value") or {}).get("value_only")
+            and bool(raw.get("completed", True)))
+
+
 def drop_instruction(raw: dict) -> dict:
     """Instruction dropout (V2.md, section 5d; --instruction-dropout): the same sample with an empty
     instruction ("Task: \n"), for language classifier-free guidance at run time. It keeps its policy
@@ -1522,6 +1530,7 @@ class BridgeV2Source:
                    future_seconds=np.array(getattr(f, "future", (5, 10)), np.float32) / float(self.fps),
                    # the points in the text follow the picture's random crop
                    reason=crop_reason(reason_at(self.reason.get(ep), j), self.augment, i if draw is None else draw, h, w),
+                   completed=self._success(ep) and ep not in self.unrated,       # shown_right; training does not read it
                    value=None if ep in self.unrated else
                          dict(episode=f"bridge/{ep}", frame=j, ep_len=L, success=self._success(ep),
                               key=f"widowx/{self.source if ep not in self.outcomes else 'practice'}",
@@ -2427,6 +2436,12 @@ _BOX = re.compile(r"^\[([x ])\] (.*)$", re.M)
 _FIELD = re.compile(r".*?</(?:effort|think|subtask|memory|motion)>\n?|.+$", re.S)
 
 
+def cut_text(text) -> bool:
+    """Did the text the model wrote (act, act_plan) stop before its closing tag? decode ends it there, so a text without it ran
+    into the token cap or ended itself early, and the actions read half a thought."""
+    return bool(text) and not text.rstrip().endswith(("</motion>", "</subtask>"))
+
+
 class Reasoner:
     """The reasoning state of one episode at run time (sim_server.py --reasoning on), on P13's
     cadence (reason_format: a task-level step every TASK_EVERY frames, motion steps in between):
@@ -2679,12 +2694,18 @@ def probe_r2(x, y, dm, ridge=1.0):
     return float(1 - ss_res / ss_tot.clamp(min=1e-9))
 
 
-def value_diagnostics(v, frame, ep_len, success, fps=None):
+POOLED_AUROC = "auroc_mid_mixed_sources_deprecated"
+
+
+def value_diagnostics(v, frame, ep_len, success, fps=None, group=None):
     """architecture.md, section 9.7, check 4: on successes, the rank correlation of V with minus the
     time to go; the area under the ROC curve for success against failure from V half-way through
     (40 to 60% of the episode); and the share of V's spread on successes that the step number alone
     explains (R^2 of a line in the step). Times are in seconds when fps is given, so robots at
-    different frame rates rank together."""
+    different frame rates rank together.
+    group: each sample's source (domain and key). auroc_mid is the AUROC of one source alone. Over several, wins and failures
+    come from different places (every ordinary demonstration is a win), and a V that only knows the source scores 0.97: that
+    number is kept under POOLED_AUROC, to go on with old logs, and is no score. Read <domain>_auroc (anti_cheat_diagnostics)."""
     fps = np.ones(len(v)) if fps is None else fps
     v, frame, ep_len, success, fps = (np.asarray(x, np.float64) for x in (v, frame, ep_len, success, fps))
     success = success.astype(bool)
@@ -2701,7 +2722,8 @@ def value_diagnostics(v, frame, ep_len, success, fps=None):
     mid = (frame / np.maximum(ep_len - 1, 1) >= 0.4) & (frame / np.maximum(ep_len - 1, 1) <= 0.6)
     pos, neg = v[mid & success], v[mid & ~success]
     if len(pos) and len(neg):
-        out["auroc_mid"] = float(((pos[:, None] > neg[None]).mean() + 0.5 * (pos[:, None] == neg[None]).mean()))
+        one = group is None or len({g for g, m in zip(group, mid) if m}) == 1
+        out["auroc_mid" if one else POOLED_AUROC] = float((pos[:, None] > neg[None]).mean() + 0.5 * (pos[:, None] == neg[None]).mean())
     return out
 
 
@@ -2726,6 +2748,69 @@ def auroc(pos, neg):
     return float((r[: len(pos)].sum() - len(pos) * (len(pos) - 1) / 2) / (len(pos) * len(neg)))
 
 
+RESAMPLES, Z95 = 2000, 1.96
+
+
+def auroc_range(v, success, key, episode, draws=RESAMPLES, seed=0) -> dict | None:
+    """V's AUROC for wins against failures, each win compared with the failures of its own source key only, and how far it can be
+    trusted: dict(auroc, lo, hi, won, failed), the last two in episodes. None when no key has both outcomes.
+    The frames of one episode are not independent, so the 95% range redraws whole episodes, wins and failures apart, inside each
+    key (percentiles of `draws` fixed draws). When every pair is ranked right (or wrong) every draw says the same: the open end is
+    then Wilson's, for as many trials as the rarer outcome has episodes. No range (None) with fewer than 2 episodes of an outcome."""
+    v, success, episode = np.asarray(v, np.float64), np.asarray(success, bool), np.asarray(episode)
+    key = np.asarray(key, object)
+    parts, won, failed = [], 0, 0
+    for k in sorted(set(key.tolist()), key=str):
+        side = []
+        for ok in (True, False):
+            at = np.flatnonzero((key == k) & (success == ok))
+            at = at[np.argsort(episode[at], kind="stable")]
+            first = np.flatnonzero(np.r_[True, episode[at][1:] != episode[at][:-1]]) if len(at) else at
+            side.append((v[at], first))
+        (p, ip), (n, jn) = side
+        if not len(p) or not len(n):
+            continue
+        beats = (p[:, None] > n[None]) + 0.5 * (p[:, None] == n[None])
+        parts.append((np.add.reduceat(np.add.reduceat(beats, ip, 0), jn, 1), np.diff(np.r_[ip, len(p)]), np.diff(np.r_[jn, len(n)])))
+        won, failed = won + len(ip), failed + len(jn)
+    if not parts:
+        return None
+    a = float(sum(u.sum() for u, _, _ in parts) / sum(p.sum() * n.sum() for _, p, n in parts))
+    out, few = dict(auroc=a, lo=None, hi=None, won=won, failed=failed), min(won, failed)
+    if few < 2:
+        return out
+    rng, top, low = np.random.default_rng(seed), np.zeros(draws), np.zeros(draws)
+    for u, p, n in parts:
+        wp, wn = (rng.multinomial(len(x), np.full(len(x), 1 / len(x)), draws).astype(np.float64) for x in (p, n))
+        top += ((wp @ u) * wn).sum(1)
+        low += (wp @ p) * (wn @ n)
+    lo, hi = np.percentile(top / low, (2.5, 97.5))
+    share = few / (few + Z95 ** 2)
+    out.update(lo=float(min(lo, share) if a == 1 else lo), hi=float(max(hi, 1 - share) if a == 0 else hi))
+    return out
+
+
+def mean_range(rows) -> dict | None:
+    """The mean of independent AUROCs and its 95% range from theirs (each end by adding the squares of the distances):
+    rows of dict(auroc, lo, hi). None for fewer than two."""
+    rows = list(rows)
+    if len(rows) < 2:
+        return None
+    m, lo, hi = float(np.mean([r["auroc"] for r in rows])), None, None
+    if all(r.get("lo") is not None for r in rows):
+        far = lambda end: float(np.sqrt(sum((r[end] - r["auroc"]) ** 2 for r in rows))) / len(rows)
+        lo, hi = max(0.0, m - far("lo")), min(1.0, m + far("hi"))
+    return dict(auroc=m, lo=lo, hi=hi, domains=len(rows))
+
+
+def paired_mean(numbers: dict, pre="value_") -> dict:
+    """The mean AUROC over the paired domains (PAIRED_DOMAINS) named in `numbers` (anti_cheat_diagnostics' names after `pre`), as
+    <pre>paired_auroc with _lo, _hi and _domains; {} with fewer than two."""
+    m = mean_range({e: numbers.get(f"{pre}{d}_auroc" + (f"_{e}" if e != "auroc" else "")) for e in ("auroc", "lo", "hi")}
+                   for d in PAIRED_DOMAINS if f"{pre}{d}_auroc" in numbers)
+    return {} if m is None else {f"{pre}paired_auroc" + (f"_{e}" if e != "auroc" else ""): x for e, x in m.items() if x is not None}
+
+
 def spearman(a, b):
     a, b = _ranks(a), _ranks(b)
     if a.std() < 1e-12 or b.std() < 1e-12:
@@ -2736,8 +2821,11 @@ def spearman(a, b):
 def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode, t0=1.0):
     """Checks that V learned success and not a shortcut (V2.md, section 5b), on held-out value samples
     without negatives:
-      <d>_auroc, <d>_auroc_mid   V separating successes from failures within domain d (real, sim, PAIRED_DOMAINS), on
-                                 every frame and half-way through (40 to 60%); target above 0.8 in both
+      <d>_auroc, <d>_auroc_mid   V separating successes from failures within domain d (real, sim, PAIRED_DOMAINS), a win
+                                 against the failures of its own source key only (auroc_range), on every frame and half-way
+                                 through (40 to 60%); each with its 95% range over whole episodes, _lo and _hi
+      <d>_episodes_won, _failed  how many episodes those rest on: with 7 + 7 the range is about 0.4 wide
+      paired_auroc, _lo, _hi     the mean over the paired domains, the number to judge V by (V2.md, section 5)
       auroc_<key>                the same within one source key that has both outcomes (DROID's
                                  successes against DROID's failures: same robot, same cameras)
       <d>_v_t0, gap_t0           mean V in the first t0 seconds per domain, and real minus sim; on
@@ -2745,7 +2833,7 @@ def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode,
                                  episode says nothing about its outcome
       <d>_monotonic              Spearman of V with the time on successful episodes (pooled), and
       <d>_monotonic_episode      the mean of the per-episode Spearman over episodes with 3+ samples
-      <d>_n, <d>_fail_share      sample counts"""
+      <d>_n, <d>_fail_share      frames, not episodes"""
     v, frame, ep_len, fps = (np.asarray(x, np.float64) for x in (v, frame, ep_len, fps))
     success = np.asarray(success, bool)
     domain, key, episode = np.asarray(domain, object), np.asarray(key, object), np.asarray(episode)
@@ -2759,10 +2847,13 @@ def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode,
             continue
         out[f"{d}_n"] = int(m.sum())
         out[f"{d}_fail_share"] = round(float((~success[m]).mean()), 4)
-        if (m & success).any() and (m & ~success).any():
-            out[f"{d}_auroc"] = auroc(v[m & success], v[m & ~success])
-            if (m & mid & success).any() and (m & mid & ~success).any():
-                out[f"{d}_auroc_mid"] = auroc(v[m & mid & success], v[m & mid & ~success])
+        for name, at in ((f"{d}_auroc", m), (f"{d}_auroc_mid", m & mid)):
+            r = auroc_range(v[at], success[at], key[at], episode[at])
+            if r is not None:
+                out[name] = r["auroc"]
+                out.update({f"{name}_{e}": r[e] for e in ("lo", "hi") if r[e] is not None})
+                if at is m:
+                    out.update({f"{d}_episodes_won": r["won"], f"{d}_episodes_failed": r["failed"]})
         early = m & (t < t0)
         if early.any():
             out[f"{d}_v_t0"] = float(v[early].mean())
@@ -2787,6 +2878,34 @@ def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode,
         m = key == k
         if (m & success).any() and (m & ~success).any() and len(np.unique(domain[m])) == 1:
             out[f"auroc_{str(k).replace('/', '_')}"] = auroc(v[m & success], v[m & ~success])
+    out.update(paired_mean(out, ""))
+    return out
+
+
+BY_POLICY_NAME = (0.64, 0.80)      # the AUROC in three of the paired sets from the name of the policy that drove, with no picture (V2.md, 5b)
+
+
+def value_lines(numbers: dict) -> list[str]:
+    """validate()'s value checks in words, the ones V is judged by first: wins against failures inside each domain, with the 95%
+    range and the episodes behind it. numbers: validate()'s, or those of several fixed domains in one dict."""
+    x, f = {k.removeprefix("value_"): v for k, v in numbers.items() if k.startswith("value_")}, lambda v: f"{v:.3f}"
+    span = lambda k: f"{f(x[k])} ({f(x[k + '_lo'])} to {f(x[k + '_hi'])})" if k + "_lo" in x else f"{f(x[k])} (too few episodes for a range)"
+    out = []
+    for d in ("real", "sim") + PAIRED_DOMAINS:
+        if f"{d}_n" not in x:
+            continue
+        if f"{d}_auroc" not in x:
+            what = {0.0: "wins only", 1.0: "failures only"}.get(x[f"{d}_fail_share"], "no source with both outcomes")
+            out.append(f"value {d}: no AUROC, {what} (n {x[f'{d}_n']} frames)")
+            continue
+        out.append(f"value {d}: wins against failures AUROC {span(f'{d}_auroc')}" + (f", half-way {span(f'{d}_auroc_mid')}" if f"{d}_auroc_mid" in x else "")
+                   + f" | n {x[f'{d}_n']} frames of {x[f'{d}_episodes_won']} won and {x[f'{d}_episodes_failed']} failed episodes")
+    if "paired_auroc" in x:
+        out.append(f"value, mean of the {x['paired_auroc_domains']} paired domains: AUROC {span('paired_auroc')}. Chance is 0.5, and knowing "
+                   f"only which policy drove gives {BY_POLICY_NAME[0]:.2f} to {BY_POLICY_NAME[1]:.2f}: the lower end has to be above that")
+    if POOLED_AUROC in x:
+        out.append(f"value {POOLED_AUROC} {f(x[POOLED_AUROC])} is no score: it compares wins and failures of different sources, which "
+                   "the source alone tells apart")
     return out
 
 
@@ -2922,7 +3041,9 @@ def source_checks(vla, b, gen, steps=10) -> dict:
     noise. With the sample's true actions (true), pure noise at noise time 1 (noise) or the true actions of another
     sample of its robot (swapped) to read; and the prediction made with the true actions held against other targets:
     that other sample's frames (target_swapped) or noise (target_noise). true below swapped: the actions are used;
-    true below target_swapped: the prediction is of this scene.
+    true below target_swapped: the prediction is of this scene. moving_true_acts: true over the samples with actions alone,
+    the ones noise and swapped are measured on; compare those three where a robot tag has samples without actions (hands).
+    video: the held-out video loss as v1 logged it, at drawn noise times and with the actions as noisy as the policy's.
     mae_clean_*: the mean absolute error of the sampled actions (normalised units, valid steps) with the current
     frame's own clean latent (real), that of another sample of its robot (swapped) or none (hidden)."""
     b = encode_video(b, vla.latent_encoder, (vla.video.lat_mean, vla.video.lat_std)) if vla.latent_encoder is not None else b
@@ -2953,7 +3074,8 @@ def source_checks(vla, b, gen, steps=10) -> dict:
             pred = vla.video.video_out(vla.video_target_rows(extra["video_h"], vd)).float()
             err = lambda x0: ((pred - V.patchify(vd["noise"] - x0)).pow(2).mean(-1) * w).sum(1)
             if name == "true":
-                out.update(moving_true=(f(err(vd["x"])), f(w.sum(1))), moving_target_swapped=(f(err(vd["x"][q])), f(w.sum(1))),
+                out.update(moving_true=(f(err(vd["x"])), f(w.sum(1))), moving_true_acts=(f(err(vd["x"]) * acts), f(w.sum(1) * acts)),
+                           moving_target_swapped=(f(err(vd["x"][q])), f(w.sum(1))),
                            moving_target_noise=(f(err(other)), f(w.sum(1))))
             else:                                     # human video without actions has none to swap
                 out["moving_" + name] = f(err(vd["x"]) * acts), f(w.sum(1) * acts)
@@ -2969,6 +3091,13 @@ def source_checks(vla, b, gen, steps=10) -> dict:
                              ("hidden", dict(b, has_clean=torch.zeros_like(vla.clean_ok(b))))):
                 x = V.S1.sample_actions(V._Velocity(vla, bb), ctx, nz, steps=steps).float()
                 out["mae_clean_" + name] = f((V.dim_mean((x - b["actions"]).abs(), b) * m).sum(1)), f(m.sum(1))
+
+    if bool(b["has_video"].any()):                    # drawn last, so the numbers above keep their draws
+        noise, tau = vla.flow_noise(b["actions"], gen)
+        vd, t = vla.video_draws(b, gen), tau[:, None, None]
+        _, extra = vla.expert(ctx, V.mask_dims(t * noise + (1 - t) * b["actions"], b), tau, b["state"], b["act_pos"], vla.lm.rope,
+                              video=vla.video_inputs(b, vd, tau), act_keys=b.get("action_valid"))
+        out["video"] = tuple(map(f, vla.video_loss(extra, vd, tau)["video_rows"]))
     return out
 
 
@@ -2994,6 +3123,9 @@ def source_report(vla, loader, device, amp, steps=10, share=None) -> tuple[dict,
                   for nm, t in sorted(tot.items())} for tot in per)
 
 
+ACC_WITHIN = (0.05, 0.1, 0.2, 0.3, 0.5)      # train.ACC_THRESHOLDS
+
+
 @torch.no_grad()
 def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None,
              source_loader=None, value_only=False, one_lm_pass=False, share=None):
@@ -3004,7 +3136,9 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     name, else the robot tag), with its sample count; its flow uses its own noise draws. chunk_rel is
     chunk_mse over zero_action_mse (1: no better than not moving). per_robot: the same by robot tag. With the
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
-    off and swapped, and the instruction swapped. source_loader (a run with video): source_report's numbers join
+    off and swapped, and the instruction swapped. Both take the samples whose actions show the task done (shown_right) and leave
+    the rest out. action_accuracy: the share of the valid steps with every number of the robot within t of the truth, for each t
+    of ACC_WITHIN (v1's action_accuracy). source_loader (a run with video): source_report's numbers join
     per_source and per_robot. value_only: the value terms alone, no policy pass
     (fixed_val.py's domains). The policy's terms, the sampled chunks and the split by source read one LM pass.
     one_lm_pass (train.py --pack): the value expert reads it too (value_pass, kv), the same numbers up to rounding;
@@ -3014,10 +3148,9 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     The value expert's slow copy is never read here."""
     share = share or B.Share()
     vla.eval()
-    acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
-    raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
+    raws, view_raws = [r for r in raws if shown_right(r)], None if view_raws is None else [r for r in view_raws if shown_right(r)]
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
-               mse=0.0, base=0.0, n=0.0)
+               mse=0.0, base=0.0, n=0.0, **{f"within {t}": 0.0 for t in ACC_WITHIN})
     per: dict[tuple, dict] = {}                     # (source, robot tag) -> sums
     vs, fr, ln, ok, hz, dm, ky, ep = lists = [], [], [], [], [], [], [], []
 
@@ -3059,6 +3192,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                           reason=float(o["reason_sum"]), reason_n=o["reason_n"], reason_ok=o["reason_correct"],
                           mse=float((V.dim_mean((pred - true) ** 2, b) * m).sum()), base=float((V.dim_mean(true ** 2, b) * m).sum()),
                           n=float(m.sum()))
+        far = (pred - true).abs() * (b["action_dim_mask"][:, None] if b.get("action_dim_mask") is not None else 1)
+        got["acc"].update({f"within {t}": float(((far < t).all(-1) * m).sum()) for t in ACC_WITHIN})
         rows = dict(mse=(V.dim_mean((pred - true) ** 2, b) * m).sum(1), base=(V.dim_mean(true ** 2, b) * m).sum(1),
                     n=m.sum(1), fast=ps[0], fast_n=ps[1], flow=ps[2], flow_n=ps[3])
         rows = {k: x.tolist() for k, x in rows.items()}
@@ -3077,6 +3212,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
             whole += x
     out = dict(flow=acc["flow"] / max(acc["flow_n"], 1), fast=acc["fast"] / max(acc["fast_n"], 1),
                chunk_mse=acc["mse"] / max(acc["n"], 1), zero_action_mse=acc["base"] / max(acc["n"], 1))
+    if acc["n"]:
+        out["action_accuracy"] = {str(t): round(acc[f"within {t}"] / acc["n"], 4) for t in ACC_WITHIN}
     r5 = lambda a, n: round(a / n, 5) if n else None
     def split(part):                                 # part 0: by source, 1: by robot
         tot: dict[str, dict] = {}
@@ -3097,7 +3234,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
         out.update(reason=acc["reason"] / acc["reason_n"], reason_acc=acc["reason_ok"] / acc["reason_n"])
     if acc["value_n"]:
         out["value"] = acc["value"] / acc["value_n"]
-        out.update({f"value_{k}": round(v, 4) for k, v in value_diagnostics(vs, fr, ln, ok, hz).items()})
+        out.update({f"value_{k}": round(v, 4) for k, v in value_diagnostics(vs, fr, ln, ok, hz, list(zip(dm, ky))).items()})
         if s.get("value_diagnostics_domains", True) and dm:
             ac = anti_cheat_diagnostics(vs, fr, ln, ok, hz, dm, ky, ep)
             out.update({f"value_{k}": (round(v, 4) if isinstance(v, float) else v) for k, v in ac.items()

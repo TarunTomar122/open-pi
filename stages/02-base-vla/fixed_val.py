@@ -6,6 +6,7 @@ The sets, all from the validation split of the v2 loader's mix (v2_frames.V2Mix)
   domain   at least 500 frames of every value domain (real, sim, the paired ones), half wins and half failures where the
            domain has both, 4 frames an episode before any gets more: V's checks (v2.anti_cheat_diagnostics)
   turn     up to 512 chunks in which the wrist turns more than 45 degrees (v2_frames.large_turns), evenly over the sources
+           that train the policy
   reason   64 frames of every labelled source at which the model writes: the reasoning loss
   mix      the frames the run's ordinary validation draws from the mix (--val-samples), written down as well
 
@@ -141,6 +142,8 @@ def build(mix, sizes: dict | None = None, deg: float = 45.0, drawn=()) -> dict:
 
     turning = {}
     for x in plain:
+        if getattr(rows[x].f, "value_only", False) or getattr(rows[x].f, "role", "bc") == "value":
+            continue                                  # their actions are not to be learned and get no policy number: they would only take places
         k = np.flatnonzero(large_turns(rows[x].f, rows[x].frame_rows, deg))
         if len(k):
             turning[x] = k[spread(rows[x].ep[k], 1, _rng("turn", x))]
@@ -240,7 +243,8 @@ def describe(doc: dict) -> str:
 
 def evaluate(vla, s, loaders: dict, prompter, device, amp, sample_steps: int = 10, one_lm_pass: bool = False, share=None) -> dict:
     """v2.validate on each set. {"source": {source: numbers}, "robot": ..., "domain": {domain: V's checks},
-    "turn": numbers with their own "by_source", "reason": numbers}. one_lm_pass: as in v2.validate, train.py --pack.
+    "turn": numbers with their own "by_source", "reason": numbers, "value": the mean AUROC over the paired domains with its 95%
+    range (v2.paired_mean), and each source key's own}. one_lm_pass: as in v2.validate, train.py --pack.
     share: as there too, each loader then over this GPU's own batches."""
     import v2 as W
     more = {} if share is None else dict(share=share)
@@ -257,10 +261,18 @@ def evaluate(vla, s, loaders: dict, prompter, device, amp, sample_steps: int = 1
         got = run(what)
         if what == "source":
             out.update(source=got["per_source"], robot=got["per_robot"],
-                       value={k: v for k, v in got.items() if k.startswith("value_auroc_")})
+                       value={k: v for k, v in got.items() if k.startswith("value_auroc_") and not k.startswith("value_auroc_mid")})
         else:
             keys = ("reason", "reason_acc") if what == "reason" else ("flow", "fast", "chunk_mse", "zero_action_mse")
             out[what] = dict(r5({k: got[k] for k in keys if k in got}), **({"by_source": got["per_source"]} if what == "turn" else {}))
             if what == "turn":
                 out[what]["chunk_rel"] = round(got["chunk_mse"] / max(got["zero_action_mse"], 1e-9), 5)
+    mean = W.paired_mean(domain_numbers(out))
+    if mean:
+        out["value"] = {**out.get("value", {}), **r5(mean)}
     return out
+
+
+def domain_numbers(got: dict) -> dict:
+    """V's checks of all domains in one dict (their names hold the domain), with the mean over the paired ones."""
+    return {k: v for x in (*got.get("domain", {}).values(), got.get("value", {})) for k, v in x.items()}

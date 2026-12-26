@@ -45,11 +45,17 @@ The model sees each question alone, in the training layout: the image, then
 Run from the repo root:
   uv run stages/02-base-vla/gate.py --ckpt outputs/stage2/s2a-qwen3-1/final.pt
   uv run stages/02-base-vla/gate.py --ckpt outputs/stage2/s2a-qwen3-1/baseline.pt --as-baseline   # remake the baseline
+  uv run stages/02-base-vla/gate.py --ckpt <run>/ckpt/latest.pt --ema                              # the evaluation EMA
   uv run stages/02-base-vla/gate.py --ckpt outputs/smoke/s2a-qwen3-smoke/final.pt --data-root outputs/smoke/data --no-fail-exit
 The baseline is read from gate-baseline.json in the checkpoint's folder or the one above it
 (--baseline names another). The exit code is 0 on a pass and 1 if not, so a chained stage-2b job
 starts only after a pass. The scores go to <ckpt folder>/gate-<step>.json and, with --run-id, to
 that run's page.
+
+Which weights: the raw ones, as in every gate that train.py runs itself, or with --ema the evaluation
+EMA (train.py --eval-ema; vla.ema_weights refuses a checkpoint without one). The result says which in
+its header line, in "weights" ("raw" or "eval_ema") and in its name: gate-<step>-ema.json for the EMA,
+so neither writes over the other. The baseline and the run page are always the raw weights'.
 """
 from __future__ import annotations
 
@@ -72,6 +78,7 @@ from imagetext_loader import ImageTextRecords  # noqa: E402
 
 VQA_PASS, BOX_PASS = 0.60, 0.50          # the old absolute bars (--absolute); still reported
 RISE_MIN, SHUFFLE_DROP_MIN, Z = 0.05, 0.02, 3.0
+WEIGHTS = {"raw": "raw weights", "eval_ema": "evaluation EMA"}       # run_gate's `weights`, in words
 _ARTICLES = {"a", "an", "the"}
 _PUNCT = str.maketrans({c: " " for c in string.punctuation})
 _BOX = re.compile(r"\[\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\]")
@@ -281,10 +288,11 @@ def score(vla, p, recs, qs, kind, device, amp, shuffle=False, max_new=24, batch=
     return val, examples, miou
 
 
-def run_gate(vla, p, root, device, amp, max_vqa=0, max_box=0, shuffled=True, batch=32, max_new=24, seed=0, share=None):
-    """The gate's numbers. With shuffled=False only the two plain scores (used during training). share: as in generate()."""
+def run_gate(vla, p, root, device, amp, max_vqa=0, max_box=0, shuffled=True, batch=32, max_new=24, seed=0, share=None, weights="raw"):
+    """The gate's numbers. With shuffled=False only the two plain scores (used during training). share: as in generate().
+    weights: what the caller loaded into the model, "raw" or "eval_ema"; it is only written down."""
     t0 = time.time()
-    res = {}
+    res = dict(weights=weights)
     vrecs, vq = heldout_questions(root, ["vqav2"], limit=max_vqa, seed=seed)
     brecs, bq = heldout_questions(root, ["bridge"], tasks=["box"], limit=max_box, seed=seed)
     res["vqa"], res["vqa_examples"], _ = score(vla, p, vrecs, vq, "vqa", device, amp, batch=batch, max_new=max_new, keep=8, share=share)
@@ -333,6 +341,7 @@ def verdict(res, base=None, absolute=False) -> dict:
         out["rule"] = "rise over the projector-only baseline"
         out["baseline"] = {k: base[k] for k in ("vqa", "box_iou50", "box_miou", "vqa_shuffled", "box_iou50_shuffled",
                                                 "vqa_questions", "box_questions", "ckpt_step") if k in base}
+        out["baseline"]["weights"] = base.get("weights", "raw")       # a baseline from before 26 Dec does not say: raw
         if (base["vqa_questions"], base["box_questions"]) != (nv, nb):
             why.append(f"the baseline was scored on {base['vqa_questions']} VQAv2 and {base['box_questions']} box "
                        f"questions, not {nv} and {nb}")
@@ -351,7 +360,7 @@ def verdict(res, base=None, absolute=False) -> dict:
 
 
 def summary(res) -> str:
-    s = (f"VQAv2 {100 * res['vqa']:.1f}% on {res['vqa_questions']} questions | Bridge box IoU>=0.5 "
+    s = (f"{WEIGHTS[res.get('weights', 'raw')]}: VQAv2 {100 * res['vqa']:.1f}% on {res['vqa_questions']} questions | Bridge box IoU>=0.5 "
          f"{100 * res['box_iou50']:.1f}% (mean IoU {res['box_miou']:.3f}) on {res['box_questions']}")
     if "vqa_shuffled" in res:
         s += (f" | shuffled images: VQAv2 {100 * res['vqa_shuffled']:.1f}%, boxes {100 * res['box_iou50_shuffled']:.1f}%")
@@ -379,18 +388,23 @@ def find_baseline(ckpt, given=None):
     return None
 
 
-def load_checkpoint_model(path, device, tiny=None):
-    """Build the model a checkpoint was trained with and load its weights."""
-    ck = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+def load_checkpoint_model(path, device, tiny=None, ema=False):
+    """Build the model a checkpoint was trained with and load its weights: the raw ones, or with ema=True its evaluation
+    EMA (vla.ema_weights: a checkpoint without one is refused, also when it holds a self-flow teacher)."""
+    ck = V.read_checkpoint(path)
+    shadow = V.ema_weights(ck, path)[0] if ema else None
     # The LM, the projector, and the video (stage 3) and v2 parts the run was trained with.
     vla = V.build_from_args(ck["args"], tiny=tiny)
-    V.load_weights(vla, ck["model"])       # an older 2b checkpoint lacks the ViT head's instruction parts
+    filled = V.load_weights(vla, ck["model"])       # an older 2b checkpoint lacks the ViT head's instruction parts
+    if ema:
+        V.apply_ema(vla, shadow, filled)
     return vla.to(device), ck
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--ckpt", required=True, help="a final.pt or ckpt/latest.pt of stage 2a or 2b")
+    ap.add_argument("--ema", action="store_true", help="score the evaluation EMA (train.py --eval-ema), not the raw weights")
     ap.add_argument("--data-root", default=None, help="the folder holding derived/imagetext (default $OPI_DATA)")
     ap.add_argument("--max-vqa", type=int, default=0, help="questions to score (0 = all, about 5,300)")
     ap.add_argument("--max-box", type=int, default=0, help="box questions to score (0 = all, about 1,000)")
@@ -407,19 +421,25 @@ def main():
                     help="score this checkpoint and write it as gate-baseline.json in its folder; no verdict")
     ap.add_argument("--absolute", action="store_true", help="the old rule: VQAv2 >= 60%% and half of the boxes")
     args = ap.parse_args()
+    if args.ema and args.as_baseline:
+        ap.error("--as-baseline scores the projector-only model, whose raw weights every later gate compares with: leave out --ema")
     from common import Paths
 
     device = "cuda" if args.device == "auto" and torch.cuda.is_available() else ("cpu" if args.device == "auto" else args.device)
     bf16 = args.precision == "bf16" or (args.precision == "auto" and device == "cuda" and torch.cuda.get_device_capability()[0] >= 8)
     amp = torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=bf16)
-    vla, ck = load_checkpoint_model(args.ckpt, device)
-    a = ck["args"]
+    vla, ck = load_checkpoint_model(args.ckpt, device, ema=args.ema)
+    a, weights = ck["args"], "eval_ema" if args.ema else "raw"
+    kept = V.ema_weights(ck, args.ckpt)[1] if args.ema else None
     p = make_prompter(a["lm"], vla.n_image)
     root = Paths(args.data_root).root
-    print(f"== gate | {a['lm']} | stage {a['stage']} step {ck['step']} | {device} {'bf16' if bf16 else 'fp32'}", flush=True)
+    print(f"== gate | {a['lm']} | stage {a['stage']} step {ck['step']} | {WEIGHTS[weights]}"
+          + (f" (decay {kept.get('decay', '?')})" if kept else "") + f" | {device} {'bf16' if bf16 else 'fp32'}", flush=True)
+    if not args.ema and V.has_eval_ema(ck):
+        print("the checkpoint also holds an evaluation EMA; scoring the raw weights (--ema scores the EMA)", flush=True)
     res = run_gate(vla, p, root, device, amp, args.max_vqa, args.max_box, shuffled=True, batch=args.batch,
-                   max_new=args.max_new)
-    res.update(ckpt_step=int(ck["step"]), lm=a["lm"], stage=a["stage"])
+                   max_new=args.max_new, weights=weights)
+    res.update(ckpt=Path(args.ckpt).name, ckpt_step=int(ck["step"]), lm=a["lm"], stage=a["stage"], ema=kept)
     if args.as_baseline:
         out = Path(args.ckpt).resolve().parent / "gate-baseline.json"
         res["what"] = "projector-only baseline"
@@ -430,16 +450,18 @@ def main():
     base = json.loads(bpath.read_text()) if bpath else None
     res.update(verdict(res, base, absolute=args.absolute))
     res["baseline_file"] = bpath.name if bpath else None
-    out = Path(args.ckpt).resolve().parent / f"gate-{int(ck['step']):06d}.json"
+    out = Path(args.ckpt).resolve().parent / f"gate-{int(ck['step']):06d}{'-ema' if args.ema else ''}.json"
     out.write_text(json.dumps(res, indent=1) + "\n")
     b = res.get("baseline")
-    print(summary(res) + (f" | baseline (step {b.get('ckpt_step')}): VQAv2 {100 * b['vqa']:.1f}%, boxes "
+    print(summary(res) + (f" | baseline (step {b.get('ckpt_step')}, {WEIGHTS[b['weights']]}): VQAv2 {100 * b['vqa']:.1f}%, boxes "
                           f"{100 * b['box_iou50']:.1f}%" if b else " | no baseline"), flush=True)
     print(f"pass: shuffled {res['pass_shuffled']}, VQAv2 {res['pass_vqa']}, box {res['pass_box']} ({res['rule']}) -> "
           f"{'PASS' if res['pass'] else 'FAIL'}" + (f" | {'; '.join(res['why'])}" if res["why"] else "")
           + f" | {res['seconds']} s", flush=True)
     print(f"wrote {out}")
-    if args.run_id:
+    if args.run_id and args.ema:
+        print("not on the run page: its gate scores are the raw weights'", flush=True)
+    elif args.run_id:
         sys.path.insert(0, str(V.REPO / "tools"))
         from run_logger import RunLogger
         page = Path(args.page_out or V.REPO / "outputs" / "run-page")

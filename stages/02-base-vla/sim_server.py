@@ -125,9 +125,10 @@ The whole frame is used by default, also for a model trained with random crops (
 evaluation keeps the full frame. --center-crop 0.9 (the share of the area kept) exists for
 comparisons only.
 
---ema evaluates the EMA weights that train.py --eval-ema saves in final.pt (and in the bf16
-eval-step copies) instead of the raw weights. Whether raw or EMA weights go forward is chosen on
-practice layouts only, before any test score (docs/evaluation.md).
+--ema evaluates the EMA weights that train.py --eval-ema keeps (in final.pt, weights/step<N>.pt and
+ckpt/latest.pt) instead of the raw weights; a checkpoint without them is refused (vla.ema_weights),
+also when it holds a self-flow teacher under "ema". Whether raw or EMA weights go forward is chosen
+on practice layouts only, before any test score (docs/evaluation.md).
 
 Precision: on a card with bfloat16 the weights stay float32 under bfloat16 autocast, as in training.
 An 11 GB card has no bfloat16 and cannot hold the 2.8B weights in float32, so there the weights are
@@ -442,10 +443,11 @@ def load_model(args):
                          weights="random", state_clip=RANDOM_V2["state_clip"] if v2 is not None else 1.0,
                          action_clip=RANDOM_V2["action_clip"] if v2 is not None else 1.0,
                          action_scale=RANDOM_V2["action_scale"] if v2 is not None else "range")
-    ck = torch.load(args.ckpt, map_location="cpu", weights_only=False, mmap=True)
+    ck = V.read_checkpoint(args.ckpt)
     a = ck["args"]
     if a["stage"] != "2b":
         raise SystemExit(f"{args.ckpt} is a stage-{a['stage']} checkpoint, which has no action expert")
+    ema = V.ema_weights(ck, args.ckpt) if getattr(args, "ema", False) else None      # refuses before the model is built
     if a.get("wrist"):
         import v2 as W
         if W.wrist_layout_problem(a):
@@ -454,14 +456,12 @@ def load_model(args):
     # the v2 parts of a run-v2 checkpoint (not used here, but the weights load strictly); kept on the
     # CPU until the precision is chosen.
     vla = V.build_from_args(a, stage="2b")
-    V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
+    filled = V.load_weights(vla, ck["model"])       # an older checkpoint lacks the ViT head's instruction parts
     which = "raw"
-    if getattr(args, "ema", False):
-        if "ema" not in ck:
-            raise SystemExit(f"{args.ckpt} holds no EMA weights (train.py --eval-ema writes them into final.pt)")
-        V.apply_ema(vla, ck["ema"])
-        which = f"EMA ({ck.get('ema_info', {}).get('decay', '?')})"
-    elif "ema" in ck:
+    if ema is not None:
+        V.apply_ema(vla, ema[0], filled)
+        which = f"EMA ({ema[1].get('decay', '?')})"
+    elif V.has_eval_ema(ck):
         print("the checkpoint also holds EMA weights; serving the raw ones (--ema serves the EMA)", flush=True)
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name in ("ckpt", "weights") else p.parent
@@ -699,8 +699,10 @@ class Policy:
                 raw["video_stats"] = self.latent_stats
         rs, role = None, None
         if self.reasoning == "on":
-            if int(step) == 0 or episode not in self.episodes:
-                self.episodes = {episode: W.Reasoner(self.rate)}       # one episode at a time: the last one's state goes
+            # one episode at a time: the last one's state goes. A new instruction halfway starts afresh too: the memory, the
+            # plan and the subtask were for the old one
+            if int(step) == 0 or episode not in self.episodes or self.told != raw["instruction"]:
+                self.episodes, self.told = {episode: W.Reasoner(self.rate)}, raw["instruction"]
             rs = self.episodes[episode]
             raw["reason"] = rs.reason(int(step))
             role = raw["reason"]["role"]
@@ -722,7 +724,8 @@ class Policy:
                     seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad), text=np.array(out["text"]),
                     role=np.array(role or ""), best=np.int32(out["best"]),
                     scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),
-                    value=np.float32(out["value"] if out["value"] is not None else np.nan))
+                    value=np.float32(out["value"] if out["value"] is not None else np.nan),
+                    cut=np.bool_(W.cut_text(out["text"])))      # the text ran into the token cap before its last tag
 
     @torch.no_grad()
     def act(self, image: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray) -> dict:
@@ -852,7 +855,7 @@ def main():
     g.add_argument("--random", choices=list(V.LMS), help="random weights of this LM's stage-2b model (a smoke test)")
     ap.add_argument("--tiny", action="store_true", help="with --random: the small laptop config")
     ap.add_argument("--v2", action="store_true", help="with --random: the run-v2 parts (history, reasoning, value, quality)")
-    ap.add_argument("--ema", action="store_true", help="evaluate the EMA weights saved with train.py --eval-ema")
+    ap.add_argument("--ema", action="store_true", help="evaluate the EMA weights that train.py --eval-ema keeps, not the raw ones")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--data-root", default=None, help="for datasets/bridge_jpeg/meta/stats.json (default $OPI_DATA)")

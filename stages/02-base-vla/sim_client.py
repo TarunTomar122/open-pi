@@ -129,7 +129,7 @@ class RemotePolicy:
         z = np.load(io.BytesIO(self._request("POST", "/act", buf.getvalue())), allow_pickle=False)
         self.server_seconds += float(z["seconds"])
         self.nonfinite += int(z["nonfinite"]) > 0
-        self.extra = {k: z[k] for k in ("text", "role", "best", "scores", "value") if k in z}
+        self.extra = {k: z[k] for k in ("text", "role", "best", "scores", "value", "cut") if k in z}
         return z["chunk_norm"], z["chunk_raw"], z["state_norm"]
 
 
@@ -197,7 +197,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5
     frames = [S.camera_frame(obs)]
     v2 = policy.v2
     small = [S.resize_frame(frames[0])] if v2 else None
-    texts, roles, scores, best = [], [], [], []
+    texts, roles, scores, best, cut = [], [], [], [], 0
     states, chunks, sim_actions, ever, first, step, call = [], [], [], False, None, 0, 0
     t_policy, done, terminated, info, state0_norm = 0.0, False, False, {}, None
     seen = {}
@@ -216,6 +216,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5
             texts.append(str(policy.extra.get("text", "")))
             roles.append(str(policy.extra.get("role", "")))
             best.append(int(policy.extra.get("best", 0)))
+            cut += bool(policy.extra.get("cut", False))
             scores.append(np.asarray(policy.extra.get("scores", np.zeros(0)), np.float32))
         state0_norm = state_n if state0_norm is None else state0_norm
         env_actions = S.actions_to_simpler(raw_chunk)
@@ -252,7 +253,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5
         traj.update(texts=np.array(texts), roles=np.array(roles), best=np.array(best, np.int32))
         if scores and all(len(x) == len(scores[0]) for x in scores) and len(scores[0]):
             traj["scores"] = np.stack(scores)
-        rec["v2"] = dict(calls_with_text=sum(1 for t in texts if t), best_not_first=sum(1 for b in best if b))
+        rec["v2"] = dict(calls_with_text=sum(1 for t in texts if t), best_not_first=sum(1 for b in best if b), cut_texts=cut)
     return rec, frames, traj
 
 
@@ -419,6 +420,9 @@ def main():
             summary["protocol"]["sim"] += "; open-π1 practice tasks (practice_envs.py), flat-table scene of the test tasks"
         summary["task_classes"] = {t: P.REGISTRY[t]["cls"] for t in args.tasks}
         summary["probe"] = bool(args.probe)
+    summary["cut_texts"] = sum((e.get("v2") or {}).get("cut_texts", 0) for e in episodes)
+    if summary["cut_texts"]:
+        print(f"warning: {summary['cut_texts']} reasoning texts ran into the token cap and were cut", flush=True)
     if summary["nonfinite_calls"]:
         print(f"warning: {summary['nonfinite_calls']} policy calls gave infinite or missing numbers (replaced)", flush=True)
     secs = np.array([e["seconds"] for e in episodes]) if episodes else np.zeros(1)

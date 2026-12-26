@@ -141,7 +141,7 @@ At step 400 of stage 2a, when only the projector has trained, `train.py` measure
 
 A standard error here is √(p1(1 − p1)/n1 + p2(1 − p2)/n2) for two shares p1 and p2 on n1 and n2 questions. The gate also reports the absolute numbers and the old bars (VQAv2 ≥ 60%, half of the boxes); `--absolute` makes those the rule again. The held-out questions come from the index alone, so new D7 shards never change them.
 
-It writes `gate-<step>.json` next to the checkpoint with the scores, the baseline, each margin and the margin it needed, eight example answers of each kind and the verdict, and exits with code 1 unless it passes, so a chained stage-2b job can wait for it. During training a shorter version (1,000 questions of each kind, no shuffling) runs at every validation, and during stage 2b its scores show whether the image-text weight should rise to 0.3.
+It writes `gate-<step>.json` next to the checkpoint with the scores, the baseline, each margin and the margin it needed, eight example answers of each kind and the verdict, and exits with code 1 unless it passes, so a chained stage-2b job can wait for it. It scores the raw weights, or with `--ema` the evaluation EMA (`--eval-ema`), which goes to `gate-<step>-ema.json`; the header line, the result line and `weights` in the file say which (`raw` or `eval_ema`). The baseline and the run page are always the raw weights'. During training a shorter version (1,000 questions of each kind, no shuffling) runs at every validation, and during stage 2b its scores show whether the image-text weight should rise to 0.3.
 
 ### Saving and resuming
 

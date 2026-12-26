@@ -29,7 +29,8 @@ def segments(first: int, total: int, every: int) -> list[int]:
 
 
 def gate(out_dir: str) -> str:
-    fs = [f for f in Path(out_dir).glob("gate-*.json") if f.name != "gate-baseline.json"]
+    # not the evaluation EMA's (gate.py --ema): stage 2b starts from the raw weights
+    fs = [f for f in Path(out_dir).glob("gate-*.json") if f.name != "gate-baseline.json" and not f.stem.endswith("-ema")]
     if not fs:
         return "none\tno gate result yet"
     f = max(fs, key=lambda f: f.stat().st_mtime)
@@ -37,7 +38,7 @@ def gate(out_dir: str) -> str:
     pct = lambda k: f"{100 * r[k]:.1f}%" if isinstance(r.get(k), (int, float)) else "n/a"
     b = r.get("baseline") or {}
     bp = lambda k: f"{100 * b[k]:.1f}%" if isinstance(b.get(k), (int, float)) else "n/a"
-    s = (f"{f.name}: VQAv2 {pct('vqa')} (baseline {bp('vqa')}, shuffled {pct('vqa_shuffled')}), "
+    s = (f"{f.name} ({r.get('weights', 'raw')} weights): VQAv2 {pct('vqa')} (baseline {bp('vqa')}, shuffled {pct('vqa_shuffled')}), "
          f"boxes IoU>=0.5 {pct('box_iou50')} (baseline {bp('box_iou50')}, shuffled {pct('box_iou50_shuffled')}); "
          f"rule: {r.get('rule', '?')}")
     if r.get("why"):
