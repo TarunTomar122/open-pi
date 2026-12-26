@@ -1056,6 +1056,12 @@ class V2Frames:
         import episode_fixes as EF
         self.wrists_swapped = EF.swapped_wrists(self.source, et)
         here = set(et.filter(pc.equal(et["split"], split))["episode"].to_pylist())
+        fixes = EF.listed().get(self.source, {})
+        if fixes and "src_episode" in et.column_names:      # listed episodes whose number is here, whatever their instruction
+            tasks = et["source_task"].to_pylist() if "source_task" in et.column_names else [""] * len(et)
+            present = sum((str(t or ""), s) in fixes for t, s in zip(tasks, et["src_episode"].to_pylist()))
+        else:
+            present = 0
         et, done, lost = EF.apply(self.source, et)
         if self.wrists_swapped & here:
             done["left and right wrist view swapped back"] = self.wrists_swapped
@@ -1063,14 +1069,14 @@ class V2Frames:
         if self.episode_fixes:
             print(f"{self.source} ({split}): episodes put right or left out (episode_fixes.py): "
                   + ", ".join(f"{k} {v:,}" for k, v in self.episode_fixes.items()), flush=True)
-        if lost:
+        if lost and (done or present):              # a store without any listed number (a part, a test store) says nothing
             print(f"{self.source} ({split}): WARNING {lost:,} episodes of {EF.FILE.name} are not in this store with the "
                   "instruction they were checked with (or left out before): nothing done to them", flush=True)
-        if lost and not done:                         # none matched: the store is numbered another way, every fix is lost
-            self.quality_problems.append(f"{self.source}: none of the {lost:,} episodes listed in {EF.FILE.name} matches this store "
-                                         "(numbered another way?): no fault would be put right")
+        if present and not done:                      # the numbers are here but no instruction fits: numbered another way
+            self.quality_problems.append(f"{self.source}: {present:,} episodes listed in {EF.FILE.name} are in this store by number "
+                                         "but none with the instruction it was checked with (numbered another way?): no fault would be put right")
             print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
-        if self.source == "fineart" and len(self.wrists_swapped) < len(EF.FINEART_SWAPPED_WRISTS):
+        if self.source == "fineart" and 0 < len(self.wrists_swapped) < len(EF.FINEART_SWAPPED_WRISTS):   # some but not all
             print(f"{self.source} ({split}): WARNING {len(self.wrists_swapped)} of the {len(EF.FINEART_SWAPPED_WRISTS)} episodes with "
                   "swapped wrist views are in this store", flush=True)
         return et
