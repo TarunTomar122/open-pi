@@ -134,8 +134,8 @@ def source(outcomes=None, fps=1):
     from common import Paths
     from loader import BridgeFrames
     if "frames" not in _CACHE:
-        _CACHE["frames"] = BridgeFrames("train", root=DATA, state_clip=5.0, action_clip=2.0)      # as --recipe v2
-        _CACHE["fast"] = FT.Fast(FT.ensure(Paths(DATA), action_clip=2.0))
+        _CACHE["frames"] = BridgeFrames("train", root=DATA, state_clip=5.0, action_clip=2.0, action_scale="symmetric")      # as --recipe v2
+        _CACHE["fast"] = FT.Fast(FT.ensure(Paths(DATA), action_clip=2.0, action_scale="symmetric"))
     fr = _CACHE["frames"]
     return W.BridgeV2Source(fr, _CACHE["fast"], reasoning=W.synthetic_reasoning(fr), outcomes=outcomes, fps=fps)
 
@@ -1379,7 +1379,7 @@ def test_v2_old_behaviour():
             o, page = tmp / "out" / rid, tmp / "page"
             run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
                  "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + extra,
-                root=root, OPI_TEST_POINTS_STAY="1")
+                root=root, OPI_TEST_POINTS_STAY="1", OPI_V2_ACTION_SCALE="range")
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
         (mr, wr), (mn, wn) = out["ref"], out["now"]
         assert mr == mn, (mr, mn)
@@ -2130,6 +2130,8 @@ def test_resume_changes_refused():
     # never on the way: other optimiser groups, another state clip, other draws
     old = {k: v for k, v in was.items() if k not in ("weight_decay", "state_clip", "action_clip", "turn_boost")}       # before 25 Dec
     for args_, w_, what in ((("--weight-decay", 0), was, "weight_decay=0.01"), (("--state-clip", 1), was, "state_clip=5.0"), (("--action-clip", 1), was, "action_clip=2.0"),
+                            ((), dict(was, action_scale="range"), "action_scale=range, not symmetric"),
+                            ((), {k: v for k, v in was.items() if k != "action_scale"}, "OPI_V2_ACTION_SCALE=range"),
                             (("--turn-boost", 2, "--v2-data", "v2_frames:source"), was, "turn_boost=1"),
                             ((), dict(old, state_clip=5.0, action_clip=2.0), "weight_decay=0"), ((), old, "state_clip=1.0")):
         try:
@@ -3117,7 +3119,7 @@ def test_wrist_off_identical():
             o, page = tmp / "out" / rid, tmp / "page"
             txt = run(["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--quality-start", "2",
                        "--run-id", rid, "--out", o, "--page-out", page, "--data-root", DATA, "--val-every", "2"] + same + extra,
-                      root=root, OPI_TEST_POINTS_STAY="1")
+                      root=root, OPI_TEST_POINTS_STAY="1", OPI_V2_ACTION_SCALE="range")
             out[which] = (metrics(page, rid), torch.load(o / "final.pt", weights_only=False)["model"])
             if which == "on":
                 assert "no held-out sample has a wrist view" in txt, txt[-2000:]
@@ -3855,12 +3857,12 @@ def test_serve_calibration():
             cases = {("so100_v1", "so100_v1/a/old"): [], ("so100_v1", "so100_v1/b/new"): [1],
                      ("armnetbench", "armnetbench"): [1], ("armnetbench_fail", "armnetbench_fail"): [1]}
             worst, checked = 0.0, 0
-            for relative, scale in ((False, "range"), (True, "range"), (True, "80,80,80,80,80")):
+            for relative, scale in ((False, "symmetric"), (True, "symmetric"), (True, "80,80,80,80,80")):
                 for (name, key), turn in cases.items():
                     with quiet():
                         fr = VF.V2Frames(name, "train", root=root, labels="off",
-                                         options=TF.opts(calib=str(calib), so100_relative=relative, so100_scale=scale))
-                    rn = SS.RobotNorm(root / name, key, relative, scale=scale)
+                                         options=TF.opts(calib=str(calib), action_scale="symmetric", so100_relative=relative, so100_scale=scale))
+                    rn = SS.RobotNorm(root / name, key, relative, scale=scale, action_scale="symmetric", scales={name: fr.rel_scale})
                     e = next(x for x in fr.ep_start if fr.stats_key[x] == key)
                     assert rn.turn == fr.norm_of[e].turn == turn, (key, rn.turn, fr.norm_of[e].turn)
                     slots = np.array(fr.dim_mask, bool)
@@ -3900,6 +3902,25 @@ def test_serve_calibration():
                 want = np.clip(o["chunk_norm"], [-2] * 6 + [0], [2] * 6 + [1])
                 k = [z for z in range(V.ACT_DIM) if fr.dim_mask[z]]
                 assert np.allclose(again[:, k], want[:, k], atol=1e-4), key
+            # relative targets under the symmetric scale: the checkpoint brings the scales, which the server cannot make again
+            with quiet():
+                fr = VF.V2Frames("so100_v1", "train", root=root, labels="off", options=TF.opts(calib=str(calib), action_scale="symmetric", so100_relative=True))
+            n = fr.norm_of[next(z for z in fr.ep_start if fr.stats_key[z] == "so100_v1/b/new")]
+            kw = dict(robot="so101", robot_store=str(root / "so100_v1"), stats_key="so100_v1/b/new", so100_calib=str(calib))
+            rec = dict(tags="split", so100_relative=True, so100_scale="symmetric", action_scale="symmetric")
+            for extra, ok in ((dict(fast_settings=rec, so100_scales=dict(so100_v1=fr.rel_scale)), True), (dict(so100_scales=dict(so100_v1=fr.rel_scale)), True),
+                              (dict(fast_settings=rec), False), (dict(fast_settings=rec, so100_scales=dict(so100_v2=fr.rel_scale)), False)):
+                torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **extra, **took, **SS.RANDOM_V2), step=0), path)
+                try:
+                    ps = _policy(path, **kw)
+                    assert ok and ps.norm.relative and np.array_equal(ps.norm.n.rel, n.rel) and "so100_scales" not in ps.info
+                except SystemExit as e:
+                    assert not ok and "has none for so100_v1" in str(e)
+            # one from before 26 December: each set's own p01 ... p99
+            torch.save(dict(model=m.state_dict(), args={**dict(lm=LM, stage="2b", tiny=True, fast_settings=dict(tags="split", so100_relative=True, so100_scale="range"), **took),
+                                                        **{k: v for k, v in SS.RANDOM_V2.items() if k != "action_scale"}}, step=0), path)
+            was = VF.relative_stats(root / "so100_v1")
+            assert np.allclose(_policy(path, **kw).norm.n.rel, was.get("so100_v1/b/new", was[""]))
             # a checkpoint that trained on relative targets says so, and with which scale: no flag needed; and it refuses a wrong one
             rel = dict(tags="split", so100_relative=True, so100_scale="80,80,80,80,80")
             for rec, asked, on in ((rel, None, True), (dict(rel, so100_relative=False), None, False), (dict(rel, so100_relative=False), True, None)):
@@ -5853,7 +5874,7 @@ def test_action_clip():
     assert np.allclose(f.norm.action(raw)[:6], clip(2), atol=1e-4)
     assert np.allclose(f.norm.action_inverse(np.r_[clip(2), 1.0])[:6], f.norm.action_inverse(np.r_[want, 1.0])[:6], atol=1e-6)
     v1 = Normaliser(load_stats(Paths(DATA)))
-    assert v1.action_clip == 1 and np.allclose(v1.action(raw)[:6], clip(1), atol=1e-4)
+    assert v1.action_clip == 1 and np.allclose(v1.action(raw_of(v1))[:6], clip(1), atol=1e-4)
     tmp = Path(tempfile.mkdtemp(prefix="opi-aclip-"))
     try:
         with quiet():
@@ -5912,6 +5933,118 @@ def test_action_clip():
     return dict(fast_max_error={k: round(v, 3) for k, v in errs.items()})
 
 
+def test_action_scale():
+    """OPI_V2_ACTION_SCALE from the run to the robot, on Bridge: a v2 run is symmetric unless told otherwise, and no movement is 0; a
+    v1 run never reads it. The checkpoint keeps it, a resume and a FAST folder or codes under the other one are refused, and the
+    policy server takes the checkpoint's: one from before the setting is served by p01 ... p99."""
+    import contextlib
+    import io
+    import types
+    import fast_codes as FC
+    import fast_record as FR
+    import fast_tokens as FT
+    import sim_server as SS
+    import train as T
+    from common import Paths
+    from loader import BridgeFrames, Normaliser, load_stats
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    quiet = lambda: contextlib.redirect_stdout(io.StringIO())
+    v2_args = ["--stage", "2b", "--recipe", "v2"]
+    with TF.clean_env():
+        assert T.parse_args(v2_args).action_scale == "symmetric"
+        assert T.parse_args(["--stage", "2b"]).action_scale == T.parse_args(["--stage", "2a", "--recipe", "v2"]).action_scale == "range"
+    with TF.clean_env(OPI_V2_ACTION_SCALE="range"):
+        was_range = T.parse_args(v2_args)
+        assert was_range.action_scale == "range"
+    with TF.clean_env(OPI_V2_ACTION_SCALE="nonsense"):          # v1 does not even look
+        assert T.parse_args(["--stage", "2b"]).action_scale == "range"
+    # Bridge: 0 for no movement, there and back, the gripper and the state as before
+    st = load_stats(Paths(DATA))
+    old, new = Normaliser(st, 5.0, 2.0), Normaliser(st, 5.0, 2.0, "symmetric")
+    f = source().f
+    a, s = f.action[:200], f.state[:200, :7]
+    still = np.r_[np.zeros(6), 1.0]
+    assert np.array_equal(new.action(still), np.r_[np.zeros(6), 1.0]) and np.abs(old.action(still)[:6]).max() > 0
+    assert np.array_equal(new.action(a)[:, 6], old.action(a)[:, 6]) and np.array_equal(new.state7(s), old.state7(s))
+    lo, hi = (np.array(st["action"][q][:6], np.float32) for q in ("p01", "p99"))
+    assert np.array_equal(Normaliser(st).action(a)[:, :6], np.clip(2 * (a[:, :6] - lo) / (hi - lo) - 1, -1, 1))              # v1, bit for bit
+    x = new.action(a)
+    ok = (np.abs(x[:, :6]) < 1.999).all(1)
+    assert ok.any() and np.allclose(new.action_inverse(x)[ok], a[ok], atol=1e-5) and f.norm.action_scale == "symmetric"
+    with quiet():
+        assert not np.any(source().get(9)["actions"][source().get(9)["action_mask"] == False][:, :6])                        # past the end
+    # the made-up source's folders: another scale, another folder and other codes
+    tok = FT.ensure(Paths(DATA), action_clip=2.0, action_scale="symmetric")
+    assert tok.name.endswith("-clip2-sym") and FT.fitted_scale(tok) == "symmetric"
+    plain = FT.ensure(Paths(DATA), action_clip=2.0)
+    assert "action_scale" not in json.loads((plain / "fit.json").read_text()) and FT.fitted_scale(plain) == "range"
+    for folder, how in ((tok, "range"), (plain, "symmetric")):
+        try:
+            FT.ensure(Paths(DATA), folder=folder, action_clip=2.0, action_scale=how)
+            raise AssertionError("a tokenizer fitted on another scale was taken")
+        except SystemExit as e:
+            assert "OPI_V2_ACTION_SCALE" in str(e)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-ascale-"))
+    try:
+        FC.build(Paths(DATA), tok, "val", out=tmp / "codes")
+        val = {how: BridgeFrames("val", root=DATA, action_clip=2.0, action_scale=how) for how in ("symmetric", "range")}
+        assert FC.load_checked(tmp / "codes", val["symmetric"], FT.Fast(tok), "val", quiet=True) is not None
+        assert FC.load(tmp / "codes", val["range"], FT.Fast(tok), "val", quiet=True) is None
+        # train.py: a FAST folder of the other scale (or with no word on it) is refused, and so is a resume
+        src = W.make_source(types.SimpleNamespace(v2_data="bridge", data_root=DATA, action_clip=2.0, action_scale="symmetric", state_clip=5.0, reasoning=0,
+                                                  reasoning_parquet=None, smoke=False, seed=0), "train", BridgeFrames, None, None, None, None)
+        assert src.f.norm.action_scale == "symmetric"
+        b = types.SimpleNamespace(action_clip=2.0, action_scale="symmetric", fast_dir="x", allow_resume_changes=False)
+        rec = lambda n, **kw: dict(action_clip=2.0, **kw, stats=dict(bridge=FR.bridge_hash(n)))
+        took = types.SimpleNamespace(manifest=dict(fitted_on=rec(new, action_scale="symmetric")))
+        with quiet():
+            T.check_fast_record(b, src, took)
+        assert b.fast_settings["action_scale"] == "symmetric"
+        for r in (rec(old, action_scale="range"), rec(old)):
+            try:
+                T.check_fast_record(b, src, types.SimpleNamespace(manifest=dict(fitted_on=r)))
+                raise AssertionError("a FAST fit of the other scale was taken")
+            except SystemExit as e:
+                assert "OPI_V2_ACTION_SCALE: fitted with range, the run has symmetric" in str(e) and "bridge" in str(e)
+        # the server: the checkpoint's scale, both ways; a contradiction stops it
+        m = wake(build())
+        plain_v2 = {k: v for k, v in SS.RANDOM_V2.items() if k != "action_scale"}
+        z = source().get(40)
+        nz = np.random.default_rng(0).standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+        raw_state = f.state[40, [0, 1, 2, 3, 4, 5, 7]]
+        for args, how in ((dict(action_scale="symmetric"), "symmetric"), (dict(action_scale="range"), "range"), ({}, "range")):
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **plain_v2, **args), step=0), tmp / "final.pt")
+            said = io.StringIO()
+            with TF.clean_env(), contextlib.redirect_stdout(said):
+                pol = _policy(tmp / "final.pt")
+                o = pol.act_v2(z["image"], raw_state, "pick up the red block", nz, z["past_images"], z["past_valid"], "s", 0)
+            assert pol.info["action_scale"] == pol.norm.action_scale == how and ("does not say how its actions are scaled" in said.getvalue()) == (not args)
+            assert np.allclose(o["chunk_raw"], (new if how == "symmetric" else old).action_inverse(o["chunk_norm"]), atol=1e-6)
+            for env in ("range", "symmetric"):
+                with TF.clean_env(OPI_V2_ACTION_SCALE=env), quiet():
+                    try:
+                        _policy(tmp / "final.pt")
+                        assert env == how, (env, how)
+                    except SystemExit as e:
+                        assert env != how and "OPI_V2_ACTION_SCALE" in str(e)
+        m = V.build(LM, "2b", weights="random", tiny=True, seed=0)                    # a v1 checkpoint, whatever the variable says
+        torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True), step=0), tmp / "final.pt")
+        with TF.clean_env(OPI_V2_ACTION_SCALE="symmetric"), quiet():
+            assert _policy(tmp / "final.pt").norm.action_scale == "range"
+        # a v2 store of another robot: the loader's numbers back
+        import v2_frames as F
+        with quiet():
+            TF.make_store(tmp, "droid", [TF.eef_episode(30) for _ in range(3)])
+            for how in ("symmetric", "range"):
+                fr = F.V2Frames("droid", "train", root=tmp, options=TF.opts(action_scale=how))
+                rn = SS.RobotNorm(tmp / "droid", action_scale=how)
+                assert np.allclose(rn.action_inverse(fr.chunk(4)[0]), fr.action[4:12], atol=1e-5)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(still_before=[round(float(v), 3) for v in old.action(still)[:6]])
+
+
 def test_fast_record():
     """fast_refit.py writes what it was fitted on; train.py takes that tokenizer and refuses one fitted at another clip,
     on other Bridge statistics or without a record, also with OPI_V2_ALLOW_NO_FAST=1; a resume keeps the settings; the
@@ -5936,8 +6069,8 @@ def test_fast_record():
             except SystemExit as e:
                 assert not e.code, e.code
         rec = json.loads((tmp / "fast" / "tokenizers.json").read_text())["fitted_on"]
-        assert rec["action_clip"] == 2 and list(rec["stats"]) == ["bridge"], rec
-        a = types.SimpleNamespace(v2_data="bridge", data_root=DATA, action_clip=2.0, state_clip=5.0, reasoning=0, reasoning_parquet=None,
+        assert rec["action_clip"] == 2 and rec["action_scale"] == "symmetric" and list(rec["stats"]) == ["bridge"], rec
+        a = types.SimpleNamespace(v2_data="bridge", data_root=DATA, action_clip=2.0, action_scale="symmetric", state_clip=5.0, reasoning=0, reasoning_parquet=None,
                                   smoke=False, seed=0, fast_dir=str(tmp / "fast"), allow_resume_changes=False)
         fast = R.MultiFast(tmp / "fast")
         src = W.make_source(a, "train", BridgeFrames, fast, None, None, None)
@@ -5973,6 +6106,7 @@ def test_fast_record():
         for extra, want in ((dict(fast_settings=run), "split"), ({}, None)):
             torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **extra), step=1), tmp / "final.pt")
             assert _policy(tmp / "final.pt").info["tags"] == want
+        assert FR.problems({k: v for k, v in run.items()}, dict(run, action_scale="symmetric")) == ["OPI_V2_ACTION_SCALE: fitted with range, the run has symmetric"]
     finally:
         sys.argv = argv
         os.environ.pop("OPI_V2_ALLOW_NO_FAST", None) if old is None else os.environ.__setitem__("OPI_V2_ALLOW_NO_FAST", old)
@@ -6322,7 +6456,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

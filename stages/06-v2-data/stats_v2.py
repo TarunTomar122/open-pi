@@ -16,7 +16,8 @@ Each entry holds, for the 7 state and 7 action slots: mean, std, p01, p99, min a
                 loader subtracts it and wraps to -pi ... pi before scaling, so a roll that sits near
                 +-pi (DROID, Taco Play) does not jump from one end of the range to the other.
                 Its percentiles are those of the centred values.
-How the loader uses them (v2_frames.Normaliser): slots 0-5 of state and action map p01 ... p99 to
+How the loader uses them (v2_frames.Normaliser): slots 0-5 of state and action map p01 ... p99 to (a movement of the arm,
+under OPI_V2_ACTION_SCALE=symmetric, -m ... m, m the larger of |p01| and |p99|) to
 -1 ... 1; actions are clipped at +-2 (sources.ACTION_CLIP) and the state at +-5 (sources.STATE_CLIP); the gripper slot is
 left alone where the source already gives 1 = open and 0 = closed, and otherwise maps p01 ... p99 to
 0 ... 1 (turned over for the community sets of sources.GRIPPER_LOW_OPEN_OWNERS). A community set whose gripper spans less than

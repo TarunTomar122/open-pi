@@ -36,11 +36,12 @@ BASE = f"{DATA}/open-pi-data"                 # the sets the stage-3 app and the
 GATES = f"{BASE}/v2-gates"                    # what this app adds: the pulled stores and the results
 ROOT = "/opi/data"                            # a container's data root: links into the volume
 OWNER = "tarat122"
-FAST = "v2-scale10-v1024-split-clip2"         # the refit of 25 Dec: split tags, valid FAST steps, action clip 2, BC-Z converted; v2-scale10-v1024-hands is the one before
+FAST = "v2-scale10-v1024-split-clip2-sym"     # the refit with symmetric action scales (26 Dec); v2-scale10-v1024-split-clip2 of 25 Dec is refused under them
 BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the precomputed codes (--v2-data bridge and v1)
 # The launch's loader settings (V2.md, section 6b): a robot tag per source, and FAST codes over a source's valid steps only.
 # Fractal's chunk is 5 steps of real motion; coded at 8, steps 6 to 8 were copies of step 5 and hid gripper switches.
-LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid")
+# The arm's movements are scaled around 0, so "do not move" is 0 on every source (V2.md, section 2).
+LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric")
 VENV = "/opt/venv/train/bin/python"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
 

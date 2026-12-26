@@ -44,7 +44,7 @@ and "synthetic" gives made-up robots (the test). MultiFast(folder) encodes and d
 the robot's own width and steps (tokenizers.json). With the v2 loader, run it once after every
 load-time option of the run is set (v2_frames.chunks reads the same environment as training).
 tokenizers.json records what the fit saw ("fitted_on", fast_record.py): the tags, the FAST steps, the
-action clip and each source's action statistics. train.py refuses the folder if any of them differs.
+action clip and scale (OPI_V2_ACTION_SCALE) and each source's action statistics. train.py refuses the folder if any of them differs.
 """
 from __future__ import annotations
 
@@ -53,6 +53,7 @@ import importlib
 import inspect
 import io
 import json
+import os
 import sys
 import time
 from contextlib import redirect_stdout
@@ -87,10 +88,17 @@ def synthetic_chunks(split="train", n=20_000, seed=0, robots=None):
     return out
 
 
-def bridge_chunks(split="train", n=200_000, seed=0, root=None, action_clip=1.0):
+def run_scale() -> str:
+    """The run's OPI_V2_ACTION_SCALE, as the v2 loader reads it (Bridge alone has no loader to ask)."""
+    sys.path.append(str(HERE.parent / "06-v2-data"))
+    from load_options import action_scale
+    return action_scale(os.environ.get("OPI_V2_ACTION_SCALE"))
+
+
+def bridge_chunks(split="train", n=200_000, seed=0, root=None, action_clip=1.0, action_scale="range"):
     sys.path.insert(1, str(FT.REPO / "stages" / "00-set-the-table" / "data"))
     from loader import BridgeFrames
-    ds = BridgeFrames(split, root=root, action_clip=action_clip)
+    ds = BridgeFrames(split, root=root, action_clip=action_clip, action_scale=action_scale)
     idx = np.sort(np.random.default_rng((seed, split == "val")).choice(len(ds), min(n, len(ds)), replace=False))
     return {"widowx": FT.chunks_of(ds, idx)}
 
@@ -99,7 +107,7 @@ def load_chunks(spec, split, n, seed, root=None, action_clip=2.0, **kw):
     if spec == "synthetic":
         return synthetic_chunks(split, n, seed)
     if spec == "bridge":
-        return bridge_chunks(split, n, seed, root, action_clip)
+        return bridge_chunks(split, n, seed, root, action_clip, run_scale())
     mod, fn = spec.split(":")
     fn = getattr(importlib.import_module(mod), fn)
     if "action_clip" in inspect.signature(fn).parameters:
@@ -113,7 +121,9 @@ def fitted_on(spec, root=None, action_clip=2.0):
     if spec == "bridge":
         sys.path.insert(1, str(FT.REPO / "stages" / "00-set-the-table" / "data"))
         from loader import Normaliser, Paths, load_stats
-        return dict(action_clip=float(action_clip), stats=dict(bridge=fast_record.bridge_hash(Normaliser(load_stats(Paths(root))))))
+        how = run_scale()
+        return dict(action_clip=float(action_clip), action_scale=how,
+                    stats=dict(bridge=fast_record.bridge_hash(Normaliser(load_stats(Paths(root)), action_scale=how))))
     fn = getattr(importlib.import_module(spec.split(":")[0]), "fast_fitted_on", None) if ":" in spec else None
     return None if fn is None else fn(action_clip=action_clip)
 

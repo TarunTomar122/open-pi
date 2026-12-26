@@ -20,6 +20,7 @@ With normalise=True the first 6 numbers of the state and of each action are mapp
 1st-99th percentile range to -1 ... 1 and clipped (docs/data.md, P6); the gripper numbers are
 left as they are. state_clip widens the state's clip: run v2 clips at 5 (train.py --state-clip), so a
 pose beyond the percentiles is still seen, and action_clip the actions' (2 in v2, --action-clip); v1, and every checkpoint without the setting, clips at 1.
+action_scale="symmetric" (run v2, $OPI_V2_ACTION_SCALE) scales the arm's movement by +-m instead, so that no movement is 0.
 """
 from __future__ import annotations
 
@@ -66,16 +67,29 @@ def load_stats(paths: Paths) -> dict:
     return json.load(open(paths.store_meta / "stats.json"))
 
 
+def centred(lo, hi):
+    """The range -m ... m around 0 that holds both ends of lo ... hi (p01 and p99), number by number: scaled to -1 ... 1,
+    a movement of 0 is 0. A number that never moves gets m = 1, so that its 0 is 0 too."""
+    m = np.maximum(np.abs(lo), np.abs(hi))
+    m = np.where(m > 1e-8, m, 1).astype(m.dtype)
+    return -m, m
+
+
 class Normaliser:
     """Maps actions and states to -1 ... 1 (first 6 numbers only), from stats.json. A class rather
     than closures so that it can be sent to DataLoader worker processes. The state is clipped at
     +-state_clip and the actions at +-action_clip after the same scaling (run v2: 5 and 2, v1: 1 and 1); a
-    policy must be served with the values it was trained with."""
+    policy must be served with the values it was trained with. action_scale: "range", the actions' own p01 ... p99 (v1), or
+    "symmetric", centred() around no movement (run v2); the state always has its p01 ... p99."""
 
-    def __init__(self, stats: dict, state_clip: float = 1.0, action_clip: float = 1.0):
-        self.state_clip, self.action_clip = float(state_clip), float(action_clip)
+    def __init__(self, stats: dict, state_clip: float = 1.0, action_clip: float = 1.0, action_scale: str = "range"):
+        if action_scale not in ("range", "symmetric"):
+            raise ValueError(f"action_scale={action_scale!r}: range or symmetric")
+        self.state_clip, self.action_clip, self.action_scale = float(state_clip), float(action_clip), action_scale
         self.a_lo = np.array(stats["action"]["p01"][:6], np.float32)
         self.a_hi = np.array(stats["action"]["p99"][:6], np.float32)
+        if action_scale == "symmetric":
+            self.a_lo, self.a_hi = centred(self.a_lo, self.a_hi)
         self.s_lo = np.array(stats["state"]["p01"][:6], np.float32)
         self.s_hi = np.array(stats["state"]["p99"][:6], np.float32)
 
@@ -133,7 +147,7 @@ class BridgeFrames:
     def __init__(self, split: str = "train", episodes: str = "instruction", root=None,
                  normalise: bool = True, chunk_len: int = CHUNK_LEN, future=FUTURE, latents: bool = False,
                  state_clip: float = 1.0, action_clip: float = 1.0, without=(), wrap_turns: bool = False,
-                 texts: dict[str, str] | None = None):
+                 texts: dict[str, str] | None = None, action_scale: str = "range"):
         self.paths = paths = Paths(root)
         self.chunk_len, self.future, self.normalise = chunk_len, tuple(future), normalise
         et = pq.read_table(paths.store_meta / "episode_table.parquet")
@@ -215,7 +229,7 @@ class BridgeFrames:
             self.text_row = dict(zip(tt["instruction"].to_pylist(), tt["row"].to_pylist()))
 
         self.store = FrameStore(paths)
-        self.norm = Normaliser(load_stats(paths), state_clip, action_clip) if normalise else None
+        self.norm = Normaliser(load_stats(paths), state_clip, action_clip, action_scale) if normalise else None
 
     def __len__(self):
         return len(self.ep)

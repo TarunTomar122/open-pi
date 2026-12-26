@@ -1225,6 +1225,14 @@ def parse_args(argv=None):
     a.state_clip = 1.0 if a.state_clip is None else a.state_clip
     if a.state_clip < 1:
         ap.error("--state-clip must be at least 1")
+    a.action_scale = "range"          # not a flag: how the arm's movements are scaled, $OPI_V2_ACTION_SCALE as the v2 loader reads it
+    if a.stage == "2b" and (a.recipe == "v2" or a.v2_data != "bridge"):          # a v1 run never reads it
+        sys.path.append(str(HERE.parent / "06-v2-data"))
+        import load_options
+        try:
+            a.action_scale = load_options.action_scale(os.environ.get("OPI_V2_ACTION_SCALE"))
+        except ValueError as e:
+            ap.error(str(e))
     a.action_clip = 1.0 if a.action_clip is None else a.action_clip
     if a.action_clip < 1:
         ap.error("--action-clip must be at least 1")
@@ -1559,8 +1567,11 @@ def settle_so100(a, src, was_args=None):
     if not hasattr(src, "so100_record"):
         return
     now = a.so100_record = src.so100_record()
+    a.so100_scales = src.so100_scales()        # of relative targets, made at load time: the policy server undoes these; {} with absolute ones
     if was_args is None:
         return
+    if was_args.get("so100_scales") is not None and was_args["so100_scales"] != a.so100_scales:
+        refuse_change(a, "other scales of the relative SO-100 targets")
     was = was_args.get("so100_record")
     if was is None:
         if now["sources"]:
@@ -1585,14 +1596,14 @@ def check_fast_record(a, src, fast, was_args=None):
         run = src.fast_settings()
     else:                                                      # Bridge alone, or a loader that cannot say
         norm = getattr(getattr(src, "f", None), "norm", None)
-        run = dict(action_clip=float(a.action_clip), stats=dict(bridge=fast_record.bridge_hash(norm)) if norm is not None else {})
+        run = dict(action_clip=float(a.action_clip), action_scale=a.action_scale, stats=dict(bridge=fast_record.bridge_hash(norm)) if norm is not None else {})
     bad = fast_record.problems(fast.manifest.get("fitted_on"), run)
     if bad:
         raise SystemExit(f"v2: the FAST tokenizer {a.fast_dir} does not fit this run: " + "; ".join(bad) +
                          ". Refit it with the run's settings (V2.md, section 2)")
     a.fast_settings = run
     was = (was_args or {}).get("fast_settings")
-    if was is not None and was != run:
+    if was is not None and {**fast_record.BEFORE, **was} != run:
         refuse_change(a, "other FAST settings (" + "; ".join(fast_record.problems(was, run) or ["fewer sources"]) + ")")
     print(f"FAST: the tokenizer was fitted on this run's settings: {json.dumps({k: v for k, v in run.items() if k != 'stats'})}, "
           f"action statistics of {len(run['stats'])} sources", flush=True)
@@ -1602,20 +1613,21 @@ def check_resume_args(a, was_args):
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
-              "video_clean_actions", "video_blind_text", "state_clip", "action_clip", "turn_boost", "video_augment",
+              "video_clean_actions", "video_blind_text", "state_clip", "action_clip", "action_scale", "turn_boost", "video_augment",
               "clean_latent_dropout"):
         # A checkpoint from before 21 Dec 2026 has no recipe: it was made with the old one; nor
         # a video setting: it was made without video; nor an instruction for the ViT head; nor
         # (before 23 Dec) a projector: it had the 2 x 2 merge.
         # Nor (before 24 Dec) an expert width: it had the default one; nor action_latent: it was off.
-        # Nor (before 25 Dec) a state or action clip: they were 1.
+        # Nor (before 25 Dec) a state or action clip: they were 1. Nor (before 26 Dec) an action scale: it was p01 ... p99.
         was = was_args.get(k, {"recipe": "old", "video": False, "vit_head_text": False,
                                "projector": "merge", "expert_width": None, "expert_mlp": None, "instruction_dropout": 0.0,
                                "action_negatives": 0.0, "frame_importance": False, "action_latent": 0,
-                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0, "action_clip": 1.0,
+                               "video_clean_actions": 0.0, "video_blind_text": 0.0, "state_clip": 1.0, "action_clip": 1.0, "action_scale": "range",
                                "turn_boost": 1.0, "video_augment": 0, "clean_latent_dropout": 0.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
-            sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
+            sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id"
+                     + (f", or OPI_V2_ACTION_SCALE={was}" if k == "action_scale" else ""))
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
                if k in was_args and was_args[k] != getattr(a, k)]
     if a.reasoning:
@@ -1864,7 +1876,7 @@ def train(a, dist):
               flush=True)
         codes_dir = None
     elif a.stage == "2b":
-        folder = FT.ensure(paths, a.fast_scale, a.fast_dir, a.action_clip)
+        folder = FT.ensure(paths, a.fast_scale, a.fast_dir, a.action_clip, a.action_scale)
         fast = FT.Fast(folder)
         fit_info = json.loads((folder / "fit.json").read_text())
         print(f"FAST: {folder.name}, round trip on validation chunks: {json.dumps(fit_info['check'])}", flush=True)
@@ -1901,7 +1913,7 @@ def train(a, dist):
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
         aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
-        tf_ = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
+        tf_ = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip, action_scale=a.action_scale)
         train_codes = FC.load_checked(codes_dir, tf_, fast, "train", seed=a.seed) if codes_dir and a.v2_data == "bridge" else None
         # The ViT head's instruction (--vit-head-text): every sample gets the cached SigLIP 2 text embedding
         # of its instruction, Bridge's here or in the v2 loader, the others' in the loader (v2_frames.build_mix).
@@ -2046,8 +2058,8 @@ def train(a, dist):
               + ("the value expert reads the policy's LM pass; " if v2t.one_lm_pass({"lengths": []} if a.pack else {}, step) else "")
               + f"action and state size {a.act_dim}", flush=True)
     elif a.stage == "2b":
-        train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
-        val_frames = BridgeFrames("val", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip)
+        train_frames = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip, action_scale=a.action_scale)
+        val_frames = BridgeFrames("val", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip, action_scale=a.action_scale)
         norm = train_frames.norm
         mean_raw = np.array(json.load(open(paths.store_meta / "stats.json"))["action"]["mean"], np.float32)
         pool = np.arange(len(train_frames)) if not a.overfit else np.array(fixed_subset(len(train_frames), a.overfit, a.seed))
@@ -2083,7 +2095,7 @@ def train(a, dist):
                   + (f"; no {' or '.join(swap.skipped)} swap (one value on more than half the frames)" if swap.skipped else ""),
                   flush=True)
         if a.video:      # the video checks: held-out frames of the cached validation episodes
-            vval = BridgeFrames("val", root=a.data_root, latents=True, state_clip=a.state_clip, action_clip=a.action_clip)
+            vval = BridgeFrames("val", root=a.data_root, latents=True, state_clip=a.state_clip, action_clip=a.action_clip, action_scale=a.action_scale)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
             vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
             video_val_loader = DataLoader(torch.utils.data.Subset(RobotSamples(vval, prompter, fast, latents=cache,

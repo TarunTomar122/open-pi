@@ -2685,7 +2685,7 @@ def make_source(a, split, frames_cls, fast, codes, augment, latents, text=None):
     a v2 loader gives its own optional text_emb / has_text)."""
     if a.v2_data == "bridge":
         frames = frames_cls(split, root=a.data_root, state_clip=getattr(a, "state_clip", None) or 1.0,
-                            action_clip=getattr(a, "action_clip", None) or 1.0)
+                            action_clip=getattr(a, "action_clip", None) or 1.0, action_scale=getattr(a, "action_scale", None) or "range")
         reasoning = None
         if a.reasoning:
             if a.reasoning_parquet:

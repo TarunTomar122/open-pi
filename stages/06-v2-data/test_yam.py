@@ -442,6 +442,10 @@ if "action_clip" in inspect.signature(F.V2Frames).parameters:
 # And (26 Dec) Taco Play's near-still test, which now reads its commands in units of 2 cm: here as metres, as it was.
 if hasattr(F.SOURCES["taco_play"], "action_metres"):
     object.__setattr__(F.SOURCES["taco_play"], "action_metres", 1.0)
+# And (26 Dec) the scale of SO-100's relative targets, which is symmetric now: here each set's p01 ... p99, as it was.
+if hasattr(F, "use_scale"):
+    F.V2Frames._relative_scale = lambda self, *a: {k: [x.tolist() for x in v] for k, v in F.relative_stats(self.dir, self.chunk_len, self.horizon).items()}
+    F.use_scale = lambda n, m: n.set_relative(*m)
 R = {}
 def put(k, v):
     v = np.asarray(v)

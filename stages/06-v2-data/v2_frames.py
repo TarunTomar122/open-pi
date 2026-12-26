@@ -28,7 +28,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             clipped at +-5 (train.py --state-clip); zeros under state dropout
   state_dim_mask    bool [7]                which slots the robot uses (SO-100: not slot 5); all
                                             False under state dropout (OPI_V2_STATE_DROPOUT)
-  actions           float32 [8, 7]          rows r ... r + 7, normalised; past the episode's end no motion:
+  actions           float32 [8, 7]          rows r ... r + 7, normalised (OPI_V2_ACTION_SCALE: a movement
+                                            slot around 0, an absolute one p01 ... p99); past the episode's end no motion:
                                             zero arm deltas (the last target where actions are absolute)
                                             and the last gripper command; past the source's horizon
                                             (Fractal: 5) but inside the episode the last valid action;
@@ -99,8 +100,10 @@ without a repack.
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -125,7 +128,8 @@ import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 import wrist_pair as WP  # noqa: E402
 from fd_lru import lru_open  # noqa: E402
-from load_options import LoadOptions  # noqa: E402
+from loader import centred  # noqa: E402
+from load_options import NO_RANGE, LoadOptions  # noqa: E402
 from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
@@ -399,14 +403,22 @@ def so100_percent(calib: str, source: str, key: str, stats: dict) -> bool:
 
 
 def so100_relative_scales(scale: str, store: Path, stats: dict, keys, calib: str = "", chunk_len: int = CHUNK, horizon: int = CHUNK) -> dict:
-    """{stats key: (lo, hi)} of SO-100's relative arm targets, for Normaliser.set_relative ($OPI_V2_SO100_SCALE: LoadOptions.
-    so100_scale). The loader and the policy server both take it from here."""
+    """{stats key: (lo, hi)} of SO-100's relative arm targets, for Normaliser.set_relative, under five degrees
+    ($OPI_V2_SO100_SCALE). The loader and the policy server both take it from here. "range", each set's p01 ... p99, is only
+    for serving a checkpoint from before 26 December; "symmetric" is V2Frames._relative_scale, kept in the checkpoint."""
     if scale == "range":
         rel = relative_stats(store, chunk_len, horizon)
         return {k: rel.get(k, rel[""]) for k in keys}
     deg = np.array([float(x) for x in scale.split(",")])
     one = {k: deg / SO100_DEGREES if so100_percent(calib, stats["source"], k, stats) else deg for k in keys}
     return {k: (-x, x) for k, x in one.items()}
+
+
+def use_scale(n, m):
+    """Give a Normaliser the symmetric scale m of its relative targets (one number per slot, V2Frames._relative_scale). A
+    joint is scaled before it is turned over (Normaliser.action); -m ... m turned over is itself, so a turned one needs
+    nothing else."""
+    n.set_relative(*centred(-np.asarray(m, np.float32), np.asarray(m, np.float32)))
 
 
 class Normaliser:
@@ -421,10 +433,17 @@ class Normaliser:
     A two-arm robot (14 slots) has every arm slot scaled like slots 0-5 and both grippers (6 and 13)
     like slot 6. Statistics with a "relative" part (convert.RELATIVE) make the arm targets relative to
     the state always. state_clip, action_clip: where the scaled arm state and arm actions are clipped (a min-max
-    gripper to 0 ... 1); a policy must be served with the values it was trained with."""
+    gripper to 0 ... 1); a policy must be served with the values it was trained with, and so with
+    action_scale ($OPI_V2_ACTION_SCALE): "range" scales every arm slot by p01 ... p99, "symmetric" those that are a movement
+    (all of a delta_eef source, and the "relative" part) by -m ... m, m the larger of |p01| and |p99|, so that no movement
+    is 0. Statistics borrowed from another source (stats_from) give the same numbers as there. Grippers, states and
+    absolute targets are the same under both."""
 
-    def __init__(self, stats: dict, key: str, turn=(), state_clip: float = STATE_CLIP, action_clip: float = ACTION_CLIP):
-        self.state_clip, self.action_clip = float(state_clip), float(action_clip)
+    def __init__(self, stats: dict, key: str, turn=(), state_clip: float = STATE_CLIP, action_clip: float = ACTION_CLIP,
+                 action_scale: str = "range"):
+        if action_scale not in ("range", "symmetric"):
+            raise ValueError(f"action_scale={action_scale!r}: range or symmetric")
+        self.state_clip, self.action_clip, self.action_scale = float(state_clip), float(action_clip), action_scale
         e = stats["keys"][stats.get("fallback", {}).get(key, key)]
         f = lambda d, q: np.array(e[d][q], np.float32)
         self.a_lo, self.a_hi = f("action", "p01"), f("action", "p99")
@@ -437,16 +456,21 @@ class Normaliser:
         self.turn = [int(k) for k in (turn or (src.turn if src else ()))]
         self.grips = gripper_slots(len(self.a_lo))
         self.arm = [k for k in range(len(self.a_lo)) if k not in self.grips]
+        if action_scale == "symmetric":
+            if src is None:
+                raise ValueError(f"source {stats.get('source')!r} is not in sources.py: whether its actions are movements is unknown")
+            if src.action == "delta_eef":
+                self.a_lo[self.arm], self.a_hi[self.arm] = centred(self.a_lo[self.arm], self.a_hi[self.arm])
         self.rel, self.rel_slots = None, []           # (lo, hi) of target - state on rel_slots (set_relative)
         if "relative" in stats:
             r = stats["relative"]["keys"]
             r = r.get(key) or r[stats["source"]]
-            self.set_relative(r["p01"], r["p99"], stats["relative"]["slots"], stats["relative"].get("rotations", ()))
+            lo, hi = (np.array(r[q], np.float32) for q in ("p01", "p99"))
+            self.set_relative(*(centred(lo, hi) if action_scale == "symmetric" else (lo, hi)), stats["relative"]["slots"], stats["relative"].get("rotations", ()))
 
     def set_relative(self, lo, hi, slots=(0, 1, 2, 3, 4), rotations=()):
         """Relative targets (SO-100 with OPI_V2_SO100_RELATIVE): the arm slots of an action become the target
-        minus the current state, scaled with these p01 ... p99 (relative_stats); the gripper stays
-        absolute."""
+        minus the current state, scaled from lo ... hi to -1 ... 1; the gripper stays absolute."""
         self.rel = (np.asarray(lo, np.float32), np.asarray(hi, np.float32))
         self.rel_slots = list(slots)
         self.rel_rot = [self.rel_slots.index(k) for k in rotations]      # convert.ROTATIONS, as positions in rel_slots
@@ -521,6 +545,7 @@ class Normaliser:
         return a
 
 
+_REL_SCALE: dict = {}          # V2Frames._relative_scale, by store and options
 REL_ROWS = 20_000              # rows per statistics key sampled for the relative-target statistics
 
 
@@ -669,6 +694,7 @@ class V2Frames:
                 raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
                                    "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
         self.action_clip, self.action_stats = float(action_clip), None      # fast_settings
+        self.rel_scale: dict | None = None            # {stats key: [5]}: the scale of SO-100's relative targets
         self.dir = root / source
         self.info = json.load(open(H.meta_file(self.dir, "info.json")))
         emb = self.info["embodiment"]
@@ -901,17 +927,20 @@ class V2Frames:
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
-            self.action_stats = fast_record.stats_hash(stats)
             turn = self.calib_turn
-            norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip, action_clip) for k in set(stats_key.values())}
+            norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip, action_clip, self.opts.action_scale) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
                 how = self.opts.so100_scale
-                rel = so100_relative_scales(how, self.dir, stats, norms, self.opts.calib, self.chunk_len, self.horizon)
+                if how == "range":
+                    raise ValueError(NO_RANGE)
+                rel = self.rel_scale = (self._relative_scale(split, labels, norms) if how == "symmetric" else
+                                        {k: hi.tolist() for k, (_, hi) in so100_relative_scales(how, self.dir, stats, norms, self.opts.calib).items()})
                 for k, nm in norms.items():
-                    nm.set_relative(*rel[k])
+                    use_scale(nm, rel.get(k, rel.get("")))
                 print(f"{source} ({split}): SO-100 arm targets relative to the state, "
-                      + (f"each of {len(norms)} sets scaled by its own range" if how == "range" else
+                      + (f"-m ... m, {sum(k in rel for k in norms)} of {len(norms)} sets with their own m" if how == "symmetric" else
                          f"one scale on all {len(norms)} sets: {how} degrees"), flush=True)
+            self.action_stats = fast_record.stats_hash(stats, self.rel_scale)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
             if SOURCES[source].turn:
                 print(f"{source} ({split}): slots {list(SOURCES[source].turn)} turned over (shoulder_lift counts the other way "
@@ -957,6 +986,47 @@ class V2Frames:
             self.sample_rows = np.flatnonzero(self.frame + np.repeat(ahead, lengths) < self.row_len)
             if not len(self.sample_rows):
                 raise EmptySplit(f"{self.dir}: every {split} clip is shorter than {self.future_seconds.max()} s")
+
+    def _relative_scale(self, split, labels, norms, slots=(0, 1, 2, 3, 4), min_rows=500, seed=0) -> dict:
+        """{stats key: [5]} (and "" for the rest: held-out people, small sets): the scale of target - state, the larger of
+        |p01| and |p99|, so 0 is hold still and a turned joint keeps its scale. From the train episodes alone, after the
+        filters, the calibration check and the trims, each joint turned as the model sees it before the sets are pooled.
+        Every split, the FAST refit and the run get the same numbers: the episodes the reasoning labels leave out
+        (mismatched), which the refit does not know, still count here. A failure source takes the scales of the set
+        whose statistics it borrows (stats_from), or V could tell a failure by its scaling."""
+        parent = SOURCES[self.source].stats_from
+        if parent and (self.dir.parent / parent / "meta" / "stats.json").exists():
+            with contextlib.redirect_stdout(io.StringIO()):
+                rel = V2Frames(parent, "train", root=self.dir.parent, chunk_len=self.chunk_len, labels=labels, options=self.opts).rel_scale
+            return {"": rel.get(parent, rel[""])}
+        key = (str(self.dir), repr(self.opts), label_mode(labels), self.chunk_len)
+        if key not in _REL_SCALE and (split != "train" or self.mismatched_drops):
+            with contextlib.redirect_stdout(io.StringIO()):
+                V2Frames(self.source, "train", root=self.dir.parent, chunk_len=self.chunk_len, labels=labels, options=self.opts)
+        if key in _REL_SCALE:
+            return _REL_SCALE[key]
+        rng, slots = np.random.default_rng(seed), list(slots)
+        last, steps = self.row_start + self.row_len - 1, min(self.chunk_len, self.horizon)
+        names = sorted(norms)
+        num = {k: j for j, k in enumerate(names)}
+        eps, inv = np.unique(self.ep, return_inverse=True)
+        of = np.array([num[self.stats_key[int(e)]] for e in eps])[inv]
+        order = np.argsort(of, kind="stable")
+        out, pooled = {}, []
+        for k, rows in zip(names, np.split(order, np.searchsorted(of[order], np.arange(1, len(names))))):
+            if len(rows) > REL_ROWS:
+                rows = rng.choice(rows, REL_ROWS, replace=False)
+            valid = [(rows[rows + j <= last[rows]], j) for j in range(steps)]
+            v = np.concatenate([(self.action[r + j] - self.state[r])[:, slots] for r, j in valid]).astype(np.float64)
+            for t in norms[k].turn:
+                v[:, slots.index(t)] *= -1
+            pooled.append(v)
+            if len(v) >= min_rows * steps:
+                out[k] = v
+        out[""] = np.concatenate(pooled)
+        # rounded: the hash in the FAST record must not depend on the last bit of a percentile
+        _REL_SCALE[key] = {k: [float(f"{x:.6g}") for x in np.abs(np.percentile(v, [1, 99], 0)).max(0)] for k, v in out.items()}
+        return _REL_SCALE[key]
 
     def _drop_mismatched(self, et, mismatched, split):
         """The episode table (every split) without the mismatched episodes. One whose instruction here is not the label's
@@ -2108,12 +2178,17 @@ class V2Mix:
                 now = fast_options(f.opts, f.action_clip)
                 stats[name] = f.action_stats
             else:
-                now = dict(action_clip=float(f.norm.action_clip))
+                now = dict(action_clip=float(f.norm.action_clip), action_scale=f.norm.action_scale)
                 stats[name] = fast_record.bridge_hash(f.norm)
             for k, v in now.items():
                 if out.setdefault(k, v) != v:
                     raise RuntimeError(f"{name}: {k} {v}, another source of the mix has {out[k]}")
         return dict(out, stats=stats)
+
+    def so100_scales(self) -> dict:
+        """{source: {stats key: [5]}}: the scales of the relative SO-100 targets ("" for a set without its own); {} without any."""
+        return {n: f.rel_scale for n, s in zip(self.names, self.sets)
+                if not n.endswith(REASON_SUFFIX) and (f := getattr(s, "f", None)) is not None and getattr(f, "rel_scale", None)}
 
     def so100_record(self) -> dict:
         """Which way this run takes the community SO-100 sets, for its checkpoints (train.settle_so100; sim_server.py compares it):
@@ -2672,6 +2747,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     opts = LoadOptions.from_env().resolved(root)
     state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
     action_clip = float(getattr(args, "action_clip", None) or ACTION_CLIP)
+    if getattr(args, "action_scale", None) not in (None, opts.action_scale):
+        raise RuntimeError(f"the run has action_scale={args.action_scale}, the v2 loader OPI_V2_ACTION_SCALE={opts.action_scale}")
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
@@ -2690,7 +2767,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
                               future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip, action_clip=action_clip,
-                              without={*bad, *no_task, *faulty}, wrap_turns=True, texts=texts)
+                              without={*bad, *no_task, *faulty}, wrap_turns=True, texts=texts, action_scale=opts.action_scale)
         if faulty or texts:
             print(f"bridge ({split}): {len(faulty):,} episodes left out for a listed fault ({', '.join(f'{k} {v:,}' for k, v in sorted(Counter(faulty.values()).items()))}); "
                   f"{len(texts)} texts lose their scene's name; {frames.turns_wrapped:,} rows with a 2 pi jump wrapped (episode_faults.py)", flush=True)
@@ -2934,6 +3011,7 @@ def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
 def fast_options(opts, action_clip) -> dict:
     # so100_scale only with the relative targets it scales: a tokenizer fitted without them stays good
     return dict(tags=opts.tags, fast_steps=opts.fast_steps, so100_relative=bool(opts.so100_relative), action_clip=float(action_clip),
+                action_scale=opts.action_scale,
                 **(dict(so100_scale=opts.so100_scale) if opts.so100_relative else {}))
 
 
@@ -2942,17 +3020,23 @@ def fast_fitted_on(root=None, data_root=None, options=None, action_clip=ACTION_C
     tokenizers.json; V2Mix.fast_settings is the run's side)."""
     root = Path(root) if root is not None else store_root(None if data_root is None else
                                                           type("A", (), {"data_root": data_root})())
-    stats = {}
+    stats, opts = {}, options if options is not None else LoadOptions.from_env()
     for name, src in SOURCES.items():
         if src.kind != "bridge" and src.role in ("bc", HUMAN_POSE) and (root / name / "meta" / "stats.json").exists():
+            if opts.so100_relative and json.load(open(H.meta_file(root / name, "info.json")))["embodiment"] == "so100":
+                try:                                  # its scales are made at load time
+                    stats[name] = V2Frames(name, "train", root=root, options=opts, action_clip=action_clip).action_stats
+                except EmptySplit:                    # nothing to train on, so no codes either
+                    pass
+                continue
             stats[name] = fast_record.stats_hash(json.load(open(H.meta_file(root / name, "stats.json"))))
     try:
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
         import loader as L
-        stats["bridge"] = fast_record.bridge_hash(L.Normaliser(L.load_stats(L.Paths(data_root))))
+        stats["bridge"] = fast_record.bridge_hash(L.Normaliser(L.load_stats(L.Paths(data_root)), action_scale=opts.action_scale))
     except FileNotFoundError:                         # no Bridge store here, as in chunks()
         pass
-    return dict(fast_options(options if options is not None else LoadOptions.from_env(), action_clip), stats=stats)
+    return dict(fast_options(opts, action_clip), stats=stats)
 
 
 def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=None, options=None, by="tag",
@@ -2996,16 +3080,16 @@ def chunks(split="train", n=20_000, seed=0, root=None, data_root=None, weights=N
         from common import Paths
         from episode_faults import bridge as bridge_faults
         from loader import BridgeFrames, delta_chunk
+        opts = options if options is not None else LoadOptions.from_env()
         bf = BridgeFrames(split, root=data_root, action_clip=action_clip, wrap_turns=True,
-                          without=bridge_faults(Paths(data_root).store_meta / "episode_table.parquet", split)[0])
+                          without=bridge_faults(Paths(data_root).store_meta / "episode_table.parquet", split)[0], action_scale=opts.action_scale)
 
         def bridge_chunk(i, bf=bf):
             s, L, j = int(bf.row_start[i]), int(bf.row_len[i]), int(bf.frame[i])
             idx = np.arange(j, j + bf.chunk_len)
             a = delta_chunk(bf.action, s, L, j, bf.chunk_len)
             return (bf.norm.action(a) if bf.norm is not None else a).astype(np.float32), idx < L
-        idle = (options if options is not None else LoadOptions.from_env()).idle
-        rows = np.flatnonzero(~bridge_still(bf, idle)) if idle > 0 else np.arange(len(bf))
+        rows = np.flatnonzero(~bridge_still(bf, opts.idle)) if opts.idle > 0 else np.arange(len(bf))
         pools[("bridge", "widowx") if by == "source" else "widowx"] = [(1.0, bridge_chunk, rows, np.ones(7, bool), bf.chunk_len)]
     except Exception as e:                            # no Bridge store here (a laptop test)
         print(f"chunks: Bridge left out ({type(e).__name__})", flush=True)

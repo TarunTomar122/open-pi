@@ -14,6 +14,9 @@ Run from the repo root:
   calib          the shoulder_lift / elbow_flex check: keep, flip and unsure sets; the CLI's file and
                  summary; the loader turns slot 1 over on flipped sets only, in state and action, and
                  the inverse gives the units back; no file, no change
+  action scale   OPI_V2_ACTION_SCALE on every source, through the loader and in the FAST record: no movement is 0, grippers,
+                 states and absolute targets are as before, range is as before bit for bit
+  so100 symmetric  relative SO-100 targets: each set's own symmetric scale, turned joints, borrowed statistics, no range
   filter         every stage-1 rule on an episode made to break it (blank, frozen, no motion, gripper,
                  short, spike, label, duplicate across community sources), with 2 worker processes;
                  the idle trims; the loader leaves the dropped episodes out, ignores the reasons it is
@@ -647,6 +650,253 @@ def test_so100_scale():
         assert "so100_calib" in str(e)
 
 
+def scale_stats(name: str, seed: int = 0) -> dict:
+    """Made-up statistics of a source, one-sided on purpose: a movement of 0 is far from the middle of p01 ... p99."""
+    src, rng = SOURCES[name], np.random.default_rng(seed)
+    dim = C.DIM_MASK[src.embodiment]
+    D = len(dim)
+    part = lambda lo, hi: dict(p01=(lo * rng.uniform(0.5, 1, D)).tolist(), p99=(hi * rng.uniform(0.5, 1, D)).tolist())
+    st = dict(source=name, keys={name: dict(state=part(-1, 3), action=part(-0.02, 0.09), state_center=[0.0] * D)}, state_angles=[],
+              gripper_state=C.GRIPPER_STATE[src.embodiment], gripper_action=C.GRIPPER_ACTION[src.embodiment])
+    if src.embodiment in C.RELATIVE:
+        slots = [k for k in range(D) if dim[k] and k % 7 != 6]
+        st["relative"] = dict(slots=slots, keys={name: dict(p01=rng.uniform(-9, -2, len(slots)).tolist(), p99=rng.uniform(15, 40, len(slots)).tolist())},
+                              rotations=list(C.ROTATIONS.get(src.embodiment, ())))
+    return st
+
+
+def test_action_scale_every_source():
+    """OPI_V2_ACTION_SCALE on every source of sources.py: symmetric gives 0 for no movement on every movement slot, and changes nothing
+    else; range gives the numbers of before, bit for bit; the inverse gives the action back under both."""
+    from v2_frames import Normaliser
+    kinds = {"delta": 0, "relative": 0, "absolute": 0}
+    for name, src in SOURCES.items():
+        if src.embodiment not in C.DIM_MASK or src.role == "video_only":
+            continue
+        st = scale_stats(name)
+        e = st["keys"][name]
+        D = len(e["action"]["p01"])
+        old, new = Normaliser(st, name), Normaliser(st, name, action_scale="symmetric")
+        assert old.action_scale == "range"
+        arm, grips = [k for k in range(D) if k % 7 != 6], [k for k in range(D) if k % 7 == 6]
+        kind = "relative" if src.embodiment in C.RELATIVE else "delta" if src.action == "delta_eef" else "absolute"
+        kinds[kind] += 1
+        moves = {"relative": st.get("relative", {}).get("slots"), "delta": arm, "absolute": []}[kind]
+        rng = np.random.default_rng(1)
+        s, a = rng.uniform(-1, 3, (50, D)).astype(np.float32), rng.uniform(-0.02, 0.09, (50, D)).astype(np.float32)
+        if kind == "relative":
+            a[:, moves] = s[:, moves] + rng.uniform(-9, 30, (50, len(moves)))
+        still = a.copy()
+        still[:, moves] = s[:, moves] if kind == "relative" else 0
+        # no movement
+        z = new.action(still, s)
+        assert np.abs(z[:, moves]).max(initial=0) <= (1e-6 if kind == "relative" and new.rel_rot else 0), (name, z[0])
+        if moves:
+            assert np.abs(old.action(still, s)[:, moves]).max() > 0.1, name                # what it was
+        # the size of a movement: m is the larger end
+        r = st["relative"]["keys"][name] if kind == "relative" else {q: [e["action"][q][k] for k in moves] for q in ("p01", "p99")}
+        m = np.maximum(np.abs(r["p01"]), np.abs(r["p99"]))
+        lo, hi = new.rel if kind == "relative" else (new.a_lo[moves], new.a_hi[moves])
+        assert np.allclose(hi, m) and np.array_equal(lo, -hi), name
+        # everything else is as it was, bit for bit
+        rest = [k for k in range(D) if k not in moves]
+        assert np.array_equal(new.action(a, s)[:, rest], old.action(a, s)[:, rest]) and set(grips) <= set(rest), name
+        assert np.array_equal(new.state(s), old.state(s)), name
+        # range: the formula of before 26 December, written out
+        f = lambda q, d=e["action"]: np.array(d[q], np.float32)
+        want = np.clip(2 * (a - f("p01")) / (f("p99") - f("p01")) - 1, -2, 2)
+        if kind == "relative":
+            p, q = (np.array(r[x], np.float32) for x in ("p01", "p99"))
+            d = C.relative_target(a[:, moves], s[:, moves], old.rel_rot) if old.rel_rot else a[:, moves] - s[:, moves]
+            want[:, moves] = np.clip(2 * (d - p) / (q - p) - 1, -2, 2)
+        for k in old.turn:
+            want[:, k] *= -1
+        assert np.array_equal(old.action(a, s)[:, arm], want[:, arm]), name
+        # there and back
+        for n in (old, new):
+            x = n.action(a, s)
+            ok = (np.abs(x[:, arm]) < 1.999).all(1)
+            assert ok.sum() > 10 and np.allclose(n.action_inverse(x, s)[ok][:, arm], a[ok][:, arm], atol=1e-3 if kind == "relative" else 1e-5), name
+    assert min(kinds.values()) >= 4, kinds
+    # a slot that never moves: 0 all the same, and back
+    st = scale_stats("droid")
+    for q in ("p01", "p99"):
+        st["keys"]["droid"]["action"][q][2] = 0.0
+    n = Normaliser(st, "droid", action_scale="symmetric")
+    assert n.action(np.zeros(7))[2] == 0 and np.isclose(n.action_inverse(n.action(np.full(7, 0.01)))[2], 0.01)
+    for bad in (lambda: Normaliser(st, "droid", action_scale="set"), lambda: Normaliser(dict(st, source="nobody"), "droid", action_scale="symmetric")):
+        try:
+            bad()
+            raise AssertionError("taken")
+        except ValueError:
+            pass
+
+
+def test_action_scale_loader():
+    """The same through packed stores and the loader's options: a delta store with its borrowed failures, a two-arm store with and one
+    without rotations, absolute SO-100. Past an episode's end the arm reads 0; symmetric is the default of a run, range of LoadOptions()."""
+    import stats_v2
+    import v2_frames as F
+    root, rng = Path(tempfile.mkdtemp(prefix="opi-sym-")), np.random.default_rng(0)
+    make_store(root, "droid", [eef_episode(40, still_start=6) for _ in range(3)])
+    make_store(root, "droid_fail", [eef_episode(40, success=False) for _ in range(2)], stats=False)
+    (root / "droid_fail" / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(root / "droid_fail", root)))
+    make_store(root, "so100_v1", [episode(80, set_name="a/one") for _ in range(3)])
+
+    def two(name):
+        eps = []
+        for _ in range(3):
+            S = np.cumsum(rng.uniform(-0.2, 1.0, (60, 14)), 0)          # mostly one way
+            S[:, [6, 13]] = np.where(np.arange(60) < 30, 90.0, 5.0)[:, None]
+            eps.append(episode(60, S, np.r_[S[1:], S[-1:]], robot=SOURCES[name].embodiment))
+        make_store(root, name, eps)
+    two("yam_molmoact")
+    two("agibot")
+    load = lambda name, how: F.V2Frames(name, "train", root=root, labels="off", options=opts(action_scale=how))
+    with redirect_stdout(io.StringIO()):
+        for name in ("droid", "droid_fail", "yam_molmoact", "agibot", "so100_v1"):
+            fr, old = load(name, "symmetric"), load(name, "range")
+            n, before = fr.norm_of[int(fr.ep[0])], old.norm_of[int(fr.ep[0])]
+            moves = n.rel_slots or (n.arm if name.startswith("droid") else [])
+            last = int(fr.row_len[0]) - 1                              # the chunk that starts at the last row: seven steps of padding
+            x, y = fr.chunk(last)[0], old.chunk(last)[0]
+            if moves:
+                assert np.abs(x[1:][:, moves]).max() < 1e-5, (name, x[1:])
+                assert np.abs(y[1:][:, moves]).max() > 0.1, name
+            rest = [k for k in range(x.shape[1]) if k not in moves]
+            for i in range(0, len(fr), 7):
+                x, y = fr.chunk(i)[0], old.chunk(i)[0]
+                assert np.array_equal(x[:, rest], y[:, rest]), name
+                back, was = n.action_inverse(x, fr.state[i]), before.action_inverse(y, fr.state[i])
+                ok = (np.abs(x) < 1.999) & (np.abs(y) < 1.999)
+                assert np.allclose(back[ok], was[ok], atol=2e-2), name
+        a, b = load("droid", "symmetric"), load("droid_fail", "symmetric")
+    a, b = a.norm_of[0], b.norm_of[0]
+    assert np.array_equal(a.a_lo, b.a_lo) and np.array_equal(a.a_hi, b.a_hi)                 # the parent's scale
+    with clean_env():
+        assert LoadOptions.from_env().action_scale == "symmetric" and LoadOptions().action_scale == "range"
+    for how, ok in (("range", True), (" Symmetric", True), ("set", False)):
+        with clean_env(OPI_V2_ACTION_SCALE=how):
+            try:
+                assert LoadOptions.from_env().action_scale == how.strip().lower() and ok
+            except ValueError as e:
+                assert not ok and "OPI_V2_ACTION_SCALE" in str(e)
+
+
+def test_so100_symmetric():
+    """Relative SO-100 targets: each set's own -m ... m, from the train episodes the filters leave, the same in every split and for the
+    refit; small sets share the pooled one, over joints turned as the model sees them; ArmnetBench's failures take the wins' scale.
+    p01 ... p99 is refused. The FAST record names the scale and hashes the numbers."""
+    import so100_calib as K
+    import stats_v2
+    import v2_frames as F                             # puts fast_record's folder on the path
+    import fast_record as FR
+    rng = np.random.default_rng(0)
+    root = Path(tempfile.mkdtemp(prefix="opi-so100sym-"))
+
+    def reach(n, up, size, **kw):                                       # a shoulder that moves mostly one way (up: +-1)
+        lift = np.cumsum(np.where(np.arange(n) % 12 < 10, 1.0, -0.4)) * size * up
+        S = np.c_[rng.normal(0, 0.2, n), lift, np.cumsum(rng.uniform(-0.1, 0.5, (n, 3)), 0), np.zeros(n), np.where(np.arange(n) < n // 2, 30.0, 2.0)]
+        return episode(n, S, np.r_[S[1:], S[-1:]], **kw)
+    eps = [reach(150, 1, 1.0, set_name="a/big") for _ in range(4)] + [reach(150, -1, 1.0, set_name="b/turned") for _ in range(4)]
+    eps += [reach(60, 1, 3.0, set_name="c/small"), reach(150, 1, 1.0, set_name="a/big", split="val")]
+    make_store(root, "so100_v1", eps)
+    calib = root / "calib.json"
+    sets = {f"so100_v1/{k}": dict(verdict=v, units="degrees", slots=[1] if v == "flip" else [])
+            for k, v in (("a/big", "keep"), ("b/turned", "flip"), ("c/small", "keep"))}
+    calib.write_text(json.dumps(dict(format=K.FORMAT, sets=sets)))
+    o = opts(calib=str(calib), so100_relative=True, action_scale="symmetric")
+    load = lambda name, split="train", o=o, **kw: F.V2Frames(name, split, root=root, labels="off", options=o, **kw)
+    F._REL_SCALE.clear()
+    with redirect_stdout(io.StringIO()):
+        va = load("so100_v1", "val")                                     # first: it asks for the training split
+        tr = load("so100_v1")
+        cut = load("so100_v1", mismatched={0: TEXT})                     # the reasoning labels leave an episode out: the refit does not know
+    assert va.rel_scale is tr.rel_scale is cut.rel_scale and cut.mismatched_drops == 1
+    assert set(tr.rel_scale) == {"", "so100_v1/a/big", "so100_v1/b/turned"}, tr.rel_scale
+    diffs = lambda eps_, sign=lambda e: 1: np.concatenate([(tr.action[r + j] - tr.state[r])[None, :5] * np.array([1, sign(int(tr.ep[r])), 1, 1, 1])
+                                                          for r in range(len(tr)) if int(tr.ep[r]) in eps_
+                                                          for j in range(8) if tr.frame[r] + j < tr.row_len[r]])
+    m = lambda v: np.abs(np.percentile(v, [1, 99], 0)).max(0)
+    by = {k: {e for e, x in tr.stats_key.items() if x.endswith(k)} for k in ("a/big", "b/turned", "c/small")}
+    assert np.allclose(tr.rel_scale["so100_v1/b/turned"], m(diffs(by["b/turned"])), rtol=1e-4)
+    turned = lambda e: -1 if e in by["b/turned"] else 1
+    assert np.allclose(tr.rel_scale[""], m(diffs(set(tr.ep_len), turned)), rtol=1e-4)
+    for k, eps_ in by.items():
+        n = tr.norm_of[min(eps_)]
+        want = tr.rel_scale.get(f"so100_v1/{k}", tr.rel_scale[""])
+        assert n.turn == ([1] if k == "b/turned" else []) and np.allclose(n.rel[1], want) and np.array_equal(n.rel[0], -n.rel[1])
+        i = tr.ep_start[min(eps_)] + 5
+        hold = np.r_[tr.state[i, :6], 30.0]
+        assert np.abs(n.action(hold, tr.state[i])[:5]).max() == 0                          # hold still
+        x = tr.chunk(i)[0]
+        assert x[7, 1] > 0.3, (k, x[:, 1])                                                 # turned over: every shoulder goes the same way
+        raw = tr.action[i: i + 8]
+        assert np.allclose(n.action_inverse(x, tr.state[i])[:, :5], raw[:, :5], atol=1e-3)
+    # ArmnetBench: the failures' own spread must not show
+    make_store(root, "armnetbench", [reach(150, 1, 1.0, robot="so101") for _ in range(4)])
+    make_store(root, "armnetbench_fail", [reach(150, 1, 4.0, robot="so101", success=False) for _ in range(4)], stats=False)
+    (root / "armnetbench_fail" / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(root / "armnetbench_fail", root)))
+    with redirect_stdout(io.StringIO()):
+        w, f = load("armnetbench"), load("armnetbench_fail")
+    assert np.array_equal(w.norm_of[0].rel[1], f.norm_of[0].rel[1]) and w.rel_scale["armnetbench"] == f.rel_scale[""]
+    # the refit's record is the run's; other numbers, another hash; the absolute targets keep the hash they had
+    with redirect_stdout(io.StringIO()):
+        with clean_env(OPI_V2_LABELS="off"):
+            fit = F.fast_fitted_on(root=root, data_root=root / "none", options=o)
+        mix = F.V2Mix({n: F.V2Source(x) for n, x in (("so100_v1", cut), ("armnetbench", w), ("armnetbench_fail", f))},
+                      dict(so100_v1=0.5, armnetbench=0.4, armnetbench_fail=0.1))
+        plain = load("so100_v1", o=opts(calib=str(calib), action_scale="symmetric"))
+    run = mix.fast_settings()
+    assert FR.problems(fit, run) == [] and run["so100_scale"] == run["action_scale"] == "symmetric" and json.loads(json.dumps(fit)) == fit
+    assert mix.so100_scales() == dict(so100_v1=tr.rel_scale, armnetbench=w.rel_scale, armnetbench_fail=f.rel_scale)
+    st = json.loads((root / "so100_v1" / "meta" / "stats.json").read_text())
+    assert plain.rel_scale is None and plain.action_stats == FR.stats_hash(st) != tr.action_stats
+    other = {k: [1.01 * x for x in v] for k, v in tr.rel_scale.items()}
+    assert FR.problems(dict(fit, stats=dict(fit["stats"], so100_v1=FR.stats_hash(st, other))), run) == ["other action statistics now than in the fit: so100_v1"]
+    # refused
+    for env, ok in ((dict(OPI_V2_SO100_RELATIVE="1"), True), (dict(OPI_V2_SO100_RELATIVE="1", OPI_V2_ACTION_SCALE="range"), False),
+                    (dict(OPI_V2_SO100_RELATIVE="1", OPI_V2_SO100_SCALE="range"), False), (dict(OPI_V2_ACTION_SCALE="range"), True)):
+        with clean_env(**env):
+            try:
+                x = LoadOptions.from_env()
+                assert ok and x.so100_scale == "symmetric", env
+            except ValueError as e:
+                assert not ok and "range" in str(e), env
+    try:
+        load("so100_v1", o=opts(calib=str(calib), so100_relative=True, so100_scale="range"))
+        raise AssertionError("relative targets under p01 ... p99 were taken")
+    except ValueError as e:
+        assert "OPI_V2_ACTION_SCALE" in str(e)
+
+
+def test_action_scale_record():
+    """The FAST record under the two scales: another setting and, for Bridge, another hash; a record from before the setting is range."""
+    import v2_frames as F
+    import fast_record as FR
+    from common import Paths
+    from loader import Normaliser, load_stats
+    root = Path(tempfile.mkdtemp(prefix="opi-symrec-"))
+    make_store(root, "droid", [eef_episode(40) for _ in range(3)])
+    meta = Paths(root / "none").store_meta
+    meta.mkdir(parents=True)
+    q = lambda lo, hi: dict(p01=[lo] * 7, p99=[hi] * 7)
+    (meta / "stats.json").write_text(json.dumps(dict(action=q(-0.02, 0.04), state=q(-1, 1))))
+    fit = {how: F.fast_fitted_on(root=root, data_root=root / "none", options=opts(action_scale=how)) for how in ("range", "symmetric")}
+    assert set(fit["range"]["stats"]) == {"droid", "bridge"}
+    with redirect_stdout(io.StringIO()):
+        run = F.V2Mix({"droid": F.V2Source(F.V2Frames("droid", "train", root=root, options=opts(action_scale="symmetric")))}, dict(droid=1.0)).fast_settings()
+    old = {k: v for k, v in fit["range"].items() if k != "action_scale"}
+    for f in (fit["range"], old):
+        assert FR.problems(f, run) == ["OPI_V2_ACTION_SCALE: fitted with range, the run has symmetric"]
+        assert [x.split(":")[0] for x in FR.problems(f, fit["symmetric"])] == ["OPI_V2_ACTION_SCALE", "other action statistics now than in the fit"]
+    assert FR.problems(fit["symmetric"], run) == [] == FR.problems(old, fit["range"])
+    st = load_stats(Paths(root / "none"))
+    a, b = Normaliser(st), Normaliser(st, action_scale="symmetric")
+    assert fit["range"]["stats"]["bridge"] == FR.bridge_hash(a) != FR.bridge_hash(b)
+    assert np.array_equal(b.action(np.zeros(7))[:6], np.zeros(6)) and np.allclose(a.action(np.zeros(7))[:6], -1 / 3)
+
+
 def test_prev_action_parity():
     """prev_action is the action of the row before, scaled and clipped as the actions are, on every kind of source: absolute, deltas, SO-100
     with relative targets (against the state of the sample's own row, as the chunk), and a set with turned joints."""
@@ -906,7 +1156,7 @@ def test_fractal_fast_valid():
     src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
     call = next(x.value for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "LOADER")
     env = {k.arg: k.value.value for k in call.keywords}
-    assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid"), env
+    assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric"), env
     view = next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view")
     calls = [ast.unparse(x) for x in view.body]
     assert next(i for i, x in enumerate(calls) if "startswith('OPI_V2_')" in x) < calls.index("e.update(LOADER)")

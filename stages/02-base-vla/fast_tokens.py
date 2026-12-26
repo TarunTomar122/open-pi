@@ -65,14 +65,19 @@ def fast_class():
                                          revision=REVISIONS[FAST_REPO])
 
 
-def default_dir(paths: Paths, scale: float, action_clip: float = 1.0) -> Path:
+def default_dir(paths: Paths, scale: float, action_clip: float = 1.0, action_scale: str = "range") -> Path:
     clip = "" if action_clip == 1 else f"-clip{action_clip:g}"
-    return paths.root / "derived" / "fast" / f"scale{scale:g}-v{VOCAB}{clip}"
+    return paths.root / "derived" / "fast" / f"scale{scale:g}-v{VOCAB}{clip}{'' if action_scale == 'range' else '-sym'}"
 
 
 def fitted_clip(folder) -> float:
     """Where the actions were clipped that a tokenizer was fitted on (fit.json; before 25 Dec always 1)."""
     return float(json.loads((Path(folder) / "fit.json").read_text()).get("action_clip", 1.0))
+
+
+def fitted_scale(folder) -> str:
+    """How those actions were scaled (loader.Normaliser's action_scale; before 26 Dec always range)."""
+    return json.loads((Path(folder) / "fit.json").read_text()).get("action_scale", "range")
 
 
 class Fast:
@@ -127,10 +132,10 @@ def roundtrip(fast: Fast, chunks: np.ndarray) -> dict:
                 share_over_cap=float(np.mean(lens > MAX_CODES)), passes_0_02=bool(err.max() < 0.02))
 
 
-def fit(paths: Paths, scale=10.0, n_fit=200_000, n_check=10_000, seed=0, out=None, action_clip=1.0) -> Path:
+def fit(paths: Paths, scale=10.0, n_fit=200_000, n_check=10_000, seed=0, out=None, action_clip=1.0, action_scale="range") -> Path:
     from loader import BridgeFrames
-    out = Path(out or default_dir(paths, scale, action_clip))
-    train = BridgeFrames("train", root=paths.root, action_clip=action_clip)
+    out = Path(out or default_dir(paths, scale, action_clip, action_scale))
+    train = BridgeFrames("train", root=paths.root, action_clip=action_clip, action_scale=action_scale)
     rng = np.random.default_rng(seed)
     idx = np.sort(rng.choice(len(train), min(n_fit, len(train)), replace=False))
     t0 = time.time()
@@ -140,28 +145,33 @@ def fit(paths: Paths, scale=10.0, n_fit=200_000, n_check=10_000, seed=0, out=Non
     proc.save_pretrained(str(out))
     info = dict(fast_repo=FAST_REPO, revision=REVISIONS[FAST_REPO], scale=scale, vocab=VOCAB, fit_chunks=int(len(idx)),
                 fit_frames_total=int(len(train)), seed=seed, action_clip=float(action_clip), min_token=int(proc.min_token), seconds=round(time.time() - t0, 1))
-    info["check"] = check(paths, out, n_check, seed, action_clip)
+    if action_scale != "range":
+        info["action_scale"] = action_scale
+    info["check"] = check(paths, out, n_check, seed, action_clip, action_scale)
     (out / "fit.json").write_text(json.dumps(info, indent=1) + "\n")
     return out
 
 
-def check(paths: Paths, folder, n=10_000, seed=0, action_clip=1.0) -> dict:
+def check(paths: Paths, folder, n=10_000, seed=0, action_clip=1.0, action_scale="range") -> dict:
     from loader import BridgeFrames
-    val = BridgeFrames("val", root=paths.root, action_clip=action_clip)
+    val = BridgeFrames("val", root=paths.root, action_clip=action_clip, action_scale=action_scale)
     idx = np.sort(np.random.default_rng(seed + 1).choice(len(val), min(n, len(val)), replace=False))
     return roundtrip(Fast(folder), chunks_of(val, idx))
 
 
-def ensure(paths: Paths, scale=10.0, folder=None, action_clip=1.0) -> Path:
+def ensure(paths: Paths, scale=10.0, folder=None, action_clip=1.0, action_scale="range") -> Path:
     """The fitted tokenizer's folder, fitting it first if it is not there yet. One fitted on actions clipped
-    elsewhere is refused: it has no codes for the numbers beyond its own clip."""
-    folder = Path(folder or default_dir(paths, scale, action_clip))
+    elsewhere is refused: it has no codes for the numbers beyond its own clip. So is one fitted on another action scale."""
+    folder = Path(folder or default_dir(paths, scale, action_clip, action_scale))
     if not (folder / "fit.json").exists():
         print(f"fitting the FAST tokenizer into {folder.name} (scale {scale:g}, vocabulary {VOCAB})", flush=True)
-        fit(paths, scale=scale, out=folder, action_clip=action_clip)
+        fit(paths, scale=scale, out=folder, action_clip=action_clip, action_scale=action_scale)
     if fitted_clip(folder) != action_clip:
         raise SystemExit(f"the FAST tokenizer {folder.name} was fitted on actions clipped at {fitted_clip(folder):g}, this run "
                          f"clips at {action_clip:g} (--action-clip)")
+    if fitted_scale(folder) != action_scale:
+        raise SystemExit(f"the FAST tokenizer {folder.name} was fitted on actions scaled by {fitted_scale(folder)}, this run's are by "
+                         f"{action_scale} (OPI_V2_ACTION_SCALE)")
     return folder
 
 
@@ -174,14 +184,15 @@ def main():
     ap.add_argument("--check-chunks", type=int, default=10_000)
     ap.add_argument("--folder", default=None)
     ap.add_argument("--action-clip", type=float, default=1.0, help="the run's (train.py --action-clip): 1 for v1, 2 for v2")
+    ap.add_argument("--action-scale", choices=["range", "symmetric"], default="range", help="the run's: range for v1, symmetric for v2")
     args = ap.parse_args()
     paths = Paths(args.data_root)
     if args.what == "fit":
-        folder = fit(paths, args.scale, args.fit_chunks, args.check_chunks, out=args.folder, action_clip=args.action_clip)
+        folder = fit(paths, args.scale, args.fit_chunks, args.check_chunks, out=args.folder, action_clip=args.action_clip, action_scale=args.action_scale)
         print(json.dumps(json.loads((folder / "fit.json").read_text()), indent=1))
     else:
-        folder = args.folder or default_dir(paths, args.scale, args.action_clip)
-        print(json.dumps(check(paths, folder, args.check_chunks, action_clip=fitted_clip(folder)), indent=1))
+        folder = args.folder or default_dir(paths, args.scale, args.action_clip, args.action_scale)
+        print(json.dumps(check(paths, folder, args.check_chunks, action_clip=fitted_clip(folder), action_scale=fitted_scale(folder)), indent=1))
 
 
 if __name__ == "__main__":

@@ -85,6 +85,7 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                 --stats-key KEY      the statistics entry of that store (per set for SO-100); needed
                                      when the store holds more than one
                 --so100-relative     arm targets relative to the state, as OPI_V2_SO100_RELATIVE trained
+                                     (only for a checkpoint that does not say; the scale is the checkpoint's)
                 --so100-calib FILE   so100_calib.py's verdicts, for a community SO-100 store: a set the
                                      loader trained with shoulder_lift turned over is turned back here.
                                      Default as the loader: $OPI_V2_SO100_CALIB, else the file under the
@@ -94,7 +95,8 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
 
 What happens to a call is what training does to a Bridge sample (loader.BridgeFrames and
 batches.robot_example / collate): the instruction is normalised (lower case, no full stop), the
-first 6 state numbers are mapped to -1 ... 1 with stats.json's 1st-99th percentiles, the prompt is
+first 6 state numbers are mapped to -1 ... 1 with stats.json's 1st-99th percentiles (a v2 chunk by -m ... m,
+OPI_V2_ACTION_SCALE, if the checkpoint says symmetric; one that does not say was range), the prompt is
 "[start] [64 image tokens] [end] Task: <instruction>\\n [STATE]" with the same positions, read mask
 and action positions, and the image goes through vla.prepare_image. The action expert then takes
 10 Euler steps from the noise (vla.sample_actions), and the chunk goes back to metres and radians
@@ -126,6 +128,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -150,7 +153,7 @@ def video_settings(a: dict):
 
 # The v2 parts a random --v2 model gets (as test_v2.py's S_ALL): history, reasoning, value, quality.
 RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1,
-                 state_clip=5.0, action_clip=2.0)
+                 state_clip=5.0, action_clip=2.0, action_scale="symmetric")
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
                 robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, clean_latent=None)
 
@@ -161,10 +164,13 @@ class RobotNorm:
     and the store's used slots and chunk horizon. calib: so100_calib.py's verdict file for a community
     SO-100 store (None: the loader's own choice, "off": none). A set it marks "flip" was trained with
     shoulder_lift (on a few sets elbow_flex too) turned over, so its state is turned over and its chunk turned back.
-    relative, scale: arm targets relative to the state, and OPI_V2_SO100_SCALE as the run had it. state_clip,
-    action_clip: the checkpoint's --state-clip and --action-clip (None: the v2 loader's)."""
+    relative, scale: arm targets relative to the state, and OPI_V2_SO100_SCALE as the run had it ("range": a checkpoint from
+    before 26 December). scales: this source's scales of them in the checkpoint (V2Frames.rel_scale). state_clip,
+    action_clip: the checkpoint's --state-clip and --action-clip (None: the v2 loader's). action_scale: the checkpoint's
+    OPI_V2_ACTION_SCALE."""
 
-    def __init__(self, store, key=None, relative=False, calib=None, state_clip=None, action_clip=None, scale="range"):
+    def __init__(self, store, key=None, relative=False, calib=None, state_clip=None, action_clip=None, scale="range",
+                 action_scale="range", scales=None):
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
         store = Path(store)
@@ -183,11 +189,17 @@ class RobotNorm:
         self.two_wrists = stats["source"] in VF.TWO_WRISTS
         self.n = VF.Normaliser(stats, key, self.turn_of(VF, store, stats["source"], key, calib),
                                VF.STATE_CLIP if state_clip is None else state_clip,
-                               VF.ACTION_CLIP if action_clip is None else action_clip)
+                               VF.ACTION_CLIP if action_clip is None else action_clip, action_scale)
         self.turn = self.n.turn            # with the source's own (ArmnetBench)
         self.community = VF.SOURCES[stats["source"]].kind == "community"
         self.calib = self.calib_file(store, calib) if self.community else ""
-        if relative:
+        mine = (scales or {}).get(stats["source"]) or {}
+        mine = mine.get(key, mine.get(""))          # a set the run did not scale on its own: the pooled scale
+        if relative and mine is not None:
+            VF.use_scale(self.n, mine)
+        elif relative and scale == "symmetric":
+            raise SystemExit(f"{key}: the checkpoint trained on relative targets with scales made at load time, and has none for {stats['source']}")
+        elif relative:
             self.n.set_relative(*VF.so100_relative_scales(scale, store, stats, [key], self.calib_file(store, calib), horizon=int(info["horizon"]))[key])
         self.relative = bool(relative)
         self.dim_mask = np.array(info["dim_mask"], bool)
@@ -265,6 +277,22 @@ def so100_mismatch(norm: RobotNorm, record: dict | None) -> str | None:
     return None
 
 
+def trained_scale(a: dict, v2: bool) -> str:
+    """How the checkpoint's run scaled the arm's movements (OPI_V2_ACTION_SCALE); its chunks are only right on the same scale.
+    A checkpoint from before the setting (26 December) trained on p01 ... p99. For a v2 one, the variable set to another
+    value here stops the server: somebody expects another model."""
+    how = a.get("action_scale")
+    if how is None:
+        how = "range"
+        print("note: this checkpoint does not say how its actions are scaled (it is from before 26 December), so it is served as they "
+              "were then: by p01 ... p99 (range)", flush=True)
+    asked = os.environ.get("OPI_V2_ACTION_SCALE", "").strip().lower()
+    if v2 and asked and asked != how:
+        raise SystemExit(f"OPI_V2_ACTION_SCALE={asked}, but this checkpoint trained with {how}. The server takes the checkpoint's: "
+                         "unset the variable, or give the other checkpoint")
+    return how
+
+
 def load_model(args):
     """(model, info) from a checkpoint, or a random stage-2b model for a smoke test."""
     if args.random:
@@ -278,7 +306,8 @@ def load_model(args):
                       v2=v2)
         return vla, dict(lm=args.random, stage="2b", step=0, ckpt="random weights", tiny=args.tiny, run_id=None,
                          weights="random", state_clip=RANDOM_V2["state_clip"] if v2 is not None else 1.0,
-                         action_clip=RANDOM_V2["action_clip"] if v2 is not None else 1.0)
+                         action_clip=RANDOM_V2["action_clip"] if v2 is not None else 1.0,
+                         action_scale=RANDOM_V2["action_scale"] if v2 is not None else "range")
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False, mmap=True)
     a = ck["args"]
     if a["stage"] != "2b":
@@ -304,6 +333,7 @@ def load_model(args):
                      video=bool(a.get("video")), weights=which, so100_record=a.get("so100_record"),
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
                      action_clip=float(a.get("action_clip") or 1.0),      # the same
+                     action_scale=trained_scale(a, getattr(vla, "v2", None) is not None), so100_scales=a.get("so100_scales"),
                      **{k: v for k, v in (a.get("fast_settings") or {}).items() if k in ("so100_relative", "so100_scale")},
                      tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")})
@@ -326,14 +356,17 @@ class Policy:
                     torch.autocast(device_type=self.device.split(":")[0],
                                    dtype=torch.bfloat16 if prec == "bf16" else torch.float16))
         self.p = make_prompter(self.info["lm"], self.vla.n_image)
+        scales = self.info.pop("so100_scales", None)          # long: not for /info
         if getattr(args, "robot_store", None):      # another robot's v2 store (setup_v2 checks it is a v2 checkpoint)
             asked, trained = getattr(args, "so100_relative", None), self.info.get("so100_relative")       # trained None: the run does not say
+            if trained is None and scales is not None:
+                trained = bool(scales)
             if asked and trained is False:
                 raise SystemExit("--so100-relative: this checkpoint trained on absolute SO-100 targets")
             so100 = json.loads((Path(args.robot_store) / "meta" / "info.json").read_text())["embodiment"] == "so100"
             self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(asked or (trained and so100)),
                                   getattr(args, "so100_calib", None), self.info["state_clip"], self.info["action_clip"],
-                                  self.info.get("so100_scale") or "range")
+                                  self.info.get("so100_scale") or "range", self.info["action_scale"], scales)
             stats_file = self.norm.stats_file
             wrong = so100_mismatch(self.norm, self.info["so100_record"]) if "so100_record" in self.info else None      # random weights: no run
             if wrong and not getattr(args, "allow_mismatch", False):
@@ -346,7 +379,7 @@ class Policy:
             stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
             if not stats_file.exists():
                 raise SystemExit(f"no {stats_file}: the policy needs the training statistics (--stats or --data-root)")
-            self.norm = Normaliser(json.loads(stats_file.read_text()), self.info["state_clip"], self.info["action_clip"])
+            self.norm = Normaliser(json.loads(stats_file.read_text()), self.info["state_clip"], self.info["action_clip"], self.info["action_scale"])
         self.info.update(params=sum(p.numel() for p in self.vla.parameters()), precision=prec,
                          flow_steps=self.flow_steps, stats_sha256=hashlib.sha256(stats_file.read_bytes()).hexdigest(),
                          device=card_label(self.device), torch=torch.__version__,
@@ -664,7 +697,7 @@ def main():
     if policy.v2 is not None:
         v = i["v2"]
         print(f"== run v2 | {v['history']} past frames at {v['past_seconds']} s | q {v['quality']} | reasoning {v['reasoning']} | "
-              f"best of {v['best_of']} ({v['best_of_pick']}) | cfg {v['cfg_scale']} | robot {v['embodiment']}"
+              f"best of {v['best_of']} ({v['best_of_pick']}) | action scale {i['action_scale']} | cfg {v['cfg_scale']} | robot {v['embodiment']}"
               + (f" ({v['stats_key']}, horizon {v['horizon']}, turned slots {v['turned_slots']})" if v["stats_key"] else "")
               + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}", flush=True)
     times = self_test(policy)          # also the warm-up

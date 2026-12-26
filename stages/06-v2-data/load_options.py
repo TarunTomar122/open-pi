@@ -19,12 +19,21 @@ LoadOptions() itself, without from_env, has everything off.
   OPI_V2_TAGS=split             one robot tag per source and rate instead of one per robot
   OPI_V2_FAST_STEPS=valid       FAST codes cover only the source's own horizon (Fractal: 5 steps);
                                 needs OPI_V2_TAGS=split and a tokenizer refit with the same setting
+  OPI_V2_ACTION_SCALE=symmetric (default symmetric) how the arm slots that are a movement are scaled: the deltas of the
+                                end-effector sources (Bridge too) and the relative targets of the two-arm sets and
+                                hands. symmetric: -m ... m to -1 ... 1, m the larger of |p01| and |p99|, so "do not
+                                move" is 0 on every source; range: p01 ... p99, as before 26 December, where it is up
+                                to 0.49. Grippers, states and absolute targets are not touched. Saved in the
+                                checkpoint; needs a tokenizer fitted with it. v1 never reads it
   OPI_V2_SO100_RELATIVE=1       SO-100 arm targets as target minus the current state (the gripper
-                                stays absolute), scaled with statistics computed at load time
-  OPI_V2_SO100_SCALE=range      how those relative targets are scaled. range (default): each set's own p01 ... p99,
-                                so 1 is another angle on every set; or five numbers, the degrees per joint that
-                                count as 1 on every set (e.g. 56.9,96.9,92.2,62.5,62.5). Sets in -100 ... 100 of the
-                                joint's range are turned into degrees for it. Needs a tokenizer refit with it
+                                stays absolute), scaled with statistics computed at load time; not with
+                                OPI_V2_ACTION_SCALE=range
+  OPI_V2_SO100_SCALE=symmetric  how those relative targets are scaled. symmetric (default): each set's own -m ... m, from
+                                the episodes the run trains on, so 1 is another angle on every set; or five numbers,
+                                the degrees per joint that count as 1 on every set (e.g. 56.9,96.9,92.2,62.5,62.5).
+                                Sets in -100 ... 100 of the joint's range are turned into degrees for it. range (each
+                                set's p01 ... p99) is refused: "do not move" was not 0, and it did worse on people the
+                                run had not seen. Needs a tokenizer refit with it
   OPI_V2_STATE_DROPOUT=p        in training draws, the state is zeroed (and its mask cleared) with
                                 probability p; "so100_v1=0.2,so100_v2=0.2" sets it per source
   OPI_V2_IDLE=1                 (default on) every robot source, wins and failures alike: leave out samples whose chunk is near still
@@ -88,16 +97,29 @@ def per_source(text: str | None) -> dict[str, float]:
     return out
 
 
+def action_scale(text: str | None) -> str:
+    v = (text or "").strip().lower() or "symmetric"
+    if v not in ("symmetric", "range"):
+        raise ValueError(f"OPI_V2_ACTION_SCALE={text!r}: use symmetric or range")
+    return v
+
+
 def so100_scale(text: str | None) -> str:
-    v = ",".join(x.strip() for x in (text or "range").strip().lower().split(","))
-    if v != "range":
+    v = ",".join(x.strip() for x in ((text or "").strip().lower() or "symmetric").split(","))
+    if v == "range":
+        raise ValueError(NO_RANGE)
+    if v != "symmetric":
         try:
             d = _floats(v)
         except ValueError:
             d = ()
         if len(d) != 5 or not all(0 < x < 1000 for x in d):
-            raise ValueError(f"OPI_V2_SO100_SCALE={text!r}: use range, or five positive numbers (degrees)")
+            raise ValueError(f"OPI_V2_SO100_SCALE={text!r}: use symmetric, or five positive numbers (degrees)")
     return v
+
+
+NO_RANGE = ("relative SO-100 targets are not scaled by p01 ... p99 (range): \"do not move\" would not be 0. Use "
+            "OPI_V2_ACTION_SCALE=symmetric, and OPI_V2_SO100_SCALE=symmetric or five degrees")
 
 
 @dataclass
@@ -109,8 +131,9 @@ class LoadOptions:
     trim: bool = False
     tags: str = "shared"                  # shared | split
     fast_steps: str = "chunk"             # chunk | valid
+    action_scale: str = "range"           # range | symmetric: the arm slots that are a movement
     so100_relative: bool = False
-    so100_scale: str = "range"            # with so100_relative: range | five degrees, the scale of the relative targets
+    so100_scale: str = "symmetric"        # with so100_relative: symmetric | five degrees, the scale of the relative targets
     state_dropout: dict = field(default_factory=dict)
     idle: float = 0.0                     # 0 = off, else a scale on the stillness thresholds
     video_seconds: tuple = (1.0, 2.0)
@@ -141,13 +164,16 @@ class LoadOptions:
         if unsure and not calib:
             raise ValueError("OPI_V2_SO100_UNSURE needs OPI_V2_SO100_CALIB (so100_calib.py's verdict file)")
         scale, relative = so100_scale(e("OPI_V2_SO100_SCALE")), _on("OPI_V2_SO100_RELATIVE")
-        if scale != "range" and not relative:
+        if scale != "symmetric" and not relative:
             raise ValueError("OPI_V2_SO100_SCALE is the scale of relative targets: it needs OPI_V2_SO100_RELATIVE=1")
+        arm = action_scale(e("OPI_V2_ACTION_SCALE"))
+        if relative and arm == "range":
+            raise ValueError(NO_RANGE)
         idle = (e("OPI_V2_IDLE") or "on").strip().lower()
         idle_v = 0.0 if idle in OFF else (1.0 if idle in ("on", "yes", "true") else float(idle))
         return cls(calib=calib, so100_unsure=unsure or "drop", filter_dir=_path("OPI_V2_FILTER", AUTO),
                    filter_ignore=frozenset(x.strip() for x in (e("OPI_V2_FILTER_IGNORE") or "").split(",") if x.strip()),
-                   trim=_on("OPI_V2_TRIM", True), tags=tags, fast_steps=steps, so100_relative=relative, so100_scale=scale,
+                   trim=_on("OPI_V2_TRIM", True), tags=tags, fast_steps=steps, action_scale=arm, so100_relative=relative, so100_scale=scale,
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
