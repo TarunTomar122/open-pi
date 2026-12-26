@@ -192,7 +192,7 @@ SIDES = ("left", "right")
 # from the sensors' whole-episode reading (reason_sensors.Jaws), not from the command alone. timeline: when the jaws closed and opened, in the
 # header. lift_note: a line after the jaws closed, until the arm has risen. wrist: the wrist view at task keyframes, where there is one. between: the
 # main view halfway to the next keyframe. cycles: match the closings of the timeline to the objects, and no filler steps before the last one. arm_obs: the reply first says what each arm does at every task keyframe.
-# cloth: in a cloth task each task step first says the cloth's visible shape (reason_cloth.py).
+# cloth: in a cloth task each task step first gives the cloth's state and whether its goal is visible (reason_cloth.py).
 ASKS = {
     "so100": dict(grip=True, wrist=True),
     "franka_droid": dict(temperature=0.25, timeline=True, lift_note=True),
@@ -806,9 +806,7 @@ def reply_schema(ask: dict | None) -> dict:
     one = {"type": "object", "properties": {k: {"type": "string"} for k in ("id", *SIDES)}, "required": ["id", *SIDES], "additionalProperties": False}
     fields = dict(rf.REPLY_SCHEMA["properties"])
     if ask.get("cloth_task"):
-        step = fields["task_steps"]["items"]
-        step = dict(step, properties={"id": step["properties"]["id"], "cloth": {"type": "string", "enum": list(cloth.SHAPES)}, **step["properties"]}, required=["id", "cloth", *step["required"][1:]])
-        fields["task_steps"] = dict(fields["task_steps"], items=step)
+        fields["task_steps"] = dict(fields["task_steps"], items=cloth.schema(fields["task_steps"]["items"]))
     return dict(rf.REPLY_SCHEMA, properties={"arm_obs": {"type": "array", "items": one}, **fields},
                 required=["arm_obs", *rf.REPLY_SCHEMA["required"]])
 
@@ -833,8 +831,8 @@ def system_prompt(embodiment: str, ask: dict | None = None) -> str:
         rules = rules.replace(push, push + PUSH_RULE).replace("\n\nTASK STEPS", ask_rules(ask, two).replace("{", "{{").replace("}", "}}") + "\n\nTASK STEPS", 1)
         if ask.get("arm_obs"):
             example = dict(arm_obs=[dict(id=s["id"], left="open and idle", right=x) for s, x in zip(example["task_steps"], EXAMPLE_OBS)], **example)
-        if ask.get("cloth_task"):                # the example has no cloth: it shows where the field goes
-            example["task_steps"] = [{"id": s["id"], "cloth": "not visible", **s} for s in example["task_steps"]]
+        if ask.get("cloth_task"):                # the example has no cloth: it shows where the fields go
+            example["task_steps"] = [{"id": s["id"], "cloth_state": "flat", "goal_visible": s is example["task_steps"][-1], **s} for s in example["task_steps"]]
     frame = (" (for each arm on its own: forward is away from that arm's base, left is that arm's left, up is away from the table)" if two
              else " (forward is away from the robot's base, left is the robot's left, up is away from the table)"
              if p["moves"] == "eef" else " (joint names with + or - for the direction of each joint)")
@@ -978,7 +976,7 @@ def expect_for(krs, ask: dict | None = None) -> dict:
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
         if ask.get("cloth") and cloth.task(krs[0]["instruction"]):
-            more["cloth"] = True
+            more["cloth"] = dict(one=cloth.one(krs[0]["instruction"]))
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
                 episodes=1, names=[], plan_range=[1, 5], ordered=True,
                 parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
@@ -1398,6 +1396,15 @@ def usage_of(a) -> tuple[int, int]:
     return int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
 
 
+def held_out(folder: Path, embodiment: str, ask: bool = False) -> bool:
+    """Do the cloth tasks of this folder's labels give no reasoning? Once asked for, it is kept there (cloth.HELD) for every later pass."""
+    if profile_for(embodiment)["moves"] != "two_arms":
+        return False
+    if ask and not (folder / cloth.HELD).exists():
+        atomic_write_json(folder / cloth.HELD, dict(why="the cloth tasks give no reasoning (--no-cloth); delete this file to use them again"))
+    return (folder / cloth.HELD).exists()
+
+
 class SourceRun:
     """One source's run folder: its chains, the attempts so far and its counters."""
 
@@ -1413,7 +1420,7 @@ class SourceRun:
         self.chains = sorted(self.by_chain, key=lambda c: self.by_chain[c][0]["order"])
         if ids:
             self.chains = [c for c in self.chains if c in ids]
-        if no_cloth and profile_for(kf[0]["embodiment"])["moves"] == "two_arms":
+        if held_out(self.dir, kf[0]["embodiment"], no_cloth):
             self.chains = [c for c in self.chains if not cloth.task(self.by_chain[c][0]["instruction"])]
         if max_chains:
             self.chains = self.chains[:max_chains]
@@ -1449,6 +1456,7 @@ class SourceRun:
                 self.tried[c] = 0
         self.failed = {c for c in self.tried if c not in self.done and c in self.expects
                        and self.tried[c] >= tries_for(self.expects[c], best[c]["errors"])}
+        self.cloth_failed = {c for c in self.failed if cloth.only(best[c]["errors"])}       # no sign that the job goes wrong: cmd_label does not stop for them
         self.tok_in = sum(usage_of(a)[0] for a in self.attempts)
         self.tok_out = sum(usage_of(a)[1] for a in self.attempts)
         self.f = open(self.dir / "attempts.jsonl", "a")
@@ -1598,6 +1606,8 @@ def cmd_label(args):
                                         + "\n".join(f"- {e}" for e in errors[:40])
                                         + "\nWrite the whole JSON reply again with every problem fixed."}]
             tr += 1
+        if cloth.only(errors):
+            run.cloth_failed.add(cid)
         return False
 
     # Interleave the sources in proportion, so that all of them end together.
@@ -1639,12 +1649,13 @@ def cmd_label(args):
                     state["in_a_row"], state["pauses"], state["failing"] = 0, 0, None
                 elif ok is False:
                     run.failed.add(cid)
-                    state["in_a_row"] += 1
+                    state["in_a_row"] += cid not in run.cloth_failed
                 else:
                     no_reply[cid] += 1
                     state["in_a_row"] += 1
                 done_n = sum(len(r.done) for r in runs.values())
                 fail_n = sum(len(r.failed) for r in runs.values())
+                fail_n -= sum(len(r.cloth_failed) for r in runs.values())
                 if done_n + fail_n >= 60 and fail_n > (done_n + fail_n) / 3:
                     state["stop"] = state["stop"] or f"{fail_n} of {done_n + fail_n} chains failed"
                 pause = state["in_a_row"] >= 8 and not state["stop"]
@@ -1700,6 +1711,8 @@ def build_rows(root: Path, source: str, run: str):
     for r in kf:
         by_chain[r["chain_id"]].append(r)
     rows, grips = [], None
+    if kf and held_out(base / f"label-{run}", kf[0]["embodiment"]):
+        by_chain = {c: rs for c, rs in by_chain.items() if not cloth.task(rs[0]["instruction"])}
     for cid in sorted(by_chain, key=lambda c: by_chain[c][0]["order"]):
         rep = replies.get(cid)
         if rep is None or rep["errors"] or rep["reply"] is None:

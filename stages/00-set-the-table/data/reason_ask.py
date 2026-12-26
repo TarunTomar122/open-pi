@@ -32,7 +32,7 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-7"             # one more whenever what is added can change
+RULE = "sensors-8"             # one more whenever what is added can change
 FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
