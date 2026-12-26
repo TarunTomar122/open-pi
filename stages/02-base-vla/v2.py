@@ -69,7 +69,15 @@ WRIST_STREAM = 67           # V2Samples' random stream for wrist dropout (61, 71
 CLEAN_STREAM = 79           # the same for clean-latent dropout
 # Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
 CAPS = dict(memory=240, effort=12, think=160, subtask=48, motion=100)     # subtask 24 -> 48 on 24 Dec: human step texts run longer
-REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5)
+REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5); train.py --reason-split
+
+
+def reason_split(x=None) -> tuple:
+    """Three shares that add up to 1, or REASON_SPLIT for None (a run or a checkpoint without the setting)."""
+    x = tuple(float(v) for v in (REASON_SPLIT if x is None else x))
+    if len(x) != 3 or not all(0 <= v <= 1 for v in x) or abs(sum(x) - 1) > 1e-6:
+        raise ValueError(f"{x}: give three shares from 0 to 1 that add up to 1 (full text, subtask only, no text)")
+    return x
 
 
 # ---------- Settings ----------
@@ -86,7 +94,7 @@ def settings_from_args(a) -> dict | None:
                 frame_dropout=float(a.get("frame_dropout", 0.1)),
                 # the wrist camera (train.py --wrist, --wrist-dropout; 0 when missing, as in older runs)
                 wrist=int(a.get("wrist") or 0), wrist_dropout=float(a.get("wrist_dropout") or 0.0),
-                reasoning=bool(a.get("reasoning")), corrupt_memory=float(a.get("corrupt_memory", 0.15)),
+                reasoning=bool(a.get("reasoning")), reason_split=reason_split(a.get("reason_split")), corrupt_memory=float(a.get("corrupt_memory", 0.15)),
                 value=bool(a.get("value")), quality=bool(a.get("quality")),
                 value_width=int(a.get("value_width") or 512), value_mlp=int(a.get("value_mlp") or 1536),
                 value_step=float(a.get("value_step") or VALUE_STEP_S), value_scale=float(a.get("value_scale") or VALUE_SCALE_S),
@@ -658,8 +666,8 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         if rng is None:
             mode = "full"
         else:
-            u = rng.random()
-            mode = "full" if u < REASON_SPLIT[0] else ("subtask" if u < REASON_SPLIT[0] + REASON_SPLIT[1] else "none")
+            u, (full, sub, _) = rng.random(), s.get("reason_split") or REASON_SPLIT
+            mode = "full" if u < full else ("subtask" if u < full + sub else "none")
     if r is not None and r.get("subtask_only") and mode != "none":
         mode = "subtask"
         if len(p.ids(f"<subtask>{r['subtask'].strip().lower()}</subtask>\n")) > CAPS["subtask"]:

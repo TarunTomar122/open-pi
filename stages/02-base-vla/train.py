@@ -964,6 +964,10 @@ def parse_args(argv=None):
     vg = ap.add_argument_group("video prediction (stage 2b with --video; stage 3 of the plan)")
     vg.add_argument("--video", action="store_true", help="2b: also predict future Wan 2.1 latents in the action expert")
     vg.add_argument("--video-weight", type=float, default=0.1, help="weight of the video terms against the action loss")
+    vg.add_argument("--video-motion-weight", type=float, default=0.0,
+                    help="weigh the patches of the video loss by how much they change: 1 + this x (the patch's change from the current "
+                         "frame over the sample's mean change, at most 4), then scaled to mean 1 in each sample. 0 (default): all alike. "
+                         "The logged video losses and the checks stay unweighted (V2.md, section 5k)")
     vg.add_argument("--self-flow-weight", type=float, default=0.8,
                     help="gamma of the self-flow term inside the video terms (0 = off, no teacher)")
     vg.add_argument("--video-shift", type=float, default=3.0, help="shift of the video noise schedule towards noise")
@@ -1018,6 +1022,8 @@ def parse_args(argv=None):
                          "view; 0.15 with --recipe v2, else 0)")
     wg.add_argument("--reasoning", type=int, default=None, help="1: reasoning text in the robot sequences (P13 format)")
     wg.add_argument("--reason-weight", type=float, default=0.8, help="weight of the reasoning text loss")
+    wg.add_argument("--reason-split", type=float, nargs=3, default=None, metavar=("FULL", "SUBTASK", "NONE"),
+                    help="how a labelled robot sample trains: shares with the full text, the subtask only and no text (default 0.5 0.25 0.25)")
     wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
     wg.add_argument("--reasoning-parquet", default=None, help="P13's reasoning.parquet (with --v2-data bridge)")
     wg.add_argument("--value", type=int, default=None, help="1: the value expert (V and Q, distributional TD)")
@@ -1171,6 +1177,14 @@ def parse_args(argv=None):
                 setattr(a, k, v)
         if a.wrist_dropout is None:
             a.wrist_dropout = V2_WRIST_DROPOUT
+    if a.reason_split is not None or a.reasoning:
+        import v2 as W
+        try:
+            a.reason_split = W.reason_split(a.reason_split)
+        except ValueError as e:
+            ap.error(f"--reason-split: {e}")
+    if a.video_motion_weight < 0:
+        ap.error("--video-motion-weight must be 0 or more")
     a.weight_decay = a.weight_decay or 0.0
     a.val_fixed_every, a.weights_every = a.val_fixed_every or 0, a.weights_every or 0
     if a.weight_decay < 0:
@@ -1307,6 +1321,9 @@ def build_model(a, device):
     missing, extra = wanted - set(got) - {V.MARKERS_KEY}, set(got) - wanted
     if missing or extra:
         raise SystemExit(f"--init does not match: missing {sorted(missing)[:5]}, unexpected {sorted(extra)[:5]}")
+    if V.MARKERS_KEY in wanted and V.MARKERS_KEY not in got and a.recipe == "v2":
+        raise SystemExit(f"--init {a.init} has no {V.MARKERS_KEY}: it is a stage 2a from before commit 122966c (25 December), which "
+                         "never trained the markers' own rows. Run v2 starts from a newer one (V2.md, section 6b)")
     vla.load_state_dict({**own, **got}, strict=True)
     if V.MARKERS_KEY not in got:
         vla.lm.init_markers()            # a stage 2a from before the markers had their own rows
@@ -1545,6 +1562,11 @@ def check_resume_args(a, was_args):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id")
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
                if k in was_args and was_args[k] != getattr(a, k)]
+    if a.reasoning:
+        import v2 as W
+        was, now = W.reason_split(was_args.get("reason_split")), W.reason_split(a.reason_split)      # none: before 26 Dec
+        if was != now:
+            changed.append(f"reason_split={was}, not {now}")
     if changed:
         refuse_change(a, "; ".join(changed))
     if a.turn_boost > 1 and was_args.get("turn_deg") != a.turn_deg:
@@ -2147,8 +2169,6 @@ def train(a, dist):
             spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
                              view_raws=v2_view_raws, source_loader=v2_source_loader, one_lm_pass=bool(a.pack))
-            if venc is not None:
-                venc.frames, venc.seconds = spent
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
@@ -2160,12 +2180,14 @@ def train(a, dist):
             if fixed_loaders and (at == a.steps or not a.val_every or (at % a.val_every == 0 and at // a.val_every % a.val_fixed_every == 0)):
                 import fixed_val as FV
                 t2 = time.time()
-                detail["fixed"] = FV.evaluate(vla, v2s, fixed_loaders, prompter, device, amp, a.sample_steps)
+                detail["fixed"] = FV.evaluate(vla, v2s, fixed_loaders, prompter, device, amp, a.sample_steps, one_lm_pass=bool(a.pack))
                 detail["fixed_seconds"] = round(time.time() - t2, 1)
                 for name, ps in detail["fixed"].items():
                     for sub, x in (ps.items() if name in ("source", "domain") else [("", ps)]):
                         print(f"[fixed {at}] {name} {sub}".rstrip() + ": " + " | ".join(
                             f"{k} {v}" for k, v in x.items() if v is not None and not isinstance(v, dict)), flush=True)
+            if venc is not None:      # after the fixed frames, which are encoded too
+                venc.frames, venc.seconds = spent
         elif a.stage == "2b":
             res, got = validate_robot(vla, val_loader, norm, mean_raw, device, amp, a.sample_steps, example_idx,
                                       vit_text=a.vit_head_text)
@@ -2274,7 +2296,7 @@ def train(a, dist):
               f"check {'every ' + str(a.grad_diag_every) + ' steps' if a.grad_diag_every else 'off'}", flush=True)
     print("parameters: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()), flush=True)
     if a.video:
-        print(f"video: weight {a.video_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "
+        print(f"video: weight {a.video_weight:g}, motion weight {a.video_motion_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "
               f"teacher layer {vla.video.teacher_layer}, EMA {a.ema_decay}), schedule shift {a.video_shift:g}, second-time "
               f"share {a.video_mask_ratio:g}, clean current frame {'on' if not a.no_video_context else 'off'}, adaptive norm "
               f"on actions {'on' if a.action_adarms else 'off'}, actions read the clean current frame "
@@ -2308,6 +2330,7 @@ def train(a, dist):
         if step == 0 and not a.overfit and a.val_every:
             validate(0)
             log.publish()
+            t_log = time.time()      # the first log line's step time is the steps' alone
         while step < a.steps:
             if (a.stage == "2a" and step == a.freeze_steps and not a.no_baseline and not a.overfit
                     and not baseline_json.exists()):

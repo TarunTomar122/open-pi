@@ -572,11 +572,12 @@ class VideoParts(nn.Module):
     """
 
     def __init__(self, width, n_layers, context=True, action_adarms=False, shift=3.0, mask_ratio=0.1,
-                 action_latent=False, clean_p=0.0, blind_p=0.0):
+                 action_latent=False, clean_p=0.0, blind_p=0.0, motion=0.0):
         super().__init__()
         if clean_p and action_adarms:
             raise ValueError("--video-clean-actions with --action-adarms is not built")
         self.clean_p, self.blind_p = float(clean_p), float(blind_p)
+        self.motion = float(motion)      # --video-motion-weight: VLA.motion_weight in the training loss
         if action_latent and not context:
             raise ValueError("action_latent needs the clean current-frame tokens (not --no-video-context)")
         self.action_latent = bool(action_latent)      # the action tokens read the clean tokens (V2.md, section 5g)
@@ -989,7 +990,7 @@ class VLA(nn.Module):
         vid = self.video_inputs(b, vd, tau, keep=(self.video.student_layer,) if teacher is not None else ())
         v, extra = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid,
                                act_keys=b.get("action_valid"))
-        vl = self.video_loss(extra, vd, tau_v)
+        vl = self.video_loss(extra, vd, tau_v, motion=self.motion_weight(b, vd))
         vl.pop("video_pred")
         if teacher is not None:
             vl["selfflow_sum"] = self.self_flow(teacher, kv, b, vd, tau, x_tau, extra)
@@ -1088,7 +1089,26 @@ class VLA(nn.Module):
         video_valid); None when every frame counts (v1)."""
         return None if vd.get("valid") is None else vd["valid"].repeat_interleave(N_PER_FRAME, 1)
 
-    def video_loss(self, extra, vd, tau_a, edges=(0.25, 0.5, 0.75)):
+    @torch.no_grad()
+    def motion_weight(self, b, vd, cap=4.0):
+        """[B, tokens] the training weight of each predicted patch under --video-motion-weight m, else None: 1 + m x
+        min(d, cap), where d is the patch's mean absolute change from the current frame (normalised latents) over the mean
+        of the sample's patches that count. Scaled to mean 1 over those patches, so every sample, and with it the loss and
+        its counts, weighs what it did; a sample in which nothing changes keeps weight 1 everywhere."""
+        m = self.video.motion
+        if not m:
+            return None
+        now = self.video.normalise(b["latents"][:, :1])
+        d = patchify(vd["x"] - now).abs().mean(-1).float()
+        w = self.video_token_weight(vd)
+        w = torch.ones_like(d) if w is None else w
+        mean = lambda x: (x * w).sum(1, keepdim=True) / w.sum(1, keepdim=True).clamp(min=1)
+        x = 1 + m * (d / mean(d).clamp(min=1e-6)).clamp(max=cap)
+        return x / mean(x).clamp(min=1e-6)
+
+    def video_loss(self, extra, vd, tau_a, edges=(0.25, 0.5, 0.75), motion=None):
+        """motion: motion_weight's, on video_sum alone. The sums for the logs (by noise level, by sample) stay unweighted, so
+        runs with and without it can be compared."""
         pred = self.video.video_out(self.video_target_rows(extra["video_h"], vd)).float()   # [B, tokens, 256]
         target = patchify(vd["noise"] - vd["x"])
         per_tok = ((pred - target) ** 2).mean(-1)                                           # [B, tokens]
@@ -1102,6 +1122,8 @@ class VLA(nn.Module):
             per_tok = per_tok * w
             n_tok = has * w.sum(1)
             out = dict(video_sum=(per_tok.sum(1) * has).sum(), video_n=number(n_tok.sum(), vd))
+        if motion is not None:
+            out["video_sum"] = ((per_tok * motion).sum(1) * has).sum()
         bins = torch.bucketize(tau_a.float(), up(torch.tensor(edges), tau_a.device))
         per_sample = per_tok.detach().sum(1) * has
         out["video_bin_sum"] = torch.zeros(len(edges) + 1, device=has.device).index_add_(0, bins, per_sample)
@@ -1556,6 +1578,7 @@ def video_settings(a):
     return dict(context=not a.get("no_video_context", False), action_adarms=bool(a.get("action_adarms", False)),
                 shift=a.get("video_shift", 3.0), mask_ratio=a.get("video_mask_ratio", 0.1),
                 clean_p=a.get("video_clean_actions") or 0.0, blind_p=a.get("video_blind_text") or 0.0,
+                motion=a.get("video_motion_weight") or 0.0,      # the training loss only: the model is the same
                 action_latent=bool(a.get("action_latent")))      # missing (before 24 Dec): the actions read no latent
 
 

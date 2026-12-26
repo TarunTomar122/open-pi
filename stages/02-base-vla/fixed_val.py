@@ -238,11 +238,12 @@ def describe(doc: dict) -> str:
                if doc["short"] else ""))
 
 
-def evaluate(vla, s, loaders: dict, prompter, device, amp, sample_steps: int = 10) -> dict:
+def evaluate(vla, s, loaders: dict, prompter, device, amp, sample_steps: int = 10, one_lm_pass: bool = False) -> dict:
     """v2.validate on each set. {"source": {source: numbers}, "robot": ..., "domain": {domain: V's checks},
-    "turn": numbers with their own "by_source", "reason": numbers}."""
+    "turn": numbers with their own "by_source", "reason": numbers}. one_lm_pass: as in v2.validate, train.py --pack."""
     import v2 as W
-    run = lambda what, **kw: W.validate(vla, s, loaders[what], [], prompter, device, amp, sample_steps, copycat=False, view_raws=[], **kw)
+    run = lambda what, **kw: W.validate(vla, s, loaders[what], [], prompter, device, amp, sample_steps, copycat=False, view_raws=[], one_lm_pass=one_lm_pass,
+                                       **kw)
     r5 = lambda d: {k: round(v, 5) if isinstance(v, float) else v for k, v in d.items()}
     out = {}
     for what in loaders:
