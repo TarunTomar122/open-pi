@@ -209,15 +209,17 @@ def bridge_raw() -> str:
 
 
 def retire(clean: str, public: str, private: str, under: str, kept_at: str = "") -> str:
-    """Delete the files of the public set (in the folder `under`) that are not in the cleaned export, once the private set
-    has every one of them (in the folder kept_at)."""
+    """Delete the files of the public set (in the folder `under`) that are neither in the cleaned export nor of a kind the set
+    publishes, once the private set has every one of them (in the folder kept_at). The first round's chains and keyframes are not
+    on the volume, so not in the export: they stay (on 26 December they were deleted with the raw files, and put back)."""
     from huggingface_hub import HfApi
     import hf_backup as H
     api, sets = HfApi(token=H.token()), {s.name: s for s in H.SETS}
-    public, private = sets[public].repo, sets[private].repo
+    part, public, private = sets[public].parts[0], sets[public].repo, sets[private].repo
     have = {p.relative_to(clean).as_posix() for p in Path(clean).rglob("*") if p.is_file()}
     kept = set(api.list_repo_files(private, repo_type="dataset"))
-    old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith(under) and f not in have]
+    old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith(under) and f not in have
+           and not H.published_kind(part, f)]
     lost = [f for f in old if kept_at + f not in kept]
     if lost:
         raise RuntimeError(f"not in the private set, so nothing was deleted: {lost[:5]}")

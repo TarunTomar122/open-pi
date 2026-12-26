@@ -406,3 +406,14 @@ def test_export_names_mismatched(tmp_path):
         assert mismatched(out / "reasoning.parquet") == mismatched(d / "reasoning.parquet") == {0: "open the drawer"}
     part = {s.name: s for s in H.SETS}["reasoning-v2"].parts[0]           # the public set takes the file
     assert any(fnmatch.fnmatch("s/label-off/mismatched.json", x) for x in part.include)
+
+
+def test_published_kind():
+    """What the delete step of a publish leaves alone: chains and keyframes, no raw file and no old table."""
+    import hf_backup as H
+    v2, bridge = (H.BY_NAME[n].parts[0] for n in ("reasoning-v2", "reasoning-public"))
+    for f, want in (("chains.parquet", True), ("chains.json", True), ("keyframes-more.parquet", True), ("label-off/mismatched.json", True),
+                    ("label-off/replies.jsonl", False), ("label-off/reasoning-first.parquet", False), ("label-off/reasoning.parquet", False),
+                    ("label-off/quality.json", False), ("label-off/expect.json", False)):
+        assert H.published_kind(v2, f"derived/reason-v2/droid/{f}") == want, f
+    assert not H.published_kind(bridge, "data/train-00003-of-00004.parquet")

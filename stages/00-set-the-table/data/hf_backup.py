@@ -790,6 +790,13 @@ def cmd_plan(api, sets, root, args):
             f"{' + card' if card_todo else ''}")
 
 
+def published_kind(part: Part, rel: str) -> bool:
+    """Does the part's list of files to publish name this one? A part without a list names none. A table of labels counts as
+    not named: one that is not in the cleaned export is an old, raw one."""
+    names = [x for x in part.include or () if not x.endswith("/reasoning.parquet")]
+    return any(fnmatch.fnmatch(rel.removeprefix(part.path.rstrip("/") + "/"), x) for x in names)
+
+
 def early_ends(root: Path, files) -> list[str]:
     """The reasoning tables that are not cleaned: with raw columns, or with a text that says too early that the task is over.
     The shards of the Bridge export (data/*.parquet) count as one table: a chain can go over a shard's edge."""
