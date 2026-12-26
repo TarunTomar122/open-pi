@@ -9,9 +9,10 @@ OPI_V2_RESEARCH_UNFILTERED=1 lets it through with a loud warning. The other opti
 LoadOptions() itself, without from_env, has everything off.
 
   OPI_V2_SO100_CALIB=<json>     (default on) so100_calib.py's verdicts: community sets marked "flip" have their
-                                shoulder_lift (slot 1) turned over after scaling, in state and action,
-                                and every episode of a set marked "unsure" left out
-  OPI_V2_SO100_UNSURE=keep      with OPI_V2_SO100_CALIB, keep the unsure sets (default drop)
+                                shoulder_lift (slot 1; on a few sets elbow_flex, slot 2, too) turned over after
+                                scaling, in state and action, and every episode of a set marked "unsure" or "bad"
+                                left out
+  OPI_V2_SO100_UNSURE=keep      with OPI_V2_SO100_CALIB, keep the unsure sets (default drop); bad ones always leave
   OPI_V2_FILTER=<folder>        (default on) filter_v2.py's lists: episodes marked keep=no are left out
   OPI_V2_FILTER_IGNORE=a,b      drop reasons that do not drop (e.g. "label_template")
   OPI_V2_TRIM=1                 (default on) also cut the idle starts and ends filter_v2.py computed
@@ -20,6 +21,10 @@ LoadOptions() itself, without from_env, has everything off.
                                 needs OPI_V2_TAGS=split and a tokenizer refit with the same setting
   OPI_V2_SO100_RELATIVE=1       SO-100 arm targets as target minus the current state (the gripper
                                 stays absolute), scaled with statistics computed at load time
+  OPI_V2_SO100_SCALE=range      how those relative targets are scaled. range (default): each set's own p01 ... p99,
+                                so 1 is another angle on every set; or five numbers, the degrees per joint that
+                                count as 1 on every set (e.g. 56.9,96.9,92.2,62.5,62.5). Sets in -100 ... 100 of the
+                                joint's range are turned into degrees for it. Needs a tokenizer refit with it
   OPI_V2_STATE_DROPOUT=p        in training draws, the state is zeroed (and its mask cleared) with
                                 probability p; "so100_v1=0.2,so100_v2=0.2" sets it per source
   OPI_V2_IDLE=1                 (default on) every robot source, wins and failures alike: leave out samples whose chunk is near still
@@ -83,6 +88,18 @@ def per_source(text: str | None) -> dict[str, float]:
     return out
 
 
+def so100_scale(text: str | None) -> str:
+    v = ",".join(x.strip() for x in (text or "range").strip().lower().split(","))
+    if v != "range":
+        try:
+            d = _floats(v)
+        except ValueError:
+            d = ()
+        if len(d) != 5 or not all(0 < x < 1000 for x in d):
+            raise ValueError(f"OPI_V2_SO100_SCALE={text!r}: use range, or five positive numbers (degrees)")
+    return v
+
+
 @dataclass
 class LoadOptions:
     calib: str = ""                       # so100_calib.py verdict file
@@ -93,6 +110,7 @@ class LoadOptions:
     tags: str = "shared"                  # shared | split
     fast_steps: str = "chunk"             # chunk | valid
     so100_relative: bool = False
+    so100_scale: str = "range"            # with so100_relative: range | five degrees, the scale of the relative targets
     state_dropout: dict = field(default_factory=dict)
     idle: float = 0.0                     # 0 = off, else a scale on the stillness thresholds
     video_seconds: tuple = (1.0, 2.0)
@@ -122,11 +140,14 @@ class LoadOptions:
         calib = _path("OPI_V2_SO100_CALIB", AUTO)
         if unsure and not calib:
             raise ValueError("OPI_V2_SO100_UNSURE needs OPI_V2_SO100_CALIB (so100_calib.py's verdict file)")
+        scale, relative = so100_scale(e("OPI_V2_SO100_SCALE")), _on("OPI_V2_SO100_RELATIVE")
+        if scale != "range" and not relative:
+            raise ValueError("OPI_V2_SO100_SCALE is the scale of relative targets: it needs OPI_V2_SO100_RELATIVE=1")
         idle = (e("OPI_V2_IDLE") or "on").strip().lower()
         idle_v = 0.0 if idle in OFF else (1.0 if idle in ("on", "yes", "true") else float(idle))
         return cls(calib=calib, so100_unsure=unsure or "drop", filter_dir=_path("OPI_V2_FILTER", AUTO),
                    filter_ignore=frozenset(x.strip() for x in (e("OPI_V2_FILTER_IGNORE") or "").split(",") if x.strip()),
-                   trim=_on("OPI_V2_TRIM", True), tags=tags, fast_steps=steps, so100_relative=_on("OPI_V2_SO100_RELATIVE"),
+                   trim=_on("OPI_V2_TRIM", True), tags=tags, fast_steps=steps, so100_relative=relative, so100_scale=scale,
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),

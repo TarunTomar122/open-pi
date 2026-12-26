@@ -160,10 +160,11 @@ class RobotNorm:
     out, through v2_frames.Normaliser with the store's statistics entry (as the v2 loader applies it),
     and the store's used slots and chunk horizon. calib: so100_calib.py's verdict file for a community
     SO-100 store (None: the loader's own choice, "off": none). A set it marks "flip" was trained with
-    shoulder_lift turned over, so its state is turned over and its chunk turned back. state_clip,
+    shoulder_lift (on a few sets elbow_flex too) turned over, so its state is turned over and its chunk turned back.
+    relative, scale: arm targets relative to the state, and OPI_V2_SO100_SCALE as the run had it. state_clip,
     action_clip: the checkpoint's --state-clip and --action-clip (None: the v2 loader's)."""
 
-    def __init__(self, store, key=None, relative=False, calib=None, state_clip=None, action_clip=None):
+    def __init__(self, store, key=None, relative=False, calib=None, state_clip=None, action_clip=None, scale="range"):
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
         store = Path(store)
@@ -185,24 +186,27 @@ class RobotNorm:
                                VF.ACTION_CLIP if action_clip is None else action_clip)
         self.turn = self.n.turn            # with the source's own (ArmnetBench)
         if relative:
-            rel = VF.relative_stats(store, VF.CHUNK, int(info["horizon"]))
-            self.n.set_relative(*rel.get(key, rel[""]))
+            self.n.set_relative(*VF.so100_relative_scales(scale, store, stats, [key], self.calib_file(store, calib), horizon=int(info["horizon"]))[key])
         self.relative = bool(relative)
         self.dim_mask = np.array(info["dim_mask"], bool)
         self.horizon = int(info["horizon"])
         self.a_lo, self.a_hi = self.n.a_lo, self.n.a_hi
 
     @staticmethod
+    def calib_file(store, calib) -> str:
+        """The verdict file: calib as given, or where the loader finds it; "" for none."""
+        from load_options import OFF, LoadOptions
+        if calib is None:
+            return LoadOptions.from_env().resolved(Path(store).resolve().parent).calib
+        return "" if calib.lower() in OFF else calib
+
+    @staticmethod
     def turn_of(VF, store, source, key, calib):
         """The slots the loader turned over on this set. A missing verdict file stops the server: the
         robot's shoulder could move the wrong way."""
-        from load_options import OFF, LoadOptions
         if VF.SOURCES[source].kind != "community":
             return ()
-        if calib is None:
-            calib = LoadOptions.from_env().resolved(Path(store).resolve().parent).calib
-        elif calib.lower() in OFF:
-            calib = ""
+        calib = RobotNorm.calib_file(store, calib)
         if not calib:
             print(f"WARNING {source}: no calibration check (off); right only for a run trained without it", flush=True)
             return ()
@@ -210,6 +214,9 @@ class RobotNorm:
             raise SystemExit(f"{source}: no calibration check at {calib}, so whether {key} was trained with shoulder_lift "
                              "turned over is unknown. Give the run's so100_calib.json (--so100-calib), or off if it "
                              "trained without one")
+        from so100_calib import outdated
+        if outdated(calib):
+            print(f"WARNING {source}: {calib} is from before 26 December: right only for a run that trained with it", flush=True)
         turns, verdicts = VF.community_turns(source, calib)
         if verdicts.get(key, "none") not in ("keep", "flip"):
             print(f"WARNING {key}: the calibration check says {verdicts.get(key, 'nothing')} of this set; served as recorded. "
@@ -262,6 +269,7 @@ def load_model(args):
                      video=bool(a.get("video")), weights=which,
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
                      action_clip=float(a.get("action_clip") or 1.0),      # the same
+                     **{k: v for k, v in (a.get("fast_settings") or {}).items() if k in ("so100_relative", "so100_scale")},
                      tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")})
 
@@ -284,8 +292,13 @@ class Policy:
                                    dtype=torch.bfloat16 if prec == "bf16" else torch.float16))
         self.p = make_prompter(self.info["lm"], self.vla.n_image)
         if getattr(args, "robot_store", None):      # another robot's v2 store (setup_v2 checks it is a v2 checkpoint)
-            self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(getattr(args, "so100_relative", None)),
-                                  getattr(args, "so100_calib", None), self.info["state_clip"], self.info["action_clip"])
+            asked, trained = getattr(args, "so100_relative", None), self.info.get("so100_relative")       # trained None: the run does not say
+            if asked and trained is False:
+                raise SystemExit("--so100-relative: this checkpoint trained on absolute SO-100 targets")
+            so100 = json.loads((Path(args.robot_store) / "meta" / "info.json").read_text())["embodiment"] == "so100"
+            self.norm = RobotNorm(args.robot_store, getattr(args, "stats_key", None), bool(asked or (trained and so100)),
+                                  getattr(args, "so100_calib", None), self.info["state_clip"], self.info["action_clip"],
+                                  self.info.get("so100_scale") or "range")
             stats_file = self.norm.stats_file
         else:
             if any(getattr(args, k, None) for k in ("stats_key", "so100_relative", "so100_calib")):
@@ -594,7 +607,7 @@ def main():
     g2.add_argument("--robot-store", default=None, help="a packed v2 store of that robot: its statistics, slots and horizon")
     g2.add_argument("--stats-key", default=None, help="the store's statistics entry (per set for SO-100)")
     g2.add_argument("--so100-relative", action="store_true", default=None,
-                    help="arm targets relative to the state (as OPI_V2_SO100_RELATIVE trained)")
+                    help="arm targets relative to the state (as OPI_V2_SO100_RELATIVE trained; not needed for a checkpoint that says so)")
     g2.add_argument("--so100-calib", default=None,
                     help="so100_calib.py's verdict file of the run, or off (default: as the loader finds it)")
     g2.add_argument("--clean-latent", default=None, choices=["auto", "skip"],

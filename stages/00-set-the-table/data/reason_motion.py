@@ -251,17 +251,28 @@ def repair_rows(rows: list[dict], count: collections.Counter | None = None, turn
 
 # ---------------------------------------------------------------- files
 
+def gripper_low_open(key: str) -> bool:
+    """stages/06-v2-data/sources.py's list of the sets whose gripper value falls as the jaws open. What a store's statistics or a
+    label plan say of them may be from an older list."""
+    p = str(Path(__file__).resolve().parents[2] / "06-v2-data")
+    if p not in sys.path:
+        sys.path.append(p)
+    from sources import gripper_low_open as low
+    return low(key)
+
+
 def new_hints(V, source: str, root, want: dict[int, set], shards) -> dict[int, dict]:
-    """{episode: old: [{row: hint by the old rule}, ...], new: {row: hint by today's}, turns: {row: its true turns}, texts: its instructions} of
-    the wanted rows, from the packed store. A set whose gripper value falls as the jaws open has two old hints: the first round was labelled
-    before reason_v2 knew of such sets (psg777's), with open and shut the wrong way round."""
+    """{episode: old: [{row: hint by the old rule}], new: {row: hint by today's}, wrong: the same two with open and shut the wrong way round,
+    turns: {row: its true turns}, texts: its instructions} of the wanted rows, from the packed store. wrong is empty but for the sets whose
+    gripper value falls as the jaws open (sources.gripper_low_open: labelled before reason_v2 knew of them), and those the statistics alone
+    still list: psg777's were taken for such sets until 26 December and are not."""
     import numpy as np
     import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
     src = V.store(source, root)
     prof = V.profile_for(json.load(open(src / "meta" / "info.json"))["embodiment"])
-    low = set(json.load(open(src / "meta" / "stats.json")).get("gripper_low_open") or ()) if (src / "meta" / "stats.json").exists() else set()
+    listed = set(json.load(open(src / "meta" / "stats.json")).get("gripper_low_open") or ()) if (src / "meta" / "stats.json").exists() else set()
     meta = {e["episode"]: e for e in pq.read_table(src / "meta" / "episodes.parquet").to_pylist() if e["episode"] in want}
     scales, out = V.gripper_scales(src), {}
     for shard in sorted(shards):
@@ -271,12 +282,15 @@ def new_hints(V, source: str, root, want: dict[int, set], shards) -> dict[int, d
         S, A = (t[k].combine_chunks().flatten().to_numpy().reshape(len(t), -1).astype(np.float64) for k in ("state", "action"))
         for e in np.unique(ep).tolist():
             i, m = np.flatnonzero(ep == e), meta[e]
-            flip, rows, rate = m.get("stats_key") in low, sorted(r for r in want[e] if r < len(i)), m["fps"] / m["step"]
+            key = m.get("stats_key") or ""
+            flip, rows, rate = gripper_low_open(key), sorted(r for r in want[e] if r < len(i)), m["fps"] / m["step"]
             s, a = V.scaled(S[i], A[i], prof, scales.get(m.get("stats_key") or source), flip)
             old = [V.move_hints(s, a, rows, rate, prof, old=True)]
-            if flip:
-                old.append(V.move_hints(*V.scaled(S[i], A[i], prof, scales.get(m.get("stats_key") or source), False), rows, rate, prof, old=True))
-            out[e] = dict(old=old, new=V.move_hints(s, a, rows, rate, prof), turns=V.true_turns(s, rows, rate, prof),
+            wrong = []
+            if flip or key in listed:
+                x = V.scaled(S[i], A[i], prof, scales.get(key or source), not flip)
+                wrong = [V.move_hints(*x, rows, rate, prof, old=o) for o in (True, False)]
+            out[e] = dict(old=old, wrong=wrong, new=V.move_hints(s, a, rows, rate, prof), turns=V.true_turns(s, rows, rate, prof),
                           texts={V.norm_instr(x) for x in (m["instruction"], *(m.get("instructions") or []))})
     return out
 
@@ -290,10 +304,10 @@ def settle(V, source: str, rows: list[dict], hints: dict, count: collections.Cou
     good = set()
     for e, rs in by.items():
         h = hints.get(e) or dict(old=[], new={}, texts=set())
-        fits = [all(list(r["moves"]) == x.get(r["frame"]) for r in rs) for x in (h["new"], *h["old"])]
-        if any(fits) and (any(moving(r["moves"]) for r in rs) or V.norm_instr(rs[0].get("instruction")) in h["texts"]):
+        right, wrong = (any(all(list(r["moves"]) == x.get(r["frame"]) for r in rs) for x in xs) for xs in ((h["new"], *h["old"]), h.get("wrong", ())))
+        if (right or wrong) and (any(moving(r["moves"]) for r in rs) or V.norm_instr(rs[0].get("instruction")) in h["texts"]):
             good.add(e)
-            count["episodes with open and shut the wrong way round"] += fits[-1] and not any(fits[:-1]) and len(h["old"]) > 1
+            count["episodes with open and shut the wrong way round"] += wrong and not right
     bad = set(by) - good
     count["episodes"] += len(by)
     count["episodes of another packing (left as they are)"] += len(bad)

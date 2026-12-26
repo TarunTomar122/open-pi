@@ -439,6 +439,9 @@ import inspect
 if "action_clip" in inspect.signature(F.V2Frames).parameters:
     init = F.V2Frames.__init__
     F.V2Frames.__init__ = lambda self, *a, **k: init(self, *a, **{"action_clip": 1.0, **k})
+# And (26 Dec) Taco Play's near-still test, which now reads its commands in units of 2 cm: here as metres, as it was.
+if hasattr(F.SOURCES["taco_play"], "action_metres"):
+    object.__setattr__(F.SOURCES["taco_play"], "action_metres", 1.0)
 R = {}
 def put(k, v):
     v = np.asarray(v)

@@ -323,7 +323,7 @@ def test_armnet_turn():
     import so100_calib as K
     import stats_v2
     from dataclasses import replace
-    from v2_frames import Normaliser, ReasonView, V2Frames, V2Source, turn_lift_text
+    from v2_frames import Normaliser, ReasonView, V2Frames, V2Source, turn_text
     assert {n for n, s in SOURCES.items() if s.turn} == {"armnetbench", "armnetbench_fail"}
     assert all(SOURCES[n].turn == K.SLOTS for n in ("armnetbench", "armnetbench_fail"))
 
@@ -376,8 +376,13 @@ def test_armnet_turn():
                  ("Move shoulder down, wrist flex up.", "Move shoulder up, wrist flex up."),
                  ("Lift shoulder plus, then lower the shoulder.", "Lift shoulder minus, then lift the shoulder."),
                  ("The cup lifts off. Move wrist roll +.", "The cup lifts off. Move wrist roll +.")):
-        assert turn_lift_text(x) == y, (x, turn_lift_text(x))
-    assert turn_lift_text(None) is None
+        assert turn_text(x) == y, (x, turn_text(x))
+    assert turn_text(None) is None
+    for x, y in (("Move shoulder pan +, shoulder lift +, elbow -.", "Move shoulder pan +, shoulder lift -, elbow +."),
+                 ("Move shoulder up and elbow up, wrist flex -.", "Move shoulder down and elbow down, wrist flex -."),
+                 ("Lift shoulder and lower elbow.", "Lower shoulder and lift elbow."), ("Raise the elbow, elbow flex plus.", "Lower the elbow, elbow flex minus."),
+                 ("Move shoulder and elbow.", "Move shoulder and elbow.")):
+        assert turn_text(x, [1, 2]) == y, (x, turn_text(x, [1, 2]))
     text = "Move shoulder lift plus, elbow minus."
     lab = [dict(episode_index=0, frame=0, is_task=False, motion=text, memory_out=None, subtask=None, latest_subtask="reach")]
     with redirect_stdout(io.StringIO()):
@@ -443,7 +448,7 @@ def test_calib():
     # unsure sets (c/still): every episode leaves by default; OPI_V2_SO100_UNSURE=keep keeps them
     still = {e for e in plain.ep_start if plain.stats_key[e] == "so100_v1/c/still"}
     assert len(still) == 2 and not still & set(fixed.ep_start) and set(fixed.ep_start) == set(plain.ep_start) - still
-    assert fixed.calib == dict(sets=3, flip=1, unsure_sets=1, unsure_episodes=2, unknown=0), fixed.calib
+    assert fixed.calib == dict(sets=3, flip=1, unsure_sets=1, unsure_episodes=2, bad_sets=0, bad_episodes=0, unknown=0), fixed.calib
     assert K.load_verdicts(out)["so100_v1/c/still"] == "unsure"
     with redirect_stdout(io.StringIO()):
         kept = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out), so100_unsure="keep"))
@@ -473,6 +478,177 @@ def test_calib():
             else:
                 os.environ[k] = v
 
+
+
+def arm_rows(kind: str, seed: int, n: int = 120, alike: float = 0.8):
+    """(state, action) [n, 7] of an arm that reaches out and back twice with its gripper held level, counted as `kind` counts its
+    joints. alike: how much elbow and shoulder move together (1: one motion; 0: each its own)."""
+    rng = np.random.default_rng(seed)
+    t = np.linspace(0, 4 * np.pi, n)
+    a = (1 - np.cos(t)) / 2                                            # 0 folded ... 1 reached out
+    b = alike * a + (1 - alike) * (1 - np.cos(2.7 * t + seed)) / 2
+    lift, elbow = 190 - 130 * a, 178 - 130 * b                         # the old calibration
+    wrist = lift - elbow + 60 + rng.normal(0, 0.5, n)                  # -lift + elbow + wrist: the gripper's tilt
+    lift, elbow = dict(old=(lift, elbow), new=(90 - lift, elbow - 90), both=(180 - lift, 180 - elbow),
+                       own_zero=(280 - lift, elbow - 88), wraps=((lift + 180) % 360 - 180, elbow), radians=(lift, elbow))[kind]
+    pan = 30 * np.sin(t / 2) + rng.normal(0, 1, n)
+    S = np.c_[pan, lift + rng.normal(0, 0.3, n), elbow + rng.normal(0, 0.3, n), wrist, 5 * np.sin(t), np.zeros(n), np.where(a > 0.5, 30.0, 2.0)]
+    A = np.r_[S[1:], S[-1:]]
+    if kind == "wraps":                                                # the state jumps by a turn, the target does not
+        A[:, 1] = np.where(A[:, 1] < -90, A[:, 1] + 360, A[:, 1])
+    if kind == "radians":
+        A[:, :5] = np.radians(A[:, :5])
+    return S, A
+
+
+def test_calib_votes():
+    """The three votes on real cases of the community sets: a weak correlation that range and tilt settle; a wrong strong-looking
+    one that they outvote; both joints reversed; a zero of the owner's own; a joint that wraps; targets in other units."""
+    import so100_calib as K
+    from v2_frames import ReasonView, V2Frames, V2Source
+    kinds = {"a/old": ("old", 0.8), "a/old2": ("old", 0.8), "b/old_board": ("old", 0.0), "c/new": ("new", 0.8), "c/new_board": ("new", 0.0),
+             "d/both": ("both", 0.8), "e/own": ("own_zero", 0.8), "f/wraps": ("wraps", 0.8), "g/radians": ("radians", 0.8)}
+    eps = [episode(120, *arm_rows(kind, 10 * k + j, alike=alike), set_name=name) for k, (name, (kind, alike)) in enumerate(kinds.items()) for j in range(5)]
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-votes-")), "so100_v1", eps)
+    m = {k.split("/", 1)[1]: v for k, v in K.measure(K.set_rows(root / "so100_v1")).items()}
+    ref, got = K.decide(m)
+    assert ref == 1 and abs(m["b/old_board"]["corr"]) < 0.5 and abs(m["c/new_board"]["corr"]) < 0.5, {k: v["corr"] for k, v in m.items()}
+    want = {"a/old": "keep", "a/old2": "keep", "b/old_board": "keep", "c/new": [1], "c/new_board": [1], "d/both": [1, 2], "e/own": [1],
+            "f/wraps": "bad", "g/radians": "bad"}
+    assert {k: v.get("slots", v["verdict"]) for k, v in got.items()} == want, {k: (v["verdict"], K.votes(v)) for k, v in got.items()}
+    assert got["f/wraps"]["why"] == "wraps" and K.votes(m["e/own"])["range"] == 1        # the range alone has e/own wrong
+    # sheep: a correlation of -0.52 against range and tilt; a set whose votes split stays unsure; and seen from the new calibration
+    sheep = dict(m["b/old_board"], corr=-0.52)
+    assert K.votes(sheep) == dict(corr=-1, range=1, pitch=1) and K.directions(sheep) == (1, 1)
+    assert K.directions(dict(sheep, tilt=dict(sheep["tilt"], **{"-+": 10.0, "++": 10.5}))) == (0, 1)
+    assert {k: v.get("slots", v["verdict"]) for k, v in K.decide(m, reference=-1)[1].items()} == {
+        k: x if x == "bad" else [1] if x == "keep" else [2] if x == [1, 2] else "keep" for k, x in want.items()}
+    # folded low with the usual directions (a push task that rests stretched out) is not taken for reversed
+    assert K.directions(dict(m["a/old"], lift_first=-9.0, elbow_first=17.0)) == (1, 1)
+    # through the file and the loader: slots per set, the bad ones out whatever OPI_V2_SO100_UNSURE says
+    out = root / "calib.json"
+    json.dump(K.document(*K.decide(K.measure(K.set_rows(root / "so100_v1")))), open(out, "w"))
+    with redirect_stdout(io.StringIO()) as said:
+        fr = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out), so100_unsure="keep"))
+    assert fr.calib == dict(sets=9, flip=4, unsure_sets=0, unsure_episodes=0, bad_sets=2, bad_episodes=10, unknown=0), fr.calib
+    assert "10 episodes" in said.getvalue() and not fr.quality_problems
+    assert {fr.stats_key[e].split("/", 1)[1] for e in fr.ep_start} == {k for k, v in want.items() if v != "bad"}
+    # every arm now says the same thing: folded is high on both, and both fall as it reaches out
+    for e, i in fr.ep_start.items():
+        s, x = fr.norm_of[e].state(fr.state[i: i + 120]), fr.chunk(i + 8)[0]
+        out_there = 30                                                 # reached out, a quarter of the way in
+        assert s[0, 1] > 0.8 and (s[0, 2] > 0.3 or "board" in fr.stats_key[e]) and s[out_there, 1] < -0.8, (fr.stats_key[e], s[0], s[out_there])
+        assert x[-1, 1] < x[0, 1], fr.stats_key[e]
+        raw = fr.action[i + 40: i + 48]
+        n = fr.norm_of[e]
+        inside = np.abs(n.action(raw)[:, :5]) < 1
+        assert np.allclose(n.action_inverse(n.action(raw))[:, :5][inside], raw[:, :5][inside], atol=1e-2)
+    # the texts of a set with both joints reversed follow
+    e = next(e for e in fr.ep_start if fr.stats_key[e].endswith("d/both"))
+    lab = [dict(episode_index=e, frame=0, is_task=False, motion="Move shoulder lift +, elbow +.", memory_out=None, subtask=None, latest_subtask="reach")]
+    view = ReasonView(V2Source(fr), lab)
+    assert view.get(0)["reason"]["motion"] == "Move shoulder lift -, elbow -."
+    # a file of the old rule still reads, and the loader says that it is old
+    old = dict(format=K.FORMATS[1], slots=[1], sets={k: dict(verdict="flip" if "slots" in v else "keep") for k, v in json.load(open(out))["sets"].items()})
+    json.dump(old, open(out, "w"))
+    assert set(map(tuple, K.load_flips(out).values())) == {(1,)}
+    with redirect_stdout(io.StringIO()):
+        fr = V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(out)))
+    assert len(fr.quality_problems) == 1 and "so100_calib.py again" in fr.quality_problems[0]
+
+
+def test_gripper_reasons():
+    """psg777's grippers count like all others (26 Dec): no set is turned over, and its labels, asked with open and shut the wrong way
+    round, leave the reasoning view."""
+    from sources import GRIPPER_LOW_OPEN_OWNERS, gripper_low_open, reason_gripper_wrong
+    from v2_frames import ReasonView, V2Frames, V2Source
+    assert GRIPPER_LOW_OPEN_OWNERS == () and not gripper_low_open("so100_v3/psg777/redtape1")
+    assert reason_gripper_wrong("so100_v3/psg777/redtape1") and not reason_gripper_wrong("so100_v3/x/y") and not reason_gripper_wrong("droid")
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-psg-")), "so100_v3", [episode(40, set_name="psg777/redtape1"), episode(40, set_name="x/y")])
+    fr = V2Frames("so100_v3", "train", root=root, labels="off", options=opts())
+    for e, i in fr.ep_start.items():                                   # 40 open, then 2 shut
+        assert fr.norm_of[e].state(fr.state[i])[6] > 0.95 and fr.norm_of[e].state(fr.state[i + 39])[6] < 0.05
+        assert fr.chunk(i)[0][0, 6] > 0.95
+    lab = [dict(episode_index=e, frame=0, is_task=False, motion="Close gripper.", memory_out=None, subtask=None, latest_subtask="reach") for e in (0, 1)]
+    with redirect_stdout(io.StringIO()) as said:
+        view = ReasonView(V2Source(fr), lab)
+    assert set(view.index) == {1} and "1 labelled episodes left out" in said.getvalue() and set(fr.ep[view.frame_rows]) == {1}
+
+
+def test_so100_scale():
+    """OPI_V2_SO100_SCALE: five degrees are the same motion on every set, whatever its units, range and direction; it needs the
+    relative targets and the verdicts, and the tokenizer record names it only then."""
+    import so100_calib as K
+    import v2_frames as F
+    import fast_record
+    kinds = {"a/old": "old", "c/new": "new", "d/both": "both"}
+    eps = []
+    for k, (name, kind) in enumerate(kinds.items()):
+        for j in range(5):
+            S, A = arm_rows(kind, j, alike=0.95)                       # the same motions in every set
+            if kind == "new":                                          # -100 ... 100 of each joint's range
+                S[:, :5], A[:, :5] = S[:, :5] / F.SO100_DEGREES, A[:, :5] / F.SO100_DEGREES
+                assert np.abs(S[:, :5]).max() < 101
+            eps.append(episode(120, S, A, set_name=name))
+    root = make_store(Path(tempfile.mkdtemp(prefix="opi-scale-")), "so100_v1", eps)
+    calib = root / "calib.json"
+    json.dump(K.document(*K.decide(K.measure(K.set_rows(root / "so100_v1")))), open(calib, "w"))
+    assert K.load_percent(calib) == {"so100_v1/c/new"}
+    load = lambda **kw: F.V2Frames("so100_v1", "train", root=root, labels="off", options=opts(calib=str(calib), so100_relative=True, **kw))
+    with redirect_stdout(io.StringIO()) as said:
+        one, own = load(so100_scale="50,90,90,60,60"), load()
+    assert "one scale on all 3 sets" in said.getvalue()
+    first = {k: next(i for e, i in one.ep_start.items() if one.stats_key[e].endswith(k)) for k in kinds}
+    for j in range(0, 110, 7):
+        x = {k: one.chunk(i + j)[0] for k, i in first.items()}
+        raw = one.action[first["a/old"] + j: first["a/old"] + j + 8, :5] - one.state[first["a/old"] + j, :5]
+        assert np.allclose(x["a/old"][:, :5], np.clip(raw / [50, 90, 90, 60, 60], -2, 2), atol=1e-4), j
+        assert all(np.allclose(x[k][:, :5], x["a/old"][:, :5], atol=0.05) for k in kinds), j        # the noise is per joint reading
+        assert np.allclose(x["a/old"][:, 6], own.chunk(first["a/old"] + j)[0][:, 6])
+        for k, i in first.items():
+            n, st = one.norm_of[int(one.ep[i])], one.state[i + j]
+            assert np.allclose(n.action_inverse(x[k], st)[:, :5], one.action[i + j: i + j + 8, :5], atol=1e-2)
+    assert F.fast_options(one.opts, 2.0)["so100_scale"] == "50,90,90,60,60" and "so100_scale" not in F.fast_options(opts(), 2.0)
+    assert fast_record.problems(dict(F.fast_options(own.opts, 2.0), stats={}), dict(F.fast_options(one.opts, 2.0), stats={}))[0].startswith("OPI_V2_SO100_SCALE")
+    for env, ok in ((dict(OPI_V2_SO100_SCALE="50,90,90,60,60"), False), (dict(OPI_V2_SO100_SCALE="50,90", OPI_V2_SO100_RELATIVE="1"), False),
+                    (dict(OPI_V2_SO100_SCALE="pooled", OPI_V2_SO100_RELATIVE="1"), False), (dict(OPI_V2_SO100_SCALE=" 50, 90,90,60,60", OPI_V2_SO100_RELATIVE="1"), True)):
+        with clean_env(**env):
+            try:
+                assert LoadOptions.from_env().so100_scale == "50,90,90,60,60" and ok, env
+            except ValueError as e:
+                assert not ok and "OPI_V2_SO100_SCALE" in str(e), env
+    try:
+        with redirect_stdout(io.StringIO()):
+            F.V2Frames("so100_v1", "train", root=root, labels="off", options=opts(so100_relative=True, so100_scale="50,90,90,60,60"))
+        raise AssertionError("degrees without the verdicts were accepted")
+    except RuntimeError as e:
+        assert "so100_calib" in str(e)
+
+
+def test_prev_action_parity():
+    """prev_action is the action of the row before, scaled and clipped as the actions are, on every kind of source: absolute, deltas, SO-100
+    with relative targets (against the state of the sample's own row, as the chunk), and a set with turned joints."""
+    import so100_calib as K
+    from v2_frames import V2Frames, V2Source
+    root = Path(tempfile.mkdtemp(prefix="opi-prev-"))
+    make_store(root, "so100_v1", [episode(120, *arm_rows(k, j), set_name=n) for n, k in (("a/old", "old"), ("d/both", "both")) for j in range(6)])
+    make_store(root, "droid", [eef_episode(60)])
+    calib = root / "calib.json"
+    json.dump(K.document(*K.decide(K.measure(K.set_rows(root / "so100_v1")))), open(calib, "w"))
+    for name, o in (("so100_v1", opts(calib=str(calib))), ("so100_v1", opts(calib=str(calib), so100_relative=True)), ("droid", opts())):
+        with redirect_stdout(io.StringIO()):
+            fr = V2Frames(name, "train", root=root, labels="off", options=o)
+        fr.action[7, :5] += 1e4                                          # a spike: clipped where the actions are
+        src, most = V2Source(fr), 0.0
+        for i in (*range(0, 40, 3), 8, len(fr) - 1):
+            s, first = src.get(i), fr.frame[i] == 0
+            raw = fr.action[i if first else i - 1]
+            want = fr.norm_of[int(fr.ep[i])].action(raw[None], fr.state[i])[0]
+            m = s["action_dim_mask"]
+            assert np.allclose(s["prev_action"][m], want[m], atol=1e-6), (name, i)
+            assert not o.so100_relative or first or not np.allclose(want[:5], fr.norm_of[int(fr.ep[i])].action(raw[None], fr.state[i - 1])[0][:5], atol=1e-6) or i == 8 or i > 110, (name, i)
+            most = max(most, float(np.abs(s["prev_action"]).max()))
+        assert most == 2.0, most
 
 
 # ---------- task 2: stage-1 filters ----------
@@ -1009,6 +1185,14 @@ def test_idle():
     with redirect_stdout(io.StringIO()):
         out = F.chunks("train", n=50, root=root, options=opts(idle=1.0))["franka"]
     assert out.shape == (50, 8, 7)
+    # Taco Play commands in units of 2 cm: the same motions are still on the same rows
+    A3 = A.copy()
+    A3[:, :3] = A[:, :3] / 0.02 + 0.002                   # and a controller's crumbs, 0.04 mm a row
+    root3 = make_store(Path(tempfile.mkdtemp(prefix="opi-idle3-")), "taco_play", [episode(n, S, A3, robot="franka", fps=15.0, step=3)])
+    with redirect_stdout(io.StringIO()):
+        taco = V2Frames("taco_play", "train", root=root3, options=opts(idle=1.0))
+    assert np.array_equal(taco.still_chunks(), fr.still_chunks()[fr.ep_start[0]: fr.ep_start[0] + n])
+    assert np.allclose(taco.action[:, :3], A3[:, :3])     # the actions themselves are as they were
 
 
 # ---------- task 4e-g: video targets ----------

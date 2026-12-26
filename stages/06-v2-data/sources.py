@@ -126,6 +126,9 @@ class Source:
     # SO-100/101 calibration). v2_frames turns them over after scaling, in state and action, always. The
     # community sets differ from set to set, so theirs come from so100_calib.py's verdict file instead.
     turn: tuple = ()
+    # Metres per unit of the commanded positions of a delta_eef source (action slots 0-2). Taco Play commands steps of
+    # -1 ... 1 of 2 cm (and 0.05 rad); only what compares the actions with a distance needs it (still_chunks).
+    action_metres: float = 1.0
 
     @property
     def key_family(self) -> str:
@@ -184,7 +187,7 @@ SOURCES = {s.name: s for s in [
     Source("bc_z", "lerobot_v2", "IPEC-COMMUNITY/bc_z_lerobot", "ddc4da6f3baa0196e42d22a177d038274b0ba8ae",
            "CC BY 4.0", "google_bcz", "observation.images.image", 10, 2, 8, "delta_eef", 15.4),
     Source("taco_play", "lerobot_v2", "IPEC-COMMUNITY/taco_play_lerobot", "f46f2478738d33cbc67317d879aa091567f0db8e",
-           "CC BY 4.0", "franka_taco", "observation.images.rgb_static", 15, 3, 8, "delta_eef", 0.84),
+           "CC BY 4.0", "franka_taco", "observation.images.rgb_static", 15, 3, 8, "delta_eef", 0.84, action_metres=0.02),
     Source("droid", "lerobot_v3", "lerobot/droid_1.0.1", "71da9dcba338f53889907ac5762a2ebc6c2e55ff",
            "CC BY 4.0", "franka_droid", "observation.images.exterior_1_left", 15, 3, 8, "delta_eef", 167.5),
     # DROID's real failures (is_episode_successful False), packed from the same download as droid.
@@ -495,21 +498,35 @@ def set_camera(src: Source, set_name: str = "") -> str:
 
 
 # ---------- the gripper of the community sets ----------
-# In each set's own units, a larger gripper value means wider jaws on every set we judged by eye (53
-# sets of 52 uploaders), except the sets of the uploaders below, whose value falls as the jaws open
-# (docs/pilots/2026-12-21-v2-data.md, section 9). The loader turns those over after scaling.
-GRIPPER_LOW_OPEN_OWNERS = ("psg777",)
+# In each set's own units, a larger gripper value means wider jaws on every set we could judge (69 sets of 53
+# uploaders; docs/pilots/2026-12-21-v2-data.md, section 9). The loader turns the gripper of the uploaders listed
+# here over after scaling: nobody now. Until 26 Dec it listed psg777, whose 16 sets count like all others: their
+# arm rests with shut jaws (about 2), opens to 20 or 32 over the object, carries it at 3 (tape) or 12.5 (cube, held
+# against a command of 2.3) and lets go at 9 to 24.
+GRIPPER_LOW_OPEN_OWNERS = ()
+# Uploaders whose reasoning labels were asked with open and shut the wrong way round (the list above, 25 Dec): their
+# texts call shut jaws open, so v2_frames.ReasonView leaves them out. Take a name off once its sets are labelled again.
+REASON_GRIPPER_WRONG = ("psg777",)
 # A set whose gripper value spans less than this (p01 ... p99, its own units: degrees or 0 ... 100)
 # does not use its gripper (pushing, drawing, a stuck reading). Scaling that span to 0 ... 1 would
 # turn noise into full open-close swings, so stats_v2 gives it the range pooled over its robot type.
 MIN_GRIPPER_SPAN = 5.0
 
 
+def _owner(key: str) -> str:
+    parts = key.split("/")
+    return parts[-2] if len(parts) >= 2 else ""
+
+
+def reason_gripper_wrong(key: str) -> bool:
+    """True for a community set (its statistics key) whose reasoning labels say open for shut."""
+    return _owner(key) in REASON_GRIPPER_WRONG
+
+
 def gripper_low_open(key: str) -> bool:
     """True for a community set whose gripper value falls as the jaws open. key: '<owner>/<set>' or a
     statistics key '<source>/<owner>/<set>'; anything else (a source, a pooled key) is False."""
-    parts = key.split("/")
-    return len(parts) >= 2 and parts[-2] in GRIPPER_LOW_OPEN_OWNERS
+    return _owner(key) in GRIPPER_LOW_OPEN_OWNERS
 
 
 # ---------- the instructions of the community sets ----------

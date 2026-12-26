@@ -1078,19 +1078,29 @@ def synthetic_store(sets: dict[str, np.ndarray], instructions: dict[str, str], s
 
 
 def test_gripper():
-    from sources import GRIPPER_LOW_OPEN_OWNERS, gripper_low_open
+    import sources
+    old, sources.GRIPPER_LOW_OPEN_OWNERS = sources.GRIPPER_LOW_OPEN_OWNERS, ("reversed",)     # no real uploader is listed
+    try:
+        _gripper()
+    finally:
+        sources.GRIPPER_LOW_OPEN_OWNERS = old
+    assert old == ()
+
+
+def _gripper():
+    from sources import gripper_low_open
     from v2_frames import Normaliser, V2Frames
-    assert GRIPPER_LOW_OPEN_OWNERS and gripper_low_open("so100_v3/psg777/redtape2") and gripper_low_open("psg777/x")
+    assert gripper_low_open("so100_v3/reversed/redtape2") and gripper_low_open("reversed/x")
     assert not gripper_low_open("so100_v3/Jiangeng/so100_413") and not gripper_low_open("so100_v3:so101_follower")
     # Gripper values in each set's own units: open = 40 on the usual set; on the reversed one the
     # value falls as the jaws open (open = 2); a third set never moves its gripper (noise of 0.2).
     n = 600
     cycle = np.r_[np.zeros(n // 2), np.ones(n // 2)]             # 0 = closed, 1 = open, half each
-    sets = {"someone/pick": 1 + 39 * cycle, "psg777/pick": 30 - 28 * cycle,
+    sets = {"someone/pick": 1 + 39 * cycle, "reversed/pick": 30 - 28 * cycle,
             "other/push": 0.5 + 0.2 * np.sin(np.arange(n))}
     root = synthetic_store(sets, {k: "Pick up the cube and put it in the box." for k in sets})
     st = json.load(open(root / "so100_v3" / "meta" / "stats.json"))
-    assert set(st["gripper_static"]) == {"so100_v3/other/push"} and st["gripper_low_open"] == ["so100_v3/psg777/pick"]
+    assert set(st["gripper_static"]) == {"so100_v3/other/push"} and st["gripper_low_open"] == ["so100_v3/reversed/pick"]
     fr = V2Frames("so100_v3", "train", root=root)
     for name, g in sets.items():
         k = list(sets).index(name)
@@ -1104,7 +1114,7 @@ def test_gripper():
             a = fr.chunk(i0 + n - 8)[0][:, 6]
             assert np.all(a > 0.95), (name, a)
     # The inverse gives each set's own units back, the reversed set included.
-    for key, raw in (("so100_v3/psg777/pick", 2.0), ("so100_v3/someone/pick", 40.0)):
+    for key, raw in (("so100_v3/reversed/pick", 2.0), ("so100_v3/someone/pick", 40.0)):
         nm = Normaliser(st, key)
         a = np.zeros((1, 7), np.float32)
         a[0, 6] = raw
@@ -1119,8 +1129,7 @@ def test_gripper():
     except RuntimeError:
         pass
     if SAMPLE is not None and SAMPLE.exists() and (SAMPLE / "so100_v3" / "psg777").exists():
-        # On the sample: psg777's jaws are open at the start (gripper about 2 in its units) and
-        # close on the tape later; after the turn-over its first rows read open.
+        # On the sample: psg777's arm rests with shut jaws (gripper about 2 in its units), like the others.
         f3 = V2Frames("so100_v3", "train", root=packed_store(), labels="off")
         import pyarrow.parquet as pq
         et = pq.read_table(packed_store() / "so100_v3" / "meta" / "episodes.parquet").to_pylist()
@@ -1128,7 +1137,7 @@ def test_gripper():
             if e["set"].startswith("psg777/") and e["split"] == "train":
                 i0 = f3.ep_start[e["episode"]]
                 g0 = f3.norm_of[e["episode"]].state(f3.state[i0])[6]
-                assert g0 > 0.8, g0
+                assert g0 < 0.2, g0
 
 
 def test_labels():

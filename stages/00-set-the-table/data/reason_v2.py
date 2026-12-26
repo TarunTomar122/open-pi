@@ -448,8 +448,8 @@ def gripper_scales(src: Path) -> dict:
     gripper slot (6) from meta/stats.json, for the slots the set marks "minmax". The packs keep the
     gripper in the robot's own units (Stanford Hydra: metres, 0 to 0.081; ArmnetBench: degrees, 0.5 to
     39), and the hints need 0 = closed and 1 = open, as DROID and Fractal already have (their percentiles
-    are 0 and 1, so the scaling changes nothing there). Larger is open on every v2 set (no set is listed
-    in gripper_low_open)."""
+    are 0 and 1, so the scaling changes nothing there). Larger is open on every v2 set (sources.
+    GRIPPER_LOW_OPEN_OWNERS is empty)."""
     p = src / "meta" / "stats.json"
     if not p.exists():
         return {}
@@ -569,7 +569,7 @@ def cmd_chains(args):
     else:                                    # reason_more.py's pick, with the texts the loader shows
         by = {e["episode"]: e for e in et}
         eps = [dict(by[x["episode"]], instruction=x["instructions"][0], instructions=x["instructions"]) for x in plan["episodes"]]
-        sel, low_open = plan["select"], set(plan.get("gripper_low_open", []))
+        sel, low_open = plan["select"], {k for k in plan.get("gripper_low_open", []) if rm.gripper_low_open(k)}   # one from before 26 Dec names psg777's
     order = {e["episode"]: k for k, e in enumerate(eps)}
     by_shard = collections.defaultdict(list)
     for e in eps:

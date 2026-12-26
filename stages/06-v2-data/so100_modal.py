@@ -372,9 +372,7 @@ def finish_remote(pilot: int) -> dict:
     for store in stores.values():
         m.update(C.measure(C.set_rows(store)))
     ref, sets = C.decide(m)
-    atomic_write_json(q / "so100_calib.json", dict(format=C.FORMAT, reference_sign=ref, min_corr=C.MIN_CORR, slots=list(C.SLOTS),
-                                                   rule="flip = |corr(shoulder_lift, elbow_flex)| >= min_corr with the "
-                                                        "sign opposite the reference", sets=sets))
+    atomic_write_json(q / "so100_calib.json", C.document(ref, sets))
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         print(C.summary(ref, sets, C.MIN_CORR))
