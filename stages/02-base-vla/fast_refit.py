@@ -44,7 +44,9 @@ and "synthetic" gives made-up robots (the test). MultiFast(folder) encodes and d
 the robot's own width and steps (tokenizers.json). With the v2 loader, run it once after every
 load-time option of the run is set (v2_frames.chunks reads the same environment as training).
 tokenizers.json records what the fit saw ("fitted_on", fast_record.py): the tags, the FAST steps, the
-action clip and scale (OPI_V2_ACTION_SCALE) and each source's action statistics. train.py refuses the folder if any of them differs.
+action clip and scale (OPI_V2_ACTION_SCALE), the SO-100 targets (relative or not, and the five degrees that scale them:
+OPI_V2_SO100_RELATIVE and _SCALE, load_options.SO100_SCALE) and each source's action statistics. train.py refuses the folder if
+any of them differs.
 """
 from __future__ import annotations
 
@@ -149,13 +151,19 @@ def fit(data, scale=10.0, vocab=FT.VOCAB):
     """FAST's own fit, but without the byte-level tokenizer's text rule, which never joins a digit, a letter and a
     punctuation mark into one code. FAST writes each cosine number as the character chr(number - lowest), so that rule
     cuts a chunk wherever the numbers cross such a border. Actions clipped at 2 have the lowest number -57, which makes
-    zero a "9" and one a ":": every change of sign was a cut, and the same motion took 20% more codes than at clip 1."""
+    zero a "9" and one a ":": every change of sign was a cut, and the same motion took 20% more codes than at clip 1.
+
+    Also with every cosine number the actions can reach in the vocabulary, as one tiny chunk each. A number that the fit's sample
+    does not hold has no code: it is dropped from a chunk without a word, and the chunk decodes to nothing. A joint held at
+    the clip for all 8 steps is that rare (1 in 40,000 SO-100 chunks, relative targets)."""
     from tokenizers import ByteLevelBPETokenizer, pre_tokenizers
 
     def whole():
         bpe = ByteLevelBPETokenizer()
         bpe._tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
         return bpe
+    top = int(np.around(max(float(np.abs(x).max()) for x in data) * scale * FT.CHUNK ** 0.5))      # a constant chunk's one number, the largest there is
+    data = [*data, *(np.full((FT.CHUNK, 1), k / scale / FT.CHUNK ** 0.5) for k in range(-top, top + 1))]
     cls = FT.fast_class()
     mod = sys.modules[cls.__module__]
     was, mod.ByteLevelBPETokenizer = mod.ByteLevelBPETokenizer, whole

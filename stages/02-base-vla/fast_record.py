@@ -1,6 +1,6 @@
 """What a FAST tokenizer was fitted on, written into its tokenizers.json ("fitted_on") and compared with the run at start
-(train.py): the robot tags, the chunk steps FAST covers, the action clip and scale, relative SO-100 targets, and a hash of each
-source's action statistics. A tokenizer fitted under other settings still gives codes, so nothing else would notice
+(train.py): the robot tags, the chunk steps FAST covers, the action clip and scale, whether the SO-100 targets are relative and the
+five degrees that scale them, and a hash of each source's action statistics. A tokenizer fitted under other settings still gives codes, so nothing else would notice
 (V2.md, section 2). Only the standard library is used: the v2 loader and the policy servers import it too."""
 from __future__ import annotations
 

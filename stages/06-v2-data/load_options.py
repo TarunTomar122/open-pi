@@ -25,15 +25,17 @@ LoadOptions() itself, without from_env, has everything off.
                                 move" is 0 on every source; range: p01 ... p99, as before 26 December, where it is up
                                 to 0.49. Grippers, states and absolute targets are not touched. Saved in the
                                 checkpoint; needs a tokenizer fitted with it. v1 never reads it
-  OPI_V2_SO100_RELATIVE=1       SO-100 arm targets as target minus the current state (the gripper
-                                stays absolute), scaled with statistics computed at load time; not with
-                                OPI_V2_ACTION_SCALE=range
-  OPI_V2_SO100_SCALE=symmetric  how those relative targets are scaled. symmetric (default): each set's own -m ... m, from
-                                the episodes the run trains on, so 1 is another angle on every set; or five numbers,
-                                the degrees per joint that count as 1 on every set (e.g. 56.9,96.9,92.2,62.5,62.5).
-                                Sets in -100 ... 100 of the joint's range are turned into degrees for it. range (each
-                                set's p01 ... p99) is refused: "do not move" was not 0, and it did worse on people the
-                                run had not seen. Needs a tokenizer refit with it
+  OPI_V2_SO100_RELATIVE=1       (default on) the arm targets of the SO-100 family (so100_v1, _v2, _v3, ArmnetBench) are the
+                                target minus the state of the chunk's first row; the gripper stays absolute. 0: absolute
+                                targets, p01 ... p99 of each set, as before 26 December. Left out with
+                                OPI_V2_ACTION_SCALE=range (which asks for the run before that day); 1 with range is refused
+  OPI_V2_SO100_SCALE=a,b,c,d,e  how those relative targets are scaled: the degrees of shoulder_pan, shoulder_lift, elbow_flex,
+                                wrist_flex and wrist_roll that count as 1 on every set. Default SO100_SCALE below, so
+                                a new arm needs no statistics of its own. Sets in -100 ... 100 of the joint's range are
+                                turned into degrees for it (v2_frames.SO100_DEGREES). symmetric: each set's own -m ... m
+                                instead, from the episodes the run trains on. range (each set's p01 ... p99) is refused: "do
+                                not move" was not 0, and it did worse on people the run had not seen. Both variables are
+                                saved in the checkpoint and in the FAST tokenizer's record: a change needs a refit
   OPI_V2_STATE_DROPOUT=p        in training draws, the state is zeroed (and its mask cleared) with
                                 probability p; "so100_v1=0.2,so100_v2=0.2" sets it per source
   OPI_V2_IDLE=1                 (default on) every robot source, wins and failures alike: leave out samples whose chunk is near still
@@ -66,6 +68,12 @@ AUTO = "auto"                                         # the default place under 
 DEFAULT_FILTER = "derived/v2-quality/filter"          # filter_v2.py --out
 DEFAULT_CALIB = "derived/v2-quality/so100_calib.json"  # so100_calib.py --out
 UNFILTERED = "OPI_V2_RESEARCH_UNFILTERED"
+# Degrees that count as 1 in the relative targets of every SO-100/101 arm: the larger of |p01| and |p99| of target minus state
+# over the three community stores, as the run draws them (so100_scale.py; 26 December 2026, so100_calib.json 054e79ab).
+# One such scale, measured on the calibration file before that (56.9,96.9,92.2,62.5,62.5), beat absolute targets on each
+# set's own p01 ... p99 in a paired test, on people the run had and had not seen. A change needs a FAST refit, and no run
+# resumes across it.
+SO100_SCALE = "58,98.2,94.1,67.9,61.5"
 OFF = ("off", "0", "no", "none", "false")
 
 
@@ -105,7 +113,7 @@ def action_scale(text: str | None) -> str:
 
 
 def so100_scale(text: str | None) -> str:
-    v = ",".join(x.strip() for x in ((text or "").strip().lower() or "symmetric").split(","))
+    v = (text or "").strip().lower() or SO100_SCALE
     if v == "range":
         raise ValueError(NO_RANGE)
     if v != "symmetric":
@@ -115,11 +123,12 @@ def so100_scale(text: str | None) -> str:
             d = ()
         if len(d) != 5 or not all(0 < x < 1000 for x in d):
             raise ValueError(f"OPI_V2_SO100_SCALE={text!r}: use symmetric, or five positive numbers (degrees)")
+        v = ",".join(f"{x:g}" for x in d)             # one way to write a number: the records compare the text
     return v
 
 
 NO_RANGE = ("relative SO-100 targets are not scaled by p01 ... p99 (range): \"do not move\" would not be 0. Use "
-            "OPI_V2_ACTION_SCALE=symmetric, and OPI_V2_SO100_SCALE=symmetric or five degrees")
+            "OPI_V2_ACTION_SCALE=symmetric, and leave OPI_V2_SO100_SCALE unset (one scale in degrees)")
 
 
 @dataclass
@@ -133,7 +142,7 @@ class LoadOptions:
     fast_steps: str = "chunk"             # chunk | valid
     action_scale: str = "range"           # range | symmetric: the arm slots that are a movement
     so100_relative: bool = False
-    so100_scale: str = "symmetric"        # with so100_relative: symmetric | five degrees, the scale of the relative targets
+    so100_scale: str = "symmetric"        # with so100_relative: five degrees (from_env: SO100_SCALE) | symmetric, each set's own
     state_dropout: dict = field(default_factory=dict)
     idle: float = 0.0                     # 0 = off, else a scale on the stillness thresholds
     video_seconds: tuple = (1.0, 2.0)
@@ -163,10 +172,11 @@ class LoadOptions:
         calib = _path("OPI_V2_SO100_CALIB", AUTO)
         if unsure and not calib:
             raise ValueError("OPI_V2_SO100_UNSURE needs OPI_V2_SO100_CALIB (so100_calib.py's verdict file)")
-        scale, relative = so100_scale(e("OPI_V2_SO100_SCALE")), _on("OPI_V2_SO100_RELATIVE")
-        if scale != "symmetric" and not relative:
-            raise ValueError("OPI_V2_SO100_SCALE is the scale of relative targets: it needs OPI_V2_SO100_RELATIVE=1")
         arm = action_scale(e("OPI_V2_ACTION_SCALE"))
+        relative = _on("OPI_V2_SO100_RELATIVE", arm == "symmetric")
+        scale = so100_scale(e("OPI_V2_SO100_SCALE"))
+        if (e("OPI_V2_SO100_SCALE") or "").strip() and not relative:
+            raise ValueError("OPI_V2_SO100_SCALE is the scale of relative targets: it needs OPI_V2_SO100_RELATIVE=1")
         if relative and arm == "range":
             raise ValueError(NO_RANGE)
         idle = (e("OPI_V2_IDLE") or "on").strip().lower()

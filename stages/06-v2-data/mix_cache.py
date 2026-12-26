@@ -3,7 +3,8 @@ and on several GPUs every process does it. With OPI_V2_MIX_CACHE=<folder> the fi
 there once and the others (and every later start) map the same file, so the big arrays are in memory once.
 
 The file is used only for exactly the run that made it: its name is a hash of the split, the arguments and OPI_V2_*
-variables the loader reads, the loader's code, and the name, size and time of every table and list it reads (the reasoning labels: their contents) and of
+variables the loader reads, how the SO-100 targets are scaled (also when no variable says it), the loader's code, and the name,
+size and time of every table and list it reads (the reasoning labels: their contents) and of
 the wrist cameras' picture files, so that a lost one is seen here and not at the first draw. Anything
 else gives a new name, and the mix is built again. Unset, nothing changes.
 
@@ -24,6 +25,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from load_options import LoadOptions  # noqa: E402
+
 STAGES = HERE.parent
 ENV = "OPI_V2_MIX_CACHE"
 ARGS = ("video_all", "video_augment", "pad_mask", "reasoning", "reasoning_parquet", "latent_stats", "wrist", "data_root", "value_step",
@@ -47,6 +51,8 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     add("mix-cache 1", split, sys.version_info[:2], __import__("numpy").__version__, __import__("pyarrow").__version__)
     add({k: getattr(args, k, None) for k in ARGS})
     add({k: v for k, v in sorted(os.environ.items()) if k.startswith("OPI_V2_") and k != ENV} | {"OPI_DATA": os.environ.get("OPI_DATA")})
+    o = LoadOptions.from_env()
+    add("so100 targets", o.so100_relative, o.so100_scale)
     for pat in CODE:
         for p in sorted(STAGES.glob(pat)):
             add(str(p.relative_to(STAGES)), hashlib.sha256(p.read_bytes()).hexdigest())

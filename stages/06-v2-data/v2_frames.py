@@ -33,8 +33,8 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             zero arm deltas (the last target where actions are absolute)
                                             and the last gripper command; past the source's horizon
                                             (Fractal: 5) but inside the episode the last valid action;
-                                            SO-100 arm slots relative to the state with
-                                            OPI_V2_SO100_RELATIVE
+                                            SO-100 arm slots: target minus the state of row r, in degrees
+                                            over load_options.SO100_SCALE (OPI_V2_SO100_RELATIVE, _SCALE)
   action_mask       bool [8]                the valid steps: False past the episode's end and past
                                             the horizon (Fractal's steps 6-8); the flow and ViT
                                             losses already skip those steps
@@ -102,6 +102,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import functools
 import hashlib
 import io
 import json
@@ -132,7 +133,7 @@ from fd_lru import lru_open  # noqa: E402
 from loader import centred  # noqa: E402
 from load_options import NO_RANGE, LoadOptions  # noqa: E402
 from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
-                     gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
+                     SO100_IN_DEGREES, gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
 VALUE_N = 4                      # the TD partner on the 5 Hz grid: 4 rows later (td_frames for any rate)
@@ -440,20 +441,31 @@ def community_turns(source: str, calib: str) -> tuple[dict, dict]:
     return load_flips(calib), load_verdicts(calib)
 
 
-# Degrees per unit of a joint counted in -100 ... 100 of its range (LeRobot's newer calibration): half the range of each
-# arm joint in the SO-101 description, over 100.
-SO100_DEGREES = np.degrees([1.91986, 1.74533, 1.69, 1.65806, 2.79253]) / 100
+# Degrees per unit of a joint counted in -100 ... 100 of its range (LeRobot's newer calibration): the median over the 214 sets
+# of so100_v3 that count so. A servo has 4,096 positions a turn, so the step between a set's values says how many degrees
+# its range has. wrist_roll is a full turn (LeRobot sets its range to 0 ... 4095); the others are what people swept (pan 1.17:
+# 234 degrees). The joint limits in the SO-101 description, used until 26 December, were 12% short on the roll and the wrist.
+SO100_DEGREES = np.array([1.17, 1.031, 0.972, 1.071, 1.8])
+
+
+@functools.lru_cache(maxsize=4)
+def _percent_sets(calib: str, stamp: int) -> frozenset:
+    """so100_calib.load_percent, read once and not for each of a store's 459 sets. stamp: the file's time, so a new file is read."""
+    from so100_calib import load_percent
+    return frozenset(load_percent(calib))
 
 
 def so100_percent(calib: str, source: str, key: str, stats: dict) -> bool:
     """Whether an SO-100 set counts its arm joints in -100 ... 100 of their range and not in degrees. Only the newer
-    calibration does, and a set that goes past 100 is in degrees. stats: the store's stats.json."""
-    if SOURCES[source].kind == "community":
-        if not calib or not Path(calib).exists():
-            raise RuntimeError("OPI_V2_SO100_SCALE in degrees needs so100_calib.py's verdicts: which sets count in degrees")
-        from so100_calib import load_percent
-        if key not in load_percent(calib):
-            return False
+    calibration does, and a set that goes past 100 is in degrees; so are ArmnetBench and the sets of SO100_IN_DEGREES (the step
+    between their values is a servo's in degrees). stats: the store's stats.json."""
+    if SOURCES[source].kind != "community" or key in SO100_IN_DEGREES:
+        return False
+    if not calib or not Path(calib).exists():
+        raise RuntimeError("the scale of the relative SO-100 targets is in degrees and needs so100_calib.py's verdicts: which sets count in "
+                           "degrees. Make the file, or set OPI_V2_SO100_RELATIVE=0 (absolute targets, research only)")
+    if key not in _percent_sets(str(calib), Path(calib).stat().st_mtime_ns):
+        return False
     e = stats["keys"][stats.get("fallback", {}).get(key, key)]
     return max(abs(x) for d in ("state", "action") for q in ("p01", "p99") for x in e[d][q][:5]) <= 101
 
@@ -471,10 +483,39 @@ def so100_relative_scales(scale: str, store: Path, stats: dict, keys, calib: str
 
 
 def use_scale(n, m):
-    """Give a Normaliser the symmetric scale m of its relative targets (one number per slot, V2Frames._relative_scale). A
+    """Give a Normaliser the symmetric scale m of its relative SO-100 targets (one number per arm slot, in the set's own units). A
     joint is scaled before it is turned over (Normaliser.action); -m ... m turned over is itself, so a turned one needs
     nothing else."""
     n.set_relative(*centred(-np.asarray(m, np.float32), np.asarray(m, np.float32)))
+    m = np.asarray(m, np.float64)
+    n.rel_m = np.where(m > 1e-8, m, 1.0)
+
+
+def so100_ranges(source: str, stats: dict, keys, calib: str, turns: dict) -> dict:
+    """{statistics key: dict(kind, state [2, 5] in degrees, gripper_state, gripper_action [2])}: where an arm of each set lives, p01 and
+    p99. kind: "new" (the newer calibration, counted from the middle of the range) or "old" (from the folded pose); a set of
+    neither kind, a small one on pooled statistics or one whose gripper counts the other way is left out."""
+    out = {}
+    for k in keys:
+        percent = so100_percent(calib, source, k, stats)
+        kind = "new" if percent or SOURCES[source].kind != "community" else "old" if not turns.get(k) else None
+        if kind is None or k not in stats["keys"] or gripper_low_open(k):
+            continue
+        q = {d: np.array([stats["keys"][k][d][x] for x in ("p01", "p99")]) for d in ("state", "action")}
+        out[k] = dict(kind=kind, state=q["state"][:, :5] * (SO100_DEGREES if percent else 1), gripper_state=q["state"][:, 6], gripper_action=q["action"][:, 6])
+    return out
+
+
+def so100_arm(ranges: list[dict]) -> dict:
+    """{"new" | "old": the typical arm of that calibration}: the median p01 and p99 over the training sets (so100_ranges), in degrees,
+    for a policy server with an arm the run never saw (sim_server.py --so100-arm). The targets need none of it: their
+    scale is the same on every arm."""
+    out = {}
+    for kind in ("new", "old"):
+        r = [x for part in ranges for x in part.values() if x["kind"] == kind]
+        if r:
+            out[kind] = dict(sets=len(r), **{q: np.round(np.median([x[q] for x in r], 0), 2).tolist() for q in ("state", "gripper_state", "gripper_action")})
+    return out
 
 
 class Normaliser:
@@ -518,6 +559,8 @@ class Normaliser:
             if src.action == "delta_eef":
                 self.a_lo[self.arm], self.a_hi[self.arm] = centred(self.a_lo[self.arm], self.a_hi[self.arm])
         self.rel, self.rel_slots = None, []           # (lo, hi) of target - state on rel_slots (set_relative)
+        self.rel_m = None                             # SO-100: the symmetric scale itself (use_scale); in float64, so a chunk
+        #                                               comes back within a hundred-thousandth of a degree
         if "relative" in stats:
             r = stats["relative"]["keys"]
             r = r.get(key) or r[stats["source"]]
@@ -527,6 +570,7 @@ class Normaliser:
     def set_relative(self, lo, hi, slots=(0, 1, 2, 3, 4), rotations=()):
         """Relative targets (SO-100 with OPI_V2_SO100_RELATIVE): the arm slots of an action become the target
         minus the current state, scaled from lo ... hi to -1 ... 1; the gripper stays absolute."""
+        self.rel_m = None
         self.rel = (np.asarray(lo, np.float32), np.asarray(hi, np.float32))
         self.rel_slots = list(slots)
         self.rel_rot = [self.rel_slots.index(k) for k in rotations]      # convert.ROTATIONS, as positions in rel_slots
@@ -562,10 +606,11 @@ class Normaliser:
             if state is None:
                 raise ValueError("relative targets need the state")
             s = np.asarray(state, np.float32)[..., self.rel_slots]
-            arm = relative_target(a[..., self.rel_slots], s, self.rel_rot) if self.rel_rot else a[..., self.rel_slots] - s
+            arm = (a[..., self.rel_slots].astype(np.float64) - s if self.rel_m is not None else
+                   relative_target(a[..., self.rel_slots], s, self.rel_rot) if self.rel_rot else a[..., self.rel_slots] - s)
         a[..., self.arm] = self._scale(a[..., self.arm], self.a_lo[self.arm], self.a_hi[self.arm], self.action_clip)
         if self.rel is not None:
-            a[..., self.rel_slots] = self._scale(arm, *self.rel, self.action_clip)
+            a[..., self.rel_slots] = self._scale(arm, *self.rel, self.action_clip) if self.rel_m is None else np.clip(arm / self.rel_m, -self.action_clip, self.action_clip)
         for g in self.grips if self.grip_a == "minmax" else ():
             a[..., g] = self._unit(a[..., g], self.a_lo[g], self.a_hi[g])
             if self.flip:
@@ -587,8 +632,12 @@ class Normaliser:
                 raise ValueError("relative targets need the state")
             lo, hi = self.rel
             r = self.rel_slots
-            arm, s = (np.clip(a[..., r], -c, c) + 1) / 2 * (hi - lo) + lo, np.asarray(state, np.float32)[..., r]
-            arm = absolute_target(arm, s, self.rel_rot) if self.rel_rot else arm + s
+            s = np.asarray(state, np.float32)[..., r]
+            if self.rel_m is not None:
+                arm = np.clip(a[..., r].astype(np.float64), -c, c) * self.rel_m + s
+            else:
+                arm = (np.clip(a[..., r], -c, c) + 1) / 2 * (hi - lo) + lo
+                arm = absolute_target(arm, s, self.rel_rot) if self.rel_rot else arm + s
         k = self.arm
         a[..., k] = (np.clip(a[..., k], -c, c) + 1) / 2 * (self.a_hi[k] - self.a_lo[k]) + self.a_lo[k]
         if arm is not None:
@@ -750,7 +799,8 @@ class V2Frames:
                 raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
                                    "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
         self.action_clip, self.action_stats, self.key_stats = float(action_clip), None, {}      # fast_settings, key_stats
-        self.rel_scale: dict | None = None            # {stats key: [5]}: the scale of SO-100's relative targets
+        self.rel_scale: dict | None = None            # {stats key: [5]}: the scale of SO-100's relative targets, in the set's own units
+        self.arm_ranges: dict = {}                    # so100_ranges of its sets, under one scale in degrees
         self.dir = root / source
         self.info = json.load(open(H.meta_file(self.dir, "info.json")))
         emb = self.info["embodiment"]
@@ -1012,9 +1062,12 @@ class V2Frames:
                                         {k: hi.tolist() for k, (_, hi) in so100_relative_scales(how, self.dir, stats, norms, self.opts.calib).items()})
                 for k, nm in norms.items():
                     use_scale(nm, rel.get(k, rel.get("")))
+                if how != "symmetric":
+                    self.arm_ranges = so100_ranges(source, stats, sorted(norms), self.opts.calib, turn)
                 print(f"{source} ({split}): SO-100 arm targets relative to the state, "
                       + (f"-m ... m, {sum(k in rel for k in norms)} of {len(norms)} sets with their own m" if how == "symmetric" else
-                         f"one scale on all {len(norms)} sets: {how} degrees"), flush=True)
+                         f"one scale on all {len(norms)} sets: {how} degrees ({sum(so100_percent(self.opts.calib, source, k, stats) for k in norms)} of them "
+                         "turned into degrees from -100 ... 100)"), flush=True)
             self.action_stats = fast_record.stats_hash(stats, self.rel_scale)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
             if SOURCES[source].turn:
@@ -2230,8 +2283,8 @@ class V2Mix:
 
     def contents(self) -> dict:
         """What the draws come from, for a resume (train.settle_mix): a hash of every source's rows, its slots here and in
-        the cool-down, and each source's row count. No path or file time counts, so a copy on another disk is the
-        same mix."""
+        the cool-down, and of the scales of the relative SO-100 targets; and each source's row count. No path or file time
+        counts, so a copy on another disk is the same mix."""
         h = hashlib.sha256()
         for name, s in zip(self.names, self.sets):
             h.update(f"{name} {len(s)} ".encode())
@@ -2244,6 +2297,9 @@ class V2Mix:
         h.update(np.asarray(self.n, np.int64).tobytes())
         cool = self.cooldown()
         h.update(json.dumps(cool.names).encode() + np.asarray(cool.n, np.int64).tobytes())
+        scales = self.so100_scales()
+        if scales:                                    # relative SO-100 targets: the same rows under another scale teach another action
+            h.update(json.dumps(scales, sort_keys=True).encode())
         return dict(hash=h.hexdigest()[:16], rows=dict(zip(self.names, self.L.tolist())),
                     share={n: round(v, 6) for n, v in self.share.items()})
 
@@ -2369,6 +2425,21 @@ class V2Mix:
         """{source: {stats key: [5]}}: the scales of the relative SO-100 targets ("" for a set without its own); {} without any."""
         return {n: f.rel_scale for n, s in zip(self.names, self.sets)
                 if not n.endswith(REASON_SUFFIX) and (f := getattr(s, "f", None)) is not None and getattr(f, "rel_scale", None)}
+
+    def so100_settings(self) -> dict:
+        """What the run's SO-100 family trains on, for its checkpoints: so100_relative (None: no SO-100 source here), so100_scale (the
+        five degrees that count as 1, or "symmetric": each set's own, in so100_scales; None: absolute targets) and so100_arm (the
+        function of that name: the typical arm, for a server with a new one)."""
+        fs = [f for n, s in zip(self.names, self.sets) if not n.endswith(REASON_SUFFIX) and isinstance(f := getattr(s, "f", None), V2Frames)
+              and f.info["embodiment"] == "so100"]
+        if not fs:
+            return dict(so100_relative=None, so100_scale=None, so100_arm={})
+        kinds = {(bool(f.opts.so100_relative), f.opts.so100_scale if f.opts.so100_relative else None) for f in fs}
+        if len(kinds) > 1:
+            raise RuntimeError(f"the SO-100 sources of the mix are scaled in {len(kinds)} ways: {sorted(kinds, key=str)}")
+        relative, how = kinds.pop()
+        return dict(so100_relative=relative, so100_scale=how if how in (None, "symmetric") else [float(x) for x in how.split(",")],
+                    so100_arm=so100_arm([f.arm_ranges for f in fs]))
 
     def so100_record(self) -> dict:
         """Which way this run takes the community SO-100 sets, for its checkpoints (train.settle_so100; sim_server.py compares it):

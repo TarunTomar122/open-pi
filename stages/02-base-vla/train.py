@@ -1718,15 +1718,22 @@ def settle_mix(a, src, was_args=None):
 
 
 def settle_so100(a, src, was_args=None):
-    """Which way the run takes the community SO-100 sets (v2_frames.V2Mix.so100_record) goes into its arguments, so into
-    every checkpoint, where the policy server compares it; a resume that turns another set or joint over is refused."""
+    """Which way the run takes the community SO-100 sets (v2_frames.V2Mix.so100_record) and how it scales the targets of the
+    SO-100 family (so100_settings, so100_scales) go into its arguments, so into every checkpoint, where the policy
+    server reads them; a resume that turns another set or joint over, or scales the targets another way, is refused."""
     if not hasattr(src, "so100_record"):
         return
     now = a.so100_record = src.so100_record()
-    a.so100_scales = src.so100_scales()        # of relative targets, made at load time: the policy server undoes these; {} with absolute ones
+    a.so100_scales = src.so100_scales()        # of relative targets, per source and set, in its own units: the policy server undoes these; {} with absolute ones
+    for k, v in src.so100_settings().items():  # so100_relative, so100_scale (the five degrees that count as 1), so100_arm
+        setattr(a, k, v)
     if was_args is None:
         return
-    if was_args.get("so100_scales") is not None and was_args["so100_scales"] != a.so100_scales:
+    say = lambda relative, how: "absolute targets" if not relative else f"relative targets, {'each set its own scale' if how == 'symmetric' else f'{how} degrees'}"
+    was, new = ((x.get("so100_relative"), x.get("so100_scale")) for x in (was_args, vars(a)))
+    if was[0] is not None and new[0] is not None and was != new:
+        refuse_change(a, f"other SO-100 targets ({say(*was)}; now {say(*new)})")
+    elif was_args.get("so100_scales") is not None and was_args["so100_scales"] != a.so100_scales:
         refuse_change(a, "other scales of the relative SO-100 targets")
     was = was_args.get("so100_record")
     if was is None:

@@ -55,7 +55,7 @@ from load_options import LoadOptions  # noqa: E402
 from sources import SOURCES  # noqa: E402
 
 OFF = {k: "off" for k in ("OPI_V2_FILTER", "OPI_V2_TRIM", "OPI_V2_IDLE", "OPI_V2_SO100_CALIB", "OPI_V2_SO100_SETS",
-                          "OPI_V2_LABELS", "OPI_V2_FAILURES")}
+                          "OPI_V2_LABELS", "OPI_V2_FAILURES", "OPI_V2_SO100_RELATIVE")}
 
 
 def clip(n, text="fold the towel", still=False, split="train"):

@@ -524,6 +524,12 @@ REASON_GRIPPER_WRONG = ("psg777",)
 MIN_GRIPPER_SPAN = 5.0
 
 
+# Community sets in degrees that so100_calib.py cannot tell from sets in -100 ... 100, because no joint of theirs passes 100: the step
+# between their values is 360 / 4096 of a turn on every joint. Found by that check on all 928 sets (26 December 2026); it agrees with
+# the calibration file on every other set a run trains on.
+SO100_IN_DEGREES = ("so100_v3/willnorris/cylinder-in-box-hillside-1", "so100_v3/willnorris/cylinder-in-box-hillside-2")
+
+
 def _owner(key: str) -> str:
     parts = key.split("/")
     return parts[-2] if len(parts) >= 2 else ""

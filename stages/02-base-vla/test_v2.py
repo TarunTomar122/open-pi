@@ -120,7 +120,8 @@ LM = "qwen3"
 os.environ["OPI_V2_REASON_PASSES"] = "0"      # the made-up stores have a few hundred labelled rows: no limit on them
 ENV = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
 # The made-up v2 stores have no filter lists: the quality filters (on by default) are off on them.
-NO_FILTERS = {k: "off" for k in ("OPI_V2_FILTER", "OPI_V2_TRIM", "OPI_V2_IDLE", "OPI_V2_SO100_CALIB", "OPI_V2_SO100_SETS")}
+NO_FILTERS = {k: "off" for k in ("OPI_V2_FILTER", "OPI_V2_TRIM", "OPI_V2_IDLE", "OPI_V2_SO100_CALIB", "OPI_V2_SO100_SETS",
+                                    "OPI_V2_SO100_RELATIVE")}          # its degrees need the calibration verdicts; test_serve_new_arm has them
 S_ALL = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
                                   pad_mask=1))
 _CACHE = {}
@@ -880,6 +881,23 @@ def test_fast_codes_at_clip_2():
     for k in sizes:
         assert got[2.0][k]["codes_mean"] < 1.02 * got[1.0][k]["codes_mean"], got
     return {k: [round(got[c][k]["codes_mean"], 1) for c in got] for k in sizes}
+
+
+def test_fast_whole_range():
+    """A joint held at the clip for a whole chunk decodes, although the fit saw no such chunk (fast_refit.fit): a cosine number that
+    its sample does not hold used to have no code, and a chunk with one decoded to nothing."""
+    import fast_refit as R
+    train = R.mix(R.synthetic_chunks("train", 4_000, 0, dict(arm6=6)), 4_000)
+    train = [np.clip(x, -0.9, 0.9) for x in train] + [np.r_[np.zeros((7, 6)), np.full((1, 6), 2.0)]]      # one row at the clip
+    p = R.fit(train)
+    assert p.min_token == -57
+    quiet = np.stack(train[:40])
+    held = np.repeat(quiet, 6, 0)
+    for k in range(len(held)):                         # joint k % 6 at a constant of its own, the clips included
+        held[k, :, k % 6] = np.linspace(-2, 2, len(held))[k]
+    got = R.roundtrip(p, np.concatenate([held, np.full((1, 8, 6), 2.0), np.full((1, 8, 6), -2.0)]))
+    assert got["decode_failures"] == 0 and got["max_error"] < R.MAX_ERROR, got
+    return {k: got[k] for k in ("max_error", "codes_mean")}
 
 
 def test_fast_refit_steps():
@@ -1957,15 +1975,19 @@ def test_cooldown_run():
 
 def test_filters_refused():
     """train.py stops at start, naming each one, when the v2 loader's quality filters are off or have no
-    files (load_options.check_quality), whatever else the run asks for."""
+    files (load_options.check_quality), whatever else the run asks for. Without the SO-100 calibration file the default SO-100 targets
+    stop it before that: their scale is in degrees, and only the file says which sets are."""
     smoke_data.make_v2_root(DATA)
     env = {k: v for k, v in ENV.items() if not k.startswith("OPI_V2_")}
     env.update(PYTHONPATH=str(smoke_data.V2_DATA), OPI_V2_ALLOW_NO_FAST="1", OPI_V2_TRIM="0")
-    p = subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
-                        "--v2-data", "v2_frames:source", "--run-id", "v2-unfiltered", "--steps", "2"], cwd=V.REPO, env=env,
-                       capture_output=True, text=True)
+    run = lambda **more: subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM,
+                                         "--v2-data", "v2_frames:source", "--run-id", "v2-unfiltered", "--steps", "2"], cwd=V.REPO, env={**env, **more},
+                                        capture_output=True, text=True)
+    p = run()
+    assert p.returncode != 0 and "needs so100_calib.py's verdicts" in p.stderr, p.stderr[-2000:]
+    p = run(OPI_V2_SO100_RELATIVE="0")
     assert p.returncode != 0 and "the quality filters are not all on" in p.stderr, p.stderr[-2000:]
-    assert "OPI_V2_TRIM is off" in p.stderr and "droid: no filter list" in p.stderr, p.stderr[-2000:]
+    assert "OPI_V2_TRIM is off" in p.stderr and "droid: no filter list" in p.stderr and "so100_v1: no calibration check" in p.stderr, p.stderr[-2000:]
 
 
 def test_mix_drift_refused():
@@ -4059,6 +4081,7 @@ def test_serve_wrist():
     model. --robot so100 with --robot-store: the store's normalisation (state as the v2 loader
     gives it, the chunk back in the store's units), its used slots and horizon, the tag in the
     prompt; a robot other than the WidowX without a store is refused."""
+    from unittest import mock
     import contextlib
     import io as _io
     import http.client
@@ -4165,7 +4188,7 @@ def test_serve_wrist():
         sys.path.insert(0, str(smoke_data.V2_DATA))
         import v2_frames as VF
         store = DATA / "datasets" / "v2" / "so100_v1"
-        with contextlib.redirect_stdout(_io.StringIO()):
+        with contextlib.redirect_stdout(_io.StringIO()), mock.patch.dict(os.environ, NO_FILTERS):      # absolute, as this checkpoint
             fr = VF.V2Frames("so100_v1", "train", root=store.parent)
         key = "so100_v1/smoke/one"
         ps = _policy(path, robot="so100", robot_store=str(store), stats_key=key, so100_calib="off")
@@ -4433,6 +4456,185 @@ def test_serve_so100_record():
         assert isinstance(got, SS.Policy), got
     finally:
         shutil.rmtree(made, ignore_errors=True)
+
+
+def _so100_mix(tmp):
+    """(a V2Mix of small SO-100 stores under the launch's defaults, their root, a function that builds it again under other
+    variables): so100_v1 with one set of the old calibration in degrees and one of the new in percent, and ArmnetBench."""
+    import contextlib
+    import io as _io
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import so100_calib as K
+    import test_v2_fixes as TF
+    import v2_frames as VF
+    root, calib = tmp / "v2", tmp / "calib.json"
+    percent = lambda S, A: tuple(np.c_[x[:, :5] / VF.SO100_DEGREES, x[:, 5:]] for x in (S, A))
+    arms = lambda kind, how=lambda *x: x, **kw: [TF.episode(120, *how(*TF.arm_rows(kind, j, alike=0.95)), **kw) for j in range(5)]
+    TF.make_store(root, "so100_v1", arms("old", set_name="a/old") + arms("new", percent, set_name="c/new"))
+    TF.make_store(root, "armnetbench", arms("new", robot="so101"))
+    calib.write_text(json.dumps(K.document(*K.decide(K.measure(K.set_rows(root / "so100_v1"))))))
+    share = dict(so100_v1=0.6, armnetbench=0.4)
+
+    def load(**env):
+        env = {**NO_FILTERS, "OPI_V2_LABELS": "off", "OPI_V2_SO100_CALIB": str(calib), "OPI_V2_SO100_RELATIVE": "", **env}
+        with TF.clean_env(**{k: v for k, v in env.items() if v}), contextlib.redirect_stdout(_io.StringIO()):
+            return VF.V2Mix({n: VF.V2Source(VF.V2Frames(n, "train", root=root)) for n in share}, share)
+    return load(), root, calib, load
+
+
+def _said(fn, *x, **kw):
+    """(what fn returns, or its refusal; what it printed)"""
+    import contextlib
+    import io as _io
+    out = _io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            got = fn(*x, **kw)
+        except SystemExit as e:
+            got = str(e)
+    return got, out.getvalue()
+
+
+def test_serve_new_arm():
+    """The one scale in degrees, from the loader through train.py's arguments into a checkpoint and out of sim_server.py: an SO-100/101
+    that no store has (--so100-arm, no statistics of its own) gets its chunk back to 1e-5 degrees, whichever way it counts its joints;
+    0 is hold still to the last bit; the gripper stays absolute. So does a set that a known store gained after the run. The server
+    scales by the checkpoint's five numbers and stops when the environment asks for others (--allow-mismatch: a warning, and
+    still the checkpoint's). A resume and a tokenizer under other numbers are refused by train.py."""
+    import types
+    from unittest import mock
+    import sim_server as SS
+    import train as T
+    tmp = Path(tempfile.mkdtemp(prefix="opi-newarm-"))
+    try:
+        mix, root, calib, load = _so100_mix(tmp)
+        import load_options as LO
+        import test_v2_fixes as TF
+        import v2 as W
+        import v2_frames as VF
+        deg = np.array([float(x) for x in LO.SO100_SCALE.split(",")])
+        args = lambda allow=False: argparse.Namespace(allow_resume_changes=allow, fast_dir="made-up", action_clip=2.0, action_scale="symmetric")
+        a = args()
+        T.settle_so100(a, mix)
+        fast = lambda m: types.SimpleNamespace(manifest=dict(fitted_on=json.loads(json.dumps(m.fast_settings()))))
+        assert "SO-100" not in str(_said(T.check_fast_record, a, mix, fast(mix))[0])
+        took = {k: v for k, v in json.loads(json.dumps(vars(a))).items() if k.startswith("so100_") or k in ("fast_settings", "key_stats")}
+        assert took["so100_relative"] is True and took["so100_scale"] == deg.tolist() and set(took["so100_arm"]) == {"old", "new"}
+        assert took["fast_settings"]["so100_scale"] == LO.SO100_SCALE
+        # train.py: a tokenizer or a resume under other numbers
+        assert _said(T.settle_so100, args(), mix, took)[0] is None
+        for env, fit, res in ((dict(OPI_V2_SO100_SCALE="57,96,92,62.5,62.5"), "OPI_V2_SO100_SCALE: fitted with 58,98.2,94.1,67.9,61.5", "now relative targets, [57.0, 96.0"),
+                              (dict(OPI_V2_SO100_RELATIVE="0"), "OPI_V2_SO100_RELATIVE: fitted with True, the run has False", "now absolute targets")):
+            other = load(**env)
+            assert fit in _said(T.check_fast_record, args(), other, fast(mix))[0], env
+            assert res in _said(T.settle_so100, args(), other, took)[0], env
+            assert "WARNING --allow-resume-changes" in _said(T.settle_so100, args(True), other, took)[1], env
+
+        m, path = wake(build()), tmp / "final.pt"
+
+        def save(**change):
+            torch.save(dict(model=m.state_dict(), args={**dict(lm=LM, stage="2b", tiny=True), **took, **SS.RANDOM_V2, **change}, step=0), path)
+        save()
+        x = source().get(40)
+        nz = np.random.default_rng(0).standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+
+        def answer(ps, chunk, st):
+            """act_v2's raw chunk when the model answers `chunk`."""
+            full = np.zeros((V.CHUNK, ps.D), np.float32)
+            full[:, :7] = chunk
+            with mock.patch.object(W, "act_plan", lambda *a, **k: dict(actions=torch.from_numpy(full), text="", scores=None, best=0, value=None)):
+                return ps.act_v2(x["image"], st, "pick up the red block", nz, x["past_images"], x["past_valid"], "s", 0)
+        with TF.clean_env():
+            worst = 0.0
+            # late: an arm of the old calibration in a store of the run, recorded after it
+            late = tmp / "later" / "so100_v1"
+            eps = [TF.episode(120, *TF.arm_rows(k, j, alike=0.95), set_name=n) for k, n in (("old", "a/old"), ("old", "z/late")) for j in range(5)]
+            TF.make_store(late.parent, "so100_v1", eps)
+            for units in (*SS.SO100_ARMS, "late"):
+                kw = dict(so100_arm=units) if units != "late" else dict(robot_store=str(late), stats_key="so100_v1/z/late", so100_calib=str(calib))
+                ps = _policy(path, robot="so100" if units == "late" else "so101", **kw)
+                new, unit = units in ("degrees", "percent"), VF.SO100_DEGREES if units == "percent" else np.ones(5)
+                assert ps.norm.relative and ps.info["v2"]["relative"] and np.allclose(ps.norm.n.rel_m, deg / unit, rtol=1e-12)
+                assert not {"so100_scales", "so100_arm"} & set(ps.info) and ps.info["v2"]["turned_slots"] == ([1] if new else [])
+                S, A = TF.arm_rows("new" if new else "old", 99, alike=0.6)                      # its own motion, and its own zero
+                S, A = ((np.c_[(z[:, :5] * 0.8 + [7, -4, 3, 6, -9]) / unit, z[:, 5:]]).astype(np.float32) for z in (S, A))
+                sign, g = np.array([1, -1 if new else 1, 1, 1, 1]), np.linspace(0, 1, 8)
+                for i in range(0, 110, 13):
+                    st, target = S[i], A[i: i + 8, :5]
+                    chunk = np.c_[(target.astype(np.float64) - st[:5]) * unit * sign / deg, np.zeros(8), g].astype(np.float32)     # as V2Frames.chunk (test_so100_default)
+                    assert np.abs(chunk[:, :5]).max() < 2
+                    o = answer(ps, chunk, st)
+                    worst = max(worst, float((np.abs(o["chunk_raw"][:, :5].astype(np.float64) - target) * unit).max()))
+                    if units != "late":
+                        lo, hi = took["so100_arm"]["new" if new else "old"]["gripper_action"]
+                        assert np.allclose(o["chunk_raw"][:, 6], lo + g * (hi - lo), atol=1e-4), units
+                    assert np.isfinite(o["state_norm"]).all(), units
+                    still = answer(ps, np.zeros((8, 7), np.float32), st)["chunk_raw"]
+                    assert np.array_equal(still[:, :5], np.tile(st[:5], (8, 1))), units                  # 0 is hold still, exactly
+                if new:                                                                                  # the typical range, turned over as in training
+                    lo, hi = np.array(took["so100_arm"]["new"]["state"])
+                    assert np.allclose(o["state_norm"][:5], np.clip(sign * (2 * (st[:5] * unit - lo) / (hi - lo) - 1), -5, 5), atol=1e-4)
+            assert worst < 1e-5, worst
+            # a setting here that is not the checkpoint's
+            new = dict(robot="so100", so100_arm="degrees")
+            old = dict(robot="so100", robot_store=str(root / "so100_v1"), stats_key="so100_v1/a/old", so100_calib=str(calib))
+            for kw in (new, old):
+                for env, ok in ((dict(OPI_V2_SO100_SCALE="58.0, 98.20,94.1,67.9,61.5", OPI_V2_SO100_RELATIVE="1"), True), (dict(OPI_V2_SO100_SCALE="50,90,90,60,60"), False),
+                                (dict(OPI_V2_SO100_SCALE="symmetric"), False), (dict(OPI_V2_SO100_RELATIVE="0"), False)):
+                    with mock.patch.dict(os.environ, env):
+                        got, _ = _said(_policy, path, **kw)
+                        assert isinstance(got, SS.Policy) if ok else next(iter(env)) in got and "--allow-mismatch" in got, (env, got)
+                        got, out = _said(_policy, path, allow_mismatch=True, **kw)
+                        assert np.allclose(got.norm.n.rel_m, deg, rtol=1e-12) and (ok or f"WARNING {next(iter(env))}" in out), (env, out)      # still the run's own
+            # what cannot be served, and why
+            for change, kw, why in ((dict(so100_scale=[50.0, 90, 90, 60, 60]), new, "contradicts itself"), (dict(so100_relative=False, so100_scale=None), new, "contradicts itself"),
+                                    (dict(so100_relative=False, so100_scale=None, so100_scales={}, fast_settings=None), new, "one scale in degrees"),
+                                    (dict(so100_scale="symmetric", fast_settings=None), new, "one scale in degrees"), (dict(so100_arm=None), new, "no typical range"),
+                                    (dict(so100_arm=dict(old=took["so100_arm"]["old"])), new, "no typical range"), ({}, dict(new, stats_key="x"), "no --stats-key"),
+                                    ({}, dict(so100_arm="degrees"), "so100 or so101")):
+                save(**change)
+                got, _ = _said(_policy, path, **kw)
+                assert why in got, (change, kw, got)
+        return dict(worst_degrees=worst)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_so100_run():
+    """train.py on relative SO-100 targets over the default scale: the checkpoint names the five numbers and the typical arm, a resume
+    under other numbers stops, and sim_server.py serves an arm without statistics from it."""
+    import sim_server as SS
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import load_options as LO
+    import so100_calib as K
+    smoke_data.make_v2_root(DATA)
+    tmp, rid = Path(tempfile.mkdtemp(prefix="opi-so100run-")), "v2-so100"
+    stats = DATA / "datasets" / "v2" / "so100_v1" / "meta" / "stats.json"
+    was = stats.read_text()
+    try:
+        s = json.loads(was)                            # the smoke set is too small for statistics of its own: here it gets the pooled ones as its own
+        s["keys"]["so100_v1/smoke/one"] = s["keys"][s["fallback"].pop("so100_v1/smoke/one")]
+        stats.write_text(json.dumps(s))
+        (tmp / "calib.json").write_text(json.dumps(dict(format=K.FORMAT, sets={"so100_v1/smoke/one": dict(verdict="keep", units="degrees", slots=[])})))
+        env = dict(OPI_V2_SO100_CALIB=str(tmp / "calib.json"), OPI_V2_SO100_RELATIVE="")            # "": as unset
+        for d in (OUT / rid, OUT / "run-page" / "runs" / rid):
+            shutil.rmtree(d, ignore_errors=True)
+        more = ["--steps", "4", "--val-every", "0"]
+        _v2_loader_run(more + ["--stop-at", "2"], rid, **env)
+        said = _smoke_fail(more, rid, **env, OPI_V2_SO100_SCALE="57,96,92,62.5,62.5")
+        assert "refus" in said or "--allow-resume-changes" in said, said[-1500:]
+        _v2_loader_run(more, rid, **env)
+        a = torch.load(OUT / rid / "final.pt", weights_only=False)["args"]
+        deg = [float(x) for x in LO.SO100_SCALE.split(",")]
+        assert a["so100_relative"] is True and a["so100_scale"] == deg and set(a["so100_arm"]) == {"old"}, {k: v for k, v in a.items() if k.startswith("so100")}
+        assert a["so100_scales"]["so100_v1"]["so100_v1/smoke/one"] == deg
+        ps = _policy(OUT / rid / "final.pt", robot="so101", so100_arm="old", clean_latent="skip")
+        st = np.array([3, 40, 60, 50, -20, 0, 10], np.float32)
+        assert np.allclose(ps.norm.action_inverse(np.ones((8, 7), np.float32), st)[:, :5], st[:5] + deg, atol=1e-4)
+        return dict(scale=a["so100_scale"])
+    finally:
+        stats.write_text(was)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---------- human video (stages/06-v2-data, role video_only) ----------
@@ -7890,7 +8092,7 @@ def _rows_of(sd):
 
 
 TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_device_feed, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_refit_steps, test_video_targets,
+         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_whole_range, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_real_without_failures, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
@@ -7902,7 +8104,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_tau_strata, test_flow_draws, test_flow_draws_variance,
          test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
-         test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration, test_serve_so100_record,
+         test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration, test_serve_so100_record, test_serve_new_arm, test_so100_run,
          test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,

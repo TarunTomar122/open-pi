@@ -40,8 +40,9 @@ FAST = "v2-scale10-v1024-split-clip2-sym"     # the refit with symmetric action 
 BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the precomputed codes (--v2-data bridge and v1)
 # The launch's loader settings (V2.md, section 6b): a robot tag per source, and FAST codes over a source's valid steps only.
 # Fractal's chunk is 5 steps of real motion; coded at 8, steps 6 to 8 were copies of step 5 and hid gripper switches.
-# The arm's movements are scaled around 0, so "do not move" is 0 on every source (V2.md, section 2).
-LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric")
+# The arm's movements are scaled around 0, so "do not move" is 0 on every source (V2.md, section 2), SO-100 too: its targets are
+# relative, over one scale in degrees (load_options.SO100_SCALE).
+LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1")
 VENV = "/opt/venv/train/bin/python"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
 

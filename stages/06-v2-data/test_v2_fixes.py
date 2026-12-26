@@ -71,7 +71,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import convert as C  # noqa: E402
-from load_options import LoadOptions  # noqa: E402
+from load_options import SO100_SCALE, LoadOptions  # noqa: E402
 from sources import SOURCES  # noqa: E402
 
 TEXT = "Pick up the cube and put it in the box."
@@ -260,7 +260,13 @@ def test_filters_on():
         assert not o.switched_off()
         r = o.resolved(root)
         assert (r.filter_dir, r.calib) == (str(lists), str(calib))
-    m, log = mix()                                    # on, but nothing has made the files yet
+    # on, but nothing has made the files yet. SO-100's relative targets stop at once: nobody knows which sets count in degrees
+    try:
+        mix()
+        raise AssertionError("one scale in degrees was used without the calibration verdicts")
+    except RuntimeError as e:
+        assert "so100_calib.py" in str(e) and "OPI_V2_SO100_RELATIVE=0" in str(e)
+    m, log = mix(OPI_V2_SO100_RELATIVE="0")
     text = "\n".join(m.quality_problems)
     assert "droid: no filter list" in text and "so100_v1: no filter list" in text and "so100_v1: no calibration" in text, text
     try:
@@ -279,7 +285,7 @@ def test_filters_on():
     for name, value in (("OPI_V2_FILTER", "off"), ("OPI_V2_TRIM", "0"), ("OPI_V2_IDLE", "0"), ("OPI_V2_SO100_CALIB", "off"),
                         ("OPI_V2_SO100_SETS", "off"), ("OPI_V2_LABELS", "off"), ("OPI_V2_FILTER_IGNORE", "short"),
                         ("OPI_V2_SO100_UNSURE", "keep")):
-        m, _ = mix(**{name: value})
+        m, _ = mix(**{name: value}, **(dict(OPI_V2_SO100_RELATIVE="0") if name == "OPI_V2_SO100_CALIB" else {}))
         assert len(m.quality_problems) == 1 and name in m.quality_problems[0], (name, m.quality_problems)
         try:
             LO.check_quality(m.quality_problems, {})
@@ -635,7 +641,8 @@ def test_so100_scale():
             assert np.allclose(n.action_inverse(x[k], st)[:, :5], one.action[i + j: i + j + 8, :5], atol=1e-2)
     assert F.fast_options(one.opts, 2.0)["so100_scale"] == "50,90,90,60,60" and "so100_scale" not in F.fast_options(opts(), 2.0)
     assert fast_record.problems(dict(F.fast_options(own.opts, 2.0), stats={}), dict(F.fast_options(one.opts, 2.0), stats={}))[0].startswith("OPI_V2_SO100_SCALE")
-    for env, ok in ((dict(OPI_V2_SO100_SCALE="50,90,90,60,60"), False), (dict(OPI_V2_SO100_SCALE="50,90", OPI_V2_SO100_RELATIVE="1"), False),
+    for env, ok in ((dict(OPI_V2_SO100_SCALE="50,90,90,60,60"), True), (dict(OPI_V2_SO100_SCALE="50,90,90,60,60", OPI_V2_SO100_RELATIVE="0"), False),
+                    (dict(OPI_V2_SO100_SCALE="50,90,90,60,60", OPI_V2_ACTION_SCALE="range"), False), (dict(OPI_V2_SO100_SCALE="50,90"), False),
                     (dict(OPI_V2_SO100_SCALE="pooled", OPI_V2_SO100_RELATIVE="1"), False), (dict(OPI_V2_SO100_SCALE=" 50, 90,90,60,60", OPI_V2_SO100_RELATIVE="1"), True)):
         with clean_env(**env):
             try:
@@ -648,6 +655,95 @@ def test_so100_scale():
         raise AssertionError("degrees without the verdicts were accepted")
     except RuntimeError as e:
         assert "so100_calib" in str(e)
+
+
+def test_so100_default():
+    """What the launch trains the SO-100 family on, with no variable set: relative targets over one scale in degrees, the same for every
+    set of every store and for ArmnetBench, wins and failures. Holding still is exactly 0 on the five joints, the gripper is the
+    one of the absolute targets, and the target comes back to 1e-5 degrees. The numbers go into the run's settings, its mix hash
+    and its cache name, and a tokenizer fitted on others is refused. The variables still choose other targets."""
+    import argparse as ap
+    import so100_calib as K
+    import stats_v2
+    import v2_frames as F
+    import fast_record as FR
+    import load_options as LO
+    import mix_cache as MC
+    from sources import SO100_IN_DEGREES
+    data = Path(tempfile.mkdtemp(prefix="opi-so100def-"))
+    root, inside = data / "datasets" / "v2", SO100_IN_DEGREES[0]                      # a set in degrees that looks like percent
+    percent = lambda S, A: tuple(np.c_[x[:, :5] / F.SO100_DEGREES, x[:, 5:]] for x in (S, A))
+    arms = lambda kind, how=lambda *x: x, **kw: [episode(120, *how(*arm_rows(kind, j, alike=0.95)), **kw) for j in range(5)]
+    make_store(root, "so100_v1", arms("old", set_name="a/old") + arms("new", percent, set_name="c/new"))
+    make_store(root, "so100_v3", arms("old", set_name="a/old") + arms("new", percent, set_name="c/new") + arms("new", set_name=inside.split("/", 1)[1]))
+    make_store(root, "armnetbench", arms("new", robot="so101"))
+    make_store(root, "armnetbench_fail", arms("new", robot="so101", success=False), stats=False)
+    (root / "armnetbench_fail" / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(root / "armnetbench_fail", root)))
+    calib = data / LO.DEFAULT_CALIB
+    calib.parent.mkdir(parents=True)
+    calib.write_text(json.dumps(K.document(*K.decide({**K.measure(K.set_rows(root / "so100_v1")), **K.measure(K.set_rows(root / "so100_v3"))}))))
+    assert K.load_percent(calib) == {"so100_v1/c/new", "so100_v3/c/new", inside}      # inside: the file cannot tell, the steps of its servos can
+    plain = dict(OPI_V2_LABELS="off", OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="0", OPI_V2_SO100_SETS="off")
+    share = dict(so100_v1=0.4, so100_v3=0.3, armnetbench=0.2, armnetbench_fail=0.1)
+    args = ap.Namespace(data_root=str(data))
+
+    def run(**env):
+        with clean_env(**plain, **env), redirect_stdout(io.StringIO()):
+            m = F.V2Mix({n: F.V2Source(F.V2Frames(n, "train", root=root)) for n in share}, share)
+            return m, F.fast_fitted_on(root=root, data_root=data), MC.fingerprint("train", args, root)
+    mix, fit, name = run()
+    deg = np.array([float(x) for x in SO100_SCALE.split(",")])
+    assert (deg > 50).all() and (deg < 100).all()
+    worst = most = 0.0
+    absolute = {f.source: f for f in (s.f for s in run(OPI_V2_SO100_RELATIVE="0")[0].sets)}
+    for f in (s.f for s in mix.sets):
+        old = absolute[f.source]
+        assert f.opts.so100_relative and old.rel_scale is None
+        for e, i in f.ep_start.items():
+            key, n = f.stats_key[e], f.norm_of[e]
+            unit = F.SO100_DEGREES if key.endswith("c/new") else np.ones(5)
+            assert np.array_equal(n.rel_m, deg / unit), key                           # the same degrees everywhere
+            sign = np.where(np.isin(np.arange(5), n.turn), -1, 1)
+            assert list(sign) == [1, 1 if key.endswith("a/old") else -1, 1, 1, 1], key
+            for r in range(i, i + 110, 9):
+                st, raw = f.state[r], f.action[r: r + 8]
+                hold = np.tile(np.r_[st[:6], 25.0], (8, 1))
+                assert (n.action(hold, st)[:, :5] == 0).all(), key                     # exactly
+                x = f.chunk(r)[0]
+                want = (raw[:, :5].astype(np.float64) - st[:5]) * unit * sign / deg    # degrees over the one scale
+                assert np.abs(want).max() < 2 and np.allclose(x[:, :5], want, atol=1e-6), key
+                assert np.array_equal(x[:, 5:], old.chunk(r)[0][:, 5:]) and np.array_equal(n.state(st), old.norm_of[e].state(st)), key
+                back = n.action_inverse(x, st)
+                worst, most = max(worst, float((np.abs(back[:, :5].astype(np.float64) - raw[:, :5]) * unit).max())), max(most, np.abs(want).max())
+                assert np.array_equal(n.action_inverse(np.zeros((8, 7), np.float32), st)[:, :5], np.tile(st[:5], (8, 1))), key
+    assert worst < 1e-5 and most > 0.5, (worst, most)
+    # what a run writes down, and what another scale changes
+    got = mix.so100_settings()
+    assert got["so100_relative"] is True and got["so100_scale"] == deg.tolist() and json.loads(json.dumps(got)) == got
+    new = np.array(got["so100_arm"]["new"]["state"])
+    assert got["so100_arm"]["new"]["sets"] == 4 and got["so100_arm"]["old"]["sets"] == 2, got["so100_arm"]      # c/new and ArmnetBench, twice each
+    assert -105 < new[0, 1] < -90 and 25 < new[1, 1] < 35, new                        # 90 - lift, in degrees
+    assert fit["so100_relative"] is True and fit["so100_scale"] == SO100_SCALE and FR.problems(fit, mix.fast_settings()) == []
+    same = run(OPI_V2_SO100_RELATIVE="1", OPI_V2_SO100_SCALE=SO100_SCALE)[0]
+    assert same.contents() == mix.contents() and same.fast_settings() == mix.fast_settings()
+    names = {name}
+    for env, word in ((dict(OPI_V2_SO100_SCALE="57,96,92,62.5,62.5"), "OPI_V2_SO100_SCALE: fitted with 58,98.2,"), (dict(OPI_V2_SO100_SCALE="symmetric"), "OPI_V2_SO100_SCALE"),
+                      (dict(OPI_V2_SO100_RELATIVE="0"), "OPI_V2_SO100_RELATIVE: fitted with True, the run has False")):
+        m, other, cache = run(**env)
+        bad = FR.problems(fit, m.fast_settings())
+        assert any(x.startswith(word) for x in bad) and any(x.startswith("other action statistics") for x in bad), (env, bad)
+        assert FR.problems(other, m.fast_settings()) == [] and m.contents()["hash"] != mix.contents()["hash"] and m.contents()["rows"] == mix.contents()["rows"]
+        assert m.so100_settings()["so100_scale"] == (None if "OPI_V2_SO100_RELATIVE" in env else "symmetric" if "symmetric" in env.values() else [57.0, 96.0, 92.0, 62.5, 62.5])
+        assert cache not in names, env
+        names.add(cache)
+    was = LO.SO100_SCALE
+    try:                                                                              # another default, and no variable
+        LO.SO100_SCALE = "57,96,92,62.5,62.5"
+        with clean_env(**plain):
+            assert MC.fingerprint("train", args, root) not in names
+    finally:
+        LO.SO100_SCALE = was
+    print(f"  one scale {SO100_SCALE}: worst round trip {worst:.1e} degrees, largest target {most:.2f}")
 
 
 def scale_stats(name: str, seed: int = 0) -> dict:
@@ -860,7 +956,7 @@ def test_so100_symmetric():
         with clean_env(**env):
             try:
                 x = LoadOptions.from_env()
-                assert ok and x.so100_scale == "symmetric", env
+                assert ok and x.so100_scale == SO100_SCALE and x.so100_relative == ("OPI_V2_SO100_RELATIVE" in env), env
             except ValueError as e:
                 assert not ok and "range" in str(e), env
     try:
@@ -1135,14 +1231,14 @@ def test_steps_and_tags():
     s = V2Source(fr2, fast=fm).get(0)
     assert s["embodiment"] == "google_robot_fractal" and s["value"]["key"] == "google_robot_fractal/fractal"
     assert V2Source(df2).get(0)["value"]["key"] == V2Source(dr2).get(0)["value"]["key"] == "franka_droid/droid"
-    # chunks() for fast_refit.py, under the same options
+    # chunks() for fast_refit.py, under the same options (data_root: or it adds this machine's own Bridge store)
     with redirect_stdout(io.StringIO()):
-        out = F.chunks("train", n=20, root=root, options=opts(tags="split", fast_steps="valid"))
+        out = F.chunks("train", n=20, root=root, data_root=root, options=opts(tags="split", fast_steps="valid"))
         assert out["google_robot_fractal"].shape == (20, 5, 7) and out["google_robot_bcz"].shape == (20, 8, 7)
-        per = F.chunks("train", n=20, root=root, options=opts(), by="source")          # each source apart
+        per = F.chunks("train", n=20, root=root, data_root=root, options=opts(), by="source")          # each source apart
         assert {k[0] for k in per} == {"fractal", "bc_z", "droid"} and all(c.shape == (20, 8, 7) for c in per.values()), list(per)
         try:
-            F.chunks("train", n=20, root=root, options=opts(fast_steps="valid"))
+            F.chunks("train", n=20, root=root, data_root=root, options=opts(fast_steps="valid"))
             raise AssertionError("valid steps under a shared tag were accepted")
         except ValueError as e:
             assert "OPI_V2_TAGS=split" in str(e)
@@ -1165,7 +1261,7 @@ def test_fractal_fast_valid():
     src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
     call = next(x.value for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "LOADER")
     env = {k.arg: k.value.value for k in call.keywords}
-    assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric"), env
+    assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1"), env
     view = next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view")
     calls = [ast.unparse(x) for x in view.body]
     assert next(i for i, x in enumerate(calls) if "startswith('OPI_V2_')" in x) < calls.index("e.update(LOADER)")
@@ -1178,7 +1274,7 @@ def test_fractal_fast_valid():
     with clean_env(**env, OPI_V2_FILTER="off", OPI_V2_SO100_CALIB="off", OPI_V2_IDLE="off"), redirect_stdout(io.StringIO()):
         fr = F.V2Frames("fractal", "train", root=root)
         s = F.V2Source(fr, fast=fm)
-        per = F.chunks("train", n=64, root=root)
+        per = F.chunks("train", n=64, root=root, data_root=root)
     for i in range(len(fr)):
         a, m = fr.chunk(i)
         s.codes_at(i)
@@ -1464,7 +1560,7 @@ def test_idle():
     # the last two rows' chunks are too short to move 2 units
     assert st[:25].all() and not st[25:58].any() and st[58:].all(), np.flatnonzero(st)
     with redirect_stdout(io.StringIO()):
-        out = F.chunks("train", n=50, root=root, options=opts(idle=1.0))["franka"]
+        out = F.chunks("train", n=50, root=root, data_root=root, options=opts(idle=1.0))["franka"]
     assert out.shape == (50, 8, 7)
     # Taco Play commands in units of 2 cm: the same motions are still on the same rows
     A3 = A.copy()
