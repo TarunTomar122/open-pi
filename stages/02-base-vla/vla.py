@@ -441,6 +441,10 @@ class ActionExpert(nn.Module):
         episode's end, or past a robot's horizon). No token looks at a padded action token, so what
         the padding holds never changes the other rows; the padded rows still look at the rest.
 
+        tau [B, K] and x_tau [B, K * chunk, 7] (train.py --flow-draws): K noisy versions of the same chunk, one after the
+        other, and as many velocities. Each reads the prefix, itself and the clean current frame, as it would alone, and no
+        other version. No other row reads versions 2 to K, so every other output is the one of version 1 alone.
+
         video (stage 3): a dict from VideoParts.tokens(): the video tokens, their positions and
         their adaptive-RMSNorm conditioning. They go after the action tokens and look at the prefix,
         the action tokens and each other. Action tokens never look at a noisy (future) token.
@@ -454,17 +458,19 @@ class ActionExpert(nn.Module):
         layers named in video["keep"]. video["stop_after"] ends the pass early (the self-flow
         teacher needs only its first layers)."""
         a = self.action_in(x_tau)
-        t = S1.time_embedding(tau, self.width).to(a.dtype)[:, None].expand(-1, a.shape[1], -1)
+        B, A = act_pos.shape
+        P = a.shape[1]                       # the policy's action rows: K times A
+        K = P // A
+        t = S1.time_embedding(tau.reshape(-1), self.width).to(a.dtype).view(B, K, 1, -1).expand(-1, -1, A, -1).flatten(1, 2)
         x = self.action_time(torch.cat([a, t], dim=-1)) + self.state_in(state)[:, None]
-        B, A = x.shape[:2]
         rm = ctx["read_mask"]
-        pos = act_pos
+        pos = act_pos if K == 1 else act_pos.repeat(1, K)
         cp = (video or {}).get("copy")       # the actions as the video tokens see them (--video-clean-actions)
         if cp is not None:
             t2 = S1.time_embedding(cp["tau"], self.width).to(a.dtype)[:, None].expand(-1, A, -1)
             x2 = self.action_time(torch.cat([self.action_in(cp["x"]), t2], dim=-1)) + self.state_in(state)[:, None]
-            x, pos = torch.cat([x, x2], dim=1), torch.cat([act_pos, act_pos], dim=1)
-        V0 = x.shape[1]                      # the first video row: A, or 2A with the copy
+            x, pos = torch.cat([x, x2], dim=1), torch.cat([pos, act_pos], dim=1)
+        V0 = x.shape[1]                      # the first video row: P, or P + A with the copy
         if video is not None:
             x = torch.cat([x, video["x"].to(x.dtype)], dim=1)
             pos = torch.cat([pos, video["pos"]], dim=1)
@@ -475,8 +481,11 @@ class ActionExpert(nn.Module):
         # tokens see the prefix, the action tokens and every video token.
         own = torch.ones(T, T, dtype=torch.bool, device=x.device)
         own[:V0, V0:] = False
+        if K > 1:                            # each noise draw reads itself alone, and only the first is read by the video
+            own[:P, :P] = torch.eye(K, dtype=torch.bool, device=x.device).repeat_interleave(A, 0).repeat_interleave(A, 1)
+            own[P:, A:P] = False
         if cp is not None:                   # the two action streams never meet; the video reads the copy only
-            own[:A, A:V0] = own[A:, :A] = False
+            own[:P, P:V0] = own[P:, :P] = False
         C = (video or {}).get("n_clean", 0)
         if C:
             own[:V0, V0:V0 + C] = True       # actions (and their copy) -> the clean current frame
@@ -496,16 +505,16 @@ class ActionExpert(nn.Module):
             pre = pre.clone()
             pre[:, :, V0:V0 + C] &= img[:, None, None]       # the clean frame never reads the task (C = 0: no row)
             if cp is not None:                                # blind samples: nor do the copy and the video
-                pre[:, :, A:] &= (img | ~cp["blind"][:, None])[:, None, None]
+                pre[:, :, P:] &= (img | ~cp["blind"][:, None])[:, None, None]
         mask = torch.cat([pre, own], dim=-1)
-        if self.fast:                        # the rows that read the same keys: actions, their copy, clean frame, the rest
-            mask = FL.unmask(mask, [n for n in (A, V0 - A, C, T - V0 - C) if n])
+        if self.fast:                        # the rows that read the same keys: actions (each draw), their copy, clean frame, the rest
+            mask = FL.unmask(mask, [n for n in (*[A] * K, V0 - P, C, T - V0 - C) if n])
         keep, feats = (video or {}).get("keep", ()), {}
         stop = (video or {}).get("stop_after", len(self.layers))
         for i, (layer, (k, v)) in enumerate(zip(self.layers, ctx["kv"])):
             if i == stop:
                 break
-            mod = video["mod"](i) if video is not None else None
+            mod = video["mod"](i, P - A) if video is not None else None
             lr = ctx.get("rope")
             again = self.checkpoint and torch.is_grad_enabled()
             if again and layer.compiled(mod, lr):
@@ -520,8 +529,8 @@ class ActionExpert(nn.Module):
             return self.action_out(self.norm(x))
         if stop < len(self.layers):
             return None, dict(feats=feats)
-        h = video["mod"](len(self.layers))(self.norm(x), 0)
-        return self.action_out(h[:, :A]), dict(video_h=h[:, V0:], feats=feats)
+        h = video["mod"](len(self.layers), P - A)(self.norm(x), 0)
+        return self.action_out(h[:, :P]), dict(video_h=h[:, V0:], feats=feats)
 
 
 # ---------- Video prediction in the action expert (stage 3; pi-1, section 3.3) ----------
@@ -553,6 +562,19 @@ def sample_video_tau(n, generator, shift):
     tau = sigmoid(N(0, 1) + log shift), the same as t -> shift t / (1 + (shift - 1) t).
     tau = 1 is noise. shift 3: median 0.75, 86% of draws above 0.5."""
     return torch.sigmoid(torch.randn(n, generator=generator) + math.log(shift))
+
+
+def stratified_tau(n, k, generator):
+    """[n, k] times for k noise draws of each of n action chunks (train.py --tau-strata). Each time alone has exactly the
+    distribution of S1.sample_tau, scale * u^(1 / 1.5) + min with u uniform on [0, 1), the inverse of Beta(1.5, 1)'s CDF
+    u = x^1.5. Together they cover it evenly: the n k values of u lie one in each of n k equal bins, the k values of a chunk one
+    in each of k equal parts, and the first draws (those the video reads) are spread over the k parts as evenly as n allows."""
+    uniform = lambda *size: torch.rand(*size, generator=generator, dtype=torch.float64)
+    first = ((torch.randperm(n, generator=generator) + uniform(n)) * k / n).long()        # uniform on 0 ... k - 1 for any n
+    part = (first[:, None] + torch.arange(k)) % k
+    place = torch.stack([torch.randperm(n, generator=generator) for _ in range(k)])       # in each part, a bin for every chunk
+    u = (part * n + place[part, torch.arange(n)[:, None]] + uniform(n, k)) / (n * k)
+    return (S1.TAU_SCALE * u ** (1.0 / S1.BETA_A) + S1.TAU_MIN).float()
 
 
 class VideoParts(nn.Module):
@@ -639,10 +661,14 @@ class VideoParts(nn.Module):
         temb = S1.time_embedding(tau_seg.reshape(-1), self.width).to(self.time_proj[0].weight.dtype)
         base = self.time_proj(temb).view(B, tau_seg.shape[1], 6, self.width)
         A = act_pos.shape[1]
-        start = 0 if self.action_adarms else A * (1 if copy is None else 2)
+        first = 0 if self.action_adarms else A * (1 if copy is None else 2)
         idx = seg[:, :, None, None].expand(-1, -1, 2, self.width)
 
-        def mod(i):
+        def mod(i, more=0):
+            """more: the rows of further noise draws of the actions (ActionExpert.forward), ahead of these."""
+            if more and self.action_adarms:
+                raise ValueError("several noise draws of the actions with --action-adarms are not built")
+            start = first + more
             if i < self.n_layers:
                 off, lay = self.offsets[i], base[:, :, :4]
             else:
@@ -750,6 +776,8 @@ class VLA(nn.Module):
         # action tokens never see a noisy video token, and with action_latent they read the clean
         # tokens on either path.
         self.uniform_video = False
+        # The noise of the flow loss in training (train.py --flow-draws, --tau-strata; flow_noise). No part of the model.
+        self.flow_draws, self.tau_strata = 1, False
         # action_latent only. latent_encoder: the frozen video_encoder.VideoEncoder that makes the clean
         # latent of a batch that still holds frames (v2.clean_ready); not a module, so no parameter of it
         # is the model's. skip_clean_latent: run time without the latent (sim_server.py --clean-latent skip).
@@ -926,21 +954,41 @@ class VLA(nn.Module):
         keep_rows(b, "vit", (err * b["action_mask"].float()).sum(1), b["action_mask"].float().sum(1))
         return (err * b["action_mask"].float()).sum()
 
+    def flow_noise(self, actions, generator):
+        """The noise [B, chunk, dims] and times [B] of the flow loss. In training with flow_draws = K > 1, K of them for each
+        sample, [B, K, chunk, dims] and [B, K]; without tau_strata the first is the one that K = 1 draws. Without gradients
+        (validation) always one, drawn as ever, so that its numbers compare across settings."""
+        B, train = len(actions), torch.is_grad_enabled()
+        K, strata = (self.flow_draws, self.tau_strata) if train else (1, False)
+        noise = torch.randn(actions.shape, generator=generator)
+        tau = stratified_tau(B, K, generator) if strata else S1.sample_tau(B, generator)[:, None]
+        if K > 1:
+            noise = torch.cat([noise[:, None], torch.randn(B, K - 1, *actions.shape[1:], generator=generator)], 1)
+            if not strata:
+                tau = torch.cat([tau, S1.sample_tau(B * (K - 1), generator).view(B, K - 1)], 1)
+        return up(noise, actions.device), up(tau if K > 1 else tau[:, 0], actions.device)
+
     def flow_terms(self, ctx, b, generator, video_gen=None, teacher=None, kv=None, tau=None, noise=None):
+        """tau, noise: fixed ones, in the shapes of flow_noise. With K draws a sample its error is their mean, so flow_sum and
+        flow_n keep the size they have with one."""
         actions, mask = b["actions"], b["action_mask"].float()
-        B = actions.shape[0]
-        if noise is None:
-            noise = up(torch.randn(actions.shape, generator=generator), actions.device)
-        if tau is None:
-            tau = up(S1.sample_tau(B, generator), actions.device)
-        t = tau[:, None, None]
-        x_tau = t * noise + (1 - t) * actions
+        if noise is None and tau is None:
+            noise, tau = self.flow_noise(actions, generator)
+        many = tau.dim() == 2
+        t, x = tau[..., None, None], actions[:, None] if many else actions
+        x_tau, target = t * noise + (1 - t) * x, noise - x
+        if many:                             # the draws one after the other: [B, K * chunk, dims]
+            x_tau, target = x_tau.flatten(1, 2), target.flatten(1, 2)
+
+        def error(v):                        # [B, chunk]
+            err = dim_mean((v.float() - target) ** 2, b)
+            return err.unflatten(1, noise.shape[1:3]).mean(1) if many else err
         # Only the samples with latents (has_video) run the video tokens and the teacher; the others
         # take the plain action pass. A micro-batch with no such sample is plain 2b exactly, bit for bit.
         has = b["has_video"].to(actions.device).bool() if video_gen is not None else None
         if video_gen is not None and self.uniform_video:
             v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
-            err = dim_mean((v.float() - (noise - actions)) ** 2, b)
+            err = error(v)
             out = dict(flow_sum=(err * mask).sum(), flow_n=number(mask.sum(), b))
             keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
             keep_rows(b, "video", *vl.pop("video_rows"))
@@ -948,7 +996,7 @@ class VLA(nn.Module):
             return out
         if video_gen is None or not bool(has.any()):
             v = self.action_velocity(ctx, x_tau, tau, b)
-            err = dim_mean((v.float() - (noise - actions)) ** 2, b)
+            err = error(v)
             keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
             return dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
         iv = None
@@ -960,7 +1008,7 @@ class VLA(nn.Module):
             v_v, vl = self.video_pass(_ctx_rows(ctx, iv), x_tau[iv], tau[iv], _rows(b, iv), video_gen, teacher,
                                       None if kv is None else [(k[iv], w[iv]) for k, w in kv])
             v = torch.cat([v_p, v_v.to(v_p.dtype)])[torch.argsort(torch.cat([ip, iv]))]
-        err = dim_mean((v.float() - (noise - actions)) ** 2, b)
+        err = error(v)
         out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
         keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
         keep_rows(b, "video", *vl.pop("video_rows"), at=iv)
@@ -973,8 +1021,9 @@ class VLA(nn.Module):
         alone: never a noisy token, so nothing of the future is needed or denoised. A v2 batch zeroes
         the padded action numbers of the input, so they never reach the robot's own numbers."""
         x_tau = mask_dims(x_tau, b)
-        if self.clean_route():
-            return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.clean_inputs(tau, b),
+        if self.clean_route():               # with K draws tau is [B, K]; the clean rows have a time of their own, 0
+            vid = self.clean_inputs(tau if tau.dim() == 1 else tau[:, 0], b)
+            return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid,
                                act_keys=b.get("action_valid"))[0]
         if self.video is not None and self.video.action_adarms:
             return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b),
@@ -984,7 +1033,9 @@ class VLA(nn.Module):
     def video_pass(self, ctx, x_tau, tau, b, video_gen, teacher=None, kv=None):
         """One expert pass over the action and video tokens of samples that all have latents.
         Returns the action velocity and the video terms (and the self-flow term with a teacher)."""
-        x_tau = mask_dims(x_tau, b)
+        x_all, tau_all = mask_dims(x_tau, b), tau
+        # the video tokens, their copy of the actions and the teacher go by the first noise draw, whatever --flow-draws is
+        x_tau, tau = (x_all, tau) if tau.dim() == 1 else (x_all[:, :b["act_pos"].shape[1]], tau[:, 0])
         vd = self.video_draws(b, video_gen, dual=teacher is not None)
         tau_v = tau
         if self.video.clean_p > 0:           # the video tokens' own copy of the actions: clean, or as noisy as the policy's
@@ -992,7 +1043,7 @@ class VLA(nn.Module):
             vd["copy"] = dict(x=mask_dims(torch.where(vd["clean"][:, None, None], b["actions"].to(x_tau.dtype), x_tau), b),
                               tau=tau_v, blind=vd["blind"])
         vid = self.video_inputs(b, vd, tau, keep=(self.video.student_layer,) if teacher is not None else ())
-        v, extra = self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=vid,
+        v, extra = self.expert(ctx, x_all, tau_all, b["state"], b["act_pos"], self.lm.rope, video=vid,
                                act_keys=b.get("action_valid"))
         vl = self.video_loss(extra, vd, tau_v, motion=self.motion_weight(b, vd))
         vl.pop("video_pred")

@@ -942,6 +942,11 @@ def parse_args(argv=None):
     ap.add_argument("--fast-experts", type=int, default=0, choices=[0, 1], help="1: the action and value experts attend without a "
                     "mask tensor, so that FlashAttention takes the call, and with --fuse the value expert's layers are one compiled "
                     "function (fast_lm.unmask, V2.md section 6d). The same function: every token reads the same keys; bf16 rounding differs")
+    ap.add_argument("--flow-draws", type=int, default=1, help="2b: K noise draws of every sample's action chunk in the one pass "
+                    "of the action expert, their flow errors averaged (V2.md section 5l): the same expected gradient, less noise; "
+                    "no other loss changes. May change at a resume; validation keeps one draw")
+    ap.add_argument("--tau-strata", type=int, default=0, choices=[0, 1], help="1: 2b: the flow times of a micro-batch, and of a sample's "
+                    "--flow-draws, are spread evenly over their distribution, which stays the same for each (vla.stratified_tau)")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
@@ -1321,6 +1326,14 @@ def parse_args(argv=None):
     a.crop_scale, a.crop_ratio = tuple(a.crop_scale), tuple(a.crop_ratio)
     if a.vit_head_text and a.stage != "2b":
         ap.error("--vit-head-text belongs to stage 2b")
+    if a.flow_draws < 1:
+        ap.error("--flow-draws must be 1 or more")
+    if (a.flow_draws > 1 or a.tau_strata) and a.stage != "2b":
+        ap.error("--flow-draws and --tau-strata belong to stage 2b (2a has no flow loss)")
+    if a.flow_draws > 1 and a.action_adarms:
+        ap.error("--flow-draws with --action-adarms is not built")
+    if a.flow_draws > 5 and a.fast_experts:
+        ap.error(f"--fast-experts tells 8 groups of tokens apart, and 3 are the video's: --flow-draws 5 at most, not {a.flow_draws}")
     if a.high_text_weight:
         a.text_weight = 0.3
     a.text_batch = a.text_batch or a.batch
@@ -1932,6 +1945,11 @@ def train(a, dist):
               + ("" if flash is None else ", FlashAttention takes it" if flash else "") + ")"
               + ("\nWARNING --fast-experts: FlashAttention refuses the call on this GPU: the same numbers, but no time saved" if flash is False else ""),
               flush=True)
+    if a.stage == "2b":
+        vla.flow_draws, vla.tau_strata = a.flow_draws, bool(a.tau_strata)
+        if a.flow_draws > 1 or a.tau_strata:
+            print(f"flow loss: {a.flow_draws} noise draw{'s' if a.flow_draws > 1 else ''} a sample, times "
+                  f"{'spread evenly over their distribution' if a.tau_strata else 'drawn independently'}", flush=True)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.

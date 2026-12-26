@@ -43,6 +43,8 @@ Tests:
   gradients      2 processes against 1 on the same batch at the same noise: every gradient of the
                  image-text loss and of the FAST and flow losses (vision encoder, LM, projector,
                  action expert) agrees; the output head is still the word table
+  flow draws     --flow-draws 4 --tau-strata 1 with every speed flag: the sorted step's gradients again, and every loss but the flow and video
+                 ones is that of --flow-draws 1 at every step; stopped and resumed, and taken up at a resume
   value clip     the value expert's own clip (--value-clip) over shards on 2 processes: the norms and
                  clipped gradients of the one-process clip_with_value, in split and joint modes
   launcher       the launcher waits 600 s for the save after a SIGTERM
@@ -362,8 +364,10 @@ def worker_sorted():
         link = {draws[r]: draws[j] for r, j in enumerate(b["v_next"].tolist()) if j >= 0}
         b = W.encode_video(dict(b, **V.host_parts(b)), enc, (m.video.lat_mean, m.video.lat_std))
         flow, vdraws = type(m).flow_terms, type(m).video_draws
-        noise = torch.stack([torch.randn(b["actions"].shape[1:], generator=g) for g in gen(1)])
-        tau = torch.cat([V.S1.sample_tau(1, g) for g in gen(2)])
+        K = int(os.environ.get("OPI_TEST_DRAWS", "1"))       # test_flow_draws: K noise draws of the actions a sample, and --fast-experts 1
+        noise = torch.stack([torch.randn((K, *b["actions"].shape[1:])[K == 1:], generator=g) for g in gen(1)])
+        tau = torch.stack([V.S1.sample_tau(K, g) for g in gen(2)])
+        tau = tau if K > 1 else tau[:, 0]
 
         def one_by_one(bb, _, dual=False, tau_t=None):
             rows = [vdraws(m, V._rows(bb, torch.tensor([r])), g, dual) for r, g in enumerate(gen(3))]
@@ -415,6 +419,8 @@ def worker_sorted():
         MG.copy_module(teacher.video, m.video)
         MG.copy_module(tr.ema.value, m.v2.value)
         m.train()
+        if "OPI_TEST_DRAWS" in os.environ:
+            assert V.fast_experts(m, teacher, tr.ema) == 4
         m.lm.word_table.requires_grad_(False)
         got = {k: arm(m, tr, teacher, sh, k, precision == "bf16") for k in arms}
         if dist.main:
@@ -434,9 +440,9 @@ def worker_sorted():
     dist.close()
 
 
-def _worker(name):
+def _worker(name, **env):
     cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)), "--worker", name]
-    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=V.REPO, env={**ENV, **env}, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
     return json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
 
@@ -643,6 +649,45 @@ def test_all_speed_flags():
     first = {k: abs(off[1]["loss"][k] - new[1]["loss"][k]) for k in ("fast", "vit", "value", "reason") if k in off[1]["loss"]}
     assert max(first.values()) <= 2e-4 and {"fast", "vit", "value"} <= set(first), (first, off[1], new[1])
     return dict(line=[x for x in out.splitlines() if "shares sorted" in x][0], step1=first, worst=worst)
+
+
+def test_flow_draws():
+    """--flow-draws 4 --tau-strata 1 with --sort-buckets 1 and --fast-experts 1 on 2 processes. One sharded step with each draw's four
+    noises fixed: the same losses and gradients as shared out by --balance-ranks 1. Then train.py with every speed flag: over the
+    whole run the FAST, reasoning, ViT, value and image-text losses are those of --flow-draws 1, digit for digit (the flow loss
+    trains the action expert alone, which has its own clip); a stop and a resume change nothing; a run may take the flags up at a resume."""
+    import compare_ckpts as CC
+    import test_v2 as T
+    smoke_data.make_v2_root(DATA)
+    r = _worker("sorted", OPI_TEST_DRAWS="4")
+    f, b = r["fp32"], r["bf16"]
+    assert f["rows"]["sorted"][0] != f["rows"]["sorted"][1] and all(v for k, v in f["losses"].items() if k.endswith("_sum")) and f["negatives_same"], f
+    assert f["sorted"]["loss"][0] < 1e-5 and f["sorted"]["grad"][0] < 1e-4 and max(f["sorted"]["key_bias"], f["sorted"]["whole"]) < 1e-5, f
+    assert b["sorted"]["whole"] < 3 * max(b["dealt"]["whole"], 1e-4), b
+    ids = ("mg-draws-1", "mg-draws-4", "mg-draws-again", "mg-draws-later")
+    fresh(*ids)
+    one = ["--steps", "4", "--val-every", "2", "--wrist", "1", "--text-ratio", "0.25", "--balance-ranks", "1", "--batch", "16", "--micro-batch", "8",
+           "--text-batch", "4", "--text-micro-batch", "2", "--sort-buckets", "1", "--prefetch-fsdp", "1", "--fused-adamw", "--device-prefetch", "1",
+           "--fast-experts", "1", "--fuse", "1", "--workers", "1"]
+    four = one + ["--flow-draws", "4", "--tau-strata", "1"]
+    T._v2_loader_run(one, ids[0], gpus=2)
+    out = T._v2_loader_run(four, ids[1], gpus=2)
+    line = "flow loss: 4 noise draws a sample, times spread evenly over their distribution"
+    assert out.count(line) == 1, out[-3000:]
+    for rid, first in ((ids[2], four), (ids[3], one)):
+        T._v2_loader_run(first + ["--stop-at", "2"], rid, gpus=2)
+        assert "resumed from step 2" in T._v2_loader_run(four, rid, gpus=2)
+    a, x, again, later = (metrics(i) for i in ids)
+    assert x == again and all(a[s] == later[s] for s in (0, 1, 2) if s in a) and later[4]["loss"]["flow"] != a[4]["loss"]["flow"], (a, x, again, later)
+    kept = [k for k in ("fast", "reason", "vit", "value", "text") if any(k in v.get("loss", {}) for v in a.values())]
+    assert {"fast", "vit", "value"} <= set(kept), a
+    for s in range(1, 5):
+        assert a[s]["loss"]["flow"] != x[s]["loss"]["flow"]
+        for k in kept:
+            assert a[s]["loss"].get(k) == x[s]["loss"].get(k) == later[s]["loss"].get(k), (s, k, a[s], x[s])
+    ck = lambda i: OUT / i / "ckpt" / "sharded"
+    assert CC.compare(ck(ids[1]), ck(ids[2]), 2)["same"]
+    return dict({k: {n: v[n] for n in ("rows", "sorted", "dealt", "weights")} for k, v in r.items()}, same_losses=kept, step4=[z[4]["loss"] for z in (a, x)])
 
 
 def test_balanced_run():
@@ -1546,7 +1591,7 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_rank_balance, test_sort_buckets, test_sorted_gradients, test_fused_adamw, test_prefetch, test_all_speed_flags,
+TESTS = [test_rank_slice, test_rank_balance, test_sort_buckets, test_sorted_gradients, test_fused_adamw, test_prefetch, test_all_speed_flags, test_flow_draws,
          test_stop_with_device_prefetch, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_lopsided_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
          test_wrist_run, test_two_wrist_run, test_latent_fsdp, test_past_fsdp, test_overfit]
