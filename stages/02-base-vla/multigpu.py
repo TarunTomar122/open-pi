@@ -31,6 +31,7 @@ is gathered whole, in the one-GPU format.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 import shutil
 import sys
@@ -172,7 +173,7 @@ class Shards:
     parameters on the meta device, buffers real. After this the parameters exist (uninitialised)
     on this rank's device; load_full or load_local fills them."""
 
-    def __init__(self, vla, teacher, value_ema, dist, precision, reshard_after_forward=False):
+    def __init__(self, vla, teacher, value_ema, dist, precision, reshard_after_forward=False, prefetch=False):
         from torch.distributed.device_mesh import init_device_mesh
         from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
         self.dist, self.vla = dist, vla
@@ -186,6 +187,7 @@ class Shards:
         hf = vla.lm.hf
         tied = hf.lm_head.weight is hf.model.embed_tokens.weight
         self.units, self.roots, self.model_units, self.raf = [], [], [], {}
+        self.prefetch, self.early = False, []
 
         def shard(part, layers, raf, model, ignored=None):
             for m in layers + [part]:
@@ -220,6 +222,8 @@ class Shards:
         # runs the model during validation, possibly before the first training step).
         for r in self.roots:
             r._get_fsdp_state()._lazy_init()
+        if prefetch:
+            self.prefetch = self.prefetch_on([[part, *layers] for part, layers in parts_of(vla)])
         self.replicated = [p for p in vla.parameters() if not is_sharded(p) and p is not table]
 
     # -- weights
@@ -349,10 +353,38 @@ class Shards:
                 torch._foreach_mul_(gs, coef.to(gs[0].device))
         return norms
 
-    def reshard(self):
-        """After the optimiser step: no unit keeps gathered weights from before the step."""
+    AHEAD = 2             # units gathered ahead of the one that runs
+
+    @staticmethod
+    def prefetch_on(chains) -> bool:
+        """--prefetch-fsdp 1: each unit's forward pass also starts the gathers of the next AHEAD units of its part (FSDP2
+        alone starts a unit's gather when that unit runs). Never into another part: every part is a root with its own
+        streams, which wait for the optimiser at the root's own first forward pass. False, with a note, where this torch
+        lacks the calls (they are FSDP2's public ones: set_modules_to_forward_prefetch, unshard(async_op=))."""
+        units = [m for c in chains for m in c]
+        if not all(callable(getattr(m, "set_modules_to_forward_prefetch", None)) and callable(getattr(m, "unshard", None))
+                   and "async_op" in inspect.signature(m.unshard).parameters for m in units):
+            print(f"WARNING --prefetch-fsdp: torch {torch.__version__} has no FSDP2 prefetch calls; the run goes on without", flush=True)
+            return False
+        for c in chains:
+            for k, m in enumerate(c):
+                if c[k + 1:]:
+                    m.set_modules_to_forward_prefetch(c[k + 1:k + 1 + Shards.AHEAD])
+        return True
+
+    def reshard(self, ahead=False):
+        """After the optimiser step: no unit keeps gathered weights from before the step. ahead (with prefetch, when another
+        step follows): the gathers of the new weights start here and run beside the EMAs, the log and the wait for the batch;
+        each is taken by its unit's next forward pass. The copy out of the shards is queued behind the optimiser step on the
+        same stream (FSDPCommContext.get_all_gather_streams with async_op), and the shards stay the module's weights until
+        then, so the EMAs, a checkpoint and rank0() read what they read without it. Every rank starts them in one order."""
+        for h in self.early:       # one that no forward pass took holds the weights of before this step: finish it, free it
+            h.wait()
+        self.early = []
         for m in self.units:
             m.reshard()
+        if self.prefetch and ahead:
+            self.early = [m.unshard(async_op=True) for m in self.model_units]
 
     @contextlib.contextmanager
     def rank0(self):
@@ -388,22 +420,37 @@ def optimizer_groups(groups, decay=(), weight_decay=0.0):
 
 
 def load_opt(opt, sd):
-    """The optimiser's saved state, with this run's weight decay (load_state_dict brings back the saved one)."""
-    now = [g["weight_decay"] for g in opt.param_groups]
-    opt.load_state_dict(sd)
-    for g, wd in zip(opt.param_groups, now):
-        g["weight_decay"] = wd
+    """The optimiser's saved state, with this run's weight decay and this run's kernel (load_state_dict brings back the saved
+    ones, and it puts the step counts where the saved groups' kernel wants them: on the GPU for fused, on the CPU for foreach)."""
+    now = [{k: g.get(k) for k in ("weight_decay", "foreach", "fused")} for g in opt.param_groups]
+    kernel = lambda g, own: {**g, "foreach": own["foreach"], "fused": own["fused"]}
+    opt.load_state_dict({**sd, "param_groups": [kernel(g, own) for g, own in zip(sd["param_groups"], now)]
+                         if len(now) == len(sd["param_groups"]) else sd["param_groups"]})
+    for g, own in zip(opt.param_groups, now):
+        g.update(own)
 
 
-def optimizer(groups, decay=(), weight_decay=0.0):
+def optimizer(groups, decay=(), weight_decay=0.0, fused=False):
     """AdamW as on one GPU (optimizer_groups), with each group split into its sharded and its replicated
-    weights. decay: the ids of the weights that get weight_decay (train.decay_ids)."""
+    weights. decay: the ids of the weights that get weight_decay (train.decay_ids). fused (--fused-adamw): the same update in
+    one kernel a group, as on one GPU; where torch has none for these weights (their device, a weight that is not a float),
+    the usual foreach update, with a note."""
     pg = []
     for g in optimizer_groups(groups, decay, weight_decay):
         for sub in ([p for p in g["params"] if is_sharded(p)], [p for p in g["params"] if not is_sharded(p)]):
             if sub:
                 pg.append(dict(g, params=sub))
-    return torch.optim.AdamW(pg, betas=(0.9, 0.95), weight_decay=0.0, foreach=True)
+    make = lambda **kernel: torch.optim.AdamW([dict(g) for g in pg], betas=(0.9, 0.95), weight_decay=0.0, **kernel)
+    if fused:
+        try:      # torch itself looks at the weights in the first step(), too late to choose the other kernel
+            from torch.optim.optimizer import _device_dtype_check_for_fused as check
+            for g in pg:
+                for p in g["params"]:
+                    check(p)
+            return make(fused=True)
+        except (ImportError, RuntimeError) as e:
+            print(f"WARNING --fused-adamw: {e}; the foreach update instead", flush=True)
+    return make(foreach=True)
 
 
 @torch.no_grad()

@@ -176,6 +176,7 @@ class ValueExpert(nn.Module):
         self.layers = nn.ModuleList(V.ExpertLayer(width, heads, kv_heads, head_dim, mlp) for _ in range(n_layers))
         self.norm = nn.RMSNorm(width, eps=1e-6)
         self.v_head, self.q_head = nn.Linear(width, bins), nn.Linear(width, bins)
+        self.fast = False                        # train.py --fast-experts (V.fast_experts)
         for m in self.modules():
             if isinstance(m, nn.Linear):
                 nn.init.normal_(m.weight, std=0.02)
@@ -210,8 +211,11 @@ class ValueExpert(nn.Module):
             own = own & cols[:, None, None, :]
         rm = ctx["read_mask"]
         mask = torch.cat([rm[:, None, None, :].expand(Bn, 1, T, rm.shape[1]), own], dim=-1)
-        for layer, (k, v) in zip(self.layers, ctx["kv"]):
-            x = layer(x, k, v, cos, sin, mask, None, ctx.get("rope"))
+        if self.fast and ctx.get("rope") is not None:       # one function, no mask tensor: V, the actions and Q read different keys
+            x = V.FL.run_stack(self.layers, x, ctx["kv"], cos, sin, V.FL.unmask(mask, [1, C, 1]), ctx["rope"])
+        else:
+            for layer, (k, v) in zip(self.layers, ctx["kv"]):
+                x = layer(x, k, v, cos, sin, mask, None, ctx.get("rope"))
         h = self.norm(x)
         return self.v_head(h[:, 0]).float(), self.q_head(h[:, C + 1]).float()
 
@@ -888,6 +892,8 @@ def collate(samples):
     nxt = [-1] * len(samples)          # the TD partner: the next sample, if it is the same episode one TD step on
     for i in range(len(samples) - 1):
         a, b = samples[i], samples[i + 1]
+        if "home" in a and (a["home"][0], a["home"][1] + 1) != b["home"]:
+            continue                   # --sort-buckets: neighbours here only, so no link without the flag either
         if a["v_has"] and b["v_has"] and a["v_ep"] == b["v_ep"] and b["v_frame"] == a["v_frame"] + a["v_step"]:
             nxt[i] = i + 1
     out["v_next"] = torch.tensor(nxt)
@@ -902,6 +908,8 @@ def collate(samples):
     out["v_fail_q"] = torch.tensor([bool(s.get("v_fail_q", False)) for s in samples])
     out["v_orig_success"] = torch.tensor([bool(s.get("v_orig_success", s["v_success"])) for s in samples])
     out["v_epid"] = torch.tensor([s["v_ep"] for s in samples], dtype=torch.long)
+    if all("home" in s for s in samples):      # --sort-buckets: where each sample would lie without it (batches.SortBuckets)
+        out["home_pool"], out["home_at"] = (torch.tensor([s["home"][k] for s in samples], dtype=torch.long) for k in (0, 1))
     out["embodiment"] = [s["embodiment"] for s in samples]
     out["source"] = [s.get("source", s["embodiment"]) for s in samples]
     out["reason_mode"] = [s["reason_mode"] for s in samples]
@@ -1012,7 +1020,8 @@ def read_sample(src, i, draw=None, seed=0):
 class V2Samples(Dataset):
     """Raw samples (V2.md, "Interface") as v2 sequences. A key is (index, draw number); the draw
     seeds history dropout, reasoning dropout, memory corruption and the source's augmentation, so a
-    resumed run sees the same sequences. train=False: no draws (validation)."""
+    resumed run sees the same sequences. train=False: no draws (validation). batches.SortBuckets' keys go on with the draw's
+    home micro-batch and its place there, which the sample brings to collate and which change nothing in it."""
 
     def __init__(self, source, prompter, settings, seed=0, train=True):
         self.src, self.p, self.s, self.seed, self.train = source, prompter, settings, seed, train
@@ -1061,6 +1070,8 @@ class V2Samples(Dataset):
             ex.update(neg_pick=bool(g.random() < p_neg and ex["v_has"] and not ex["v_neg"]), neg_seed=int(g.integers(1 << 62)))
         if i != asked:
             ex["substituted"] = True
+        if isinstance(key, tuple) and len(key) == 4:
+            ex["home"] = (int(key[2]), int(key[3]))
         return ex
 
 
@@ -1277,7 +1288,14 @@ class DrawCosts:
     def _draw(self, stream, draw):
         return np.random.default_rng((self.seed, stream, draw))
 
+    def both(self, draws):
+        """(costs, lengths): the numbers of __call__, and each draw's estimated number of LM tokens (batches.SortBuckets)."""
+        return tuple(np.array(x, np.float64) for x in zip(*(self.measure(int(k[0]), int(k[1])) for k in draws)))
+
     def one(self, i, draw):
+        return self.measure(i, draw)[0]
+
+    def measure(self, i, draw):
         s, o = self.s, self.src.outline(i, draw)
         v, reason, video = o["value"], o["reason"], o["video"]
         wrong = v is not None and s.get("wrong_instruction", 0.0) > 0 and self._draw(61, draw).random() < s["wrong_instruction"]
@@ -1289,9 +1307,11 @@ class DrawCosts:
         if reason is not None and s.get("instruction_dropout", 0.0) > 0 and is_demonstration(o):
             reason = None if self._draw(71, draw).random() < s["instruction_dropout"] else reason
         cost = self.n_image + (self.FAST if policy else 0.0) + self.ENCODED * (o["frames"] if video else 0)
+        length = self.n_image + (self.FAST if policy else 0.0)
         if s.get("wrist") and o["n_wrist"] and not (s.get("wrist_dropout", 0.0) > 0
                                                     and self._draw(WRIST_STREAM, draw).random() < s["wrist_dropout"]):
             cost += o["n_wrist"] * (self.n_image + self.PICTURE)          # two for a two-arm robot
+            length += o["n_wrist"] * self.n_image
         hist = min(int(s.get("history", 0)), N_PAST)
         past = np.asarray(o["past_valid"], bool)[N_PAST - hist:] if hist else np.zeros(0, bool)
         n_past = self.PAST_KEPT * past.sum()
@@ -1306,7 +1326,9 @@ class DrawCosts:
             mem, pieces = reason_pieces(reason, mode)
             for text, _, cap in ([(mem, False, CAPS["memory"])] if mem else []) + pieces:
                 cost += min(len(text) / self.CHARS, cap)
-        return cost + n_past * (int(s.get("history_tokens", HISTORY_TOKENS)) + self.PAST)
+                length += min(len(text) / self.CHARS, cap)
+        tokens = int(s.get("history_tokens", HISTORY_TOKENS))
+        return cost + n_past * (tokens + self.PAST), length + n_past * tokens
 
 
 def rank_loads(cost, world, group=2):
@@ -1835,6 +1857,34 @@ def negatives(b, std=NEG_STD, clip=1.0):
     return dict(idx=idx, actions=torch.stack(out))
 
 
+def home_negatives(b, gather, std=NEG_STD, clip=1.0):
+    """negatives() of this GPU's rows under --sort-buckets. NEG_OTHER of them take the chunk of another row of the micro-batch,
+    and in a bucket of rows of one length those are other robots' or the same few robots' chunks than in a random micro-batch.
+    So each row draws from its home micro-batch, put together again from every GPU's rows: the same code on the same rows in the
+    same order with the same seed, so the same negatives, bit for bit, as without the flag. gather: Dist.gather, called once a
+    step on every GPU, whatever its rows are (all of a step's actions: about 0.3 MB)."""
+    if "neg_pick" not in b:
+        return None
+    keys = [k for k in ("home_pool", "home_at", "actions", "action_dim_mask", "action_valid", "v_epid", "v_has", "v_neg", "neg_pick", "neg_seed") if k in b]
+    parts = gather({k: b[k].cpu().numpy() for k in keys})
+    if len({tuple(p) for p in parts}) != 1:
+        raise RuntimeError("--sort-buckets: the GPUs' batches hold different keys")
+    every = {k: torch.from_numpy(np.concatenate([p[k] for p in parts])) for k in keys}
+    mine, found = b["home_pool"].tolist(), {}
+    where = {(p, at): r for r, (p, at) in enumerate(zip(mine, b["home_at"].tolist()))}
+    for pool in sorted(set(mine)):
+        rows = (every["home_pool"] == pool).nonzero().squeeze(1)
+        rows = rows[torch.argsort(every["home_at"][rows])]
+        if every["home_at"][rows].tolist() != list(range(len(rows))):
+            raise RuntimeError(f"--sort-buckets: micro-batch {pool} of the step is not complete, or holds a draw twice")
+        h = {k: v[rows] for k, v in every.items()}
+        h["neg_pick"] = h["neg_pick"] & torch.tensor([(pool, at) in where for at in range(len(rows))])      # my rows' only
+        neg = negatives(dict(h, ids=h["home_at"]), std, clip)
+        found.update({where[pool, at]: x for at, x in zip(neg["idx"].tolist(), neg["actions"])})
+    idx = torch.tensor(sorted(found), dtype=torch.long)
+    return dict(idx=idx, actions=torch.stack([found[r] for r in idx.tolist()]) if found else b["actions"][:0].detach().float().cpu())
+
+
 def value_loss(b, vl, ql, ev, weight=None, neg=None):
     """Distributional TD (architecture.md, section 9.5): the target of both V(s_t) and Q(s_t, a_t)
     is the slow copy's V one TD step (0.8 s) later, shifted by the reward of that time (-0.8 s /
@@ -1950,12 +2000,26 @@ class Trainer:
             has = b["v_has"].tolist()
             neg = b["v_neg"].tolist() if "v_neg" in b else [False] * len(has)
             mine.append((list(b.get("v_domain", [""] * len(has))), b["v_success"].tolist(),
-                         b["v_orig_success"].tolist() if "v_orig_success" in b else b["v_success"].tolist(), has, neg))
+                         b["v_orig_success"].tolist() if "v_orig_success" in b else b["v_success"].tolist(), has, neg)
+                        + ((b["home_pool"].tolist(), b["home_at"].tolist()) if "home_pool" in b else ()))
         every = [m for ms in (self.gather(mine) if self.gather else [mine]) for m in ms]
+        if any(len(m) > 5 for m in every):      # --sort-buckets: the counts fade per micro-batch, so over those without the flag
+            rows = sorted(zip(*(sum((list(m[k]) for m in every), []) for k in (5, 6, 0, 1, 2, 3, 4))), key=lambda r: r[:2])
+            every = [tuple([r[k] for r in rows if r[0] == p] for k in range(2, 7)) for p in sorted({r[0] for r in rows})]
         for dom, ok, _, has, neg in every:
             self.balance.update(dom, ok, [h and not n for h, n in zip(has, neg)])
         w = np.concatenate([self.balance.weights(dom, orig, has, scale=1.0) for dom, _, orig, has, _ in every])
         self.balance_scale = float(sum(sum(m[3]) for m in every) / max(float(w.sum(dtype=np.float64)), 1e-9))
+
+    def neg_args(self):
+        return self.s.get("action_noise", NEG_STD), self.s.get("action_clip", 1.0)
+
+    def ready(self, b):
+        """Under --sort-buckets, before the loss of this rank's micro-batch b (on the CPU), on every rank: b with its action
+        negatives (home_negatives). Any other batch comes back as it is."""
+        if "home_pool" not in b or self.vla.v2.value is None or not self.s.get("action_negatives", 0.0) > 0:
+            return b
+        return dict(b, neg_ready=home_negatives(b, self.gather or (lambda x: [x]), *self.neg_args()))
 
     def to(self, device):
         if self.ema is not None:
@@ -1990,8 +2054,11 @@ class Trainer:
             emb = with_quality(vla, emb, b["kind"], q)
             lm = policy_lm(vla, b, emb)
         if vla.v2.value is not None:
-            pert = (negatives(c, self.s.get("action_noise", NEG_STD), self.s.get("action_clip", 1.0))
-                    if self.s.get("action_negatives", 0.0) > 0 else None)
+            pert = None
+            if self.s.get("action_negatives", 0.0) > 0:
+                if "home_pool" in b and "neg_ready" not in b:
+                    raise RuntimeError("--sort-buckets: ready() makes the action negatives before the loss")
+                pert = b["neg_ready"] if "neg_ready" in b else negatives(c, *self.neg_args())
             vl, ql, ev, eq = value_pass(vla, b, emb, self.ema, pert, kv=None if lm is None else lm[1])
             has = c["v_has"].cpu().numpy().astype(bool)
             neg = c["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
@@ -2030,7 +2097,13 @@ class Trainer:
             else:                              # rank against the shared buffer, then add every rank's
                 if push.any():
                     r[push] = self.buffer.rank(keys, adv[push], tasks)
-                for k_, a_, t_ in self.gather((keys, adv[push].tolist(), tasks)):
+                got = self.gather((keys, adv[push].tolist(), tasks))
+                if "home_pool" in b:           # --sort-buckets: in the order of the micro-batches without it
+                    at_ = self.gather([x for x, h_ in zip(zip(c["home_pool"].tolist(), c["home_at"].tolist()), push) if h_])
+                    rows = sorted((h_, k_, a_, t_) for hs, (ks, as_, ts) in zip(at_, got)
+                                  for h_, k_, a_, t_ in zip(hs, ks, as_, ts if ts is not None else [None] * len(ks)))
+                    got = [([r[1] for r in rows], [r[2] for r in rows], None if tasks is None else [r[3] for r in rows])]
+                for k_, a_, t_ in got:
                     a_ = np.asarray(a_, np.float32)
                     if not np.isfinite(a_).all():      # a step that train.py leaves out: keep it out of the ranks too
                         on_ = np.flatnonzero(np.isfinite(a_))

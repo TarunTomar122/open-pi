@@ -5379,6 +5379,10 @@ def test_draw_costs():
     off = est - real
     r = float(np.corrcoef(est, real)[0, 1])
     assert r > 0.9 and off.std() < 0.5 * real.std(), (r, off.std(), real.std())
+    same, tokens = cost.both(draws)               # and the length alone, for --sort-buckets
+    ids = np.array([len(e["ids"]) for e in exs], float)
+    fit = float(np.corrcoef(tokens, ids)[0, 1])
+    assert np.array_equal(same, est) and fit > 0.9 and (tokens - ids).std() < 0.5 * ids.std(), (fit, (tokens - ids).std(), ids.std())
     # switching one part off shows whose draws were taken as wrist, encoded or written: they are the samples'
     base = {k: getattr(W.DrawCosts, k) for k in ("PICTURE", "ENCODED")}
     for k, has in (("PICTURE", [len(e["wrist_images"]) for e in exs]), ("ENCODED", [len(e.get("video_frames", ())) for e in exs])):
@@ -5397,7 +5401,7 @@ def test_draw_costs():
         step.append((c[k].reshape(w, -1).sum(1).max() / c[k].sum() * w, max(c[k][q].sum() for q in parts) / c[k].sum() * w))
     before, after = np.mean(step, 0)
     assert after < before, (before, after)
-    return dict(correlation=round(r, 4), slowest_share=(round(float(before), 3), round(float(after), 3)))
+    return dict(correlation=round(r, 4), length_correlation=round(fit, 4), slowest_share=(round(float(before), 3), round(float(after), 3)))
 
 
 def test_one_lm_pass():
@@ -5667,6 +5671,145 @@ def test_packed_video():
         FL.COMPILED.clear()
     assert worst < 1e-4 and diff < 1e-5 and served < 1e-4, (worst, diff, served)
     return dict(worst_loss=worst, worst_grad=diff, without_copy=served)
+
+
+def expert_batch():
+    """Six samples that hold every per-row case of the experts' mask at once: with a clean latent and without (clean_ok), a
+    chunk that runs past the episode's end (act_keys), prefixes of different lengths (padding); clean_model(0.5, 0.5) with
+    video seed 2 then draws noisy, clean and clean-and-blind copies (img, blind)."""
+    g, ex = np.random.default_rng(4), []
+    for k, (r, mode) in enumerate(zip(latent_rows() * 2, ("full", "none", "subtask", "none", "full", "subtask"))):
+        ex.append(W.v2_example(prompter(), dict(r, text_emb=g.normal(0, 1, 768).astype(np.float32), has_text=k != 1), S_LAT, None, mode=mode))
+        ex[-1].update(neg_pick=k % 2 == 0, neg_seed=100 + k)
+    b = W.collate(ex)
+    d = clean_model(0.5, 0.5).video_draws(b, torch.Generator().manual_seed(2), dual=True)
+    assert set(zip(d["clean"].tolist(), d["blind"].tolist())) == {(False, False), (True, False), (True, True)}
+    assert len(set(b["has_clean"].tolist())) == 2 and not bool(b["action_valid"].all()) and len(set(b["attn"].sum(1).tolist())) > 2
+    return b
+
+
+def test_fast_experts():
+    """--fast-experts against the boolean mask, over all five per-row cases of the mask in one batch (clean_ok, act_keys, img,
+    blind, padding), for the action expert, its self-flow teacher, the value expert, its slow copy and the action negatives:
+      1. the rule: at every call, the pairs that the 8 extra numbers rule out are exactly the pairs the boolean mask forbids,
+         for every sample, query row and key (not only for the rows unmask() looks at);
+      2. every loss term, count and parameter gradient equals the mask's, float32 and bf16, plain, recomputed and compiled
+         (the value expert's layers as one function), with every sample or only some running the video tokens;
+      3. the check can fail: with RULE_OUT = 0 (nothing ruled out) the losses differ; so do they with any one case dropped;
+      4. the no-leak tests of the mask pass with the flag on; PyTorch takes the call with FlashAttention as its only choice."""
+    import fast_lm as FL
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    b, terms = expert_batch(), ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum")
+    real, seen, spoil = FL.unmask, [], [None]
+
+    def checked(mask, groups):
+        q, k = real(mask, groups)
+        assert torch.equal(torch.einsum("tc,bsc->bts", q.float(), k.float()) > 0, ~mask[:, 0]), groups      # 1
+        assert (q.sum(1) == 1).all() and mask[:, 0].any(-1).all()                    # every row has something to read
+        seen.append((tuple(groups), len({m.numpy().tobytes() for m in mask[:, 0]})))
+        return q, (k if spoil[0] is None else spoil[0](k, groups, mask))
+
+    def go(fast, how="plain", uniform=True, bf16=False, model=lambda: clean_model(0.5, 0.5), negatives=0.5):
+        m = model()
+        m.uniform_video = uniform
+        tr, teacher = W.Trainer(m, dict(S_LAT, action_negatives=negatives), quality_start=0), V.EmaTeacher(m)
+        if fast:
+            assert V.fast_experts(m, teacher, tr.ema) == 4      # the two experts and their two copies
+        if how == "compiled":
+            FL.turn_on_compile(stack=True)
+        if how != "plain":
+            m.train()
+            V.enable_checkpointing(m)
+            m.expert.checkpoint = True
+        with torch.autocast("cpu", torch.bfloat16, enabled=bf16):
+            o = tr.robot_loss(dict(b, **V.host_parts(b)), torch.Generator().manual_seed(1), 5,
+                              video_gen=torch.Generator().manual_seed(2), teacher=teacher, vit_text=True)
+        sum(o[k] for k in terms).backward()
+        return V.numbers(o), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}
+
+    def gap(x, y):
+        (o0, g0), (o1, g1) = x, y
+        assert set(o0) == set(o1) and set(g0) == set(g1)
+        rel = {k: float((np.abs(p - q) / np.maximum(np.abs(p), 1e-3)).max()) for k, p, q in
+               ((k, *(np.atleast_1d(np.asarray(o[k], np.float64)) for o in (o0, o1))) for k in o0 if k != "h_state")}
+        return (max(rel[k] for k in terms), max(float((g1[k] - g0[k]).abs().max() / g0[k].abs().max().clamp(min=1e-12)) for k in g0),
+                max(rel.values()))            # the losses, the gradients, and every number of the log (some are small differences of large ones)
+
+    out, FL.unmask = {}, checked
+    try:
+        for bf16 in (False, True):
+            for uniform in (True, False):
+                want = go(0, uniform=uniform, bf16=bf16)
+                assert not seen and all(want[0][k] for k in terms) and want[0]["neg_n"] > 0
+                value = [k for k in want[1] if k.startswith("v2.value.")]
+                assert value and any(k.startswith("expert.") for k in want[1]) and any(k.startswith("video.") for k in want[1])
+                for how in ("plain", "recomputed", "compiled"):
+                    if how == "compiled":        # against the mask in the same compiled layers
+                        want = go(0, how, uniform, bf16)
+                        FL.COMPILED.clear()
+                    seen.clear()
+                    got = gap(want, go(1, how, uniform, bf16))
+                    kinds = {len(g) for g, _ in seen}
+                    assert 4 in kinds and 3 in kinds and max(n for _, n in seen) >= 4, seen      # the four groups of the action expert
+                    if how == "compiled":
+                        assert FL.expert_stack in FL.COMPILED and FL.expert_layer in FL.COMPILED
+                    FL.COMPILED.clear()
+                    seen.clear()
+                    out[f"{'bf16' if bf16 else 'fp32'}, {how}, {'all' if uniform else 'some'} with video"] = got
+        tol = lambda k: (1e-6, 1e-5, 1e-3) if k.startswith("fp32") else (1e-3, 2e-2, 2e-2)      # 2
+        bad = {k: v for k, v in out.items() if any(x > t for x, t in zip(v, tol(k)))}
+        assert not bad, bad
+        want, spoiled = go(0), {}                                                    # 3
+        L = lambda mask: mask.shape[3] - mask.shape[2]                               # the prefix's keys come first
+        def drop(group, part, n_groups):
+            def f(k, groups, mask):
+                k = k.clone()
+                if len(groups) == n_groups:
+                    k[:, slice(0, L(mask)) if part == "prefix" else slice(L(mask), None), group] = False
+                return k
+            return f
+        cases = dict(everything=lambda k, g, m: torch.zeros_like(k), padding=drop(0, "prefix", 4), act_keys_and_clean_ok=drop(0, "own", 4),
+                     copy_apart=drop(1, "own", 4), img=drop(2, "prefix", 4), clean_frame_apart=drop(2, "own", 4), blind=drop(3, "prefix", 4),
+                     v_alone=drop(0, "own", 3))
+        for name, f in cases.items():
+            spoil[0] = f
+            spoiled[name] = max(gap(want, go(1)))
+        spoil[0] = None
+        assert min(spoiled.values()) > 1e-3, spoiled
+        plain, FL.unmask = V.build, real                                             # 4
+        V.build = lambda *x, **k: (lambda m: (V.fast_experts(m), m)[1])(plain(*x, **k))
+        try:
+            for f in (test_action_latent_mask, test_clean_action_mask, test_pad_mask_attention):
+                f()
+        finally:
+            V.build = plain
+        far, flash = FL.check_unmask("cpu")                                          # train.py's own check at the start
+        assert far < 1e-5 and flash is None
+        FL.RULE_OUT = 1.0                                                            # a rule too weak to rule anything out
+        try:
+            FL.check_unmask("cpu")
+            raise AssertionError("the start-up check passed a rule that rules nothing out")
+        except RuntimeError as e:
+            assert "changes the attention's output" in str(e)
+        finally:
+            FL.RULE_OUT = 4096.0
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            q, k, v = torch.randn(2, 4, 3, 16), torch.randn(2, 2, 5, 16), torch.randn(2, 2, 5, 16)
+            mask = torch.rand(2, 1, 3, 5) > 0.4
+            mask[..., 0] = True
+            y = FL.attend(q, k, v, FL.unmask(mask, [1, 1, 1]), True)
+        assert torch.allclose(y, FL.attend(q, k, v, mask, True), atol=1e-6)
+    finally:
+        FL.unmask = real
+        FL.COMPILED.clear()
+    # train.py's flag: off by default, stage 2b only, free to change at a resume
+    import train as T
+    v2 = ["--stage", "2b", "--init", "none", "--recipe", "v2"]
+    x = T.parse_args(v2)
+    assert not x.fast_experts and T.parse_args(v2 + ["--fast-experts", "1"]).fast_experts
+    T.check_resume_args(T.parse_args(v2 + ["--fast-experts", "1"]), {k: v for k, v in vars(x).items() if k != "fast_experts"})
+    _refused(lambda: T.parse_args(["--stage", "2a", "--fast-experts", "1"]), "--fast-experts")
+    return dict({k: [float(f"{x:.2g}") for x in v] for k, v in out.items()}, dropped={k: float(f"{v:.2g}") for k, v in spoiled.items()})
 
 
 def test_source_losses():
@@ -6199,6 +6342,104 @@ def test_end_workers():
     return dict(workers=len(procs))
 
 
+def test_device_feed():
+    """--device-prefetch (batches.DeviceFeed). The feed: a plain next()'s batches in their order; the next fetch runs while the
+    caller works; one fetch at a time over all lines; idle() leaves nothing running; an error, or the end of the data, comes out
+    of the next next(); a new source drops what the old one had ahead; close() in the middle of a fetch waits for it, so the
+    loader's workers can end, and leaves no thread. train.py: with 0 and with 2 workers the losses, validation numbers and
+    weights of the run without it, bit for bit, over a stop and a resume; an error in the loop ends the run at once, without a hang."""
+    import threading
+    import time as clock
+    import train as T
+    from batches import DeviceFeed
+    from torch.utils.data import DataLoader
+    mine = lambda: [t for t in threading.enumerate() if t.name.startswith("device-feed")]
+    running, most, begun = [0], [0], []
+
+    def source(name, n=10 ** 6, wait=0.0):
+        k = iter(range(n))
+
+        def fetch():
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+            begun.append(name)
+            clock.sleep(wait)
+            try:
+                return [dict(x=torch.full((2,), next(k)), name=name)]
+            finally:
+                running[0] -= 1
+        return fetch
+    f = DeviceFeed("cpu")
+    f.line("a", source("a", wait=0.01), lambda bs: (bs, [dict(b, more=b["x"] + 0.5) for b in bs]))
+    f.line("b", source("b", n=2, wait=0.01))
+    for s in range(6):
+        cpu, gpu = f.next("a")
+        assert cpu[0]["x"].tolist() == [s, s] and gpu[0]["more"].tolist() == [s + 0.5] * 2 and "more" not in cpu[0]
+        if s in (1, 3):
+            assert f.next("b")[0][0]["x"].tolist() == [s // 2] * 2
+    f.idle()
+    assert running[0] == 0 and most[0] == 1 and begun.count("a") == 7 and begun.count("b") == 3 and len(mine()) == 1, begun
+    try:
+        f.next("b")
+        raise AssertionError("the end of the data was swallowed")
+    except StopIteration:
+        pass
+    f.line("a", source("a2"))
+    assert f.next("a")[0][0]["name"] == "a2"
+    def bad():
+        raise OSError("a store is gone")
+    f.line("c", bad)
+    for _ in range(2):
+        try:
+            f.next("c")
+            raise AssertionError("the error was swallowed")
+        except OSError:
+            pass
+    it = iter(DataLoader(_Numbers(), batch_size=2, num_workers=2, persistent_workers=True, prefetch_factor=2))
+    def slow():
+        clock.sleep(0.3)
+        return [dict(x=next(it))]
+    f.line("d", slow)
+    f.next("d")
+    t0, procs = clock.time(), list(it._workers)
+    f.close()
+    f.close()
+    closed = clock.time() - t0
+    assert closed < 5 and not mine(), closed                 # the fetch that ran (0.3 s), and the thread is gone
+    T.end_workers(it)                                       # torch waits up to 5 s for each worker, with or without a feed
+    assert not any(p.is_alive() for p in procs)
+    try:
+        f.next("a")
+        raise AssertionError("a closed feed gave a batch")
+    except RuntimeError:
+        pass
+    # train.py
+    smoke_data.make_v2_root(DATA)
+    base, runs = ["--steps", "6", "--val-every", "3", "--text-ratio", "0.5", "--cooldown-frac", "0.34"], {}
+    for workers in (0, 2):
+        for on in (0, 1):
+            rid = f"feed-{workers}-{on}"
+            shutil.rmtree(OUT / rid, ignore_errors=True)
+            more = base + ["--workers", str(workers), "--device-prefetch", str(on)]
+            if on and not workers:
+                _v2_loader_run(more + ["--stop-at", "3"], rid)
+            _v2_loader_run(more, rid)
+            runs[workers, on] = metrics(OUT / "run-page", rid), torch.load(OUT / rid / "final.pt", weights_only=False)["model"]
+        (m0, w0), (m1, w1) = runs[workers, 0], runs[workers, 1]
+        assert m0 == m1 and w0.keys() == w1.keys() and all(torch.equal(w0[k], w1[k]) for k in w0), workers
+    env = {**ENV, "OPI_TEST_BAD_STEPS": "2,3"}
+    t0 = clock.time()
+    p = subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "40", "--val-every", "0",
+                        "--workers", "2", "--device-prefetch", "1", "--max-bad-steps", "2", "--run-id", "feed-bad"], cwd=V.REPO, env=env, capture_output=True,
+                       text=True, timeout=600)
+    assert p.returncode != 0 and "2 steps in a row without a finite gradient" in p.stderr + p.stdout, p.stderr[-2000:]
+    off = T.parse_args(["--stage", "2b", "--init", "none", "--recipe", "v2"])
+    names = ("device_prefetch", "prefetch_fsdp", "fused_adamw", "sort_buckets", "fast_experts")
+    assert not any(getattr(off, n) for n in names)
+    T.check_resume_args(off, {k: v for k, v in vars(off).items() if k not in names})          # a checkpoint from before the flags
+    return dict(weights=len(runs[0, 1][1]), last=runs[2, 1][0][max(runs[2, 1][0])], stopped_after_error_s=round(clock.time() - t0, 1))
+
+
 def test_new_warmup():
     """Run v2's 2b warms its new parts up over 300 steps, linearly to their full rate; v1's 2b does not, 2a keeps its 50."""
     import train as T
@@ -6472,7 +6713,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_device_feed, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
@@ -6487,7 +6728,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
-         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
+         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_fast_experts, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
          test_video_motion_weight, test_reason_split, test_bridge_v2_switches,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 

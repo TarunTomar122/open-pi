@@ -395,7 +395,7 @@ class ExpertLayer(nn.Module):
         k = rotate(self.k_norm(self.k(h).view(B, T, self.kv_heads, self.head_dim)).transpose(1, 2), cos, sin).to(dt)
         k = torch.cat([k_lm.to(dt), k], dim=2)
         v = torch.cat([v_lm.to(dt), v], dim=2)
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, enable_gqa=self.heads != self.kv_heads)
+        a = FL.attend(q, k, v, mask, self.heads != self.kv_heads)
         x = x + self.o(a.transpose(1, 2).reshape(B, T, self.heads * self.head_dim))
         h = self.mlp_norm(x)
         if mod is not None:
@@ -414,6 +414,7 @@ class ActionExpert(nn.Module):
         self.norm = nn.RMSNorm(width, eps=1e-6)
         self.action_out = nn.Linear(width, act_dim)
         self.checkpoint = False     # recompute each layer in the backward pass (stage 3: 200 tokens, not 8)
+        self.fast = False           # train.py --fast-experts: the attention without a mask tensor (fast_lm.unmask)
         for m in self.modules():
             if isinstance(m, nn.Linear):
                 nn.init.normal_(m.weight, std=0.02)
@@ -497,6 +498,8 @@ class ActionExpert(nn.Module):
             if cp is not None:                                # blind samples: nor do the copy and the video
                 pre[:, :, A:] &= (img | ~cp["blind"][:, None])[:, None, None]
         mask = torch.cat([pre, own], dim=-1)
+        if self.fast:                        # the rows that read the same keys: actions, their copy, clean frame, the rest
+            mask = FL.unmask(mask, [n for n in (A, V0 - A, C, T - V0 - C) if n])
         keep, feats = (video or {}).get("keep", ()), {}
         stop = (video or {}).get("stop_after", len(self.layers))
         for i, (layer, (k, v)) in enumerate(zip(self.layers, ctx["kv"])):
@@ -1634,6 +1637,16 @@ def compile_layers(vla, dynamic=True):
     for m in mods:
         m.compile(dynamic=dynamic)
     return len(mods)
+
+
+def fast_experts(*mods):
+    """train.py --fast-experts: the action expert, the value expert and their copies (every ActionExpert and v2.ValueExpert in
+    mods) attend without a mask tensor, and the value expert runs its layers as one function. The same functions of the same
+    weights; nothing in a checkpoint changes. Returns how many it found."""
+    found = [m for x in mods if x is not None for m in x.modules() if isinstance(getattr(m, "fast", None), bool)]
+    for m in found:
+        m.fast = True
+    return len(found)
 
 
 def enable_checkpointing(vla, lm_skip=0):

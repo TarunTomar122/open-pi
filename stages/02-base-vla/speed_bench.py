@@ -29,10 +29,13 @@ Wan VAE's weights under --data-root.
   uv run stages/02-base-vla/speed_bench.py --part steps --tiny --dev cpu     # a check of this script on a laptop
 
 Parts:
-  balance    a simulation of the launch's draws: the slowest of 8 GPUs with consecutive slices and with --balance-ranks
+  balance    a simulation of the launch's draws: the slowest of 8 GPUs with consecutive slices, with --balance-ranks and with
+             --sort-buckets, and how much of the GPUs' padded tables holds tokens
   encoder    the Wan encoder: P8's path and --fuse-encoder in chunks of 8 and 32: ms, working memory, latent differences
   steps      encoder, forward and backward pass of one micro-batch of 32, each option on top of the last: ms, peak
              memory, and how far losses and gradients are from the first arm's (whose own second run is the yardstick)
+  experts    --fast-experts alone: the action expert's and the value expert's attention at the launch's shapes, forward and
+             backward, with the boolean mask and without a mask tensor: ms a layer, and how far they are apart
   attention  the LM's attention alone, padded (as it is) and as one packed list (FlashAttention's variable-length form,
              not built into the model): whether that is worth building
 Not in it: FSDP, the optimiser, the loader, and so --balance-ranks and the pinned batches. Those need the 8-GPU run.
@@ -84,27 +87,31 @@ class Clock:
 
 
 # ---------- the shares of a step (no GPU) ----------
-def launch_draws(rng, steps, batch=256):
+def launch_draws(rng, steps, batch=256, lengths=False):
     """Made-up draw costs [steps, batch], in LM tokens, with the shares V2_PREFLIGHT.md and v2_frames.py give for the launch:
     wrist views on 57% of the draws before 15% dropout (two of them on 27%: the two-arm stores), reasoning on 25% (half full text, a quarter the subtask), the
-    encoder on 90%. A pair (a row and the one 0.8 s later) shares its source; the dropouts are each row's own."""
+    encoder on 90%. A pair (a row and the one 0.8 s later) shares its source; the dropouts are each row's own. lengths: (the
+    costs, each draw's LM tokens)."""
     import v2 as W
     C = W.DrawCosts
     pair = lambda p: np.repeat(rng.random((steps, batch // 2)) < p, 2, 1)
     own = lambda p: rng.random((steps, batch)) < p
     x = np.full((steps, batch), 256.0 + 40 + C.FAST)
     u = np.repeat(rng.random((steps, batch // 2)), 2, 1)
-    x += ((u < 0.57).astype(int) + (u < 0.27)) * own(0.85) * (256 + C.PICTURE)
-    x += np.minimum(np.repeat(rng.integers(0, 12, (steps, batch // 2)), 2, 1), 5) * C.PAST_KEPT * (16 + C.PAST)
+    wrist = ((u < 0.57).astype(int) + (u < 0.27)) * own(0.85)
+    past = np.minimum(np.repeat(rng.integers(0, 12, (steps, batch // 2)), 2, 1), 5) * C.PAST_KEPT
+    n = x + wrist * 256 + past * 16
+    x += wrist * (256 + C.PICTURE)
+    x += past * (16 + C.PAST)
     x += pair(0.9) * 3 * C.ENCODED
     mode = rng.random((steps, batch))
-    x += pair(0.25) * np.where(mode < 0.5, rng.normal(380, 70, (steps, batch)).clip(120, 560), np.where(mode < 0.75, 14, 0))
-    return x
+    text = pair(0.25) * np.where(mode < 0.5, rng.normal(380, 70, (steps, batch)).clip(120, 560), np.where(mode < 0.75, 14, 0))
+    return (x + text, n + text) if lengths else x + text
 
 
 def balance(a):
     import v2 as W
-    from batches import even_shares
+    from batches import SortBuckets, even_shares
     rng = np.random.default_rng(0)
     c = launch_draws(rng, 400)
     noise = rng.normal(0, 25, c.shape)              # what the estimate does not know: the prompt's and the codes' lengths
@@ -113,6 +120,25 @@ def balance(a):
     after = np.array([max(x[p].sum() for p in even_shares(est, 8, 2)) for est, x in zip(c, real)])
     say("balance", slowest_over_mean=[round(float((x / mean).mean()), 3) for x in (before, after)], tokens_per_gpu=round(float(mean.mean())),
         saved_ms=round(0.06 * float((before - after).mean())), note="0.06 ms an LM token, forward and backward, on an H100")
+    # --sort-buckets, on the same draws: real costs and lengths, cut by what the estimate knows
+    c, n = launch_draws(np.random.default_rng(0), 400, lengths=True)
+    known = {}
+    cost = type("Known", (), dict(both=lambda self, draws: (known["c"], known["n"])))()
+    s = SortBuckets(iter(()), 256, 0, 8, cost, balance=True)
+    rows, took, out = [], 0.0, {k: [] for k in ("slices", "balance-ranks", "sort-buckets")}
+    for k in range(len(c)):
+        known.update(c=c[k], n=n[k])
+        t = time.perf_counter()
+        cut, *_ = s.shares([(j, j) for j in range(256)])
+        took += time.perf_counter() - t
+        rows += [len(p) for p in cut]
+        for name, parts in (("slices", np.arange(256).reshape(8, 32)), ("balance-ranks", even_shares(c[k], 8, 2)), ("sort-buckets", cut)):
+            out[name].append([s.load(p, real[k], n[k] + noise[k]) for p in parts])
+    for name, x in out.items():
+        x = np.array(x)                          # [steps, GPUs, (cost, slots, tokens)]
+        say("balance", shares=name, tokens_fill=round(float(x[:, :, 2].sum() / x[:, :, 1].sum()), 3), slowest_over_mean=round(float((x[:, :, 0].max(1) / x[:, :, 0].mean(1)).mean()), 3),
+            slowest_cost_ms=round(0.06 * float(x[:, :, 0].max(1).mean())), rows=[min(rows), max(rows)] if name == "sort-buckets" else 32)
+    say("balance", cut_ms_of_cpu=round(1000 * took / len(c), 1))
 
 
 # ---------- the encoder ----------
@@ -296,7 +322,33 @@ def attention(a):
         say("attention", relative_difference=[float((x - y).norm() / y.norm()) for x, y in zip(got["packed"], got["padded"])])
 
 
-PARTS = dict(balance=balance, encoder=encoder, steps=steps, attention=attention)
+# ---------- the experts' attention: with and without a mask tensor ----------
+def experts(a):
+    import fast_lm as FL
+    far, flash = FL.check_unmask(a.dev)
+    say("experts", check=dict(difference=far, flash_attention_takes_it=flash))
+    clock, dt, g = Clock(a.dev), torch.bfloat16 if a.dev == "cuda" else torch.float32, torch.Generator().manual_seed(0)
+    B, L = (4, 200) if a.tiny else (32, 933)
+    for name, groups, heads, kv in (("action expert, video rows", [8, 8, 64, 128], 16, 8), ("value expert", [1, 8, 1], 16, 8)):
+        n = sum(groups)
+        length = torch.randint(L // 3, L + 1, (B,), generator=g)
+        allowed = torch.cat([(torch.arange(L)[None] < length[:, None])[:, None].expand(B, len(groups), L), torch.ones(B, len(groups), n, dtype=torch.bool)], -1).clone()
+        allowed[:, 0, L + groups[0]:] = False                       # the first rows read themselves only
+        mask = torch.repeat_interleave(allowed, torch.tensor(groups), 1)[:, None].to(a.dev)
+        xs = [torch.randn(B, h, t, 128, generator=g).to(a.dev, dt) for h, t in ((heads, n), (kv, L + n), (kv, L + n))]
+        w, got = torch.randn(B, heads, n, 128, generator=g).to(a.dev, dt), {}
+        for how, rule in (("boolean mask", mask), ("no mask tensor", FL.unmask(mask, groups))):
+            def go():
+                q = [x.detach().requires_grad_() for x in xs]
+                y = FL.attend(*q, rule, True)
+                (y * w).sum().backward()
+                got[how] = [y.detach().float(), *(x.grad.float() for x in q)]
+            go()
+            say("experts", what=name, how=how, ms_a_layer=clock.ms(go, 30))
+        say("experts", what=name, relative_difference=[float((x - y).norm() / y.norm()) for x, y in zip(*list(got.values())[::-1])])
+
+
+PARTS = dict(balance=balance, encoder=encoder, steps=steps, experts=experts, attention=attention)
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])

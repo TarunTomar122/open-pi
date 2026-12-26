@@ -171,7 +171,7 @@ import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 import multigpu as MG  # noqa: E402
-from batches import (ImageAug, Numbered, RankBalance, RankSlice, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
+from batches import (DeviceFeed, ImageAug, Numbered, RankBalance, RankSlice, ResumableWeighted, RobotSamples, SortBuckets, TextSamples, collate,  # noqa: E402
                      make_prompter, regroup_by_length, require_text_table, robot_example, to_device)
 from common import Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights, pool_sets  # noqa: E402
@@ -572,6 +572,25 @@ def check_balance(sampler, cost, batch, dist, steps=8) -> str:
             f"{before:.3f}x as consecutive slices ({ms:.1f} ms of CPU a step)")
 
 
+def check_buckets(sampler, buckets, dist, steps=8) -> str:
+    """--sort-buckets at the start of a stream: check_balance's check (every GPU must cut the same shares), and the log line: how
+    even the first steps' shares are, and how much of the GPUs' padded tables they fill, with and without the flag."""
+    it, t0 = iter(sampler), time.perf_counter()
+    cut = [buckets.shares([next(it) for _ in range(buckets.per_step)]) for _ in range(steps)]
+    ms = 1000 * (time.perf_counter() - t0) / steps
+    if len(set(dist.gather(zlib.crc32(json.dumps([c[0] for c in cut]).encode())))) > 1:
+        raise SystemExit("--sort-buckets: the GPUs' processes cut different shares from the same draws")
+    said, rows = [], [len(p) for shares, *_ in cut for p in shares]
+    for parts in (lambda c: c[0], lambda c: buckets.homes(c[2])):
+        per = np.array([[buckets.load(p, c[2], c[3]) for p in parts(c)] for c in cut])       # [steps, GPUs, 3]
+        said.append((np.mean(per[:, :, 0].max(1) / per[:, :, 0].mean(1)), per[:, :, 2].sum() / per[:, :, 1].sum(),
+                     per[:, :, 0].max(1).mean()))
+    (slow, full, top), (slow0, full0, top0) = said
+    return (f"shares sorted by length: tokens fill {full:.0%} of the GPUs' tables over the next {steps} steps, {full0:.0%} without; the "
+            f"slowest GPU's estimated cost {slow:.3f}x the mean ({slow0:.3f}x without) and {top / top0:.3f}x of what it is without; "
+            f"{min(rows)} to {max(rows)} rows a GPU ({ms:.1f} ms of CPU a step)")
+
+
 def end_workers(it):
     """Stop the worker processes of a DataLoader iterator now, and not whenever its last reference goes: they hold their
     copies of the mix and of open files. Nothing to do without workers."""
@@ -920,9 +939,14 @@ def parse_args(argv=None):
                     "layers as compiled functions (fast_lm.py; the start takes a minute or two longer); default: with --pack on a GPU")
     ap.add_argument("--fuse-vision", type=int, default=0, choices=[0, 1], help="1: with --fuse, SigLIP's layers compiled as "
                     "well (1.3%% of a step; the same numbers up to bf16 rounding)")
+    ap.add_argument("--fast-experts", type=int, default=0, choices=[0, 1], help="1: the action and value experts attend without a "
+                    "mask tensor, so that FlashAttention takes the call, and with --fuse the value expert's layers are one compiled "
+                    "function (fast_lm.unmask, V2.md section 6d). The same function: every token reads the same keys; bf16 rounding differs")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
+    ap.add_argument("--device-prefetch", type=int, default=0, choices=[0, 1], help="1: a thread fetches the next step's batches and "
+                    "copies them to the GPU while a step runs (batches.DeviceFeed; the same batches, bit for bit)")
     ap.add_argument("--log-every", type=int, default=25)
     ap.add_argument("--source-losses", type=int, default=0,
                     help="2b with v2 parts: every n steps, print and log the training losses of each robot source (flow, fast, vit, "
@@ -1156,6 +1180,15 @@ def parse_args(argv=None):
     mg.add_argument("--balance-ranks", type=int, default=0, choices=[0, 1],
                     help="1 (a v2 loader): each step's draws are shared out by their estimated cost, so that the GPUs finish together "
                          "(batches.RankBalance, V2.md section 6c); 0: consecutive slices. The step's samples are the same")
+    mg.add_argument("--sort-buckets", type=int, default=0, choices=[0, 1],
+                    help="1 (a v2 loader, one micro-batch a GPU): each step's draws are shared out by length, so that a GPU pads less, "
+                         "with as many rows a GPU as make the shares cost the same (batches.SortBuckets, V2.md section 6d). The step's "
+                         "samples, their weights, their action negatives and outcome weights are those of the same command without it")
+    mg.add_argument("--prefetch-fsdp", type=int, default=0, choices=[0, 1],
+                    help="1: the weights' gathers start ahead of the layers that need them: two units ahead in the forward pass, and "
+                         "all of them right after the optimiser step (multigpu.Shards; the same numbers bit for bit)")
+    mg.add_argument("--fused-adamw", action="store_true",
+                    help="AdamW in one kernel a group on several GPUs too, as on one GPU (the same update up to rounding)")
     mg.add_argument("--reshard-after-forward", action="store_true",
                     help="free each layer's gathered weights after its forward pass (less memory, one more gather)")
     mg.add_argument("--dist-timeout-min", type=float, default=180,
@@ -1318,6 +1351,18 @@ def parse_args(argv=None):
         if a.value and (a.batch // a.world) % 2:
             ap.error("with --value each GPU's share of the batch must be even (TD pairs stay on one GPU)")
         a.grad_diag_every = 0      # the vision-gradient check runs on one GPU only
+    if a.fast_experts and a.stage != "2b":
+        ap.error("--fast-experts belongs to stage 2b (2a has no expert)")
+    if a.sort_buckets:
+        if a.world < 2 or a.batch != a.micro_batch * a.world:
+            ap.error(f"--sort-buckets cuts a step into one micro-batch a GPU: it needs several GPUs and --micro-batch {a.batch // max(a.world, 1)} "
+                     f"(--batch {a.batch} over {a.world} GPUs), not {a.micro_batch}")
+        if a.stage != "2b" or a.recipe != "v2" and not a.v2_data:
+            ap.error("--sort-buckets needs a v2 loader (stage 2b, --recipe v2)")
+        if a.overfit:
+            ap.error("--sort-buckets does not go with --overfit")
+    if a.prefetch_fsdp and a.world < 2:
+        ap.error("--prefetch-fsdp belongs to several GPUs (--gpus)")
     return a
 
 
@@ -1758,7 +1803,8 @@ def train(a, dist):
             import v2 as W
             v2t = W.Trainer(vla, v2s, seed=a.seed + rs, quality_start=a.quality_start, ema_decay=a.value_ema,
                             gather=dist.gather)
-        shards = MG.Shards(vla, teacher, v2t.ema if v2t is not None else None, dist, precision, a.reshard_after_forward)
+        shards = MG.Shards(vla, teacher, v2t.ema if v2t is not None else None, dist, precision, a.reshard_after_forward,
+                           prefetch=bool(a.prefetch_fsdp))
         if not resume:
             shards.load_full(vla, full.state_dict() if full is not None else None)
             if teacher is not None:
@@ -1783,7 +1829,7 @@ def train(a, dist):
             for p in ps:
                 p.requires_grad_(True)
         table[0].requires_grad_(False)
-        opt = MG.optimizer(groups, decay, a.weight_decay)
+        opt = MG.optimizer(groups, decay, a.weight_decay, fused=a.fused_adamw)
     else:
         opt = torch.optim.AdamW(MG.optimizer_groups(groups, decay, a.weight_decay), betas=(0.9, 0.95),
                                 weight_decay=0.0, **({"fused": True} if device == "cuda" else {}))
@@ -1859,9 +1905,16 @@ def train(a, dist):
     if a.pack and (a.fuse if a.fuse is not None else device == "cuda"):
         import fast_lm
         eyes = bool(a.fuse_vision) and fast_lm.attach_vision(vla.vision)
-        fast_lm.turn_on_compile(vision=eyes)
+        fast_lm.turn_on_compile(vision=eyes, stack=bool(a.fast_experts))
         print(f"compiled: the LM's layer{', ' if eyes else ' and '}the experts' layer{' and SigLIP' + chr(39) + 's layer' if eyes else ''} "
-              "(fast_lm.py)", flush=True)
+              "(fast_lm.py)" + ("; the value expert's layers as one function" if a.fast_experts else ""), flush=True)
+    if a.fast_experts:
+        far, flash = V.FL.check_unmask(device)
+        n = V.fast_experts(vla, teacher, v2t.ema if v2t is not None else None)
+        print(f"fast experts: {n} experts and copies attend without a mask tensor (--fast-experts; {far:.1g} off the masked call on random numbers"
+              + ("" if flash is None else ", FlashAttention takes it" if flash else "") + ")"
+              + ("\nWARNING --fast-experts: FlashAttention refuses the call on this GPU: the same numbers, but no time saved" if flash is False else ""),
+              flush=True)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.
@@ -1972,12 +2025,18 @@ def train(a, dist):
                 turn = src.turn_draws(a.turn_boost, a.turn_deg, a.seed) if a.turn_boost > 1 else None
                 sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch, turn=turn)
             mine = RankSlice(sampler, a.batch, dist.rank, dist.world)
-            if a.balance_ranks and dist.on:      # the same draws, TD pairs together; which GPU takes which differs
+            per = dict(batch_size=a.micro_batch, drop_last=True)
+            if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
+                mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(src, settings, a.seed, vla.n_image), src.partner,
+                                   balance=bool(a.balance_ranks))
+                print(check_buckets(sampler, mine, dist), flush=True)
+                per = {}
+            elif a.balance_ranks and dist.on:      # the same draws, TD pairs together; which GPU takes which differs
                 cost = W.DrawCosts(src, settings, a.seed, vla.n_image)
                 mine = RankBalance(sampler, a.batch, dist.rank, dist.world, cost)
                 print(check_balance(sampler, cost, a.batch, dist), flush=True)
-            return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch, sampler=mine,
-                                        collate_fn=W.collate, drop_last=True, num_workers=workers, worker_init_fn=stay_through_a_stop,
+            return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), **per, **{"sampler" if per else "batch_sampler": mine},
+                                        collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop,
                                         pin_memory=device == "cuda",
                                         **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {})))
 
@@ -2343,6 +2402,8 @@ def train(a, dist):
             save_checkpoint(out / "baseline.pt", dict(model=sd, step=at, args=vars(a), params=counts,
                                                       starts_from=starts_from))
         del sd
+        if feed is not None:
+            feed.idle()
         with shards.rank0() if shards else contextlib.nullcontext(True) as go:
             if go:
                 gr = G.run_gate(vla, prompter, it_root, device, amp, 0, 0, shuffled=True, batch=a.val_batch // 2 or 1)
@@ -2353,6 +2414,8 @@ def train(a, dist):
 
     def validate(at):
         """run_validation; on several GPUs on GPU 0 alone (multigpu.Shards.rank0)."""
+        if feed is not None:      # validation reads samples and starts processes in this one: not beside the feed's thread
+            feed.idle()
         if shards is None:
             return run_validation(at)
         with shards.rank0() as go:
@@ -2393,6 +2456,27 @@ def train(a, dist):
         prof.attach(vla, v2t, venc, teacher)
 
     # ---- training
+    feed = DeviceFeed(device) if a.device_prefetch else None
+
+    def on_the_way(bs, group=False):
+        """The feed's part of a step's work: (the batches for the counts and the log, the same ones for the GPU)."""
+        lost = sum(b.pop("substituted", 0) for b in bs)
+        if group:
+            bs = regroup_by_length(bs, a.text_micro_batch, prompter.pad_id)
+        gpu = [dict(b, **(V.host_parts(b) if a.pack else {})) for b in bs]
+        if lost:
+            bs[0]["substituted"] = lost
+        return bs, gpu
+
+    def feed_robot():
+        feed.line("robot", lambda it=robot_it: take(it, a.batch // dist.world // a.micro_batch), on_the_way)
+
+    if feed is not None:
+        if a.stage == "2b":
+            feed_robot()
+        feed.line("text", lambda: take(text_it, a.text_batch // dist.world // a.text_micro_batch),
+                  lambda bs: on_the_way(bs, group=not a.no_length_groups))
+        print("device prefetch: a thread fetches and copies the next step's batches while a step runs", flush=True)
     last_ckpt, t_log = time.time(), time.time()
     agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
     sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
@@ -2430,13 +2514,21 @@ def train(a, dist):
             losses_now = {}
             if a.stage == "2b":
                 if cool_at is not None and step >= cool_at and not cooling:
+                    if feed is not None:
+                        feed.drop("robot")
+                        feed.idle()                      # the text line's fetch: the new stream starts processes
                     end_workers(robot_it)                # the main mix's, before the cool-down's start
                     robot_it = None
                     gc.collect()
                     cooling, (_, robot_it) = True, cooldown_stream(step)
+                    if feed is not None:
+                        feed_robot()
                 t_wait = time.time()
                 with prof.span("data wait"):
-                    rb = take(robot_it, a.batch // dist.world // a.micro_batch)
+                    if feed is not None:
+                        rb, rb_gpu = feed.next("robot")
+                    else:
+                        rb, rb_gpu = take(robot_it, a.batch // dist.world // a.micro_batch), None
                 agg["wait"] += time.time() - t_wait
                 replaced += sum(b.pop("substituted", 0) for b in rb)
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
@@ -2456,11 +2548,16 @@ def train(a, dist):
                 if v2t is not None:
                     sums["instr_dropped"] += n_drop
                     v2t.balance_step(rb)      # the outcome weights: mean 1 over the whole step, on every GPU
-                for b in rb:
+                    if a.sort_buckets:
+                        rb = [v2t.ready(b) for b in rb]
+                for k_b, b in enumerate(rb):
                     n_fast_dropped = int(b["fast_dropped"].sum())
-                    if a.pack:      # what the step needs as numbers, taken before the batch leaves the CPU
-                        b = dict(b, **V.host_parts(b))
-                    b = to_device(b, device)
+                    if rb_gpu is not None:      # copied already; what the lines above added came later
+                        b = {**{k: v for k, v in b.items() if k == "neg_ready"}, **rb_gpu[k_b]}
+                    elif a.pack:      # what the step needs as numbers, taken before the batch leaves the CPU
+                        b = to_device(dict(b, **V.host_parts(b)), device)
+                    else:
+                        b = to_device(b, device)
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if v2t is not None and a.source_losses:
@@ -2544,10 +2641,13 @@ def train(a, dist):
             if text_step:
                 t_wait = time.time()
                 with prof.span("data wait"):
-                    tb = take(text_it, a.text_batch // dist.world // a.text_micro_batch)
+                    if feed is not None:
+                        tb, tb_gpu = feed.next("text")
+                    else:
+                        tb, tb_gpu = take(text_it, a.text_batch // dist.world // a.text_micro_batch), None
                 agg["wait"] += time.time() - t_wait
                 replaced += sum(b.pop("substituted", 0) for b in tb)
-                if not a.no_length_groups:
+                if not a.no_length_groups and tb_gpu is None:
                     tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
                 n_text = count(tb, "text_tgt", lambda t: t >= 0)
                 if dist.on:
@@ -2555,10 +2655,13 @@ def train(a, dist):
                     tok0 = sums["text_ok"]
                 t_sum = 0.0
                 prof.phase = "image-text: "
-                for b in tb:
-                    if a.pack:
-                        b = dict(b, **V.host_parts(b))
-                    b = to_device(b, device)
+                for k_b, b in enumerate(tb):
+                    if tb_gpu is not None:
+                        b = tb_gpu[k_b]
+                    elif a.pack:
+                        b = to_device(dict(b, **V.host_parts(b)), device)
+                    else:
+                        b = to_device(b, device)
                     with amp:
                         o = vla.text_loss(b, train_vision=vision_on)
                         loss = a.text_weight * o["text_sum"] / max(n_text, 1)
@@ -2615,7 +2718,7 @@ def train(a, dist):
             else:
                 opt.step()
             if shards is not None:
-                shards.reshard()
+                shards.reshard(ahead=step + 1 < a.steps)
             if teacher is not None and not bad:      # an EMA with a warm-up, so the teacher follows a short run too
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
             if v2t is not None and not bad:
@@ -2801,6 +2904,10 @@ def train(a, dist):
         status = "failed"
         raise
     finally:
+        if feed is not None:      # first the thread, then the loaders it reads from
+            feed.close()
+            for it in (robot_it, text_it):
+                end_workers(it)
         if status == "failed" or not stop["why"]:
             log.close(status, message="stopped by an error; see the job log" if status == "failed" else None)
 

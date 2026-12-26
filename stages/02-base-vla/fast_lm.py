@@ -117,6 +117,72 @@ def mult_dtype(x):
     return torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
 
 
+# ---------- a mask without a mask (train.py --fast-experts) ----------
+RULE_OUT = 4096.0        # the two factors of the number that rules a key out: exact in bf16, and 4,096^2 / sqrt(128) = 1.5 million
+
+
+def unmask(mask, groups):
+    """The experts' boolean mask [B, 1, T, S] (True: may look) in a form that needs no mask, so that FlashAttention takes the
+    call: with a mask PyTorch leaves that kernel and writes every score to memory (223 MiB a layer at the launch's batch).
+
+    groups: the numbers of the query rows, in order, that read the same keys (the actions, their copy, the clean frame, the noisy
+    frames): the mask's rows are the same inside a group, so one row of each says it all, whatever the sample's case is (a
+    latent or none, padded steps, a blind sample, padding). Each query gets 8 more numbers, RULE_OUT at its group's place and 0
+    elsewhere; each key -RULE_OUT at the place of every group that must not read it and 0 elsewhere. A score is the product of
+    the two, so an allowed one gains exactly 0 and a ruled-out one -4,096^2: after the softmax its weight is e^-1,480,000,
+    which is 0 in float32, not a small number. So its value and its gradients count exactly nothing, as under the mask.
+    Returns (query part [T, 8], key part [B, S, 8]), both boolean."""
+    if sum(groups) != mask.shape[2] or not 0 < len(groups) <= 8 or min(groups) < 1:
+        raise ValueError(f"query groups {groups} for {mask.shape[2]} rows")
+    first = [sum(groups[:i]) for i in range(len(groups))]
+    q = torch.zeros(mask.shape[2], 8, dtype=torch.bool)
+    for i, (at, n) in enumerate(zip(first, groups)):
+        q[at:at + n, i] = True
+    k = torch.stack([~mask[:, 0, at] for at in first] + [torch.zeros_like(mask[:, 0, 0])] * (8 - len(groups)), -1)
+    return (q.pin_memory() if mask.is_cuda else q).to(mask.device, non_blocking=True), k
+
+
+def attend(q, k, v, mask, gqa):
+    """The experts' attention, [B, heads, T or S, dim] each. mask: a tensor for the call as it always was, or unmask()'s pair."""
+    if torch.is_tensor(mask):
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=mask, enable_gqa=gqa)
+    dim, (qx, kx) = q.shape[-1], mask
+    more = lambda x, sign: x.to(q.dtype)[:, None] * (sign * RULE_OUT)
+    q = torch.cat([q, more(qx[None], 1.0).expand(q.shape[0], q.shape[1], -1, -1)], -1)
+    k = torch.cat([k, more(kx, -1.0).expand(-1, k.shape[1], -1, -1)], -1)
+    return F.scaled_dot_product_attention(q, k, F.pad(v, (0, 8)), scale=dim ** -0.5, enable_gqa=gqa)[..., :dim]
+
+
+@torch.no_grad()
+def check_unmask(device):
+    """unmask() and attend() on this machine's own kernels, at the launch's shapes, before a run relies on them (a second; it
+    draws from its own generator). What a group may not read must count exactly nothing: replaced by numbers a hundred times
+    as large, the output stays the same bit for bit. And the output is the boolean mask's up to rounding. Raises if not.
+    Returns (the largest difference from the mask's output, whether FlashAttention takes the call: None without a GPU)."""
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    g, dev, groups, S = torch.Generator().manual_seed(0), torch.device(device), [8, 8, 64, 128], 900
+    dt, n = torch.bfloat16 if dev.type == "cuda" else torch.float32, sum(groups)
+    q, k, v = (torch.randn(4, h, t, 128, generator=g).to(dev, dt) for h, t in ((16, n), (8, S + n), (8, S + n)))
+    allowed = torch.rand(4, len(groups), S + n, generator=g) < 0.6
+    allowed[:, :, :300], allowed[:, :, 700:800] = True, False          # what every group reads, and what none does (a whole block of it)
+    mask = torch.repeat_interleave(allowed, torch.tensor(groups), 1)[:, None].to(dev)
+    rule = unmask(mask, groups)
+    y, none = attend(q, k, v, rule, True), ~allowed.any(1)[:, None, :, None].to(dev)
+    if not torch.equal(y, attend(q, torch.where(none, 100 * k.flip(2), k), torch.where(none, 100 * v.flip(2), v), rule, True)):
+        raise RuntimeError("--fast-experts: on this machine a key that no token may read changes the attention's output")
+    far = float((y.float() - attend(q.float(), k.float(), v.float(), mask, True)).abs().max())
+    if not far < (0.05 if dt == torch.bfloat16 else 1e-4):
+        raise RuntimeError(f"--fast-experts: on this machine the attention without a mask tensor is {far:.3g} off the one with it")
+    if dev.type != "cuda":
+        return far, None
+    try:
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            attend(q, k, v, rule, True)
+        return far, True
+    except RuntimeError:
+        return far, False
+
+
 COMPILED = {}
 
 
@@ -145,14 +211,14 @@ def call(f, args, shape, sizes, recompute=False):
     return COMPILED[f][key](*args)
 
 
-def turn_on_compile(vision=False):
-    """Compile the two layer functions (vision: and SigLIP's), each at its first use (about a minute in all; torch keeps the result in
+def turn_on_compile(vision=False, stack=False):
+    """Compile the two layer functions (vision: and SigLIP's; stack: and the value expert's layers as one), each at its first use (about a minute in all; torch keeps the result in
     TORCHINDUCTOR_CACHE_DIR, and a later start that finds it there takes seconds)."""
     cfg = torch._dynamo.config
     for name in ("recompile_limit", "cache_size_limit"):       # with and without gradients, each dtype, each part
         if hasattr(cfg, name):
             setattr(cfg, name, max(getattr(cfg, name), 64))
-    for f in (lm_layer, expert_layer) + ((vision_layer,) if vision else ()):
+    for f in (lm_layer, expert_layer) + ((vision_layer,) if vision else ()) + ((expert_stack,) if stack else ()):
         COMPILED.setdefault(f, {})
 
 
@@ -279,8 +345,7 @@ def expert_layer(x, k_lm, v_lm, cos, sin, mask, rope, mod, w, shape):
     dt = v.dtype
     q = rotate(norm(F.linear(h, wq).unflatten(-1, (heads, dim)), qn).transpose(1, 2), cos, sin).to(dt)
     k = rotate(norm(F.linear(h, wk).unflatten(-1, (kv_heads, dim)), kn).transpose(1, 2), cos, sin).to(dt)
-    a = F.scaled_dot_product_attention(q, torch.cat([k_lm.to(dt), k], 2), torch.cat([v_lm.to(dt), v], 2), attn_mask=mask,
-                                       enable_gqa=heads != kv_heads)
+    a = attend(q, torch.cat([k_lm.to(dt), k], 2), torch.cat([v_lm.to(dt), v], 2), mask, heads != kv_heads)
     x = x + F.linear(a.transpose(1, 2).flatten(2), wo)
     h = norm(x, n2)
     if mod is not None:
@@ -293,12 +358,33 @@ def expert_weights(m):
                                     m.read_v_norm, m.gate, m.up, m.down))
 
 
+def mask_sizes(mask):
+    return (mask, (0, 3)) if torch.is_tensor(mask) else (mask[1], (0, 1))
+
+
 def run_expert(m, x, k_lm, v_lm, cos, sin, mask, rope, mod, recompute=False):
     """m: a vla.ExpertLayer; mod: None, or VideoParts' (scales and shifts per segment, the layer's offsets, each row's
     segment, the first row they apply to)."""
     start = 0 if mod is None else mod[3]
-    sizes = [(x, 0), (k_lm, (0, 1)), (v_lm, (0, 1)), (cos, 0), (sin, 0), (mask, (0, 3)), (rope[0], (0, 1)), (rope[1], (0, 1))]
+    sizes = [(x, 0), (k_lm, (0, 1)), (v_lm, (0, 1)), (cos, 0), (sin, 0), mask_sizes(mask), (rope[0], (0, 1)), (rope[1], (0, 1))]
     if mod is not None:
         sizes += [(mod[0], 0), (mod[2], 0)]
     return call(expert_layer, (x, k_lm, v_lm, cos, sin, mask, tuple(rope), None if mod is None else mod[:3], expert_weights(m)),
                 (1e-6, m.heads, m.kv_heads, m.head_dim, start), sizes, recompute)
+
+
+def expert_stack(x, kv, cos, sin, mask, rope, ws, shape):
+    """Several expert layers in a row, layer i on the LM's keys and values kv[i] with the weights ws[i]: expert_layer again and
+    again, but one compiled function, so that Python starts it once and not once a layer (the value expert's layers are so
+    small that starting them took longer than computing them)."""
+    for (k_lm, v_lm), w in zip(kv, ws):
+        x = expert_layer(x, k_lm, v_lm, cos, sin, mask, rope, None, w, shape)
+    return x
+
+
+def run_stack(layers, x, kv, cos, sin, mask, rope):
+    """layers: vla.ExpertLayers of one shape, without an adaptive norm; kv: a (keys, values) pair of the LM for each."""
+    m, kv = layers[0], tuple((k, v) for k, v in kv)
+    sizes = [(x, 0), (cos, 0), (sin, 0), mask_sizes(mask), (rope[0], (0, 1)), (rope[1], (0, 1))] + [(t, (0, 1)) for p in kv for t in p]
+    return call(expert_stack, (x, kv, cos, sin, mask, tuple(rope), tuple(expert_weights(l) for l in layers)),
+                (1e-6, m.heads, m.kv_heads, m.head_dim, 0), sizes)

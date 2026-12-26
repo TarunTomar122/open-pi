@@ -32,6 +32,12 @@ Tests:
                  pass and from a resumed start; TD pairs stay on one GPU
   rank balance   --balance-ranks: the same draws in every step, shared out by cost, pairs together; resumable
   balanced run   train.py with it and the other options of V2.md, section 6c, on 2 processes
+  sort buckets   --sort-buckets: the same draws, by length, with each draw's home micro-batch; the cut is the best one
+  sorted grads   the summed losses and every gradient of a --sort-buckets step are --balance-ranks', fp32 and bf16, every loss on,
+                 each draw's noise fixed; negatives, outcome weights, TD links and advantages bit for bit
+  fused          --fused-adamw against foreach over shards, and across a resume
+  prefetch       --prefetch-fsdp and --device-prefetch: bit for bit the run without them, also over a stop and a resume
+  all flags      every lossless speed flag at once
   uniform video  every sample running the video tokens (as on several GPUs) leaves the action loss
                  unchanged and gives samples without latents no video weight
   gradients      2 processes against 1 on the same batch at the same noise: every gradient of the
@@ -192,6 +198,449 @@ def test_rank_balance():
         except ValueError:
             pass
     return dict(slowest_over_mean_before_after=out)
+
+
+class _Sizes:
+    """A stand-in for v2.DrawCosts: made-up costs and lengths by index."""
+
+    def __init__(self, size):
+        self.size = size
+
+    def both(self, draws):
+        return tuple(np.array([self.size[d[0]] + k for d in draws], np.float64) for k in (30.0, 0.0))
+
+    def __call__(self, draws):
+        return self.both(draws)[0]
+
+
+def test_sort_buckets():
+    """--sort-buckets (batches.SortBuckets), the sampler alone: every step holds exactly RankSlice's draws, a TD pair stays
+    together and in order, a GPU's rows lie under the cap; each draw's home is its place in the same command without the flag
+    (with and without --balance-ranks), and two pairs that would lie linked there stay linked; less padding and shares about
+    as even as --balance-ranks'; the cut is the best one (against every cut); a second pass and a resume give the same."""
+    import itertools
+    import v2 as W
+    from batches import RankBalance, RankSlice, SortBuckets, equal_runs
+    take = lambda it, n: [next(it) for _ in range(n)]
+    partner = lambda i: i + 1 if i % 3 else -1
+    steps, out = 6, {}
+    size = np.random.default_rng(1).choice([330.0, 590.0, 850.0], 6000, p=[0.45, 0.35, 0.2]) + np.arange(6000) % 90
+    cost = _Sizes(size)
+    make = lambda start: W.PairedNumbered(np.arange(6000), 3, partner, start)
+    for world, per, balance in ((2, 16, True), (4, 64, False), (8, 256, True), (8, 256, False)):
+        n = per // world
+        go = lambda start, k: [[next(it) for it in its] for its in [[iter(SortBuckets(make(start), per, r, world, cost, partner, balance)) for r in range(world)]]
+                               for _ in range(k)]
+        new = go(0, steps)
+        plain = [iter(RankBalance(make(0), per, r, world, cost) if balance else RankSlice(make(0), per, r, world)) for r in range(world)]
+        stats = []
+        for b in new:
+            home = [take(it, n) for it in plain]
+            assert sorted((k[:2] for part in b for k in part), key=lambda d: d[1]) == sorted(sum(home, []), key=lambda d: d[1])
+            for part in b:
+                assert len(part) % 2 == 0 and 0 < len(part) <= 2 * n
+                assert all(home[p][at] == (i, k) for i, k, p, at in part)                      # home: the run without the flag
+                for (i, k, p, at), (j, k2, p2, at2) in zip(part[::2], part[1::2]):
+                    assert k % 2 == 0 and (k2, p2, at2) == (k + 1, p, at + 1) and (partner(i) < 0 or j == partner(i)), part
+            fill = lambda ps: sum(size[d[0]] for p in ps for d in p) / sum(len(p) * max(size[d[0]] for d in p) for p in ps)
+            load = [cost(p).sum() + SortBuckets.GRID * len(p) * max(size[d[0]] for d in p) + SortBuckets.ROW * len(p) for p in b]
+            stats.append((fill(home), fill(b), max(load) / np.mean(load), min(map(len, b)), max(map(len, b))))
+        assert go(0, steps) == new and go(2 * per, steps - 2) == new[2:]
+        m = np.mean(stats, 0)
+        out[f"{world} GPUs, {per}{', balanced' if balance else ''}"] = [round(float(x), 3) for x in m[:3]] + [min(s[3] for s in stats), max(s[4] for s in stats)]
+        assert m[1] > m[0] and (world < 8 or m[1] > m[0] + 0.15 and m[2] < 1.05 and max(s[4] for s in stats) > min(s[3] for s in stats)), out
+    # the cut: no other one has a cheaper dearest run
+    g = np.random.default_rng(0)
+    for _ in range(40):
+        k, w = int(g.integers(4, 9)), int(g.integers(2, 5))
+        c, l, r = g.uniform(1, 9, k), np.sort(g.uniform(1, 9, k)), g.choice([2, 4], k)
+        run_cost = lambda i, j: np.inf if r[i:j].sum() > 12 else c[i:j].sum() + r[i:j].sum() * (0.35 * l[j - 1] + 2)
+        worst = lambda at: max(run_cost(i, j) for i, j in zip(at, at[1:]))
+        best = min(worst((0, *x, k)) for x in itertools.combinations(range(1, k), w - 1))
+        if not np.isfinite(best):
+            continue
+        at = equal_runs(c, l, r, w, 0.35, 2, 12)
+        assert len(at) == w + 1 and at[0] == 0 and at[-1] == k and abs(worst(at) - best) < 1e-9, (at, worst(at), best)
+    # pairs that follow each other in an episode, side by side at home: collate links them there, so they stay side by side
+    chain = [(10, 0), (11, 1), (12, 2), (13, 3), (40, 4), (41, 5), (50, 6), (51, 7)]
+    sb = SortBuckets(iter(chain), 8, 0, 2, _Sizes(np.arange(100.0)), lambda i: i + 1, balance=False)
+    (a, b), *_ = sb.shares(chain)
+    assert (a, b) == ([0, 1, 2, 3], [4, 5, 6, 7]), (a, b)
+    import train as T
+    v2 = ["--stage", "2b", "--init", "none", "--recipe", "v2", "--batch", "256", "--gpus", "8"]
+    assert T.parse_args(v2 + ["--micro-batch", "32", "--sort-buckets", "1"]).sort_buckets
+    for bad in (["--micro-batch", "16"], ["--micro-batch", "32", "--gpus", "1"], ["--micro-batch", "32", "--overfit", "16"]):
+        p = subprocess.run([sys.executable, str(HERE / "train.py"), *v2, *bad, "--sort-buckets", "1"], cwd=V.REPO, env=ENV, capture_output=True, text=True)
+        assert p.returncode == 2 and "--sort-buckets" in p.stderr, (bad, p.stderr[-500:])
+    return {"tokens per slot without, with; slowest over mean; rows": out}
+
+
+def _mixed_source():
+    """Every kind of v2 source at once, as test_v2.test_draw_costs builds it: Bridge with cached latents, stores with frames, with
+    and without wrist views, one and more robots, reasoning, sources without actions for the policy."""
+    import contextlib
+    import io
+    import test_v2 as T
+    import v2 as W
+    from unittest import mock
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from common import Paths
+    from latents import LatentCache
+    args = argparse.Namespace(data_root=str(DATA), video_all=1, reasoning=0, video_augment=1, wrist=1)
+    with mock.patch.dict(os.environ, {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **T.NO_FILTERS}), contextlib.redirect_stdout(io.StringIO()):
+        mix = F.build_mix("train", args, fast=T.source(fps=5).fast, augment=None, latents=LatentCache(paths=Paths(DATA)))
+    sets = dict(zip(mix.names, mix.sets))
+    texts = ["Pick up the red block.", "Put the cup on the plate."]
+    sets["droid+reason"] = F.ReasonView(sets["droid"], [r for k in range(5) for r in TF.reason_rows({k: 30}, 4, 2, texts[k % 2])])
+    mix = F.V2Mix(sets, {n: 1.0 for n in sets})
+    return W.Pruned(mix, np.arange(len(mix)))
+
+
+def worker_sorted():
+    """Run under torch.distributed.run with 2 processes (test_sorted_gradients starts it): one step of 32 draws, sharded with
+    FSDP2 as train.py does it, with every loss of the launch, shared out as --balance-ranks 1 and as --sort-buckets 1 do it, and a
+    third time dealt out otherwise, 16 rows a GPU, every other pair of each: with the same homes that is the same step, so what
+    differs is rounding (each GPU rounds its own gradient to bf16 before the sum over the GPUs). The noise, times and token draws are each draw's own."""
+    import copy
+    from itertools import islice
+    import multigpu as MG
+    import test_v2 as T
+    import v2 as W
+    import video_encoder as VE
+    from batches import RankBalance, SortBuckets
+    dist = MG.Dist().start("cpu", 10)
+    S = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1, action_latent=1, wrist=1))
+    S = dict(S, wrist_dropout=0.3, wrong_instruction=0.15, instruction_dropout=0.1, action_negatives=0.7, fail_policy="none",
+             value_fail_share=0.4, value_sim_fail_share=0.3)
+    src, p, per, seed = _mixed_source(), T.prompter(), 32, 12
+    data, cost = W.V2Samples(src, p, S, seed=seed), W.DrawCosts(src, S, seed, p.n_image)
+
+    def sample(key):
+        """The draw's sample, with an outcome and a domain of the draw's own: the made-up stores hold no failures."""
+        ex = data[key]
+        k = key[1]
+        if ex["v_has"] and not ex["v_neg"]:
+            ex.update(v_success=k // 2 % 3 > 0, v_orig_success=k // 2 % 3 > 0)
+        ex["v_domain"] = ("real", "sim", "soar_paired")[k // 2 % 5 % 3]
+        return ex
+    stream = lambda: W.PairedNumbered(np.arange(len(src)), seed, src.partner)
+    sorts = SortBuckets(stream(), per, dist.rank, dist.world, cost, src.partner, balance=True)
+    sorts.GRID, sorts.ROW = 2.0, 0.0          # a tiny model's rows are nearly alike in cost: this makes the shares as uneven as the launch's
+    n = per // dist.world
+    homes = [list(islice(iter(RankBalance(stream(), per, q, dist.world, cost)), n)) for q in range(dist.world)]
+    dealt = [(*k, q, at) for q, h in enumerate(homes) for at, k in enumerate(h) if (at // 2 + q) % 2 == dist.rank]
+    arms = dict(balanced=homes[dist.rank], sorted=next(iter(sorts)), dealt=dealt)
+    # a key's home changes nothing in its sample
+    for key in arms["sorted"]:
+        a, b = sample(key), sample(key[:2])
+        assert a.pop("home") == key[2:] and a.keys() == b.keys() and all(np.array_equal(a[k], b[k]) for k in a), key
+    terms = ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum")
+    enc = VE.VideoEncoder("tiny", "cpu")
+    ref = T.latent_model(s=S)
+    seen = {}
+
+    def arm(m, tr, teacher, sh, name, bf16):
+        keys = arms[name]
+        draws = [k[1] for k in keys]
+        gen = lambda what: [torch.Generator().manual_seed(1000 * d + what) for d in draws]
+        b = W.collate([sample(k) for k in keys])
+        tr.balance, tr.buffer = W.OutcomeBalance(0.4, 0.3), W.AdvantageBuffer()
+        tr.balance.counts.update(real=[3.0, 9.0], sim=[2.0, 11.0], soar_paired=[1.0, 7.0])
+        fn = dict(fast=(b["fast_tgt"] >= 0).sum(), reason=(b["reason_tgt"] >= 0).sum(), flow=b["action_mask"].float().sum(),
+                  value=b["v_has"].float().sum(), video=V.video_tokens(b))
+        cnt = dict(zip(fn, dist.sum(fn.values())))
+        tr.balance_step([b])
+        neg = W.negatives(b, *tr.neg_args())                 # over the rows of this micro-batch: without the flag the ones used
+        b = tr.ready(b)
+        used = b.get("neg_ready", neg)
+        negs = {draws[r]: x.numpy() for r, x in zip(used["idx"].tolist(), used["actions"])}
+        inside = {draws[r]: x.numpy() for r, x in zip(neg["idx"].tolist(), neg["actions"])}
+        link = {draws[r]: draws[j] for r, j in enumerate(b["v_next"].tolist()) if j >= 0}
+        b = W.encode_video(dict(b, **V.host_parts(b)), enc, (m.video.lat_mean, m.video.lat_std))
+        flow, vdraws = type(m).flow_terms, type(m).video_draws
+        noise = torch.stack([torch.randn(b["actions"].shape[1:], generator=g) for g in gen(1)])
+        tau = torch.cat([V.S1.sample_tau(1, g) for g in gen(2)])
+
+        def one_by_one(bb, _, dual=False, tau_t=None):
+            rows = [vdraws(m, V._rows(bb, torch.tensor([r])), g, dual) for r, g in enumerate(gen(3))]
+            return {**{k: torch.cat([x[k] for x in rows]) if torch.is_tensor(rows[0][k]) else rows[0][k] for k in rows[0]}, "host": True}
+        m.flow_terms = lambda *x, **k: flow(m, *x, **k, tau=tau, noise=noise)
+        m.video_draws = one_by_one
+        with torch.autocast("cpu", torch.bfloat16, enabled=bf16):
+            o = tr.robot_loss(b, torch.Generator(), 0, video_gen=torch.Generator(), teacher=teacher, vit_text=True)
+            div = dict(vit=cnt["flow"], selfflow=cnt["video"])
+            loss = sum(o[k] / max(div.get(k[:-4], cnt.get(k[:-4], 1)), 1) for k in terms)
+        loss.backward()
+        del m.flow_terms, m.video_draws
+        opt = MG.optimizer({"all": [q for q in m.parameters() if q.requires_grad]})
+        for grp in opt.param_groups:
+            grp["lr"] = 1.0
+        sh.finish_grads(opt)
+        grads = sh.full({k: q.grad for k, q in m.named_parameters() if q.grad is not None})
+        opt.zero_grad(set_to_none=True)
+        sh.reshard()
+        o = V.numbers(o)
+        names = [k for k in terms + ("neg_n", "neg_gap_sum", "value_n", "adv_sum", "fast_correct", "reason_correct") if k in o]
+        got = dist.gather((negs, inside, link, len(keys), dict(zip(names, dist.sum([float(o[k]) for k in names])))))
+        merge = lambda k: {d: x for g in got for d, x in g[k].items()}
+        assert dist.gather(tr.balance_scale) == [tr.balance_scale] * dist.world
+        return dict(grads=grads, negs=merge(0), inside=merge(1), link=merge(2), rows=[g[3] for g in got], loss=got[0][4], scale=tr.balance_scale,
+                    counts=copy.deepcopy(tr.balance.counts), buffer=copy.deepcopy(tr.buffer.data), neg_rows=int(dist.sum([int(b["v_neg"].sum())])[0]))
+
+    def off(x, y):
+        """The largest relative difference of a loss, of a weight's gradient, of the gradient as one vector. A key bias's true gradient
+        is 0 (worker_wrist): what is left is rounding, held to the largest gradient of all."""
+        gx, gy = x["grads"], y["grads"]
+        d = {k: float((gy[k] - gx[k]).abs().max()) for k in gx}
+        bias = {k for k in d if k.endswith("k_proj.bias")}
+        norm = lambda gs: float(torch.stack([g.double().pow(2).sum() for g in gs]).sum().sqrt())
+        return dict(loss=max((abs(x["loss"][k] - y["loss"][k]) / abs(x["loss"][k]), k) for k in terms),
+                    grad=max((d[k] / (float(gx[k].abs().max()) + 1e-12), k) for k in d if k not in bias),
+                    key_bias=max([d[k] for k in bias] or [0.0]) / max(float(g.abs().max()) for g in gx.values()),
+                    whole=norm([gy[k] - gx[k] for k in gx]) / norm(gx.values()))
+
+    res = {}
+    for precision in ("fp32", "bf16"):
+        m = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True, v2=S, video=V.video_settings(dict(video=True, action_latent=1)))
+        m.uniform_video, m.video.clean_p, m.video.blind_p = True, 0.5, 0.5
+        teacher = V.EmaTeacher(m)
+        tr = W.Trainer(m, S, quality_start=10, gather=dist.gather)
+        sh = MG.Shards(m, teacher, tr.ema, dist, precision)
+        sh.load_full(m, ref.state_dict() if dist.main else None)
+        MG.copy_module(teacher.expert, m.expert)
+        MG.copy_module(teacher.video, m.video)
+        MG.copy_module(tr.ema.value, m.v2.value)
+        m.train()
+        m.lm.word_table.requires_grad_(False)
+        got = {k: arm(m, tr, teacher, sh, k, precision == "bf16") for k in arms}
+        if dist.main:
+            a, s = got["balanced"], got["sorted"]
+            assert all(set(x["grads"]) == set(a["grads"]) for x in got.values())
+            same = lambda x, y: x.keys() == y.keys() and all(np.array_equal(x[k], y[k]) for k in x)
+            res[precision] = dict(
+                sorted=off(a, s), dealt=off(a, got["dealt"]), weights=len(a["grads"]),
+                parts=sorted({k.split(".")[0] for k in a["grads"]}), losses=s["loss"], rows={k: x["rows"] for k, x in got.items()},
+                negatives=len(a["negs"]), negatives_same=same(a["negs"], s["negs"]), negatives_inside_the_buckets_same=same(a["negs"], s["inside"]),
+                links=len(a["link"]), links_same=a["link"] == s["link"], scale_same=a["scale"] == s["scale"] != 1.0, counts_same=a["counts"] == s["counts"],
+                buffer_same=[k for k in a["buffer"]] == [k for k in s["buffer"]] and all(np.allclose(a["buffer"][k], s["buffer"][k], atol=1e-2 if precision == "bf16" else 1e-5)
+                                                                                     for k in a["buffer"]),
+                advantages=sum(map(len, a["buffer"].values())), wrong_instructions=(a["neg_rows"], s["neg_rows"]))
+    if dist.main:
+        print(json.dumps(res), flush=True)
+    dist.close()
+
+
+def _worker(name):
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)), "--worker", name]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+    return json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+
+
+def test_sorted_gradients():
+    """--sort-buckets 1 against --balance-ranks 1 on 2 processes, one step with every loss and each draw's noise fixed: the
+    GPUs hold different numbers of rows, and the summed losses and every weight's gradient are the same up to rounding, in
+    fp32 and in bf16 (where the size of rounding is measured: the same rows dealt out to the two GPUs in yet another way). Bit for bit the same: the perturbed-action
+    negatives with their partners, the outcome counts and their scale, the TD links, the advantages' order; drawing the partners inside
+    the sorted buckets would have changed them. The wrong-instruction negatives are each draw's own."""
+    smoke_data.make_v2_root(DATA)
+    r = _worker("sorted")
+    for precision, x in r.items():
+        assert x["rows"]["balanced"][0] == x["rows"]["balanced"][1] != x["rows"]["sorted"][0] and max(x["rows"]["sorted"]) >= 1.5 * min(x["rows"]["sorted"]) and sum(x["rows"]["sorted"]) == 32, x["rows"]
+        assert {"vision", "projector", "lm", "expert", "fast_head", "video", "v2", "vit_head"} & set(x["parts"]) >= {"vision", "lm", "expert", "video", "v2"}, x["parts"]
+        assert all(x["losses"][k] for k in ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum")), x["losses"]
+        assert x["negatives"] >= 4 and x["negatives_same"] and not x["negatives_inside_the_buckets_same"], x
+        assert x["links"] >= 3 and x["links_same"] and x["scale_same"] and x["counts_same"] and x["buffer_same"] and x["advantages"] > 3, x
+        assert x["wrong_instructions"][0] == x["wrong_instructions"][1] > 0, x["wrong_instructions"]
+    f, b = r["fp32"], r["bf16"]
+    assert f["sorted"]["loss"][0] < 1e-5 and f["sorted"]["grad"][0] < 1e-4 and max(f["sorted"]["key_bias"], f["sorted"]["whole"]) < 1e-5, f
+    for k in ("loss", "grad", "key_bias", "whole"):
+        x, floor = (np.atleast_1d(b[how][k])[0].astype(float) for how in ("sorted", "dealt"))
+        assert x < 3 * max(floor, 1e-4), (k, x, floor)
+    return {k: {n: x[n] for n in ("rows", "sorted", "dealt", "weights", "negatives", "links", "advantages", "wrong_instructions")} for k, x in r.items()}
+
+
+def worker_fused():
+    """Run under torch.distributed.run with 2 processes (test_fused_adamw starts it)."""
+    import copy
+    import multigpu as MG
+    from torch.distributed.fsdp import fully_shard
+    dist = MG.Dist().start("cpu", 5)
+    full = V.build(LM, "2b", weights="random", tiny=True, seed=0).state_dict()
+
+    def make(fused, seed=0):
+        sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True)
+        sh = MG.Shards(sk, None, None, dist, "fp32")
+        sh.load_full(sk, full if dist.main else None)
+        sk.lm.word_table.requires_grad_(False)
+        small = torch.nn.Linear(3, 1)               # one row over two processes: nothing of it on the second
+        torch.nn.init.ones_(small.weight), torch.nn.init.zeros_(small.bias)
+        fully_shard(small, mesh=sh.mesh)
+        ps = {n: p for n, p in sk.named_parameters() if p is not sk.lm.word_table} | {f"small.{n}": p for n, p in small.named_parameters()}
+        decay = {id(p) for p in ps.values() if p.dim() > 1}
+        opt = MG.optimizer({"lm": [p for n, p in ps.items() if n.startswith("lm.")], "new": [p for n, p in ps.items() if not n.startswith("lm.")]}, decay, 0.01, fused=fused)
+        for g in opt.param_groups:
+            g["lr"] = 1e-3
+        return sk, ps, opt
+
+    def steps(ps, opt, lo, hi):
+        for s in range(lo, hi):
+            for k, (n, p) in enumerate(ps.items()):
+                x = V.local(p)
+                g = torch.randn(x.shape, generator=torch.Generator().manual_seed(1000 * s + k + 500 * dist.rank * MG.is_sharded(p))) * 10.0 ** (k % 5 - 3)
+                p.grad = type(p.data).from_local(g, p.device_mesh, p.placements, run_check=False, shape=p.shape, stride=p.stride()) if MG.is_sharded(p) else g
+            opt.step()
+
+    def gap(a, b):
+        return max(float((V.local(a[n]).detach() - V.local(b[n]).detach()).abs().max()) if V.local(a[n]).numel() else 0.0 for n in a)
+
+    runs, saved = {}, {}
+    for fused in (False, True):
+        _, ps, opt = runs[fused] = make(fused)
+        assert all(bool(g["fused"]) == fused and bool(g["foreach"]) != fused for g in opt.param_groups)
+        steps(ps, opt, 0, 3)
+        saved[fused] = MG.local_tree(opt.state_dict()), {n: V.local(p).detach().clone() for n, p in ps.items()}
+        steps(ps, opt, 3, 5)
+    out = dict(five_steps=gap(runs[False][1], runs[True][1]), empty=sum(V.local(p).numel() == 0 for p in runs[True][1].values()),
+               moved=max(float((V.local(p) - saved[True][1][n]).abs().max()) for n, p in runs[True][1].items() if V.local(p).numel()))
+    for was, now in ((True, True), (False, False), (False, True), (True, False)):      # a resume, also with the flag changed
+        _, ps, opt = make(now)
+        MG.load_optimizer(opt, copy.deepcopy(saved[was][0]))        # on the CPU the state would be the saved tensors themselves
+        with torch.no_grad():
+            for n, p in ps.items():
+                V.local(p).copy_(saved[was][1][n])
+        assert all(bool(g["fused"]) == now and bool(g["foreach"]) != now for g in opt.param_groups)
+        steps(ps, opt, 3, 5)
+        out[f"resumed, {'fused' if was else 'foreach'} to {'fused' if now else 'foreach'}"] = gap(ps, runs[was][1])
+    every = dist.gather(out)
+    if dist.main:
+        print(json.dumps({k: sum(e[k] for e in every) if k == "empty" else max(e[k] for e in every) for k in out}), flush=True)
+    dist.close()
+
+
+def test_fused_adamw():
+    """--fused-adamw over FSDP2's shards on 2 processes, empty shards and a weight decay among them: five steps give the foreach
+    update up to rounding; a resume with the same kernel is bit for bit the run without the stop, one with the other
+    kernel is that up to rounding; weights that torch has no fused kernel for get the foreach update, with a note."""
+    import contextlib
+    import io
+    import multigpu as MG
+    r = _worker("fused")
+    assert r["five_steps"] < 2e-6 and r["moved"] > 1e-3 and r["empty"] > 0, r
+    assert r["resumed, fused to fused"] == r["resumed, foreach to foreach"] == 0.0, r
+    assert max(r["resumed, foreach to fused"], r["resumed, fused to foreach"]) < 2e-6, r
+    for bad in (torch.zeros(3, device="meta"), torch.zeros(3, dtype=torch.complex64)):      # a device and a dtype without one
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            opt = MG.optimizer({"a": [torch.nn.Parameter(torch.zeros(3)), torch.nn.Parameter(bad)]}, fused=True)
+        assert "--fused-adamw" in said.getvalue() and opt.param_groups[0]["foreach"] and not opt.param_groups[0]["fused"], said.getvalue()
+    opt.param_groups[0]["lr"] = 1e-3
+    for p in opt.param_groups[0]["params"]:
+        p.grad = torch.ones_like(p)
+    opt.step()                                                          # and the run goes on
+    assert all(bool((p != 0).all()) for p in opt.param_groups[0]["params"])
+    return r
+
+
+def worker_prefetch():
+    """Run under torch.distributed.run with 2 processes (test_prefetch starts it): what --prefetch-fsdp starts, and a unit that no
+    pass took."""
+    import contextlib
+    import io
+    import multigpu as MG
+    from unittest import mock
+    dist = MG.Dist().start("cpu", 5)
+    full = V.build(LM, "2b", weights="random", tiny=True, seed=0).state_dict()
+    sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True)
+    sh = MG.Shards(sk, None, None, dist, "fp32", prefetch=True)
+    sh.load_full(sk, full if dist.main else None)
+    groups = lambda m: m._get_fsdp_state()._fsdp_param_groups
+    pending = lambda: [m for m in sh.model_units if any(g._all_gather_result is not None for g in groups(m))]
+    chains = [[part, *layers] for part, layers in MG.parts_of(sk)]
+    ahead = [[len(m._get_fsdp_state()._states_to_forward_prefetch) for m in c] for c in chains]
+    sh.reshard(ahead=True)
+    assert sh.prefetch and len(pending()) == len(sh.model_units) and all(MG.is_sharded(p) for m in sh.model_units for p in m.parameters(recurse=False))
+    whole = sh.full(sk.state_dict())                        # a checkpoint while the gathers are on their way
+    ok = not dist.main or all(torch.equal(whole[k], full[k]) for k in full)
+    with torch.no_grad():                                    # an optimiser step whose gathers no pass took: the next ones hold the new weights
+        for p in sk.parameters():
+            V.local(p).add_(1.0)
+    sh.reshard(ahead=True)
+    with sh.rank0():                                         # as a validation: every unit whole, from the pending gathers
+        ok = ok and not pending() and all(torch.equal(p, full[k] + 1.0) for k, p in sk.named_parameters() if not MG.is_sharded(p)) if dist.main else ok
+        n = sum(not MG.is_sharded(p) for p in sk.parameters())
+    sh.reshard()
+    assert not pending() and not sh.early
+    said = io.StringIO()
+    with mock.patch.object(type(sh.units[0]), "set_modules_to_forward_prefetch", None), contextlib.redirect_stdout(said):
+        old = MG.Shards.prefetch_on(chains)
+    if dist.main:
+        print(json.dumps(dict(ok=ok, ahead=ahead, whole=n, all=len(list(sk.parameters())), without_the_calls=old, note=said.getvalue()[:60])), flush=True)
+    dist.close()
+
+
+def test_prefetch():
+    """--prefetch-fsdp and --device-prefetch: which gathers start early, that a checkpoint and a validation between them read
+    the right weights, that gathers no pass took are thrown away with the old weights, and that a torch without the calls runs
+    without them. Then train.py with the launch's step on 2 processes, data workers, a validation in the middle and the cool-down's
+    change of loader: both flags on give the run without them bit for bit (weights, Adam's moments, EMAs, random streams), and so
+    does a stop with a resume."""
+    import compare_ckpts as CC
+    import test_v2 as T
+    r = _worker("prefetch")
+    assert r["ok"] and r["whole"] == r["all"] and r["without_the_calls"] is False and "--prefetch-fsdp" in r["note"], r
+    assert all(c == [min(2, len(c) - 1 - k) for k in range(len(c))] for c in r["ahead"]) and max(map(max, r["ahead"])) == 2, r
+    ids = ("mg-pre-off", "mg-pre-on", "mg-pre-again")
+    fresh(*ids)
+    smoke_data.make_v2_root(DATA)
+    base = ["--steps", "6", "--val-every", "3", "--wrist", "1", "--text-ratio", "0.5", "--workers", "1", "--cooldown-frac", "0.34", "--fuse", "0"]
+    on = ["--prefetch-fsdp", "1", "--device-prefetch", "1"]
+    T._v2_loader_run(base, ids[0], gpus=2)
+    out = T._v2_loader_run(base + on, ids[1], gpus=2)
+    assert "device prefetch: a thread" in out and "== cool-down from step" in out and "WARNING --prefetch" not in out, out[-3000:]
+    T._v2_loader_run(base + on + ["--stop-at", "2"], ids[2], gpus=2)
+    T._v2_loader_run(base + on, ids[2], gpus=2)
+    off, new, again = (metrics(i) for i in ids)
+    assert len(off) >= 6 and all(off[s] == new[s] == again[s] for s in off), (off, new, again)
+    ck = lambda i: OUT / i / "ckpt" / "sharded"
+    same = [CC.compare(ck(ids[0]), ck(i), 2) for i in ids[1:]]
+    assert all(x["same"] and x["numbers"] > 1e5 for x in same), same
+    return dict(ahead=r["ahead"], numbers_compared=same[0]["numbers"], different=[x["different"] for x in same])
+
+
+def test_all_speed_flags():
+    """Every lossless flag at once on the launch's step, 2 processes (--sort-buckets, --prefetch-fsdp, --fused-adamw, --device-prefetch,
+    --fast-experts, with --balance-ranks and the compiled layers), against --balance-ranks alone: the losses that draw no noise are the
+    same at every step; a stop and a resume with them are bit for bit the run without the stop."""
+    import compare_ckpts as CC
+    import test_v2 as T
+    ids = ("mg-all-off", "mg-all-on", "mg-all-again")
+    fresh(*ids)
+    smoke_data.make_v2_root(DATA)
+    base = ["--steps", "4", "--val-every", "2", "--wrist", "1", "--text-ratio", "0.25", "--balance-ranks", "1", "--batch", "16", "--micro-batch", "8",
+            "--text-batch", "4", "--text-micro-batch", "2"]
+    on = ["--sort-buckets", "1", "--prefetch-fsdp", "1", "--fused-adamw", "--device-prefetch", "1", "--fast-experts", "1", "--fuse", "1", "--workers", "1"]
+    T._v2_loader_run(base, ids[0], gpus=2)
+    out = T._v2_loader_run(base + on, ids[1], gpus=2)
+    for said in ("shares sorted by length", "fast experts: 4", "the value expert's layers as one function", "device prefetch"):
+        assert out.count(said) == 1, (said, out[-3000:])
+    assert not any(f"WARNING --{k}" in out for k in ("prefetch-fsdp", "fused-adamw", "fast-experts")), out[-3000:]
+    T._v2_loader_run(base + on + ["--stop-at", "2"], ids[2], gpus=2)
+    T._v2_loader_run(base + on, ids[2], gpus=2)
+    off, new, again = (metrics(i) for i in ids)
+    worst = {}
+    for s in range(1, 5):
+        assert new[s] == again[s], (s, new[s], again[s])
+        for k in ("fast", "vit", "value", "reason"):
+            if k in off[s]["loss"]:
+                worst[k] = max(worst.get(k, 0.0), abs(off[s]["loss"][k] - new[s]["loss"][k]))
+    ck = lambda i: OUT / i / "ckpt" / "sharded"
+    assert CC.compare(ck(ids[1]), ck(ids[2]), 2)["same"]
+    first = {k: abs(off[1]["loss"][k] - new[1]["loss"][k]) for k in ("fast", "vit", "value", "reason") if k in off[1]["loss"]}
+    assert max(first.values()) <= 2e-4 and {"fast", "vit", "value"} <= set(first), (first, off[1], new[1])
+    return dict(line=[x for x in out.splitlines() if "shares sorted" in x][0], step1=first, worst=worst)
 
 
 def test_balanced_run():
@@ -737,15 +1186,20 @@ def test_launcher_waits_for_the_save():
             assert not ex.called
 
 
-def test_stop_from_outside():
+def test_stop_with_device_prefetch():
+    """test_stop_from_outside with the feed's thread (--device-prefetch) and --prefetch-fsdp: the same stop, save and resume, and no
+    process or thread is left waiting."""
+    return test_stop_from_outside(("mg-term-feed", "mg-term-feed-straight"), ["--device-prefetch", "1", "--prefetch-fsdp", "1"])
+
+
+def test_stop_from_outside(ids=("mg-term", "mg-term-straight"), more=()):
     """A SIGTERM to the launcher, with data workers running, as from a machine that is taken away: torch passes it to every
     process of the job, the workers too; the run ends its step, saves and says so, and a resume gives the steps of a
     run without the stop."""
     import signal
-    ids = ("mg-term", "mg-term-straight")
     fresh(*ids)
     base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "40", "--val-every", "0", "--gpus", "2",
-            "--workers", "2", "--log-every", "1"]
+            "--workers", "2", "--log-every", "1", *more]
     cmd = [sys.executable, "-u", str(HERE / "train.py")] + base + ["--run-id", ids[0]]
     p = subprocess.Popen(cmd, cwd=V.REPO, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     out = []
@@ -1024,7 +1478,8 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_rank_balance, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
+TESTS = [test_rank_slice, test_rank_balance, test_sort_buckets, test_sorted_gradients, test_fused_adamw, test_prefetch, test_all_speed_flags,
+         test_stop_with_device_prefetch, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
          test_wrist_run, test_two_wrist_run, test_latent_fsdp, test_past_fsdp, test_overfit]
 
@@ -1037,7 +1492,7 @@ def main():
     if args.worker:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         return {"gradients": worker_gradients, "value_clip": worker_value_clip, "balance": worker_balance, "wrist": worker_wrist,
-                "latent": worker_latent, "past": worker_past}[args.worker]()
+                "latent": worker_latent, "past": worker_past, "sorted": worker_sorted, "fused": worker_fused, "prefetch": worker_prefetch}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True

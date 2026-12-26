@@ -88,3 +88,19 @@ Reading the advantages later saves nothing measurable on one GPU (1.6 ms).
 **Balance** (simulated, no GPU): slowest rank 1.101x the mean before, 1.010x after, about 115 ms a step.
 
 **For part 2 and the launch:** `--balance-ranks 1 --lm-checkpoint-skip 4 --fuse-encoder 1 --video-encode-chunk 32`, arm D above. These measurements were made with stitched wrist pictures. With two wrist views `--no-expert-checkpointing` no longer fits beside skip 4, and skip 8 alone reaches 76.3 GiB on the heaviest micro-batch, so neither is in the list. `--fuse-vision` saves 22 ms for the largest numerical change: off.
+
+## 4. The flags of section 6d (26 December, not run yet)
+
+**One GPU, a minute:** `speed_bench.py --part experts`. `flash_attention_takes_it` must be true, and "no mask tensor" faster than "boolean mask" for both experts. The relative differences are bf16 rounding, about 0.01. `--part balance` needs no GPU and shows what `--sort-buckets` should do to the padding.
+
+**8 GPUs:** the arms of part 2, each a resume from the same checkpoint, one flag on top of the last: `--fused-adamw`, `--prefetch-fsdp 1`, `--device-prefetch 1`, `--fast-experts 1`, `--sort-buckets 1`.
+
+| Read | Pass |
+|---|---|
+| Losses of the first steps with `--deterministic` and `--prefetch-fsdp 1 --device-prefetch 1` against the same run without | the same digits. This is the one check of the CUDA streams, which the CPU tests cannot make. If a digit differs, leave the flag off |
+| The start-up line "fast experts" | "FlashAttention takes it", and a difference of 0.05 at most |
+| The start-up line "shares sorted by length" | tokens fill 75% or more, the slowest GPU at most 1.05x the mean, under 15 ms of CPU |
+| `fast`, `reason`, `vit`, `value` of the first step with `--sort-buckets 1` against `--balance-ranks 1` | within 1e-3: none of them draws noise, and the negatives are the same |
+| `flow`, `video`, `selfflow` | other noise: the means over 50 steps within the spread of two seeds |
+| `peak_gib` over 1,000 steps with `--sort-buckets 1` | under 74 GiB; the GPU with the most rows and the one with the longest take turns at the peak |
+| `data_wait_s` with `--device-prefetch 1` | lower than without |
