@@ -21,7 +21,8 @@ Three votes on shoulder_lift, from the packed rows alone:
 |corr| >= STRONG_CORR decides alone; under it two votes must agree and be more than those against (a set with a
 quiet wrist, or one that spends its time over a board, has a weak correlation and still a plain range and tilt).
 An arm whose joints both count the other way has the old correlation and range; it starts its episodes folded
-at FOLDED_LOW or less on both, and +lift - elbow + wrist varies less than -lift + elbow + wrist.
+at FOLDED_LOW or less on both, and +lift - elbow + wrist varies less than -lift + elbow + wrist. Here too one sum must vary
+PITCH_MARGIN times as much as the other: between the two such a set is unsure, for both joints hang on it.
 
 The verdicts, against the reference, the old calibration (most frames count its way, and sources.Source.turn turns
 ArmnetBench to it):
@@ -41,6 +42,7 @@ without the file.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -54,7 +56,7 @@ from sources import SOURCES  # noqa: E402
 
 FORMAT = "open-pi so100 calibration 2"
 FORMATS = (FORMAT, "open-pi so100 calibration 1")     # 1 (before 26 Dec): by the correlation alone, one slot list
-RULE = "votes of corr(lift, elbow), the lift's range and the gripper's tilt; both joints reversed: folded low; targets must follow"
+RULE = "votes of corr(lift, elbow), the lift's range and the gripper's tilt; both joints reversed: folded low and the tilt, unsure if close; targets must follow"
 SLOTS = (1,)              # the slots a "flip" turns over unless its entry says otherwise: shoulder_lift
 LIFT, ELBOW, WRIST = 1, 2, 3
 MIN_CORR, STRONG_CORR = 0.5, 0.8
@@ -85,7 +87,7 @@ def set_rows(store: Path, max_frames: int = MAX_FRAMES) -> dict[str, dict]:
         ep = t["episode"].to_numpy()
         S, A = (t[c].combine_chunks().flatten().to_numpy().reshape(len(t), -1) for c in ("state", "action"))
         keys = np.array([key_of.get(int(e), "") for e in ep], object)
-        for k in set(keys.tolist()) - {""}:
+        for k in sorted(set(keys.tolist()) - {""}):     # sorted: the same stores give the same file
             at = keys == k
             parts.setdefault(k, []).append((S[at], A[at, :5], ep[at]))
     out = {}
@@ -162,8 +164,9 @@ def directions(v: dict, min_corr: float = MIN_CORR) -> tuple[int, int]:
     x = votes(v, min_corr)
     n = sum(x.values())
     lift = x["corr"] if abs(v["corr"]) >= max(STRONG_CORR, min_corr) else int(np.sign(n)) if max(list(x.values()).count(1), list(x.values()).count(-1)) >= 2 else 0
-    if lift > 0 and v["lift_p99"] > LIFT_OLD and max(v["lift_first"], v["elbow_first"]) < FOLDED_LOW and v["tilt"]["+-"] < v["tilt"]["-+"]:
-        return -1, -1
+    if lift > 0 and v["lift_p99"] > LIFT_OLD and max(v["lift_first"], v["elbow_first"]) < FOLDED_LOW:
+        usual, both = v["tilt"]["-+"], v["tilt"]["+-"]
+        return (-1, -1) if usual > PITCH_MARGIN * both else (lift if both > PITCH_MARGIN * usual else 0, 1)
     return lift, 1
 
 
@@ -214,6 +217,13 @@ def load_percent(path: str | Path) -> set[str]:
     d = _read(path)
     new = "flip" if d.get("reference_sign", 1) > 0 else "keep"
     return {k for k, v in d["sets"].items() if v["verdict"] == new and ELBOW not in v.get("slots", ()) and v.get("units") != "degrees"}
+
+
+def digest(path: str | Path) -> str:
+    """A hash of what a verdict file says of every set (its verdict, slots and units), whatever the order or the measurements."""
+    d, flips = _read(path), load_flips(path)
+    said = {k: [v["verdict"], flips.get(k, []), v.get("units", "unknown")] for k, v in d["sets"].items()}
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def outdated(path: str | Path) -> bool:

@@ -185,6 +185,8 @@ class RobotNorm:
                                VF.STATE_CLIP if state_clip is None else state_clip,
                                VF.ACTION_CLIP if action_clip is None else action_clip)
         self.turn = self.n.turn            # with the source's own (ArmnetBench)
+        self.community = VF.SOURCES[stats["source"]].kind == "community"
+        self.calib = self.calib_file(store, calib) if self.community else ""
         if relative:
             self.n.set_relative(*VF.so100_relative_scales(scale, store, stats, [key], self.calib_file(store, calib), horizon=int(info["horizon"]))[key])
         self.relative = bool(relative)
@@ -230,6 +232,39 @@ class RobotNorm:
         return self.n.action_inverse(a, state)
 
 
+def so100_mismatch(norm: RobotNorm, record: dict | None) -> str | None:
+    """Why a community set would not be served the way the checkpoint's run took it (shoulder_lift, elbow_flex or the gripper the
+    other way round), or None. record: the run's so100_record (v2_frames.V2Mix), None in a checkpoint from before 26 December.
+    Only warns when the file differs elsewhere, or when there is nothing to compare."""
+    if not norm.community:
+        return None
+    from so100_calib import digest, outdated
+    from sources import gripper_low_open, reason_gripper_wrong
+    if record is None:
+        old = "the checkpoint does not say how its run took the SO-100 sets (made before 26 December)"
+        if reason_gripper_wrong(norm.key):
+            return f"{old}; until then the loader turned the gripper of {norm.key} over, and it no longer does"
+        if norm.calib and not outdated(norm.calib):
+            return (f"{old}, and {norm.calib} is by the rule of 26 December, which turns other sets over. Give the verdict file the run "
+                    "trained with (--so100-calib), or off if it trained without one")
+        print(f"WARNING {old}: the calibration is not compared", flush=True)
+        return None
+    if not record["sources"]:
+        print("WARNING the run trained on no community SO-100 set", flush=True)
+        return None
+    say = lambda slots: "+".join({1: "shoulder_lift", 2: "elbow_flex"}.get(k, str(k)) for k in slots) + " turned over" if slots else "every joint as recorded"
+    was = list(record["turned"].get(norm.key, ()))
+    if was != norm.turn:
+        return (f"the run trained {norm.key} with {say(was)}; {norm.calib or 'no calibration file (off)'} gives {say(norm.turn)}. Give the "
+                "run's so100_calib.json (--so100-calib)")
+    if (norm.key.split("/")[-2:][0] in record["gripper_low_open"]) != gripper_low_open(norm.key):
+        return f"the run took the gripper of {norm.key} the other way round (sources.GRIPPER_LOW_OPEN_OWNERS was {record['gripper_low_open']})"
+    now = digest(norm.calib) if norm.calib else None
+    if now != record["calib"]:
+        print(f"WARNING another so100_calib.json than the run's ({record['calib']}, now {now}); it takes {norm.key} the same way", flush=True)
+    return None
+
+
 def load_model(args):
     """(model, info) from a checkpoint, or a random stage-2b model for a smoke test."""
     if args.random:
@@ -266,7 +301,7 @@ def load_model(args):
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name in ("ckpt", "weights") else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
-                     video=bool(a.get("video")), weights=which,
+                     video=bool(a.get("video")), weights=which, so100_record=a.get("so100_record"),
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
                      action_clip=float(a.get("action_clip") or 1.0),      # the same
                      **{k: v for k, v in (a.get("fast_settings") or {}).items() if k in ("so100_relative", "so100_scale")},
@@ -300,6 +335,11 @@ class Policy:
                                   getattr(args, "so100_calib", None), self.info["state_clip"], self.info["action_clip"],
                                   self.info.get("so100_scale") or "range")
             stats_file = self.norm.stats_file
+            wrong = so100_mismatch(self.norm, self.info["so100_record"]) if "so100_record" in self.info else None      # random weights: no run
+            if wrong and not getattr(args, "allow_mismatch", False):
+                raise SystemExit(wrong)
+            if wrong:
+                print(f"WARNING {wrong}", flush=True)
         else:
             if any(getattr(args, k, None) for k in ("stats_key", "so100_relative", "so100_calib")):
                 raise SystemExit("--stats-key, --so100-relative and --so100-calib need --robot-store")

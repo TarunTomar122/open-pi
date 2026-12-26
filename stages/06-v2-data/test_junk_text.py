@@ -84,12 +84,12 @@ def test_bridge(tmp_path):
     assert set(f.ep.tolist()) == {0, 5} and f.left_out == (1, 12)
 
 
-FAULTS = {"so100_v1": set(), "so100_v2": {"Gano007/so100_second", "jlitch/so100multicam3", "jlitch/so100multicam6", "jlitch/so100multicam7", "speedyyoshi/so100_grasp_pink_block"},
+FAULTS = {"so100_v1": {"Chojins/chess_game_001_blue_stereo", "Chojins/chess_game_001_red_stereo"}, "so100_v2": {"Gano007/so100_second", "jlitch/so100multicam3", "jlitch/so100multicam6", "jlitch/so100multicam7", "speedyyoshi/so100_grasp_pink_block"},
           "so100_v3": {"EGLima/pen_task_v5", "cerealkiller2527/so101_rayban_quality_assessment_001", "marmau2/record_pick01"}}
 
 
 def test_camera_faults(tmp_path):
-    """The 8 sets leave a store packed from today's cameras, whatever the text check says; the manifest and the packed cameras stay valid."""
+    """The 10 sets leave a store packed from today's cameras, whatever the text check says; the manifest and the packed cameras stay valid."""
     import v2_frames as F
     from sources import camera_check, camera_faults, manifest_rows
     from test_v2_fixes import episode, make_store, opts
@@ -104,6 +104,46 @@ def test_camera_faults(tmp_path):
         with redirect_stdout(out):
             f = F.V2Frames("so100_v3", "train", root=root, options=opts(so100_sets=rules), labels="off")
         assert set(f.ep_len) == {3} and f.camera_drops == 3 and "3 episodes left out, their packed camera is no good" in out.getvalue(), out.getvalue()
+
+
+def test_chojins(tmp_path):
+    """The 1,171 episodes of Chojins's chess sets whose packed picture is the gripper camera's never load, in train or val, although
+    so100_calib.py's file of 26 December says keep of all four sets (the old one called them unsure, which hid them); the 382 with a
+    scene view do, and 4 leftovers of one row do not."""
+    import json
+
+    import so100_calib as K
+    import v2_frames as F
+    from sources import camera_faulty
+    from test_v2_fixes import episode, make_store, opts
+    held = {"blue_stereo": 10, "red_stereo": 7}
+    sets = dict(zip(("Chojins/chess_game_000_white_red", "Chojins/chess_game_001_blue_stereo", "Chojins/chess_game_001_red_stereo", "Chojins/chess_game_009_white"),
+                    (103, 577, 535, 342)))
+    pic = [episode(1)["frames"][0]] * 3
+    eps = [episode(3, set_name=s, frames=pic, split="val" if k < next((v for x, v in held.items() if s.endswith(x)), 1) or k in (n - 1, n // 2) else "train")
+           for s, n in sets.items() for k in range(n)]
+    d = make_store(tmp_path, "so100_v1", eps) / "so100_v1"
+    t = pq.read_table(d / "meta" / "episodes.parquet").to_pylist()
+    start = {s: next(r["episode"] for r in t if r["set"] == s) for s in sets}
+    t = [dict(r, src_episode=r["episode"] - start[r["set"]]) for r in t]                # numbered within the uploader's set, as pack_v2 does
+    pq.write_table(pa.Table.from_pylist(t), d / "meta" / "episodes.parquet")
+    calib = tmp_path / "calib.json"
+    calib.write_text(json.dumps(K.document(1, {f"so100_v1/{s}": dict(verdict="keep") for s in sets})))
+    # as looked at on 26 December; 4 one-row leftovers of another arm (000: 1, 009: 3) are inside the two ranges
+    gripper = {r["episode"] for r in t if "stereo" in r["set"] or r["set"].endswith("000_white_red") and r["src_episode"] >= 51 or r["set"].endswith("009_white") and r["src_episode"] >= 331}
+    leftovers = {start[s] + k for s, ks in (("Chojins/chess_game_000_white_red", (57,)), ("Chojins/chess_game_009_white", (334, 338, 340))) for k in ks}
+    assert len(gripper - leftovers) == 1171 and leftovers < gripper
+    for rules in ("ivy", ""):
+        seen, dropped = set(), 0
+        for split in ("train", "val"):
+            with redirect_stdout(io.StringIO()) as said:
+                f = F.V2Frames("so100_v1", split, root=tmp_path, options=opts(calib=str(calib), so100_sets=rules), labels="off")
+            assert f.calib["unsure_sets"] == f.calib["bad_sets"] == f.calib["unknown"] == 0
+            seen, dropped = seen | set(f.ep_len), dropped + f.camera_drops
+            assert "their packed camera is no good" in said.getvalue()
+        assert not seen & gripper and dropped == len(gripper) == 1175
+        assert rules or seen == {r["episode"] for r in t} - gripper and len(seen) == 382
+    assert camera_faulty("so100_v2", ["Chojins/chess_game_009_white"], [335]) == [False]                    # that source's set of the name is another
 
 
 if __name__ == "__main__":

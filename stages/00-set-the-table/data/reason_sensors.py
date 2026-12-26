@@ -134,10 +134,9 @@ def episodes(V, source: str, root, want: dict[int, set], shards):
     import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
+    from reason_motion import gripper_low_open
     src = V.store(source, root)
     prof = V.profile_for(json.load(open(src / "meta" / "info.json"))["embodiment"])
-    stats = src / "meta" / "stats.json"
-    low = set(json.load(open(stats)).get("gripper_low_open") or ()) if stats.exists() else set()
     meta = {e["episode"]: e for e in pq.read_table(src / "meta" / "episodes.parquet").to_pylist() if e["episode"] in want}
     scales, wide = V.gripper_scales(src), 0.5 / prof["open_at"] if prof.get("open_at") else 1.0
     for shard in sorted(shards):
@@ -148,7 +147,7 @@ def episodes(V, source: str, root, want: dict[int, set], shards):
         for e in np.unique(ep).tolist():
             i, m = np.flatnonzero(ep == e), meta[e]
             key = m.get("stats_key") or source
-            s, a = V.scaled(S[i], A[i], prof, scales.get(key), key in low)
+            s, a = V.scaled(S[i], A[i], prof, scales.get(key), gripper_low_open(key))      # not stats.json's list: it may be an old one
             yield e, m["fps"] / m["step"], s, s[:, 6] / wide, np.r_[a[0, 6], a[:-1, 6]], wide
 
 

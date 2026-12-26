@@ -1553,6 +1553,29 @@ def settle_mix(a, src, was_args=None):
         refuse_change(a, "another robot mix (" + ("; ".join(diff) or "the same row counts, other rows or shares") + ")")
 
 
+def settle_so100(a, src, was_args=None):
+    """Which way the run takes the community SO-100 sets (v2_frames.V2Mix.so100_record) goes into its arguments, so into
+    every checkpoint, where the policy server compares it; a resume that turns another set or joint over is refused."""
+    if not hasattr(src, "so100_record"):
+        return
+    now = a.so100_record = src.so100_record()
+    if was_args is None:
+        return
+    was = was_args.get("so100_record")
+    if was is None:
+        if now["sources"]:
+            print("WARNING the checkpoint does not say which SO-100 calibration file it was made with (before 26 Dec): not compared", flush=True)
+        return
+    diff = [f"{k} {was['turned'].get(k, 'as recorded')}, now {now['turned'].get(k, 'as recorded')}" for k in sorted({*was["turned"], *now["turned"]})
+            if was["turned"].get(k) != now["turned"].get(k)]
+    if was["gripper_low_open"] != now["gripper_low_open"]:
+        diff.insert(0, f"grippers turned over {was['gripper_low_open']}, now {now['gripper_low_open']}")
+    if diff:
+        refuse_change(a, f"SO-100 joints turned over another way ({'; '.join(diff[:5])}{f'; {len(diff) - 5} more' if len(diff) > 5 else ''})")
+    elif was["calib"] != now["calib"]:
+        print(f"WARNING another so100_calib.json than the checkpoint's ({was['calib']}, now {now['calib']}); it turns the same joints over", flush=True)
+
+
 def check_fast_record(a, src, fast, was_args=None):
     """Refuse a FAST tokenizer that was fitted under other settings than this run's (fast_record.py). No switch turns it
     off: the codes would look fine and mean other motion. The run's side goes into its arguments, so into every
@@ -1905,6 +1928,7 @@ def train(a, dist):
                 print(check_stitched({"train": src, "val": vsrc}, a.allow_stitched_wrists), flush=True)
             print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
         settle_labels(a, src, was_args)
+        settle_so100(a, src, was_args)
         settle_mix(a, src, was_args)
         if hasattr(fast, "manifest"):
             check_fast_record(a, src, fast, was_args)

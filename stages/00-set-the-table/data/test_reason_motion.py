@@ -499,11 +499,30 @@ def test_minmax_gripper_through_new_hints(tmp_path):
     assert M.new_hints(V, "droid", tmp_path / "b", want, {0})[0]["new"] != ha["new"]             # and not without the scaling
 
 
+def test_rule_covers_the_gripper_lists():
+    """A change of sources.py's gripper lists changes hints: RULE must go up with it, or need_rule and the repairs take old hints for new."""
+    import sources
+    assert (M.RULE, sources.GRIPPER_LOW_OPEN_OWNERS, sources.REASON_GRIPPER_WRONG) == ("measured-4", (), ("psg777",))
+
+
+def test_need_rule(tmp_path):
+    d = V.out_root(tmp_path) / "so100_v3"
+    d.mkdir(parents=True)
+    for mark, ok in (({}, False), (dict(move_rule="measured-3"), False), (dict(move_rule=M.RULE), True)):
+        json.dump(mark, open(d / "chains.json", "w"))
+        if ok:
+            M.need_rule(V, tmp_path, "so100_v3")
+        else:
+            with pytest.raises(SystemExit, match="rehint"):
+                M.need_rule(V, tmp_path, "so100_v3")
+
+
+@pytest.mark.parametrize("stats_lists", [True, False])
 @pytest.mark.parametrize("listed", [True, False])
-def test_labels_from_before_the_flip(tmp_path, monkeypatch, listed):
+def test_labels_from_before_the_flip(tmp_path, monkeypatch, listed, stats_lists):
     """Hints made with open and shut the wrong way round still belong to this store, and come out right: of a set whose value falls as the
-    jaws open, from before reason_v2 turned it over (listed), and of one that the store's statistics take for such a set and the list no
-    longer does (psg777's, 26 December)."""
+    jaws open, from before reason_v2 turned it over (listed), and of one that the list no longer takes for such a set (psg777's, 26 December), whether
+    or not the store's statistics still do."""
     assert not M.gripper_low_open("so100_v3/psg777/x")
     import sources
     monkeypatch.setattr(sources, "GRIPPER_LOW_OPEN_OWNERS", ("psg777",) if listed else ())
@@ -513,7 +532,7 @@ def test_labels_from_before_the_flip(tmp_path, monkeypatch, listed):
         for k in ("state", "action"):
             r[k][6] = 1 - r[k][6]
     pq.write_table(pa.Table.from_pylist(t), d / "data/shard-0000.parquet")
-    json.dump(dict(gripper_state="none", keys={}, gripper_low_open=["droid/psg777/x"]), open(d / "meta/stats.json", "w"))
+    json.dump(dict(gripper_state="none", keys={}, gripper_low_open=["droid/psg777/x"] if stats_lists else []), open(d / "meta/stats.json", "w"))
     eps = pq.read_table(d / "meta/episodes.parquet").to_pylist()
     pq.write_table(pa.Table.from_pylist([dict(e, stats_key="droid/psg777/x") for e in eps]), d / "meta/episodes.parquet")
     h = M.new_hints(V, "droid", tmp_path, {0: set(range(0, 31, 4))}, {0})[0]

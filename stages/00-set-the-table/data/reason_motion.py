@@ -43,7 +43,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reason_ends as ends  # noqa: E402
 
-RULE = "measured-3"                # chains.json's and a repaired table's mark for hints by today's rule
+RULE = "measured-4"                # chains.json's and a repaired table's mark for hints by today's rule: one more whenever a hint can change,
+                                   # by the code here or by sources.py's gripper lists (4: psg777's grippers, 26 Dec)
 STILL = ("stop", "end")
 SIDES = ("left", "right")
 MISMATCH = 0.01                    # more episodes than this from another packing: the store is the wrong one, and nothing is written
@@ -251,21 +252,25 @@ def repair_rows(rows: list[dict], count: collections.Counter | None = None, turn
 
 # ---------------------------------------------------------------- files
 
-def gripper_low_open(key: str) -> bool:
-    """stages/06-v2-data/sources.py's list of the sets whose gripper value falls as the jaws open. What a store's statistics or a
-    label plan say of them may be from an older list."""
+def _sources():
     p = str(Path(__file__).resolve().parents[2] / "06-v2-data")
     if p not in sys.path:
         sys.path.append(p)
-    from sources import gripper_low_open as low
-    return low(key)
+    import sources
+    return sources
+
+
+def gripper_low_open(key: str) -> bool:
+    """stages/06-v2-data/sources.py's list of the sets whose gripper value falls as the jaws open. What a store's statistics or a
+    label plan say of them may be from an older list."""
+    return _sources().gripper_low_open(key)
 
 
 def new_hints(V, source: str, root, want: dict[int, set], shards) -> dict[int, dict]:
     """{episode: old: [{row: hint by the old rule}], new: {row: hint by today's}, wrong: the same two with open and shut the wrong way round,
     turns: {row: its true turns}, texts: its instructions} of the wanted rows, from the packed store. wrong is empty but for the sets whose
-    gripper value falls as the jaws open (sources.gripper_low_open: labelled before reason_v2 knew of them), and those the statistics alone
-    still list: psg777's were taken for such sets until 26 December and are not."""
+    gripper value falls as the jaws open (sources.gripper_low_open: labelled before reason_v2 knew of them), and those that were taken for such sets
+    until 26 December and are not: psg777's (sources.reason_gripper_wrong, or still in the store's statistics)."""
     import numpy as np
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -287,7 +292,7 @@ def new_hints(V, source: str, root, want: dict[int, set], shards) -> dict[int, d
             s, a = V.scaled(S[i], A[i], prof, scales.get(m.get("stats_key") or source), flip)
             old = [V.move_hints(s, a, rows, rate, prof, old=True)]
             wrong = []
-            if flip or key in listed:
+            if flip or key in listed or _sources().reason_gripper_wrong(key):
                 x = V.scaled(S[i], A[i], prof, scales.get(key or source), not flip)
                 wrong = [V.move_hints(*x, rows, rate, prof, old=o) for o in (True, False)]
             out[e] = dict(old=old, wrong=wrong, new=V.move_hints(s, a, rows, rate, prof), turns=V.true_turns(s, rows, rate, prof),
@@ -413,7 +418,7 @@ def need_rule(V, root, source: str) -> None:
     p = V.out_root(root) / source / "chains.json"
     if not p.exists() or json.load(open(p)).get("move_rule") != RULE:
         raise SystemExit(f"{source}: keyframes.parquet has hints of an old rule, which say \"stop\" while the arm moves slowly or the jaws are on "
-                         f"their way. First: reason_motion.py rehint --root {root} --sources {source}")
+                         f"their way, or open for shut (psg777). First: reason_motion.py rehint --root {root} --sources {source}")
 
 
 def main():

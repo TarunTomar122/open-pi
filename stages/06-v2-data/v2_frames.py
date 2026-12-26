@@ -1017,8 +1017,8 @@ class V2Frames:
             return et
         from so100_calib import outdated
         if outdated(self.opts.calib):
-            self.quality_problems.append(f"{self.source}: {self.opts.calib} is from before 26 December, which turns 20 sets the wrong "
-                                         "way and leaves out 15.5 good hours (run so100_calib.py again)")
+            self.quality_problems.append(f"{self.source}: {self.opts.calib} is from before 26 December, which turns 19 sets the wrong "
+                                         "way and leaves out 10.9 good hours (run so100_calib.py again)")
             print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
         self.calib_turn, verdict = community_turns(self.source, self.opts.calib)
         keys = et["stats_key"].to_pylist()
@@ -1126,20 +1126,20 @@ class V2Frames:
         return et, trims
 
     def _set_rules(self, et, split):
-        """A community store without the sets whose packed camera has a fault (sources.camera_faults; always), then
+        """A community store without the sets and episodes whose packed camera has a fault (sources.camera_faulty; always), then
         so100_sets.py's per-set rules ($OPI_V2_SO100_SETS): every episode of a set marked drop leaves, the sets
         marked half go to self.sets_half (half the draws per row), and self.sets_text_ok holds the sets whose text was checked against the video, so that the recording
         tool's default text (label_template) no longer drops them."""
         self.sets_half, self.sets_text_ok, self.set_drops, self.camera_drops = frozenset(), frozenset(), 0, 0
         if SOURCES[self.source].kind != "community":
             return et
-        from sources import camera_faults
-        fault = camera_faults(self.source)
-        bad = [s in fault for s in et["set"].to_pylist()]
+        from sources import camera_faulty
+        sets = et["set"].to_pylist()
+        bad = camera_faulty(self.source, sets, et["src_episode"].to_pylist())
         self.camera_drops = sum(bad)
         if self.camera_drops:
             print(f"{self.source} ({split}): {self.camera_drops:,} episodes left out, their packed camera is no good "
-                  f"({', '.join(sorted(fault.keys() & set(et['set'].to_pylist())))}: so100_cameras.csv)", flush=True)
+                  f"({', '.join(sorted({s for s, b in zip(sets, bad) if b}))}: so100_cameras.csv, sources.SWAPPED_EPISODES)", flush=True)
             et = et.filter(pa.array([not b for b in bad], pa.bool_()))
         from so100_sets import load_rules
         if not self.opts.so100_sets:
@@ -2028,6 +2028,19 @@ class V2Mix:
                     raise RuntimeError(f"{name}: {k} {v}, another source of the mix has {out[k]}")
         return dict(out, stats=stats)
 
+    def so100_record(self) -> dict:
+        """Which way this run takes the community SO-100 sets, for its checkpoints (train.settle_so100; sim_server.py compares it):
+        their sources, the verdict file's digest (None: none used), the slots turned over per set, and the uploaders whose
+        gripper is turned over (sources.GRIPPER_LOW_OPEN_OWNERS)."""
+        from so100_calib import digest
+        from sources import GRIPPER_LOW_OPEN_OWNERS
+        fs = {f.source: f for s in self.sets if isinstance(f := getattr(s, "f", None), V2Frames) and SOURCES[f.source].kind == "community"}
+        files = {digest(f.opts.calib) if f.calib else None for f in fs.values()}
+        if len(files) > 1:
+            raise RuntimeError(f"the community sources of the mix use {len(files)} different verdict files of so100_calib.py")
+        turned = {k: list(v) for f in fs.values() for k, v in f.calib_turn.items() if k.split("/")[0] in fs}
+        return dict(sources=sorted(fs), calib=next(iter(files), None), turned=dict(sorted(turned.items())), gripper_low_open=list(GRIPPER_LOW_OPEN_OWNERS))
+
     def fast_report(self, fast, n: int = 64) -> tuple[list[str], list[str]]:
         """(log lines, problems) for train.py at start: which tokenizer each source's codes come from
         and what share of sampled chunks get codes. A problem (train.py stops on any) is a
@@ -2352,29 +2365,62 @@ def load_reasoning(path) -> list[dict]:
     return _reason_ends().load_clean(path, REASON_COLUMNS, ("instruction",), drops=True)
 
 
+# The words of a motion text that say which way a joint goes, each with the word for the other way. After the joint's name, any joint:
 _SIGNS = {"plus": "minus", "+": "-", "up": "down", "positive": "negative"}
-_SIGNS.update({v: k for k, v in _SIGNS.items()})
-_SIGN = r"(plus|minus|positive|negative|up|down|[+-])(?!\w)"
-_LIFT_SAID = re.compile(rf"(\blift\s+(?:shoulder\s+)?|\bshoulder\s+(?=up\b|down\b)){_SIGN}", re.I)      # "shoulder lift plus"
-_ELBOW_SAID = re.compile(rf"(\belbow\s+(?:flex\s+)?){_SIGN}", re.I)                                      # "elbow minus", "elbow up"
-_ELBOW_DONE = re.compile(r"\b(lift|raise|lower)(ing)?(\s+(?:the\s+)?elbow)(?!\s+(?:flex|plus|minus|positive|negative|up|down|[+-]))", re.I)
-_LIFT_DONE = re.compile(r"\b(lift|raise|lower)(ing)?(\s+(?:the\s+)?shoulder)(?!\s+(?:pan|lift|plus|minus|positive|negative|up|down|[+-]))", re.I)
+_ELBOW_SIGNS = {"out": "in", "right": "left", "forward": "back"}      # the shoulder's left and right are its pan
+_UPS = {"lift": "lower", "lifts": "lowers", "lifting": "lowering", "raise": "lower", "raises": "lowers", "raising": "lowering"}
+_BENDS = {"extend": "retract", "extends": "retracts", "extending": "retracting", "bend": "extend", "bends": "extends", "bending": "extending",
+          "reduce": "extend", "reduces": "extends", "reducing": "extending"}
+
+
+def _both_ways(pairs: dict) -> dict:
+    return {**{v: k for k, v in reversed(pairs.items())}, **pairs}
+
+
+_ELBOW_SIGNS = _both_ways({**_SIGNS, **_ELBOW_SIGNS})
+_SIGNS, _UPS = _both_ways(_SIGNS), _both_ways(_UPS)
+_ELBOW_VERBS = {**_UPS, **_both_ways(_BENDS)}
+_any = lambda words: "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+_END = r"(?![\w+-])"
+_ELBOW = r"elbow(?:\s+flex)?"
+_NAMED = rf"(?!\s+(?:pan|lift|flex|{_any(_ELBOW_SIGNS)}){_END})"        # "lift shoulder up": "lift" names the joint there
+_VERB = {1: re.compile(rf"\b({_any(_UPS)})(\s+(?:the\s+)?shoulder\b){_NAMED}", re.I), 2: re.compile(rf"\b({_any(_ELBOW_VERBS)})(\s+(?:the\s+)?elbow\b){_NAMED}", re.I)}
+# The shoulder's lift is "shoulder lift", "lift shoulder" or a bare "lift" ("lift up the cup" is the task's); "shoulder up" is the lift too, but
+# "shoulder plus" is the pan ("pan shoulder plus").
+_SIGN = {1: re.compile(rf"\b((?:(?:shoulder\s+lift|lift\s+shoulder|lift)\s+|(?<!pan )shoulder\s+(?=up\b|down\b)))({_any(_SIGNS)}){_END}(?!\s+(?:the|an?|it)\b)", re.I),
+         2: re.compile(rf"\b({_ELBOW}\s+)({_any(_ELBOW_SIGNS)}){_END}", re.I)}
+_AND = r"(\s*,?\s*and\s+)"
+_SHARED_SIGN = re.compile(rf"(?<!lift )(?<!lower )(?<!raise )\b(shoulder(?:\s+lift)?|{_ELBOW}){_AND}(the\s+)?(shoulder(?:\s+lift)?|{_ELBOW})(\s+)({_any(_SIGNS)}){_END}", re.I)
+_SHARED_VERB = re.compile(rf"\b({_any(_ELBOW_VERBS)})(\s+(?:the\s+)?)(shoulder|elbow){_AND}(the\s+)?(shoulder|elbow)\b{_NAMED}", re.I)
+
+
+def _other(word: str, table: dict) -> str:
+    new = table[word.lower()]
+    return new.capitalize() if word[0].isupper() else new
+
+
+def _apart(m) -> str:
+    """A direction said once of shoulder and elbow, said of each."""
+    if m.re is _SHARED_SIGN:
+        a, joint, the, b, gap, way = m.groups()
+        return m[0] if a[0].lower() == b[0].lower() else f"{a}{gap}{way}{joint}{the or ''}{b}{gap}{way}"
+    verb, the, a, joint, the2, b = m.groups()
+    return m[0] if a.lower() == b.lower() else f"{verb}{the}{a}{joint}{verb.lower()} {the2 or ''}{b}"
 
 
 def turn_text(text: str | None, slots=(1,)) -> str | None:
     """A motion text with the directions of the slots the Normaliser turns over turned over too (1 shoulder_lift, 2
     elbow_flex): reason_v2.py wrote it from the raw joint readings ("shoulder lift plus", "lift +", "shoulder
-    up", "lower shoulder", "elbow -"). The other joints' words stay."""
+    up", "lower shoulder", "elbow -", "extend elbow", "elbow out"). A direction that shoulder and elbow share ("shoulder and elbow
+    down") is said of each when only one of them turns. The other joints' words stay."""
     if not text:
         return text
-
-    def done(m):
-        low = m[1].lower() == "lower"
-        verb = "lift" if low else "lower"
-        return (verb.capitalize() if m[1][0].isupper() else verb) + (m[2] or "") + m[3]
-    for slot, verbs, signs in ((1, _LIFT_DONE, _LIFT_SAID), (2, _ELBOW_DONE, _ELBOW_SAID)):
+    if (1 in slots) != (2 in slots):
+        text = _SHARED_VERB.sub(_apart, _SHARED_SIGN.sub(_apart, text))
+    for slot, verbs, signs in ((1, _UPS, _SIGNS), (2, _ELBOW_VERBS, _ELBOW_SIGNS)):
         if slot in slots:
-            text = signs.sub(lambda m: m[1] + _SIGNS[m[2].lower()], verbs.sub(done, text))
+            text = _VERB[slot].sub(lambda m: _other(m[1], verbs) + m[2], text)
+            text = _SIGN[slot].sub(lambda m: m[1] + _other(m[2], signs), text)
     return text
 
 

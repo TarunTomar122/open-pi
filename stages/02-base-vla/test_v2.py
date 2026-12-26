@@ -2162,6 +2162,8 @@ def test_resume_changes_refused():
     assert "another robot mix" in _smoke_fail(cmd, "v2chg", **other)
     assert "seed=0, not 5" in _smoke_fail(cmd + ["--seed", "5"], "v2chg")
     assert "resumed from step 2" in _v2_loader_run(cmd, "v2chg")
+    rec = torch.load(OUT / "v2chg" / "final.pt", map_location="cpu", weights_only=False)["args"]["so100_record"]
+    assert rec["sources"] == ["so100_v1"] and set(rec) == {"sources", "calib", "turned", "gripper_low_open"}, rec
 
 
 def test_label_files_refused():
@@ -3859,7 +3861,8 @@ def test_serve_calibration():
             # the served policy
             m = wake(build())
             path = tmp / "final.pt"
-            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2), step=0), path)
+            took = dict(so100_record=dict(sources=["so100_v1"], calib=K.digest(calib), turned=K.load_flips(calib), gripper_low_open=[]))
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **took, **SS.RANDOM_V2), step=0), path)
             x = source().get(40)
             nz = np.random.default_rng(0).standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
             for (name, key), turn in cases.items():
@@ -3878,7 +3881,7 @@ def test_serve_calibration():
             # a checkpoint that trained on relative targets says so, and with which scale: no flag needed; and it refuses a wrong one
             rel = dict(tags="split", so100_relative=True, so100_scale="80,80,80,80,80")
             for rec, asked, on in ((rel, None, True), (dict(rel, so100_relative=False), None, False), (dict(rel, so100_relative=False), True, None)):
-                torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, fast_settings=rec, **SS.RANDOM_V2), step=0), path)
+                torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, fast_settings=rec, **took, **SS.RANDOM_V2), step=0), path)
                 kw = dict(robot="so101", robot_store=str(root / "so100_v1"), stats_key="so100_v1/b/new", so100_calib=str(calib), so100_relative=asked)
                 try:
                     ps = _policy(path, **kw)
@@ -3894,6 +3897,105 @@ def test_serve_calibration():
         return dict(samples=checked, worst_raw_units=worst)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(made, ignore_errors=True)
+
+
+def test_serve_so100_record():
+    """Which way a run took the community SO-100 sets is in its checkpoints (V2Mix.so100_record, train.settle_so100). A resume
+    that turns another set over is refused. sim_server.py refuses a set that the verdict file or the gripper list takes another
+    way than the run did, and, for a checkpoint that does not say, a file of today's rule and psg777's grippers."""
+    import contextlib
+    import io as _io
+    import types
+    import sim_server as SS
+    import train as T
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import so100_calib as K
+    import sources
+    import test_v2_fixes as TF
+    import v2_frames as VF
+    made = TF.calib_store()                          # a/old keep, b/new flip, c/still unsure
+    store, new, both = made / "so100_v1", "so100_v1/b/new", dict(verdict="flip", slots=[1, 2])
+    doc = K.document(*K.decide(K.measure(K.set_rows(store))))
+    files = dict(today=doc, shuffled=dict(doc, sets=dict(reversed(doc["sets"].items()))),
+                 other=dict(doc, sets={**doc["sets"], new: {**doc["sets"][new], **both}}),              # b/new with its elbow
+                 elsewhere=dict(doc, sets={**doc["sets"], "so100_v1/z/z": both}),                       # another set only
+                 old=dict(doc, format=K.FORMATS[1]))
+    f = {}
+    for k, d in files.items():
+        f[k] = str(made / f"{k}.json")
+        Path(f[k]).write_text(json.dumps(d))
+    assert K.digest(f["today"]) == K.digest(f["shuffled"]) == K.digest(f["old"]) and len({K.digest(p) for p in f.values()}) == 3
+
+    def run(k):
+        with contextlib.redirect_stdout(_io.StringIO()):
+            fr = VF.V2Frames("so100_v1", "train", root=made, labels="off", options=TF.opts(calib=f.get(k, "")))
+            return VF.V2Mix({"so100_v1": VF.V2Source(fr)}, {"so100_v1": 1.0})
+
+    def said(fn, *x, **kw):
+        """(what it returns, or its refusal; what it printed)"""
+        out = _io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                got = fn(*x, **kw)
+            except SystemExit as e:
+                got = str(e)
+        return got, out.getvalue()
+    try:
+        rec = run("today").so100_record()
+        assert rec == dict(sources=["so100_v1"], calib=K.digest(f["today"]), turned={new: [1]}, gripper_low_open=[]), rec
+        assert run("").so100_record() == dict(sources=["so100_v1"], calib=None, turned={}, gripper_low_open=[])
+        # the checkpoint's arguments, and a resume
+        args = lambda allow=False: argparse.Namespace(allow_resume_changes=allow)
+        a = args()
+        T.settle_so100(a, run("today"))
+        was = json.loads(json.dumps(vars(a)))
+        assert was["so100_record"] == rec
+        assert said(T.settle_so100, args(), run("shuffled"), was) == (None, "")
+        got, out = said(T.settle_so100, args(), run("elsewhere"), was)
+        assert "so100_v1/z/z as recorded, now [1, 2]" in got
+        for k, what in (("other", f"{new} [1], now [1, 2]"), ("", f"{new} [1], now as recorded")):
+            assert what in said(T.settle_so100, args(), run(k), was)[0], k
+        assert "WARNING --allow-resume-changes" in said(T.settle_so100, args(True), run("other"), was)[1]
+        assert "does not say" in said(T.settle_so100, args(), run("today"), {})[1]
+        b = args()
+        T.settle_so100(b, types.SimpleNamespace(), was)                # Bridge alone, as v1: nothing is written
+        assert not hasattr(b, "so100_record")
+        # the server's check
+        norm = lambda k, key=new: said(SS.RobotNorm, store, key, calib=f.get(k, "off"))[0]
+        check = lambda k, r, key=new: said(SS.so100_mismatch, norm(k, key), r)
+        assert check("today", rec) == check("shuffled", rec) == (None, "")
+        assert "shoulder_lift+elbow_flex turned over" in check("other", rec)[0] and "with shoulder_lift turned over" in check("other", rec)[0]
+        assert "every joint as recorded" in check("off", rec)[0]                                  # served without the file it trained with
+        assert "with every joint as recorded" in check("today", dict(rec, turned={}, calib=None))[0]     # and the other way round
+        got, out = check("elsewhere", rec)
+        assert got is None and "WARNING another so100_calib.json" in out
+        assert "no community SO-100 set" in check("today", dict(rec, sources=[]))[1]
+        assert "gripper of so100_v1/b/new the other way round" in check("today", dict(rec, gripper_low_open=["b"]))[0]
+        # a checkpoint from before the record: today's file could turn a set the other way than it learned
+        for key in (new, "so100_v1/a/old"):
+            assert "does not say" in check("today", None, key)[0] and "the run trained with" in check("today", None, key)[0]
+        for k in ("old", "off"):
+            got, out = check(k, None)
+            assert got is None and "not compared" in out, (k, got, out)
+        wrong, sources.REASON_GRIPPER_WRONG = sources.REASON_GRIPPER_WRONG, ("b",)                 # psg777's grippers
+        try:
+            assert "gripper of so100_v1/b/new over" in check("old", None)[0]
+        finally:
+            sources.REASON_GRIPPER_WRONG = wrong
+        # through a checkpoint and the server
+        m, path = wake(build()), made / "final.pt"
+        kw = dict(robot="so100", robot_store=str(store), stats_key=new)
+        for r, k, ok in ((rec, "today", True), (rec, "other", False), (None, "today", False), (None, "off", True)):
+            extra = {} if r is None else dict(so100_record=r)
+            torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **extra, **SS.RANDOM_V2), step=0), path)
+            got, _ = said(_policy, path, so100_calib=f.get(k, "off"), **kw)
+            assert isinstance(got, SS.Policy) == ok, (k, got)
+        got, out = said(_policy, path, so100_calib=f["today"], allow_mismatch=True, **kw)
+        assert isinstance(got, SS.Policy) and "WARNING the checkpoint does not say" in out
+        got, _ = said(_policy, None, random=LM, v2=True, tiny=True, so100_calib=f["today"], **kw)       # random weights: no run to compare
+        assert isinstance(got, SS.Policy), got
+    finally:
         shutil.rmtree(made, ignore_errors=True)
 
 
@@ -6157,7 +6259,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
-         test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
+         test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration, test_serve_so100_record,
          test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,

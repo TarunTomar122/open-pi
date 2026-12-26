@@ -383,6 +383,23 @@ def test_armnet_turn():
                  ("Lift shoulder and lower elbow.", "Lower shoulder and lift elbow."), ("Raise the elbow, elbow flex plus.", "Lower the elbow, elbow flex minus."),
                  ("Move shoulder and elbow.", "Move shoulder and elbow.")):
         assert turn_text(x, [1, 2]) == y, (x, turn_text(x, [1, 2]))
+    # the elbow's own words, and the ones that are not its or the shoulder lift's
+    for x, y in (("Pan left, lower shoulder, extend elbow, flex wrist up.", "Pan left, lift shoulder, retract elbow, flex wrist up."),
+                 ("Lift shoulder, bend elbow.", "Lower shoulder, extend elbow."), ("Goal: reach. Retract elbow, roll wrist left.", "Goal: reach. Extend elbow, roll wrist left."),
+                 ("Move shoulder up, elbow out, wrist flex up.", "Move shoulder down, elbow in, wrist flex up."),
+                 ("Move shoulder pan left, elbow in, then elbow right.", "Move shoulder pan left, elbow out, then elbow left."),
+                 ("Move shoulder and elbow down.", "Move shoulder and elbow up."), ("Lower shoulder and elbow.", "Lift shoulder and elbow."),
+                 ("Pan shoulder minus, wrist flex out.", "Pan shoulder minus, wrist flex out.")):
+        assert turn_text(x, [1, 2]) == y, (x, turn_text(x, [1, 2]))
+    # only the lift turns: a direction said of both is said of each, any other stays the elbow's
+    for x, y in (("Move shoulder and elbow down, wrist flex.", "Move shoulder up and elbow down, wrist flex."),
+                 ("Move shoulder lift and elbow plus.", "Move shoulder lift minus and elbow plus."),
+                 ("Pan left, lower shoulder and elbow.", "Pan left, lift shoulder and lower elbow."),
+                 ("Lift shoulder and extend elbow, elbow out.", "Lower shoulder and extend elbow, elbow out."),
+                 ("Lift shoulder, elbow minus.", "Lower shoulder, elbow minus."), ("Lift shoulder and elbow minus.", "Lower shoulder and elbow minus."),
+                 ("Pan shoulder plus, lift minus.", "Pan shoulder plus, lift plus."), ("Pan shoulder up.", "Pan shoulder up."),
+                 ("Goal: lift higher. Lift up the cup.", "Goal: lift higher. Lift up the cup."), ("Shoulder and elbow stay.", "Shoulder and elbow stay.")):
+        assert turn_text(x) == y, (x, turn_text(x))
     text = "Move shoulder lift plus, elbow minus."
     lab = [dict(episode_index=0, frame=0, is_task=False, motion=text, memory_out=None, subtask=None, latest_subtask="reach")]
     with redirect_stdout(io.StringIO()):
@@ -523,6 +540,11 @@ def test_calib_votes():
     assert K.directions(dict(sheep, tilt=dict(sheep["tilt"], **{"-+": 10.0, "++": 10.5}))) == (0, 1)
     assert {k: v.get("slots", v["verdict"]) for k, v in K.decide(m, reference=-1)[1].items()} == {
         k: x if x == "bad" else [1] if x == "keep" else [2] if x == [1, 2] else "keep" for k, x in want.items()}
+    # both joints reversed or not hangs on the tilt alone: close (paszea/so100_lego_mix, 15.3 against 13.7) is unsure, either way round
+    lego = dict(corr=0.91, lift_p01=-9.6, lift_p99=129.4, elbow_p01=-0.4, elbow_p99=119.7, lift_first=-9.3, elbow_first=-0.2, follow_corr=0.97, follow_slope=0.97, apart=0.0)
+    for usual, both, say in ((15.277, 13.683, "unsure"), (13.683, 15.277, "unsure"), (16.6, 13.683, [1, 2]), (13.683, 16.6, "keep")):
+        v = K.decide({"x": dict(lego, tilt={"-+": usual, "--": 44.7, "++": 37.2, "+-": both})})[1]["x"]
+        assert v.get("slots", v["verdict"]) == say, (usual, both, v)
     # folded low with the usual directions (a push task that rests stretched out) is not taken for reversed
     assert K.directions(dict(m["a/old"], lift_first=-9.0, elbow_first=17.0)) == (1, 1)
     # through the file and the loader: slots per set, the bad ones out whatever OPI_V2_SO100_UNSURE says

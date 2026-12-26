@@ -467,6 +467,17 @@ def camera_faults(source: str) -> dict[str, str]:
     return {s: r["fault"] for (src, s), r in camera_check().items() if src == source and r.get("fault")}
 
 
+# Sets whose cameras were swapped part of the way through: {(source, set): (first, last)} episode of the uploader's own set (src_episode, which a
+# repack keeps) whose packed picture is the gripper camera's. The rest of the set is a good scene view (all looked at, 26 Dec).
+SWAPPED_EPISODES = {("so100_v1", "Chojins/chess_game_000_white_red"): (51, 102), ("so100_v1", "Chojins/chess_game_009_white"): (331, 341)}
+
+
+def camera_faulty(source: str, sets, src_episodes) -> list[bool]:
+    """Per episode: no one should train on its packed pictures (camera_faults for its whole set, or SWAPPED_EPISODES)."""
+    fault = camera_faults(source)
+    return [s in fault or ((r := SWAPPED_EPISODES.get((source, s))) is not None and r[0] <= int(e) <= r[1]) for s, e in zip(sets, src_episodes)]
+
+
 def choose_camera(source: str, set_name: str, cameras, check: dict) -> tuple[str | None, str]:
     """The main camera (short name, e.g. 'image2') of a community set and, when there is none, why.
     cameras: the set's camera names; check: camera_check(). A set nobody has looked at is left out."""

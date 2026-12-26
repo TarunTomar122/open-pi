@@ -10,8 +10,8 @@ so100_v1,Beegbrain/pick_place_green_block,realsense_top,scene,image,
 so100_v1,Beegbrain/sweep_tissue_cube,realsense_side,scene,image,
 so100_v1,CSCSXX/pick_place_cube_1.18,top,scene,image,
 so100_v1,Chojins/chess_game_000_white_red,phone,scene,image,
-so100_v1,Chojins/chess_game_001_blue_stereo,phone,scene,image,
-so100_v1,Chojins/chess_game_001_red_stereo,phone,scene,image,
+so100_v1,Chojins/chess_game_001_blue_stereo,phone,scene,image,the camera is on the gripper; image2 is a scene view (pack again to use it)
+so100_v1,Chojins/chess_game_001_red_stereo,phone,scene,image,the camera is on the gripper; image2 is a scene view (pack again to use it)
 so100_v1,Chojins/chess_game_009_white,phone,scene,image,
 so100_v1,DorayakiLin/so100_pick_charger_on_tissue,laptop,scene,image,
 so100_v1,FeiYjf/new_GtoR,left,scene,image,
