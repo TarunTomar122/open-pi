@@ -100,6 +100,7 @@ LONG_TRIES = 4                   # on DROID, chains of 40+ keyframes failed 12 t
 WORKERS = 48
 MIN_WORKERS = 32
 MAX_WORKERS = 64
+PAUSE_S, PAUSE_MAX_S = 900, 7200  # 8 failures in a row: a pause that doubles up to this
 TIME_UP = "time limit"           # label --hours: stopped to be started again, not by a fault
 CFG = Path("~/.config/open-pi").expanduser()
 MOTION_S, LAST_GAP_S, AHEAD_S = 0.8, 0.6, 0.8
@@ -1110,7 +1111,7 @@ def write_replies(d: Path, attempts: list[dict]) -> dict:
         for cid in sorted(best):
             a = best[cid]
             f.write(json.dumps(dict(chain_id=cid, round=a["try"], raw=a["raw"], reply=a["reply"], errors=a["errors"],
-                                    fixes=a.get("fixes", []), model=MODEL, mode="off", hints=HINTS)) + "\n")
+                                    fixes=a.get("fixes", []), model=a.get("model") or MODEL, mode="off", hints=HINTS)) + "\n")
     os.replace(d / "replies.jsonl.tmp", d / "replies.jsonl")
     return best
 
@@ -1183,6 +1184,13 @@ class SourceRun:
         return st
 
 
+def pause_for(pauses: int, failing_s: float, give_up_hours: float) -> float | None:
+    """Seconds to wait after 8 failures in a row, with `pauses` pauses behind us and no success for failing_s; None: give up."""
+    if failing_s >= give_up_hours * 3600:
+        return None
+    return min(PAUSE_S * 2 ** pauses, PAUSE_MAX_S)
+
+
 def cmd_label(args):
     sources = [s for s in args.sources.split(",") if s]
     ids = {c for c in (args.ids or "").split(",") if c} or None
@@ -1191,10 +1199,15 @@ def cmd_label(args):
     if (top / f"STOP-{args.run}").exists():
         print(f"{top / f'STOP-{args.run}'} exists: not labelling.")
         return
-    ep = Endpoint()
+    if getattr(args, "backend", "elm") == "ivy":
+        import ivy_backend
+        ep = ivy_backend.IvyEndpoint(top, args.ivy_project, args.ivy_floor)
+    else:
+        ep = Endpoint()
+    model, most = getattr(ep, "model", MODEL), getattr(ep, "max_workers", MAX_WORKERS)
     lock = threading.Lock()
     t_job = time.time()
-    state = dict(stop=None, in_a_row=0, pauses=0, workers=max(1, min(args.workers, MAX_WORKERS)),
+    state = dict(stop=None, in_a_row=0, pauses=0, failing=None, workers=max(1, min(args.workers, most)),
                  rate_limits=collections.deque())
     top_workers, raised, hours = state["workers"], time.time(), getattr(args, "hours", None)
 
@@ -1209,7 +1222,7 @@ def cmd_label(args):
             job_hours=round((time.time() - t_job) / 3600, 2), stopped=state["stop"], final=final, sources=per))
 
     def log(run: SourceRun, rec: dict):
-        rec.update(t=round(time.time(), 1), workers=state["workers"])
+        rec.update(t=round(time.time(), 1), workers=state["workers"], model=model)
         with lock:
             run.attempts.append(rec)
             run.f.write(json.dumps(rec) + "\n")
@@ -1293,7 +1306,7 @@ def cmd_label(args):
     write_status()
     no_reply = collections.Counter()
     since = 0
-    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+    with ThreadPoolExecutor(most) as pool:
         it = iter(order)
         futs = {}
 
@@ -1319,7 +1332,7 @@ def cmd_label(args):
                 if ok:
                     run.done.add(cid)
                     run.job_done += 1
-                    state["in_a_row"], state["pauses"] = 0, 0
+                    state["in_a_row"], state["pauses"], state["failing"] = 0, 0, None
                 elif ok is False:
                     run.failed.add(cid)
                     state["in_a_row"] += 1
@@ -1347,14 +1360,16 @@ def cmd_label(args):
                     f"{x}: {r.tok_in:,} in, {r.tok_out:,} out" for x, r in runs.items())
                     + f" | {(time.time() - t_job) / 3600:.2f} h, {state['workers']} workers", flush=True)
             if pause:
-                state["pauses"] += 1
+                state["failing"] = state["failing"] or time.time()
                 state["in_a_row"] = 0
-                if state["pauses"] > 4:
-                    state["stop"] = "8 chains in a row failed after 4 pauses of 15 minutes"
+                nap = pause_for(state["pauses"], time.time() - state["failing"], args.give_up_hours)
+                state["pauses"] += 1
+                if nap is None:
+                    state["stop"] = f"nothing but failures for {args.give_up_hours:g} hours"
                 else:
-                    print(f"   8 chains in a row failed: pausing 15 minutes (pause {state['pauses']})", flush=True)
+                    print(f"   8 chains in a row failed: pausing {nap / 60:.0f} minutes (pause {state['pauses']})", flush=True)
                     write_status()
-                    time.sleep(900)
+                    time.sleep(nap)
             feed()
     for r in runs.values():
         r.f.close()
@@ -1614,6 +1629,10 @@ def main():
     ap.add_argument("--plan", default=None, help="chains: take the episodes and texts of this reason_more.py plan")
     ap.add_argument("--status-name", default=None, help="label: write status-<name>.json (two processes on one run)")
     ap.add_argument("--hours", type=float, default=None, help="label: stop feeding after this many hours (resumable)")
+    ap.add_argument("--give-up-hours", type=float, default=12, help="label: stop after this long with nothing but failures")
+    ap.add_argument("--backend", choices=("elm", "ivy"), default="elm", help="label: the labeller (ivy: ivy_backend.py)")
+    ap.add_argument("--ivy-project", default=None, help="label --backend ivy: the Ivy project for the videos")
+    ap.add_argument("--ivy-floor", type=float, default=6.5, help="label --backend ivy: no new job under this balance (usd)")
     ap.add_argument("--run", default="off", help="the run folder label-<run>")
     ap.add_argument("--max-chains", type=int, default=None, help="label: only the first N chains of each source")
     ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")
