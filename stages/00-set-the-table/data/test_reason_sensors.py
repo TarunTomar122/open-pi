@@ -1,0 +1,54 @@
+"""reason_sensors.py: what the jaws do at a row, and which sentences go against it."""
+import numpy as np
+import pytest
+
+import reason_sensors as R
+import reason_v2 as V
+
+
+def arm(o, cmd, pan=None):
+    S = np.zeros((len(o), 7))
+    S[:, 0], S[:, 6] = pan if pan is not None else 0, o
+    return S, np.array(o, float), np.array(cmd, float)
+
+
+def jaws(o, cmd, pan=None, widths=True):
+    S, o, cmd = arm(o, cmd, pan)
+    cs = R.stretches(S, o, cmd, "joint", widths)
+    return [R.sure(cs, o, cmd, r) for r in range(len(o))]
+
+
+PICK = ([0] * 4 + [.8] * 4 + [.3] * 6 + [.8] * 4 + [0] * 4, [0] * 4 + [.8] * 4 + [0] * 6 + [.8] * 4 + [0] * 4)
+
+
+def test_pick_and_place():
+    got = jaws(*PICK)
+    assert got[1] == "empty" and got[5] == "open" and got[10] == "held" and got[15] == "open" and got[20] == "empty"
+    assert got[4] is got[8] is None                                     # beside a change
+
+
+def test_what_cannot_be_told():
+    assert set(jaws([.02] * 6, [0] * 6)) == {"shut"}                    # shut all the time: a thin tool may be in them
+    assert "held" not in jaws(*PICK, widths=False)                      # jaws that read only open or shut
+    wide = jaws([.8] * 3 + [.6] * 6, [.8] * 3 + [.5] * 6)
+    assert wide[6] is None                                              # the command says open, but something wide stops the jaws
+
+
+@pytest.mark.parametrize("text,jaws,moved,open_s,want", [
+    ("The {gripper} still holds the {cup}.", "empty", None, None, "held, jaws empty"),
+    ("The closed {gripper} holds nothing.", "held", 40.0, None, "empty, jaws hold"),
+    ("The open {gripper} has released the {cup}.", "held", 40.0, None, "shut, said open"),
+    ("The {gripper} is closed around the {cup}.", "open", None, None, "open, said shut"),
+    ("The {cup} is held in the closed {gripper} and lifted off the table.", "held", 3.0, None, "lifted too early"),
+    ("Release the {cup} now.", "open", None, 2.0, "let go too late"),
+    ("Let go and move clear of the cup.", "open", None, 2.0, "let go too late, cleaner's words"),
+    ("The {cup} is held in the closed {gripper} and lifted off the table.", "held", 40.0, None, None),
+    ("The {cup} is not lifted yet.", "held", 3.0, None, None),
+    ("Open gripper, then move up.", "held", 40.0, None, None),           # an action
+    ("Release done.", "open", None, 2.0, None),
+    ("The closed {gripper} holds the drawer shut.", "empty", None, None, None),
+    ("Close the {gripper} until the {cup} is held.", "open", None, None, None),
+])
+def test_sentences(text, jaws, moved, open_s, want):
+    got = R.against(text, jaws, moved, open_s, "joint", V.held_claims)
+    assert [k for k, _ in got] == ([want] if want else [])
