@@ -88,6 +88,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reason_cloth as cloth  # noqa: E402
 import reason_ends as ends  # noqa: E402
 import reason_format as rf  # noqa: E402
 import reason_motion as rm  # noqa: E402
@@ -191,11 +192,12 @@ SIDES = ("left", "right")
 # from the sensors' whole-episode reading (reason_sensors.Jaws), not from the command alone. timeline: when the jaws closed and opened, in the
 # header. lift_note: a line after the jaws closed, until the arm has risen. wrist: the wrist view at task keyframes, where there is one. between: the
 # main view halfway to the next keyframe. cycles: match the closings of the timeline to the objects, and no filler steps before the last one. arm_obs: the reply first says what each arm does at every task keyframe.
+# cloth: in a cloth task each task step first says the cloth's visible shape (reason_cloth.py).
 ASKS = {
     "so100": dict(grip=True, wrist=True),
     "franka_droid": dict(temperature=0.25, timeline=True, lift_note=True),
     "google_fractal": dict(temperature=0.25, timeline=True, lift_note=True),
-    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True),
+    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True, cloth=True),
 }
 
 
@@ -793,16 +795,21 @@ def ask_rules(ask: dict, two: bool) -> str:
     got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note"))
     got += [WRIST_RULE.format(two="two more, \"Left wrist\" from the camera on the left arm's wrist and \"Right wrist\" from the right arm's" if two else
                               "a second picture from the camera on the wrist")] * bool(ask.get("wrist"))
-    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [WORDS_RULE]
+    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [cloth.RULE] * bool(ask.get("cloth_task")) + [WORDS_RULE]
     return "".join(f"\n{k}. {x}" for k, x in enumerate(got, 11 if two else 10))
 
 
 def reply_schema(ask: dict | None) -> dict:
-    """The reply's schema: reason_format's, with arm_obs first where the request asks for it."""
+    """The reply's schema: reason_format's, with arm_obs first and each step's cloth where the request asks for them."""
     if not (ask or {}).get("arm_obs"):
         return rf.REPLY_SCHEMA
     one = {"type": "object", "properties": {k: {"type": "string"} for k in ("id", *SIDES)}, "required": ["id", *SIDES], "additionalProperties": False}
-    return dict(rf.REPLY_SCHEMA, properties={"arm_obs": {"type": "array", "items": one}, **rf.REPLY_SCHEMA["properties"]},
+    fields = dict(rf.REPLY_SCHEMA["properties"])
+    if ask.get("cloth_task"):
+        step = fields["task_steps"]["items"]
+        step = dict(step, properties={"id": step["properties"]["id"], "cloth": {"type": "string", "enum": list(cloth.SHAPES)}, **step["properties"]}, required=["id", "cloth", *step["required"][1:]])
+        fields["task_steps"] = dict(fields["task_steps"], items=step)
+    return dict(rf.REPLY_SCHEMA, properties={"arm_obs": {"type": "array", "items": one}, **fields},
                 required=["arm_obs", *rf.REPLY_SCHEMA["required"]])
 
 
@@ -826,6 +833,8 @@ def system_prompt(embodiment: str, ask: dict | None = None) -> str:
         rules = rules.replace(push, push + PUSH_RULE).replace("\n\nTASK STEPS", ask_rules(ask, two).replace("{", "{{").replace("}", "}}") + "\n\nTASK STEPS", 1)
         if ask.get("arm_obs"):
             example = dict(arm_obs=[dict(id=s["id"], left="open and idle", right=x) for s, x in zip(example["task_steps"], EXAMPLE_OBS)], **example)
+        if ask.get("cloth_task"):                # the example has no cloth: it shows where the field goes
+            example["task_steps"] = [{"id": s["id"], "cloth": "not visible", **s} for s in example["task_steps"]]
     frame = (" (for each arm on its own: forward is away from that arm's base, left is that arm's left, up is away from the table)" if two
              else " (forward is away from the robot's base, left is the robot's left, up is away from the table)"
              if p["moves"] == "eef" else " (joint names with + or - for the direction of each joint)")
@@ -968,6 +977,8 @@ def expect_for(krs, ask: dict | None = None) -> dict:
         more["jaws"] = {r["step_id"]: r["jaws"] for r in krs if r.get("jaws")}
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
+        if ask.get("cloth") and cloth.task(krs[0]["instruction"]):
+            more["cloth"] = True
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
                 episodes=1, names=[], plan_range=[1, 5], ordered=True,
                 parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
@@ -1194,7 +1205,7 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
                 s[key] = to
                 fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
     more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else []) + filler_errors(reply, expect)
-    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more + jaw_errors(reply, expect)
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more + cloth.errors(reply, expect) + jaw_errors(reply, expect)
 
 
 def stored_check(a: dict, expect: dict) -> tuple[list[str], list[str]]:
@@ -1391,7 +1402,7 @@ class SourceRun:
     """One source's run folder: its chains, the attempts so far and its counters."""
 
     def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None,
-                 retry_failed: bool = False, ask: str = "sensors"):
+                 retry_failed: bool = False, ask: str = "sensors", no_cloth: bool = False):
         rm.need_rule(sys.modules[__name__], root, source)
         self.source, self.dir = source, out_root(root) / source / f"label-{run}"
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -1402,6 +1413,8 @@ class SourceRun:
         self.chains = sorted(self.by_chain, key=lambda c: self.by_chain[c][0]["order"])
         if ids:
             self.chains = [c for c in self.chains if c in ids]
+        if no_cloth and profile_for(kf[0]["embodiment"])["moves"] == "two_arms":
+            self.chains = [c for c in self.chains if not cloth.task(self.by_chain[c][0]["instruction"])]
         if max_chains:
             self.chains = self.chains[:max_chains]
         self.embodiment = kf[0]["embodiment"]
@@ -1414,6 +1427,7 @@ class SourceRun:
             if share := reason_ask.wrist_share(source, {c: self.by_chain[c] for c in self.chains}, self.ask):
                 print(share, flush=True)
         self.system = system_prompt(self.embodiment, self.ask)
+        self.cloth_system = system_prompt(self.embodiment, dict(self.ask, cloth_task=True)) if (self.ask or {}).get("cloth") else self.system
         self.frames, self.wrist = Frames(store(source, root) / "frames"), {k: Frames(store(source, root) / k) for k in ("wrist", "wrist_left", "wrist_right")}
         self.attempts = read_jsonl(self.dir / "attempts.jsonl")
         if other := {a.get("ask") for a in self.attempts if a["type"] == "reply"} - {self.asked}:
@@ -1439,6 +1453,9 @@ class SourceRun:
         self.tok_out = sum(usage_of(a)[1] for a in self.attempts)
         self.f = open(self.dir / "attempts.jsonl", "a")
         self.job_done = 0
+
+    def system_for(self, cid: str) -> str:
+        return self.cloth_system if self.expects[cid].get("cloth") else self.system
 
     def todo(self):
         return [c for c in self.chains if c not in self.done and c not in self.failed]
@@ -1470,7 +1487,7 @@ def pause_for(pauses: int, failing_s: float, give_up_hours: float) -> float | No
 def cmd_label(args):
     sources = [s for s in args.sources.split(",") if s]
     ids = {c for c in (args.ids or "").split(",") if c} or None
-    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids, args.retry_failed, getattr(args, "ask", "sensors")) for s in sources}
+    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids, args.retry_failed, getattr(args, "ask", "sensors"), getattr(args, "no_cloth", False)) for s in sources}
     top = out_root(args.root)
     if (top / f"STOP-{args.run}").exists():
         print(f"{top / f'STOP-{args.run}'} exists: not labelling.")
@@ -1539,7 +1556,7 @@ def cmd_label(args):
         return None
 
     def label(run: SourceRun, cid: str):
-        messages = build_messages(cid, run.by_chain[cid], run.frames, run.system, run.wrist)
+        messages = build_messages(cid, run.by_chain[cid], run.frames, run.system_for(cid), run.wrist)
         expect = run.expects[cid]
         base, tr, tries = messages, run.tried[cid], LONG_TRIES
         kept = told = False             # a reply is accepted already; the jaws' readings were sent back
@@ -1933,6 +1950,7 @@ def main():
     ap.add_argument("--max-chains", type=int, default=None, help="label: only the first N chains of each source")
     ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")
     ap.add_argument("--ask", choices=("sensors", "plain"), default="sensors", help="label: the request with the sensors' additions, or as it was until 26 December")
+    ap.add_argument("--no-cloth", action="store_true", help="label: leave out the cloth tasks of the two-arm sources (reason_cloth.py)")
     ap.add_argument("--retry-failed", action="store_true", help="label: give failed chains a fresh set of tries")
     ap.add_argument("--workers", type=int, default=WORKERS)
     ap.add_argument("--min-workers", type=int, default=MIN_WORKERS, help="label: the count to drop to on rate limits")

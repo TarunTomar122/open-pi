@@ -152,10 +152,10 @@ def motion_bridge(write: bool = False, sure: bool = False):
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=65536, timeout=3600)
-def sensors_one(source: str, write: bool, allow_many: bool = False) -> tuple[bool, str]:
+def sensors_one(source: str, write: bool, allow_many: bool = False, no_cloth: bool = False) -> tuple[bool, str]:
     """(did it work, its counts and what went wrong)."""
     view()
-    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_sensors.py", "--root", ROOT, "--sources", source, *(["--drops"] if write else []), *(["--allow-many"] if allow_many else [])],
+    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_sensors.py", "--root", ROOT, "--sources", source, *(["--drops"] if write else []), *(["--allow-many"] if allow_many else []), *(["--no-cloth"] if no_cloth else [])],
                        capture_output=True, text=True, cwd=REPO)
     if write:
         vol.commit()
@@ -163,11 +163,12 @@ def sensors_one(source: str, write: bool, allow_many: bool = False) -> tuple[boo
 
 
 @app.local_entrypoint()
-def sensors(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False, allow_many: bool = False):
+def sensors(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False, allow_many: bool = False, no_cloth: bool = False):
     """The labels against the gripper's readings (reason_sensors.py): counts; with --write also dropped_steps.json beside each label file. A source that
-    would lose too many whole episodes is refused, unless --allow-many; the others are still done."""
+    would lose too many whole episodes is refused, unless --allow-many; the others are still done. --no-cloth: the cloth tasks of the YAM sources give no
+    reasoning (their actions and video stay)."""
     names, bad = sources.split(","), []
-    for s, x in zip(names, sensors_one.starmap([(s, write, allow_many) for s in names], return_exceptions=True)):
+    for s, x in zip(names, sensors_one.starmap([(s, write, allow_many, no_cloth) for s in names], return_exceptions=True)):
         ok, text = x if isinstance(x, tuple) else (False, f"{type(x).__name__}: {str(x)[:600]}")
         print(text if ok else f"FAILED {s}: {text}", flush=True)
         bad += [] if ok else [s]
@@ -197,10 +198,10 @@ def finished(st: dict) -> bool:
 @app.function(image=image, volumes={DATA: vol}, cpu=3.0, memory=32768, timeout=24 * 3600, max_containers=1, secrets=endpoint,
               retries=modal.Retries(max_retries=5, initial_delay=60.0, backoff_coefficient=1.0))
 def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min_workers: int, chains: int, name: str,
-                 hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors") -> tuple[str, bytes]:
+                 hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False) -> tuple[str, bytes]:
     top = view()
     os.environ["OPI_HIDE_NOTES"] = str(int(hide_notes))
-    more = ["--ask", ask] + (["--max-chains", str(max_chains)] if max_chains else [])
+    more = ["--ask", ask] + (["--no-cloth"] if no_cloth else []) + (["--max-chains", str(max_chains)] if max_chains else [])
     if ivy_project:                          # the second labeller (ivy_backend.py); its relay must be running
         more += ["--backend", "ivy", "--ivy-project", ivy_project, "--ivy-floor", str(ivy_floor)]
     t0, again = time.time(), False
@@ -228,8 +229,8 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
 
 @app.local_entrypoint()
 def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
-          name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors"):
-    args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask)
+          name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False):
+    args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth)
     if run == "off" and not (max_chains or chains or sheet):
         # spawned: Modal cancels a .remote call when the process that made it goes away, even in a detached app
         print("started", label_remote.spawn(*args).object_id, "(see `status`)")

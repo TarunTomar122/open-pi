@@ -464,6 +464,23 @@ def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
     return out
 
 
+CLOTH = "cloth task"
+
+
+def with_cloth(V, source: str, root, path: Path, listed: dict) -> dict:
+    """The drop list with every task step of a two-arm source's cloth tasks. They have no sentence (`says`): labels made anew are left out too."""
+    import pyarrow.parquet as pq
+    import reason_cloth as cloth
+    if V.profile_for(json.load(open(V.store(source, root) / "meta" / "info.json"))["embodiment"])["moves"] != "two_arms":
+        return listed
+    out = dict(listed)
+    for r in pq.read_table(path, columns=["episode_index", "frame", "is_task", "instruction"]).to_pylist():
+        if r["is_task"] and cloth.task(r["instruction"]):
+            out.setdefault(str(r["episode_index"]), {})
+            out[str(r["episode_index"])] = dict(out[str(r["episode_index"])], **{str(r["frame"]): {"kind": CLOTH}})
+    return out
+
+
 def main():
     import reason_ends as ends
     import reason_v2 as V
@@ -473,6 +490,7 @@ def main():
     ap.add_argument("--run", default="off")
     ap.add_argument("--out", type=Path, help="the flags, as JSON")
     ap.add_argument("--drops", action="store_true", help="write dropped_steps.json beside each label file")
+    ap.add_argument("--no-cloth", action="store_true", help="with --drops: also list every step of the two-arm sources' cloth tasks (reason_cloth.py), so that they give no reasoning")
     ap.add_argument("--allow-many", action="store_true", help=f"write the list even where more than {ALARM:.0%} of a source's episodes go whole")
     args = ap.parse_args()
     found, refused = [], []
@@ -485,11 +503,15 @@ def main():
         count["steps to drop"] = sum(map(len, listed.values()))
         count["steps to drop for themselves"] = sum(map(len, drop_list(flags).values()))
         count["episodes dropped whole"] = sum(len(fs) == len(steps[int(e)]) for e, fs in listed.items())
+        why = too_many(listed, steps)                   # of what the sensors say; the cloth tasks are left out on purpose
+        if args.no_cloth:
+            listed = with_cloth(V, s, args.root, path, listed)
+            count["episodes of cloth tasks left out"] = sum(any(x["kind"] == CLOTH for x in fs.values()) for fs in listed.values())
         print(json.dumps({"source": s, **dict(sorted(count.items()))}), flush=True)
         if not args.drops:
             continue
         at = path.with_name(ends.DROPPED)
-        if (why := too_many(listed, steps)) and not args.allow_many:
+        if why and not args.allow_many:
             if at.exists() and not ends.refused(path):                      # made by other rules: it must not pass for this one
                 at.replace(at.with_name(f"before-{ends.DROPPED}"))
             V.atomic_write_json(at, {"refused": why})                       # without a list the loader would take every step
