@@ -28,7 +28,7 @@ pass; a batch may mix robots). The model code comes from --model-dir, a folder w
 (and v2.py for a run-v2 checkpoint): this checkout's stages/02-base-vla by default, or a checkout of the
 branch the checkpoint was trained from. A v1 checkpoint serves the WidowX alone, as sim_server.py does.
 
-Defaults for the suite's score: reasoning off, quality 1, one chunk (no best-of-N), no guidance.
+Defaults for the suite's score: reasoning off, quality 0 (the quality token never switches on in run v2), one chunk (no best-of-N), no guidance.
 
   uv run stages/02-base-vla/suite/suite_server.py --ckpt outputs/stage2/<run>/final.pt --ema \\
       --model-dir <v2 checkout>/stages/02-base-vla --stores open-pi-data/datasets/v2 --port 8800
@@ -78,6 +78,11 @@ class SuitePolicy:
             if a.reasoning != "off" and not self.s.get("reasoning"):
                 raise SystemExit("--reasoning needs a checkpoint trained with reasoning")
             self.thinkers = {}
+        # Each robot is scaled and clipped as the checkpoint was trained, never as the loader's defaults say
+        self.clips = {k: self.base.info[k] for k in ("state_clip", "action_clip") if k in self.base.info}
+        trained = self.base.info.get("tags")             # None: not a run on the v2 mix, or random weights
+        if trained and a.tags != trained:
+            raise SystemExit(f"the checkpoint was trained with {trained} robot tags: start with --tags {trained}")
         self.norms, info = {}, {}
         for n in names:
             t = self.table[n]
@@ -85,18 +90,22 @@ class SuitePolicy:
                 norm, dim, hor, mask, sha = self.base.norm, 7, V.CHUNK, np.ones(7, bool), self.base.info["stats_sha256"]
             else:
                 store = Path(a.stores or Path(a.data_root or Path.home() / "open-pi-data").expanduser() / "datasets" / "v2") / t["store"]
-                norm = SS.RobotNorm(store, t.get("stats_key"))
+                norm = SS.RobotNorm(store, t.get("stats_key"), **self.clips)
                 dim, hor, mask = len(norm.dim_mask), norm.horizon, norm.dim_mask
                 sha = hashlib.sha256((store / "meta" / "stats.json").read_bytes()).hexdigest()
             if dim != int(t["dim"]) or (self.v2 is not None and dim > self.D):
                 raise SystemExit(f"{n}: its store has {dim} numbers, robots.json says {t['dim']}, the model takes "
                                  f"{self.D if self.v2 is not None else 7}")
+            inner = getattr(norm, "n", norm)              # RobotNorm wraps the loader's normaliser; Bridge's is its own
+            for k, v in self.clips.items():
+                if getattr(inner, k, None) != v:
+                    raise SystemExit(f"{n}: its {k} is {getattr(inner, k, None)}, the checkpoint's is {v}")
             self.norms[n] = (norm, mask, hor)
             info[n] = dict(dim=dim, horizon=hor, act_steps=int(t["act_steps"]), hz=t["hz"], resize=t["resize"],
                            tag=t["split_tag"] if a.tags == "split" else t["tag"], stats_sha256=sha,
                            wrist=bool(self.v2 is not None and self.wrist))
         self.latents = {n: self.latent_stats(n) for n in names} if self.v2 is not None else {}
-        self.info = dict(self.base.info, robots=info, policy="open-pi", reasoning=a.reasoning if self.v2 is not None else None,
+        self.info = dict(self.base.info, served_tags=a.tags, robots=info, policy="open-pi", reasoning=a.reasoning if self.v2 is not None else None,
                          quality=a.quality if self.v2 is not None else None)
 
     def latent_stats(self, robot):
@@ -240,8 +249,10 @@ def main():
     ap.add_argument("--stats", default=None, help="Bridge's stats.json (default: under --data-root)")
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--robots", nargs="*", default=None)
-    ap.add_argument("--tags", default="plain", choices=["plain", "split"], help="the run's OPI_V2_TAGS")
-    ap.add_argument("--quality", type=float, default=1.0)
+    ap.add_argument("--tags", default="split", choices=["plain", "split"],
+                    help="the run's OPI_V2_TAGS; refused if the checkpoint says it was trained with the other")
+    ap.add_argument("--quality", type=float, default=0.0,
+                    help="the quality token (0 = behaviour cloning; above 0 only for a run that passed its --quality-start)")
     ap.add_argument("--reasoning", default="off", choices=["off", "subtask", "on"])
     ap.add_argument("--flow-steps", type=int, default=10)
     ap.add_argument("--device", default="auto")

@@ -7,11 +7,14 @@
 
   uv run stages/02-base-vla/suite/test_suite.py --model-dir <v2 checkout>/stages/02-base-vla \\
       --stores <folder with fractal/, droid/ and yam_abc/ meta> --stats <Bridge's stats.json>
+  uv run stages/02-base-vla/suite/test_suite.py --model-dir <v2 checkout>/stages/02-base-vla --made-up    # small made-up stores
 """
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -53,13 +56,87 @@ def test_wrist():
     assert w.shape == (256, 256, 3) and w[:, :120].max() == 0 and w[:, 136:].min() == 255
 
 
+def settings(a, v2=True, **kw):
+    n = argparse.Namespace(ckpt=None, random="qwen3", tiny=True, v2=v2, ema=False, model_dir=a.model_dir, stores=a.stores,
+                           stats=a.stats, data_root=None, robots=None, tags="split", quality=0.0, reasoning="off",
+                           flow_steps=4, device="cpu", precision="fp32")
+    vars(n).update(kw)
+    return n
+
+
+def test_settings(a):
+    """Every robot is served with the checkpoint's clips and tags: the clips reach each normaliser, a server that would scale a robot
+    otherwise does not start, nor one with other tags than the checkpoint's; the defaults are split tags and quality 0."""
+    import suite_server as S
+    sys.path.insert(0, a.model_dir)
+    import sim_server as SS
+
+    def refused(*words, **kw):
+        try:
+            S.SuitePolicy(settings(a, **kw))
+        except SystemExit as e:
+            assert all(w in str(e) for w in words), e
+        else:
+            raise AssertionError(f"not refused: {words}")
+    was, load, norm = dict(SS.RANDOM_V2), SS.load_model, SS.RobotNorm
+    try:
+        SS.RANDOM_V2.update(state_clip=4.0, action_clip=3.0)             # neither is the loader's default (5 and 2)
+        p = S.SuitePolicy(settings(a))
+        assert set(p.norms) == set(C.robots())
+        for n, (x, mask, _) in p.norms.items():
+            inner = getattr(x, "n", x)
+            assert (inner.state_clip, inner.action_clip) == (4.0, 3.0), n
+            assert abs(np.abs(x.state7(np.full(len(mask), 1e6, np.float32))[:6]).max() - 4.0) < 1e-6, n      # the gripper has its own range
+        SS.load_model = lambda args: (lambda m, i: (m, dict(i, tags="split")))(*load(args))
+        p = S.SuitePolicy(settings(a))
+        assert {n: x["tag"] for n, x in p.info["robots"].items()} == {n: t["split_tag"] for n, t in C.robots().items()}
+        refused("--tags split", tags="plain")
+
+        class Deaf(norm):                                                # takes the clips and does not use them
+            def __init__(self, store, key=None, **kw):
+                super().__init__(store, key)
+        SS.RobotNorm = Deaf
+        refused("state_clip", "the checkpoint's is 4.0")
+    finally:
+        SS.RANDOM_V2.clear(), SS.RANDOM_V2.update(was)
+        SS.load_model, SS.RobotNorm = load, norm
+    seen, policy, argv = [], S.SuitePolicy, sys.argv
+
+    class Stop(Exception):
+        pass
+
+    def take(x):
+        seen.append(x)
+        raise Stop
+    try:
+        S.SuitePolicy, sys.argv = take, ["suite_server.py", "--random", "qwen3"]
+        S.main()
+    except Stop:
+        pass
+    finally:
+        S.SuitePolicy, sys.argv = policy, argv
+    assert (seen[0].tags, seen[0].quality) == ("split", 0.0)
+    print("settings: clips and tags from the checkpoint, others refused")
+
+
+def made_up(a, tmp: Path):
+    """Stores with made-up episodes for every robot, and Bridge's statistics, from the model checkout's own test writers."""
+    sys.path[:0] = [a.model_dir, str(Path(a.model_dir).parent / "06-v2-data")]
+    import smoke_data
+    import test_v2_fixes as TF
+    TF.make_store(tmp / "v2", "fractal", [TF.eef_episode(20, robot="google_robot", fps=3.0, step=1) for _ in range(3)])
+    TF.make_store(tmp / "v2", "droid", [TF.eef_episode(20) for _ in range(3)])
+    x = np.random.default_rng(0).normal(0, 20, (3, 20, 14)).astype(np.float32)
+    x[:, :, [6, 13]] = np.where(np.arange(20) < 10, 90, 5)[None, :, None]
+    TF.make_store(tmp / "v2", "yam_abc", [TF.episode(20, s, s, robot="yam_bimanual") for s in x])
+    a.stores, a.stats = str(tmp / "v2"), str(smoke_data.make_root(tmp / "data") / "datasets" / "bridge_jpeg" / "meta" / "stats.json")
+
+
 def test_batches(a, v2: bool):
     """A batch gives each request the answer it gets alone, also when robots of 7 and 14 numbers, with and
     without a wrist view, and with different numbers of past frames, share it."""
     import suite_server as S
-    n = argparse.Namespace(ckpt=None, random="qwen3", tiny=True, v2=v2, ema=False, model_dir=a.model_dir, stores=a.stores,
-                           stats=a.stats, data_root=None, robots=None, tags="plain", quality=1.0, reasoning="off",
-                           flow_steps=4, device="cpu", precision="fp32")
+    n = settings(a, v2)
     if v2:
         sys.path.insert(0, a.model_dir)
         import sim_server
@@ -87,11 +164,18 @@ if __name__ == "__main__":
     ap.add_argument("--model-dir", default=str(HERE.parent))
     ap.add_argument("--stores")
     ap.add_argument("--stats")
+    ap.add_argument("--made-up", action="store_true", help="write small made-up stores to a temporary folder and use those")
     a = ap.parse_args()
+    tmp = Path(tempfile.mkdtemp(prefix="opi-suite-"))
+    if a.made_up:
+        made_up(a, tmp)
     test_past(), test_noise(), test_wrist()
     if a.stores:
         test_batches(a, (Path(a.model_dir) / "v2.py").exists())
+        if (Path(a.model_dir) / "v2.py").exists():
+            test_settings(a)
     elif a.stats:
         test_batches(a, False)
     test_frozen()
+    shutil.rmtree(tmp, ignore_errors=True)
     print("ok")

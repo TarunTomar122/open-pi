@@ -14,7 +14,7 @@ One of our checkpoints runs closed loop on four simulated robots, always on the 
 
 - **Success** is the task's own condition at the last step of the step limit, with no early stop. Published numbers often count success at any moment. We log that too (`success_ever`), but it is never the score.
 - **A robot's score** is the plain mean of its tasks. A robot whose list is incomplete gets no score.
-- **Defaults:** reasoning off, quality 1, one chunk per call, no guidance.
+- **Defaults:** reasoning off, quality 0 (behaviour cloning; run v2 never switches its quality token on), one chunk per call, no guidance.
 - **Long tasks** (the desk, and the YAM's bottles) also report how many objects were cleared on average and how often all of them were. Their first episodes are saved as MP4 with the clock and the count written on the picture, so two checkpoints can be put side by side.
 
 ## Running it
@@ -25,6 +25,8 @@ python run.py go --server http://localhost:8800 --out runs/<name> --envs envs.js
 python run.py report --out runs/<name>
 python run.py compare runs/<a> runs/<b>
 ```
+
+The server takes each robot's state and action clip from the checkpoint, and `--tags split` is the default. It stops at start if the checkpoint was trained with other robot tags, or if a robot's clips are not the checkpoint's.
 
 `go` picks up where it stopped. `envs.json` names each simulator's Python and variables. It holds machine paths, so it is not in the repository; the format is at the top of `run.py`.
 
