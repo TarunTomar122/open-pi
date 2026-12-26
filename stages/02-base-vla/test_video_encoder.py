@@ -37,6 +37,7 @@ Tests:
   chunks     one read from the GPU for all chunks: the latents of one chunk at a time, bit for bit, with
              the float32 fallback for the chunk that needs it
   fused      --fuse-encoder: the one-frame encode as a 2D network, compiled, against P8's path
+  ahead      --wan-prefetch: encoded by the feed's thread one step early, bit for bit, the fallback too
   sizes      the VAE's size and FLOPs per frame are the ones estimate_memory.py counts
 """
 from __future__ import annotations
@@ -229,7 +230,46 @@ def test_fused():
     return dict(eager_against_p8=off, compiled_max_diff=err, tol=round(tol, 5))
 
 
-TESTS = [test_wan, test_chunks, test_fused, test_sizes]
+def test_ahead():
+    """--wan-prefetch: the Wan VAE in the feed's thread (batches.DeviceFeed), one step early. Bit for bit the latents of the step's own
+    call, in the batches' order; a chunk that goes non-finite is encoded again in float32 and counted there too; the --fuse-encoder
+    function is compiled at the start (warm), so the thread compiles nothing, for a full chunk and for a shorter one."""
+    import p8_latents as P8
+    import v2 as W
+    from batches import DeviceFeed
+    from common import Paths
+    xs = [frames(3, seed=k) for k in range(4)]                       # chunks of 2 and 1
+    batch = lambda x: dict(latents=torch.zeros(2, 3, 16, 32, 32, dtype=torch.float16), video_frames=x[None], video_rows=torch.tensor([1]))
+    out = {}
+    for name, fuse in (("eager", False), ("compiled", True)):
+        enc = VE.VideoEncoder("wan", "cpu", paths=Paths(wan_root()), chunk=4 if fuse else 2, fuse=fuse)
+        net, plain = enc.net, enc.net._encode
+        net._fp32 = P8.Encoder(Paths(wan_root()), "cpu", "float32").vae
+
+        def broken(vae, x):                                          # float16 "overflows" on one picture
+            z = plain(vae, x)
+            return z * float("nan") if vae is net.vae and any(torch.equal(f, xs[2][0]) for f in x) else z
+        net._encode = broken
+        enc.warm()
+        graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
+        want = [W.encode_video(batch(x), enc)["latents"] for x in xs]
+        again = enc.fallbacks
+
+        def finish(b):
+            work = []
+            return dict(W.encode_video(b, lambda f: enc.encode(f, work)), work=work)
+        feed, it = DeviceFeed("cpu"), iter(xs)
+        feed.line("robot", lambda: [batch(next(it))], finish=finish)
+        got = [feed.next("robot")[1][0] for _ in xs]
+        feed.close()
+        assert all(torch.equal(g["latents"], w) and [n for n, _ in g["work"]] == [3] for g, w in zip(got, want)), name
+        assert again == 1 and enc.fallbacks == 2 and float(want[2][1].abs().sum()) > 0 and torch.isfinite(want[2]).all()
+        out[name] = dict(graphs_compiled_in_the_thread=int(torch._dynamo.utils.counters["stats"]["unique_graphs"] - graphs), fallbacks=enc.fallbacks - again)
+        assert out[name]["graphs_compiled_in_the_thread"] == 0, out
+    return out
+
+
+TESTS = [test_wan, test_chunks, test_fused, test_ahead, test_sizes]
 
 
 def main():

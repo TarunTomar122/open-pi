@@ -34,6 +34,8 @@ Parts:
   encoder    the Wan encoder: P8's path and --fuse-encoder in chunks of 8 and 32: ms, working memory, latent differences
   steps      encoder, forward and backward pass of one micro-batch of 32, each option on top of the last: ms, peak
              memory, and how far losses and gradients are from the first arm's (whose own second run is the yardstick)
+  c1         the same for the flags of section 6e, on top of the launch's: --two-backward, --sparse-last-lm, --varlen-lm,
+             --lm-checkpoint-skip auto for this card, --no-expert-checkpointing, --wan-prefetch
   experts    --fast-experts alone: the action expert's and the value expert's attention at the launch's shapes, forward and
              backward, with the boolean mask and without a mask tensor: ms a layer, and how far they are apart
   attention  the LM's attention alone, padded (as it is) and as one packed list (FlashAttention's variable-length form,
@@ -203,7 +205,7 @@ def micro_batch(tiny, n):
     return a, s, b, frames
 
 
-def steps(a):
+def steps(a, c1=False):
     import fast_lm as FL
     import train as T
     import v2 as W
@@ -222,6 +224,7 @@ def steps(a):
             if q.numel() and not bool(q.any()):
                 q.normal_(0, 0.02)
     teacher = V.EmaTeacher(m).to(a.dev)
+    raw = frames
     b, frames = T.to_device(dict(b0, **V.host_parts(b0)), a.dev), frames.to(a.dev)
     say("batch", rows=n, tokens=int(b0["attn"].sum()), padded=b0["ids"].numel(), frames=len(frames))
     kind = "tiny" if a.tiny else "wan"
@@ -231,13 +234,33 @@ def steps(a):
         FL.turn_on_compile()
     vis = FL.attach_vision(m.vision)
     kept = {}
-    # (name, advantages read later, fused encoder, fused SigLIP, expert recomputed, LM layers kept)
+    # (name, advantages read later, fused encoder, fused SigLIP, expert recomputed, LM layers kept, section 6e's flags)
     arms = [("before: the advantages read in the step", 0, 0, 0, 1, 0), ("today", 1, 0, 0, 1, 0), ("+ --fuse-encoder 1, chunk 32", 1, 1, 0, 1, 0),
             ("+ --fuse-vision 1", 1, 1, 1, 1, 0), ("+ --no-expert-checkpointing", 1, 1, 1, 0, 0)]
     arms += [(f"+ --lm-checkpoint-skip {k}", 1, 1, 1, 0, k) for k in ((1,) if a.tiny else (4, 8, 10))]
+    arms = [(*x, ()) for x in arms]
+    part, words = "c1" if c1 else "steps", ("fast_sum", "reason_sum", "vit_sum")
+    if c1:
+        layers = len(m.lm.hf.model.layers)
+        gib = torch.cuda.get_device_properties(0).total_memory / 2**30 if clock.cuda else 0
+        auto = {two: T.auto_lm_skip(gib, layers, two) if clock.cuda else 2 for two in (False, True)}
+        less = T.to_device(dict(b0, **V.host_parts(b0, True)), a.dev)
+        ok, why = FL.turn_on_varlen(a.dev, compiled=clock.cuda)
+        FL.VARLEN.clear()
+        say(part, card_gib=round(gib, 1), varlen_works=ok, varlen=why, last_layer_reads=f"{len(less['reads_in']) / sum(less['lengths']):.1%} of the tokens")
+        from batches import DeviceFeed
+        feed = DeviceFeed(a.dev)
+        feed.line("video", lambda: [dict(frames=raw)], finish=lambda x: dict(z=encs[True].encode(x["frames"], [])))
+        first, two, three = min(4, layers), ("two",), ("two", "sparse")
+        full = three + (("varlen",) if ok else ())
+        arms = [(f"the launch, --lm-checkpoint-skip {first}", 1, 1, 0, 1, first, ()), (f"skip auto: {auto[False]}", 1, 1, 0, 1, auto[False], ()),
+                (f"skip {first}, --two-backward 1", 1, 1, 0, 1, first, two), (f"+ skip auto: {auto[True]}", 1, 1, 0, 1, auto[True], two),
+                ("+ --sparse-last-lm 1", 1, 1, 0, 1, auto[True], three)] + ([("+ --varlen-lm 1", 1, 1, 0, 1, auto[True], full)] if ok else []) + [
+                ("+ --wan-prefetch 1", 1, 1, 0, 1, auto[True], full + ("ahead",)), ("+ --no-expert-checkpointing", 1, 1, 0, 0, auto[True], full + ("ahead",))]
 
     def step(arm):
-        _, later, enc, eyes, again, skip = arm
+        _, later, enc, eyes, again, skip, on = arm
+        FL.VARLEN[:] = ["flash"] if "varlen" in on else []
         tr.last_step = 750_000 if later else 750_002          # past quality_start: ranks_needed, so the step waits for them
         FL.COMPILED.pop(FL.vision_layer, None)
         if eyes and vis and clock.cuda:
@@ -246,11 +269,17 @@ def steps(a):
         m.expert.checkpoint = bool(again)
         m.zero_grad(set_to_none=True)
         torch.manual_seed(0)
-        encs[bool(enc)](frames)
+        if "ahead" in on:
+            feed.next("video")
+        else:
+            encs[bool(enc)](frames)
+        more = dict(lm_back=lambda o: (sum(o[k] for k in words) / n).backward()) if "two" in on else {}
         with torch.autocast(a.dev, torch.bfloat16):
-            o = tr.robot_loss(dict(b), torch.Generator().manual_seed(1), 5, video_gen=torch.Generator().manual_seed(2), teacher=teacher)
+            o = tr.robot_loss(dict(less if "sparse" in on else b), torch.Generator().manual_seed(1), 5, video_gen=torch.Generator().manual_seed(2), teacher=teacher, **more)
             loss = sum(o[k] for k in ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum") if k in o) / n
         loss.backward()
+        if "ahead" in on:
+            feed.idle()                        # the next step's latents belong to this step's time
         return V.numbers(o)
 
     alive, ref, grads = [], None, None
@@ -268,13 +297,13 @@ def steps(a):
                     g = grads[k].to(a.dev)
                     x[0] += float((q.grad.float() - g).pow(2).sum())
                     x[1] += float(g.pow(2).sum())
-            say("equality", arm=arm[0], losses={k: float(f"{abs(o[k] - x) / max(abs(x), 1e-3):.2g}") for k, x in ref.items() if k.endswith("_sum") and np.isscalar(x)},
+            say(part + ", equality" if c1 else "equality", arm=arm[0], losses={k: float(f"{abs(o[k] - x) / max(abs(x), 1e-3):.2g}") for k, x in ref.items() if k.endswith("_sum") and np.isscalar(x)},
                 gradient_relative_l2={k: float(f"{(x / max(y, 1e-30)) ** 0.5:.2g}") for k, (x, y) in off.items()})
             alive.append(arm)
         except torch.cuda.OutOfMemoryError:
             m.zero_grad(set_to_none=True)
             torch.cuda.empty_cache()
-            say("steps", arm=arm[0], out_of_memory=True)
+            say(part, arm=arm[0], out_of_memory=True)
     times = {arm: [] for arm in alive}
     for r in range(a.rounds):              # the arms take turns, forwards and backwards
         for arm in alive if r % 2 == 0 else alive[::-1]:
@@ -282,7 +311,10 @@ def steps(a):
     for arm in alive:
         clock.reset()
         step(arm)
-        say("steps", arm=arm[0], ms=round(float(np.median(times[arm])), 1), low=min(times[arm]), high=max(times[arm]), peak_gib=clock.peak())
+        say(part, arm=arm[0], ms=round(float(np.median(times[arm])), 1), low=min(times[arm]), high=max(times[arm]), peak_gib=clock.peak())
+    if c1:
+        feed.close()
+    FL.VARLEN.clear()
 
 
 # ---------- attention: padded against packed ----------
@@ -348,7 +380,7 @@ def experts(a):
         say("experts", what=name, relative_difference=[float((x - y).norm() / y.norm()) for x, y in zip(*list(got.values())[::-1])])
 
 
-PARTS = dict(balance=balance, encoder=encoder, steps=steps, experts=experts, attention=attention)
+PARTS = dict(balance=balance, encoder=encoder, steps=steps, c1=lambda a: steps(a, c1=True), experts=experts, attention=attention)
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])

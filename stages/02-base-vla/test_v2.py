@@ -85,12 +85,16 @@ Tests:
                   keeps its distribution; with and without the experts' mask tensor
   speed options   (V2.md, section 6c) recomputation off, the advantages read later, pinned batches: the same
                   numbers bit for bit; the cost estimate of --balance-ranks against the samples themselves
+  speed, C1       (V2.md, section 6e) --two-backward, --sparse-last-lm, --varlen-lm and --wan-prefetch: every loss and
+                  gradient against the step without them; --lm-checkpoint-skip auto; the compiled layers take any
+                  number of rows without compiling again
 """
 from __future__ import annotations
 
 import argparse
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -5713,6 +5717,542 @@ def test_lm_checkpoint_skip():
     return dict(compiled_loss=loss, compiled_grad=grad, forward_passes={k: v for k, v in runs.items() if "padded" in k})
 
 
+# ---------- Speed patch C1: --two-backward, --sparse-last-lm, --varlen-lm (V2.md, section 6e) ----------
+C1_TERMS = ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum")
+C1_WEIGHTS = dict(fast_sum=0.011, reason_sum=0.007, vit_sum=0.02, flow_sum=0.03, value_sum=0.05, video_sum=0.002, selfflow_sum=0.004)
+
+
+def c1_step(b, two=False, sparse=False, how="plain", bf16=False, model=None, settings=None, step=5, watch=None, **kw):
+    """One robot micro-batch with all seven losses and fixed draws, its backward pass (or two) as train.py runs it, each loss at a
+    weight of its own. Returns (every number of the log, every weight's gradient). how: plain, recomputed or compiled."""
+    import fast_lm as FL
+    s = settings or dict(S_LAT, action_negatives=0.5, fail_policy="none")
+    m = model or clean_model(0.5, 0.5)
+    m.uniform_video = True
+    m.zero_grad(set_to_none=True)
+    tr, teacher = W.Trainer(m, s, quality_start=100), V.EmaTeacher(m)
+    if how != "plain":
+        m.train()
+        V.enable_checkpointing(m)
+        m.expert.checkpoint = True
+    if how == "compiled":
+        FL.turn_on_compile()
+    if watch is not None:
+        watch(m)
+
+    def lm_back(o):
+        assert not torch.is_autocast_enabled("cpu") and set(o) >= {"fast_sum", "reason_sum", "vit_sum"} and not set(o) & set(C1_TERMS[2:3] + C1_TERMS[4:])
+        sum(C1_WEIGHTS[k] * o[k] for k in ("fast_sum", "reason_sum", "vit_sum")).backward()
+    with torch.autocast("cpu", torch.bfloat16, enabled=bf16):
+        o = tr.robot_loss(dict(b, **V.host_parts(b, sparse)), torch.Generator().manual_seed(1), step, video_gen=torch.Generator().manual_seed(2),
+                          teacher=teacher, vit_text=True, **(dict(lm_back=lm_back) if two else {}), **kw)
+        loss = sum(C1_WEIGHTS[k] * o[k] for k in C1_TERMS)
+    loss.backward()
+    return dict(V.numbers(o), loss=float(loss.detach())), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}
+
+
+def c1_gap(x, y):
+    """(largest relative difference of a loss, of a weight's gradient over the largest gradient of all, of a weight's gradient over
+    its own largest number, of any number of the log). A key bias's true gradient is 0: what is left there is rounding, so not in
+    the third; some numbers of the log are small differences of large ones, so they are not among the first."""
+    (o0, g0), (o1, g1) = x, y
+    assert set(o0) - {"h_state"} == set(o1) - {"h_state"} and set(g0) == set(g1), (set(o0) ^ set(o1), set(g0) ^ set(g1))
+    rel = {k: float((np.abs(np.asarray(o1[k], np.float64) - np.asarray(o0[k], np.float64)) / np.maximum(np.abs(np.asarray(o0[k], np.float64)), 1e-3)).max())
+           for k in o0 if k != "h_state"}
+    top = max(float(g.abs().max()) for g in g0.values())
+    far = {k: float((g1[k] - g0[k]).abs().max()) for k in g0}
+    return (max(rel[k] for k in rel if k in C1_TERMS + ("loss", "text_sum")), max(far.values()) / top,
+            max(far[k] / max(float(g0[k].abs().max()), 1e-12) for k in g0 if not k.endswith("k_proj.bias")), max(rel.values()))
+
+
+def c1_text_batch(rows=5):
+    from batches import TextSamples, collate
+    from imagetext_loader import ImageTextRecords
+    ds = TextSamples(ImageTextRecords("train", root=DATA), prompter(), 400, seed=0)
+    return collate([ds[(i, i)] for i in range(rows)])
+
+
+def test_two_backward():
+    """--two-backward: the LM side's backward pass before the experts start. All seven losses, every count and every weight's
+    gradient are the one pass's bit for bit, float32 and bf16 autocast, plain, recomputed and compiled, with either layout of
+    the batch's reads; every LM and SigLIP layer has one backward pass; at the experts' first forward pass the LM's graph is gone,
+    and the detached terms hold no graph. A step whose LM pass is not the first and only one is refused, at the start and in the step."""
+    import gc
+    import weakref
+    import fast_lm as FL
+    import train as T
+    b, out = expert_batch(), {}
+    for bf16 in (False, True):
+        for how in ("plain", "recomputed", "compiled"):
+            try:
+                one, two = (c1_step(b, two=t, how=how, bf16=bf16) for t in (False, True))
+            finally:
+                FL.COMPILED.clear()
+            assert all(one[0][k] for k in C1_TERMS) and one[0]["neg_n"] and any(k.startswith("vision.") for k in one[1])
+            same = {k for k in one[1] if torch.equal(one[1][k], two[1][k])}
+            assert {k: v for k, v in one[0].items() if k != "h_state"} == {k: v for k, v in two[0].items() if k != "h_state"}
+            assert set(one[1]) == set(two[1]) == same, sorted(set(one[1]) - same)[:5]
+            out[f"{'bf16' if bf16 else 'fp32'}, {how}"] = f"{len(same)} of {len(one[1])} gradients bit for bit"
+
+    # the order: the LM's last output is freed, and each of its layers has had its backward pass, when the first expert starts
+    back, state = {}, {}
+
+    def watch(m):
+        layers = [*m.lm.hf.model.layers, *m.vision.vision_model.encoder.layers]
+        for i, x in enumerate(layers):
+            next(x.parameters()).register_hook(lambda _, i=i: back.__setitem__(i, back.get(i, 0) + 1))
+        forward = m.lm.forward
+
+        def lm_forward(*a, **k):
+            h, kv = forward(*a, **k)
+            state.update(h=weakref.ref(h), kv=[weakref.ref(x) for pair in kv for x in pair], n=len(layers))
+            return h, kv
+        m.lm.forward = lm_forward
+
+        def first(*_):
+            gc.collect()
+            state.setdefault("at_the_expert", (state["h"]() is None, all(x() is None for x in state["kv"]), dict(back)))
+        for ex in (m.v2.value, m.expert):
+            ex.register_forward_pre_hook(first)
+    o = c1_step(b, two=True, watch=watch)
+    gone, detached, done = state["at_the_expert"]
+    assert gone and detached and len(done) == state["n"] and set(done.values()) == {1}, (gone, detached, done, state["n"])
+    assert set(back.values()) == {1}, back                    # and no second one afterwards
+    state.clear(), back.clear()
+    c1_step(b, two=False, watch=watch)
+    assert state["at_the_expert"][0] is False and not state["at_the_expert"][2] and set(back.values()) == {1}      # the check can fail
+
+    # without a value expert the LM runs once as well
+    s0 = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, quality=True, act_dim=32, pad_mask=1))
+    m = build(s0)
+    bb, got = batch(source(fps=5), (0, 3, 17), s0), []
+    for two in (False, True):
+        m.zero_grad(set_to_none=True)
+        kw = dict(lm_back=lambda o: (o["fast_sum"] + o["reason_sum"] + o["vit_sum"]).backward()) if two else {}
+        o = W.Trainer(m, s0, quality_start=100).robot_loss(dict(bb, **V.host_parts(bb)), torch.Generator().manual_seed(1), 0, **kw)
+        sum(o[k] for k in ("fast_sum", "reason_sum", "flow_sum", "vit_sum")).backward()
+        got.append((V.numbers(o), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}))
+    assert got[0][0] == got[1][0] and all(torch.equal(got[0][1][k], got[1][1][k]) for k in got[0][1])
+
+    # refused: in the step, and at the start
+    for bad in (dict(step=100), dict(q=torch.zeros(len(b["ids"])))):
+        try:
+            c1_step(b, two=True, **bad)
+            raise AssertionError(f"{bad} accepted")
+        except RuntimeError as e:
+            assert "--two-backward" in str(e)
+    v2 = ["--stage", "2b", "--recipe", "v2", "--two-backward", "1"]
+    assert T.parse_args([*v2, "--steps", "750000"]).two_backward == 1
+    _refused(lambda: T.parse_args([*v2, "--steps", "750000", "--quality-start", "5000"]), "quality token", "5000")
+    _refused(lambda: T.parse_args([*v2, "--steps", "100", "--pack", "0"]), "--pack 1")
+    _refused(lambda: T.parse_args(["--stage", "2b", "--two-backward", "1", "--pack", "1"]), "v2 run")
+    _refused(lambda: T.parse_args(["--stage", "2a", "--two-backward", "1", "--pack", "1"]), "v2 run")
+    return out
+
+
+def test_sparse_last_lm():
+    """--sparse-last-lm: the last LM layer's output projection and MLP, and the final norm, only where a loss reads them. The
+    last output at those places, every layer's keys and values, all seven losses and every gradient are those of the full layer
+    (bit for bit for the keys and values; the rest up to the rounding of a matrix product over fewer rows), float32 and bf16,
+    plain, recomputed and compiled, robot and image-text. Validation's batches have no places and take the full layer; a batch
+    whose tokens are all read, or none, is handled; and the layer really computes only those rows."""
+    import fast_lm as FL
+    b, out = expert_batch(), {}
+    parts = V.host_parts(b, True)
+    want = (b["fast_tgt"] >= 0) | (b["reason_tgt"] >= 0)
+    assert torch.equal(want.flatten().nonzero().squeeze(1), parts["reads_at"]) and "reads_at" not in V.host_parts(b)
+    f = FL.Flat(parts["lengths"], "cpu")
+    assert torch.equal(f.at[parts["reads_in"]], parts["reads_at"]) and 0 < len(parts["reads_at"]) < f.T
+    # the LM alone: outputs at the places, zeros elsewhere, the same keys and values
+    m, rows = clean_model(0.5, 0.5), []
+    last = m.lm.hf.model.layers[-1]
+    emb = torch.randn(*b["ids"].shape, m.lm.width, generator=torch.Generator().manual_seed(3))
+    real_linear, F_ = FL.F.linear, FL.F
+
+    def count(x, w, *a):
+        if w is last.mlp.down_proj.weight or w is last.self_attn.o_proj.weight or w is last.self_attn.q_proj.weight:
+            rows.append(x.shape[0])
+        return real_linear(x, w, *a)
+    F_.linear = count
+    try:
+        full = m.lm(emb, b["attn"], b["pos"], capture=True, lengths=parts["lengths"])
+        some = m.lm(emb, b["attn"], b["pos"], capture=True, lengths=parts["lengths"], reads=(parts["reads_at"], parts["reads_in"]))
+    finally:
+        F_.linear = real_linear
+    n = len(parts["reads_at"])
+    assert rows == [f.T, f.T, f.T, f.T, n, n], rows                    # q for all the tokens; o and the MLP's last product for the read ones
+    far = float((full[0][want] - some[0][want]).detach().abs().max() / full[0][want].detach().abs().max())
+    assert far < 1e-6 and not some[0][~want].any() and some[0].shape == full[0].shape, far
+    assert all(torch.equal(x, y) for p, q in zip(full[1], some[1]) for x, y in zip(p, q))
+    for bf16 in (False, True):
+        for how in ("plain", "recomputed", "compiled"):
+            try:
+                a, c = c1_step(b, how=how, bf16=bf16), c1_step(b, sparse=True, how=how, bf16=bf16)
+                if how == "compiled":
+                    assert FL.COMPILED[FL.lm_layer] and FL.COMPILED[FL.lm_layer_more]
+            finally:
+                FL.COMPILED.clear()
+            out[f"{'bf16' if bf16 else 'fp32'}, {how}"] = c1_gap(a, c)
+    bad = {k: v for k, v in out.items() if any(x > t for x, t in zip(v, (1e-6, 1e-6, 2e-5, 1e-5) if k.startswith("fp32") else (1e-3, 1e-2, 5e-2, 1e-2)))}
+    assert not bad, (bad, out)
+    # image-text
+    tb, m, got = c1_text_batch(), build(), []
+    m.lm.word_table.requires_grad_(False)
+    for sparse in (False, True):
+        m.zero_grad(set_to_none=True)
+        o = m.text_loss(dict(tb, **V.host_parts(tb, sparse)))
+        o["text_sum"].backward()
+        got.append((V.numbers(o), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}))
+    out["image-text"] = c1_gap(*got)
+    assert max(out["image-text"][:2]) < 1e-6, out["image-text"]
+    # no target at all: zeros of the same weights as the full layer's, not a missing gradient; one target; every token read
+    none = dict(b, fast_tgt=torch.full_like(b["fast_tgt"], -100), reason_tgt=torch.full_like(b["reason_tgt"], -100))
+    x, y = c1_step(none), c1_step(none, sparse=True)
+    assert len(V.host_parts(none, True)["reads_at"]) == 2 and max(c1_gap(x, y)[:2]) < 1e-6 and x[0]["fast_sum"] == y[0]["fast_sum"] == 0
+    assert any(k.startswith("lm.") for k in y[1])
+    one = dict(none, fast_tgt=none["fast_tgt"].clone())
+    r, c = b["fast_tgt"].ge(0).nonzero()[0].tolist()
+    one["fast_tgt"][r, c] = b["fast_tgt"][r, c]
+    assert max(c1_gap(c1_step(one), c1_step(one, sparse=True))[:2]) < 1e-6
+    every = dict(ids=b["ids"], attn=b["attn"], text_tgt=torch.where(b["attn"].bool(), 5, -100))
+    assert V.lm_reads(V.host_parts(every, True)) is None and "text_at" in V.host_parts(every, True)
+    return {k: tuple(float(f"{x:.2g}") for x in v) for k, v in out.items()}
+
+
+_VARLEN_CALLS = []
+
+
+def _varlen_cpu_kernels():
+    """PyTorch's own varlen entry point with a CPU kernel written out here in place of FlashAttention's, so that its checks, its
+    autograd formula and torch.compile's view of it run on a laptop. Returns the calls it saw."""
+    from torch.nn.attention import varlen as TV
+    calls, there = _VARLEN_CALLS, hasattr(TV, "_opi_cpu_kernels")
+    calls.clear()
+    if there:                     # registered by an earlier test: once a process
+        return calls
+    TV._opi_cpu_kernels = True
+
+    def each(q, k, v, cu, max_q, causal):
+        n = q.shape[1] // k.shape[1]
+        assert cu.dtype == torch.int32 and causal and cu[0] == 0 and cu[-1] == q.shape[0] and int(cu.diff().max()) == max_q
+        for s, e in zip(cu[:-1].tolist(), cu[1:].tolist()):
+            a, b, c = (t[s:e].transpose(0, 1).double() for t in (q, k, v))
+            score = a @ b.repeat_interleave(n, 0).transpose(1, 2) / q.shape[2] ** 0.5
+            yield s, e, n, a, b, c, score.masked_fill(torch.ones(e - s, e - s, dtype=torch.bool).triu(1), float("-inf")).softmax(-1)
+
+    def forward(query, key, value, cu_seq_q, cu_seq_k, max_q, max_k, is_causal=False, scale=None, window_size=None, enable_gqa=False,
+                seqused_k=None, block_table=None, num_splits=None):
+        assert enable_gqa and list(window_size) == [-1, 0] and torch.equal(cu_seq_q, cu_seq_k) and max_q == max_k
+        calls.append((query.shape[0], len(cu_seq_q) - 1, max_q, query.dtype))
+        y = torch.cat([(w @ c.repeat_interleave(n, 0)).transpose(0, 1) for _, _, n, _, _, c, w in each(query, key, value, cu_seq_q, max_q, is_causal)])
+        return y.to(query.dtype), torch.zeros(query.shape[1], query.shape[0]), torch.zeros(2, dtype=torch.uint64)
+
+    def backward(grad_out, query, key, value, out, lse, cu_seq_q, cu_seq_k, max_q, max_k, is_causal, rng_state, scale=None, window_size=None):
+        got = []
+        for s, e, n, a, b, c, w in each(query, key, value, cu_seq_q, max_q, is_causal):
+            g = grad_out[s:e].transpose(0, 1).double()
+            u = g @ c.repeat_interleave(n, 0).transpose(1, 2)
+            d = w * (u - (w * u).sum(-1, keepdim=True)) / query.shape[2] ** 0.5
+            group = lambda t: t.unflatten(0, (-1, n)).sum(1)
+            got.append([x.transpose(0, 1) for x in (d @ b.repeat_interleave(n, 0), group(d.transpose(1, 2) @ a), group(w.transpose(1, 2) @ g))])
+        return tuple(torch.cat(x).to(query.dtype) for x in zip(*got))
+    TV._varlen_attn.register_kernel("cpu")(forward)
+    TV._varlen_attn_backward.register_kernel("cpu")(backward)
+    return calls
+
+
+def test_varlen_lm():
+    """--varlen-lm: the packed LM attends on the list of tokens itself, against the padded call.
+      1. the list's marks (cu): the first place of each sequence and T, int32, for sequences of 1 token and of many;
+      2. the attention alone, reference and PyTorch's own entry point (its FlashAttention kernels replaced by ones written out
+         for the CPU): outputs and gradients of q, k, v; no sequence reads another, no token a later one (bit for bit);
+      3. the LM: the last output and every layer's keys and values, in the padded layout the experts read;
+      4. a robot step with all seven losses and an image-text step: every loss, count and gradient, plain, recomputed and compiled,
+         with --sparse-last-lm and --two-backward on top too; a second batch of other lengths compiles nothing new;
+      5. the start: without a GPU the run keeps the padded layout and says so; a kernel that is wrong is found and not used."""
+    import torch.nn.functional as F
+    import fast_lm as FL
+    calls, out = _varlen_cpu_kernels(), {}
+    b, tb = expert_batch(), c1_text_batch()
+    assert FL.VARLEN == [] and FL.Flat([3, 1], "cpu").cu is None
+    try:
+        lengths, g = [7, 1, 12, 1, 2, 30], torch.Generator().manual_seed(0)
+        for kind in ("reference", "flash"):                                                          # 1, 2
+            FL.VARLEN[:] = [kind]
+            f = FL.Flat(lengths, "cpu")
+            assert f.cu.tolist() == [0, 7, 8, 20, 21, 23, 53] and f.cu.dtype == torch.int32 and f.T == 53
+            for heads, kv in ((4, 2), (32, 8)):
+                x = [torch.randn(f.T, h, 16, generator=g) for h in (heads, kv, kv, heads)]
+                q, k, v = (t.clone().requires_grad_(True) for t in x[:3])
+                grid = lambda t: f.pad(t).transpose(1, 2)
+                pad = F.scaled_dot_product_attention(grid(q), grid(k), grid(v), is_causal=True, enable_gqa=True)
+                pad = f.take(pad.transpose(1, 2))
+                y = FL.varlen(q, k, v, f.cu, f.L)
+                far = float((y - pad).detach().abs().max())
+                gy, gp = (torch.autograd.grad(z, (q, k, v), x[3]) for z in (y, pad))
+                slope = max(float((s - t).abs().max() / t.abs().max()) for s, t in zip(gy, gp))
+                assert far < 1e-5 and slope < 1e-5, (kind, far, slope)
+                with torch.no_grad():
+                    for i, (s, e) in enumerate(zip(f.cu[:-1].tolist(), f.cu[1:].tolist())):
+                        odd = lambda t: torch.cat([t[:s] * -7 + 1, t[s:e], t[e:] * 9 - 2])           # every other sequence changed
+                        assert torch.equal(FL.varlen(odd(q), odd(k), odd(v), f.cu, f.L)[s:e], y[s:e]), (kind, i)
+                        if e - s > 1:                                                                # and the sequence's own last token
+                            late = lambda t: torch.cat([t[:e - 1], t[e - 1:] * 5 + 1])
+                            z = FL.varlen(late(q), late(k), late(v), f.cu, f.L)
+                            assert torch.equal(z[s:e - 1], y[s:e - 1]) and not torch.equal(z[e - 1], y[e - 1])
+                out[f"attention, {kind}, {heads} heads"] = (far, slope)
+            assert FL.check_varlen("cpu", dt=torch.float32)[0] < 1e-5
+        assert FL.check_varlen("cpu", compiled=True, dt=torch.float32)[0] < 1e-5
+        m = clean_model(0.5, 0.5)                                                                    # 3
+        n = b["attn"].sum(1).tolist()
+        emb = torch.randn(*b["ids"].shape, m.lm.width, generator=g)
+        res = {}
+        for kind in (None, "reference", "flash"):
+            FL.VARLEN[:] = [kind] if kind else []
+            calls.clear()
+            res[kind] = m.lm(emb, b["attn"], b["pos"], capture=True, lengths=n)
+            assert len(calls) == (len(m.lm.hf.model.layers) if kind == "flash" else 0) and all(c[:3] == (sum(n), len(n), max(n)) for c in calls)
+        for kind in ("reference", "flash"):
+            pairs = [(res[None][0], res[kind][0])] + [(x, y) for p, q in zip(res[None][1], res[kind][1]) for x, y in zip(p, q)]
+            assert all(x.shape == y.shape and x.dtype == y.dtype for x, y in pairs) and len(pairs) == 1 + 2 * len(m.lm.hf.model.layers)
+            assert all(torch.equal(x == 0, y == 0) for x, y in pairs[1:])                            # zeros at the padding alone
+            out[f"LM outputs, keys and values, {kind}"] = max(float((x - y).detach().abs().max() / x.detach().abs().max()) for x, y in pairs)
+            assert out[f"LM outputs, keys and values, {kind}"] < 1e-5
+
+        def text(sparse=False, how="plain", tb=tb):
+            m = build()
+            m.lm.word_table.requires_grad_(False)
+            if how != "plain":
+                m.train()
+                V.enable_checkpointing(m)
+            if how == "compiled":
+                FL.turn_on_compile()
+            o = m.text_loss(dict(tb, **V.host_parts(tb, sparse)))
+            o["text_sum"].backward()
+            return V.numbers(o), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}
+        FL.VARLEN.clear()                                                                            # 4
+        want = c1_step(b), text(), c1_step(b, bf16=True)
+        for kind in ("reference", "flash"):
+            for how in ("plain", "recomputed", "compiled")[:3 if kind == "flash" else 2]:
+                for more in ({}, dict(sparse=True)):
+                    FL.VARLEN[:] = [kind]
+                    calls.clear()
+                    try:
+                        got = c1_step(b, how=how, two=bool(more), **more), text(how=how, **more)
+                    finally:
+                        FL.COMPILED.clear()
+                    assert bool(calls) == (kind == "flash")
+                    for name, x, y in zip(("robot", "image-text"), want, got):
+                        out[f"{name}, {kind}, {how}{', the other two flags' if more else ''}"] = r = c1_gap(x, y)
+                        assert max(r[:2]) < 1e-5 and r[2] < 1e-4 and r[3] < 1e-3, (name, kind, how, more, r)
+        r = out["robot, bf16"] = c1_gap(want[2], c1_step(b, bf16=True))
+        assert r[0] < 1e-2 and r[1] < 2e-2, r
+        # compiled once: other lengths, another number of rows and another longest one take the same graph
+        FL.turn_on_compile()
+        m.train()
+        for layer in m.lm.hf.model.layers:
+            layer.gradient_checkpointing = False
+        graphs, stats = [], torch._dynamo.utils.counters["stats"]
+        for lengths in ([9, 5, 3], [40, 1, 7, 7], [6, 11], [30] * 9, [2, 90, 14, 5, 5]):
+            L = max(lengths)
+            m.lm(torch.randn(len(lengths), L, m.lm.width, requires_grad=True), None, None, capture=True, lengths=lengths)[0].sum().backward()
+            graphs.append(stats["unique_graphs"])
+        assert len(set(graphs)) == 1, graphs
+    finally:
+        FL.COMPILED.clear()
+        FL.VARLEN.clear()
+    ok, why = FL.turn_on_varlen("cpu")                                                               # 5
+    assert not ok and "GPU" in why and FL.VARLEN == []
+    right = FL.varlen
+    try:
+        FL.VARLEN[:] = ["reference"]
+        for wrong in (lambda q, k, v, cu, L: right(q, k, v, torch.tensor([0, len(q)], dtype=torch.int32), L),       # one long sequence
+                      lambda q, k, v, cu, L: right(q, k, v.flip(1), cu, L)):                                       # the wrong key head
+            FL.varlen = wrong
+            try:
+                FL.check_varlen("cpu", dt=torch.float32)
+                raise SystemError("a wrong attention passed")
+            except RuntimeError as e:
+                assert "list of tokens" in str(e)
+    finally:
+        FL.varlen = right
+        FL.VARLEN.clear()
+    return {k: (tuple(float(f"{x:.2g}") for x in v) if isinstance(v, tuple) else v) for k, v in out.items()}
+
+
+def test_c1_flags():
+    """Speed patch C1's flags: all off by default, also under --recipe v2, none of them tied to a checkpoint (a resume may change
+    them), each refused where it cannot work; and --lm-checkpoint-skip auto: the count for each card, the same on every GPU."""
+    import types
+    import train as T
+    names = ("two_backward", "sparse_last_lm", "varlen_lm", "parallel_val", "async_save", "wan_prefetch")
+    for args in (["--stage", "2a"], ["--stage", "2b"], ["--stage", "2b", "--recipe", "v2"]):
+        a = T.parse_args(args)
+        assert not any(getattr(a, k) for k in names) and a.lm_checkpoint_skip == 0 and a.sort_buckets_cap == 1.5
+    v2 = ["--stage", "2b", "--recipe", "v2", "--steps", "100", "--gpus", "2", "--micro-batch", "32", "--device-prefetch", "1",
+          "--v2-data", "v2_frames:source"]
+    on = [x for k in names for x in ("--" + k.replace("_", "-"), "1")] + ["--lm-checkpoint-skip", "auto", "--sort-buckets-cap", "1.25"]
+    a, b = T.parse_args(v2), T.parse_args(v2 + on)
+    T.check_resume_args(b, vars(a)), T.check_resume_args(a, vars(b))
+    old = {k: v for k, v in vars(a).items() if k not in names + ("sort_buckets_cap",)}                  # a checkpoint from before the flags
+    T.check_resume_args(b, old)
+    for cap in ("0.9", "nan", "inf"):
+        _refused(lambda: T.parse_args(v2 + ["--sort-buckets-cap", cap]), "--sort-buckets-cap")
+    _refused(lambda: T.parse_args(["--stage", "2b", "--recipe", "v2", "--parallel-val", "1"]), "--parallel-val", "--gpus")
+    _refused(lambda: T.parse_args(["--stage", "2b", "--gpus", "2", "--parallel-val", "1"]), "--parallel-val")          # v1's validation
+    assert T.parse_args(["--stage", "2a", "--gpus", "2", "--parallel-val", "1"]).parallel_val == 1
+    for k in ("--sparse-last-lm", "--varlen-lm"):
+        _refused(lambda: T.parse_args(["--stage", "2b", k, "1"]), k, "--pack 1")
+        assert T.parse_args(["--stage", "2a", "--pack", "1", k, "1"]).pack == 1
+    _refused(lambda: T.parse_args(["--stage", "2b", "--lm-checkpoint-skip", "all"]), "lm-checkpoint-skip")
+    _refused(lambda: T.parse_args(["--stage", "2b", "--lm-checkpoint-skip", "-1"]), "lm-checkpoint-skip")
+    n = T.auto_lm_skip
+    table = {(179, 0, 0): 36, (179, 1, 0): 36, (140, 1, 0): 36, (140, 0, 1): 32, (140, 0, 0): 28, (79, 0, 0): 4, (79, 0, 1): 4,
+             (79, 1, 0): 10, (47, 1, 1): 0, (0, 1, 1): 0}
+    assert all(n(gib, 36, bool(two), bool(sort)) == want for (gib, two, sort), want in table.items())
+    assert n(79, 36, keep_expert=True) == 0 and n(79, 36, True, keep_expert=True) == 10 and n(140, 36, keep_expert=True) == 22
+    assert n(179, 28) == 28 and n(140, 28, sort_buckets=True) == 28 and n(179, 36, True, rows=64) == 0
+    alone = types.SimpleNamespace(on=False, local_rank=0, max=lambda xs: xs)
+    a = T.parse_args(v2 + ["--lm-checkpoint-skip", "auto", "--micro-batch", "32"])
+    assert T.lm_skip(a, "cpu", 36, alone) == 0 and T.lm_skip(T.parse_args(v2 + ["--lm-checkpoint-skip", "7"]), "cpu", 36, alone) == 7
+    from unittest import mock
+    two_cards = types.SimpleNamespace(on=True, local_rank=0, max=lambda xs: [max(xs[0], -79.2)])         # the other GPU's card is smaller
+    card = lambda gib: mock.patch.object(torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(total_memory=int(gib * 2**30)))
+    with card(139.8):
+        assert T.lm_skip(a, "cuda", 36, alone) == 28 and T.lm_skip(a, "cuda", 36, two_cards) == 4
+        assert T.lm_skip(argparse.Namespace(**dict(vars(a), tiny=True)), "cuda", 3, alone) == 0
+    return dict(table={str(k): v for k, v in table.items()})
+
+
+def test_row_counts_compile_once():
+    """--sort-buckets gives a GPU another number of rows in every step. The compiled layers take it as one free size: torch
+    compiles once more when it first sees the number change, and the CPU's code generator once more when the list of tokens
+    first passes 4,096 (its choice of threads); from the fourth batch on no number of rows compiles anything, with the launch's layers
+    and with every flag of speed patches A and C1 on top."""
+    import fast_lm as FL
+    counts, out = (32, 18, 52, 40, 24, 48, 30, 46), {}
+    g, ex = np.random.default_rng(4), []
+    for k in range(max(counts)):
+        r = latent_rows()[k % 3]
+        ex.append(W.v2_example(prompter(), dict(r, text_emb=g.normal(0, 1, 768).astype(np.float32), has_text=k != 1), S_LAT, None,
+                               mode=("full", "none", "subtask", "none")[k % 4]))
+        ex[-1].update(neg_pick=k % 2 == 0, neg_seed=100 + k)
+    stats = torch._dynamo.utils.counters["stats"]
+    calls = _varlen_cpu_kernels()
+    for name, kw, fast, varlen in (("--fuse 1", {}, False, []), ("every speed flag", dict(two=True, sparse=True), True, ["flash"])):
+        m = clean_model(0.5, 0.5)
+        torch._dynamo.reset()
+        FL.COMPILED.clear()
+        FL.VARLEN[:] = varlen
+        try:
+            if fast:
+                assert V.fast_experts(m)
+                calls.clear()
+                FL.turn_on_compile(stack=True)
+            graphs = [int(stats["unique_graphs"])]
+            for n in counts:
+                o, _ = c1_step(W.collate(ex[:n]), how="compiled", model=m, **kw)
+                assert math.isfinite(o["loss"])
+                graphs.append(int(stats["unique_graphs"]))
+        finally:
+            FL.COMPILED.clear()
+            FL.VARLEN.clear()
+        out[name] = [b - a for a, b in zip(graphs, graphs[1:])]
+        assert out[name][0] > 0 and not any(out[name][3:]) and bool(calls) == bool(varlen), (name, out[name])
+    return {f"{k}: graphs compiled at {', '.join(map(str, counts))} rows": v for k, v in out.items()}
+
+
+def test_wan_prefetch():
+    """--wan-prefetch: the frozen encoder in the feed's thread, one step ahead. The latents of every batch are those of the
+    step's own call bit for bit, in the batches' order, with and without a source's own statistics; the time and the frames count for the step that trains on
+    them; the thread and the loop may call the encoder at once; an error in it comes out of next(). train.py: losses, validation numbers,
+    weights and the log's frame counts of the run without it, bit for bit, over a stop, a resume and the cool-down's change of loader."""
+    import threading
+    import time as clock
+    import train as T
+    import video_encoder as VE
+    from batches import DeviceFeed
+    rng = np.random.default_rng(0)
+    stats = torch.linspace(-0.5, 0.5, 16), torch.linspace(0.5, 1.5, 16)
+
+    def batch(n, rows, own):
+        b = dict(latents=torch.zeros(n, 3, 16, 32, 32, dtype=torch.float16), ids=torch.full((n, 4), n), name=f"{n}")
+        b["latents"][:] = 0.25
+        if rows:
+            b.update(video_frames=torch.from_numpy(rng.integers(0, 256, (len(rows), 3, 256, 256, 3), np.uint8)), video_rows=torch.tensor(rows))
+            if own:
+                b["video_stats"] = torch.from_numpy(rng.uniform(0.5, 1.5, (len(rows), 2, 16)).astype(np.float32))
+                b["video_stats"][0] = float("nan")             # a row whose source brings none
+        return b
+    steps = [[batch(4, [0, 2], True), batch(2, [], False)], [batch(3, [1], False), batch(5, [0, 1, 4], True)], [batch(2, [0, 1], False)] * 2] * 2
+    plain, ahead, busy = VE.VideoEncoder("tiny", "cpu", chunk=4), VE.VideoEncoder("tiny", "cpu", chunk=4), []
+    seen, net = [], ahead.net
+
+    def slow(x):
+        assert not busy                                         # never two calls at once
+        busy.append(1)
+        seen.append(threading.current_thread().name.split("_")[0])
+        clock.sleep(0.01)
+        z = net(x)
+        busy.pop()
+        return z
+    ahead.net = slow
+
+    def finish(b):
+        work = []
+        return dict(W.encode_video(b, lambda f: ahead.encode(f, work), stats), encoder_work=work)
+    feed, it, want = DeviceFeed("cpu"), iter(steps), []
+    feed.line("robot", lambda: next(it), lambda bs: (bs, [dict(b) for b in bs]), finish)
+    for k, bs in enumerate(steps):
+        cpu, gpu = feed.next("robot")
+        z = ahead(steps[0][0]["video_frames"][0])               # the loop's own call beside the thread's
+        assert torch.equal(z, plain(steps[0][0]["video_frames"][0])) and all(("video_frames" in c) == ("video_frames" in b) for c, b in zip(cpu, bs))
+        for b, got in zip(bs, gpu):
+            ref = W.encode_video(b, plain, stats)
+            ahead.count(got.pop("encoder_work"))
+            assert got.keys() == ref.keys() and all(torch.equal(got[k_], v) if torch.is_tensor(v) else got[k_] == v for k_, v in ref.items()), k
+            assert got["latents"].grad_fn is None and not got["latents"].is_inference()
+        assert ahead.frames == plain.frames                     # and not those of the batch that is being encoded ahead
+    assert ahead.seconds > 0 and set(seen) == {"device-feed", "MainThread"}
+    feed.idle()
+    _raises(StopIteration, lambda: feed.next("robot"))
+    feed.line("bad", lambda: [dict(steps[0][0], video_frames=torch.zeros(2, 3, 256, 256, 3))], finish=finish)
+    _raises(ValueError, lambda: feed.next("bad"))
+    feed.close()
+    # train.py
+    smoke_data.make_v2_root(DATA)
+    base, runs = ["--steps", "6", "--val-every", "3", "--text-ratio", "0.5", "--cooldown-frac", "0.34", "--batch", "4", "--micro-batch", "2",
+                  "--source-losses", "2", "--device-prefetch", "1"], {}
+    lines = lambda rid: [json.loads(x) for x in open(OUT / "run-page" / "runs" / rid / "metrics.jsonl")]
+    for name, more, stop in (("off", ["0"], None), ("on", ["1"], None), ("again", ["1", "--workers", "2"], "2")):
+        rid = f"wan-{name}"
+        _fresh(rid)
+        more = base + ["--wan-prefetch", *more]
+        if stop:
+            _v2_loader_run(more + ["--stop-at", stop], rid)
+        out = _v2_loader_run(more, rid)
+        assert ("and encodes their video targets" in out) == (name != "off") and "== cool-down from step" in out, out[-3000:]
+        runs[name] = metrics(OUT / "run-page", rid), torch.load(OUT / rid / "final.pt", weights_only=False)["model"], \
+            {x["step"]: x["video_encoded_frames"] for x in lines(rid) if "video_encoded_frames" in x}, [x["by_source"] for x in lines(rid) if "by_source" in x]
+    for name in ("on", "again"):
+        for k, (x, y) in enumerate(zip(runs["off"], runs[name])):
+            assert x.keys() == y.keys() and all(torch.equal(x[n], y[n]) for n in x) if k == 1 else x == y, (name, k)
+    assert sum(runs["off"][2].values()) > 0 and all(r["video"] > 0 for r in (v["loss"] for v in runs["on"][0].values() if "loss" in v)), runs["on"][0]
+    v2 = ["--stage", "2b", "--init", "none", "--recipe", "v2", "--v2-data", "v2_frames:source", "--wan-prefetch", "1"]
+    assert T.parse_args(v2 + ["--device-prefetch", "1"]).wan_prefetch == 1
+    for bad in ([], ["--device-prefetch", "1", "--video-all", "0"], ["--device-prefetch", "1", "--v2-data", "bridge"]):
+        _refused(lambda: T.parse_args(v2 + bad), "--wan-prefetch")
+    return dict(weights=len(runs["on"][1]), frames_a_step=runs["on"][2])
+
+
+def _raises(kind, f):
+    try:
+        f()
+    except kind:
+        return
+    raise AssertionError(f"no {kind.__name__}")
+
+
 def test_two_wrist_memory_note():
     """estimate_memory.py says, whenever it counts samples with two wrist views, that its peak is too low and by how much."""
     import contextlib
@@ -7346,7 +7886,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
-         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_fast_experts, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
+         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_fast_experts, test_two_backward, test_sparse_last_lm, test_varlen_lm, test_c1_flags, test_row_counts_compile_once, test_wan_prefetch, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
          test_video_motion_weight, test_reason_split, test_bridge_v2_switches,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 

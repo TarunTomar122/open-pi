@@ -29,6 +29,7 @@ whether it came from the cache or from here, up to the GPU's arithmetic.
 from __future__ import annotations
 
 import functools
+import threading
 import time
 
 import numpy as np
@@ -157,7 +158,9 @@ class VideoEncoder:
     float16; 8 frames, about 3.3 GB). It runs before each forward pass, when the previous micro-batch's
     activations are freed, and the caching allocator reuses that memory for the forward pass.
     frames and seconds count the work done, for the log. On a GPU seconds is the GPU's own time, from events that
-    are read when seconds is (once a log line): the step never waits for them."""
+    are read when seconds is (once a log line): the step never waits for them.
+    With train.py --wan-prefetch the feed's thread calls encode(frames, work) on its own stream a step early, and the step
+    that trains on the latents counts that work (count). One call at a time: diffusers keeps the frame cache in the module."""
 
     def __init__(self, kind: str, device, paths=None, dtype: str = "auto", chunk: int = 8, fuse: bool = False):
         """fuse (train.py --fuse-encoder; wan only): encode through FusedWan, compiled. The float32 fallback stays P8's."""
@@ -165,6 +168,7 @@ class VideoEncoder:
             raise ValueError(f"video encoder {kind!r}: use one of {KINDS}")
         self.kind, self.device, self.chunk = kind, torch.device(device), max(1, int(chunk))
         self.frames, self.seconds = 0, 0.0          # seconds = x also forgets the events not read yet
+        self.lock = threading.Lock()
         if kind == "tiny":
             self.net = TinyEncoder().to(self.device).eval()
             self.dtype = "float32"
@@ -185,6 +189,13 @@ class VideoEncoder:
         x = (x / 127.5 - 1).contiguous(memory_format=torch.channels_last)
         torch._dynamo.maybe_mark_dynamic(x, 0)          # the last chunk is shorter
         return (self.fused(x).float() - self.net.mean) / self.net.std
+
+    def warm(self):
+        """Compiles the --fuse-encoder function now, in the thread that calls this (not beside the step's own compiles).
+        Two sizes: the second makes the number of frames free, so the shorter last chunks fit too."""
+        if self.fused is not None:
+            for n in (self.chunk, max(2, self.chunk - 2)):
+                self.encode(torch.zeros((n, 8 * V.LAT_SIDE, 8 * V.LAT_SIDE, 3), dtype=torch.uint8), [])
 
     @property
     def seconds(self) -> float:
@@ -214,12 +225,27 @@ class VideoEncoder:
                 f"chunks of {self.chunk} frames{', one compiled function' if self.fused is not None else ''})")
 
     def __call__(self, frames) -> torch.Tensor:
+        work = []
+        z = self.encode(frames, work)
+        self.count(work)
+        return z
+
+    def encode(self, frames, work) -> torch.Tensor:
+        """The latents, on the caller's current stream; what they took goes into the list `work`, for count()."""
         # always in its own precision: validation's reports call it inside the model's autocast, where a GPU would
         # turn its convolutions into bf16, and training calls it outside
-        with torch.autocast(self.device.type, enabled=False):
-            return self._encode(frames)
+        with self.lock, torch.autocast(self.device.type, enabled=False):
+            return self._encode(frames, work)
 
-    def _encode(self, frames) -> torch.Tensor:
+    def count(self, work):
+        for n, t in work:
+            self.frames += n
+            if isinstance(t, tuple):
+                self._events.append(t)
+            else:
+                self._seconds += t
+
+    def _encode(self, frames, work) -> torch.Tensor:
         frames = torch.as_tensor(frames)
         if frames.dtype != torch.uint8 or frames.dim() != 4 or frames.shape[-1] != 3:
             raise ValueError(f"the video encoder takes uint8 frames [N, H, W, 3], not {tuple(frames.shape)} {frames.dtype}")
@@ -236,13 +262,10 @@ class VideoEncoder:
         if z.shape[1:] != (V.LAT_C, V.LAT_SIDE, V.LAT_SIDE):
             raise ValueError(f"latents {tuple(z.shape[1:])}, the video parts take {(V.LAT_C, V.LAT_SIDE, V.LAT_SIDE)}: "
                              "frames must be 256 x 256")
-        self.frames += len(frames)
         if cuda:
             t1 = torch.cuda.Event(enable_timing=True)
             t1.record(torch.cuda.current_stream(self.device))
-            self._events.append((t0, t1))
-        else:
-            self._seconds += time.perf_counter() - t0
+        work.append((len(frames), (t0, t1) if cuda else time.perf_counter() - t0))
         return z
 
 

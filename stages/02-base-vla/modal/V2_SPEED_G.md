@@ -104,3 +104,35 @@ Reading the advantages later saves nothing measurable on one GPU (1.6 ms).
 | `flow`, `video`, `selfflow` | other noise: the means over 50 steps within the spread of two seeds |
 | `peak_gib` over 1,000 steps with `--sort-buckets 1` | under 74 GiB; the GPU with the most rows and the one with the longest take turns at the peak |
 | `data_wait_s` with `--device-prefetch 1` | lower than without |
+
+**The memory cap.** `--sort-buckets-cap` is 1.5 by default: at most 48 rows on a GPU at 32 a GPU. Before the run, force the worst case: 20 steps with `OPI_TEST_FULL_BUCKET=1`, which gives one GPU 48 of the longest rows in every step. If `peak_gib` stays under 74, no step of the run can pass it. If not, lower the cap (1.25) or `--lm-checkpoint-skip`.
+
+## 5. The flags of section 6e (26 December, not run yet)
+
+**One GPU, any card:** `speed_bench.py --part c1 --data-root $OPI_DATA`. The arms go on top of one another from the launch's flags. Read:
+
+- `varlen_works`: true. If false, `varlen` says why, and the arm is left out.
+- "equality" of every arm against the first: losses within 1e-3 and gradients within about 0.01, which is bf16 rounding. The two-backward arm at the same skip should show 0 or the first arm's own yardstick.
+- `peak_gib`: `--two-backward 1` lowers it at the same skip. The bench holds no optimiser state and no FSDP shards, so leave 10 GiB free on the card for them and for the allocator.
+- `ms`: what each flag saves. The encoder's arm says little here: it fills the gaps that waiting for other GPUs leaves, and one GPU has none.
+
+**8 GPUs:** part 4 first. Then each arm a resume from the same checkpoint, one flag on top of the last, with `--quality-start` past `--steps` as in the launch:
+
+`--two-backward 1`, `--sparse-last-lm 1`, `--varlen-lm 1`, `--wan-prefetch 1`, `--lm-checkpoint-skip auto`, then `--parallel-val 1 --async-save 1` with one validation and two saves.
+
+| Read | Pass |
+|---|---|
+| `--deterministic`, 5 steps: `--two-backward 1` against without | the same digits. If a digit differs, look at the order of FSDP's messages first |
+| The same for `--sparse-last-lm 1` | within 1e-5 at the first step (the last layer is compiled apart from the others) |
+| The start-up line of `--varlen-lm 1` | "varlen LM: attention on the list of tokens, without padding", with a difference under 0.05. A WARNING there means that the run keeps the padded call: leave the flag off |
+| `fast`, `reason`, `vit`, `value` of the first step with `--varlen-lm 1` | within 1e-3 of the run without it |
+| `--deterministic`, 5 steps: `--wan-prefetch 1` against `--device-prefetch 1` alone | the same digits. This is the one check of the encoder on the second CUDA stream. If a digit differs, leave the flag off |
+| `peak_gib` with `--wan-prefetch 1` | the encoder's working memory now comes on top of the step's peak: about 3 GB at `--video-encode-chunk 8`, up to 13 GB at 32. On an 80 GB card start with 8 |
+| `video_fallbacks` | 0, as without the flag |
+| The line "--lm-checkpoint-skip auto" | on 80 GB: 4, or 10 with `--two-backward 1`. On 141 GB: 28, 32 with `--sort-buckets 1`, 36 with `--two-backward 1`. On 180 GB: 36. The table is an estimate and does not count `--wan-prefetch`: read `peak_gib` over 1,000 steps, and give a number instead if less than 6 GiB is left |
+| The profile (`--profile-from`) with `--two-backward 1` | "backward, rest" twice a step; the first ends before "action expert forward" begins |
+| `val_detail` at one step with `--parallel-val 1` and without | the same digits up to the GPU's own rounding, `robot_seconds` and `gate_seconds` about an eighth |
+| `compare_ckpts.py` on two runs with `--deterministic`, with and without `--async-save 1` | the same numbers. Then `step_s` of the steps after a save: at most a few percent slower while the thread writes |
+| A SIGTERM right after a save has begun, then a resume | the log says "stopping at step N", and the resume starts from N |
+
+**The job's card.** Ask Modal for `"H100"` and not `"H100!"`: it may then run the job on the next card up, with 141 GB, which its GPU page says does not change the price, and `--lm-checkpoint-skip auto` takes the count from the memory it finds at each start. The apps here still ask for `"H100!"`, since a check-list needs to know its card.

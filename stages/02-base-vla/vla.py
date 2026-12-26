@@ -292,15 +292,20 @@ class LanguageModel(nn.Module):
             t[self.marker_ids] = self.markers.detach().float()
         return t
 
-    def forward(self, embeds, attention_mask, position_ids, capture=False, lengths=None):
+    def forward(self, embeds, attention_mask, position_ids, capture=False, lengths=None, reads=None):
         """Returns the last layer's output after the final norm, and (if capture) a list of
         (keys, values) per layer. Granite multiplies embeds by its embedding multiplier inside.
         lengths: the real tokens of each right-padded row, as numbers: the LM then computes those only
-        (fast_lm.py) and gives them back in the padded layout, with zeros at the padding."""
+        (fast_lm.py) and gives them back in the padded layout, with zeros at the padding.
+        reads (with lengths; read_places): the last output is needed at these tokens alone. The last layer then computes
+        nothing else after its attention, and the output holds zeros everywhere else; the keys and values are whole."""
         if lengths is not None and self.flat:
             f, L = FL.Flat(lengths, embeds.device), embeds.shape[1]
+            if reads is not None:
+                f.reads = reads[1]
             h, kv = self.hf.model(inputs_embeds=f.take(embeds), flat=f)
-            return f.pad(h, L), [[f.pad(k, L), f.pad(v, L)] for k, v in kv] if capture else None
+            h = f.pad(h, L) if reads is None else FL.Put.apply(h, reads[0], embeds.shape[0] * L).unflatten(0, embeds.shape[:2])
+            return h, [[f.pad(k, L), f.pad(v, L)] for k, v in kv] if capture else None
         for pair in self._read:
             for m in pair:
                 m._opi_out = None
@@ -889,7 +894,7 @@ class VLA(nn.Module):
     #    so the result does not depend on how a batch is split into micro-batches.
     def text_loss(self, b, train_vision=True):
         emb = self.lm_inputs(b, train_vision)
-        h, _ = self.lm(emb, b["attn"], b["pos"], lengths=b.get("lengths"))
+        h, _ = self.lm(emb, b["attn"], b["pos"], lengths=b.get("lengths"), reads=lm_reads(b))
         hs, tgt, n = chosen(h, b, "text")
         s, correct = word_ce(self.lm, hs, tgt)
         return dict(text_sum=s, text_n=n, text_correct=number(correct, b))
@@ -1294,8 +1299,8 @@ class _Velocity:
 # given, and the GPU then waits for the CPU. train.py --pack hands over what the CPU already knows: b["host"], the small
 # tensors of the batch as they are on the CPU, and <name>_at, the places of the chosen tokens in [B * L]. A batch without
 # them (validation, checks, run time, v1) takes the paths of before.
-def host_parts(b):
-    """The extra keys of a robot or image-text batch that is still on the CPU."""
+def host_parts(b, reads=False):
+    """The extra keys of a robot or image-text batch that is still on the CPU. reads: read_places too (--sparse-last-lm)."""
     out = dict(host={k: v for k, v in b.items() if torch.is_tensor(v) and v.dim() <= 1})
     out["host"].update({k: b[k] for k in ("actions", "action_dim_mask", "action_valid") if k in b})
     out["lengths"] = b["attn"].sum(1).tolist()
@@ -1304,11 +1309,37 @@ def host_parts(b):
     masks = {f"{k}_at": b[f"{k}_tgt"] >= 0 for k in ("fast", "reason", "text") if f"{k}_tgt" in b}
     if "past_count" in b:
         masks["image_at"] = b["kind"] == KIND_IMAGE
+    places = {k: m.flatten().nonzero().squeeze(1) for k, m in masks.items()}
+    if reads:
+        places.update(read_places(b, out["lengths"]))
     pin = torch.cuda.is_available()
-    for k, m in masks.items():
-        at = m.flatten().nonzero().squeeze(1)
+    for k, at in places.items():
         out[k] = at.pin_memory() if pin else at
     return out
+
+
+def read_places(b, lengths):
+    """--sparse-last-lm: the tokens whose last LM output some loss reads (those with a FAST, reasoning or text target; the
+    experts read keys and values), as reads_at, their places in [B * L], and reads_in, their places in the list of real
+    tokens. Two at least, so that a batch without a target still goes through every weight, as it does without the flag
+    (with gradients of zero). {} when every token is read: then there is nothing to leave out."""
+    want = torch.stack([b[k] >= 0 for k in ("fast_tgt", "reason_tgt", "text_tgt") if k in b]).any(0)
+    n = torch.tensor(lengths)
+    real = torch.arange(want.shape[1]) < n[:, None]
+    assert not bool((want & ~real).any()), "a target on a padding token"
+    if int(want.sum()) < 2:
+        want = want.flatten()
+        want[real.flatten().nonzero().squeeze(1)[:2]] = True
+        want = want.view_as(real)
+    if bool((want == real).all()):
+        return {}
+    row, col = want.nonzero(as_tuple=True)
+    return dict(reads_at=row * want.shape[1] + col, reads_in=(n.cumsum(0) - n)[row] + col)
+
+
+def lm_reads(b):
+    """The pair LanguageModel.forward takes, or None: the whole last output."""
+    return (b["reads_at"], b["reads_in"]) if "reads_at" in b else None
 
 
 def on_cpu(b):
