@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import sys
 import time
@@ -64,6 +65,7 @@ class SuitePolicy:
         v2_flags = getattr(SS, "V2_FLAGS", {})
         for k in v2_flags:
             setattr(one, k, None)
+        self.check_scale(a)
         self.base = SS.Policy(one)                  # the model, its precision, the prompter, the Bridge statistics
         self.vla, self.p = self.base.vla, self.base.p
         self.v2 = getattr(self.vla, "v2", None)
@@ -82,8 +84,9 @@ class SuitePolicy:
             if a.reasoning != "off" and not self.s.get("reasoning"):
                 raise SystemExit("--reasoning needs a checkpoint trained with reasoning")
             self.thinkers = {}
-        # Each robot is scaled and clipped as the checkpoint was trained, never as the loader's defaults say
-        self.clips = {k: self.base.info[k] for k in ("state_clip", "action_clip") if k in self.base.info}
+        # Each robot is scaled and clipped as the checkpoint was trained, never as the loader's defaults say. action_scale:
+        # how the arm's movements are scaled (OPI_V2_ACTION_SCALE, 26 Dec), so also how a chunk goes back to the robot's units
+        self.clips = {k: self.base.info[k] for k in ("state_clip", "action_clip", "action_scale") if k in self.base.info}
         trained = self.base.info.get("tags")             # None: not a run on the v2 mix, or random weights
         if trained and a.tags != trained:
             raise SystemExit(f"the checkpoint was trained with {trained} robot tags: start with --tags {trained}")
@@ -111,6 +114,16 @@ class SuitePolicy:
         self.latents = {n: self.latent_stats(n) for n in names} if self.v2 is not None else {}
         self.info = dict(self.base.info, served_tags=a.tags, robots=info, policy="open-pi", reasoning=a.reasoning if self.v2 is not None else None,
                          quality=a.quality if self.v2 is not None else None)
+
+    def check_scale(self, a):
+        """Stop if the checkpoint names an action scale that the code of --model-dir does not know: it would turn every chunk
+        back by p01 ... p99, and the robot would drift. A checkpoint that names none trained on p01 ... p99 (range)."""
+        if a.ckpt is None or "action_scale" in inspect.signature(self.SS.Normaliser).parameters:
+            return
+        how = torch.load(a.ckpt, map_location="cpu", weights_only=False, mmap=True)["args"].get("action_scale") or "range"
+        if how != "range":
+            raise SystemExit(f"the checkpoint was trained with action scale {how}, which the code in {a.model_dir} does not know: "
+                             "give the checkout it was trained from")
 
     def latent_stats(self, robot):
         """The robot's own latent statistics, for a run whose actions read the clean latent of the current frame

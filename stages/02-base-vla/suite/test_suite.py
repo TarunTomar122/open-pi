@@ -74,7 +74,7 @@ def settings(a, v2=True, **kw):
 
 
 def test_settings(a):
-    """Every robot is served with the checkpoint's clips and tags: the clips reach each normaliser, a server that would scale a robot
+    """Every robot is served with the checkpoint's clips, action scale and tags: they reach each normaliser, a server that would scale a robot
     otherwise does not start, nor one with other tags than the checkpoint's; the defaults are split tags and quality 0."""
     import suite_server as S
     sys.path.insert(0, a.model_dir)
@@ -96,6 +96,20 @@ def test_settings(a):
             inner = getattr(x, "n", x)
             assert (inner.state_clip, inner.action_clip) == (4.0, 3.0), n
             assert abs(np.abs(x.state7(np.full(len(mask), 1e6, np.float32))[:6]).max() - 4.0) < 1e-6, n      # the gripper has its own range
+        if "action_scale" in was:                                        # a model folder from 26 December on
+            back = {}
+            for how in ("symmetric", "range"):
+                SS.RANDOM_V2.update(action_scale=how)
+                p = S.SuitePolicy(settings(a))
+                for n, (x, mask, _) in p.norms.items():
+                    inner, st, z = getattr(x, "n", x), np.full(len(mask), 1.0, np.float32), np.zeros((8, len(mask)), np.float32)
+                    assert inner.action_scale == how, n
+                    raw = x.action_inverse(z, st) if isinstance(x, norm) else x.action_inverse(z)
+                    if getattr(inner, "rel", None) is not None:
+                        raw = raw - st                                   # the target minus the state
+                    back[n, how] = np.abs(raw[:, [k for k in range(len(mask)) if k % 7 != 6]]).max()
+            assert all(back[n, "symmetric"] < 1e-5 for n in p.norms), back               # the model's 0 is no movement
+            assert any(back[n, "range"] > 1e-4 for n in p.norms), back
         SS.load_model = lambda args: (lambda m, i: (m, dict(i, tags="split")))(*load(args))
         p = S.SuitePolicy(settings(a))
         assert {n: x["tag"] for n, x in p.info["robots"].items()} == {n: t["split_tag"] for n, t in C.robots().items()}
@@ -125,6 +139,25 @@ def test_settings(a):
             refused("this server sends layout 2", ckpt=str(ck), random=None)
         finally:
             W.WRIST_LAYOUT, W.wrist_layout_problem = keep
+        # the action scale is the checkpoint's; one from before the setting is range; code that does not know the setting is refused
+        for extra, how in ((dict(action_scale="symmetric"), "symmetric"), (dict(action_scale="range"), "range"), ({}, "range")):
+            torch.save(dict(model=m.state_dict(), args={**{k: v for k, v in args.items() if k != "action_scale"}, "wrist_layout": W.WRIST_LAYOUT, **extra}, step=1), ck)
+            if "action_scale" in was:
+                p = S.SuitePolicy(settings(a, ckpt=str(ck), random=None))
+                assert {getattr(x, "n", x).action_scale for x, _, _ in p.norms.values()} == {how}, extra
+            now = SS.Normaliser
+
+            class Before(now):                                           # the class of an older checkout
+                def __init__(self, stats, state_clip=1.0, action_clip=1.0):
+                    super().__init__(stats, state_clip, action_clip)
+            SS.Normaliser = Before
+            try:
+                if how == "symmetric":
+                    refused("action scale symmetric", "does not know", ckpt=str(ck), random=None)
+                else:
+                    S.SuitePolicy.check_scale(argparse.Namespace(SS=SS), argparse.Namespace(ckpt=str(ck), model_dir="x"))
+            finally:
+                SS.Normaliser = now
     seen, policy, argv = [], S.SuitePolicy, sys.argv
 
     class Stop(Exception):
@@ -141,7 +174,7 @@ def test_settings(a):
     finally:
         S.SuitePolicy, sys.argv = policy, argv
     assert (seen[0].tags, seen[0].quality) == ("split", 0.0)
-    print("settings: clips and tags from the checkpoint, others refused")
+    print("settings: clips, action scale and tags from the checkpoint, others refused")
 
 
 def made_up(a, tmp: Path):

@@ -26,7 +26,7 @@ python run.py report --out runs/<name>
 python run.py compare runs/<a> runs/<b>
 ```
 
-The server takes each robot's state and action clip from the checkpoint, and `--tags split` is the default. It stops at start if the checkpoint was trained with other robot tags, or if a robot's clips are not the checkpoint's.
+The server takes each robot's state clip, action clip and action scale from the checkpoint, and `--tags split` is the default. The action scale (`OPI_V2_ACTION_SCALE`, 26 December) says how a chunk goes back to metres and degrees: `symmetric` around no movement, or `range`, the 1st to 99th percentile, which is also what a checkpoint without the setting gets. The server stops at start if the checkpoint was trained with other robot tags, if a robot's clips or scale are not the checkpoint's, or if the code in `--model-dir` does not know its scale.
 
 `go` picks up where it stopped. `envs.json` names each simulator's Python and variables. It holds machine paths, so it is not in the repository; the format is at the top of `run.py`.
 
