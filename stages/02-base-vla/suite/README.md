@@ -15,8 +15,10 @@ One of our checkpoints runs closed loop on four simulated robots, always on the 
 - **Success** is the task's own condition at the last step of the step limit, with no early stop. Published numbers often count success at any moment. We log that too (`success_ever`), but it is never the score.
 - **A robot's score** is the plain mean of its tasks. A robot whose list is incomplete gets no score.
 - **One folder, one model.** `run.json` names the run, the step, raw or EMA, the server's settings and a digest of the weights in memory, and every episode carries a stamp of them (`identity.py`). `go` refuses a folder that holds another model's episodes and says what differs. `--force` moves those episodes into `old-<time>/` and starts again. If the server changes model halfway, the run stops and that episode is not kept.
-- **Every number has a 95% range.** Per task it is Wilson's. The WidowX's three seeds of one layout count as three draws only as far as they differ. `compare` gives each run's difference from the first one with its own range, from redrawing whole layouts, the same ones for both runs. Both runs met the same layouts with the same noise, so that range is usually narrower than the two scores' ranges suggest.
-- **Broken calls are never silent.** A call with an infinite or missing number is printed as a WARNING and makes the exit code 2. A robot with more than 1 broken call in 1,000 gets no score.
+- **The code counts too.** The same weights behind other code are another policy, so the server's files and the client's (of the simulators, only a robot's own) are hashed into the stamp. After an edit `go` refuses the folder and names the files. If the change cannot matter to a score, a comment for example, `--force-code` goes on: `run.json` keeps both versions, and every report says how many episodes each one played. The versions of the simulators themselves are not checked.
+- **One run at a time in a folder.** `go` holds `run.lock` while it runs. A second one is refused, also with `--force`. The lock of a run that died is taken over: at once on the same machine, after two minutes without a sign of life on another. A worker reads `run.json` again before every line it writes, and stops if the folder is no longer its model's.
+- **Every number has a 95% range.** Per task it is Wilson's. The WidowX's three seeds of one layout count as three draws only as far as they differ. `compare` gives each run's difference from the first one with its own range, from redrawing whole layouts, the same ones for both runs. Both runs met the same layouts with the same noise, so that range is usually narrower than the two scores' ranges suggest. A difference counts as clear only if its range excludes 0 and a sign-flip test gives p < 0.05, which takes at least 6 layouts that end otherwise.
+- **Broken calls are never silent.** A call with an infinite or missing number is printed as a WARNING and makes the exit code 4. A robot with more than 1 broken call in 1,000 gets no score.
 - **Defaults:** reasoning off, quality 0 (behaviour cloning; run v2 never switches its quality token on), one chunk per call, no guidance.
 - **Long tasks** (the desk, and the YAM's bottles) also report how many objects were cleared on average and how often all of them were. Their first episodes are saved as MP4 with the clock and the count written on the picture, so two checkpoints can be put side by side.
 
@@ -34,6 +36,8 @@ Leave `--ema` out for the raw weights. It takes the evaluation EMA of `train.py 
 The server takes each robot's state clip, action clip and action scale from the checkpoint, and `--tags split` is the default. The action scale (`OPI_V2_ACTION_SCALE`, 26 December) says how a chunk goes back to metres and degrees: `symmetric` around no movement, or `range`, the 1st to 99th percentile, which is also what a checkpoint without the setting gets. The server stops at start if the checkpoint was trained with other robot tags, if a robot's clips or scale are not the checkpoint's, or if the code in `--model-dir` does not know its scale.
 
 **An SO-100 or SO-101 of your own.** Add `--so100-arm degrees` (or `percent`, or `old`), and the server also serves the robots `so100` and `so101` to an arm no training set had, with no statistics of its own. Run v2 trains these arms on relative targets with one scale in degrees for everybody, and that scale is in the checkpoint. The option only says how the arm counts its joints: LeRobot's present calibration in degrees, the same in percent of each joint's range, or the calibration from before June 2025. For percent the checkpoint also has to say how many degrees a unit was in its run (`so100_degrees`), or the server stops. It refuses a checkpoint without the scale, and stops if `OPI_V2_SO100_RELATIVE` or `OPI_V2_SO100_SCALE` is set to something else than the checkpoint's (`--allow-mismatch` turns this into a warning; the checkpoint's numbers are used either way). There is no SO-100 simulator in the suite, so these robots have no score here.
+
+Exit codes of `run.py`: 0 done; 1 stopped, with the reason; 2 a wrong command line; 4 done, but with broken calls; 5 episodes are missing, so run it again.
 
 `go` picks up where it stopped. `envs.json` names each simulator's Python and variables. It holds machine paths, so it is not in the repository; the format is at the top of `run.py`.
 
@@ -72,7 +76,7 @@ We ran one released policy per new simulator (25 Dec 2026), to check the simulat
 |---|---|
 | `suite_server.py`, `serving.py` | our checkpoint behind HTTP: any mix of robots in one batch, 7 or 14 numbers, a left and a right wrist picture for two arms |
 | `run.py` | the driver, the report and the comparison |
-| `identity.py` | which model an episode belongs to |
+| `identity.py` | which model and which code an episode belongs to |
 | `worker.py`, `suite_common.py` | the episode loop and the client |
 | `sim_*.py`, `franka_desk.py` | one simulator each, in our data's units |
 | `freeze.py`, `episodes.json`, `robots.json` | the frozen list and each robot's conventions |

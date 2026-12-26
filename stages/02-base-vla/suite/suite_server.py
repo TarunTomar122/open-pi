@@ -56,6 +56,7 @@ import torch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import suite_common as C  # noqa: E402
+import identity  # noqa: E402
 import serving  # noqa: E402
 
 MAX_THINKERS = 256          # episodes whose written memory is kept (--reasoning on)
@@ -74,6 +75,7 @@ def cut_text(text) -> bool:
 
 class SuitePolicy:
     def __init__(self, a):
+        code = identity.server_files(Path(a.model_dir).resolve())       # before they are imported, which takes a while
         sys.path.insert(0, str(Path(a.model_dir).resolve()))
         import sim_server as SS
         import vla as V
@@ -84,6 +86,7 @@ class SuitePolicy:
         v2_flags = getattr(SS, "V2_FLAGS", {})
         for k in v2_flags:
             setattr(one, k, None)
+        self.check_file(a)
         self.check_scale(a)
         self.check_ema(a)
         if a.quality and "quality" in v2_flags:     # so sim_server refuses a level the run never switched on
@@ -147,7 +150,7 @@ class SuitePolicy:
         self.base.info.update(weights_digest=self.digest(), ckpt_bytes=file and file.st_size, ckpt_mtime=file and int(file.st_mtime),
                               not_trained=self.not_trained())
         self.info = dict(self.base.info, served_tags=a.tags, robots=info, policy="open-pi", reasoning=a.reasoning if self.v2 is not None else None,
-                         quality=a.quality if self.v2 is not None else None)
+                         quality=a.quality if self.v2 is not None else None, server_code=identity.word(code), server_files=code)
 
     def robot_norm(self, name, t, store):
         """The scaling of a robot with its own store, or of a new SO-100 (t["so100_arm"]), as the checkpoint was trained:
@@ -170,16 +173,19 @@ class SuitePolicy:
             raise SystemExit(f"the checkpoint was trained with action scale {how}, which the code in {a.model_dir} does not know: "
                              "give the checkout it was trained from")
 
+    def check_file(self, a):
+        """The sharded checkpoint of a run on several GPUs holds one GPU's piece a file. An older --model-dir ends in a KeyError."""
+        p = Path(a.ckpt) if a.ckpt else None
+        if p is not None and (p.is_dir() or p.resolve().parent.name.startswith("sharded")):
+            raise SystemExit(f"{p} is a sharded checkpoint, which only a resume can read: give a weights/step<N>.pt or the final.pt of that run")
+
     def check_ema(self, a):
         """--ema is the evaluation EMA of train.py --eval-ema or nothing. final.pt and weights/step<N>.pt hold it as "ema" beside
         "ema_info", ckpt/latest.pt as "eval_ema"; an "ema" alone is the self-flow teacher that training resumes with."""
         if a.ckpt is None or not a.ema:
             return
-        p = Path(a.ckpt)
-        if p.is_dir() or p.parent.name.startswith("sharded"):
-            raise SystemExit(f"{p} is a sharded checkpoint, which only a resume can read: give a weights/step<N>.pt or the final.pt of that run")
-        if self.eval_ema(torch.load(p, map_location="cpu", weights_only=False, mmap=True)) is None:
-            raise SystemExit(f"{p} holds no evaluation EMA, which train.py --eval-ema writes (an \"ema\" without \"ema_info\" is the "
+        if self.eval_ema(torch.load(a.ckpt, map_location="cpu", weights_only=False, mmap=True)) is None:
+            raise SystemExit(f"{a.ckpt} holds no evaluation EMA, which train.py --eval-ema writes (an \"ema\" without \"ema_info\" is the "
                              "self-flow teacher, not weights to score)")
 
     @staticmethod
@@ -402,7 +408,7 @@ def main():
                 p.act([p.example(n, k * 10 + j) for j in range(size)])
             times[f"{n} x{size}"] = round((time.time() - t0) * 1000)
     p.info["warm_ms"] = times
-    print(f"== suite server | {p.info.get('run_id')} {p.info['ckpt']} step {p.info['step']} ({p.info['weights']}, digest {p.info['weights_digest']}) | {p.info['params'] / 1e9:.2f}B | "
+    print(f"== suite server | {p.info.get('run_id')} {p.info['ckpt']} step {p.info['step']} ({p.info['weights']}, digest {p.info['weights_digest']}, code {p.info['server_code']}) | {p.info['params'] / 1e9:.2f}B | "
           f"{p.info['precision']} | ms per batch {times}", flush=True)
     if str(p.base.device).startswith("cuda"):
         print(f"memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GB peak", flush=True)
