@@ -3665,12 +3665,12 @@ def test_serve_calibration():
             cases = {("so100_v1", "so100_v1/a/old"): [], ("so100_v1", "so100_v1/b/new"): [1],
                      ("armnetbench", "armnetbench"): [1], ("armnetbench_fail", "armnetbench_fail"): [1]}
             worst, checked = 0.0, 0
-            for relative in (False, True):
+            for relative, scale in ((False, "range"), (True, "range"), (True, "80,80,80,80,80")):
                 for (name, key), turn in cases.items():
                     with quiet():
                         fr = VF.V2Frames(name, "train", root=root, labels="off",
-                                         options=TF.opts(calib=str(calib), so100_relative=relative))
-                    rn = SS.RobotNorm(root / name, key, relative)
+                                         options=TF.opts(calib=str(calib), so100_relative=relative, so100_scale=scale))
+                    rn = SS.RobotNorm(root / name, key, relative, scale=scale)
                     e = next(x for x in fr.ep_start if fr.stats_key[x] == key)
                     assert rn.turn == fr.norm_of[e].turn == turn, (key, rn.turn, fr.norm_of[e].turn)
                     slots = np.array(fr.dim_mask, bool)
@@ -3709,6 +3709,16 @@ def test_serve_calibration():
                 want = np.clip(o["chunk_norm"], [-2] * 6 + [0], [2] * 6 + [1])
                 k = [z for z in range(V.ACT_DIM) if fr.dim_mask[z]]
                 assert np.allclose(again[:, k], want[:, k], atol=1e-4), key
+            # a checkpoint that trained on relative targets says so, and with which scale: no flag needed; and it refuses a wrong one
+            rel = dict(tags="split", so100_relative=True, so100_scale="80,80,80,80,80")
+            for rec, asked, on in ((rel, None, True), (dict(rel, so100_relative=False), None, False), (dict(rel, so100_relative=False), True, None)):
+                torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, fast_settings=rec, **SS.RANDOM_V2), step=0), path)
+                kw = dict(robot="so101", robot_store=str(root / "so100_v1"), stats_key="so100_v1/b/new", so100_calib=str(calib), so100_relative=asked)
+                try:
+                    ps = _policy(path, **kw)
+                    assert ps.norm.relative == on and (not on or np.allclose(ps.norm.n.rel[1], 80))      # the set goes past 100: degrees
+                except SystemExit as e:
+                    assert on is None and "absolute" in str(e)
         for kw in (dict(so100_calib=str(calib)),):
             try:
                 _policy(path, **kw)

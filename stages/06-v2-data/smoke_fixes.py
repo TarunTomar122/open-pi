@@ -72,10 +72,10 @@ def main():
     root = Path(a.data).expanduser()
     opts = LoadOptions.from_env().resolved(root)
     print(f"load-time options: {opts.describe() or 'none (the defaults)'}", flush=True)
-    unsure = set()
-    if opts.calib and Path(opts.calib).exists() and opts.so100_unsure == "drop":
+    out = set()                                        # the sets that must not be served
+    if opts.calib and Path(opts.calib).exists():
         from so100_calib import load_verdicts
-        unsure = {k for k, v in load_verdicts(opts.calib).items() if v == "unsure"}
+        out = {k for k, v in load_verdicts(opts.calib).items() if v == "bad" or v == "unsure" and opts.so100_unsure == "drop"}
     fast = None
     if a.fast_dir:
         import fast_refit
@@ -106,8 +106,8 @@ def main():
         rel = any(x.rel is not None for x in fr.norm_of.values())
         c = fr.calib
         left = "-" if not c else (f"{c['unsure_sets']}/{c['unsure_episodes']:,}" if opts.so100_unsure == "drop" else "kept")
-        if any(fr.stats_key[e] in unsure for e in fr.ep_start):
-            bad.append("an episode of an unsure set is still in")
+        if any(fr.stats_key[e] in out for e in fr.ep_start):
+            bad.append("an episode of an unsure or bad set is still in")
         lines.append(f"{name:<11} {len(fr.ep_start):>8,} {len(fr):>10,} {len(src):>10,} {idle:>6.1%} "
                      f"{','.join(tags):<24} {fr.fast_steps:>5} {turned:>7} {left:>9} {'yes' if rel else 'no':>4} "
                      f"{dropped / max(len(ks), 1):>6.1%} {format(codes / max(len(ks), 1), '.1%') if fast else '-':>6} "

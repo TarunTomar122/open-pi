@@ -8,7 +8,7 @@ import hashlib
 import json
 
 SETTINGS = dict(tags="OPI_V2_TAGS", fast_steps="OPI_V2_FAST_STEPS", action_clip="--action-clip",
-                so100_relative="OPI_V2_SO100_RELATIVE")
+                so100_relative="OPI_V2_SO100_RELATIVE", so100_scale="OPI_V2_SO100_SCALE")
 
 
 def digest(x) -> str:
@@ -29,7 +29,7 @@ def bridge_hash(norm) -> str:
 
 def problems(fitted: dict | None, run: dict) -> list[str]:
     """Why a tokenizer fitted on `fitted` must not be used by a run with the settings `run` (dict(tags, fast_steps,
-    action_clip, so100_relative, stats={source: hash}); a setting the run does not have is left out of it)."""
+    action_clip, so100_relative, so100_scale, stats={source: hash}); a setting the run does not have is left out of it)."""
     if not fitted:
         return ["tokenizers.json does not say what it was fitted on (made before 25 December)"]
     out = [f"{name}: fitted with {fitted.get(k)}, the run has {run[k]}" for k, name in SETTINGS.items()

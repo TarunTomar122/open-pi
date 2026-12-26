@@ -118,7 +118,7 @@ import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 from fd_lru import lru_open  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
+from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -346,7 +346,7 @@ class ShardStore:
 
 
 def community_turns(source: str, calib: str) -> tuple[dict, dict]:
-    """({stats key: slots to turn over}, {stats key: keep | flip | unsure}) of a source under a verdict file
+    """({stats key: slots to turn over}, {stats key: keep | flip | unsure | bad}) of a source under a verdict file
     of so100_calib.py: empty for a source that is not a community one, or with no file named. The loader and
     the policy server (sim_server.RobotNorm) both take the turn from here, so a set trained turned over is
     served turned back."""
@@ -356,12 +356,41 @@ def community_turns(source: str, calib: str) -> tuple[dict, dict]:
     return load_flips(calib), load_verdicts(calib)
 
 
+# Degrees per unit of a joint counted in -100 ... 100 of its range (LeRobot's newer calibration): half the range of each
+# arm joint in the SO-101 description, over 100.
+SO100_DEGREES = np.degrees([1.91986, 1.74533, 1.69, 1.65806, 2.79253]) / 100
+
+
+def so100_percent(calib: str, source: str, key: str, stats: dict) -> bool:
+    """Whether an SO-100 set counts its arm joints in -100 ... 100 of their range and not in degrees. Only the newer
+    calibration does, and a set that goes past 100 is in degrees. stats: the store's stats.json."""
+    if SOURCES[source].kind == "community":
+        if not calib or not Path(calib).exists():
+            raise RuntimeError("OPI_V2_SO100_SCALE in degrees needs so100_calib.py's verdicts: which sets count in degrees")
+        from so100_calib import load_percent
+        if key not in load_percent(calib):
+            return False
+    e = stats["keys"][stats.get("fallback", {}).get(key, key)]
+    return max(abs(x) for d in ("state", "action") for q in ("p01", "p99") for x in e[d][q][:5]) <= 101
+
+
+def so100_relative_scales(scale: str, store: Path, stats: dict, keys, calib: str = "", chunk_len: int = CHUNK, horizon: int = CHUNK) -> dict:
+    """{stats key: (lo, hi)} of SO-100's relative arm targets, for Normaliser.set_relative ($OPI_V2_SO100_SCALE: LoadOptions.
+    so100_scale). The loader and the policy server both take it from here."""
+    if scale == "range":
+        rel = relative_stats(store, chunk_len, horizon)
+        return {k: rel.get(k, rel[""]) for k in keys}
+    deg = np.array([float(x) for x in scale.split(",")])
+    one = {k: deg / SO100_DEGREES if so100_percent(calib, stats["source"], k, stats) else deg for k in keys}
+    return {k: (-x, x) for k, x in one.items()}
+
+
 class Normaliser:
     """One statistics entry of stats.json (stats_v2.py). A class, not closures, so it can be sent to
     DataLoader workers. A community set whose gripper value falls as the jaws open
     (sources.gripper_low_open) has its scaled gripper turned over, so 1 = open on every set.
-    turn: slots whose scaled value is turned over (-x), in state and action: shoulder_lift on the
-    community sets so100_calib.py marks "flip", and the source's own Source.turn when none is given
+    turn: slots whose scaled value is turned over (-x), in state and action: shoulder_lift (and on a few sets
+    elbow_flex) on the community sets so100_calib.py marks "flip", and the source's own Source.turn when none is given
     (ArmnetBench; so the policy server, which reads the same statistics, turns it too). After scaling
     to -1 ... 1 a sign change is exactly the scaling of the negated value with the negated range: the
     same numbers as statistics computed after the turn, so no statistics change.
@@ -808,11 +837,13 @@ class V2Frames:
             turn = self.calib_turn
             norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip, action_clip) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
-                rel = relative_stats(self.dir, self.chunk_len, self.horizon)
+                how = self.opts.so100_scale
+                rel = so100_relative_scales(how, self.dir, stats, norms, self.opts.calib, self.chunk_len, self.horizon)
                 for k, nm in norms.items():
-                    nm.set_relative(*rel.get(k, rel[""]))
-                print(f"{source} ({split}): SO-100 arm targets relative to the state ({sum(k in rel for k in norms)} of "
-                      f"{len(norms)} sets with their own statistics)", flush=True)
+                    nm.set_relative(*rel[k])
+                print(f"{source} ({split}): SO-100 arm targets relative to the state, "
+                      + (f"each of {len(norms)} sets scaled by its own range" if how == "range" else
+                         f"one scale on all {len(norms)} sets: {how} degrees"), flush=True)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
             if SOURCES[source].turn:
                 print(f"{source} ({split}): slots {list(SOURCES[source].turn)} turned over (shoulder_lift counts the other way "
@@ -922,9 +953,9 @@ class V2Frames:
 
     def _calibration(self, et, split):
         """so100_calib.py's verdicts ($OPI_V2_SO100_CALIB) on a community store: the sets marked flip
-        get shoulder_lift turned over (self.calib_turn, used by the Normaliser), and with
-        $OPI_V2_SO100_UNSURE=drop (the default) every episode of a set marked unsure leaves.
-        self.calib counts what happened in this split."""
+        get their slots (shoulder_lift, on a few elbow_flex too) turned over (self.calib_turn, used by the Normaliser).
+        Every episode of a set marked bad (its targets do not lead to its states) leaves, and with
+        $OPI_V2_SO100_UNSURE=drop (the default) of one marked unsure. self.calib counts what happened in this split."""
         self.calib_turn: dict[str, list[int]] = {}
         self.calib: dict[str, int] = {}
         if not self.opts.calib or SOURCES[self.source].kind != "community":
@@ -933,17 +964,26 @@ class V2Frames:
             self.quality_problems.append(f"{self.source}: no calibration check at {self.opts.calib} (run so100_calib.py)")
             print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}; every set kept as it is", flush=True)
             return et
+        from so100_calib import outdated
+        if outdated(self.opts.calib):
+            self.quality_problems.append(f"{self.source}: {self.opts.calib} is from before 26 December, which turns 20 sets the wrong "
+                                         "way and leaves out 15.5 good hours (run so100_calib.py again)")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
         self.calib_turn, verdict = community_turns(self.source, self.opts.calib)
         keys = et["stats_key"].to_pylist()
         sets = set(keys)
         unsure = {k for k in sets if verdict.get(k) == "unsure"}
+        bad = {k for k in sets if verdict.get(k) == "bad"}
         drop = self.opts.so100_unsure == "drop"
-        keep = [not (drop and k in unsure) for k in keys]
+        keep = [not (k in bad or drop and k in unsure) for k in keys]
         self.calib = dict(sets=len(sets), flip=sum(1 for k in sets if k in self.calib_turn), unsure_sets=len(unsure),
-                          unsure_episodes=len(keys) - sum(keep) if drop else 0,
+                          unsure_episodes=sum(k in unsure for k in keys) if drop else 0,
+                          bad_sets=len(bad), bad_episodes=sum(k in bad for k in keys),
                           unknown=sum(1 for k in sets if k not in verdict))
         c = self.calib
-        print(f"{self.source} ({split}): shoulder_lift turned over on {c['flip']} of {c['sets']} sets; "
+        print(f"{self.source} ({split}): shoulder_lift turned over on {c['flip']} of {c['sets']} sets "
+              f"({sum(2 in self.calib_turn.get(k, ()) for k in sets)} of them with elbow_flex); {c['bad_sets']} sets whose targets do not lead "
+              f"to their states left out ({c['bad_episodes']:,} episodes); "
               + (f"{c['unsure_sets']} unsure sets left out ({c['unsure_episodes']:,} episodes)" if drop
                  else f"{c['unsure_sets']} unsure sets kept (OPI_V2_SO100_UNSURE=keep)")
               + f" ({self.opts.calib})", flush=True)
@@ -951,7 +991,7 @@ class V2Frames:
             self.quality_problems.append(f"{self.source}: {c['unknown']} sets are not in {self.opts.calib}")
             print(f"{self.source} ({split}): WARNING {c['unknown']} sets are not in {self.opts.calib} (packed after "
                   "it was made?); they are kept as they are. Run so100_calib.py again.", flush=True)
-        return et.filter(pa.array(keep, pa.bool_())) if drop and unsure else et
+        return et if all(keep) else et.filter(pa.array(keep, pa.bool_()))
 
     def _skipped_chunks(self, et):
         """bool per row, or None: the row's chunk (its horizon steps) touches a segment the store marks as not
@@ -1105,6 +1145,7 @@ class V2Frames:
         end = self.row_start + self.row_len - 1
         S, A = self.state.astype(np.float64), self.action.astype(np.float64)
         joint = self.info.get("action") == "joint_abs"
+        A[:, :3] *= getattr(SOURCES.get(getattr(self, "source", "")), "action_metres", 1.0)      # Taco Play commands units of 2 cm
         # each row's gripper range in raw units (1 where the source already gives 0 ... 1)
         eps, at = np.unique(self.ep, return_inverse=True)
         span_s, span_a = [], []
@@ -2208,13 +2249,15 @@ _SIGNS = {"plus": "minus", "+": "-", "up": "down", "positive": "negative"}
 _SIGNS.update({v: k for k, v in _SIGNS.items()})
 _SIGN = r"(plus|minus|positive|negative|up|down|[+-])(?!\w)"
 _LIFT_SAID = re.compile(rf"(\blift\s+(?:shoulder\s+)?|\bshoulder\s+(?=up\b|down\b)){_SIGN}", re.I)      # "shoulder lift plus"
+_ELBOW_SAID = re.compile(rf"(\belbow\s+(?:flex\s+)?){_SIGN}", re.I)                                      # "elbow minus", "elbow up"
+_ELBOW_DONE = re.compile(r"\b(lift|raise|lower)(ing)?(\s+(?:the\s+)?elbow)(?!\s+(?:flex|plus|minus|positive|negative|up|down|[+-]))", re.I)
 _LIFT_DONE = re.compile(r"\b(lift|raise|lower)(ing)?(\s+(?:the\s+)?shoulder)(?!\s+(?:pan|lift|plus|minus|positive|negative|up|down|[+-]))", re.I)
 
 
-def turn_lift_text(text: str | None) -> str | None:
-    """A motion text with the direction of shoulder_lift turned over, for a robot whose slot 1 the Normaliser
-    turns over: reason_v2.py wrote it from the raw joint readings ("shoulder lift plus", "lift +", "shoulder
-    up", "lower shoulder"). The other joints' words stay."""
+def turn_text(text: str | None, slots=(1,)) -> str | None:
+    """A motion text with the directions of the slots the Normaliser turns over turned over too (1 shoulder_lift, 2
+    elbow_flex): reason_v2.py wrote it from the raw joint readings ("shoulder lift plus", "lift +", "shoulder
+    up", "lower shoulder", "elbow -"). The other joints' words stay."""
     if not text:
         return text
 
@@ -2222,7 +2265,10 @@ def turn_lift_text(text: str | None) -> str | None:
         low = m[1].lower() == "lower"
         verb = "lift" if low else "lower"
         return (verb.capitalize() if m[1][0].isupper() else verb) + (m[2] or "") + m[3]
-    return _LIFT_SAID.sub(lambda m: m[1] + _SIGNS[m[2].lower()], _LIFT_DONE.sub(done, text))
+    for slot, verbs, signs in ((1, _LIFT_DONE, _LIFT_SAID), (2, _ELBOW_DONE, _ELBOW_SAID)):
+        if slot in slots:
+            text = signs.sub(lambda m: m[1] + _SIGNS[m[2].lower()], verbs.sub(done, text))
+    return text
 
 
 class ReasonView:
@@ -2244,10 +2290,16 @@ class ReasonView:
         self.base = base
         f = base.f
         # Episode by episode: all of ArmnetBench, and the community sets so100_calib.py marks "flip" but not their neighbours.
-        turned = {e for e, n in getattr(f, "norm_of", {}).items() if 1 in getattr(n, "turn", ())}
+        turned = {e: t for e, n in getattr(f, "norm_of", {}).items() if (t := getattr(n, "turn", ()))}
         if turned:
-            reasoning = [dict(r, motion=turn_lift_text(r["motion"])) if int(r["episode_index"]) in turned else r for r in reasoning]
+            reasoning = [dict(r, motion=turn_text(r["motion"], turned[e])) if (e := int(r["episode_index"])) in turned else r for r in reasoning]
         self.index = reason_index(reasoning)
+        # Texts written with open and shut the wrong way round (sources.REASON_GRIPPER_WRONG) teach the opposite of the gripper's numbers.
+        lied = [e for e in self.index if reason_gripper_wrong(getattr(f, "stats_key", {}).get(e, ""))]
+        for e in lied:
+            del self.index[e]
+        if lied:
+            print(f"v2 reasoning: {len(lied)} labelled episodes left out, their texts take open jaws for shut", flush=True)
         # Labels made for another packing of the store name other episodes: a chain whose own instruction is
         # not one of its episode's is left out.
         texts = getattr(f, "instructions", {})
@@ -2588,7 +2640,9 @@ def source_cooldown(split, args=None, fast=None, augment=None, latents=None):
 
 
 def fast_options(opts, action_clip) -> dict:
-    return dict(tags=opts.tags, fast_steps=opts.fast_steps, so100_relative=bool(opts.so100_relative), action_clip=float(action_clip))
+    # so100_scale only with the relative targets it scales: a tokenizer fitted without them stays good
+    return dict(tags=opts.tags, fast_steps=opts.fast_steps, so100_relative=bool(opts.so100_relative), action_clip=float(action_clip),
+                **(dict(so100_scale=opts.so100_scale) if opts.so100_relative else {}))
 
 
 def fast_fitted_on(root=None, data_root=None, options=None, action_clip=ACTION_CLIP) -> dict:

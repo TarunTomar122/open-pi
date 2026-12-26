@@ -115,7 +115,7 @@ def test_so100_joints_and_jaws():
     assert hint(S, A, 4, prof=SO) == ["close gripper", "stop"]
     s, a = V.scaled(np.array([[0.0] * 6 + [0.3]]), np.array([[0.0] * 6 + [0.3]]), SO, None, False)
     assert np.isclose(s[0, 6], 1.0) and np.isclose(V.scaled(np.array([[0.0] * 6 + [1.0]]), a, SO, None, True)[0][0, 6], 0)
-    # turn_lift_text (stages/06-v2-data/v2_frames.py) must still find the direction
+    # turn_text (stages/06-v2-data/v2_frames.py) must still find the direction
     assert M.clause(["shoulder lift +, elbow - slightly"]) == "move shoulder lift +, elbow - slightly"
 
 
@@ -499,8 +499,14 @@ def test_minmax_gripper_through_new_hints(tmp_path):
     assert M.new_hints(V, "droid", tmp_path / "b", want, {0})[0]["new"] != ha["new"]             # and not without the scaling
 
 
-def test_labels_from_before_the_flip(tmp_path):
-    """A set whose value falls as the jaws open (psg777's): hints made before reason_v2 turned it over still belong to this store."""
+@pytest.mark.parametrize("listed", [True, False])
+def test_labels_from_before_the_flip(tmp_path, monkeypatch, listed):
+    """Hints made with open and shut the wrong way round still belong to this store, and come out right: of a set whose value falls as the
+    jaws open, from before reason_v2 turned it over (listed), and of one that the store's statistics take for such a set and the list no
+    longer does (psg777's, 26 December)."""
+    assert not M.gripper_low_open("so100_v3/psg777/x")
+    import sources
+    monkeypatch.setattr(sources, "GRIPPER_LOW_OPEN_OWNERS", ("psg777",) if listed else ())
     d = slow_store(tmp_path)
     t = pq.read_table(d / "data/shard-0000.parquet").to_pylist()
     for r in t:
@@ -511,9 +517,10 @@ def test_labels_from_before_the_flip(tmp_path):
     eps = pq.read_table(d / "meta/episodes.parquet").to_pylist()
     pq.write_table(pa.Table.from_pylist([dict(e, stats_key="droid/psg777/x") for e in eps]), d / "meta/episodes.parquet")
     h = M.new_hints(V, "droid", tmp_path, {0: set(range(0, 31, 4))}, {0})[0]
-    flipped, plain = h["old"]
-    assert any("close gripper" in p for x in flipped.values() for p in x) and any("open gripper" in p for x in plain.values() for p in x)
-    for old, wrong in ((flipped, 0), (plain, 1), (h["new"], 0)):
+    (right,), (plain, now) = h["old"], h["wrong"]
+    words = ("close gripper", "open gripper") if listed else ("open gripper", "close gripper")
+    assert any(words[0] in p for x in right.values() for p in x) and any(words[1] in p for x in plain.values() for p in x)
+    for old, wrong in ((right, 0), (plain, 1), (now, 1), (h["new"], 0)):
         count = collections.Counter()
         fixed, bad = M.settle(V, "droid", [dict(episode_index=0, frame=f, moves=x, instruction="") for f, x in old.items()], {0: h}, count)
         assert not bad and [r["moves"] for r in fixed] == list(h["new"].values()) and count["episodes with open and shut the wrong way round"] == wrong
