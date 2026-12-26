@@ -661,8 +661,12 @@ def test_so100_default():
     """What the launch trains the SO-100 family on, with no variable set: relative targets over one scale in degrees, the same for every
     set of every store and for ArmnetBench, wins and failures. Holding still is exactly 0 on the five joints, the gripper is the
     one of the absolute targets, and the target comes back to 1e-5 degrees. The numbers go into the run's settings, its mix hash
-    and its cache name, and a tokenizer fitted on others is refused. The variables still choose other targets."""
+    and its cache name, and a tokenizer fitted on others is refused. The variables still choose other targets. A percent set too small
+    for statistics of its own is turned into degrees like the others. A set that the reasoning labels leave out as a whole changes
+    none of it: the refit does not know those labels, and its tokenizer is still this run's."""
     import argparse as ap
+    import pyarrow as pa
+    import pyarrow.parquet as pq
     import so100_calib as K
     import stats_v2
     import v2_frames as F
@@ -675,14 +679,18 @@ def test_so100_default():
     percent = lambda S, A: tuple(np.c_[x[:, :5] / F.SO100_DEGREES, x[:, 5:]] for x in (S, A))
     arms = lambda kind, how=lambda *x: x, **kw: [episode(120, *how(*arm_rows(kind, j, alike=0.95)), **kw) for j in range(5)]
     make_store(root, "so100_v1", arms("old", set_name="a/old") + arms("new", percent, set_name="c/new"))
-    make_store(root, "so100_v3", arms("old", set_name="a/old") + arms("new", percent, set_name="c/new") + arms("new", set_name=inside.split("/", 1)[1]))
+    make_store(root, "so100_v3", arms("old", set_name="a/old") + arms("new", percent, set_name="c/new") + arms("new", set_name=inside.split("/", 1)[1])
+               + arms("new", percent, set_name="s/small")[:2] + arms("old", set_name="w/wrong")[:2])
+    small, wrong = "so100_v3/s/small", "so100_v3/w/wrong"
+    packed = json.loads((root / "so100_v3" / "meta" / "stats.json").read_text())       # both on the pooled entry, whose sets in degrees go past 100
+    assert set(packed["fallback"]) == {small, wrong} and packed["keys"][packed["fallback"][small]]["state"]["p99"][1] > 150
     make_store(root, "armnetbench", arms("new", robot="so101"))
     make_store(root, "armnetbench_fail", arms("new", robot="so101", success=False), stats=False)
     (root / "armnetbench_fail" / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(root / "armnetbench_fail", root)))
     calib = data / LO.DEFAULT_CALIB
     calib.parent.mkdir(parents=True)
     calib.write_text(json.dumps(K.document(*K.decide({**K.measure(K.set_rows(root / "so100_v1")), **K.measure(K.set_rows(root / "so100_v3"))}))))
-    assert K.load_percent(calib) == {"so100_v1/c/new", "so100_v3/c/new", inside}      # inside: the file cannot tell, the steps of its servos can
+    assert K.load_percent(calib) == {"so100_v1/c/new", "so100_v3/c/new", small, inside}      # inside: the file cannot tell, the steps of its servos can
     plain = dict(OPI_V2_LABELS="off", OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="0", OPI_V2_SO100_SETS="off")
     share = dict(so100_v1=0.4, so100_v3=0.3, armnetbench=0.2, armnetbench_fail=0.1)
     args = ap.Namespace(data_root=str(data))
@@ -701,10 +709,10 @@ def test_so100_default():
         assert f.opts.so100_relative and old.rel_scale is None
         for e, i in f.ep_start.items():
             key, n = f.stats_key[e], f.norm_of[e]
-            unit = F.SO100_DEGREES if key.endswith("c/new") else np.ones(5)
+            unit = F.SO100_DEGREES if key.endswith("c/new") or key == small else np.ones(5)
             assert np.array_equal(n.rel_m, deg / unit), key                           # the same degrees everywhere
             sign = np.where(np.isin(np.arange(5), n.turn), -1, 1)
-            assert list(sign) == [1, 1 if key.endswith("a/old") else -1, 1, 1, 1], key
+            assert list(sign) == [1, 1 if key.endswith("a/old") or key == wrong else -1, 1, 1, 1], key
             for r in range(i, i + 110, 9):
                 st, raw = f.state[r], f.action[r: r + 8]
                 hold = np.tile(np.r_[st[:6], 25.0], (8, 1))
@@ -720,12 +728,28 @@ def test_so100_default():
     # what a run writes down, and what another scale changes
     got = mix.so100_settings()
     assert got["so100_relative"] is True and got["so100_scale"] == deg.tolist() and json.loads(json.dumps(got)) == got
+    assert got["so100_degrees"] == F.SO100_DEGREES.tolist()
     new = np.array(got["so100_arm"]["new"]["state"])
     assert got["so100_arm"]["new"]["sets"] == 4 and got["so100_arm"]["old"]["sets"] == 2, got["so100_arm"]      # c/new and ArmnetBench, twice each
     assert -105 < new[0, 1] < -90 and 25 < new[1, 1] < 35, new                        # 90 - lift, in degrees
     assert fit["so100_relative"] is True and fit["so100_scale"] == SO100_SCALE and FR.problems(fit, mix.fast_settings()) == []
     same = run(OPI_V2_SO100_RELATIVE="1", OPI_V2_SO100_SCALE=SO100_SCALE)[0]
     assert same.contents() == mix.contents() and same.fast_settings() == mix.fast_settings()
+    # with reasoning labels, as in a launch: they say that both episodes of w/wrong and one of a/old show another task
+    v3 = next(s.f for s in mix.sets if s.f.source == "so100_v3")
+    gone = {e for e, k in v3.stats_key.items() if k == wrong} | {min(v3.ep_start)}
+    lab = data / "derived" / "reason-v2" / "so100_v3" / "label-off" / "reasoning.parquet"
+    lab.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([dict(r, instruction_matches_video=r["episode_index"] not in gone)
+                                         for r in reason_rows({e: 120 for e in v3.ep_start}, text=v3.instructions[0][0])]), lab)
+    with clean_env(**plain), redirect_stdout(io.StringIO()):
+        told = F.build_mix("train", ap.Namespace(data_root=str(data), reasoning=1), root=root, bridge=False, weights=share)
+        cut = F.V2Frames("so100_v3", "train", root=root, mismatched={e: v3.instructions[e][0] for e in gone})
+    left = next(s.f for n, s in zip(told.names, told.sets) if n == "so100_v3")
+    assert "so100_v3+reason" in told.names and left.mismatched_drops == cut.mismatched_drops == 3
+    assert wrong not in {left.stats_key[e] for e in left.ep_start} == {cut.stats_key[e] for e in cut.ep_start}
+    assert cut.rel_scale == left.rel_scale == v3.rel_scale and set(v3.rel_scale) == {*packed["keys"], *packed["fallback"]}
+    assert told.so100_scales() == mix.so100_scales() and FR.problems(fit, told.fast_settings()) == [], FR.problems(fit, told.fast_settings())
     names = {name}
     for env, word in ((dict(OPI_V2_SO100_SCALE="57,96,92,62.5,62.5"), "OPI_V2_SO100_SCALE: fitted with 58,98.2,"), (dict(OPI_V2_SO100_SCALE="symmetric"), "OPI_V2_SO100_SCALE"),
                       (dict(OPI_V2_SO100_RELATIVE="0"), "OPI_V2_SO100_RELATIVE: fitted with True, the run has False")):
@@ -734,6 +758,7 @@ def test_so100_default():
         assert any(x.startswith(word) for x in bad) and any(x.startswith("other action statistics") for x in bad), (env, bad)
         assert FR.problems(other, m.fast_settings()) == [] and m.contents()["hash"] != mix.contents()["hash"] and m.contents()["rows"] == mix.contents()["rows"]
         assert m.so100_settings()["so100_scale"] == (None if "OPI_V2_SO100_RELATIVE" in env else "symmetric" if "symmetric" in env.values() else [57.0, 96.0, 92.0, 62.5, 62.5])
+        assert (m.so100_settings()["so100_degrees"] is None) == ("57,96,92,62.5,62.5" not in env.values())
         assert cache not in names, env
         names.add(cache)
     was = LO.SO100_SCALE

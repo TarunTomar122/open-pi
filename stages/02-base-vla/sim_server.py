@@ -103,7 +103,8 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                 --allow-mismatch     serve although a setting differs from the run's (below)
               A run on a v2 mix wrote its settings and each source's action statistics into the checkpoint
               ("fast_settings", "key_stats"), and how it scaled the SO-100 family (so100_relative, so100_scale: the
-              five degrees that count as 1, so100_scales: the same in each set's units). The server scales by those
+              five degrees that count as 1, so100_scales: the same in each set's units, so100_degrees: what a unit
+              of a joint counted in -100 ... 100 is). The server scales by those
               alone; an OPI_V2_SO100_RELATIVE or _SCALE set to something else here stops it. It compares the robot tag and the
               statistics of the set it serves with them, and --quality with the step at which the quality token
               switched on, and stops on a difference: the policy would still answer, with wrong actions.
@@ -175,6 +176,9 @@ RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quali
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
                 robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, clean_latent=None)
 SO100_ARMS = ("degrees", "percent", "old")
+NO_DEGREES = ("the checkpoint does not say how many degrees a unit of a joint counted in -100 ... 100 was in its run (so100_degrees), "
+              "and by another number the arm would move too far or not far enough")
+SO100_DEGREES_BEFORE = np.degrees([1.91986, 1.74533, 1.69, 1.65806, 2.79253]) / 100      # v2_frames.SO100_DEGREES until 26 December: the SO-101 description's limits
 
 
 class RobotNorm:
@@ -184,13 +188,14 @@ class RobotNorm:
     SO-100 store (None: the loader's own choice, "off": none). A set it marks "flip" was trained with
     shoulder_lift (on a few sets elbow_flex too) turned over, so its state is turned over and its chunk turned back.
     relative, scale: arm targets relative to the state, and OPI_V2_SO100_SCALE as the run had it ("range": a checkpoint from
-    before 26 December). scales: this source's scales of them in the checkpoint (V2Frames.rel_scale). state_clip,
+    before 26 December). scales: this source's scales of them in the checkpoint (V2Frames.rel_scale). degrees: for a set in
+    -100 ... 100 without one there, what a unit was in the run (trained_degrees; None: it does not say). state_clip,
     action_clip: the checkpoint's --state-clip and --action-clip (None: the v2 loader's). action_scale: the checkpoint's
     OPI_V2_ACTION_SCALE."""
     new = False                            # new_arm: an arm the run never saw
 
     def __init__(self, store, key=None, relative=False, calib=None, state_clip=None, action_clip=None, scale="range",
-                 action_scale="range", scales=None):
+                 action_scale="range", scales=None, degrees=None):
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
         store = Path(store)
@@ -224,7 +229,10 @@ class RobotNorm:
             raise SystemExit(f"{key}: the checkpoint trained on relative targets with scales made at load time, and has none for {stats['source']}")
         elif relative:                              # a store or set new to the run: one scale in degrees needs nothing of it but its units
             try:
-                ends = VF.so100_relative_scales(scale, store, stats, [key], self.calib_file(store, calib), horizon=int(info["horizon"]))[key]
+                file = self.calib_file(store, calib)
+                if scale != "range" and degrees is None and VF.so100_percent(file, stats["source"], key, stats):
+                    raise SystemExit(f"{key}: {NO_DEGREES}")
+                ends = VF.so100_relative_scales(scale, store, stats, [key], file, horizon=int(info["horizon"]), degrees=degrees)[key]
             except RuntimeError:
                 raise SystemExit(f"{key}: the run scaled its targets in degrees, and only so100_calib.py's verdicts say whether this set counts in "
                                  "degrees (--so100-calib <file>); or serve the arm as a new one (--so100-arm)")
@@ -238,11 +246,12 @@ class RobotNorm:
         self.a_lo, self.a_hi = self.n.a_lo, self.n.a_hi
 
     @classmethod
-    def new_arm(cls, units, arm, scale, state_clip=None, action_clip=None, action_scale="symmetric", store=None):
+    def new_arm(cls, units, arm, scale, state_clip=None, action_clip=None, action_scale="symmetric", store=None, degrees=None):
         """An SO-100/101 that the run never saw, without statistics of its own. units: how it counts its joints (SO100_ARMS).
         scale: the run's five degrees, the same on every arm, so the chunk needs nothing else. arm: the checkpoint's so100_arm
         (v2_frames.so100_arm), the typical range of the training arms of the same calibration, for the state and the
         gripper. shoulder_lift counts the other way under the present calibration, so it is turned over, as in training.
+        degrees: for an arm in percent, what a unit was in the run (trained_degrees).
         store: a packed SO-100 store, only for the statistics of its picture latents."""
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
@@ -255,7 +264,9 @@ class RobotNorm:
                              "needs the arm's own statistics (--robot-store and --stats-key)")
         if kind not in (arm or {}):
             raise SystemExit(f"--so100-arm {units}: the checkpoint has no typical range of an arm of that calibration (so100_arm)")
-        per = VF.SO100_DEGREES if units == "percent" else np.ones(5)
+        if units == "percent" and degrees is None:
+            raise SystemExit(f"--so100-arm percent: {NO_DEGREES}. An arm that counts in degrees can be served (--so100-arm degrees)")
+        per = np.asarray(degrees, np.float64) if units == "percent" else np.ones(5)
         ends = lambda d, j: [*(np.array(arm[kind]["state"][j]) / per).tolist(), 0.0, float(arm[kind][f"gripper_{d}"][j])]
         self = cls.__new__(cls)
         self.new, self.key, self.source, self.embodiment = True, f"new arm, {units}", "so100_v3", "so100"
@@ -377,6 +388,12 @@ def trained_so100(a: dict) -> dict:
     return mine
 
 
+def trained_degrees(a: dict) -> list | None:
+    """Degrees per unit of an SO-100 joint counted in -100 ... 100, as the checkpoint's run had them (so100_degrees). A checkpoint from
+    before the run wrote its SO-100 settings down (so100_relative, 26 December) had the older numbers; None: it does not say."""
+    return a.get("so100_degrees") if "so100_relative" in a else SO100_DEGREES_BEFORE.tolist()
+
+
 def so100_asked(relative: bool, scale: str | None) -> str | None:
     """Why OPI_V2_SO100_RELATIVE or OPI_V2_SO100_SCALE, set here, asks for other SO-100 targets than the checkpoint's run had
     (somebody expects another model), or None."""
@@ -453,7 +470,7 @@ def load_model(args):
                      state_clip=float(a.get("state_clip") or 1.0),        # a checkpoint without the setting clipped at 1
                      action_clip=float(a.get("action_clip") or 1.0),      # the same
                      action_scale=trained_scale(a, getattr(vla, "v2", None) is not None), so100_scales=a.get("so100_scales"),
-                     so100_arm=a.get("so100_arm"), **trained_so100(a),
+                     so100_arm=a.get("so100_arm"), so100_degrees=trained_degrees(a), **trained_so100(a),
                      tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
                      trained=a.get("fast_settings"), key_stats=a.get("key_stats"), quality_start=a.get("quality_start"), fail_policy=a.get("fail_policy"),
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")})
@@ -513,11 +530,12 @@ class Policy:
         if arm:
             if key or asked or calib:
                 raise SystemExit("--so100-arm is an arm the run never saw: no --stats-key, --so100-relative or --so100-calib")
-            norm, so100 = RobotNorm.new_arm(arm, self.so100_arm, i.get("so100_scale") if trained else None, store=store, **clips), True
+            norm, so100 = RobotNorm.new_arm(arm, self.so100_arm, i.get("so100_scale") if trained else None, store=store,
+                                            degrees=i.get("so100_degrees"), **clips), True
         else:
             so100 = json.loads((Path(store) / "meta" / "info.json").read_text())["embodiment"] == "so100"
             norm = RobotNorm(store, key, relative=bool(asked or (trained and so100)), calib=calib, scale=i.get("so100_scale") or "range",
-                             scales=self.so100_scales, **clips)
+                             scales=self.so100_scales, degrees=i.get("so100_degrees"), **clips)
         wrong = [so100_mismatch(norm, i["so100_record"]) if "so100_record" in i else None,      # random weights: no run
                  so100_asked(trained, i.get("so100_scale")) if so100 and trained is not None else None]
         for w in filter(None, wrong):

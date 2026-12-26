@@ -147,7 +147,7 @@ def mix(chunks, n_fit, weights=None, seed=0):
     return [out[i] for i in order]
 
 
-def fit(data, scale=10.0, vocab=FT.VOCAB):
+def fit(data, scale=10.0, vocab=FT.VOCAB, action_clip=0.0):
     """FAST's own fit, but without the byte-level tokenizer's text rule, which never joins a digit, a letter and a
     punctuation mark into one code. FAST writes each cosine number as the character chr(number - lowest), so that rule
     cuts a chunk wherever the numbers cross such a border. Actions clipped at 2 have the lowest number -57, which makes
@@ -155,14 +155,16 @@ def fit(data, scale=10.0, vocab=FT.VOCAB):
 
     Also with every cosine number the actions can reach in the vocabulary, as one tiny chunk each. A number that the fit's sample
     does not hold has no code: it is dropped from a chunk without a word, and the chunk decodes to nothing. A joint held at
-    the clip for all 8 steps is that rare (1 in 40,000 SO-100 chunks, relative targets)."""
+    the clip for all 8 steps is that rare (1 in 40,000 SO-100 chunks, relative targets). action_clip: the run's, up to
+    which an action can go although the sample may not (0: up to the sample's largest)."""
     from tokenizers import ByteLevelBPETokenizer, pre_tokenizers
 
     def whole():
         bpe = ByteLevelBPETokenizer()
         bpe._tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
         return bpe
-    top = int(np.around(max(float(np.abs(x).max()) for x in data) * scale * FT.CHUNK ** 0.5))      # a constant chunk's one number, the largest there is
+    most = max(float(action_clip), *(float(np.abs(x).max()) for x in data))
+    top = int(np.around(most * scale * FT.CHUNK ** 0.5))      # a constant chunk's one number, the largest there is
     data = [*data, *(np.full((FT.CHUNK, 1), k / scale / FT.CHUNK ** 0.5) for k in range(-top, top + 1))]
     cls = FT.fast_class()
     mod = sys.modules[cls.__module__]
@@ -195,14 +197,14 @@ def passes(c, max_error=MAX_ERROR, max_long=MAX_LONG):
 
 
 def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=None, max_error=MAX_ERROR,
-          max_long=MAX_LONG, seed=0, log=print, record=None):
+          max_long=MAX_LONG, seed=0, log=print, record=None, action_clip=0.0):
     """Fit the shared tokenizer on the mix, check each robot, and fit a robot's own tokenizer only
     where the shared one fails. Writes out/shared, out/robot-<name> and out/tokenizers.json, with record
-    (fitted_on) in it as "fitted_on"."""
+    (fitted_on) in it as "fitted_on". action_clip: the run's (fit)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    shared = fit(mix(train, n_fit, weights, seed), scale, vocab)
+    shared = fit(mix(train, n_fit, weights, seed), scale, vocab, action_clip)
     shared.save_pretrained(str(out / "shared"))
     man = dict(scale=scale, vocab=vocab, max_error=max_error, max_long=max_long, n_fit=n_fit, seed=seed,
                weights=weights or "equal", fitted_on=record, robots={})
@@ -213,7 +215,7 @@ def refit(train, val, out, scale=10.0, vocab=FT.VOCAB, n_fit=200_000, weights=No
         log(f"{name}: shared max error {c['max_error']:.3f}, over {FT.MAX_CODES} codes {c['share_over_cap']:.1%}, "
             f"mean codes {c['codes_mean']:.1f} -> {'pass' if r['passes'] else 'fail'}")
         if not r["passes"]:
-            own = fit(mix({name: train[name]}, n_fit, None, seed), scale, vocab)
+            own = fit(mix({name: train[name]}, n_fit, None, seed), scale, vocab, action_clip)
             own.save_pretrained(str(out / f"robot-{name}"))
             c2 = roundtrip(own, val[name])
             r.update(tokenizer=f"robot-{name}", check_own=c2, passes=passes(c2, max_error, max_long))
@@ -292,7 +294,7 @@ def main():
     train = load_chunks(a.chunks, "train", a.fit_chunks, 0, a.data_root, a.action_clip)
     val = load_chunks(a.chunks, "val", a.check_chunks, 1, a.data_root, a.action_clip)
     man = refit(train, val, a.out, a.scale, FT.VOCAB, a.fit_chunks, json.loads(a.weights) if a.weights else None,
-                a.max_error, a.max_long, record=record)
+                a.max_error, a.max_long, record=record, action_clip=a.action_clip)
     if a.by_source:
         man = check_sources(a.out, load_chunks(a.chunks, "val", a.by_source, 2, a.data_root, a.action_clip, by="source"),
                             a.max_error, a.max_long)

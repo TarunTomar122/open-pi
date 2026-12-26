@@ -1725,7 +1725,7 @@ def settle_so100(a, src, was_args=None):
         return
     now = a.so100_record = src.so100_record()
     a.so100_scales = src.so100_scales()        # of relative targets, per source and set, in its own units: the policy server undoes these; {} with absolute ones
-    for k, v in src.so100_settings().items():  # so100_relative, so100_scale (the five degrees that count as 1), so100_arm
+    for k, v in src.so100_settings().items():  # so100_relative, so100_scale (the five degrees that count as 1), so100_degrees, so100_arm
         setattr(a, k, v)
     if was_args is None:
         return
@@ -1735,6 +1735,8 @@ def settle_so100(a, src, was_args=None):
         refuse_change(a, f"other SO-100 targets ({say(*was)}; now {say(*new)})")
     elif was_args.get("so100_scales") is not None and was_args["so100_scales"] != a.so100_scales:
         refuse_change(a, "other scales of the relative SO-100 targets")
+    elif was_args.get("so100_degrees") and was_args["so100_degrees"] != a.so100_degrees:
+        refuse_change(a, f"other degrees per unit of the SO-100 sets in -100 ... 100 ({was_args['so100_degrees']}; now {a.so100_degrees})")
     was = was_args.get("so100_record")
     if was is None:
         if now["sources"]:

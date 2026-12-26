@@ -895,8 +895,21 @@ def test_fast_whole_range():
     held = np.repeat(quiet, 6, 0)
     for k in range(len(held)):                         # joint k % 6 at a constant of its own, the clips included
         held[k, :, k % 6] = np.linspace(-2, 2, len(held))[k]
-    got = R.roundtrip(p, np.concatenate([held, np.full((1, 8, 6), 2.0), np.full((1, 8, 6), -2.0)]))
+    ends = np.concatenate([held, np.full((1, 8, 6), 2.0), np.full((1, 8, 6), -2.0)])
+    got = R.roundtrip(p, ends)
     assert got["decode_failures"] == 0 and got["max_error"] < R.MAX_ERROR, got
+    # a sample that stops at 1.7: the run's clip says how far an action can go; one past the clip still counts
+    short = [np.clip(x, -1.7, 1.7) for x in train]
+    assert R.fit(short).min_token == -48 and R.fit(train, action_clip=1.0).min_token == -57
+    low = R.roundtrip(R.fit(short), ends)
+    assert low["max_error"] > 0.2, low                 # what it was: the numbers past the sample's have no code
+    p = R.fit(short, action_clip=2.0)
+    got = R.roundtrip(p, ends)
+    assert p.min_token == -57 and got["decode_failures"] == 0 and got["max_error"] < R.MAX_ERROR, got
+    with tempfile.TemporaryDirectory() as d:           # and through refit, a robot's own tokenizer included
+        R.refit(dict(a=np.stack(short)), dict(a=np.stack(short[:50])), d, n_fit=4_000, max_error=0.0, log=lambda *_: None, action_clip=2.0)
+        mf = R.MultiFast(d)
+        assert mf.manifest["robots"]["a"]["tokenizer"] == "robot-a" and mf.proc("a").min_token == -57
     return {k: got[k] for k in ("max_error", "codes_mean")}
 
 
@@ -4520,6 +4533,8 @@ def test_serve_new_arm():
         assert "SO-100" not in str(_said(T.check_fast_record, a, mix, fast(mix))[0])
         took = {k: v for k, v in json.loads(json.dumps(vars(a))).items() if k.startswith("so100_") or k in ("fast_settings", "key_stats")}
         assert took["so100_relative"] is True and took["so100_scale"] == deg.tolist() and set(took["so100_arm"]) == {"old", "new"}
+        assert took["so100_degrees"] == VF.SO100_DEGREES.tolist()
+        assert "other degrees per unit" in _said(T.settle_so100, args(), mix, dict(took, so100_degrees=[1.1, 1.0, 1.0, 1.0, 1.6]))[0]
         assert took["fast_settings"]["so100_scale"] == LO.SO100_SCALE
         # train.py: a tokenizer or a resume under other numbers
         assert _said(T.settle_so100, args(), mix, took)[0] is None
@@ -4586,15 +4601,39 @@ def test_serve_new_arm():
                         assert isinstance(got, SS.Policy) if ok else next(iter(env)) in got and "--allow-mismatch" in got, (env, got)
                         got, out = _said(_policy, path, allow_mismatch=True, **kw)
                         assert np.allclose(got.norm.n.rel_m, deg, rtol=1e-12) and (ok or f"WARNING {next(iter(env))}" in out), (env, out)      # still the run's own
+            # an arm or a set in percent the run never saw is decoded by the run's own degrees a unit, whatever the code here has
+            ours, theirs = VF.SO100_DEGREES, [1.25, 0.9, 1.05, 1.0, 1.7]
+            TF.make_store(tmp / "later", "so100_v3", [TF.episode(120, *(np.c_[z[:, :5] / ours, z[:, 5:]] for z in TF.arm_rows("new", j, alike=0.95)), set_name="z/percent")
+                                                      for j in range(5)])
+            verdicts = json.loads(calib.read_text())
+            verdicts["sets"]["so100_v3/z/percent"] = dict(verdict="flip", units="unknown", slots=[1])
+            (tmp / "more.json").write_text(json.dumps(verdicts))
+            arm, kept = dict(robot="so100", so100_arm="percent"), dict(robot="so100", robot_store=str(tmp / "later" / "so100_v3"), stats_key="so100_v3/z/percent",
+                                                                       so100_calib=str(tmp / "more.json"), allow_mismatch=True)      # its shoulder is not in the run's record
+            unsaid = ("so100_relative", "so100_scale", "so100_degrees", "so100_arm", "so100_scales")
+            for change, per in (({}, ours), (dict(so100_degrees=theirs), theirs), (None, SS.SO100_DEGREES_BEFORE)):
+                save(**(change or {}))
+                if change is None:                    # from before 26 December's settings: relative over five degrees, by the older numbers
+                    ck = torch.load(path, weights_only=False)
+                    torch.save(dict(ck, args={k: v for k, v in ck["args"].items() if k not in unsaid}), path)
+                for kw in (arm, kept)[change is None:]:
+                    ps = _said(_policy, path, **kw)[0]
+                    assert isinstance(ps, SS.Policy) and np.allclose(ps.norm.n.rel_m, deg / np.array(per), rtol=1e-12), (change, kw, ps)
+                    if kw is arm:                     # the state's range too: it is saved in degrees
+                        assert np.allclose(ps.norm.n.s_lo[:5], np.array(took["so100_arm"]["new"]["state"][0]) / per, rtol=1e-6)
+            assert np.allclose(SS.SO100_DEGREES_BEFORE, [1.1, 1.0, 0.968, 0.95, 1.6], atol=1e-3)
             # what cannot be served, and why
             for change, kw, why in ((dict(so100_scale=[50.0, 90, 90, 60, 60]), new, "contradicts itself"), (dict(so100_relative=False, so100_scale=None), new, "contradicts itself"),
                                     (dict(so100_relative=False, so100_scale=None, so100_scales={}, fast_settings=None), new, "one scale in degrees"),
                                     (dict(so100_scale="symmetric", fast_settings=None), new, "one scale in degrees"), (dict(so100_arm=None), new, "no typical range"),
                                     (dict(so100_arm=dict(old=took["so100_arm"]["old"])), new, "no typical range"), ({}, dict(new, stats_key="x"), "no --stats-key"),
+                                    (dict(so100_degrees=None), arm, "--so100-arm degrees"), (dict(so100_degrees=None), kept, "does not say how many degrees"),
                                     ({}, dict(so100_arm="degrees"), "so100 or so101")):
                 save(**change)
                 got, _ = _said(_policy, path, **kw)
                 assert why in got, (change, kw, got)
+            save(so100_degrees=None)                  # an arm in degrees needs none of it
+            assert np.allclose(_policy(path, **new).norm.n.rel_m, deg)
         return dict(worst_degrees=worst)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -4627,7 +4666,7 @@ def test_so100_run():
         a = torch.load(OUT / rid / "final.pt", weights_only=False)["args"]
         deg = [float(x) for x in LO.SO100_SCALE.split(",")]
         assert a["so100_relative"] is True and a["so100_scale"] == deg and set(a["so100_arm"]) == {"old"}, {k: v for k, v in a.items() if k.startswith("so100")}
-        assert a["so100_scales"]["so100_v1"]["so100_v1/smoke/one"] == deg
+        assert a["so100_scales"]["so100_v1"]["so100_v1/smoke/one"] == deg and len(a["so100_degrees"]) == 5
         ps = _policy(OUT / rid / "final.pt", robot="so101", so100_arm="old", clean_latent="skip")
         st = np.array([3, 40, 60, 50, -20, 0, 10], np.float32)
         assert np.allclose(ps.norm.action_inverse(np.ones((8, 7), np.float32), st)[:, :5], st[:5] + deg, atol=1e-4)

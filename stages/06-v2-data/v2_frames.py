@@ -445,6 +445,7 @@ def community_turns(source: str, calib: str) -> tuple[dict, dict]:
 # of so100_v3 that count so. A servo has 4,096 positions a turn, so the step between a set's values says how many degrees
 # its range has. wrist_roll is a full turn (LeRobot sets its range to 0 ... 4095); the others are what people swept (pan 1.17:
 # 234 degrees). The joint limits in the SO-101 description, used until 26 December, were 12% short on the roll and the wrist.
+# A run saves these numbers (V2Mix.so100_settings) and is served with its own (sim_server.trained_degrees).
 SO100_DEGREES = np.array([1.17, 1.031, 0.972, 1.071, 1.8])
 
 
@@ -458,7 +459,8 @@ def _percent_sets(calib: str, stamp: int) -> frozenset:
 def so100_percent(calib: str, source: str, key: str, stats: dict) -> bool:
     """Whether an SO-100 set counts its arm joints in -100 ... 100 of their range and not in degrees. Only the newer
     calibration does, and a set that goes past 100 is in degrees; so are ArmnetBench and the sets of SO100_IN_DEGREES (the step
-    between their values is a servo's in degrees). stats: the store's stats.json."""
+    between their values is a servo's in degrees). A set too small for statistics of its own is what the verdict file says: the pooled
+    entry it uses holds other sets, in degrees too. stats: the store's stats.json."""
     if SOURCES[source].kind != "community" or key in SO100_IN_DEGREES:
         return False
     if not calib or not Path(calib).exists():
@@ -466,19 +468,22 @@ def so100_percent(calib: str, source: str, key: str, stats: dict) -> bool:
                            "degrees. Make the file, or set OPI_V2_SO100_RELATIVE=0 (absolute targets, research only)")
     if key not in _percent_sets(str(calib), Path(calib).stat().st_mtime_ns):
         return False
-    e = stats["keys"][stats.get("fallback", {}).get(key, key)]
-    return max(abs(x) for d in ("state", "action") for q in ("p01", "p99") for x in e[d][q][:5]) <= 101
+    e = stats["keys"].get(key)
+    return e is None or max(abs(x) for d in ("state", "action") for q in ("p01", "p99") for x in e[d][q][:5]) <= 101
 
 
-def so100_relative_scales(scale: str, store: Path, stats: dict, keys, calib: str = "", chunk_len: int = CHUNK, horizon: int = CHUNK) -> dict:
+def so100_relative_scales(scale: str, store: Path, stats: dict, keys, calib: str = "", chunk_len: int = CHUNK, horizon: int = CHUNK,
+                          degrees=None) -> dict:
     """{stats key: (lo, hi)} of SO-100's relative arm targets, for Normaliser.set_relative, under five degrees
     ($OPI_V2_SO100_SCALE). The loader and the policy server both take it from here. "range", each set's p01 ... p99, is only
-    for serving a checkpoint from before 26 December; "symmetric" is V2Frames._relative_scale, kept in the checkpoint."""
+    for serving a checkpoint from before 26 December; "symmetric" is V2Frames._relative_scale, kept in the checkpoint.
+    degrees: a unit of a set in -100 ... 100, in degrees (None: SO100_DEGREES; the server gives the run's own)."""
     if scale == "range":
         rel = relative_stats(store, chunk_len, horizon)
         return {k: rel.get(k, rel[""]) for k in keys}
     deg = np.array([float(x) for x in scale.split(",")])
-    one = {k: deg / SO100_DEGREES if so100_percent(calib, stats["source"], k, stats) else deg for k in keys}
+    unit = SO100_DEGREES if degrees is None else np.asarray(degrees, np.float64)
+    one = {k: deg / unit if so100_percent(calib, stats["source"], k, stats) else deg for k in keys}
     return {k: (-x, x) for k, x in one.items()}
 
 
@@ -1058,8 +1063,11 @@ class V2Frames:
                 how = self.opts.so100_scale
                 if how == "range":
                     raise ValueError(NO_RANGE)
+                # In degrees: for every entry of stats.json, not only the sets that are left here. The FAST record hashes them, and the
+                # refit does not know which episodes the reasoning labels leave out (mismatched), so it may see a set more.
                 rel = self.rel_scale = (self._relative_scale(split, labels, norms) if how == "symmetric" else
-                                        {k: hi.tolist() for k, (_, hi) in so100_relative_scales(how, self.dir, stats, norms, self.opts.calib).items()})
+                                        {k: hi.tolist() for k, (_, hi) in so100_relative_scales(
+                                            how, self.dir, stats, [*stats["keys"], *stats.get("fallback", {})], self.opts.calib).items()})
                 for k, nm in norms.items():
                     use_scale(nm, rel.get(k, rel.get("")))
                 if how != "symmetric":
@@ -2428,18 +2436,20 @@ class V2Mix:
 
     def so100_settings(self) -> dict:
         """What the run's SO-100 family trains on, for its checkpoints: so100_relative (None: no SO-100 source here), so100_scale (the
-        five degrees that count as 1, or "symmetric": each set's own, in so100_scales; None: absolute targets) and so100_arm (the
-        function of that name: the typical arm, for a server with a new one)."""
+        five degrees that count as 1, or "symmetric": each set's own, in so100_scales; None: absolute targets), so100_degrees (with five
+        degrees: what a unit of a set in -100 ... 100 is, SO100_DEGREES) and so100_arm (the function of that name: the typical
+        arm, for a server with a new one)."""
         fs = [f for n, s in zip(self.names, self.sets) if not n.endswith(REASON_SUFFIX) and isinstance(f := getattr(s, "f", None), V2Frames)
               and f.info["embodiment"] == "so100"]
         if not fs:
-            return dict(so100_relative=None, so100_scale=None, so100_arm={})
+            return dict(so100_relative=None, so100_scale=None, so100_degrees=None, so100_arm={})
         kinds = {(bool(f.opts.so100_relative), f.opts.so100_scale if f.opts.so100_relative else None) for f in fs}
         if len(kinds) > 1:
             raise RuntimeError(f"the SO-100 sources of the mix are scaled in {len(kinds)} ways: {sorted(kinds, key=str)}")
         relative, how = kinds.pop()
-        return dict(so100_relative=relative, so100_scale=how if how in (None, "symmetric") else [float(x) for x in how.split(",")],
-                    so100_arm=so100_arm([f.arm_ranges for f in fs]))
+        own = how in (None, "symmetric")
+        return dict(so100_relative=relative, so100_scale=how if own else [float(x) for x in how.split(",")],
+                    so100_degrees=None if own else SO100_DEGREES.tolist(), so100_arm=so100_arm([f.arm_ranges for f in fs]))
 
     def so100_record(self) -> dict:
         """Which way this run takes the community SO-100 sets, for its checkpoints (train.settle_so100; sim_server.py compares it):
