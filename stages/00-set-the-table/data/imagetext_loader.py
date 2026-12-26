@@ -159,10 +159,14 @@ class ImageTextRecords:
     If p12_verify.py has written records/bridge_verified.parquet, its rows replace the Bridge rows
     of the index (the second detector dropped the box records it could not confirm). The Bridge
     rows of the index differ from bridge.parquet in nothing else, so p12_check.py need not rerun.
-    verified_bridge=False reads the index as it is. pool: sets of the grounding pool to add (pool_sets(mix))."""
+    verified_bridge=False reads the index as it is. pool: sets of the grounding pool to add (pool_sets(mix)).
+
+    frozen_grip=True (run v2: train.py passes it under --recipe v2) leaves the Bridge records out of the training split whose gripper point sat
+    still on something else while the robot moved (grip_frozen.py, grip_frozen.csv); n_frozen says how many. Off by default, so that v1's runs
+    keep their records and their draws. The held-out records stay as they are, so that scores compare."""
 
     def __init__(self, split: str = "train", root=None, sources=None, groups=None, tasks=None, index=None,
-                 verified_bridge: bool = True, d7_glob: str | None = D7_GLOB, pool=()):
+                 verified_bridge: bool = True, d7_glob: str | None = D7_GLOB, pool=(), frozen_grip: bool = False):
         self.paths = paths = Paths(root)
         t = pq.read_table(index or paths.imagetext / "index.parquet")
         verified = paths.imagetext / "records" / "bridge_verified.parquet"
@@ -195,6 +199,18 @@ class ImageTextRecords:
             if keep is not None:
                 mask = pc.and_(mask, pc.is_in(t[col], value_set=pa.array(list(keep))))
         t = t.filter(mask)
+        self.n_frozen = 0
+        if split == "train" and frozen_grip and index is None:
+            import grip_frozen
+            at = np.flatnonzero(pc.and_(pc.equal(t["source"], "bridge"), pc.is_in(t["task"], value_set=pa.array(list(grip_frozen.AT)))).to_numpy())
+            sub = t.select(["id", "task"]).take(pa.array(at))
+            bad = at[grip_frozen.touched(sub["task"].to_pylist(), sub["id"].to_pylist(), grip_frozen.read_list())]
+            self.n_frozen = len(bad)
+            if len(bad):
+                stay = np.ones(len(t), bool)
+                stay[bad] = False
+                t = t.filter(pa.array(stay))
+                print(f"image-text records: {len(bad):,} Bridge questions left out, their gripper point sat still on something else (grip_frozen.csv)", flush=True)
         self.ids = t["id"]
         self.turns = t["turns"].combine_chunks()
         enc = pc.dictionary_encode(t["image_tar"].combine_chunks())

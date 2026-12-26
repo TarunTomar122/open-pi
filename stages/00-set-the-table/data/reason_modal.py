@@ -5,6 +5,8 @@
   modal run --detach stages/00-set-the-table/data/reason_modal.py::label               # the full run; returns at once, ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
   modal run stages/00-set-the-table/data/reason_modal.py::motion [--write]             # reason_motion.py: count; then put the hints and texts right
+  modal run stages/00-set-the-table/data/reason_modal.py::motion_bridge [--write]      # the same for Bridge's own labels (reason_motion_bridge.py);
+                                                                                       # refused while another open-pi app is at work
   modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
 
 label --ivy-project <id> --workers 160 uses the second labeller (ivy_backend.py). Otherwise it talks to the first labeller's endpoint with the key and address in the open-pi folder of the user's config, sent as a secret of this run
@@ -122,6 +124,42 @@ def motion(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False):
             print(r if isinstance(r, str) else f"FAILED {s}: {type(r).__name__}: {str(r)[:1500]}", flush=True)
         if failed := [s for s, r in zip(names, got) if not isinstance(r, str)]:
             raise SystemExit(f"FAILED: {', '.join(failed)}" + ("" if w else ": nothing was written"))
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=16384, timeout=3600)
+def motion_bridge_one(write: bool) -> str:
+    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_motion_bridge.py", "--root", BASE,
+                        "--file", f"{GATES}/derived/reason/label-off/reasoning.parquet", *([] if write else ["--dry-run"])], capture_output=True, text=True, cwd=REPO)
+    if p.returncode:
+        raise RuntimeError(p.stderr[-1500:])
+    if write:
+        vol.commit()
+    return p.stdout.strip()
+
+
+@app.local_entrypoint()
+def motion_bridge(write: bool = False, sure: bool = False):
+    """Bridge's "Stop." texts (reason_motion_bridge.py): counts; with --write they are then put right in the file that the v2 runs read. Refused
+    while a run reads or makes these labels. A container sees no other one's processes, so any of our apps at work counts; --sure says that you
+    looked and none of them uses Bridge's labels."""
+    if write and not sure and (live := busy(app_list(), app.app_id)):
+        raise SystemExit(f"nothing written: at work now: {', '.join(live)}. Wait, or add --sure if none of them uses Bridge's labels")
+    for w in (False, True) if write else (False,):
+        print("writing" if w else "counting (nothing is written)", flush=True)
+        print(motion_bridge_one.remote(w), flush=True)
+
+
+def app_list() -> list[dict]:
+    p = subprocess.run([sys.executable, "-m", "modal", "app", "list", "--json"], capture_output=True, text=True)
+    if p.returncode:
+        raise SystemExit(f"nothing written: cannot see which apps are at work ({p.stderr.strip()[-300:]}). Look yourself, then add --sure")
+    return json.loads(p.stdout)
+
+
+def busy(apps: list[dict], own: str | None) -> list[str]:
+    """Our apps of `modal app list` that have containers at work, without this one."""
+    return [f"{a['description']} ({a['app_id']})" for a in apps
+            if a["description"].startswith("open-pi") and a["app_id"] != own and a["state"] != "stopped" and int(a["tasks"])]
 
 
 def finished(st: dict) -> bool:

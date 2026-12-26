@@ -1424,17 +1424,18 @@ def text_steps(step: int, every: int) -> int:
 
 def text_records(a, root):
     """The training image-text records of the run's mix, with the sets of the grounding pool it draws on. A missing set
-    stops the run (with --smoke, whose made-up data has none, it warns)."""
+    stops the run (with --smoke, whose made-up data has none, it warns). Run v2 leaves out the questions about a frozen gripper point
+    (grip_frozen.py); v1's records and draws stay as they were."""
     pool = pool_sets(a.mix)
     try:
-        return ImageTextRecords("train", root=root, d7_glob=a.d7_glob or None, pool=pool)
+        return ImageTextRecords("train", root=root, d7_glob=a.d7_glob or None, pool=pool, frozen_grip=(a.recipe == "v2"))
     except FileNotFoundError as e:
         if not pool or not str(e).startswith("the image-text mix needs"):
             raise
         if not a.smoke:
             raise SystemExit(f"--mix {a.mix}: {e}")
         print(f"WARNING --mix {a.mix}: {e}; without it here (--smoke)", flush=True)
-    return ImageTextRecords("train", root=root, d7_glob=a.d7_glob or None)
+    return ImageTextRecords("train", root=root, d7_glob=a.d7_glob or None, frozen_grip=(a.recipe == "v2"))
 
 
 def add_rows(acc, sources, o):

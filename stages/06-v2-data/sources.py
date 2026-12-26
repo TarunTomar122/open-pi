@@ -451,6 +451,13 @@ def camera_check() -> dict[tuple[str, str], dict]:
         return {(r["source"], r["set"]): r for r in csv.DictReader(f)}
 
 
+def camera_faults(source: str) -> dict[str, str]:
+    """{set: what is wrong} of the community sets whose packed pictures no one should train on (the check's `fault`). The loader leaves
+    them out of the stores as they are (V2Frames._set_rules). To use a set's better camera instead: name it in main_camera, empty its
+    fault, run build_manifest.py --cameras, and pack the source again."""
+    return {s: r["fault"] for (src, s), r in camera_check().items() if src == source and r.get("fault")}
+
+
 def choose_camera(source: str, set_name: str, cameras, check: dict) -> tuple[str | None, str]:
     """The main camera (short name, e.g. 'image2') of a community set and, when there is none, why.
     cameras: the set's camera names; check: camera_check(). A set nobody has looked at is left out."""

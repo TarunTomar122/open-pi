@@ -660,7 +660,7 @@ class V2Frames:
             self.domain = SOURCES[source].domain
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         et = self._drop_mismatched(et, mismatched, split)
-        all_eps = et
+        all_eps = et = self._drop_junk(et, split)
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         et = self._deny_done(et, all_eps, split)
         et = self._set_rules(et, split)
@@ -876,6 +876,28 @@ class V2Frames:
                   "instruction have another one in this store, or are not in it: not left out", flush=True)
         return et.filter(pc.invert(gone))
 
+    def _drop_junk(self, et, split):
+        """The episode table (every split) without the instructions that are not a task (junk_text.py: "no action", a keyboard mash);
+        an episode leaves when it has no other one."""
+        import junk_text
+        self.junk_drops = 0
+        if self.source not in junk_text.SOURCES or not len(et):
+            return et
+        texts = et["instructions"].to_pylist()
+        some = {t for ts in texts for t in ts or [] if junk_text.junk(t)}
+        if not some:
+            return et
+        left = [[t for t in ts or [] if t not in some] for ts in texts]
+        keep = [bool(g) or not ts for g, ts in zip(left, texts)]
+        here = [s == split for s in et["split"].to_pylist()]
+        self.junk_drops = sum(h and not k for h, k in zip(here, keep))
+        print(f"{self.source} ({split}): {self.junk_drops:,} episodes left out, their only instruction is not a task; one is taken off "
+              f"{sum(h and k and len(g) < len(ts or []) for h, k, g, ts in zip(here, keep, left, texts)):,} more (junk_text.csv)", flush=True)
+        first = [g[0] if g else t for g, t in zip(left, et["instruction"].to_pylist())]
+        for c, v in (("instructions", left), ("instruction", first)):
+            et = et.set_column(et.column_names.index(c), et.schema.field(c), pa.array(v, et.schema.field(c).type))
+        return et.filter(pa.array(keep, pa.bool_()))
+
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
         docs/pilots/2026-12-24-ivy-labels.md): they would teach V that a finished task is a failure, so they
@@ -1013,13 +1035,21 @@ class V2Frames:
         return et, trims
 
     def _set_rules(self, et, split):
-        """so100_sets.py's per-set rules ($OPI_V2_SO100_SETS) on a community store: every episode of a set
-        marked drop leaves, the sets marked half go to self.sets_half (half the draws per row), and
-        self.sets_text_ok holds the sets whose text was checked against the video, so that the recording
+        """A community store without the sets whose packed camera has a fault (sources.camera_faults; always), then
+        so100_sets.py's per-set rules ($OPI_V2_SO100_SETS): every episode of a set marked drop leaves, the sets
+        marked half go to self.sets_half (half the draws per row), and self.sets_text_ok holds the sets whose text was checked against the video, so that the recording
         tool's default text (label_template) no longer drops them."""
-        self.sets_half, self.sets_text_ok, self.set_drops = frozenset(), frozenset(), 0
+        self.sets_half, self.sets_text_ok, self.set_drops, self.camera_drops = frozenset(), frozenset(), 0, 0
         if SOURCES[self.source].kind != "community":
             return et
+        from sources import camera_faults
+        fault = camera_faults(self.source)
+        bad = [s in fault for s in et["set"].to_pylist()]
+        self.camera_drops = sum(bad)
+        if self.camera_drops:
+            print(f"{self.source} ({split}): {self.camera_drops:,} episodes left out, their packed camera is no good "
+                  f"({', '.join(sorted(fault.keys() & set(et['set'].to_pylist())))}: so100_cameras.csv)", flush=True)
+            et = et.filter(pa.array([not b for b in bad], pa.bool_()))
         from so100_sets import load_rules
         if not self.opts.so100_sets:
             if load_rules("ivy", self.source):
@@ -2346,18 +2376,22 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     if bridge and (only is None or "bridge" in only):
         import v2 as W                                # stages/02-base-vla, on the path inside train.py
         sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
+        import junk_text
+        from common import Paths
         from loader import BridgeFrames
         # The episodes whose instruction does not match the video leave every kind of draw, also in a run without --reasoning.
         # Bridge's numbers are the dataset's own, so no packing can shift them.
         path = getattr(args, "reasoning_parquet", None)
         bad = _reason_ends().mismatched(path) if path else {}
         open_end = _reason_ends().unfinished(path) if path else set()
+        no_task = junk_text.bridge_junk(Paths(getattr(args, "data_root", None)).store_meta / "episode_table.parquet", split)
         # Bridge's video targets at the same times as every source's (5 Hz rows)
         frames = BridgeFrames(split, root=getattr(args, "data_root", None),
                               future=tuple(int(round(5 * x)) for x in opts.video_seconds), state_clip=state_clip, action_clip=action_clip,
-                              without=bad)
-        if bad:
-            print(mismatched_line("bridge", split, *frames.left_out), flush=True)
+                              without={*bad, *no_task})
+        if bad or no_task:
+            print(mismatched_line("bridge", split, *frames.left_out)
+                  + (f" or is not a task ({len(no_task):,}, {len(no_task.keys() - bad.keys()):,} of them only for that: junk_text.csv)" if no_task else ""), flush=True)
         text = None
         if getattr(args, "vit_head_text", False):
             from batches import require_text_table
@@ -2380,6 +2414,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         if use_reason and getattr(args, "reasoning_parquet", None):
             labels["bridge"] = load_reasoning(args.reasoning_parquet)
             label_files["bridge"] = _reason_ends().file_hash(args.reasoning_parquet)
+            import reason_motion_bridge
+            if not reason_motion_bridge.marked(args.reasoning_parquet):
+                print(f"v2 reasoning ({split}): WARNING {args.reasoning_parquet} still says \"Stop.\" where the arm moves (64% of the \"Stop.\" "
+                      "texts it trains on): run reason_motion_bridge.py on it", flush=True)
         elif use_reason:
             print(f"v2 reasoning ({split}): WARNING no labels for bridge (--reasoning-parquet)", flush=True)
     rdir = reason_dir(args)

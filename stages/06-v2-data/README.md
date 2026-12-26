@@ -39,7 +39,8 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 |---|---|
 | `sources.py` | the sources: Hub repository and pinned revision, camera, rate, model step, chunk horizon, embodiment ids and tags |
 | `so100_manifest.csv` | every set in the three community aggregations, its robot, rate, size, main camera and its original repository's licence, and whether we keep it (`build_manifest.py` writes it) |
-| `so100_cameras.csv` | per kept community set, what the camera named `image` shows (scene, wrist or blank) and the camera we use instead; checked by eye, read by `build_manifest.py` |
+| `so100_cameras.csv` | per kept community set, what the camera named `image` shows (scene, wrist or blank) and the camera we use instead; checked by eye, read by `build_manifest.py`; `fault` says what is wrong with the packed pictures of 8 sets, which the loader leaves out (`sources.camera_faults`) |
+| `junk_text.py`, `junk_text.csv` | the instructions of Bridge and DROID that are not a task (no pictures loaded, "no action", a keyboard mash, a link); the loader takes them off, and leaves the episode out when it has no other one |
 | `fetch_v2.sh` | the box download, at the lowest CPU and disk priority, resumable, with disk-space checks; `--pack` packs each source when it is complete, `--delete-videos` then removes its raw videos |
 | `fetch_helper.py` | the include patterns, sizes and the check of a finished download against the Hub listing |
 | `lerobot_io.py` | reads LeRobot v2.0, v2.1 and v3.0 tables and videos without the lerobot package |
