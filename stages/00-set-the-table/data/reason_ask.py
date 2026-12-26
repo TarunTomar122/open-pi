@@ -5,16 +5,20 @@ gets). All of it comes from the packed store: the numbers of data/, and the plac
                frame)" of jaws that stand still on a thick object (so100_v3 24386, 6640; the audit of 26 December).
   timeline     one line for the header: at which keyframes the jaws are shut and whether something stopped them; for one arm also when they
                begin to close and to open
-  not_lifted   the jaws closed within the last JUST_S seconds, and the gripper has not risen by reason_sensors.RISE since
-  wrist        the wrist camera's picture at the task keyframes, where the episode has one
+  not_lifted   the jaws closed on something within the last JUST_S seconds (Fractal's do not say on what), and the gripper has not risen by
+               reason_sensors.RISE since
+  wrist        the wrist camera's picture at the task keyframes, where the episode has one. Two arms: from wrist_left/ and wrist_right/ (right: the
+               right arm's), or from the old wrist/ with both views in one picture where a shard has no pair
   mid          the main picture halfway to the next keyframe
 
+The file also holds a fingerprint of the keyframes and the store it was made from: a restart, or a build, on others is refused.
 `add` puts these into the keyframe rows of a run and keeps them in the run's folder (asks.parquet), so that a restart asks the same and
 reason_v2.build_rows gives each row the hint its reply was asked with. keyframes.parquet is left alone: other runs read it.
 """
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 from pathlib import Path
 
@@ -26,14 +30,14 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-1"             # one more whenever what is added can change
+RULE = "sensors-2"             # one more whenever what is added can change
 FILE = "asks.parquet"
 JUST_S = 2.5
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
-FIELDS = dict(gripper=None, timeline=None, not_lifted=False, wrist_offset=-1, wrist_size=0, mid_row=-1, mid_offset=-1, mid_size=0)
+FIELDS = dict(gripper=None, timeline=None, not_lifted=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
 SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()),
-                    ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
+                    ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
 
 def jaw_hint(V, j: R.Jaws, cmd: np.ndarray, r: int) -> str:
@@ -45,7 +49,7 @@ def jaw_hint(V, j: R.Jaws, cmd: np.ndarray, r: int) -> str:
     if (got := j.at(r)) is not None:
         return words[got]
     ahead = o[min(r + 1, len(o) - 1)] - o[r]
-    now = R.sure(j.cs, o, j.near, r, j.wide, beside=False)          # this row alone; the one before or after says something else
+    now = j.at(r, beside=False)          # this row alone; the one before or after says something else
     if now == "open":
         return V.CLOSING if ahead <= -R.GAP else V.PARTLY
     if now is not None:
@@ -72,13 +76,14 @@ def _shut(ids, a: int, z: int) -> str:
     return f"only between {_before(ids, a).removeprefix('after ')} and {after[0] if after else 'the end'}"
 
 
-def one_arm_line(j: R.Jaws, widths: bool, ids) -> str:
-    """The closings and openings of a one-arm episode. ids: (frame, step id) of its keyframes, in order."""
+def one_arm_line(j: R.Jaws, widths: bool, ids) -> str | None:
+    """The closings and openings of a one-arm episode; None where one of them cannot be read. ids: (frame, step id) of its keyframes, in order."""
     o, out, n = j.o, [], len(j.o)
     for c in j.cs:
         base = o[max(c["a"] - 1, 0)]
         if c["a"] > 0 and base - o[c["a"]:c["z"]].min() < 2 * R.EMPTY:
-            continue                                                  # told to close, and hardly moved
+            if not c["held"]:
+                return None                                           # told to close, and hardly moved: on a wide thing, or not at all
         go = next((r for r in range(c["a"], c["z"]) if base - o[r] >= R.STEADY), c["a"])
         opens = next((r for r in range(c["z"], n) if o[r] - o[c["z"] - 1] >= R.STEADY), n)
         wide = next((r for r in range(opens, n) if o[r] >= j.wide), n)
@@ -148,16 +153,22 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
     shards = collections.defaultdict(list)
     for e, krs in by_episode.items():
         shards[krs[0]["shard"]].append(e)
+    sets = collections.defaultdict(lambda: [0, 0, 0])
     for shard, eps in sorted(shards.items()):
         want = {(e, r["frame"]) for e in eps for r in by_episode[e] if r["is_task"]}
-        at = src / "wrist" / f"shard-{shard:04d}.parquet"
-        wrist = _pictures(at, eps, want, "wrist_offset", "wrist_size") if ask.get("wrist") and at.exists() else {}
-        for e, _, rate, S, A, wide, pics in R.loaded(V, source, root, {e: 0 for e in eps}, [shard], ("jpeg_offset", "jpeg_size")):
+        at = {k: src / k / f"shard-{shard:04d}.parquet" for k in ("wrist", "wrist_left", "wrist_right")}
+        pair = all(at[k].exists() and at[k].with_suffix(".tar").exists() for k in ("wrist_left", "wrist_right"))
+        seen = {k: _pictures(at[k], eps, want, "wrist_offset", "wrist_size") if ask.get("wrist") and at[k].exists() else {}
+                for k in (("wrist_left", "wrist_right") if pair else ("wrist",))}
+        for e, m, rate, S, A, wide, pics in R.loaded(V, source, root, {e: 0 for e in eps}, [shard], ("jpeg_offset", "jpeg_size")):
             krs, cmd = by_episode[e], R.in_force(A)
             if krs[-1]["frame"] >= len(S) or krs[0]["length"] != len(S):
                 raise SystemExit(f"{source}: episode {e} has {len(S)} rows, its keyframes were made for {krs[0]['length']}: another packing of the store")
             ids, two = [(r["frame"], r["step_id"]) for r in krs], bool(V.arm_grippers(krs[0]["gripper"]))
             j = None if two else R.Jaws(V, S, S[:, 6] / wide, cmd, wide, robot)
+            if j is not None and j.kind == "joint":
+                for k, n in enumerate((*j.gaps(), len(S))):
+                    sets[m.get("stats_key") or source][k] += n
             line = None
             if ask.get("timeline"):
                 line = " ".join(f"{side} gripper {arm_line(R.ArmJaws(V, S[:, k:k + 7], A[:, k:k + 7]), ids)}." for side, k in zip(V.SIDES, (0, 7))) if two else (
@@ -166,28 +177,55 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                 f, x = r["frame"], dict(FIELDS, episode_index=e, frame=r["frame"], gripper=r["gripper"], timeline=line if k == 0 else None)
                 if ask.get("grip") and not two:
                     x["gripper"] = jaw_hint(V, j, cmd, f)
-                if ask.get("lift_note") and not two and (c := j.now(f)) and (up := R.risen(S, c, f)) is not None:
+                if ask.get("lift_note") and not two and (c := j.now(f)) and (c["held"] or robot in R.ONLY_OPEN_OR_SHUT) and (up := R.risen(S, c, f)) is not None:
                     x["not_lifted"] = bool(up < R.RISE and (f - c["a"]) / rate <= JUST_S and not V.holds_nothing(r["gripper"]))
-                if (e, f) in wrist:
-                    x["wrist_offset"], x["wrist_size"] = wrist[e, f]
+                if (e, f) in seen.get("wrist", {}):
+                    x["wrist_offset"], x["wrist_size"] = seen["wrist"][e, f]
+                elif pair and any((e, f) in t for t in seen.values()):
+                    (x["wrist_offset"], x["wrist_size"]), (x["right_offset"], x["right_size"]) = (t.get((e, f), (-1, 0)) for t in seen.values())
                 nxt = krs[k + 1]["frame"] if k + 1 < len(krs) else f
                 if ask.get("between") and nxt - f >= 2:
                     m = (f + nxt) // 2
                     x.update(mid_row=m, mid_offset=int(pics["jpeg_offset"][m]), mid_size=int(pics["jpeg_size"][m]))
                 out.append(x)
+    for key, x in sorted(sets.items()):
+        if R.upside_down(key, *x):
+            print(f"{key}: the jaws stop narrower than their command in {x[0]} of {x[2]} rows. Are shut and open the wrong way round? Look at its frames", flush=True)
     return out
 
 
-def read(run_dir: Path) -> list[dict]:
+def fingerprint(V, source: str, root) -> str:
+    """Of what the FIELDS are made from: the keyframes, and the packed store (its meta files, and the name, size and end of every table and tar;
+    a Parquet file ends in its statistics)."""
+    h, src = hashlib.sha1(), V.store(source, root)
+    for p in (V.out_root(root) / source / "keyframes.parquet", *(src / "meta" / n for n in ("info.json", "stats.json", "episodes.parquet"))):
+        h.update(f"{p.name} {hashlib.sha1(p.read_bytes()).hexdigest() if p.exists() else None}\n".encode())
+    for d in ("data", "frames", "wrist", "wrist_left", "wrist_right"):
+        for p in sorted((src / d).glob("shard-*")):
+            if p.suffix in (".parquet", ".tar"):
+                n = p.stat().st_size
+                with open(p, "rb") as f:
+                    f.seek(max(0, n - 4096))
+                    h.update(f"{d}/{p.name} {n} ".encode() + f.read())
+    return h.hexdigest()
+
+
+def read(V, source: str, root, run_dir: Path) -> list[dict]:
+    """The run's FIELDS, [] where it has none yet. Another rule, other keyframes or another store: refused, since its replies were asked with these."""
     p = Path(run_dir) / FILE
-    if not p.exists() or (pq.read_schema(p).metadata or {}).get(b"open-pi ask") != RULE.encode():
+    if not p.exists():
         return []
+    m = pq.read_schema(p).metadata or {}
+    if (got := m.get(b"open-pi ask", b"").decode()) != RULE:
+        raise SystemExit(f"{p} was made by the rule {got or 'unknown'}, not {RULE}: take a new run name")
+    if m.get(b"open-pi made from", b"").decode() != fingerprint(V, source, root):
+        raise SystemExit(f"{p} was made from other keyframes or another packing of {source}: take a new run name")
     return pq.read_table(p).to_pylist()
 
 
 def add(V, source: str, root, run_dir: Path, by_chain: dict[str, list[dict]], ask: dict) -> None:
     """Put the FIELDS into the keyframe rows of the chains to label (in place); made once, then read from the run's folder."""
-    have = {(x["episode_index"], x["frame"]): x for x in read(run_dir)}
+    have = {(x["episode_index"], x["frame"]): x for x in read(V, source, root, run_dir)}
     by_episode = {krs[0]["episode_index"]: sorted(krs, key=lambda r: r["frame"]) for krs in by_chain.values()}
     todo = {e: krs for e, krs in by_episode.items() if any((e, r["frame"]) not in have for r in krs)}
     if todo:
@@ -196,15 +234,27 @@ def add(V, source: str, root, run_dir: Path, by_chain: dict[str, list[dict]], as
         if missing := set(todo) - {x["episode_index"] for x in got}:
             raise SystemExit(f"{source}: no rows in the store for the episodes {sorted(missing)[:5]}")
         t = pa.Table.from_pylist([have[k] for k in sorted(have)], schema=SCHEMA)
-        write_parquet(t.replace_schema_metadata({b"open-pi ask": RULE.encode()}), Path(run_dir) / FILE)
+        write_parquet(t.replace_schema_metadata({b"open-pi ask": RULE.encode(), b"open-pi made from": fingerprint(V, source, root).encode()}), Path(run_dir) / FILE)
     for e, krs in by_episode.items():
         for r in krs:
             r.update({k: have[e, r["frame"]][k] for k in FIELDS})
 
 
-def grippers(run_dir: Path) -> dict[tuple[int, int], str]:
+def wrist_share(source: str, by_chain: dict[str, list[dict]], ask: dict) -> str | None:
+    """How many task keyframes have a wrist picture. None at all, where the request promises them: refused."""
+    if not ask.get("wrist"):
+        return None
+    tasks = [r for krs in by_chain.values() for r in krs if r["is_task"]]
+    got = sum(r["wrist_size"] > 0 or r["right_size"] > 0 for r in tasks)
+    if tasks and not got:
+        raise SystemExit(f"{source}: no task keyframe has a wrist picture (no wrist/, wrist_left/ or wrist_right/ in the store?)")
+    pairs = sum(r["right_size"] >= 0 for r in tasks)
+    return f"{source}: {got:,} of {len(tasks):,} task keyframes ({got / max(1, len(tasks)):.0%}) have a wrist picture" + (f", {pairs:,} from the pair" if pairs else "")
+
+
+def grippers(V, source: str, root, run_dir: Path) -> dict[tuple[int, int], str]:
     """{(episode, frame): the gripper hint} the replies of a run were asked with."""
-    got = {(x["episode_index"], x["frame"]): x["gripper"] for x in read(run_dir)}
+    got = {(x["episode_index"], x["frame"]): x["gripper"] for x in read(V, source, root, run_dir)}
     if not got:
-        raise SystemExit(f"{run_dir}: replies to requests with the sensors' additions, but no {FILE} by the rule {RULE}")
+        raise SystemExit(f"{run_dir}: replies to requests with the sensors' additions, but no {FILE}")
     return got

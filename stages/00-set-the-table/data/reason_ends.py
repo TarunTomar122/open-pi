@@ -224,7 +224,7 @@ def _event(memory: str) -> tuple[str, str, str]:
     return (head, rest[:k].strip("\n"), rest[k:]) if memory.startswith(head) and k >= 0 else (memory, "", "")
 
 
-_LEAVE = re.compile(r"^\W*(?:let\s+go|release|move\s+(?:the\s+|both\s+|\w+\s+)?(?:(?:gripper|grippers|arm|arms)\s+)?(?:clear|away|back)|retreat|retract|withdraw|back\s+away|return|hold\s+(?:still|position)|stay|wait|"
+_LEAVE = re.compile(r"^\W*(?:let\s+go|release|move\s+(?:the\s+|both\s+|\w+\s+)?(?:(?:gripper|grippers|arm|arms)\s+)?(?:clear|away|back)|retreat|retract|withdraw|back\s+away|return(?=\s*[.;,]|\s*$|\s+(?:to|home|up|back)\b|\s+(?:the\s+|both\s+)?(?:\w+\s+)?(?:gripper|arm|hand)s?\b)|hold\s+(?:still|position)|stay|wait|"
                     r"(?:check|confirm|verify)\b.*\b(?:stays?|rests?|stable|placement))\b", re.I)
 _WHERE = re.compile(r".*\b(?:in|into|inside|on|onto|to|near|under|behind|beside|over|with|at)\s+(?:the\s+)?([a-z][a-z' -]*)$", re.I)
 

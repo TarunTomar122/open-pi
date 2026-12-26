@@ -59,13 +59,16 @@ def test_sentences(text, jaws, moved, open_s, want):
 
 
 def test_drop_list():
-    """The thinks of the serious kinds are listed; an episode with two such steps, or a quarter of its steps, is listed whole."""
+    """The task steps with a text of the serious kinds are listed; an episode with two such steps, or a quarter of its steps, is listed whole."""
     x = lambda kind, jaws, f, column="think", e=3: dict(episode=e, frame=f, column=column, kind=kind, jaws=jaws, sentence=f"S{f}.", task=True)
     flags = [x("shut, said open", "held", 16), x("shut, said open", "shut", 24), x("open, said shut", "open", 40), x("held, jaws open", "open", 48), x("lifted too early", "held", 8),
              x("held, jaws empty", "empty", 56), x("empty, jaws hold", "held", 64), x("empty, jaws hold", "held", 72, "motion"), x("let go too late, cleaner's words", "open", 80)]
     got = R.drop_list(flags)
     assert {f: v["kind"] for f, v in got["3"].items()} == {"8": "lifted too early", "16": "open, jaws hold", "24": "shut, said open", "40": "open, said shut", "56": "held, jaws empty",
-                                                           "64": "empty, jaws hold"}
+                                                           "64": "empty, jaws hold", "72": "empty, jaws hold"}
+    assert R.drop_list([dict(flags[7], task=False)]) == {}             # a motion step between two task steps
+    many = [x("lifted too early", "held", 8, c) for c in ("think", "motion", "memory_out")]
+    assert list(R.drop_list(many, {3: {8 * k: "T" for k in range(9)}})["3"]) == ["8"]                    # one frame, one hit
     assert list(got) == ["3"] and got["3"]["16"]["says"] == "S16."
     steps = lambda n: {3: {8 * k: f"T{k}" for k in range(n)}}
     one, two = flags[:1], [flags[0], flags[4]]
@@ -105,10 +108,38 @@ def test_a_thick_object_is_held():
     hint = lambda r, x=(j, cmd): Q.jaw_hint(V, *x, r)
     assert hint(13) == "closed" + V.PART_WAY and hint(6) == "open" and V.grip_line(hint(6)).endswith(V.OPEN_NOTE) and hint(25) == "closed"
     assert V.OPEN_NOTE not in V.grip_line(hint(9)) and hint(9) == V.CLOSING                 # the row before the jaws close
-    off = so100([0] * 4 + [.7] * 6 + [.4] * 6 + [0] * 4, [0] * 4 + [.6] * 6 + [.3] * 6 + [0] * 4)[0]
-    assert off.at(12) == off.at(6) == "open"                                               # an arm that is always off by a tenth holds nothing
+    for shut in (.1, 0):                                                                    # off by a tenth everywhere, or only while open
+        off = so100([shut] * 4 + [.7] * 6 + [.4] * 6 + [shut] * 5, [0] * 4 + [.6] * 6 + [.3] * 6 + [0] * 5)
+        assert off[0].at(12) == off[0].at(6) == "open" and off[0].at(19) in ("shut", "empty") and hint(19, off) == "closed"
+    hold = so100([.1] * 4 + [.7] * 6 + [.45] * 6 + [.7] * 4, [0] * 4 + [.6] * 6 + [0] * 6 + [.6] * 4)
+    assert hold[0].at(12) == "held" and hold[0].at(2) != "held"
     pen = so100([1.0] * 9, [.97] * 9)
     assert pen[0].at(4) is None and hint(4, pen) == V.PARTLY                               # jaws that never move may have a tool fixed in them (16611)
+
+
+def test_a_hold_is_not_the_offset():
+    """The jaws hold a thing nearly as wide as they ever open, for most of the episode: that is no offset of the arm."""
+    import reason_ask as Q
+    j, cmd = so100([.5] * 3 + [.42] * 14, [.5] * 3 + [.3] * 14)
+    assert {j.at(r) for r in range(5, 17)} == {"held"} and {Q.jaw_hint(V, j, cmd, r) for r in range(5, 17)} == {"closed" + V.PART_WAY}
+    # held from the first row on, so the offset cannot be learned: never "open", which the request calls empty
+    j, cmd = so100([.42] * 10 + [.6] * 5, [.3] * 10 + [.6] * 5)
+    assert "open" not in {Q.jaw_hint(V, j, cmd, r) for r in range(9)} and Q.jaw_hint(V, j, cmd, 4) == V.PARTLY and Q.jaw_hint(V, j, cmd, 13) == "open"
+    o = np.array([.6] * 6 + [.35] * 6)
+    assert R.offsets(o, o - 0.1, np.ones(12, bool)) == (pytest.approx(0.1), pytest.approx(0.1), True) and not R.offsets(o, o - 0.2, np.ones(12, bool))[2]
+
+
+def test_upside_down():
+    """An object stops jaws wider than their command. A set whose numbers fall as the jaws open shows it narrower."""
+    right, wrong = so100(*THICK)[0], so100(*(1 - np.array(x) for x in THICK))[0]
+    n = len(THICK[0])
+    assert not R.upside_down("x", *right.gaps(), n) and R.upside_down("x", *wrong.gaps(), n) and not R.upside_down(min(R.SEEN), *wrong.gaps(), n)
+
+
+def test_too_many():
+    steps = {e: {0: "a", 8: "b"} for e in range(5)}
+    whole = lambda k: {str(e): {"0": {}, "8": {}} for e in range(k)}
+    assert R.too_many(whole(2), steps) is None and "3 of 5" in R.too_many(whole(3), steps) and R.too_many({str(e): {"0": {}} for e in range(5)}, steps) is None
 
 
 def test_lifted_without_rising():
@@ -117,12 +148,18 @@ def test_lifted_without_rising():
     S[7:, 2] = 0.05
     c = dict(a=3, z=12)
     assert R.risen(S, c, 6) == 0 and R.risen(S, c, 8) == 0.05 and R.risen(S, dict(c, a=0), 6) is None and R.risen(S, None, 6) is None
+    dip = np.zeros((12, 7))
+    dip[:, 2] = [.1, .1, .1, .1, .08, .05, .05, .06, .115, .115, .115, .115]                             # told to close, and it still goes down
+    assert R.risen(dip, c, 6) == 0 and R.risen(dip, c, 8) == pytest.approx(0.065)
     got = lambda x, rise, jaws="shut": [k for k, _ in R.against(x, jaws, None, None, "eef", V.held_claims, rise)]
     # droid 23273@32 and 56435@24: the jaws are still closing, so whether they hold something is not known, but the lift is wrong
     text = "The closed gripper holds the {glasses} lifted off the table."
     assert got(text, 0.003, "closing") == ["lifted too early"] and got(text, 0.05, "closing") == [] == got("The gripper holds the {glasses}.", 0.0, "closing")
     assert got("The held {can} is lifted off the counter.", 0.0) == ["lifted too early"] and got("The held {can} is lifted off the counter.", 0.05) == []
     assert got("The held {can} is carried left.", 0.0) == [] == got("The {can} is not lifted yet.", 0.0)      # it may slide
+    for x in ("The {gripper} is raised above the bowl.", "The raised gripper is shut.", "The closed gripper is lifted off the table."):
+        assert got(x, 0.0) == [], x
+    assert got("The gripper has lifted the {can}.", 0.0) == got("The gripper with the {can} is raised.", 0.0) == ["lifted too early"]
 
 
 def test_yam_arms():

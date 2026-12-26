@@ -330,6 +330,8 @@ def test_no_open_work_on_a_placed_object():
     assert say("in container") and say("resting inside the container") and say("on the table", "move clear of the container") and say("closed", step="close the drawer")
     assert not any(map(say, ("on the table", "held above the container", "held in the container", "between the open fingers"))) and not say("half closed", step="close the drawer")
     assert not say("open", step="close the drawer") and not say("on the table", "pick up the red packet")
+    from reason_ends import _LEAVE
+    assert all(map(_LEAVE.search, ("return", "return to the start", "return the arm to its rest", "return the robot arm"))) and not any(map(_LEAVE.search, ("return the cup to the shelf", "return the red cup")))
     mem = lambda state: f"<memory>\nTask complete, waiting.\n<plan>\n[ ] put the red packet in the container\n</plan>\nred packet: {state}\n</memory>"
     row = lambda f, state, sub, **kw: dict(episode_index=0, frame=f, is_task=True, task_done_at_end=True, chain_id="x", chain_len=1, position=0, think="It rests.", subtask=sub, memory_in="<memory>\n</memory>",
                                            memory_out=mem(state), motion="It rests. Goal: wait. Hold still.", latest_subtask=sub, instruction="pack", **kw)

@@ -767,10 +767,10 @@ def two_arm_example() -> dict:
 
 PUSH_RULE = (" For push, slide and press tasks nothing is grasped: say that the gripper pushes, slides or presses with closed or open fingers, never "
              "that it holds the object.")
-TIMELINE_RULE = ("The request begins with a gripper timeline, measured by the robot's sensors over the whole episode: when the jaws close, whether something "
+TIMELINE_RULE = ("Where the request begins with a gripper timeline, the robot's sensors measured it over the whole episode: when the jaws close, whether something "
                  "stopped them, and when they open. It is exact. Nothing is grasped, lifted or carried before the jaws have closed on it, and nothing is "
-                 "released, dropped or placed before they open again: at each keyframe say only what is true by then.")
-LIFT_RULE = "Where a keyframe says that the arm has not lifted yet, the object still rests where it was: say it is grasped, never that it is lifted, raised or carried."
+                 "released, dropped or placed before they open again: at each keyframe say only what is true by then, and nothing of a later closing or opening.")
+LIFT_RULE = "Where a keyframe says that the arm has not moved up yet, nothing is off its place there: do not say that the object is lifted, raised or carried."
 WRIST_RULE = ("After the main picture, a task keyframe can have a second picture from the camera on the wrist{two}. Use it to see what is between or under the "
               "fingers; places (left, right, near the camera) are those of the main picture.")
 BETWEEN_RULE = ("Between two keyframes there is a picture of the main camera halfway, with no id: use it to follow which object is taken, moved and let go, and "
@@ -785,7 +785,7 @@ WORDS_RULE = "Never write about the request itself: no \"hint\", \"keyframe\", \
 def ask_rules(ask: dict, two: bool) -> str:
     """The rules that go with a request's additions, one line each, numbered after rule 9 (two arms: rule 10)."""
     got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note"))
-    got += [WRIST_RULE.format(two="s: its left half is the left arm's view, its right half the right arm's, both squeezed in width" if two else "")] * bool(ask.get("wrist"))
+    got += [WRIST_RULE.format(two="s: its left half is the left arm's view, its right half the right arm's; a black half has no picture" if two else "")] * bool(ask.get("wrist"))
     got += [BETWEEN_RULE] * bool(ask.get("between")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [WORDS_RULE]
     return "".join(f"\n{k}. {x}" for k, x in enumerate(got, 11 if two else 10))
 
@@ -957,13 +957,13 @@ _PICK = re.compile(r"(?:pick(?:\s+up)?|grasp|grab|take|lift|get|reach(?:\s+for)?
 
 
 # The request's own words, and Chinese, Japanese or Korean characters: no label may have them (the audit of 26 December)
-_ODD = re.compile(r"[\u2e80-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|\bhints?\b|\bkey ?frames?\b|\bframe \d+|\bsensors?\b|\bprompts?\b", re.I)
+_ODD = re.compile(r"[\u2e80-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|\b(?:the|this|these|move|gripper)\s+(?:\w+\s+)?hints?\b|\bkey ?frames?\b|\bframe \d+|\bsensors?\b|\btimelines?\b|\bprompts?\b", re.I)
 
 
 def odd_words(text: str | None, allowed: str = "") -> str | None:
     """The first sentence of a text with a word or character that no label may have, unless the instruction itself has it ("the motion sensor")."""
     for x in re.split(r"(?<=[.;!?])\s+", text or ""):
-        if any(m[0].isascii() is False or m[0].lower().rstrip("s") not in (allowed or "").lower() for m in _ODD.finditer(x)):
+        if any(m[0].isascii() is False or m[0].lower().rstrip("s").split()[-1] not in (allowed or "").lower() for m in _ODD.finditer(x)):
             return x
     return None
 
@@ -981,12 +981,15 @@ def word_errors(reply: dict, allowed: str) -> list[str]:
             for v in x:
                 walk(at, v)
         elif isinstance(x, str) and (bad := odd_words(x, allowed)):
-            err.append(f"{at}: plain English about the scene only, no Chinese and no \"hint\", \"keyframe\", \"sensor\" or \"prompt\": {bad[:120]!r}")
+            err.append(f"{at}: plain English about the scene only, no Chinese and no \"the hint\", \"keyframe\", \"sensor\", \"timeline\" or \"prompt\": {bad[:120]!r}")
     walk("", reply)
     return err
 
 
 _OBS_HOLDS = re.compile(r"\b(?:holds?|holding|held|grips?|gripping|grasps|grasping|carries|carrying|shut on|closed on|closed around|lifts|lifting)\b", re.I)
+
+
+_BY_OTHER = {a: re.compile(rf"\b(?:held|gripped|grasped|carried|lifted)\s+(?:\w+\s+){{0,2}}?(?:by|in|between)\s+(?:the\s+)?(?:other|{b})\b", re.I) for a, b in (SIDES, SIDES[::-1])}
 
 
 def obs_errors(reply: dict, expect: dict) -> list[str]:
@@ -999,7 +1002,7 @@ def obs_errors(reply: dict, expect: dict) -> list[str]:
             x = o.get(side)
             if not isinstance(x, str) or not x.strip() or rf.words(x) > 15 or re.search(r"[\d{}]", x):
                 err.append(f"{o['id']} arm_obs {side}: 1-12 words, no digits, no braces")
-            elif (g := ((expect.get("open_arms") or {}).get(o["id"]) or {}).get(side)) and _OBS_HOLDS.search(x) and not _NOT_HELD.search(x):
+            elif (g := ((expect.get("open_arms") or {}).get(o["id"]) or {}).get(side)) and _OBS_HOLDS.search(_BY_OTHER[side].sub(" ", x)) and not _NOT_HELD.search(x):
                 err.append(f"{o['id']} arm_obs {side}: the {side} gripper's hint here is {g.split(' (')[0]!r}, so it holds nothing: {x[:80]!r}")
     return err
 
@@ -1103,7 +1106,7 @@ def grip_line(gripper: str) -> str:
     return gripper + OPEN_NOTE if gripper == "open" else gripper
 
 
-NOT_LIFTED = "it has not lifted yet since the jaws closed"
+NOT_LIFTED = "it has not moved up yet since the jaws closed"
 
 
 def end_line(ids: list[str]) -> str:
@@ -1120,8 +1123,20 @@ def picture(frames: Frames, shard: int, offset: int, size: int) -> dict:
     return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
 
 
-def build_messages(cid: str, krs, frames: Frames, system: str, wrist: Frames | None = None):
-    """The request of a chain. Rows that went through reason_ask.add carry what the sensors and the wrist cameras add; the others make the plain one."""
+def two_views(wrist: dict, r: dict) -> dict:
+    """The left and the right arm's wrist pictures of a row side by side, as one picture of the request; black where a camera has none."""
+    from PIL import Image
+    im = Image.new("RGB", (512, 256))
+    for k, (folder, off, size) in enumerate((("wrist_left", "wrist_offset", "wrist_size"), ("wrist_right", "right_offset", "right_size"))):
+        if r[size] > 0:
+            im.paste(Image.open(io.BytesIO(wrist[folder].jpeg(r["shard"], r[off], r[size]))).convert("RGB").resize((256, 256)), (256 * k, 0))
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=90)
+    return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.standard_b64encode(b.getvalue()).decode()}"}}
+
+
+def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | None = None):
+    """wrist: the Frames of the wrist folders, by name. The request of a chain. Rows that went through reason_ask.add carry what the sensors and the wrist cameras add; the others make the plain one."""
     krs = sorted(krs, key=lambda r: r["frame"])
     r0 = krs[0]
     rate, L = r0["rate"], r0["length"]
@@ -1145,10 +1160,10 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: Frames | N
                 + (f"\n- annotated step: {r['note']}" if r.get("note") and not HIDE_NOTES else ""))
         content.append({"type": "text", "text": text})
         content.append(picture(frames, r["shard"], r["image_offset"], r["image_size"]))
-        if r.get("wrist_size"):
+        if r.get("wrist_size", 0) > 0 or r.get("right_size", -1) > 0:
             two = bool(arm_grippers(r["gripper"]))
             content.append({"type": "text", "text": f"{r['step_id']}, wrist view" + (" (left half: left arm; right half: right arm)" if two else "")})
-            content.append(picture(wrist, r["shard"], r["wrist_offset"], r["wrist_size"]))
+            content.append(two_views(wrist, r) if r["right_size"] >= 0 else picture(wrist["wrist"], r["shard"], r["wrist_offset"], r["wrist_size"]))
         if r.get("mid_size"):
             content.append({"type": "text", "text": f"halfway to the next one, {r['mid_row'] / rate:.1f} s (no id)"})
             content.append(picture(frames, r["shard"], r["mid_offset"], r["mid_size"]))
@@ -1279,9 +1294,13 @@ class SourceRun:
             import reason_ask
             reason_ask.add(sys.modules[__name__], source, root, self.dir, {c: self.by_chain[c] for c in self.chains}, self.ask)
             self.asked = reason_ask.RULE
+            if share := reason_ask.wrist_share(source, {c: self.by_chain[c] for c in self.chains}, self.ask):
+                print(share, flush=True)
         self.system = system_prompt(self.embodiment, self.ask)
-        self.frames, self.wrist = Frames(store(source, root) / "frames"), Frames(store(source, root) / "wrist")
+        self.frames, self.wrist = Frames(store(source, root) / "frames"), {k: Frames(store(source, root) / k) for k in ("wrist", "wrist_left", "wrist_right")}
         self.attempts = read_jsonl(self.dir / "attempts.jsonl")
+        if other := {a.get("ask") for a in self.attempts if a["type"] == "reply"} - {self.asked}:
+            raise SystemExit(f"{self.dir} has replies to requests by the rule {', '.join(str(x or 'plain') for x in other)}, not {self.asked or 'plain'}: take a new run name")
         self.expects = {c: expect_for(self.by_chain[c], self.ask) for c in self.chains}
         atomic_write_json(self.dir / "expect.json", self.expects)
         for a in self.attempts:                 # check stored replies again under the current rules
@@ -1542,9 +1561,13 @@ def build_rows(root: Path, source: str, run: str):
             continue
         if rep.get("ask"):                       # the hints this reply was asked with
             import reason_ask
-            grips = reason_ask.grippers(base / f"label-{run}") if grips is None else grips
+            if rep["ask"] != reason_ask.RULE:
+                raise SystemExit(f"{source} {cid}: asked by the rule {rep['ask']}, and this code reads {reason_ask.RULE}: build it with the code that asked it")
+            grips = reason_ask.grippers(sys.modules[__name__], source, root, base / f"label-{run}") if grips is None else grips
             for r in by_chain[cid]:
-                r["gripper"] = grips.get((r["episode_index"], r["frame"]), r["gripper"])
+                if (key := (r["episode_index"], r["frame"])) not in grips:
+                    raise SystemExit(f"{source} {cid}: {reason_ask.FILE} has no frame {r['frame']}")
+                r["gripper"] = grips[key]
         y = rep["reply"]
         task = {s["id"]: s for s in y["task_steps"]}
         motion = {s["id"]: s["motion"] for s in y["motion_steps"]}

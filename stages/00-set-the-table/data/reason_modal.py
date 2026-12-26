@@ -152,9 +152,9 @@ def motion_bridge(write: bool = False, sure: bool = False):
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=65536, timeout=3600)
-def sensors_one(source: str, write: bool) -> str:
+def sensors_one(source: str, write: bool, allow_many: bool = False) -> str:
     view()
-    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_sensors.py", "--root", ROOT, "--sources", source, *(["--drops"] if write else [])],
+    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_sensors.py", "--root", ROOT, "--sources", source, *(["--drops"] if write else []), *(["--allow-many"] if allow_many else [])],
                        capture_output=True, text=True, cwd=REPO)
     if p.returncode:
         raise RuntimeError(p.stderr[-1500:])
@@ -164,10 +164,15 @@ def sensors_one(source: str, write: bool) -> str:
 
 
 @app.local_entrypoint()
-def sensors(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False):
-    """The labels against the gripper's readings (reason_sensors.py): counts; with --write also dropped_steps.json beside each label file."""
-    for x in sensors_one.starmap([(s, write) for s in sources.split(",")]):
-        print(x, flush=True)
+def sensors(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False, allow_many: bool = False):
+    """The labels against the gripper's readings (reason_sensors.py): counts; with --write also dropped_steps.json beside each label file. A source that
+    would lose too many whole episodes is refused, unless --allow-many."""
+    names = sources.split(",")
+    got = list(sensors_one.starmap([(s, write, allow_many) for s in names], return_exceptions=True))
+    for s, x in zip(names, got):
+        print(x if isinstance(x, str) else f"FAILED {s}: {str(x)[:600]}", flush=True)
+    if any(not isinstance(x, str) for x in got):
+        raise SystemExit(1)
 
 
 def app_list() -> list[dict]:
