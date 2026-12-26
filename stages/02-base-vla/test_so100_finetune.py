@@ -151,6 +151,63 @@ def test_scale():
     assert ex["state"][5] == 0 and np.allclose(ex["state"][[0, 1, 2, 3, 4, 6]], s["state"][[0, 1, 2, 3, 4, 6]]) and ex["state"].dtype == np.float32
 
 
+def test_scale_choices():
+    """OPI_V2_SO100_SCALE: "range" gives a set's own p01 ... p99 (a turned joint the right way round), five degrees give one
+    scale in every set's own units; both come back exactly, and compare() counts degrees and hold still."""
+    import so100_compare as C
+    import so100_ee as EE
+    import v2_frames as F
+    from load_options import LoadOptions
+    d = data()
+    kw = dict(so100_holdout=str(DATA / "holdout.json"), so100_units=str(DATA / "units.json"), so100_relative=True)
+    calib = DATA / "calib-scale.json"
+    calib.write_text(json.dumps(dict(format=__import__("so100_calib").FORMAT, sets={"so100_v1/ann/a": dict(verdict="flip", units="unknown"), "so100_v1/bob/b": dict(verdict="keep", units="degrees"),
+                                           "so100_v1/held/c": dict(verdict="flip", units="degrees")})))
+    F._REL_SCALE.clear()
+    load = lambda split, how: F.V2Frames("so100_v1", split, root=d, labels="off", options=LoadOptions(**kw, calib=str(calib), so100_scale=how))
+    with redirect_stdout(io.StringIO()):
+        tr, va, one, onev = load("train", "range"), load("val", "range"), load("train", "40,50,60,30,20"), load("val", "40,50,60,30,20")
+    assert np.shape(tr.rel_scale[""]) == (2, 5) and va.rel_scale is tr.rel_scale
+    f = lambda t, k: next(t.norm_of[e] for e in t.norm_of if t.stats_key[e].endswith(k))
+    ann = f(tr, "ann/a")
+    rows = np.flatnonzero([tr.stats_key[int(e)].endswith("ann/a") for e in tr.ep])
+    v = np.concatenate([tr.action[r + j] - tr.state[r] for j in range(8) for r in (rows[tr.frame[rows] + j < tr.row_len[rows]],)])[:, :5]
+    assert ann.turn == [1] and set(tr.rel_scale) == {""}                     # too few rows for scales of their own: the pooled one
+    F._REL_SCALE.clear()
+    norms = {tr.stats_key[e]: n for e, n in tr.norm_of.items()}
+    F.use_scale(ann, tr._relative_scale("train", "off", norms, min_rows=20)["so100_v1/ann/a"])
+    assert np.allclose(ann.rel, np.percentile(v, [1, 99], 0), rtol=1e-4)     # raw units, the joint not turned
+    a, b = f(one, "ann/a"), f(one, "bob/b")
+    deg, wide = np.array([40, 50, 60, 30, 20.]), one.so100_percent("so100_v1/ann/a", f(one, "ann/a"))
+    assert np.allclose(b.rel[1], deg) and np.allclose(f(onev, "held/c").rel[1], deg)
+    assert np.allclose(a.rel[1], deg / (EE.LIMIT / 100 if wide else 1)) and not one.so100_percent("so100_v1/bob/b", b)
+    for t in (tr, va, one, onev):
+        i = 5
+        n, st = t.norm_of[int(t.ep[i])], t.state[i]
+        lo, hi = n.rel
+        c = np.repeat(st[None], 8, 0)
+        c[:, :5] += np.linspace(lo, hi, 8)
+        assert np.allclose(n.action_inverse(n.action(c, st), st)[:, :5], c[:, :5], atol=2e-2)
+    for bad in ("1,2,3", "1,2,3,4,0", "pooled"):
+        try:
+            __import__("load_options").so100_scale(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    g, files = np.random.default_rng(1), []
+    err, still = g.gamma(4, 0.05, 300), g.gamma(4, 0.06, 300)
+    for name, add in (("A", 0.03), ("B", 0.0)):
+        p = OUT / "cmp2" / name
+        p.mkdir(parents=True, exist_ok=True)
+        dg = np.where(np.arange(300) < 200, 50 * (err + add), np.nan)
+        np.savez(p / "eval8.npz", heldout_id=np.array([f"s/{k}" for k in range(300)]), heldout_group=np.repeat([f"g{k}" for k in range(12)], 25),
+                 heldout_err=err + add, heldout_still=still, heldout_deg=dg, heldout_deg_still=np.where(np.isnan(dg), np.nan, 50 * still))
+        files.append(p / "eval8.json")
+    r, q = C.compare(files, base="A"), C.compare(files, what="deg", base="A")
+    assert abs(r["runs"]["B"]["minus_best"] + 0.03) < 1e-4 and r["runs"]["B"]["minus_best_ci"][1] < 0 and "hold still" in r["runs"]
+    assert q["frames"] == 200 and q["groups"] == 8 and abs(q["runs"]["B"]["minus_best"] + 1.5) < 1e-3
+
+
 def test_sampler():
     """Without the value expert (partner -1) a batch is independent draws; with TD partners half of it follows the other half."""
     import itertools

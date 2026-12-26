@@ -431,6 +431,17 @@ class Normaliser:
         return a
 
 
+def use_scale(n, m):
+    """Give a Normaliser the scale of its relative targets: [5] around 0, or [2, 5], p01 and p99 as the model sees them. A
+    joint is scaled before it is turned over (Normaliser.action), so a turned one gets its range the other way round."""
+    m = np.asarray(m, np.float64)
+    lo, hi = (m[0].copy(), m[1].copy()) if m.ndim == 2 else (-m, m.copy())
+    for t in n.turn:
+        if t < len(lo):
+            lo[t], hi[t] = -hi[t], -lo[t]
+    n.set_relative(lo, hi)
+
+
 _REL_SCALE: dict = {}          # V2Frames._relative_scale, by store and options
 REL_ROWS = 20_000              # rows per statistics key sampled for the relative-target statistics
 
@@ -761,10 +772,12 @@ class V2Frames:
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
                 rel = self.rel_scale = self._relative_scale(split, labels, norms)
                 for k, nm in norms.items():
-                    m = np.asarray(rel.get(k, rel[""]))
-                    nm.set_relative(-m, m)
-                print(f"{source} ({split}): SO-100 arm targets relative to the state ({sum(k in rel for k in norms)} of "
-                      f"{len(norms)} sets with their own statistics)", flush=True)
+                    use_scale(nm, rel.get(k, rel[""]))
+                how = self.opts.so100_scale
+                print(f"{source} ({split}): SO-100 arm targets relative to the state " +
+                      (f"({sum(k in rel for k in norms)} of {len(norms)} sets with their own statistics{', p01 ... p99' if how == 'range' else ''})"
+                       if how in ("set", "range") else f"(one scale for every set, degrees: {how}; {sum(self.so100_percent(k, n) for k, n in norms.items())} "
+                       f"of {len(norms)} sets count in -100 ... 100)"), flush=True)
             self.norm_of = {e: norms[k] for e, k in stats_key.items()}
             if SOURCES[source].turn:
                 print(f"{source} ({split}): slots {list(SOURCES[source].turn)} turned over (shoulder_lift counts the other way "
@@ -817,7 +830,13 @@ class V2Frames:
         """{stats key: [5]} (and "" for the rest: held-out people, small sets): the scale of target - state, the larger
         of |p01| and |p99|, so 0 is hold still and a turned joint keeps its scale. From the episodes the run trains
         on alone, after the filters, the units check, the holdout and the trims, each joint turned as the model sees
-        it before the sets are pooled. Every split gets the training split's numbers."""
+        it before the sets are pooled. Every split gets the training split's numbers. $OPI_V2_SO100_SCALE: "range" gives
+        [2, 5], p01 and p99 as the model sees them, instead; five degrees give those for every set, in its own units."""
+        how = self.opts.so100_scale
+        if how not in ("set", "range"):
+            import so100_ee as EE
+            deg = np.array([float(x) for x in how.split(",")])
+            return {k: (deg / (EE.LIMIT / 100 if self.so100_percent(k, n) else 1)).tolist() for k, n in norms.items()} | {"": deg.tolist()}
         key = (str(self.dir), repr(self.opts), str(labels), self.chunk_len)
         if key not in _REL_SCALE and split != "train":
             import contextlib
@@ -844,8 +863,22 @@ class V2Frames:
             if len(v) >= min_rows * steps:
                 out[k] = v
         out[""] = np.concatenate(pooled)
-        _REL_SCALE[key] = {k: np.abs(np.percentile(v, [1, 99], 0)).max(0).tolist() for k, v in out.items()}
+        q = {k: np.percentile(v, [1, 99], 0) for k, v in out.items()}
+        _REL_SCALE[key] = {k: (v if how == "range" else np.abs(v).max(0)).tolist() for k, v in q.items()}
         return _REL_SCALE[key]
+
+    def so100_percent(self, k, n) -> bool:
+        """Whether an SO-100 set counts its joints in -100 ... 100 of their range (LeRobot's newer calibration) and not in
+        degrees. n: its joint Normaliser. A set that goes past 100 is in degrees."""
+        v = self._calib_sets().get(k, dict(verdict="flip", units="unknown"))      # ArmnetBench: the newer calibration
+        return v["verdict"] != "keep" and v["units"] != "degrees" and max(np.abs(x[:5]).max() for x in (n.a_lo, n.a_hi, n.s_lo, n.s_hi)) <= 101
+
+    def _calib_sets(self) -> dict:
+        if SOURCES[self.source].kind != "community":
+            return {}
+        if not self.opts.calib or not Path(self.opts.calib).exists():
+            raise RuntimeError("SO-100 in degrees needs so100_calib.py's verdicts: which way the joints count")
+        return json.loads(Path(self.opts.calib).read_text())["sets"]
 
     def _end_effector(self):
         """$OPI_V2_SO100_EE: the normalisers around so100_ee.EeNorm, which uses all 7 slots."""

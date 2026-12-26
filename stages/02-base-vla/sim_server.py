@@ -177,8 +177,7 @@ class RobotNorm:
         if relative:
             mine = (scales or {}).get(stats["source"])
             if mine:                       # the run's own symmetric scale, kept in its checkpoint (V2Frames._relative_scale)
-                m = np.asarray(mine.get(key, mine[""]))
-                self.n.set_relative(-m, m)
+                VF.use_scale(self.n, mine.get(key, mine[""]))
             else:                          # a checkpoint from before it
                 rel = VF.relative_stats(store, VF.CHUNK, int(info["horizon"]))
                 self.n.set_relative(*rel.get(key, rel[""]))

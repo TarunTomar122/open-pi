@@ -43,6 +43,9 @@ LoadOptions() itself, without from_env, has everything off.
                                 (so100_holdout.json here)
   OPI_V2_SO100_EE=1             SO-100 state and actions as the tool's pose and its steps, like Bridge's (so100_ee.py);
                                 needs the calibration check
+  OPI_V2_SO100_SCALE=set        how SO-100's relative targets are scaled. set (default): each set's own larger of |p01| and
+                                |p99|, 0 is hold still; range: each set's own p01 ... p99; or five numbers, degrees per
+                                joint, one scale for every set (so100_pooled_scale.py)
   OPI_V2_FAST_BRIDGE=1          v1's Bridge FAST tokenizer also encodes the other 7-number robots (to fine-tune a
                                 v1 checkpoint)
   OPI_V2_RESEARCH_UNFILTERED=1  research only: train.py starts although a quality filter is off or missing
@@ -91,6 +94,15 @@ def per_source(text: str | None) -> dict[str, float]:
     return out
 
 
+def so100_scale(text: str | None) -> str:
+    v = (text or "set").strip().lower()
+    if v not in ("set", "range"):
+        d = _floats(v)
+        if len(d) != 5 or min(d) <= 0:
+            raise ValueError(f"OPI_V2_SO100_SCALE={text!r}: use set, range or five positive numbers (degrees)")
+    return v
+
+
 @dataclass
 class LoadOptions:
     calib: str = ""                       # so100_calib.py verdict file
@@ -109,6 +121,7 @@ class LoadOptions:
     so100_sets: str = ""                  # so100_sets.py rules: "ivy" (the file in this folder) or a path
     fast_bridge: bool = False             # v1's Bridge tokenizer gives codes on every 7-slot robot too
     so100_ee: bool = False                # SO-100 state and actions as end-effector pose and steps (so100_ee.py)
+    so100_scale: str = "set"              # set | range | five degrees: the scale of the relative targets
     so100_units: str = ""                 # so100_units.py verdict file: sets whose targets do not follow the state leave
     so100_holdout: str = ""               # json of whole uploaders and ArmnetBench tasks kept out of training
     unlabelled: float = 1.0               # share of rows drawn of episodes without subtask labels (has_subtasks)
@@ -142,7 +155,8 @@ class LoadOptions:
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
-                   unlabelled=unlabelled, fast_bridge=_on("OPI_V2_FAST_BRIDGE"), so100_ee=_on("OPI_V2_SO100_EE"), so100_units=_path("OPI_V2_SO100_UNITS", ""),
+                   unlabelled=unlabelled, fast_bridge=_on("OPI_V2_FAST_BRIDGE"), so100_ee=_on("OPI_V2_SO100_EE"),
+                   so100_scale=so100_scale(e("OPI_V2_SO100_SCALE")), so100_units=_path("OPI_V2_SO100_UNITS", ""),
                    so100_holdout=_path("OPI_V2_SO100_HOLDOUT", ""))
 
     def resolved(self, store_root) -> "LoadOptions":

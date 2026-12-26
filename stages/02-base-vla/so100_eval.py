@@ -174,7 +174,12 @@ def score(rows: list[dict]) -> dict:
         out["gripper_change_frames"] = int(move.sum())
     out["per_group"] = per
     err = np.abs(st("pred") - true)[:, :, ARM].mean(-1) * mask
-    out["each"] = dict(id=np.array([r["id"] for r in rows]), group=groups.astype(str), err=err.sum(1) / np.maximum(mask.sum(1), 1))
+    # degrees per frame, over the valid steps and the five joints; nan where the set does not count in degrees
+    raw = lambda k: (np.abs(np.stack([r[f"raw_{k}"] - r["raw_true"] for r in rows]))[:, :, ARM].mean(-1) * mask).sum(1) / np.maximum(mask.sum(1), 1)
+    err_still = np.abs(st("still") - true)[:, :, ARM].mean(-1) * mask
+    out["each"] = dict(id=np.array([r["id"] for r in rows]), group=groups.astype(str), err=err.sum(1) / np.maximum(mask.sum(1), 1),
+                       still=err_still.sum(1) / np.maximum(mask.sum(1), 1), deg=np.where(deg, raw("pred"), np.nan),
+                       deg_still=np.where(deg, raw("still"), np.nan))
     return out
 
 
