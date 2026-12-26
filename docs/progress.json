@@ -301,9 +301,9 @@
         {
           "name": "Train reasoning on Bridge in v1: Stage 4 continues Stage 3 with our cleaned reasoning text.",
           "weight": 2,
-          "status": "doing",
-          "progress": 0.02,
-          "note": "Started at 23:43 UTC on 24 December from Stage 3's full checkpoint at step 20,800, on 2 H100s, and ends at step 30,000. Half of the labelled samples get the full text, a quarter the subtask alone and a quarter no text. The text loss has weight 0.8, and reasoning is off at test time."
+          "status": "done",
+          "progress": 1,
+          "note": "Ran from Stage 3 at step 20,800 to 30,000, with reasoning off at test time: 34.0% over three seeds. A rerun with four fixes scored 33.0% with reasoning off and 33.7% with it on."
         },
         {
           "name": "Train reasoning into run v2 from its own stage 2a starting point (Qwen3-4B), with thinking dropped half the time.",
@@ -313,7 +313,9 @@
         {
           "name": "Test the same model with reasoning on and off, including longer chained tasks.",
           "weight": 1,
-          "status": "todo"
+          "status": "doing",
+          "progress": 0.6,
+          "note": "Done on the four test tasks: with the fixes, on and off score the same (33.7% and 33.0%, 288 tries each). Longer chained tasks are still to test, in v2."
         }
       ],
       "short": "Reasoning"
@@ -737,7 +739,7 @@
             },
             "status": "done",
             "progress": 1,
-            "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, before the model began to memorise Bridge. It has the four fixes we found in stage 4: no fake arm motion in the padding, a wider limit for arm poses, reasoning markers with word vectors of their own and no early \"done\" in the reasoning text, plus more examples with big wrist turns and a small weight decay. It runs on a university GPU and should finish around 22:00 UTC on 25 Dec, with its first test at 2,500 steps around 18:30; we test it with reasoning off and on",
+            "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, with the four fixes we found in stage 4. Over three test seeds (288 tries) it scored 33.0% with reasoning off and 33.7% with it on at 5,000 steps (33.3% and 32.3% at 2,500), so reasoning no longer hurts control, but it does not help yet and the fixes did not beat stage 2b's 37.2%. The text is more honest: 53% of failures end on a false \"done\", down from 95% before the fixes",
             "name": "4 · fixed rerun"
           }
         ]
