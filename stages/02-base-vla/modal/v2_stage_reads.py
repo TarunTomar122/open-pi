@@ -87,6 +87,24 @@ def text_draws(recs, a, steps, ahead=0) -> list:
     return list(islice(iter(text), (T.text_steps(steps, a.text_every) + ahead) * a.text_batch))
 
 
+def validation_draws(a, vsrc) -> tuple[list, list]:
+    """(the ordinary validation's samples, the others a validation reads): the fixed frames (fixed_val.py) and the video
+    checks per source, chosen as train.py chooses them."""
+    import fixed_val as FV
+    import train as T
+    import v2 as W
+    val, more = T.fixed_subset(len(vsrc), a.val_samples, a.seed + 2), []
+    if a.val_fixed_every and hasattr(vsrc, "locate"):
+        doc = FV.load(a.val_index) if a.val_index else FV.build(vsrc, FV.parse_sizes(a.val_fixed), 45.0, val if a.val_samples > 0 else ())
+        fixed = FV.resolve(vsrc, doc)
+        drawn = fixed.pop("mix")
+        val = drawn.tolist() if len(drawn) else val
+        more += [i for v in fixed.values() for i in v.tolist()]
+    if a.video:
+        more += [i for b in W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4) for i in b]
+    return [int(i) for i in val], more
+
+
 def reads(argv, steps) -> set:
     sys.path.insert(0, str(HERE.parent))
     import fast_refit
@@ -105,13 +123,13 @@ def reads(argv, steps) -> set:
     VF.V2Source._codes = lambda self, *x: None         # only the reads matter
     aug.__class__.__call__ = lambda self, x, draw: x
     T.latent_stats(cache, a.latent_stats_frames, a.seed)
-    val = T.fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
+    val, more = validation_draws(a, vsrc)
     for i in {int(i) for i in [*val[:: max(1, len(val) // 32)][:32], *val[:512]]}:
         vsrc.get(i)
     if a.val_every:                                    # every validation reads the same samples, records and questions
         import gate as G
-        for i in val:
-            vsrc.get(int(i))
+        for i in dict.fromkeys([*val, *more]):
+            vsrc.get(i)
         it_root = T.Paths(a.imagetext_root or a.data_root).root
         held = T.ImageTextRecords("heldout", root=it_root, d7_glob=None)
         for i in T.fixed_subset(len(held), min(a.val_samples, len(held)), a.seed + 3):

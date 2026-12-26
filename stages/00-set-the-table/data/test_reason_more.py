@@ -379,6 +379,30 @@ def test_export_is_clean(tmp_path):
     assert H.early_ends(tmp_path, [f]) == [f]
     M.cmd_export(type("A", (), dict(root=tmp_path)))
     clean = tmp_path / "derived/reason-v2-clean"
-    assert [p.relative_to(clean).as_posix() for p in clean.rglob("*") if p.is_file()] == [f] and H.early_ends(clean, [f]) == []
+    beside = f.replace("reasoning.parquet", "mismatched.json")
+    assert sorted(p.relative_to(clean).as_posix() for p in clean.rglob("*") if p.is_file()) == [beside, f] and H.early_ends(clean, [f]) == []
+    assert json.loads((clean / beside).read_text()) == {}
     rows = pq.read_table(clean / f).to_pylist()
     assert early_claims(rows, 32) == [] and rows[-1]["subtask"] == "done" and not set(M.RAW_COLUMNS) & set(rows[0])
+
+
+def test_export_names_mismatched(tmp_path):
+    """The public copy has no rows of an episode whose instruction the video does not show, and names it in mismatched.json (number
+    and instruction, nothing else), so the loaders leave out the same episodes from either copy; an export of the copy keeps it."""
+    import fnmatch
+    import hf_backup as H
+    from reason_ends import mismatched
+    d = tmp_path / "derived/reason-v2/s/label-off"
+    d.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([dict(r, instruction_matches_video=r["episode_index"] == 1, raw_reply="secret") for r in chain_rows()]),
+                   d / "reasoning.parquet")
+    root = tmp_path
+    for _ in range(2):
+        M.cmd_export(type("A", (), dict(root=root)))
+        root = root / "derived/reason-v2-clean"
+        out = root / "derived/reason-v2/s/label-off"
+        assert set(pq.read_table(out / "reasoning.parquet")["episode_index"].to_pylist()) == {1}
+        assert json.loads((out / "mismatched.json").read_text()) == {"0": "open the drawer"}
+        assert mismatched(out / "reasoning.parquet") == mismatched(d / "reasoning.parquet") == {0: "open the drawer"}
+    part = {s.name: s for s in H.SETS}["reasoning-v2"].parts[0]           # the public set takes the file
+    assert any(fnmatch.fnmatch("s/label-off/mismatched.json", x) for x in part.include)

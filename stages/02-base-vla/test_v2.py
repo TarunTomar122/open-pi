@@ -3399,6 +3399,7 @@ def test_mismatched_everywhere():
     import io
     import types
     import pyarrow as pa
+    import pyarrow.compute as pc
     import pyarrow.parquet as pq
     sys.path.insert(0, str(smoke_data.V2_DATA))
     import mix_cache as MC
@@ -3457,6 +3458,19 @@ def test_mismatched_everywhere():
                 os.utime(p, (1e9, 1e9))
             names.add(mix(1)[2])
         assert len(names) == 3
+        # the cleaned (public) tables: no rows of those episodes, mismatched.json beside names them, and the same episodes leave
+        label((b["episode_index"],), (d["episode"],))
+        want = {k: {n: np.asarray(s.f.ep) for n, s in zip(mix(k)[0].names, mix(k)[0].sets)} for k in (0, 1)}
+        for (n, p), (e, text) in zip(files.items(), ((b["episode_index"], b["instruction"]), (d["episode"], d["instruction"]))):
+            t = pq.read_table(p)
+            pq.write_table(t.filter(pc.not_equal(t["episode_index"], e)), p)
+            p.with_name("mismatched.json").write_text(json.dumps({str(e): text}))
+        for k in (0, 1):
+            m = mix(k)[0]
+            assert set(m.names) == set(want[k]) and all(np.array_equal(s.f.ep, want[k][n]) for n, s in zip(m.names, m.sets))
+        name = mix(1)[2]
+        files["droid"].with_name("mismatched.json").unlink()
+        assert mix(1)[2] != name and d["episode"] in np.asarray(mix(0)[0].sets[mix(0)[0].names.index("droid")].f.ep)
     finally:
         for k, v in old.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
@@ -3779,6 +3793,143 @@ def test_fixed_val():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_fixed_val_one_lm_pass():
+    """fixed_val.evaluate hands one_lm_pass (train.py --pack) to every v2.validate call."""
+    import types
+    import fixed_val as FV
+    seen, was = [], W.validate
+    W.validate = lambda *a, **kw: (seen.append(kw["one_lm_pass"]), dict(per_source={}, per_robot={}, reason=1.0))[1]
+    try:
+        for on in (True, False):
+            seen.clear()
+            FV.evaluate(types.SimpleNamespace(v2=types.SimpleNamespace(value=1)), {}, {"source": 0, "reason": 0, "domain real": 0}, None, "cpu",
+                        None, one_lm_pass=on)
+            assert seen == [on] * 3
+    finally:
+        W.validate = was
+
+
+def test_stage_reads_validation():
+    """modal/v2_stage_reads.py lists every picture a run reads: a train.py --smoke run on the v2 loader with step 0's whole
+    validation (the fixed frames and the video checks per source too) reads nothing that reads() did not list."""
+    _fresh("reads-run")
+    tmp = Path(tempfile.mkdtemp(prefix="opi-readsval-"))
+    argv = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--v2-data", "v2_frames:source", "--run-id", "reads-run", "--allow-mix-drift",
+            "--val-every", "2", "--batch", "4", "--micro-batch", "4", "--wrist", "1", "--val-samples", "4", "--val-video-samples", "24",
+            "--data-root", str(DATA)]
+    code = '''
+import json, os, sys
+from pathlib import Path
+sys.path[:0] = [%r, %r]
+what, out, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+import train as T
+import v2_frames, loader, imagetext_loader
+if what == "list":
+    import fast_refit, v2_stage_reads as R
+    fast_refit.MultiFast = lambda folder: None            # the made-up root has no tokenizer, and no picture depends on it
+    got = R.reads([*argv, "--steps", "2"], 2)
+else:
+    got, inner = set(), {}
+    def log(cls, path):
+        real = cls.image
+        def image(self, k, offset, size):
+            got.add((str(path(self, k)), int(offset), int(size)))
+            return real(self, k, offset, size)
+        cls.image = image
+    log(v2_frames.ShardStore, lambda s, k: Path(s.folder) / f"shard-{k:04d}.tar")
+    log(loader.FrameStore, lambda s, k: s.paths.chunk_tar(k))
+    real = imagetext_loader.ImageTextRecords.image
+    def text(self, i):
+        got.add((str(Path(self.reader.root) / self.tar_names[self.tar_code[i]]), int(self.offset[i]), int(self.size[i])))
+        return real(self, i)
+    imagetext_loader.ImageTextRecords.image = text
+    T.main([*argv, "--steps", "2", "--workers", "0"])
+json.dump(sorted(got), open(out, "w"))
+''' % (str(HERE), str(HERE / "modal"))
+    try:
+        (tmp / "go.py").write_text(code)
+        env = {**ENV, "PYTHONPATH": os.pathsep.join(filter(None, [str(smoke_data.V2_DATA), ENV.get("PYTHONPATH")])), "OPI_V2_ALLOW_NO_FAST": "1",
+               "OPI_V2_LABELS": "off", "OPI_V2_RESEARCH_UNFILTERED": "1", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
+               "OPI_V2_MIX_CACHE": str(tmp / "cache"), **NO_FILTERS}           # as on the GPU machine: building the mix reads pictures too
+        smoke_data.make_v2_root(DATA)
+        got = {}
+        for what in ("list", "run"):
+            p = subprocess.run([sys.executable, str(tmp / "go.py"), what, str(tmp / f"{what}.json"), *argv], cwd=V.REPO, env=env,
+                               capture_output=True, text=True)
+            assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+            got[what] = {(os.path.realpath(f), a, n) for f, a, n in json.load(open(tmp / f"{what}.json"))}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    lost = got["run"] - got["list"]
+    assert got["run"] and not lost, (len(lost), sorted(lost)[:5])
+    return dict(listed=len(got["list"]), read=len(got["run"]))
+
+
+def test_video_motion_weight():
+    """--video-motion-weight: off by default and then the same loss bit for bit; on, the weights are 1 + m x min(change over the
+    sample's mean, 4) scaled to mean 1 over the patches that count, a still sample keeps 1 everywhere, only video_sum (the
+    training loss) changes and not its count, the logged sums or the action terms."""
+    import train as T
+    parse = lambda *x: T.parse_args(["--stage", "2b", "--recipe", "v2", *x])
+    assert parse().video_motion_weight == 0 and V.video_settings(parse())["motion"] == 0
+    assert V.video_settings(parse("--video-motion-weight", "1.5"))["motion"] == 1.5
+    _refused(lambda: parse("--video-motion-weight", "-1"), "0 or more")
+    m, r_mid, r_end = _video_model_and_rows()
+    p = prompter()
+    b = W.collate([W.v2_example(p, x, S_ALL, None) for x in (r_mid, r_end, r_mid)])
+    b["latents"] = b["latents"].clone()
+    b["latents"][2, 1:] = b["latents"][2, :1]                    # nothing moves in the third
+    off, _ = _video_terms(m, b)
+    with torch.no_grad():
+        vd = m.video_draws(b, torch.Generator().manual_seed(3))
+        assert m.motion_weight(b, vd) is None
+        m.video.motion = 1.5
+        w, on = m.motion_weight(b, vd), m.video_token_weight(vd)
+        z = m.video.normalise(b["latents"])
+        d = V.patchify(z[:, 1:] - z[:, :1]).abs().mean(-1)
+        d = d / ((d * on).sum(1) / on.sum(1)).clamp(min=1e-6)[:, None]
+        want = 1 + 1.5 * d.clamp(max=4)
+        want = want / ((want * on).sum(1) / on.sum(1))[:, None]
+        assert torch.allclose(w, want, atol=1e-5) and torch.allclose((w * on).sum(1), on.sum(1), rtol=1e-5)
+        assert torch.equal(w[2], torch.ones_like(w[2])) and float(w[0].max()) > 1 > float(w[0].min()) and float(w[0].max() / w[0].min()) <= 7.001
+        h = torch.randn(3, V.N_PER_FRAME * (1 + len(V.VIDEO_OFFSETS)), m.expert.width, generator=torch.Generator().manual_seed(4))
+        tau = torch.tensor([0.3, 0.6, 0.9])
+        plain, got = m.video_loss(dict(video_h=h), vd, tau), m.video_loss(dict(video_h=h), vd, tau, motion=w)
+        err = ((got["video_pred"] - V.patchify(vd["noise"] - vd["x"])) ** 2).mean(-1) * on
+        assert abs(float(got["video_sum"] - (err * w).sum())) < 1e-2 and float(got["video_sum"]) != float(plain["video_sum"])
+    new, _ = _video_terms(m, b)
+    m.video.motion = 0.0
+    assert float(new["video_sum"]) != float(off["video_sum"]) and new["video_n"] == off["video_n"]
+    for k in ("video_bin_sum", "video_bin_n", "flow_sum"):
+        assert torch.equal(new[k], off[k]), k
+    return dict(largest=round(float(w.max()), 3), sum_ratio=round(float(new["video_sum"] / off["video_sum"]), 4))
+
+
+def test_reason_split():
+    """--reason-split: the default and an older checkpoint's settings give 50/25/25; other shares reach the draws; bad ones are
+    refused, and so is a resume that changes them."""
+    import train as T
+    parse = lambda *x: T.parse_args(["--stage", "2b", "--recipe", "v2", *x])
+    assert parse().reason_split == W.REASON_SPLIT == (0.5, 0.25, 0.25) == S_ALL["reason_split"]
+    a = parse("--reason-split", "0.65", "0.30", "0.05")
+    s = W.settings_from_args(a)
+    assert s["reason_split"] == (0.65, 0.3, 0.05)
+    src, p = source(), prompter()
+    raw = dict(src.get(0), reason=W.reason_at(W.index_reasoning(W.synthetic_reasoning(src.f))[int(src.f.ep[0])], 0))
+    mode = lambda s, d: W.v2_example(p, raw, s, np.random.default_rng((1, d)))["reason_mode"]
+    modes = [mode(s, d) for d in range(2000)]
+    share = {k: modes.count(k) / 2000 for k in ("full", "subtask", "none")}
+    assert abs(share["full"] - 0.65) < 0.04 and abs(share["subtask"] - 0.3) < 0.04 and 0.03 < share["none"] < 0.07, share
+    old = {k: v for k, v in S_ALL.items() if k != "reason_split"}
+    assert [mode(old, d) for d in range(50)] == [mode(S_ALL, d) for d in range(50)]
+    for bad in (("0.5", "0.25", "0.2"), ("1.2", "-0.1", "-0.1")):
+        _refused(lambda: parse("--reason-split", *bad), "add up to 1")
+    was = {k: v for k, v in vars(parse()).items() if k != "reason_split"}
+    T.check_resume_args(parse(), was)
+    _refused(lambda: T.check_resume_args(a, was), "reason_split=(0.5, 0.25, 0.25)")
+    return share
+
+
 def test_fixed_val_run():
     """train.py with the fixed frames: measured at step 0 and at the end with the numbers of every set; a stopped run finds the
     same frames and gives the same numbers; the checkpoint holds the hash, and another index is refused on the resume."""
@@ -3796,6 +3947,9 @@ def test_fixed_val_run():
     rows = lambda r: {x["step"]: x["val_detail"] for x in map(json.loads, open(OUT / "run-page" / "runs" / r / "metrics.jsonl")) if "val_detail" in x}
     a, b = rows(ids[0]), rows(ids[1])
     assert [s_ for s_ in a if "fixed" in a[s_]] == [0, 4] and a[0]["fixed"] == b[0]["fixed"] and a[4]["fixed"] == b[4]["fixed"], (a, b)
+    # the first log line after step 0's validation counts the steps alone: not the fixed frames' encoding, nor its time
+    first = next(x for x in map(json.loads, open(OUT / "run-page" / "runs" / ids[0] / "metrics.jsonl")) if x["step"] == 1 and "step_s" in x)
+    assert 0 < first["video_encoded_frames"] <= 4 * 3 and first["step_s"] < a[0]["robot_seconds"], (first, a[0])
     f = a[4]["fixed"]
     assert set(f["source"]) == {"bridge", "droid", "fractal", "so100_v1"} and all(x["samples"] == 4 and x["chunk_rel"] > 0 for x in f["source"].values()), f
     assert f["domain"]["real"]["value_real_n"] == 8 and "value" in f["domain"]["real"] and set(f["robot"]) >= {"widowx", "franka"}, f
@@ -5721,7 +5875,7 @@ def test_marker_rows():
 def test_marker_rows_run():
     """train.py --smoke --lm qwen3-4b: a stage 2a trains the markers' rows, a 2b takes them from it, and a
     stop and resume gives the same losses, rows and rows' EMA, on 1 process and on 2 (FSDP2). A 2a
-    checkpoint without them starts the 2b with fresh rows."""
+    checkpoint without them is refused by run v2."""
     page = OUT / "run-page"
 
     def go(rid, *args, clean=True):
@@ -5756,9 +5910,9 @@ def test_marker_rows_run():
         res[f"moved_{gpus}"] = [round(float(v), 6) for v in moved]
     del a["model"][key]
     torch.save(a, OUT / "marks-2a" / "old.pt")
-    go("marks-old", *base[:-1], OUT / "marks-2a" / "old.pt", "--stop-at", "1")
-    ck = torch.load(OUT / "marks-old" / "ckpt" / "latest.pt", weights_only=False)["model"]
-    assert V.marker_collisions(_rows_of(ck), list(V.LMS["qwen3-4b"]["own_rows"].values())) == {}
+    p = subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", "--lm", "qwen3-4b", "--run-id", "marks-old", *map(str, base[:-1]),
+                        str(OUT / "marks-2a" / "old.pt")], cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert p.returncode and f"has no {key}" in p.stderr, p.stderr[-2000:]
     return res
 
 
@@ -5781,10 +5935,11 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_mismatched_everywhere, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
-         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
+         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
-         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
+         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
+         test_video_motion_weight, test_reason_split,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
 

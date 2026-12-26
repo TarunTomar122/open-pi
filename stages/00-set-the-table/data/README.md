@@ -138,7 +138,7 @@ The run of 24 December labelled 2,900 of the 2,915 chains (559 Hydra, 1,000 FMB,
 
 In training, Hydra, FMB and the two MolmoAct sets share 7.7% of the reasoning draws, about in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
 
-If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training.
+If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training. `reason_more.py export` writes `mismatched.json` beside each cleaned table: the episodes whose video does not show their instruction (episode and instruction only). The cleaned table has no rows of them, and the loader needs the list to leave them out.
 
 ## Choices that differ from docs/data.md
 

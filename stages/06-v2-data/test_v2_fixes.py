@@ -1349,6 +1349,13 @@ def test_mismatched():
     assert _reason_ends().mismatched(p) == {}                        # an older file without the flag
     pq.write_table(pa.Table.from_pylist([dict(r, instruction_matches_video={0: True, 1: False, 2: None}[r["episode_index"]]) for r in rows]), p)
     assert _reason_ends().mismatched(p) == {1: TEXT}
+    # a cleaned table and mismatched.json beside it; an episode with rows in the table goes by its rows
+    beside = p.with_name("mismatched.json")
+    beside.write_text(json.dumps({"7": "wave", "0": TEXT}))
+    assert _reason_ends().mismatched(p) == {1: TEXT, 7: "wave"}
+    pq.write_table(pa.Table.from_pylist([r for r in rows if r["episode_index"] != 1]), p)
+    beside.write_text(json.dumps({"1": TEXT}))
+    assert _reason_ends().mismatched(p) == {1: TEXT}
 
 
 def test_soar_domain():

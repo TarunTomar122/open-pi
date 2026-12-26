@@ -384,15 +384,24 @@ def matching(rows: list[dict], count: collections.Counter | None = None) -> list
     return out
 
 
+MISMATCHED = "mismatched.json"       # beside a cleaned reasoning.parquet: {episode: instruction} of the episodes it has no rows of
+
+
 def mismatched(path) -> dict[int, str]:
     """{episode: its instruction} of the episodes `matching` leaves out, for the loaders: their plain action, video and value
-    samples go too (v2_frames.build_mix)."""
+    samples go too (v2_frames.build_mix). A cleaned table (reason_more.py export) has no rows of them, so they are also read
+    from the MISMATCHED file beside it; an episode that has rows in the table goes by its rows."""
+    import json
+    from pathlib import Path
     import pyarrow.parquet as pq
-    t = pq.ParquetFile(path)
-    if "instruction_matches_video" not in t.schema_arrow.names:
-        return {}
-    rows = t.read(columns=["episode_index", "instruction", "instruction_matches_video"]).to_pylist()
-    return {int(r["episode_index"]): r["instruction"] or "" for r in rows if r["instruction_matches_video"] is False}
+    t, beside = pq.ParquetFile(path), Path(path).with_name(MISMATCHED)
+    flag = [c for c in ("instruction_matches_video",) if c in t.schema_arrow.names]
+    rows = t.read(columns=["episode_index", "instruction", *flag]).to_pylist() if flag or beside.exists() else []
+    out = {int(r["episode_index"]): r["instruction"] or "" for r in rows if flag and r[flag[0]] is False}
+    if beside.exists():
+        have = {int(r["episode_index"]) for r in rows}
+        out.update({int(e): text or "" for e, text in json.loads(beside.read_text()).items() if int(e) not in have})
+    return out
 
 
 def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:

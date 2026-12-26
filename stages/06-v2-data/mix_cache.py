@@ -62,8 +62,9 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     labels = Path(os.environ.get("OPI_V2_REASON_DIR") or data / "derived" / "reason-v2")
     bridge = getattr(args, "reasoning_parquet", None)
     for p in [*sorted(labels.glob("*/label-off/reasoning.parquet")), *([Path(bridge)] if bridge and Path(bridge).exists() else [])]:
-        with open(p, "rb") as f:
-            add("labels", p.parent.parent.name, hashlib.file_digest(f, "sha256").hexdigest())
+        for q in (p, p.with_name("mismatched.json")):          # reason_ends.MISMATCHED: the episodes a cleaned table has no rows of
+            if q.exists():
+                add("labels", p.parent.parent.name, q.name, hashlib.sha256(q.read_bytes()).hexdigest())
     for f in extra:
         if f and Path(f).exists():
             s = Path(f).stat()
