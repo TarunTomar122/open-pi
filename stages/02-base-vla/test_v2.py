@@ -5910,6 +5910,8 @@ def test_marker_rows_run():
         res[f"moved_{gpus}"] = [round(float(v), 6) for v in moved]
     del a["model"][key]
     torch.save(a, OUT / "marks-2a" / "old.pt")
+    for d in (OUT / "marks-old", page / "runs" / "marks-old"):      # a run left there would be resumed, and --init not read
+        shutil.rmtree(d, ignore_errors=True)
     p = subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", "--lm", "qwen3-4b", "--run-id", "marks-old", *map(str, base[:-1]),
                         str(OUT / "marks-2a" / "old.pt")], cwd=V.REPO, env=ENV, capture_output=True, text=True)
     assert p.returncode and f"has no {key}" in p.stderr, p.stderr[-2000:]
