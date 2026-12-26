@@ -1329,6 +1329,120 @@ def test_stage5_wrong_instruction():
     return dict(negatives=len(negs), q_fail=[round(float(x), 3) for x in q], value_n=o["value_n"])
 
 
+def test_demo_wrong_text_rate():
+    """--demo-wrong-text-rate 0.03 beside --wrong-instruction 0.15: demonstrations are swapped on 3% of their draws, all of them among
+    the 15% of before with the same text, and every other sequence is the same; paired and value-only samples and practice runs stay at
+    15%, with weight 1. On the launch mix and the cool-down's, through Trainer.balance_step, each part of the value weight (swapped and
+    true demonstrations, the paired domains' failures) is what it was, and the policy gets about 14% more draws. The weights
+    reach robot_loss with the outcome balance on or off; DrawCosts sees the same swaps; off, a batch has no new key."""
+    import train as T
+    sys.path.insert(0, str(HERE.parent / "06-v2-data"))
+    from types import SimpleNamespace
+    from sources import SOURCES
+    from v2_frames import COOLDOWN_MIX, DEFAULT_MIX
+    S = dict(S5, demo_wrong_text_rate=0.03)
+    # settings: off by default, through train.py's flags, and refused where it cannot work
+    parse = lambda *x: T.parse_args(["--stage", "2b", "--recipe", "v2", *x])
+    assert parse().demo_wrong_text_rate == -1 == T.v2_settings(parse())["demo_wrong_text_rate"] == S_ALL["demo_wrong_text_rate"]
+    assert T.v2_settings(parse("--demo-wrong-text-rate", "0.03"))["demo_wrong_text_rate"] == 0.03
+    for bad in (("--demo-wrong-text-rate", "3"), ("--demo-wrong-text-rate", "0"), ("--demo-wrong-text-rate", "0.03", "--wrong-instruction", "0")):
+        try:
+            with __import__("contextlib").redirect_stderr(__import__("io").StringIO()):
+                parse(*bad)
+        except SystemExit:
+            continue
+        raise AssertionError(f"{bad} was let through")
+    demo = dict(success=True, bc=True, domain="real")
+    q, wrong, true = W.wrong_text_rate(demo, S)
+    assert q == 0.03 and abs(wrong - 5) < 1e-9 and abs(q * wrong - 0.15) < 1e-9 and abs((1 - q) * true - 0.85) < 1e-9
+    for v in (None, dict(demo, domain="soar_paired"), dict(demo, value_only=True), dict(demo, success=False), dict(demo, bc=False), dict(demo, domain="sim")):
+        assert W.wrong_text_rate(v, S) == (0.15, 1.0, 1.0), v
+    assert W.wrong_text_rate(demo, S5) == (0.15, 1.0, 1.0)
+
+    class Paired:
+        """The same samples as rollouts of a paired, value-only source."""
+
+        def __init__(self, src):
+            self.src = src
+
+        def __len__(self):
+            return len(self.src)
+
+        def get(self, i, draw=None):
+            r = self.src.get(i, draw)
+            return dict(r, value=dict(r["value"], domain="soar_paired", value_only=True))
+
+        def other_instruction(self, i, draw=0):
+            return self.src.other_instruction(i, draw)
+    p, src = prompter(), source()
+    keys = [(int(i), n) for n, i in enumerate(np.random.default_rng(0).integers(len(src), size=1500))]
+    old, new = (W.V2Samples(src, p, s, seed=0) for s in (S5, S))
+    old, new = [old[k] for k in keys], [new[k] for k in keys]
+    was, now = (np.array([x["v_neg"] for x in xs]) for xs in (old, new))
+    assert abs(was.mean() - 0.15) < 0.03 and abs(now.mean() - 0.03) < 0.013 and not (now & ~was).any(), (was.mean(), now.mean())
+    assert all(a["ids"] == b["ids"] for a, b, x, y in zip(old, new, was, now) if x == y)
+    w = np.array([x["v_weight"] for x in new])
+    assert np.allclose(w[now], 5) and np.allclose(w[~now], 0.85 / 0.97) and not any("v_weight" in x for x in old)
+    pair = [W.V2Samples(Paired(src), p, S, seed=0)[k] for k in keys[:400]]
+    assert [x["v_neg"] for x in pair] == was[:400].tolist() and all(x["v_weight"] == 1 for x in pair)
+    assert "v_weight" not in W.V2Samples(src, p, S, seed=0, train=False)[3]
+    assert W.DrawCosts(src, S, seed=0, n_image=p.n_image)._draw(61, 5).random() == np.random.default_rng((0, 61, 5)).random()
+    cost = W.DrawCosts(src, S, seed=0, n_image=p.n_image)
+    with __import__("unittest").mock.patch.object(W.DrawCosts, "FAST", 0.0):
+        bare = cost.both(keys)[1]
+    assert ((cost.both(keys)[1] - bare == 0) == now).all()
+
+    def run(mix, rate, steps=1000):
+        """Shares of the draws and of the value weight of each part of the mix, from step 200 on."""
+        s = dict(S5, demo_wrong_text_rate=rate)
+        pr = {n: v for n, v in mix.items() if v > 0 and SOURCES[n].role in ("bc", "value")}
+        names, pr = list(pr), np.array(list(pr.values())) / sum(pr.values())
+        tr = W.Trainer(SimpleNamespace(v2=SimpleNamespace(value=torch.nn.Linear(1, 1), quality=None)), s)
+        g, draws, weight, top = np.random.default_rng(2), {}, {}, 0.0
+        for step in range(steps):
+            batches, kinds = [], []
+            for _ in range(8):
+                rows = []
+                for j, u, x, d in zip(g.choice(len(names), 32, p=pr), *g.random((3, 32))):
+                    value = SOURCES[names[j]].role == "value"
+                    v = dict(success=bool(not value or u < 0.5), bc=not value, value_only=value, domain=SOURCES[names[j]].domain)
+                    r, wrong, true = W.wrong_text_rate(v, s)
+                    neg = bool(x < r)
+                    part = "paired" if v["domain"] != "real" else "demo"
+                    rows.append((part + (" swapped" if neg else " true" if v["success"] else " failed"), v, neg, wrong if neg else true, neg or value or d > 0.1))
+                b = dict(v_has=torch.tensor([r[4] for r in rows]), v_neg=torch.tensor([r[2] for r in rows]), v_domain=[r[1]["domain"] for r in rows],
+                         v_success=torch.tensor([r[1]["success"] and not r[2] for r in rows]), v_orig_success=torch.tensor([r[1]["success"] for r in rows]))
+                batches.append(b if rate < 0 else dict(b, v_weight=torch.tensor([r[3] for r in rows])))
+                kinds.append([r[0] for r in rows])
+            tr.balance_step(batches)
+            ws = [tr.balance.weights(b["v_domain"], b["v_orig_success"].tolist(), W.value_shares(b), tr.balance_scale) for b in batches]
+            assert abs(sum(map(np.sum, ws)) / sum(int(b["v_has"].sum()) for b in batches) - 1) < 1e-4
+            for k, x in zip(sum(kinds, []), np.concatenate(ws)) if step >= 200 else ():
+                draws[k], weight[k], top = draws.get(k, 0) + 1, weight.get(k, 0.0) + float(x), max(top, float(x))
+        n, m = sum(draws.values()), sum(weight.values())
+        return {k: x / n for k, x in draws.items()}, {k: x / m for k, x in weight.items()}, top
+    res = {}
+    for phase, mix in (("main", DEFAULT_MIX), ("cooldown", COOLDOWN_MIX)):
+        (d0, w0, t0), (d1, w1, t1) = run(mix, -1.0), run(mix, 0.03)
+        rate = lambda d, k: d[f"{k} swapped"] / sum(x for n, x in d.items() if n.startswith(k))
+        assert abs(rate(d0, "demo") - 0.15) < 0.005 and abs(rate(d1, "demo") - 0.03) < 0.003, (d0, d1)
+        assert abs(rate(d0, "paired") - 0.15) < 0.01 and abs(rate(d1, "paired") - 0.15) < 0.01, (d0, d1)
+        assert 1.12 < d1["demo true"] / d0["demo true"] < 1.16, (d0, d1)
+        assert all(abs(w1[k] / w0[k] - 1) < 0.06 for k in w0), (phase, w0, w1)
+        res[phase] = dict(more_policy_draws=round(d1["demo true"] / d0["demo true"], 3), swapped_weight=[round(w0["demo swapped"], 4), round(w1["demo swapped"], 4)],
+                          true_weight=[round(w0["demo true"], 4), round(w1["demo true"], 4)], largest_weight=[round(t0, 2), round(t1, 2)])
+    # through robot_loss: each sample's own loss times its weight, at mean 1, whether the outcomes are balanced or not
+    pick = [x for x, n in zip(new, now) if n and x["v_has"]][:2] + [x for x, n in zip(new, now) if not n and x["v_has"]][:4]
+    for s in (dict(S, action_negatives=0.0), dict(S, action_negatives=0.0, value_fail_share=0.0, value_sim_fail_share=0.0)):
+        m = wake(build(s))
+        b = dict(W.collate(pick), rows={})
+        o = W.Trainer(m, s, quality_start=1000).robot_loss(b, torch.Generator().manual_seed(1), step=0)
+        ws = b["v_weight"] * len(pick) / b["v_weight"].sum()
+        assert abs(float((b["rows"]["value"][0].cpu() * ws).sum()) / float(o["value_sum"].detach()) - 1) < 1e-4 and abs(o["value_n"] - len(pick)) < 1e-3
+        assert float(ws.max() / ws.min()) > 5
+    return dict(swapped=[round(float(was.mean()), 4), round(float(now.mean()), 4)], **res)
+
+
 def test_quality_stays_off():
     """--recipe v2 never switches the quality token on by itself: at every step of the launch run every sample sees q = 0,
     however large its advantage, and a failure trains the value expert only; the policy server's default is q = 0. A start
@@ -2165,7 +2279,7 @@ def test_resume_changes_refused():
                     ("--return-norm", "fixed"), ("--decay-frac", 0.3), ("--weight-decay", 0.05), ("--value-memory", 1), ("--history-tokens", 8),
                     ("--history-dropout", 0.5), ("--reason-weight", 0.5), ("--pad-mask", 0), ("--video-weight", 0.5), ("--eval-ema", 0.99),
                     ("--clip-mode", "joint" if was["clip_mode"] != "joint" else "split"), ("--text-max-len", was["text_max_len"] + 64),
-                    ("--vit-action-loss-weight", 0.5)):
+                    ("--vit-action-loss-weight", 0.5), ("--demo-wrong-text-rate", 0.03)):
         try:
             T.check_resume_args(parse(flag, v), was)
             raise AssertionError(f"{flag} was let through")
@@ -2188,6 +2302,13 @@ def test_resume_changes_refused():
         except SystemExit as e:
             assert what in str(e), (what, e)
     T.check_resume_args(parse("--weight-decay", 0, "--state-clip", 1, "--action-clip", 1), old)
+    before = {k: v for k, v in was.items() if k != "demo_wrong_text_rate"}         # a checkpoint without the setting: it was off
+    T.check_resume_args(parse(), before)
+    try:
+        T.check_resume_args(parse("--demo-wrong-text-rate", 0.03), before)
+        raise AssertionError("another share of swapped demonstrations was let through")
+    except SystemExit as e:
+        assert "demo_wrong_text_rate=-1, not 0.03" in str(e), e
     assert was["value_memory"] == 0
     before = {k: v for k, v in was.items() if k != "value_memory"}                 # a checkpoint of before 26 Dec: V read the memory
     T.check_resume_args(parse("--value-memory", 1), before)
@@ -8135,7 +8256,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_real_without_failures, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
-         test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,
+         test_demo_wrong_text_rate, test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,
          test_value_memory, test_draw_costs_settings, test_armnetbench_by_hand, test_paired_outcomes, test_bridge_negatives, test_serve_mismatch,
          test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour, test_v1_keeps_its_gripper_points,

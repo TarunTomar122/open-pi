@@ -17,6 +17,8 @@
 
   clean      a paired store and a robot store whose texts, lengths and wrist views say nothing: no flag, through the loader's
              own build_mix, without one picture read
+  demo_rate  the same stores with --demo-wrong-text-rate 0.03: the demonstrations are swapped five times less often than the paired
+             rollouts, and no flag, as each draw counts by its weight in the value loss; without the weights the store alone tells
   planted    a text only failures have, wins with a wrist view, short wins, and negatives as they were drawn before 26 December
              (each text equally often, in lower case): each one flagged in its own column, the others not
   two_arm_wrists   a two-arm robot's wrist pictures, old layout and new, are two views without being read
@@ -63,8 +65,8 @@ def stores(root: Path, text=lambda ok, k: TASKS[k // 2 % 4], rows=lambda ok, k: 
     (d / "wrist" / "shard-0000.tar").unlink()
 
 
-def run(**kw):
-    """{(question, where): {feature: AUROC}} and the flags of a probe on such stores."""
+def run(flags=(), **kw):
+    """{(question, where): {feature: AUROC}} and the flags of a probe on such stores; flags: more of train.py's."""
     import shortcut_probe as P
     import test_v2_fixes as TF
     import train as T
@@ -73,7 +75,7 @@ def run(**kw):
     tmp = tempfile.TemporaryDirectory(prefix="opi-probe-")
     root = Path(tmp.name)
     stores(root, **kw)
-    settings = T.v2_settings(T.parse_args(["--stage", "2b", "--recipe", "v2", "--wrist", "1"]))
+    settings = T.v2_settings(T.parse_args(["--stage", "2b", "--recipe", "v2", "--wrist", "1", *flags]))
     P.no_pictures()
     with TF.clean_env(OPI_V2_IDLE="0"), redirect_stdout(io.StringIO()):
         mix = F.build_mix("train", SimpleNamespace(data_root=str(root), wrist=1), root=root, bridge=False, weights=dict(soar=0.5, droid=0.5))
@@ -87,6 +89,30 @@ def test_clean():
     got, bad = run()
     assert set(got) == {("win or failure", "soar_paired"), *(("negative or true", x) for x in ("soar", "droid", "all, as the mix draws them"))}, got
     assert not bad, (bad, got)
+
+
+def test_demo_rate():
+    import shortcut_probe as P
+    both = "negative or true", "all, as the mix draws them"
+    seen, judge = {}, P.judge
+
+    def keep(rows, y, group):
+        seen[len(seen)] = rows
+        return judge(rows, y, group)
+    # every soar text ends in a word that no droid text has, so a text tells the store
+    kw = dict(flags=("--demo-wrong-text-rate", "0.03"), text=lambda ok, k: TASKS[k // 2 % 4].rstrip(".") + " now")
+    P.judge = keep
+    try:
+        got, bad = run(**kw)
+        rows = seen[len(seen) - 1]
+        P.judge = lambda rows, y, group: judge([dict(r, weight=1.0) for r in rows], y, group)
+        plain, flagged = run(**kw)
+    finally:
+        P.judge = judge
+    share = {d: np.mean([r["neg"] for r in rows if r["domain"] == d]) for d in ("soar_paired", "real")}
+    assert not bad and abs(share["soar_paired"] - 0.5) < 0.05 and abs(share["real"] - 0.1) < 0.03, (bad, got, share)
+    assert plain[both]["text"] > 0.6 and any("all, as the mix" in x for x in flagged), plain
+    print(f"all draws, text: {got[both]['text']:.3f} weighted, {plain[both]['text']:.3f} not; swapped {share}")
 
 
 def test_planted():
@@ -131,7 +157,7 @@ def test_two_arm_wrists():
 
 
 if __name__ == "__main__":
-    for f in (test_clean, test_planted, test_two_arm_wrists):
+    for f in (test_clean, test_demo_rate, test_planted, test_two_arm_wrists):
         t = time.time()
         f()
         print(f"PASS  {f.__name__}  ({time.time() - t:.1f} s)", flush=True)

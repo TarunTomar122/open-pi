@@ -137,7 +137,8 @@ def upgrade_settings(a: dict) -> dict:
 # Stage 5's guards against shortcuts (V2.md, section 5b). A missing key means v2's earlier
 # behaviour, so older checkpoints and runs without the flags train exactly as before.
 STAGE5_OLD = dict(value_fail_share=0.0, value_sim_fail_share=0.0, wrong_instruction=0.0, return_norm="fixed",
-                  return_alpha=0.4, return_fail=0.4, adv_key="source", fail_policy="bc", fail_q_max=0.2, value_memory=1)
+                  return_alpha=0.4, return_fail=0.4, adv_key="source", fail_policy="bc", fail_q_max=0.2, value_memory=1,
+                  demo_wrong_text_rate=-1.0)          # -1: as wrong_instruction
 STAGE5_V2 = dict(value_fail_share=0.4, value_sim_fail_share=0.5, wrong_instruction=0.15, return_norm="per_key",
                  return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="none", fail_q_max=0.2, value_memory=0)
 
@@ -156,6 +157,9 @@ def stage5_settings(a: dict) -> dict:
     for k in ("value_fail_share", "value_sim_fail_share"):
         if not 0.0 <= out[k] < 1.0:
             raise ValueError(f"{k} must be in [0, 1)")
+    q = out["demo_wrong_text_rate"]
+    if q != -1 and not (0.0 < q < 1.0 and out["wrong_instruction"] > 0):
+        raise ValueError(f"demo_wrong_text_rate {q:g}: -1 (as wrong_instruction), or in (0, 1) with wrong_instruction above 0")
     return out
 
 
@@ -458,13 +462,13 @@ class OutcomeBalance:
         for d in self.target:
             m = [dm == d and g for dm, g in zip(domains, genuine)]
             n = float(sum(m))
-            f = float(sum(1 for x, s in zip(m, success) if x and not s))
+            f = float(sum(x for x, s in zip(m, success) if x and not s))
             c = self.counts[d]
             c[0], c[1] = self.decay * c[0] + f, self.decay * c[1] + n
 
     def weights(self, domains, success, has, scale=None):
         """Per sample: the weight of its outcome in its domain (1 where no target or no value data), times
-        `scale`; without it, over the mean of these samples."""
+        `scale`; without it, over the mean of these samples. has: value_shares' numbers, or whether each has value data."""
         w = np.ones(len(domains), np.float32)
         for i, (d, s, h) in enumerate(zip(domains, success, has)):
             t = self.target.get(d, 0.0)
@@ -482,6 +486,7 @@ class OutcomeBalance:
             else:
                 w[i] = 1.0 if s else t * (1 - p) / ((1 - t) * p)
         hm = np.asarray(has, bool)
+        w = w * np.asarray(has, np.float32)
         if hm.any():
             w[hm] = w[hm] / w[hm].mean() if scale is None else w[hm] * scale
         w[~hm] = 0.0
@@ -493,6 +498,13 @@ class OutcomeBalance:
     def load_state_dict(self, d):
         for k, v in (d or {}).get("counts", {}).items():
             self.counts[k] = list(v)
+
+
+def value_shares(b) -> list:
+    """Per sample of a batch (on the CPU), what it counts for in the value loss before OutcomeBalance: whether it has value data
+    or, with --demo-wrong-text-rate, that times its weight (wrong_text_rate)."""
+    has = b["v_has"].tolist()
+    return [h * w for h, w in zip(has, b["v_weight"].tolist())] if "v_weight" in b else has
 
 
 class ValueEma(nn.Module):
@@ -589,6 +601,17 @@ def policy_role(v, s) -> tuple[bool, bool]:
     if mode == "low_q" and s.get("quality"):
         return True, True
     return False, False
+
+
+def wrong_text_rate(v, s) -> tuple[float, float, float]:
+    """(chance that a sample with the value dict v gets a wrong instruction, the value weight of one that does, of one that does
+    not). With demo_wrong_text_rate q set, an ordinary robot demonstration (a success of a source that trains the policy, outside
+    the paired domains and the practice runs) is swapped at q and not at wrong_instruction p. The weights p / q and
+    (1 - p) / (1 - q) undo that in the value loss: in expectation each demonstration teaches V and Q what it does at p."""
+    p, q = float(s.get("wrong_instruction", 0.0)), float(s.get("demo_wrong_text_rate", -1.0))
+    if q <= 0 or v is None or v.get("value_only") or not is_demonstration(dict(value=v)) or value_domain(v) != "real":
+        return p, 1.0, 1.0
+    return q, p / q, (1 - p) / (1 - q)
 
 
 def wrong_instruction(raw: dict, other: str) -> dict:
@@ -913,6 +936,8 @@ def collate(samples):
     out["v_neg"] = torch.tensor([bool(s.get("v_neg", False)) for s in samples])
     out["v_fail_q"] = torch.tensor([bool(s.get("v_fail_q", False)) for s in samples])
     out["v_orig_success"] = torch.tensor([bool(s.get("v_orig_success", s["v_success"])) for s in samples])
+    if any("v_weight" in s for s in samples):  # --demo-wrong-text-rate (value_shares)
+        out["v_weight"] = torch.tensor([float(s.get("v_weight", 1.0)) for s in samples])
     out["v_epid"] = torch.tensor([s["v_ep"] for s in samples], dtype=torch.long)
     if all("home" in s for s in samples):      # --sort-buckets: where each sample would lie without it (batches.SortBuckets)
         out["home_pool"], out["home_at"] = (torch.tensor([s["home"][k] for s in samples], dtype=torch.long) for k in (0, 1))
@@ -1039,11 +1064,13 @@ class V2Samples(Dataset):
         i, draw = (int(key[0]), int(key[1])) if isinstance(key, tuple) else (int(key), None)
         asked = i
         i, raw = read_sample(self.src, i, draw if self.train else None, self.seed)
-        p_wrong = float(self.s.get("wrong_instruction", 0.0))
+        (p_wrong, w_wrong, w_true), weight = wrong_text_rate(raw.get("value"), self.s), 1.0
         if self.train and p_wrong > 0 and raw.get("value") is not None and hasattr(self.src, "other_instruction"):
             # its own random stream, so every other draw stays as it was without negatives
             g = np.random.default_rng((self.seed, 61, i if draw is None else draw))
+            weight = w_true
             if g.random() < p_wrong:
+                weight = w_wrong           # by the draw, also where the source has no other instruction
                 other = self.src.other_instruction(i, int(g.integers(1 << 31)))
                 if other:
                     raw = wrong_instruction(raw, other)
@@ -1074,6 +1101,8 @@ class V2Samples(Dataset):
             # seed of its edits, from its own stream as well
             g = np.random.default_rng((self.seed, 73, i if draw is None else draw))
             ex.update(neg_pick=bool(g.random() < p_neg and ex["v_has"] and not ex["v_neg"]), neg_seed=int(g.integers(1 << 62)))
+        if self.train and self.s.get("demo_wrong_text_rate", -1.0) > 0:
+            ex["v_weight"] = weight
         if i != asked:
             ex["substituted"] = True
         if isinstance(key, tuple) and len(key) == 4:
@@ -1304,7 +1333,8 @@ class DrawCosts:
     def measure(self, i, draw):
         s, o = self.s, self.src.outline(i, draw)
         v, reason, video = o["value"], o["reason"], o["video"]
-        wrong = v is not None and s.get("wrong_instruction", 0.0) > 0 and self._draw(61, draw).random() < s["wrong_instruction"]
+        p_wrong = wrong_text_rate(v, s)[0]
+        wrong = v is not None and p_wrong > 0 and self._draw(61, draw).random() < p_wrong
         policy = not wrong and policy_role(v, s)[0]
         if not policy:
             reason, video = None, video and not wrong and s.get("fail_policy") != "none"
@@ -1453,7 +1483,7 @@ class BridgeV2Source:
         return dict(past_valid=[j - int(round(sec * self.fps)) >= 0 for sec in PAST_SECONDS], n_wrist=0, frames=frames,
                     video=bool(frames) and (all(valid) or self.video_past_end != "drop"),
                     reason=reason_at(self.reason.get(ep), j),
-                    value=None if ep in self.unrated else dict(success=self._success(ep)))
+                    value=None if ep in self.unrated else dict(success=self._success(ep), domain="sim" if ep in self.outcomes else "real"))
 
     def image(self, row):
         f = self.f
@@ -2008,11 +2038,11 @@ class Trainer:
         """Before a step's first loss, with this rank's micro-batches of it (on the CPU): the outcome counts take in every
         micro-batch of every rank, and the weights' scale is set so that their mean over all of the step's value
         samples is 1 (the loss is divided by their number). A robot_loss without it is a step of one micro-batch."""
-        if self.ema is None or not self.balance.active():
+        if self.ema is None or not (self.balance.active() or any("v_weight" in b for b in batches)):
             return
         mine = []
         for b in batches:
-            has = b["v_has"].tolist()
+            has = value_shares(b)
             neg = b["v_neg"].tolist() if "v_neg" in b else [False] * len(has)
             mine.append((list(b.get("v_domain", [""] * len(has))), b["v_success"].tolist(),
                          b["v_orig_success"].tolist() if "v_orig_success" in b else b["v_success"].tolist(), has, neg)
@@ -2022,9 +2052,9 @@ class Trainer:
             rows = sorted(zip(*(sum((list(m[k]) for m in every), []) for k in (5, 6, 0, 1, 2, 3, 4))), key=lambda r: r[:2])
             every = [tuple([r[k] for r in rows if r[0] == p] for k in range(2, 7)) for p in sorted({r[0] for r in rows})]
         for dom, ok, _, has, neg in every:
-            self.balance.update(dom, ok, [h and not n for h, n in zip(has, neg)])
+            self.balance.update(dom, ok, [h * (not n) for h, n in zip(has, neg)])
         w = np.concatenate([self.balance.weights(dom, orig, has, scale=1.0) for dom, _, orig, has, _ in every])
-        self.balance_scale = float(sum(sum(m[3]) for m in every) / max(float(w.sum(dtype=np.float64)), 1e-9))
+        self.balance_scale = float(sum(sum(map(bool, m[3])) for m in every) / max(float(w.sum(dtype=np.float64)), 1e-9))
 
     def neg_args(self):
         return self.s.get("action_noise", NEG_STD), self.s.get("action_clip", 1.0)
@@ -2106,14 +2136,14 @@ class Trainer:
             has = c["v_has"].cpu().numpy().astype(bool)
             neg = c["v_neg"].cpu().numpy().astype(bool) if "v_neg" in b else np.zeros(Bn, bool)
             w = None
-            if self.balance.active():
+            if self.balance.active() or "v_weight" in b:
                 dom = b.get("v_domain", [""] * Bn)
                 scale = self.balance_scale
                 if scale is None:                  # no balance_step: this micro-batch (of every rank) is the step
                     self.balance_step([c])
                     scale, self.balance_scale = self.balance_scale, None
                 w = self.balance.weights(dom, c["v_orig_success"].tolist() if "v_orig_success" in b else
-                                         c["v_success"].tolist(), has.tolist(), scale)
+                                         c["v_success"].tolist(), value_shares(c), scale)
             out.update(value_loss(b, vl, ql, ev, w, pert))
             e_v = expectation(ev)
             adv = torch.stack([expectation(eq) - e_v, e_v])

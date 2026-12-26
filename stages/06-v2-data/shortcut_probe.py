@@ -70,9 +70,12 @@ def no_pictures():
 
 def draw(mix, prompter, settings, sets, n: int, wrong: float, seed: int = 0) -> list[dict]:
     """n training draws with value data out of the mix's sources number `sets`, as the mix draws them; `wrong` of them become
-    wrong-instruction negatives. One dict a draw: the text, the numbers, win, negative, domain, group (its pair or episode)."""
+    wrong-instruction negatives. One dict a draw: the text, the numbers, win, negative, domain, group (its pair or episode), weight.
+    With --demo-wrong-text-rate the demonstrations' share keeps its ratio to `wrong`, and a draw counts by its weight in the value loss."""
     import v2 as W
-    ds = W.V2Samples(mix, prompter, dict(settings, wrong_instruction=wrong, instruction_dropout=0.0), seed=seed)
+    demo = settings.get("demo_wrong_text_rate", -1.0)
+    demo = demo * wrong / settings["wrong_instruction"] if demo > 0 and wrong > 0 else -1.0
+    ds = W.V2Samples(mix, prompter, dict(settings, wrong_instruction=wrong, demo_wrong_text_rate=demo, instruction_dropout=0.0), seed=seed)
     g = np.random.default_rng((seed, *sets))
     p = np.array([mix.n[k] for k in sets], float)
     out, tried = [], 0
@@ -93,23 +96,26 @@ def draw(mix, prompter, settings, sets, n: int, wrong: float, seed: int = 0) -> 
         wrist = len(ex["wrist_images"]) if "wrist_images" in ex else int(ex["has_wrist"])       # how many views, or whether one
         out.append(dict(text=head.split("Task: ", 1)[1].rstrip("\n"), win=ex["v_orig_success"], neg=ex["v_neg"], domain=ex["v_domain"],
                         group=f"{mix.names[k].removesuffix('+reason')}/{f'pair {pair[ep]}' if ep in pair else ep}",
-                        numbers=(ex["vlen"], len(ex["past_images"]), wrist, int(np.sum(ex.get("action_valid", ex["action_mask"]))))))
+                        numbers=(ex["vlen"], len(ex["past_images"]), wrist, int(np.sum(ex.get("action_valid", ex["action_mask"])))),
+                        weight=ex.get("v_weight", 1.0)))
     return out
 
 
-def auroc(y, score) -> float:
+def auroc(y, score, w=None) -> float:
     from sklearn.metrics import roc_auc_score
-    return float(roc_auc_score(y, score))
+    return float(roc_auc_score(y, score, sample_weight=w))
 
 
-def held_out(y, x, group, make, seed: int = 0, folds: int = 5) -> float:
-    """The mean AUROC of make() on the held-out folds of the groups."""
+def held_out(y, x, group, make, seed: int = 0, folds: int = 5, w=None) -> float:
+    """The mean AUROC of make() on the held-out folds of the groups; w: what each draw counts for (None: all the same)."""
     from sklearn.model_selection import StratifiedGroupKFold
     got = []
     for a, b in StratifiedGroupKFold(folds, shuffle=True, random_state=seed).split(y, y, group):
         if len(set(y[a])) == 2 and len(set(y[b])) == 2:
-            m = make().fit(x[a], y[a])
-            got.append(auroc(y[b], m.predict_proba(x[b])[:, 1]))
+            m = make()
+            last = f"{m.steps[-1][0]}__" if hasattr(m, "steps") else ""        # a pipeline hands the weights to its last step
+            m.fit(x[a], y[a], **({} if w is None else {f"{last}sample_weight": w[a]}))
+            got.append(auroc(y[b], m.predict_proba(x[b])[:, 1], None if w is None else w[b]))
     return float(np.mean(got)) if got else float("nan")
 
 
@@ -119,14 +125,16 @@ def judge(rows: list[dict], y, group) -> dict:
     from droid_text_check import model
     y, group = np.asarray(y, int), np.unique(np.asarray(group, str), return_inverse=True)[1]
     text = np.array([r["text"] for r in rows], object)
-    out = dict(text=0.5 if len(set(text)) == 1 else held_out(y, text, group, model))
+    w = np.array([r["weight"] for r in rows], float)
+    w = None if (w == 1).all() else w
+    out = dict(text=0.5 if len(set(text)) == 1 else held_out(y, text, group, model, w=w))
     for k, name in enumerate(NUMBERS):
         x = np.array([r["numbers"][k] for r in rows], float)
         if len(set(x)) == 1:                          # the same for every draw
             out[name] = 0.5
             continue
-        a = auroc(y, x)
-        out[name] = max(a, 1 - a, held_out(y, x[:, None], group, lambda: DecisionTreeClassifier(min_samples_leaf=max(20, len(y) // 100), random_state=0)))
+        a = auroc(y, x, w)
+        out[name] = max(a, 1 - a, held_out(y, x[:, None], group, lambda: DecisionTreeClassifier(min_samples_leaf=max(20, len(y) // 100), random_state=0), w=w))
     return out
 
 

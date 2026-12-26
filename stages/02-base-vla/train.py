@@ -1156,6 +1156,9 @@ def parse_args(argv=None):
                     help="the same for simulated practice runs (0.5: as many failures as successes)")
     wg.add_argument("--wrong-instruction", type=float, default=None,
                     help="share of value samples given another instruction of their source, trained towards failure")
+    wg.add_argument("--demo-wrong-text-rate", type=float, default=-1.0,
+                    help="the same share for ordinary robot demonstrations alone, whose swapped samples train no policy; the value loss "
+                         "weighs them so that it expects what it does at --wrong-instruction (-1: no share of their own)")
     wg.add_argument("--return-norm", default=None, choices=["fixed", "per_key"],
                     help="fixed: returns in seconds / --value-scale; per_key: time to go in units of the typical "
                          "successful episode of the same source and task")
@@ -1315,6 +1318,8 @@ def parse_args(argv=None):
                 setattr(a, k, v)
         if a.wrist_dropout is None:
             a.wrist_dropout = V2_WRIST_DROPOUT
+    if a.demo_wrong_text_rate != -1 and not (0 < a.demo_wrong_text_rate < 1 and a.stage == "2b" and a.value and (a.wrong_instruction or 0) > 0):
+        ap.error("--demo-wrong-text-rate is -1 (off) or in (0, 1), at stage 2b with --value 1 and --wrong-instruction above 0")
     if a.reason_split is not None or a.reasoning:
         import v2 as W
         try:
@@ -1802,6 +1807,9 @@ def check_resume_args(a, was_args):
         was, now = (W.STAGE5_OLD["value_memory"] if x is None else x for x in (was_args.get("value_memory"), a.value_memory))       # none: before 26 Dec
         if was != now:
             changed.append(f"value_memory={was}, not {now}")
+        was = was_args.get("demo_wrong_text_rate", W.STAGE5_OLD["demo_wrong_text_rate"])        # none: before 26 Dec
+        if was != a.demo_wrong_text_rate:
+            changed.append(f"demo_wrong_text_rate={was:g}, not {a.demo_wrong_text_rate:g}")
     if a.reasoning:
         import v2 as W
         was, now = W.reason_split(was_args.get("reason_split")), W.reason_split(a.reason_split)      # none: before 26 Dec

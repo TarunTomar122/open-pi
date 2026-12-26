@@ -2143,7 +2143,7 @@ class V2Source:
         frames = 1 + len(f.future_rows[ep]) if self.latents is not None and self.video == "frames" else 0
         inside = int(f.frame[i]) + f.future_rows[ep] <= int(f.row_len[i]) - 1
         rated = not (f.video_only or f.human_pose or ep in f.unrated)
-        value = dict(success=bool(f.success[ep]), bc=f.role == "bc", value_only=bool(f.value_only)) if rated else None
+        value = dict(success=bool(f.success[ep]), bc=f.role == "bc", value_only=bool(f.value_only), domain=f.domain) if rated else None
         return dict(past_valid=f.past(i)[1], n_wrist=f.n_wrist(i) if self.wrist else 0, frames=frames,
                     video=bool(frames) and not f.no_video and (bool(np.all(inside)) or self.past_end != "drop"),
                     reason=f.human_text(i, draw)[1] if f.human_pose else None, value=value)
