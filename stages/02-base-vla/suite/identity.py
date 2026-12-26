@@ -25,7 +25,8 @@ SERVED = ("policy", "run_id", "step", "weights", "ckpt", "ckpt_bytes", "weights_
 SUITE_FILES = ("suite_server.py", "serving.py", "suite_common.py")
 MODEL_FILES = ("sim_server.py", "vla.py", "v2.py", "batches.py", "fast_lm.py", "video_encoder.py", "../00-set-the-table/pilot.py",
                "../00-set-the-table/data/common.py", "../00-set-the-table/data/loader.py", "../00-set-the-table/data/reason_format.py",
-               "../01-noise-into-motion/policy/model.py", "../06-v2-data/v2_frames.py", "../06-v2-data/load_options.py", "../06-v2-data/so100_calib.py")
+               "../01-noise-into-motion/policy/model.py", "../06-v2-data/v2_frames.py", "../06-v2-data/load_options.py", "../06-v2-data/so100_calib.py",
+               "../06-v2-data/sources.py", "../06-v2-data/convert.py", "../00-set-the-table/data/reason_v2.py")
 CLIENT_FILES = ("worker.py", "suite_common.py")
 ROBOT_FILES = {"widowx": ("sim_widowx.py",), "google_robot": ("sim_google.py",), "franka": ("sim_franka.py", "franka_desk.py"), "yam": ("sim_yam.py",)}
 

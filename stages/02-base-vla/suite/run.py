@@ -424,7 +424,11 @@ class Hold:
 
     def beat(self):
         while not self.end.wait(self.BEAT):
-            if (self.read() or {}).get("token") != self.me["token"]:
+            try:
+                there = self.read()
+            except OSError:                  # a passing read error on a shared disk: try again at the next beat
+                continue
+            if (there or {}).get("token") != self.me["token"]:
                 self.lost = True
                 return
             try:
