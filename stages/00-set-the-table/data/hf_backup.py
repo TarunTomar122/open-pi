@@ -323,7 +323,7 @@ SETS: list[Set] = [
         optional=True, base="derived/reason_public", own_card=False, repo_name="open-pi-bridge-reasoning"),
     Set("reasoning-v2", False, "our reasoning text (Apache-2.0) on episodes of openly licensed sets (CC BY 4.0, Apache-2.0, MIT)",
         [Part("derived/reason-v2", include=[
-            "*/chains*.parquet", "*/chains*.json", "*/keyframes*.parquet", "*/label-off/reasoning.parquet"],
+            "*/chains*.parquet", "*/chains*.json", "*/keyframes*.parquet", "*/label-off/reasoning.parquet", "*/label-off/mismatched.json"],
             exclude=["code/*", "pilot*/*", "gripcheck/*", "*.log", "*.pid"])], "apache-2.0",
         "open-π1: reasoning labels on the v2 robot sets",
         "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID and "
@@ -332,7 +332,8 @@ SETS: list[Set] = [
         "**The end of a task:** the subtask \"done\", a fully ticked plan and any text that says the task is over appear only at the final step "
         "of successful episodes. The labeller often wrote them earlier, while the arm was still moving away, and a policy "
         "trained on that stopped too early; `reason_ends.py` rewrote those steps. Episodes whose instruction the labeller did not see "
-        "in the video have no rows in `reasoning.parquet`. The second round (25 December 2026) adds DROID and Fractal chains "
+        "in the video have no rows in `reasoning.parquet`; `mismatched.json` beside it lists them (episode number and instruction), so that "
+        "a training run can leave them out altogether. The second round (25 December 2026) adds DROID and Fractal chains "
         "and the first on the community SO-100/101 sets and the two-arm YAM sets (`reason_more.py`; their chains and keyframes "
         "are the `-more` files). Frames are referenced by their place in the v2 packed store.",
         f"{script('reason_v2.py')} (docs/reasoning.md, section 7).",

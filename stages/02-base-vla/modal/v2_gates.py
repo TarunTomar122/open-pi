@@ -155,7 +155,7 @@ def pull_one(name: str) -> str:
     for repo in PULL[name]:
         rid = f"{OWNER}/open-pi-{repo}"
         allow = {"reasoning": ["derived/reason/label-off/reasoning.parquet"],
-                 "reasoning-v2": ["derived/reason-v2/*/label-off/reasoning.parquet"]}.get(repo)
+                 "reasoning-v2": ["derived/reason-v2/*/label-off/reasoning.parquet", "derived/reason-v2/*/label-off/mismatched.json"]}.get(repo)
         info = HfApi().dataset_info(rid, files_metadata=True)
         snapshot_download(rid, repo_type="dataset", revision=info.sha, local_dir=tmp / repo, allow_patterns=allow, max_workers=8)
         shutil.rmtree(tmp / repo / ".cache", ignore_errors=True)

@@ -182,7 +182,10 @@ def clean_rows(rows: list[dict], count: collections.Counter | None = None) -> li
 
 def cmd_export(a):
     """The public copy of every source's labels, as a data root of its own (<root>/derived/reason-v2-clean): the tables
-    after clean_rows without RAW_COLUMNS, and the chains and keyframes. No replies and no first tables."""
+    after clean_rows without RAW_COLUMNS, and the chains and keyframes. No replies and no first tables. mismatched.json beside
+    each table names the episodes clean_rows took out because their instruction does not match the video (episode number and
+    instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are."""
+    from reason_ends import MISMATCHED, mismatched
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     shutil.rmtree(out, ignore_errors=True)
     for p in sorted(src.glob("*/label-off/reasoning.parquet")):
@@ -193,6 +196,8 @@ def cmd_export(a):
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
         t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
         write_parquet(t, dst / "label-off" / "reasoning.parquet")
+        gone = mismatched(p)
+        atomic_write_json(dst / "label-off" / MISMATCHED, {str(e): gone[e] for e in sorted(gone)})
         for f in ("chains.parquet", "chains.json", "keyframes.parquet"):
             for at in (more_root(a.root) / "derived" / "reason-v2" / s / f, src / s / f):     # the second round's as <name>-more
                 if at.exists():
