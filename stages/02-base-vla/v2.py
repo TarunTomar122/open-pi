@@ -76,6 +76,7 @@ WRIST_STREAM = 67           # V2Samples' random stream for wrist dropout (61, 71
 CLEAN_STREAM = 79           # the same for clean-latent dropout
 # Token caps per written field (architecture.md, section 8.2): a little above the P13 word limits.
 CAPS = dict(memory=240, effort=12, think=160, subtask=48, motion=100)     # subtask 24 -> 48 on 24 Dec: human step texts run longer
+MAX_NEW = sum(CAPS.values())         # the longest text a training sample may hold, so the room to write it at run time
 REASON_SPLIT = (0.5, 0.25, 0.25)     # full text, subtask only, no text (architecture.md, section 8.5); train.py --reason-split
 
 
@@ -800,7 +801,7 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
 
     D = int(s.get("act_dim", V.ACT_DIM))
     ex = dict(ids=ids, kind=kind, fast_code=fast_code, fast_tgt=fast_tgt, reason_tgt=tgt, prefix_len=prefix_len,
-              vlen=vlen, fast_dropped=bool(dropped), n_codes=-1 if codes is None else len(codes), reason_mode=mode,
+              vlen=vlen, fast_dropped=codes is not None and bool(dropped), n_codes=-1 if codes is None else len(codes), reason_mode=mode,
               image=raw["image"], past_images=np.asarray(raw["past_images"])[past_idx] if len(past_idx) else
               np.zeros((0, *np.asarray(raw["image"]).shape), np.uint8),
               past_seconds=np.asarray(raw.get("past_seconds", PAST_SECONDS), np.float32)[past_idx],
@@ -2243,9 +2244,10 @@ class Trainer:
 
 # ---------- Run time ----------
 @torch.no_grad()
-def decode(vla, p, b, stop, max_new=400, q=None):
+def decode(vla, p, b, stop, max_new=MAX_NEW, q=None):
     """Greedy decoding of one sample (batch of 1) after its prefix, with the key-value cache,
-    until the text ends with `stop` or max_new tokens. Returns the new token ids."""
+    until the text ends with `stop` or max_new tokens. Returns the new token ids. The default max_new (560) is every field of a
+    task step at its cap: 400, until 26 December, cut a long one off before its memory and motion."""
     feats, img = image_tokens(vla, b, False)
     emb = lm_inputs(vla, b, img, q)
     L = emb.shape[1]
@@ -2265,7 +2267,7 @@ def decode(vla, p, b, stop, max_new=400, q=None):
 
 
 @torch.no_grad()
-def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, generator=None):
+def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=MAX_NEW, generator=None):
     """The action chunk for one raw sample at run time. mode: "off" (no text), "subtask" (the model
     writes <subtask> first) or "on" (it writes effort, think, subtask, memory and motion after
     raw["reason"]["memory_in"], or writes motion only when raw["reason"]["role"] is "motion").
@@ -2284,7 +2286,7 @@ def act(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, g
     ctx = vla.expert.context(kv, bt["pos"], bt["read_mask"], vla.lm.rope)
     noise = noise if noise is not None else torch.randn(1, V.CHUNK, D, generator=generator)
     x = V.S1.sample_actions(V._Velocity(vla, bt), ctx, noise.to(dev), steps=steps)
-    return x[0], text
+    return V.mask_dims(x, bt)[0], text      # a slot the robot does not have: 0, as act_plan
 
 
 def _act_raw(raw, D, vla):
@@ -2384,7 +2386,7 @@ def pick_score(ql, pick="mean"):
 
 
 @torch.no_grad()
-def act_plan(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=400, cfg=1.0, pick="mean"):
+def act_plan(vla, p, raw, s, mode="off", q=None, noise=None, steps=10, max_new=MAX_NEW, cfg=1.0, pick="mean"):
     """act() for the policy server: one LM pass (and the reasoning text the model writes in `mode`),
     then a chunk from every noise in `noise` [N, chunk, D] in one batched flow; with N > 1 and a value
     expert, each scored by Q(s, a) (score_chunks, pick_score) and the best returned (value-guided

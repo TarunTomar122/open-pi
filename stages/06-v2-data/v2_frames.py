@@ -714,12 +714,17 @@ def store_root(args=None) -> Path:
     return Path(root) / "datasets" / "v2"
 
 
+def paraphrase_file() -> Path | None:
+    """$OPI_V2_PARAPHRASES, or this folder's file; None when it is off."""
+    path = (os.environ.get("OPI_V2_PARAPHRASES") or "").strip()
+    return None if path.lower() in ("off", "0", "no") else Path(path).expanduser() if path else PARAPHRASES
+
+
 def load_paraphrases(source: str) -> dict[str, list[str]]:
     """The paraphrases of a source's instructions ({} for a source outside PARAPHRASED, or without the file)."""
-    path = (os.environ.get("OPI_V2_PARAPHRASES") or "").strip()
-    if source not in PARAPHRASED or path.lower() in ("off", "0", "no"):
+    path = paraphrase_file()
+    if source not in PARAPHRASED or path is None:
         return {}
-    path = Path(path).expanduser() if path else PARAPHRASES
     if not path.exists():
         print(f"{source}: WARNING no paraphrases at {path}: every draw keeps the original instruction", flush=True)
         return {}
@@ -2158,8 +2163,8 @@ class V2Source:
         if self.wrist:
             views = f.wrist_images(i)
             s["has_wrist"] = bool(views)
-            for k, w in views.items():
-                s[k] = self.wrist_augment[k](w, draw) if self.wrist_augment is not None and draw is not None else w
+            for name, w in views.items():         # not k: that is the sample's number (index below)
+                s[name] = self.wrist_augment[name](w, draw) if self.wrist_augment is not None and draw is not None else w
         r, L = s["frame"], int(f.row_len[i])
         prev = f.action[i - 1] if r > 0 and not f.human_pose else f.action[i]      # hands: the pose just reached, row i's
         codes = self._codes(s["actions"], s["embodiment"], s["action_dim_mask"])
@@ -2243,6 +2248,7 @@ class V2Mix:
         self.target = dict(weights)                    # the shares drift() compares with; build_mix: DEFAULT_MIX
         self.no_labels: list[str] = []                 # build_mix with --reasoning: sources of REASON_MIX without labels
         self.label_files: dict[str, str] = {}          # build_mix: {source: hash of its label file}, for a resume
+        self.load_record: dict = {}                    # build_mix: the loader's options and the paraphrases' hash, for a resume
         self.reason_keep: dict[str, float] = {}        # build_mix: the views scaled down for REASON_PASSES, and by how much
 
     def __len__(self):
@@ -3164,6 +3170,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     if use_reason:                                    # a source that is not here at all is reported as missing instead
         mix.no_labels = [n for n in REASON_MIX if n in sources and n + REASON_SUFFIX not in sources]
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]
+    said = any(getattr(s.f, "paraphrases", None) for s in mix.sets)
+    mix.load_record = dict(opts.record(), paraphrases=hashlib.sha256(paraphrase_file().read_bytes()).hexdigest()[:16] if said else None)
     if opts.describe():
         print(f"v2 load-time options: {opts.describe()}", flush=True)
     for line in mix.describe():

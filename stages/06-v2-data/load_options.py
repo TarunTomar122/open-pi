@@ -218,6 +218,13 @@ class LoadOptions:
     def dropout_for(self, source: str) -> float:
         return float(self.state_dropout.get(source, self.state_dropout.get("*", 0.0)))
 
+    def record(self) -> dict:
+        """The options as plain values, for a resume (train.settle_mix). A file or folder counts as on or off alone, so a copy on
+        another disk is the same run; what it does to the rows is in the mix's own hash."""
+        out = {k: getattr(self, k) for k in self.__dataclass_fields__}
+        return dict(out, **{k: bool(out[k]) for k in ("calib", "filter_dir", "so100_sets")}, filter_ignore=sorted(self.filter_ignore),
+                    video_seconds=[float(x) for x in self.video_seconds], state_dropout=dict(sorted(self.state_dropout.items())))
+
     def describe(self) -> str:
         """The options that differ from the defaults, for the loader's log line ("" if none)."""
         d = LoadOptions()

@@ -255,13 +255,14 @@ train_to() {
     ( while sleep $((BACKUP_MIN * 60)); do backup "$run" || note "backup failed; the next one retries"; done ) &
     BPID=$!
     local mb="$MB" attempt start trc=1
+    local more=(); [ -f "$out/results.json" ] && more=(--allow-resume-changes)      # finished at a smaller N: a larger --steps is meant
     for attempt in 1 2 3; do
         local mbarg=(); [ "$MODE" = smoke ] || mbarg=(--micro-batch "$mb")
         note "train $run to step $steps, attempt $attempt, micro-batch ${mb:-smoke}"
         start=$(wc -c < "$JOB/job.log" 2>/dev/null || echo 0)
         rm -f "$JOB/nan"
         # uv itself in the background (not a shell function), so $! is uv, which passes signals on.
-        uv run -q stages/02-base-vla/train.py --run-id "$run" --steps "$steps" "$@" "${mbarg[@]}" &
+        uv run -q stages/02-base-vla/train.py --run-id "$run" --steps "$steps" "$@" "${mbarg[@]}" "${more[@]}" &
         TPID=$!
         ( while sleep 60; do
               if tools nan "$JOB/job.log" "$start"; then

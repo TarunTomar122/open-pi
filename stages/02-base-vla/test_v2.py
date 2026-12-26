@@ -415,8 +415,8 @@ def test_act():
         emb = W.lm_inputs(m, b, img, torch.zeros(1))
         _, kv = m.lm(emb, b["attn"], b["pos"], capture=True)
         ctx = m.expert.context(kv, b["pos"], b["read_mask"], m.lm.rope)
-        ref = V.S1.sample_actions(V._Velocity(m, b), ctx, noise, steps=3)[0]
-    assert torch.allclose(ref, a_off, atol=1e-5)
+        ref = V.mask_dims(V.S1.sample_actions(V._Velocity(m, b), ctx, noise, steps=3), b)[0]
+    assert torch.allclose(ref, a_off, atol=1e-5) and a_off[:, :7].all() and not a_off[:, 7:].any()
     return dict(decoded_tokens=out)
 
 
@@ -5075,7 +5075,8 @@ def test_fixed_val_run():
     other = FV.load(OUT / ids[2] / FV.FILE)["sets"]
     assert {k: v for k, v in other.items() if k != "mix"} == {k: v for k, v in doc["sets"].items() if k != "mix"} and other["mix"] != doc["sets"]["mix"]
     shutil.copy(OUT / ids[2] / FV.FILE, OUT / ids[1] / FV.FILE)
-    err = _smoke_fail(["--steps", "6", "--val-every", "2", "--batch", "4", "--micro-batch", "4"], ids[1])
+    (OUT / ids[1] / "results.json").unlink()        # as if it had not finished: only the index differs, not --steps
+    err = _smoke_fail(base, ids[1])
     assert "other fixed validation frames" in err, err[-2000:]
     return dict(hash=doc["hash"], fixed_seconds=a[4]["fixed_seconds"])
 

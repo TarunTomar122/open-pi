@@ -40,7 +40,7 @@ so this server holds the model and sim_client.py drives the simulator and calls 
                 nonfinite (how many chunk numbers were infinite or missing and were replaced)
   GET /info   JSON: the checkpoint, its step, the precision, the stats file's hash; for a run-v2
               checkpoint also "v2": what the client must send (past frames and their seconds) and
-              the run-time settings below
+              the run-time settings below, and "fast_files": the hashes of the FAST tokenizer it trained with
 
 A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's past frames:
                 past_images  [5, 256, 256, 3] uint8, the frames 5, 4, 3, 2 and 1 s before this one
@@ -108,8 +108,9 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
               alone; an OPI_V2_SO100_RELATIVE or _SCALE set to something else here stops it. It compares the robot tag and the
               statistics of the set it serves with them, and --quality with the step at which the quality token
               switched on, and stops on a difference: the policy would still answer, with wrong actions.
-              The state is then the robot's 7 raw numbers in the store's units (convert.py), and
-              chunk_raw comes back in the same units.
+              The state is then the robot's raw numbers in the store's units (convert.py), 7 for one arm and 14 for
+              two (the length of dim_mask in /info), and chunk_raw comes back in the same units, [8, 14] for two arms.
+              noise may stay [8, 7] or have the robot's width.
 
 What happens to a call is what training does to a Bridge sample (loader.BridgeFrames and
 batches.robot_example / collate): the instruction is normalised (lower case, no full stop), the
@@ -472,7 +473,7 @@ def load_model(args):
                      action_scale=trained_scale(a, getattr(vla, "v2", None) is not None), so100_scales=a.get("so100_scales"),
                      so100_arm=a.get("so100_arm"), so100_degrees=trained_degrees(a), **trained_so100(a),
                      tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
-                     trained=a.get("fast_settings"), key_stats=a.get("key_stats"), quality_start=a.get("quality_start"), fail_policy=a.get("fail_policy"),
+                     trained=a.get("fast_settings"), fast_files=a.get("fast_files"), key_stats=a.get("key_stats"), quality_start=a.get("quality_start"), fail_policy=a.get("fail_policy"),
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")})
 
 
@@ -657,13 +658,16 @@ class Policy:
         self.vla.latent_encoder, self.latent = enc, True
 
     def noises(self, noise):
-        """[N, chunk, D]: the client's noise in the first 7 numbers of the first chunk; the padded
-        numbers and the other N - 1 noises from a generator keyed on the client's noise, so a run
+        """[N, chunk, D]: the client's noise (7 numbers a step, or the robot's 14) in the first numbers of the first chunk; the
+        others and the other N - 1 noises from a generator keyed on the client's noise, so a run
         is repeatable and N = 1 is the client's noise alone."""
+        if noise.shape not in ((V.CHUNK, V.ACT_DIM), (V.CHUNK, len(self.dim_mask))):
+            raise ValueError(f"noise must be {V.CHUNK} x {V.ACT_DIM}" + (f" or {V.CHUNK} x {len(self.dim_mask)}" if len(self.dim_mask) != V.ACT_DIM else "")
+                             + f", got {noise.shape}")
         g = torch.Generator().manual_seed(int(hashlib.sha256(np.ascontiguousarray(noise, np.float32).tobytes())
                                               .hexdigest()[:15], 16))
         x = torch.randn(self.best_of, V.CHUNK, self.D, generator=g)
-        x[0, :, :V.ACT_DIM] = torch.from_numpy(np.asarray(noise, np.float32))
+        x[0, :, :noise.shape[1]] = torch.from_numpy(np.asarray(noise, np.float32))
         return x
 
     @torch.no_grad()
@@ -680,13 +684,13 @@ class Policy:
         if self.crop < 1:            # the external view only: a wrist view is never cropped (nor in training)
             image = center_crop(image, self.crop)
             past_images = np.stack([center_crop(f, self.crop) for f in past_images])
-        state_in = np.asarray(state_raw, np.float32).reshape(V.STATE_DIM)
+        dm = self.dim_mask           # 7 slots, or 14 for a two-arm robot (the store's info.json)
+        state_in = np.asarray(state_raw, np.float32).reshape(len(dm))
         state = self.norm.state7(state_in)
-        dm = self.dim_mask
         raw = dict(image=image, past_images=past_images, past_valid=np.asarray(past_valid, bool).reshape(W.N_PAST),
                    past_seconds=np.array(W.PAST_SECONDS, np.float32), instruction=normalise_instruction(instruction),
                    embodiment=self.robot, state=state, state_dim_mask=dm.copy(),
-                   actions=np.zeros((V.CHUNK, V.ACT_DIM), np.float32),
+                   actions=np.zeros((V.CHUNK, len(dm)), np.float32),
                    action_mask=np.arange(V.CHUNK) < self.horizon,       # a shorter horizon hidden, as in training
                    action_dim_mask=dm.copy(), codes=None, reason=None, value=None, fps=self.rate)
         raw.update(wrist)
@@ -711,7 +715,7 @@ class Policy:
                              noise=self.noises(noise).to(self.device), steps=self.flow_steps, cfg=self.cfg, pick=self.pick)
         if rs is not None:
             rs.update(int(step), role, out["text"])
-        norm_chunk = out["actions"][:, :V.ACT_DIM].float().cpu().numpy()
+        norm_chunk = out["actions"][:, :len(dm)].float().cpu().numpy()
         bad = int((~np.isfinite(norm_chunk)).sum())
         if bad:
             norm_chunk = np.nan_to_num(norm_chunk, nan=0.0, posinf=1.0, neginf=-1.0)
@@ -826,9 +830,10 @@ def self_test(policy: Policy, n=5):
     rng = np.random.default_rng(0)
     img = rng.integers(0, 256, (V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
     state = np.array([0.30, 0.02, 0.07, 0.05, -0.10, 0.20, 1.0], np.float32)
+    width = len(policy.dim_mask) if policy.v2 is not None else V.ACT_DIM       # 14 for a two-arm robot
     times = []
     for k in range(n):
-        nz = rng.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+        nz = rng.standard_normal((V.CHUNK, width)).astype(np.float32)
         if policy.v2 is not None:
             past = rng.integers(0, 256, (5, V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
             views = (("wrist_left_image", "wrist_right_image") if policy.two_wrists else ("wrist_image",)) if policy.wrist and k % 2 else ()
@@ -840,9 +845,13 @@ def self_test(policy: Policy, n=5):
             out = policy.act(img, state, "Put the carrot on the plate.", nz)
         times.append(float(out["seconds"]))
     raw = out["chunk_raw"]
-    assert raw.shape == (V.CHUNK, V.ACT_DIM) and np.isfinite(raw).all(), raw
+    assert raw.shape == (V.CHUNK, width) and np.isfinite(raw).all(), raw
     if not getattr(policy.norm, "relative", False):     # relative targets add the state to the arm slots
-        assert np.all(raw[:, :6] >= policy.norm.a_lo[:6] - 1e-5) and np.all(raw[:, :6] <= policy.norm.a_hi[:6] + 1e-5)
+        n = getattr(policy.norm, "n", policy.norm)
+        k = [i for i in range(width) if i % V.ACT_DIM != V.ACT_DIM - 1 and i not in getattr(n, "rel_slots", ())]      # not the grippers
+        lo, hi = n.a_lo[k], n.a_hi[k]
+        more = (n.action_clip - 1) / 2 * (hi - lo) + 1e-5      # with --action-clip 2 a chunk may pass p01 and p99 by half the range
+        assert np.all(raw[:, k] >= lo - more) and np.all(raw[:, k] <= hi + more), raw
     print(f"self-test: {n} calls, first {times[0] * 1000:.0f} ms, then median {np.median(times[1:]) * 1000:.0f} ms; "
           f"chunk range {out['chunk_norm'].min():.3f} ... {out['chunk_norm'].max():.3f}", flush=True)
     return times
@@ -895,6 +904,9 @@ def main():
     i = policy.info
     print(f"== policy server | {i['ckpt']} step {i['step']} ({i['weights']} weights) | {i['lm']} | {i['params'] / 1e9:.2f}B parameters | "
           f"{i['device']} {i['precision']} | {i['flow_steps']} flow steps | loaded in {i['load_seconds']} s", flush=True)
+    if i.get("fast_files"):        # the flow makes the actions, so the server needs no tokenizer: this names the run's
+        print(f"trained with the FAST tokenizer files {fast_record.digest(i['fast_files'])} (tokenizers.json {i['fast_files'].get('tokenizers.json')}; all in /info)",
+              flush=True)
     if policy.v2 is not None:
         v = i["v2"]
         print(f"== run v2 | {v['history']} past frames at {v['past_seconds']} s | q {v['quality']} | reasoning {v['reasoning']} | "

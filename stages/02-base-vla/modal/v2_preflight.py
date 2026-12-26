@@ -30,7 +30,7 @@ file times, so the training machine builds its own at its first start:
 The --steps here are the lengths of these checks. The launch run's (750,000 at batch 256) are in V2.md, section 6b.
 The data volume is mounted read-only. Run them in this order.
 pack's --steps must match eight's --steps: the cool-down starts at 88% of --steps, and its reads are only on the
-local disk if pack listed them.
+local disk if pack listed them. (v2_stage_reads.py --run-steps lists the first steps of a longer run.)
 """
 from __future__ import annotations
 

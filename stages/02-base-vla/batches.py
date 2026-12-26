@@ -100,7 +100,7 @@ def robot_example(p: Prompter, instruction: str, codes: list[int] | None) -> dic
         fast_tgt[prefix_len - 1] = codes[0] if n else FAST_END
         fast_tgt += list(codes[1:]) + [FAST_END] if n else []
     return dict(ids=ids, kind=kind, fast_code=fast_code, fast_tgt=fast_tgt, prefix_len=prefix_len,
-                fast_dropped=bool(dropped), n_codes=-1 if codes is None else len(codes))
+                fast_dropped=codes is not None and bool(dropped), n_codes=-1 if codes is None else len(codes))      # too long; not: none
 
 
 def text_example(p: Prompter, turns, max_len: int, rng: np.random.Generator | None) -> dict:

@@ -1,0 +1,620 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "torch==2.14.1",
+#   "torchvision==0.29.1",
+#   "transformers==4.57.6",
+#   "numpy==2.5.5",
+#   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
+#   "scipy==1.18.1",
+# ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu126"
+# url = "https://download.pytorch.org/whl/cu126"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# ///
+"""Laptop tests of what a run refuses when it goes on, and of the small faults that the audit of 26 December found beside it.
+They use test_v2.py's helpers and the same made-up data; everything runs on the CPU.
+
+  uv run stages/02-base-vla/test_resume.py              # every test, a few minutes
+  uv run stages/02-base-vla/test_resume.py -k steps     # only tests whose name holds "steps"
+
+  a resume refuses    another --steps, other loader options or paraphrases, other image-text records, other tokenizer files;
+                      --allow-resume-changes lets each through with a warning; an older checkpoint only warns
+  a stop              SIGINT saves and ends like SIGTERM, with data workers too
+  serving             a two-arm robot's 14 numbers through sim_server.py; act() leaves a missing slot at 0; room for every text
+  the rest            the evaluation EMA after a left-out step; the share of too-long action codes; the reads of a longer run's
+                      first steps; a sample with wrist pictures keeps its number
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import math
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import types
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE / "modal")]
+import test_v2 as T2  # noqa: E402
+import smoke_data  # noqa: E402
+import train as T  # noqa: E402
+import v2 as W  # noqa: E402
+import vla as V  # noqa: E402
+
+DATA, OUT, LM = T2.DATA, T2.OUT, T2.LM
+sys.path.insert(0, str(smoke_data.V2_DATA))
+ALLOW = "--allow-resume-changes"
+BASE = ["--stage", "2b", "--recipe", "v2"]
+
+
+def parse(*x):
+    return T.parse_args(BASE + [str(y) for y in x])
+
+
+def said(f, *a):
+    """(what f printed, the message it stopped with or None)."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            f(*a)
+        except SystemExit as e:
+            return out.getvalue(), str(e)
+    return out.getvalue(), None
+
+
+def refused(f, *a):
+    msg = said(f, *a)[1]
+    assert msg is not None, "let through"
+    return msg
+
+
+def step_of(run_id):
+    return torch.load(OUT / run_id / "ckpt" / "latest.pt", map_location="cpu", weights_only=False)["step"]
+
+
+# ---------- M2: the run's length ----------
+def test_steps_change():
+    """settle_steps: the same length goes on; another is refused with both numbers and the cool-down's new start, unless
+    --allow-resume-changes; one below the checkpoint's step always is. The same through train.py."""
+    was = vars(parse("--steps", 750_000))
+    assert said(T.settle_steps, parse("--steps", 750_000), was, 400_000) == ("", None)
+    msg = refused(T.settle_steps, parse("--steps", 900_000), was, 400_000)
+    assert "steps=750000, not 900000" in msg and "cool-down would now start at step 792,000" in msg and ALLOW in msg, msg
+    out, msg = said(T.settle_steps, parse("--steps", 900_000, ALLOW), was, 400_000)
+    assert msg is None and "WARNING --allow-resume-changes" in out and "steps=750000, not 900000" in out, (out, msg)
+    for flag in ([], [ALLOW]):                             # forgotten: the default 5,000 of a run at step 400,000
+        a = parse(*flag)
+        a.steps = a.steps or 5000
+        msg = refused(T.settle_steps, a, was, 400_000)
+        assert "--steps 5,000 is less than the checkpoint's step 400,000" in msg and "750,000" in msg, msg
+    assert said(T.settle_steps, parse("--steps", 750_000), was, 750_000)[1] is None                 # done but for final.pt
+    assert said(T.settle_steps, parse("--steps", 10), None, 0) == ("", None)                         # a new run
+    v1 = {k: v for k, v in was.items() if k != "steps"}
+    assert said(T.settle_steps, parse("--steps", 900_000), v1, 5) == ("", None)                      # a checkpoint without it
+    # train.py: 6 steps, stopped at 3
+    T2._fresh("resume-steps")
+    cmd = lambda n, *x: ["--steps", n, "--val-every", "0", *x]
+    T2._v2_loader_run(cmd(6, "--stop-at", 3), "resume-steps")
+    before = (OUT / "resume-steps" / "ckpt" / "latest.pt").read_bytes()
+    said_ = T2._smoke_fail(cmd(12), "resume-steps")
+    assert "steps=6, not 12" in said_ and ALLOW in said_, said_[-1500:]
+    for x in ((), (ALLOW,)):
+        assert "--steps 2 is less than the checkpoint's step 3" in T2._smoke_fail(cmd(2, *x), "resume-steps")
+    assert (OUT / "resume-steps" / "ckpt" / "latest.pt").read_bytes() == before
+    out = T2._v2_loader_run(cmd(6), "resume-steps")
+    assert "resumed from step 3" in out and "WARNING --allow-resume" not in out
+    assert "finished at step 6" in T2._v2_loader_run(cmd(6), "resume-steps")
+    assert "steps=6, not 8" in T2._smoke_fail(cmd(8), "resume-steps")
+    out = T2._v2_loader_run(cmd(8, ALLOW), "resume-steps")
+    assert "WARNING --allow-resume-changes" in out and json.loads((OUT / "resume-steps" / "results.json").read_text())["step"] == 8
+
+
+# ---------- M3: the loader's options and the paraphrases ----------
+def test_loader_options():
+    """settle_mix: the loader's options and the paraphrase file are in the checkpoint, and a resume with others is refused, also
+    when the rows are the same. A folder's place on the disk is not part of it."""
+    import load_options as LO
+    import v2_frames as F
+    env = {k: v for k, v in os.environ.items() if not k.startswith("OPI_V2_")}
+    with mock.patch.dict(os.environ, env, clear=True):
+        rec = LO.LoadOptions().record()
+        assert set(rec) == set(LO.LoadOptions.__dataclass_fields__) and json.loads(json.dumps(rec)) == rec      # plain values
+    at = lambda folder: LO.LoadOptions(filter_dir=Path(folder)).record()
+    assert at("/a") == at("/b") and at("/a")["filter_dir"] is True
+    mix = T2._v2_loader_mix()
+    assert mix.load_record["paraphrases"] and set(rec) | {"paraphrases"} == set(mix.load_record)
+    a = parse()
+    T.settle_mix(a, mix)
+    was = vars(a)
+    assert was["load_record"] == mix.load_record
+    assert said(T.settle_mix, parse(), T2._v2_loader_mix(), was) == ("", None)
+    other = T2._v2_loader_mix(seconds=(0.4, 1.2))
+    assert other.contents() == mix.contents()                                       # the rows do not show it
+    msg = refused(T.settle_mix, parse(), other, was)
+    assert "other options of the v2 loader (video_seconds" in msg and "0.4, 1.2" in msg and ALLOW in msg, msg
+    out, msg = said(T.settle_mix, parse(ALLOW), other, was)
+    assert msg is None and "WARNING --allow-resume-changes" in out
+    old = {k: v for k, v in was.items() if k != "load_record"}
+    out, msg = said(T.settle_mix, parse(), other, old)
+    assert msg is None and "does not say which loader options" in out, (out, msg)
+    # the paraphrases: another text in the file, or none
+    tmp = Path(tempfile.mkdtemp(prefix="opi-para-"))
+    try:
+        mine = tmp / F.PARAPHRASES.name
+        mine.write_bytes(F.PARAPHRASES.read_bytes())
+        with mock.patch.dict(os.environ, OPI_V2_PARAPHRASES=str(mine)):
+            assert T2._v2_loader_mix().load_record == mix.load_record                # a copy
+            mine.write_bytes(mine.read_bytes() + b"\n")
+            msg = refused(T.settle_mix, parse(), T2._v2_loader_mix(), was)
+            assert "(paraphrases " in msg, msg
+        with mock.patch.dict(os.environ, OPI_V2_PARAPHRASES="off"):
+            assert "now None" in refused(T.settle_mix, parse(), T2._v2_loader_mix(), was)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_loader_options_run():
+    """The same through train.py: OPI_V2_STATE_DROPOUT, then OPI_V2_VIDEO_SECONDS, changed between a stop and a resume."""
+    T2._fresh("resume-load")
+    cmd = ["--steps", 4, "--val-every", 0]
+    T2._v2_loader_run(cmd + ["--stop-at", 2], "resume-load")
+    for env, what in ((dict(OPI_V2_STATE_DROPOUT="0.3"), "state_dropout"), (dict(OPI_V2_VIDEO_SECONDS="0.4,1.2"), "video_seconds")):
+        msg = T2._smoke_fail(cmd, "resume-load", **env)
+        assert f"other options of the v2 loader ({what}" in msg and "another robot mix" not in msg, msg[-1500:]
+    assert step_of("resume-load") == 2
+    assert "resumed from step 2" in T2._v2_loader_run(cmd, "resume-load")
+
+
+# ---------- M4: the image-text records ----------
+def test_text_records():
+    """settle_text: the ids in their order and the count by source; a file more, a file less or another order is refused."""
+    from imagetext_loader import ImageTextRecords
+    recs = lambda root: ImageTextRecords("train", root)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-text-"))
+    try:
+        shutil.copytree(DATA / "derived" / "imagetext", tmp / "derived" / "imagetext", symlinks=True)
+        a = parse()
+        T.settle_text(a, recs(tmp))
+        was = vars(a)
+        assert sum(a.text_used["rows"].values()) == len(recs(tmp)) and len(a.text_used["hash"]) == 16, a.text_used
+        assert said(T.settle_text, parse(), recs(DATA), was) == ("", None)           # the same files elsewhere
+        shard = tmp / "derived" / "imagetext" / "records" / "d7" / "shard-001.parquet"
+        shutil.move(shard, tmp / "away.parquet")
+        msg = refused(T.settle_text, parse(), recs(tmp), was)
+        assert "other image-text records (bridge " in msg and "records, now" in msg and ALLOW in msg, msg
+        fewer = parse()
+        T.settle_text(fewer, recs(tmp))
+        shutil.move(tmp / "away.parquet", shard)
+        assert "other image-text records" in refused(T.settle_text, parse(), recs(tmp), vars(fewer))
+        shard.rename(shard.with_name("shard-000a.parquet"))                          # the same place in the order: the same draws
+        assert said(T.settle_text, parse(), recs(tmp), was) == ("", None)
+        shard.with_name("shard-000a.parquet").rename(shard.with_name("a-first.parquet"))
+        assert "the same counts, other records or another order" in refused(T.settle_text, parse(), recs(tmp), was)
+        out, msg = said(T.settle_text, parse(ALLOW), recs(tmp), was)
+        assert msg is None and "WARNING --allow-resume-changes" in out
+        out, msg = said(T.settle_text, parse(), recs(tmp), {k: v for k, v in was.items() if k != "text_used"})
+        assert msg is None and "does not say which image-text records" in out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_text_records_run():
+    """The same through train.py: a shard taken away, then one added, between a stop and a resume."""
+    tmp = Path(tempfile.mkdtemp(prefix="opi-textrun-"))
+    try:
+        shutil.copytree(DATA / "derived" / "imagetext", tmp / "derived" / "imagetext", symlinks=True)
+        d7 = tmp / "derived" / "imagetext" / "records" / "d7"
+        cmd = ["--steps", 4, "--val-every", 0, "--imagetext-root", tmp]
+        T2._fresh("resume-text", "resume-text-more")
+        T2._v2_loader_run(cmd + ["--stop-at", 2], "resume-text")
+        shutil.move(d7 / "shard-001.parquet", tmp / "away.parquet")
+        msg = T2._smoke_fail(cmd, "resume-text")                                     # one removed
+        assert "other image-text records (bridge " in msg, msg[-1500:]
+        T2._v2_loader_run(cmd + ["--stop-at", 2], "resume-text-more")
+        shutil.move(tmp / "away.parquet", d7 / "shard-001.parquet")
+        assert "other image-text records (bridge " in T2._smoke_fail(cmd, "resume-text-more")          # one added
+        assert "resumed from step 2" in T2._v2_loader_run(cmd, "resume-text")        # as it was
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------- M5: the FAST tokenizer's files ----------
+def _refit(folder):
+    import fast_refit as R
+    argv = ["fast_refit.py", "--chunks", "bridge", "--data-root", str(DATA), "--out", str(folder), "--fit-chunks", "20000",
+            "--check-chunks", "50", "--max-long", "1.1", "--max-error", "9"]
+    with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            R.main()
+        except SystemExit as e:
+            assert not e.code, e.code
+
+
+def test_tokenizer_files():
+    """check_fast_record: a tokenizer file swapped for another, with "fitted_on" as it was, is refused; the policy server reports
+    the run's files. The same through train.py."""
+    import fast_record as FR
+    import fast_refit as R
+    from loader import BridgeFrames
+    tmp = Path(tempfile.mkdtemp(prefix="opi-tokfiles-"))
+    try:
+        fast = tmp / "fast"
+        _refit(fast)
+        kept = FR.files_hash(fast)
+        assert "tokenizers.json" in kept and len(kept) > 1 and FR.files_hash(None) == {}, kept
+        a = types.SimpleNamespace(v2_data="bridge", data_root=DATA, action_clip=2.0, action_scale="symmetric", state_clip=5.0, reasoning=0,
+                                  reasoning_parquet=None, smoke=False, seed=0, fast_dir=str(fast), allow_resume_changes=False)
+        src = W.make_source(a, "train", BridgeFrames, R.MultiFast(fast), None, None, None)
+        new = lambda **kw: types.SimpleNamespace(**{**vars(a), **kw})
+        check = lambda b, was=None: said(T.check_fast_record, b, src, R.MultiFast(fast), was)
+        first = new()
+        assert check(first)[1] is None and first.fast_files == kept
+        was = vars(first)
+        shutil.copytree(fast, tmp / "copy")                      # another folder, the same files
+        assert said(T.check_fast_record, new(), src, R.MultiFast(tmp / "copy"), was)[1] is None
+        # another token for two codes, in the byte-pair table: as another fit would have it
+        victim = next(f for f in sorted(fast.rglob("*.json")) if f.name == "tokenizer.json")
+        whole, tok = victim.read_bytes(), json.loads(victim.read_text())
+        vocab = tok["model"]["vocab"]
+        x, y = list(vocab)[-2:]
+        vocab[x], vocab[y] = vocab[y], vocab[x]
+        cmd = ["--smoke", *BASE, "--lm", LM, "--fast-dir", fast, "--run-id", "resume-tok", "--steps", 4, "--val-every", 0]
+        T2._fresh("resume-tok")
+        env = dict(OPI_V2_ACTION_SCALE="symmetric")
+        T2.run([*cmd, "--stop-at", 2], **env)
+        victim.write_text(json.dumps(tok))
+        assert json.loads((fast / "tokenizers.json").read_text())["fitted_on"] == was["fast_settings"]
+        msg = check(new(), was)[1]
+        name = victim.relative_to(fast).as_posix()
+        assert msg and f"other FAST tokenizer files ({name} is another)" in msg and ALLOW in msg, msg
+        out, msg = check(new(allow_resume_changes=True), was)
+        assert msg is None and "WARNING --allow-resume-changes" in out
+        out, msg = check(new(), {k: v for k, v in was.items() if k != "fast_files"})                       # an older checkpoint
+        assert msg is None and "does not say which FAST tokenizer files" in out
+        assert FR.changed_files(dict(a="1", b="2"), dict(b="3", c="4")) == ["a is gone", "b is another", "c is new"]
+        try:
+            T2.run(cmd, **env)
+            raise RuntimeError("train.py went on with another tokenizer")
+        except AssertionError as e:
+            assert "other FAST tokenizer files" in str(e), str(e)[-1500:]
+        victim.write_bytes(whole)
+        assert "resumed from step 2" in T2.run(cmd, **env)
+        # the policy server
+        path = OUT / "resume-tok" / "final.pt"
+        assert T2._policy(path).info["fast_files"] == kept
+        ran = subprocess.run([sys.executable, str(HERE / "sim_server.py"), "--ckpt", str(path), "--data-root", str(DATA), "--device", "cpu",
+                              "--precision", "fp32", "--flow-steps", "2", "--self-test"], cwd=V.REPO, env=T2.ENV, capture_output=True, text=True)
+        assert ran.returncode == 0 and f"FAST tokenizer files {FR.digest(kept)}" in ran.stdout, ran.stdout[-2000:] + ran.stderr[-3000:]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(files=len(kept))
+
+
+# ---------- M1: SIGINT ----------
+def _signalled(run_id, sig, *extra, twice=False):
+    """train.py --smoke, sent `sig` once it has logged a step; (its exit code, its output, seconds to the end)."""
+    cmd = [sys.executable, "-u", str(HERE / "train.py"), "--smoke", *BASE, "--lm", LM, "--steps", "500", "--val-every", "0", "--log-every", "1",
+           "--ckpt-every-min", "100000", "--run-id", run_id, *map(str, extra)]
+    p = subprocess.Popen(cmd, cwd=V.REPO, env=T2.ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    seen = []
+    try:
+        for line in p.stdout:
+            seen.append(line)
+            if line.startswith("step      3 |"):
+                break
+        t0 = time.time()
+        # to the whole group, as Ctrl-C in a terminal does: the data workers get it too
+        os.killpg(p.pid, sig)
+        if twice:
+            time.sleep(0.05)
+            os.killpg(p.pid, sig)
+        rest, _ = p.communicate(timeout=600)
+        return p.returncode, "".join(seen) + rest, time.time() - t0
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+
+
+def test_interrupt():
+    """SIGINT, to the training and its data workers at once, ends the step, saves and exits 0, exactly as SIGTERM does; the
+    same command goes on from there, with the numbers of a run that never stopped."""
+    ids = {signal.SIGINT: "resume-int", signal.SIGTERM: "resume-term"}
+    T2._fresh(*ids.values())
+    got = {}
+    for sig, rid in ids.items():
+        code, out, secs = _signalled(rid, sig, "--workers", 2, twice=sig == signal.SIGINT)
+        assert code == 0 and "KeyboardInterrupt" not in out and "Traceback" not in out, (code, out[-3000:])
+        assert f"signal {int(sig)}" in out and 3 <= step_of(rid) < 500 and not (OUT / rid / "final.pt").exists(), out[-2000:]
+        got[rid] = dict(step=step_of(rid), seconds=round(secs, 1))
+    # what each of them logged before its stop is the same run
+    a, b = (T2.metrics(OUT / "run-page", r) for r in ids.values())
+    both = [s for s in a if s in b and "loss" in a[s] and "loss" in b[s]]
+    assert both and all(a[s]["loss"] == b[s]["loss"] for s in both)
+    n = step_of("resume-int")
+    out = T2.run(["--smoke", *BASE, "--lm", LM, "--steps", 500, "--val-every", 0, "--log-every", 1, "--run-id", "resume-int",
+                  "--stop-at", n + 1])
+    assert f"resumed from step {n}" in out
+    return got
+
+
+# ---------- M6: a two-arm robot ----------
+def test_two_arm_server():
+    """sim_server.py serves a robot of 14 numbers: the chunk is v2.act's for the same noise, in 14 numbers and in the store's units;
+    noise of 7 or of 14 numbers a step is taken, another shape refused; --self-test passes; one arm is as before."""
+    import sim_server as SS
+    store = smoke_data.make_two_arm_root(T2.TWO_ARMS) / "datasets" / "v2" / "yam_abc"
+    tmp = Path(tempfile.mkdtemp(prefix="opi-arms-"))
+    try:
+        m = T2.build()
+        path = tmp / "final.pt"
+        torch.save(dict(model=m.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2), step=7), path)
+        two = T2._policy(path, robot="yam_bimanual", robot_store=str(store))
+        one = T2._policy(path)
+        assert len(two.dim_mask) == 14 and len(two.info["v2"]["dim_mask"]) == 14 and len(one.dim_mask) == 7
+        g = np.random.default_rng(0)
+        img = g.integers(0, 256, (V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
+        past = g.integers(0, 256, (W.N_PAST, V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
+        ok = np.ones(W.N_PAST, bool)
+        lo, hi = np.asarray(two.norm.n.s_lo), np.asarray(two.norm.n.s_hi)
+        state = (lo + (hi - lo) * g.random(14)).astype(np.float32)
+        nz = g.standard_normal((V.CHUNK, 14)).astype(np.float32)
+        out = two.act_v2(img, state, "Fold the towel.", nz, past, ok)
+        assert out["chunk_norm"].shape == out["chunk_raw"].shape == (V.CHUNK, 14) and out["state_norm"].shape == (14,)
+        raw = dict(image=img, past_images=past, past_valid=ok, past_seconds=np.array(W.PAST_SECONDS, np.float32), instruction="fold the towel",
+                   embodiment="yam_bimanual", state=out["state_norm"], state_dim_mask=two.dim_mask.copy(), actions=np.zeros((V.CHUNK, 14), np.float32),
+                   action_mask=np.arange(V.CHUNK) < two.horizon, action_dim_mask=two.dim_mask.copy(), codes=None, reason=None, value=None, fps=two.rate)
+        full = two.noises(nz)
+        assert full.shape == (1, V.CHUNK, two.D) and np.array_equal(full[0, :, :14].numpy(), nz)
+        want, _ = W.act(two.vla, two.p, raw, dict(two.vla.v2.s), mode="off", q=0.0, noise=full, steps=4)
+        worst = float(np.abs(out["chunk_norm"] - want[:, :14].numpy()).max())
+        assert worst < 1e-5 and not want[:, 14:].any(), worst
+        assert np.abs(out["chunk_norm"][:, 7:]).max() > 0.05                         # the second arm has numbers of its own
+        assert np.array_equal(out["chunk_raw"], two.norm.action_inverse(out["chunk_norm"], state))
+        seven = two.act_v2(img, state, "Fold the towel.", nz[:, :7], past, ok)       # a client that knows of 7 numbers
+        assert seven["chunk_raw"].shape == (V.CHUNK, 14) and np.array_equal(two.noises(nz[:, :7])[0, :, :7].numpy(), nz[:, :7])
+        for pol, shape in ((two, (V.CHUNK, 8)), (two, (V.CHUNK + 1, 14)), (one, (V.CHUNK, 14))):
+            try:
+                pol.noises(np.zeros(shape, np.float32))
+                raise AssertionError(f"noise of {shape} was taken")
+            except ValueError as e:
+                assert "noise must be" in str(e), e
+        try:
+            two.act_v2(img, state[:7], "Fold the towel.", nz, past, ok)
+            raise AssertionError("half a state was taken")
+        except ValueError:
+            pass
+        with contextlib.redirect_stdout(io.StringIO()):
+            SS.self_test(two, n=2)
+            SS.self_test(one, n=2)
+        assert "14" in (SS.__doc__ or "")
+        # the server itself, as it is started for such a robot
+        ran = subprocess.run([sys.executable, str(HERE / "sim_server.py"), "--ckpt", str(path), "--data-root", str(DATA), "--device", "cpu", "--precision",
+                              "fp32", "--flow-steps", "2", "--robot", "yam_bimanual", "--robot-store", str(store), "--self-test"],
+                             cwd=V.REPO, env=T2.ENV, capture_output=True, text=True)
+        assert ran.returncode == 0 and "self-test: " in ran.stdout, ran.stdout[-2000:] + ran.stderr[-3000:]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(worst=worst)
+
+
+# ---------- L1, L5 ----------
+def test_room_for_every_text():
+    """The room to write is the sum of the fields' caps, everywhere; it was 400, less than a full text may have."""
+    import inspect
+    assert W.MAX_NEW == sum(W.CAPS.values()) == 560
+    assert [inspect.signature(f).parameters["max_new"].default for f in (W.decode, W.act, W.act_plan)] == [560] * 3
+    assert "max_new" not in Path(HERE / "sim_server.py").read_text()                 # the server takes the default
+    # a model that never ends its text gets that many tokens, and no error from the positions
+    m = T2.build()
+    p, src = T2.prompter(), T2.source()
+    x = dict(src.get(3), reason=None, value=None)
+    b = W.collate([W.v2_example(p, x, T2.S_ALL, None, mode="none")])
+    with mock.patch.object(p.tok, "decode", lambda *a, **k: ""):
+        ids = W.decode(m, p, b, "</motion>", q=torch.zeros(1))
+    ends = {i for i in (p.tok.eos_token_id,) if i is not None}
+    assert len(ids) == 560 or ids and int(ids[-1]) in ends, len(ids)
+    return dict(written=len(ids))
+
+
+def test_act_masks():
+    """act() gives 0 in a slot the robot does not have, as act_plan() does, and every other number is as it was."""
+    m = T2.wake(T2.build())
+    p, src = T2.prompter(), T2.source()
+    x = dict(src.get(3), reason=None, value=None)
+    few = np.array([1, 1, 1, 1, 1, 1, 0], bool)
+    nz = torch.randn(1, V.CHUNK, 32, generator=torch.Generator().manual_seed(0))
+    s = dict(m.v2.s)
+    for mask in (np.ones(7, bool), few):
+        raw = dict(x, action_dim_mask=mask, state_dim_mask=mask)
+        a, _ = W.act(m, p, raw, s, q=0.0, noise=nz, steps=4)
+        plan = W.act_plan(m, p, raw, s, q=0.0, noise=nz, steps=4)["actions"]
+        on = np.concatenate([mask, np.zeros(32 - 7, bool)])
+        assert not a[:, ~on].any() and a[:, on].abs().min() > 0 and torch.allclose(a, plan, atol=1e-6), a
+        got, real = [], V.mask_dims
+        with mock.patch.object(V, "mask_dims", lambda t, bt: got.append(t) or real(t, bt)):
+            W.act(m, p, raw, s, q=0.0, noise=nz, steps=4)
+        assert got[-1][0][:, ~on].abs().max() > 0.1 and torch.equal(got[-1][0][:, on], a[:, on])      # what it returned before: noise there
+
+
+# ---------- L2 ----------
+def test_stage_reads_run_steps():
+    """v2_stage_reads.py --run-steps: the first steps of a longer run are listed under that run's schedule, so without the
+    cool-down's mix that a run of only those steps would have."""
+    import v2_stage_reads as R
+    got = {}
+
+    def reads(argv, steps):
+        a = T.parse_args(argv)
+        got.update(steps=steps, run=a.steps, cool=T.cooldown_start(a))
+        raise KeyboardInterrupt                                  # far enough
+    for extra, want in (([], dict(steps=260, run=260, cool=229)), (["--run-steps", "750000"], dict(steps=260, run=750_000, cool=660_000))):
+        with mock.patch.object(R, "reads", reads), mock.patch.object(sys, "argv", ["v2_stage_reads.py", "pack", "--out", "x", "--steps", "260", *extra, "--",
+                                                                                   *BASE, "--data-root", "y"]):
+            try:
+                R.main()
+            except KeyboardInterrupt:
+                pass
+        assert got == want, got
+    err = io.StringIO()
+    with mock.patch.object(sys, "argv", ["v2_stage_reads.py", "pack", "--out", "x", "--steps", "260", "--run-steps", "100", "--", *BASE]), \
+            contextlib.redirect_stderr(err):
+        try:
+            R.main()
+            raise AssertionError("a run shorter than its first steps was taken")
+        except SystemExit as e:
+            assert e.code == 2 and "--run-steps 100 is less than --steps 260" in err.getvalue(), err.getvalue()
+
+
+# ---------- L3 ----------
+class OldEma(T.EvalEma):
+    """The update as it was, for runs without a left-out step."""
+
+    @torch.no_grad()
+    def update(self, vla, s, bad=False):
+        if (s + 1) % self.every:
+            return
+        d = math.prod(self.rate(j) for j in range(max(0, s + 1 - self.every), s + 1))
+        for n, p in vla.named_parameters():
+            if n in self.shadow:
+                self.shadow[n].mul_(d).add_(p.detach().to(torch.float32), alpha=1 - d)
+        self.updates += 1
+
+
+def test_eval_ema_after_a_bad_step():
+    """An update of the evaluation EMA that falls on a left-out step is made by the next good one, with every decay taken once;
+    without a left-out step nothing changes, bit for bit; a stop in between keeps it owed."""
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(4))
+            self.lm = types.SimpleNamespace(word_table=None)
+
+    def go(cls, every, steps, bad=(), stop=None):
+        m = Tiny()
+        e = cls(m, 0.9, every)
+        for s in range(steps):
+            if s not in bad:
+                with torch.no_grad():
+                    m.w += torch.tensor([1.0, 0.5, 0.1, 3.0]) * (s + 1) / 7
+            if stop == s:                                         # through a checkpoint
+                kept = {k: (dict(v) if isinstance(v, dict) else v) for k, v in e.state_dict().items()}
+                e = cls(m, 0.9, every)
+                e.load_state_dict(kept)
+            e.update(m, s, s in bad)
+        return e, m
+    for every in (1, 3, 10):
+        a, b = go(T.EvalEma, every, 40)[0], go(OldEma, every, 40)[0]
+        assert torch.allclose(a.shadow["w"], b.shadow["w"], atol=1e-6) and a.updates == b.updates == 40 // every and a.owed == 0
+        assert set(a.state_dict()) == {"shadow", "decay", "every", "updates"}        # the file is as before
+    # step 9 (the 10th) is left out: the 11th makes the update, with the decays of steps 0 to 9
+    e, m = go(T.EvalEma, 10, 10, bad=(9,))
+    assert e.updates == 0 and e.owed == 10 and e.state_dict()["owed"] == 10
+    e, m = go(T.EvalEma, 10, 11, bad=(9,))
+    d = math.prod(e.rate(j) for j in range(10))
+    assert e.updates == 1 and e.owed == 0 and torch.allclose(e.shadow["w"], (1 - d) * m.w.detach(), atol=1e-6)
+    # over 40 steps every decay is taken once, whatever was left out; the last two updates share a step if both were owed
+    for bad, n in (((9,), 4), ((9, 10, 11), 4), ((3,), 4), (tuple(range(9, 20)), 3), ((39,), 3)):
+        e, _ = go(T.EvalEma, 10, 40, bad=bad)
+        seen = []
+        with mock.patch.object(T.EvalEma, "rate", lambda self, j: seen.append(j) or 0.9):
+            go(T.EvalEma, 10, 40, bad=bad)
+        assert e.updates == n and seen == list(range(40 - e.owed)), (bad, e.updates, seen)
+    # every step: a left-out one has nothing to add, and the next one's decay is its own
+    e = go(T.EvalEma, 1, 12, bad=(5,))[0]
+    assert e.updates == 11 and e.owed == 0
+    a, b = go(T.EvalEma, 10, 25, bad=(9,), stop=10)[0], go(T.EvalEma, 10, 25, bad=(9,))[0]
+    assert torch.equal(a.shadow["w"], b.shadow["w"]) and a.updates == b.updates == 2
+
+
+def test_eval_ema_run():
+    """The same through train.py: an update due on a left-out step, with and without a stop right after it."""
+    ids = ("resume-ema", "resume-ema-stop")
+    T2._fresh(*ids)
+    env = dict(OPI_TEST_BAD_STEPS="4")
+    base = ["--steps", 6, "--val-every", 0, "--cooldown-frac", 0, "--eval-ema", 0.999, "--eval-ema-every", 2]
+    T2._v2_loader_run(base, ids[0], **env)
+    T2._v2_loader_run(base + ["--stop-at", 4], ids[1], **env)
+    ck = torch.load(OUT / ids[1] / "ckpt" / "latest.pt", map_location="cpu", weights_only=False)
+    owed = [v for v in ck.values() if isinstance(v, dict) and "owed" in v]
+    assert ck["step"] == 4 and len(owed) == 1 and owed[0]["owed"] == 2 and owed[0]["updates"] == 1, [k for k in ck]
+    T2._v2_loader_run(base, ids[1], **env)
+    a, b = (torch.load(OUT / r / "final.pt", map_location="cpu", weights_only=False) for r in ids)
+    assert a["ema_info"]["updates"] == b["ema_info"]["updates"] == 3, (a["ema_info"], b["ema_info"])
+    assert a["ema"].keys() == b["ema"].keys() and all(torch.equal(a["ema"][k], b["ema"][k]) for k in a["ema"])
+
+
+# ---------- L4 ----------
+def test_too_long_codes():
+    """A sample whose robot has no FAST codes is not one whose codes were too long, and the log's share counts only samples that
+    have codes."""
+    import batches as B
+    p = T2.prompter()
+    src = T2.source()
+    x = src.get(3)
+    assert x["codes"]
+    long = (list(x["codes"]) * (B.FAST_MAX + 1))[: B.FAST_MAX + 1]
+    for codes, dropped, n in ((x["codes"], False, len(x["codes"])), (None, False, -1), (long, True, len(long))):
+        e = W.v2_example(p, dict(x, codes=codes), T2.S_ALL, None, mode="none")
+        assert (e["fast_dropped"], e["n_codes"]) == (dropped, n), (e["fast_dropped"], e["n_codes"])
+        e = B.robot_example(p, x["instruction"], codes)
+        assert (e["fast_dropped"], e["n_codes"]) == (dropped, n), (e["fast_dropped"], e["n_codes"])
+    # the run: the made-up mix has codes on Bridge alone (no tokenizer for the others); none of them is too long
+    T2._fresh("resume-codes")
+    T2._v2_loader_run(["--steps", 3, "--val-every", 0, "--log-every", 1], "resume-codes")
+    rows = [json.loads(line) for line in open(OUT / "run-page" / "runs" / "resume-codes" / "metrics.jsonl")]
+    got = [r["fast_dropped"] for r in rows if "fast_dropped" in r]
+    assert not got or max(got) == 0.0, got
+    return dict(logged=got)
+
+
+# ---------- L6 ----------
+def test_wrist_sample_number():
+    """A sample with wrist pictures keeps its own number: the loop over the pictures used the same name for its key."""
+    import v2_frames as F
+    from batches import ImageAug
+    smoke_data.make_two_arm_root(T2.TWO_ARMS)
+    args = argparse.Namespace(data_root=str(T2.TWO_ARMS), video_all=1, reasoning=0, video_augment=1, wrist=1)
+    from common import Paths
+    from latents import LatentCache
+    env = {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **T2.NO_FILTERS}
+    with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
+        mix = F.build_mix("train", args, fast=None, augment=ImageAug(seed=0), latents=LatentCache(paths=Paths(T2.TWO_ARMS)))
+    n = views = 0
+    for name in ("yam_abc", "droid", "fineart"):
+        s = mix.sets[mix.names.index(name)]
+        for i in range(0, len(s), 7):
+            x = s.get(i, 5)
+            assert isinstance(x["index"], int) and not isinstance(x["index"], bool), (name, x["index"])
+            n, views = n + 1, views + bool(x.get("has_wrist"))
+    assert n and views, (n, views)
+    return dict(samples=n, with_wrist=views)
+
+
+TESTS = [test_steps_change, test_loader_options, test_loader_options_run, test_text_records, test_text_records_run, test_tokenizer_files,
+         test_interrupt, test_two_arm_server, test_room_for_every_text, test_act_masks, test_stage_reads_run_steps,
+         test_eval_ema_after_a_bad_step, test_eval_ema_run, test_too_long_codes, test_wrist_sample_number]
+
+
+if __name__ == "__main__":
+    T2.TESTS = TESTS
+    T2.main()

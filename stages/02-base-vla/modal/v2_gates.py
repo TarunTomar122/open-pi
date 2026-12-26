@@ -80,20 +80,29 @@ def _code_ignore(p: Path) -> bool:
     return "__pycache__" in s or s.endswith((".pyc", ".jpg", ".png", ".gif", ".mp4"))
 
 
-image = (
-    modal.Image.debian_slim(python_version="3.12")
-    .apt_install("git", "curl", "ca-certificates", "build-essential", "rsync", "libgl1", "libglib2.0-0")
-    .pip_install("uv==0.12.13")
-    .env({"UV_LINK_MODE": "copy", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1",
-          "HF_XET_HIGH_PERFORMANCE": "1", "TOKENIZERS_PARALLELISM": "false"})
-    .add_local_file(LOCAL_REPO / TRAIN, f"{REPO}/{TRAIN}", copy=True)
-    .run_commands(f"cd {REPO} && uv venv -q /opt/venv/train --python 3.12 && uv export -q --script {TRAIN} --no-hashes "
-                  f"> /tmp/req.txt && uv pip install -q --python {VENV} -r /tmp/req.txt "
-                  f"--extra-index-url {TORCH_INDEX} --index-strategy unsafe-best-match",
-                  f"{VENV} -c 'import torch, numpy, transformers, diffusers'")
-    .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages", ignore=_code_ignore)
-    .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", ignore=_code_ignore)
-)
+def make_image(index: str = TORCH_INDEX):
+    """train.py's environment and this checkout. index: another CUDA build of the same torch (v2_train.py: cu130 for the B200)."""
+    cuda = index.rsplit("/", 1)[1]
+    script = f"sed 's/{TORCH_INDEX.rsplit('/', 1)[1]}/{cuda}/g' {TRAIN} > /tmp/train.py && " if index != TORCH_INDEX else ""
+    check = f"import torch, numpy, transformers, diffusers; assert torch.__version__.endswith(\"+{cuda}\"), torch.__version__" if script else (
+        "import torch, numpy, transformers, diffusers")
+    return (
+        modal.Image.debian_slim(python_version="3.12")
+        .apt_install("git", "curl", "ca-certificates", "build-essential", "rsync", "libgl1", "libglib2.0-0")
+        .pip_install("uv==0.12.13")
+        .env({"UV_LINK_MODE": "copy", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+              "HF_XET_HIGH_PERFORMANCE": "1", "TOKENIZERS_PARALLELISM": "false"})
+        .add_local_file(LOCAL_REPO / TRAIN, f"{REPO}/{TRAIN}", copy=True)
+        .run_commands(f"cd {REPO} && {script}uv venv -q /opt/venv/train --python 3.12 && uv export -q --script {'/tmp/train.py' if script else TRAIN} --no-hashes "
+                      f"> /tmp/req.txt && uv pip install -q --python {VENV} -r /tmp/req.txt "
+                      f"--extra-index-url {index} --index-strategy unsafe-best-match",
+                      f"{VENV} -c '{check}'")
+        .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages", ignore=_code_ignore)
+        .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", ignore=_code_ignore)
+    )
+
+
+image = make_image()
 hub_image = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub==2.8.0").env(
     {"HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONUNBUFFERED": "1"})
 

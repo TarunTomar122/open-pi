@@ -1,0 +1,828 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "torch==2.14.1",
+#   "torchvision==0.29.1",
+#   "transformers==4.57.6",
+#   "numpy==2.5.5",
+#   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
+#   "scipy==1.18.1",
+# ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu126"
+# url = "https://download.pytorch.org/whl/cu126"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# ///
+"""Laptop tests of the launcher of the long run (modal/v2_train.py) and of what it is made of (modal/keep_running.py). They need no Modal
+account and no modal package: a stand-in records what the launcher asks of Modal, a dict stands for the shared table, and the training is
+a small script, or train.py --smoke in the last test.
+
+  uv run stages/02-base-vla/test_v2_train_modal.py              # every test, about two minutes
+  uv run stages/02-base-vla/test_v2_train_modal.py -k lock      # only tests whose name holds "lock"
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import copy
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import types
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE / "modal")]
+import keep_running as K  # noqa: E402
+
+quiet = lambda: contextlib.redirect_stdout(io.StringIO())
+
+
+@contextlib.contextmanager
+def folder():
+    tmp = Path(tempfile.mkdtemp(prefix="opi-keep-"))
+    try:
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def until(f, seconds=20.0):
+    end = time.time() + seconds
+    while not f():
+        assert time.time() < end, "it did not happen"
+        time.sleep(0.01)
+
+
+class Table:
+    """What the launcher uses of modal.Dict: values are copies, and put(skip_if_exists) says whether it wrote."""
+
+    def __init__(self):
+        self.d, self.lock, self.down = {}, threading.Lock(), False
+
+    def put(self, key, value, *, skip_if_exists=False):
+        if self.down:
+            raise ConnectionError("no network")
+        with self.lock:
+            if skip_if_exists and key in self.d:
+                return False
+            self.d[key] = copy.deepcopy(value)
+            return True
+
+    def get(self, key, default=None):
+        with self.lock:
+            return copy.deepcopy(self.d.get(key, default))
+
+    def keys(self):
+        with self.lock:
+            return iter(list(self.d))
+
+    def pop(self, key, *default):
+        with self.lock:
+            return self.d.pop(key, *default)
+
+
+class Clock:
+    """A clock that only sleep() moves."""
+
+    def __init__(self):
+        self.t = 1_000_000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+# ---------- the lock ----------
+def test_lock():
+    """The first one gets it, with its call id and a heartbeat; a second one is refused, and told who has it; after a release the next one
+    gets it at once. Another run's lock is another lock."""
+    table = Table()
+    with quiet():
+        a = K.Lock(table, "run", "fc-a", beat=0.02)
+        assert a.acquire() and a.n == 1
+        e = table.get("run#1")
+        assert e["call"] == "fc-a" and e["id"] == a.id and not e["done"]
+        until(lambda: table.get("run#1")["beat"] > e["beat"])
+        b = K.Lock(table, "run", "fc-b", beat=0.02)
+        assert not b.acquire() and "attempt 1 (fc-a) has it" in b.why and b.n is None
+        b.release()                                          # nothing of its own to let go
+        assert table.get("run#1")["id"] == a.id and not table.get("run#1")["done"]
+        other = K.Lock(table, "run keeper", "fc-k", beat=0.02)
+        assert other.acquire() and other.n == 1
+        table.down = True                                    # the network goes away for a while: the heart goes on
+        time.sleep(0.1)
+        table.down = False
+        last = table.get("run#1")["beat"]
+        until(lambda: table.get("run#1")["beat"] > last)
+        a.release()
+        assert table.get("run#1")["done"] and not a._thread.is_alive()
+        c = K.Lock(table, "run", "fc-c", beat=0.02)
+        assert c.acquire() and c.n == 2 and "run#1" not in table.d and "run keeper#1" in table.d      # the old entry is cleared away
+        c.release()
+        other.release()
+
+
+def test_lock_two_writers():
+    """Two attempts that both find the lock free at the same moment: one gets it, every time."""
+    for k in range(200):
+        table = Table()
+        gate, real = threading.Barrier(2), table.keys
+        first = threading.local()
+
+        def keys():
+            out = real()
+            if not getattr(first, "seen", False):            # both have looked before either writes
+                first.seen = True
+                gate.wait(5)
+            return out
+        table.keys = keys
+        locks = [K.Lock(table, "run", f"fc-{i}", beat=5) for i in range(2)]
+        got = [None, None]
+
+        def go(i):
+            got[i] = locks[i].acquire()
+        with quiet():
+            ts = [threading.Thread(target=go, args=(i,)) for i in range(2)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        assert sorted(got) == [False, True], (k, got)
+        loser = locks[got.index(False)]
+        assert "another attempt took number 1 at the same moment" in loser.why, loser.why
+        assert table.get("run#1")["id"] == locks[got.index(True)].id
+        locks[got.index(True)]._end.set()
+
+
+def test_lock_stale():
+    """A holder without a sign of life for three minutes is dead, and not a second sooner. If it wakes up, it sees that it has lost the
+    lock, and writes nothing over the new holder's entry."""
+    table, clock = Table(), Clock()
+    lock = lambda call, **kw: K.Lock(table, "run", call, clock=clock, sleep=clock.sleep, **{"beat": 1000, **kw})
+    with quiet():
+        a = lock("fc-a", beat=0.05)
+        a._beat = lambda: None                               # the machine is gone
+        assert a.acquire()
+        clock.t += K.STALE - 1
+        assert not lock("fc-b").acquire()
+        clock.t += 1
+        b = lock("fc-b")
+        assert b.acquire() and b.n == 2
+        a._end.clear()
+        K.Lock._beat(a)                                      # and back again
+        assert a.lost.is_set() and table.get("run#2")["id"] == b.id
+        a.release()
+        assert not table.get("run#2")["done"] and "run#1" not in table.d
+        assert not lock("fc-c").acquire()
+        b.release()
+        assert lock("fc-c").acquire()
+
+
+def test_lock_same_call():
+    """Modal starts a preempted call again with the same id. The first container's entry may still look alive: the new one waits it out."""
+    table, clock = Table(), Clock()
+    with quiet():
+        a = K.Lock(table, "run", "fc-a", clock=clock, sleep=clock.sleep, beat=20)
+        a._beat = lambda: None
+        assert a.acquire()
+        clock.t += 10
+        t0, b = clock.t, K.Lock(table, "run", "fc-a", clock=clock, sleep=clock.sleep, beat=20)
+        assert b.acquire() and b.n == 2
+        assert K.STALE - 10 <= clock.t - t0 <= K.STALE + 20, clock.t - t0
+        assert not K.Lock(table, "run", None, clock=clock).acquire()           # no id of its own is not the same call
+
+
+# ---------- the training process ----------
+CHILD = r"""
+import os, signal, sys, time
+mode, out = sys.argv[1], sys.argv[2]
+n = [0]
+def on(sig, frame):
+    n[0] += 1
+    open(out, "a").write(f"{signal.Signals(sig).name}\n")
+signal.signal(signal.SIGTERM, on)
+signal.signal(signal.SIGINT, on)
+if mode == "tree":                          # a helper of its own, which holds the output open
+    import subprocess
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", out])
+print("== started", flush=True)
+for step in range(1, 100000):
+    if mode != "silent" or step < 3:
+        print(f"step {step:6d} | loss 1.0", flush=True)
+    time.sleep(0.05)
+    if n[0] and mode != "deaf":
+        time.sleep(0.3)                     # the save
+        print("saved", flush=True)
+        sys.exit(0)
+    if mode == "short" and step == 5:
+        sys.exit(3)
+"""
+PARENT = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import keep_running as K
+r = K.run([sys.executable, sys.argv[2], sys.argv[3], sys.argv[4]], grace=20)
+print("RESULT", json.dumps(r), flush=True)
+"""
+
+
+def child(tmp, mode, **kw):
+    (tmp / "child.py").write_text(CHILD)
+    with quiet():
+        return K.run([sys.executable, tmp / "child.py", mode, tmp / "signals"], **{"poll": 0.02, "grace": 20, **kw})
+
+
+def test_signals_forwarded():
+    """SIGINT (Modal's interrupt) and SIGTERM to the launcher's process reach the training as one SIGTERM, also when they come twice; the
+    training saves and exits 0, and its last lines still come through."""
+    got = {}
+    with folder() as tmp:
+        (tmp / "child.py").write_text(CHILD)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            (tmp / "signals").unlink(missing_ok=True)
+            p = subprocess.Popen([sys.executable, "-u", "-c", PARENT, str(HERE / "modal"), str(tmp / "child.py"), "plain", str(tmp / "signals")],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            out = []
+            for line in p.stdout:
+                out.append(line)
+                if line.startswith("step      4 |"):
+                    p.send_signal(sig)
+                    time.sleep(0.05)
+                    p.send_signal(signal.SIGINT)
+            assert p.wait() == 0, "".join(out)
+            r = json.loads(next(x for x in out if x.startswith("RESULT"))[7:])
+            assert (tmp / "signals").read_text() == "SIGTERM\n", (tmp / "signals").read_text()
+            assert r["exit"] == 0 and r["why"] == f"signal {int(sig)}" and r["step"] >= 4 and "saved\n" in out, (r, out[-5:])
+            assert not any("KeyboardInterrupt" in x for x in out)
+            got[sig.name] = r
+    return got
+
+
+def test_run():
+    """An ordinary end keeps its exit code and the last step; a wish to stop and a long silence end it with a save; one that does not react is
+    killed after the grace time; a lost lock kills it without a save; what it started goes with it; a failing commit does not matter."""
+    with folder() as tmp:
+        calls = []
+
+        def every():
+            calls.append(1)
+            raise OSError("the volume is away")
+        r = child(tmp, "short", log=tmp / "log" / "a.log", every=every, every_s=0.05)
+        assert r == dict(exit=3, why="", step=5) and calls, r
+        text = (tmp / "log" / "a.log").read_text()
+        assert text.startswith("== started\n") and "step      5 | loss 1.0\n" in text
+        with mock.patch.object(K, "BEAT", 0.1):
+            t0 = time.time()
+            r = child(tmp, "plain", halt=lambda: time.time() - t0 > 0.5)
+            assert r["exit"] == 0 and r["why"] == "asked to stop" and (tmp / "signals").read_text() == "SIGTERM\n", r
+            (tmp / "signals").unlink()
+
+            def broken():
+                raise ConnectionError("no network")
+            assert child(tmp, "short", halt=broken)["exit"] == 3
+        r = child(tmp, "silent", quiet=0.6)
+        assert r["exit"] == 0 and "no output for" in r["why"] and r["step"] == 2, r
+        with mock.patch.object(K, "BEAT", 0.1):
+            t0 = time.time()
+            r = child(tmp, "deaf", halt=lambda: True, grace=0.5)
+            assert r["exit"] == -signal.SIGKILL and time.time() - t0 < 10, r
+        (tmp / "signals").unlink()
+        lock = types.SimpleNamespace(lost=threading.Event())
+        threading.Timer(0.5, lock.lost.set).start()
+        r = child(tmp, "plain", lock=lock)
+        assert r["exit"] == -signal.SIGKILL and r["why"] == "the lock was lost" and not (tmp / "signals").exists(), r
+        # nothing of it is left
+        with mock.patch.object(K, "BEAT", 0.1):
+            t0 = time.time()
+            assert child(tmp, "tree", halt=lambda: time.time() - t0 > 0.4)["exit"] == 0
+        left = subprocess.run(["pgrep", "-f", str(tmp)], capture_output=True, text=True).stdout
+        assert not left.strip(), left
+    for sig in (signal.SIGINT, signal.SIGTERM):              # the process has its own handlers again
+        assert signal.getsignal(sig) in (signal.default_int_handler, signal.SIG_DFL), signal.getsignal(sig)
+
+
+# ---------- attempt after attempt ----------
+class Runs:
+    """Attempts as a list of what each one does: "save" (a checkpoint, exit 0), "stuck" (exit 1), "lost" (Modal lost the call),
+    "final" (final.pt), dict(...) (given back as it is)."""
+
+    def __init__(self, out, plan):
+        self.out, self.plan, self.started, self.waits = out, list(plan), [], 0
+        (out / "ckpt" / "sharded").mkdir(parents=True, exist_ok=True)
+
+    def start(self):
+        self.started.append(f"fc-{len(self.started)}")
+        self.waits = 0
+        return self.started[-1]
+
+    def wait(self, call):
+        self.waits += 1
+        if self.waits < 3:                                   # it runs for a while
+            return None
+        what = self.plan.pop(0)
+        if isinstance(what, dict):
+            return what
+        if what in ("save", "final"):
+            (self.out / "ckpt" / "sharded" / "meta.pt").write_text("x" * (len(self.started) + 1))
+        if what == "final":
+            (self.out / "final.pt").write_text("weights")
+            (self.out / "results.json").write_text('{"step": 750000}')
+        return dict(error="lost") if what == "lost" else dict(exit=int(what == "stuck"), why="")
+
+
+def go(out, plan, **kw):
+    r, notes, clock = Runs(out, plan), [], Clock()
+    with quiet():
+        got = K.respawn(r.start, r.wait, lambda: K.finished(out, 750_000), lambda: K.saved(out), note=notes.append,
+                        **{"clock": clock, "sleep": clock.sleep, **kw})
+    return got, r, notes, clock
+
+
+def test_respawn():
+    """It goes on until final.pt is there, whatever the attempts say: an exit code of 0 without final.pt is not the end, and an error after a
+    save is not either. Three attempts in a row without a new checkpoint are."""
+    with folder() as tmp:
+        got, r, notes, _ = go(tmp / "a", ["save", "save", "stuck", "lost", "save", "stuck", "final"])
+        assert got == dict(done=True, why="final.pt is there", attempts=7, hand_over=False) and len(r.started) == 7, got
+        assert notes == [x for c in r.started for x in (c, None)]             # what is under way, for a keeper that takes over
+        assert go(tmp / "a", [])[0]["attempts"] == 0                          # nothing left to do
+        got, r, _, clock = go(tmp / "b", ["save", "stuck", "lost", "stuck", "final"])
+        assert not got["done"] and got["attempts"] == 4 and "3 attempts in a row without a new checkpoint" in got["why"] and not got["hand_over"], got
+        assert clock.t == 1_000_000 + 2 * 60                                  # a pause after each of the first two
+        # a shorter run's final.pt is not this run's
+        (tmp / "c").mkdir()
+        (tmp / "c" / "final.pt").write_text("")
+        (tmp / "c" / "results.json").write_text('{"step": 5000}')
+        assert not K.finished(tmp / "c", 750_000) and K.finished(tmp / "c", 5000)
+        assert go(tmp / "c", ["save", "final"])[0]["attempts"] == 2
+
+
+def test_respawn_takes_over():
+    """A keeper hands over before its time is up; the next one waits for the attempt under way instead of starting another; an attempt that
+    was refused names the one that runs; a wish to stop starts nothing more."""
+    with folder() as tmp:
+        end = Clock()
+        end.t += 10
+        got, r, notes, _ = go(tmp / "a", ["save"], until=5.0)                 # the time is over while the first one runs
+        assert got["hand_over"] and not got["done"] and r.started == ["fc-0"] and notes == ["fc-0"], (got, notes)
+        waited = []
+        r2 = Runs(tmp / "a", ["final"])
+        with quiet():
+            got = K.respawn(r2.start, lambda c: waited.append(c) or r2.wait(c), lambda: K.finished(tmp / "a", 1), lambda: K.saved(tmp / "a"), call="fc-0")
+        assert got["done"] and got["attempts"] == 0 and set(waited) == {"fc-0"} and not r2.started, (got, waited)
+        waited = []
+        r3 = Runs(tmp / "b", [dict(refused="attempt 4 has it", holder="fc-9"), "final"])
+        with quiet():
+            got = K.respawn(r3.start, lambda c: waited.append(c) or r3.wait(c), lambda: K.finished(tmp / "b", 1), lambda: K.saved(tmp / "b"),
+                            sleep=lambda s: None)
+        assert got["done"] and r3.started == ["fc-0"] and list(dict.fromkeys(waited)) == ["fc-0", "fc-9"], (got, waited)
+        wish = []
+        r4 = Runs(tmp / "c", ["save", "save"])
+        with quiet():
+            got = K.respawn(lambda: wish.append(1) or r4.start(), r4.wait, lambda: False, lambda: K.saved(tmp / "c"), halt=lambda: bool(wish))
+        assert not got["done"] and got["why"] == "stopped on request" and got["attempts"] == 1, got
+
+
+# ---------- the data ----------
+def test_copy_local():
+    """The stores behind the links come to the local disk with their times (the mix cache's name holds them), and the links point there; a full
+    disk and a short copy are errors, and leave the links as they were."""
+    with folder() as tmp:
+        vol, root = tmp / "vol", tmp / "root"
+        (vol / "droid" / "main").mkdir(parents=True)
+        (vol / "index").mkdir()
+        (vol / "droid" / "main" / "a.tar").write_bytes(b"a" * 1000)
+        (vol / "droid" / "stats.json").write_text("{}")
+        (vol / "index" / "i.parquet").write_bytes(b"i" * 10)
+        (vol / "droid" / "more").symlink_to(vol / "index")                    # a folder behind a link inside a store
+        os.utime(vol / "droid" / "main" / "a.tar", ns=(5, 1_700_000_000_123_456_789))
+        (root / "v2").mkdir(parents=True)
+        links = [root / "v2" / "droid", root / "index"]
+        links[0].symlink_to(vol / "droid")
+        links[1].symlink_to(vol / "index")
+        usage = types.SimpleNamespace(free=100)
+        with quiet(), mock.patch.object(K.shutil, "disk_usage", lambda p: usage):
+            try:
+                K.copy_local(links, root, tmp / "disk", threads=4)
+                raise RuntimeError("it fitted")
+            except RuntimeError as e:
+                assert "the local disk has" in str(e), e
+        with quiet(), mock.patch.object(K.shutil, "copy2", lambda s, d: Path(d).write_bytes(b"")):
+            try:
+                K.copy_local(links, root, tmp / "disk0", threads=4)
+                raise AssertionError("an empty copy was taken")
+            except RuntimeError as e:
+                assert "bytes copied of" in str(e), e
+        assert os.path.realpath(links[0]) == os.path.realpath(vol / "droid")
+        with quiet():
+            assert K.copy_local(links, root, tmp / "disk", threads=4) == 1000 + 2 + 10 + 10
+        a = links[0] / "main" / "a.tar"
+        assert os.path.realpath(a) == os.path.realpath(tmp / "disk" / "v2" / "droid" / "main" / "a.tar") and a.read_bytes() == b"a" * 1000
+        assert a.stat().st_mtime_ns == (vol / "droid" / "main" / "a.tar").stat().st_mtime_ns
+        assert (links[0] / "more" / "i.parquet").read_bytes() == b"i" * 10 and not (links[0] / "more").is_symlink()
+
+
+# ---------- the launcher ----------
+class Chain:
+    """A stand-in for modal.Image: every call is written down."""
+
+    def __init__(self, calls=()):
+        self.calls = list(calls)
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return lambda *a, **kw: Chain([*self.calls, (name, a, kw)])
+
+    def commands(self):
+        return [c for n, a, _ in self.calls if n == "run_commands" for c in a]
+
+
+class Function:
+    def __init__(self, f, kw):
+        self.f, self.kw, self.spawned = f, kw, []
+
+    def __call__(self, *a, **k):
+        return self.f(*a, **k)
+
+    def with_options(self, **kw):
+        return Function(self.f, {**self.kw, **kw})
+
+    def spawn(self, *a):
+        self.spawned.append(a)
+        return types.SimpleNamespace(object_id=f"fc-{len(self.spawned)}")
+
+
+class App:
+    def __init__(self, name):
+        self.name, self.functions, self.entrypoints = name, {}, {}
+
+    def function(self, **kw):
+        def deco(f):
+            self.functions[f.__name__] = Function(f, kw)
+            return self.functions[f.__name__]
+        return deco
+
+    def local_entrypoint(self, **kw):
+        def deco(f):
+            self.entrypoints[f.__name__] = f
+            return f
+        return deco
+
+
+def fake_modal():
+    m = types.ModuleType("modal")
+
+    class Named:
+        def __init__(self, name=None, **kw):
+            self.name, self.kw, self.log = name, kw, []
+
+        @classmethod
+        def from_name(cls, name, **kw):
+            return cls(name, **kw)
+
+        def read_only(self):
+            return Named(self.name, read_only=True)
+
+        def reload(self):
+            self.log.append("reload")
+
+        def commit(self):
+            self.log.append("commit")
+
+    class Dict(Table):
+        @classmethod
+        def from_name(cls, name, **kw):
+            return cls()
+    m.App, m.Volume, m.Secret, m.Dict, m.Image = App, Named, Named, Dict, Chain()
+    m.is_local = lambda: True
+    m.current_function_call_id = lambda: "fc-me"
+    e = types.ModuleType("modal.exception")
+    e.FunctionTimeoutError = type("FunctionTimeoutError", (TimeoutError,), {})
+    m.exception = e
+    return m, e
+
+
+@contextlib.contextmanager
+def launcher():
+    """modal/v2_train.py, imported with the stand-in for modal."""
+    names = ("v2_train", "v2_gates", "v2_preflight")
+    m, e = fake_modal()
+    was = {n: sys.modules.pop(n, None) for n in names}
+    try:
+        with mock.patch.dict(sys.modules, {"modal": m, "modal.exception": e}):
+            import v2_train
+            yield v2_train, m
+    finally:
+        for n in names:
+            sys.modules.pop(n, None)
+            if was[n] is not None:
+                sys.modules[n] = was[n]
+
+
+def test_launcher_settings():
+    """What the launcher asks of Modal: 24 hours, containers of their own, H100 without the "!" that would rule out a faster GPU at the same price, a B200 function
+    with the CUDA 13 build, the volumes and the secrets; and the image every other job uses is as it was."""
+    with launcher() as (L, _):
+        F = L.app.functions
+        for name, gpu in (("train_remote", "H100:8"), ("train_b200", "B200:8")):
+            kw = F[name].kw
+            assert kw["gpu"] == gpu and "!" not in kw["gpu"], kw["gpu"]
+            assert kw["timeout"] == 24 * 3600 and kw["single_use_containers"] is True and kw["retries"] == 0 and kw["max_containers"] == 1
+            assert {v.name for v in kw["volumes"].values()} == {"opi-data", "opi-runs"}, kw["volumes"]
+            assert [v.name for v in kw["volumes"].values() if v.kw.get("read_only")] == ["opi-data"]
+            assert {s.name for s in kw["secrets"]} == {"opi-hf", "opi-private"}
+            assert kw["ephemeral_disk"] <= 3 * 1024 * 1024
+        assert "gpu" not in F["keeper"].kw and F["keeper"].kw["timeout"] == 24 * 3600 and F["keeper"].kw["single_use_containers"]
+        assert set(L.app.entrypoints) == {"launch", "halt", "status"} and L.MAX_HOURS == 23.0
+        a, b = F["train_remote"].kw["image"].commands(), F["train_b200"].kw["image"].commands()
+        train = "stages/02-base-vla/train.py"
+        old = [f"cd /root/open-pi && uv venv -q /opt/venv/train --python 3.12 && uv export -q --script {train} --no-hashes "
+               "> /tmp/req.txt && uv pip install -q --python /opt/venv/train/bin/python -r /tmp/req.txt "
+               "--extra-index-url https://download.pytorch.org/whl/cu126 --index-strategy unsafe-best-match",
+               "/opt/venv/train/bin/python -c 'import torch, numpy, transformers, diffusers'"]
+        assert a == old, a
+        assert "cu126" in b[0].split("&&")[1] and f"s/cu126/cu130/g' {train} > /tmp/train.py" in b[0]       # the sed
+        assert "--script /tmp/train.py" in b[0] and "--extra-index-url https://download.pytorch.org/whl/cu130 " in b[0]
+        assert 'endswith("+cu130")' in b[1]
+        assert "cu126" in (HERE / "train.py").read_text().split("# ///")[1]                                   # what the sed finds
+
+
+def _flags(words):
+    out, k = {}, None
+    for w in words:
+        if w.startswith("--"):
+            k = w
+            out[k] = []
+        else:
+            out[k].append(w)
+    return {k: " ".join(v) for k, v in out.items()}
+
+
+def test_launch_command():
+    """The launcher's train.py command is V2.md's (section 6b), with a folder on the volume, no publishing and a time limit more; train.py takes
+    it, and the loader's options are the ones V2.md exports."""
+    import train as T
+    doc = (HERE / "V2.md").read_text().split("**Commands.**")[1].split("**The schedule at")[0]
+    block = doc[doc.index("# 2. run v2 from it"):].split("```")[0]
+    cmd = block[block.index("train.py") + len("train.py"):].replace("\\\n", " ").split()
+    want = _flags(cmd)
+    with launcher() as (L, _):
+        got = L.train_cmd(L.RUN_ID, "v2-train/s2a-qwen3-4b-1/final.pt", L.STEPS, L.GPUS, 22.5, "")
+        mine = _flags(got[2:])
+        more = {k: mine.pop(k) for k in ("--out", "--page-out", "--no-publish", "--max-hours", "--data-root")}
+        assert more == {"--out": f"/runs/v2-train/{L.RUN_ID}", "--page-out": f"/runs/v2-train/{L.RUN_ID}/page", "--no-publish": "",
+                        "--max-hours": "22.50", "--data-root": L.Gt.ROOT}, more
+        for k in ("--init", "--fast-dir", "--reasoning-parquet"):                     # the same file, in another place
+            tail = {"--init": 2, "--fast-dir": 3, "--reasoning-parquet": 4}[k]
+            assert mine.pop(k).split("/")[-tail:] == want.pop(k).split("/")[-tail:], k
+        assert mine == want, (mine, want)
+        exports = dict(x.split("=", 1) for x in re.findall(r"\b(OPI_V2_(?:TAGS|FAST_STEPS|ACTION_SCALE)=\w+)", block))
+        assert len(exports) == 3 and all(L.Gt.LOADER.get(k) == v for k, v in exports.items()), (exports, L.Gt.LOADER)
+        more = L.train_cmd("drill", "none", 200, 8, 0.25, "--balance-ranks 1 --log-every 5")
+        assert more[more.index("--init") + 1] == "none" and _flags(more[2:])["--balance-ranks"] == "1"
+        with mock.patch.dict(os.environ, exports):
+            for argv in (got, more):
+                a = T.parse_args(argv[2:])
+                assert a.stage == "2b" and a.recipe == "v2" and a.gpus == 8 and a.no_publish and a.max_hours > 0
+        assert (a.steps, a.balance_ranks, a.log_every) == (200, 1, 5)
+
+
+def test_attempt():
+    """One attempt: the lock, the caches, train.py with the time that is left, everything committed before the lock is let go; a refused one
+    names the holder and starts nothing; an error comes back as a dict."""
+    with launcher() as (L, m), folder() as tmp:
+        L.HOME, L.Pf.WORK, L.Pf.LAUNCH_CACHE = str(tmp / "runs"), str(tmp / "work"), str(tmp / "cache")
+        (tmp / "cache").mkdir()
+        (tmp / "cache" / "train-1.mix").write_text("mix")
+        out, seen, steps = tmp / "runs" / "r", [], []
+        L.Gt.view = lambda: dict(A="1")
+        L.data_links = lambda root: ["a link"]
+        L.runs_vol.commit = lambda: steps.append(("commit", bool(L.table.get("r#1") and not L.table.get("r#1")["done"])))
+
+        def run(cmd, env, cwd, log, lock, halt, every):
+            seen.append(dict(cmd=cmd, env=env, cwd=cwd, halt=halt()))
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("step      7 | loss\n")
+            every()
+            (out / "final.pt").write_text("w")
+            return dict(exit=0, why="", step=7)
+        copied = []
+        with quiet(), mock.patch.object(L.K, "run", run), mock.patch.object(L.K, "copy_local", lambda *a: copied.append(a)):
+            r = L.app.functions["train_remote"]("r", "none", 5, 8, 23.0, "local", "")
+        assert r["exit"] == 0 and r["final"] is True and r["attempt"] == 1, r
+        got = _flags(seen[0]["cmd"][2:])
+        assert 22.9 < float(got["--max-hours"]) <= 23.0 and got["--steps"] == "5" and seen[0]["cwd"] == L.REPO and seen[0]["halt"] is False
+        assert (tmp / "work" / "mix-cache" / "train-1.mix").exists() and seen[0]["env"]["OPI_V2_MIX_CACHE"] == str(tmp / "work" / "mix-cache")
+        assert copied and copied[0][0] == ["a link"]
+        assert steps == [("commit", True)] * 2 and L.table.get("r#1")["done"]                   # both while it held the lock
+        assert (out / "log" / "attempt-0001.log").read_text() == "step      7 | loss\n"
+        with quiet(), mock.patch.object(L.K, "run", run):
+            assert L.app.functions["train_remote"]("r", "none", 5, 8, 23.0, "local", "")["why"] == "final.pt was there already" and len(seen) == 1
+            # somebody else trains
+            held = L.K.Lock(L.table, "r", "fc-other", beat=30)
+            assert held.acquire()
+            r = L.app.functions["train_b200"]("r", "none", 5, 8, 23.0, "volume", "")
+            assert r["holder"] == "fc-other" and "has it" in r["refused"] and len(seen) == 1, r
+            held.release()
+            # an error, with the time limit's name: not a run that goes on
+            (out / "final.pt").unlink()
+
+            def broken(*a, **k):
+                raise TimeoutError("a read took too long")
+            with mock.patch.object(L.K, "run", broken), contextlib.redirect_stderr(io.StringIO()):
+                r = L.app.functions["train_remote"]("r", "none", 5, 8, 23.0, "volume", "")
+            assert r == dict(error="TimeoutError: a read took too long") and L.K.Lock(L.table, "r", None).last()[1]["done"], r
+
+
+def test_keeper():
+    """The keeper starts attempts on the GPUs asked for until final.pt is there; it refuses a second keeper, and a run that could not start; near
+    its own end it starts the next keeper with the same arguments; launch, halt and status do what they say."""
+    with launcher() as (L, m), folder() as tmp:
+        L.HOME, L.Pf.RUNS, L.Pf.LAUNCH_CACHE = str(tmp / "runs" / "v2-train"), str(tmp / "runs"), str(tmp / "cache")
+        out, F = tmp / "runs" / "v2-train" / "r", L.app.functions
+        args = ("r", "a/final.pt", 5, "H100", 8, 23.0, "local", "")
+        keeper = F["keeper"]
+        with quiet():
+            r = keeper(*args)
+            assert not r["done"] and "no a/final.pt in opi-runs" in r["why"] and "no mix cache" in r["why"], r
+        (tmp / "cache").mkdir()
+        (tmp / "cache" / "train-1.mix").write_text("")
+        (tmp / "runs" / "a").mkdir(parents=True)
+        (tmp / "runs" / "a" / "final.pt").write_text("")
+        spawned, plan = [], []
+
+        def with_options(name):
+            def f(**kw):
+                def spawn(*a):
+                    spawned.append((name, kw["gpu"], a))
+                    return types.SimpleNamespace(object_id=f"fc-{len(spawned)}")
+                return types.SimpleNamespace(spawn=spawn)
+            return f
+        for name in ("train_remote", "train_b200"):
+            F[name].with_options = with_options(name)
+
+        def wait(call):
+            what = plan.pop(0)
+            if what in ("save", "final"):
+                (out / "ckpt" / "sharded").mkdir(parents=True, exist_ok=True)
+                (out / "ckpt" / "sharded" / "meta.pt").write_text("x" * (len(plan) + 1))
+            if what == "final":
+                (out / "final.pt").write_text("")
+            return None if what is None else dict(exit=0, why="")
+        with quiet(), mock.patch.object(L, "wait", wait), mock.patch.object(L.K.time, "sleep", lambda s: None):
+            plan[:] = [None, "save", None, "final"]
+            r = keeper(*args)
+            assert r["done"] and r["attempts"] == 2, r
+            assert spawned == [("train_remote", "H100:8", ("r", "a/final.pt", 5, 8, 23.0, "local", ""))] * 2, spawned
+            assert L.table.get("r call") is None and L.table.get("r keeper#2")["done"]
+            (out / "final.pt").unlink()
+            spawned.clear()
+            plan[:] = ["final"]
+            assert keeper("r", "a/final.pt", 5, "B200", 4, 23.0, "local", "")["done"] and spawned[0][:2] == ("train_b200", "B200:4"), spawned
+            # its own 24 hours are nearly over: the next keeper gets the attempt under way
+            (out / "final.pt").unlink()
+            spawned.clear()
+            plan[:] = [None]
+            real = L.K.respawn
+            with mock.patch.object(L.K, "respawn", lambda *a, **k: real(*a, **{**k, "until": 0.0})):
+                r = keeper(*args)
+            assert r["hand_over"] and keeper.spawned == [args] and L.table.get("r call") == "fc-1", (r, keeper.spawned)
+            plan[:] = ["final"]
+            assert keeper(*args)["done"] and len(spawned) == 1                             # waited for, not started again
+            # two keepers
+            held = L.K.Lock(L.table, "r keeper", "fc-other", beat=30)
+            assert held.acquire()
+            assert "has it" in keeper(*args)["why"]
+            m.Function = types.SimpleNamespace(from_name=lambda app, name: F[name] if app == L.APP else None)
+            try:
+                L.launch(init="a/final.pt", run_id="r")
+                raise AssertionError("a second launch")
+            except SystemExit as e:
+                assert "has a keeper already (fc-other)" in str(e), e
+            held.release()
+            for bad in (dict(), dict(init="a", max_hours=24.0), dict(init="a", max_hours=0.0), dict(init="a", data="x")):
+                try:
+                    L.launch(run_id="r", **bad)
+                    raise AssertionError(f"launch took {bad}")
+                except SystemExit:
+                    pass
+            L.halt(run_id="r")
+            assert L.table.get("r halt") is True
+            (out / "final.pt").unlink()
+            spawned.clear()
+            assert keeper(*args)["why"] == "stopped on request" and not spawned
+            keeper.spawned.clear()
+            L.launch(init="a/final.pt", run_id="r", steps=5)
+            assert L.table.get("r halt") is False and keeper.spawned == [args], keeper.spawned
+        said = io.StringIO()
+        L.runs_vol.iterdir = lambda path, recursive: iter([types.SimpleNamespace(path=path + "/x", size=94e9, mtime=0)])
+        with contextlib.redirect_stdout(said):
+            L.status(run_id="r")
+        assert "asked to stop: no" in said.getvalue() and "94.0 GB" in said.getvalue(), said.getvalue()
+        # what Modal says of a call
+        E = m.exception
+        say = lambda x: types.SimpleNamespace(from_id=lambda c: types.SimpleNamespace(get=lambda timeout: (_ for _ in ()).throw(x)))
+        for x, want in ((TimeoutError(), None), (E.FunctionTimeoutError("24 h"), dict(error="FunctionTimeoutError: 24 h")),
+                        (ValueError("gone"), dict(error="ValueError: gone"))):
+            m.FunctionCall = say(x)
+            assert L.wait("fc-1", 0.01) == want, x
+
+
+def test_whole_run():
+    """The pieces together, with train.py --smoke for the training, on one process and on two under torch's launcher: an attempt that ends at
+    its time limit (exit 0, no final.pt), one that is interrupted like a preempted container, and one that finishes, under one keeper and with
+    the lock; final.pt equals that of a run that never stopped, bit for bit."""
+    return {f"{gpus} processes": whole_run(gpus) for gpus in (1, 2)}
+
+
+def whole_run(gpus):
+    import torch
+    import test_v2 as T2
+    ids = (f"keep-run-{gpus}", f"keep-straight-{gpus}")
+    T2._fresh(*ids)
+    T2.smoke_data.make_root(T2.DATA)
+    out, table = T2.OUT / ids[0], Table()
+    cmd = lambda rid, *x: [sys.executable, "-u", str(HERE / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", T2.LM, "--gpus", str(gpus),
+                           "--steps", "12", "--val-every", "0", "--log-every", "1", "--run-id", rid, *x]
+    results, how = {}, []
+    log = lambda n: out.parent / f"{ids[0]}-{n}.log"
+
+    def attempt(n, call):
+        lock = K.Lock(table, "keep-run", call, beat=0.5)
+        assert lock.acquire(), lock.why
+        log(n).unlink(missing_ok=True)
+        try:
+            sent = []
+
+            def halt():                                      # the interrupt, to this very process, once the second attempt trains
+                if n == 2 and not sent and log(n).exists() and re.search(r"^step +5 \|", log(n).read_text(), re.M):
+                    sent.append(os.kill(os.getpid(), signal.SIGINT))
+                return False
+            r = K.run(cmd(ids[0], *(["--stop-at", "3"] if n == 1 else [])), T2.ENV, T2.V.REPO, log(n), lock, halt=halt, poll=0.02)
+        finally:
+            lock.release()
+        how.append(dict(r, saved=K.saved(out), final=K.finished(out, 12)))
+        return r
+
+    def start():
+        call = f"fc-{len(results) + 1}"
+        results[call] = attempt(len(results) + 1, call)
+        return call
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), mock.patch.object(K, "BEAT", 0.02):
+        got = K.respawn(start, results.get, lambda: K.finished(out, 12), lambda: K.saved(out))
+    try:
+        assert got["done"] and got["attempts"] == 3, (got, how, said.getvalue()[-3000:])
+        assert [h["exit"] for h in how] == [0, int(gpus > 1), 0] and [h["final"] for h in how] == [False, False, True], how
+        assert how[0]["step"] == 3 and how[1]["why"] == "signal 2" and 5 <= how[1]["step"] < 12 and how[2]["step"] == 12, how
+        assert len({h["saved"] for h in how} - {None}) == 3 and table.get("keep-run#3")["done"], how
+        T2.run(cmd(ids[1])[3:])
+        a, b = (torch.load(T2.OUT / r / "final.pt", map_location="cpu", weights_only=False) for r in ids)
+        assert all(torch.equal(a["model"][k], b["model"][k]) for k in b["model"]) and all(torch.equal(a["ema"][k], b["ema"][k]) for k in b["ema"])
+    finally:
+        for n in (1, 2, 3):
+            log(n).unlink(missing_ok=True)
+    return [(h["exit"], h["why"], h["step"]) for h in how]
+
+
+TESTS = [test_lock, test_lock_two_writers, test_lock_stale, test_lock_same_call, test_signals_forwarded, test_run, test_respawn,
+         test_respawn_takes_over, test_copy_local, test_launcher_settings, test_launch_command, test_attempt, test_keeper, test_whole_run]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("-k", default=None, help="only tests whose name contains this")
+    args = ap.parse_args()
+    ok = True
+    for t in [t for t in TESTS if args.k is None or args.k in t.__name__]:
+        t0 = time.time()
+        try:
+            res = dict(pass_=True, seconds=round(time.time() - t0, 1), **(t() or {}))
+            res["seconds"] = round(time.time() - t0, 1)
+        except Exception as e:                             # noqa: BLE001
+            ok, res = False, dict(pass_=False, error=repr(e)[:1500], at=traceback.format_exc()[-900:])
+        print(t.__name__, json.dumps(res, default=str), flush=True)
+    print("PASS" if ok else "FAIL")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 SETTINGS = dict(tags="OPI_V2_TAGS", fast_steps="OPI_V2_FAST_STEPS", action_clip="--action-clip", action_scale="OPI_V2_ACTION_SCALE",
                 so100_relative="OPI_V2_SO100_RELATIVE", so100_scale="OPI_V2_SO100_SCALE")
@@ -40,6 +41,25 @@ def key_hashes(stats: dict) -> dict[str, str]:
 def bridge_hash(norm) -> str:
     """Bridge's, from loader.Normaliser: another hash under another scale."""
     return digest([norm.a_lo.tolist(), norm.a_hi.tolist()])
+
+
+def files_hash(folder) -> dict[str, str]:
+    """{file: hash} of a refit folder: tokenizers.json and every file of the tokenizers it names. "fitted_on" says what a tokenizer
+    was fitted on, not which codes it gives: another fit on the same chunks has the same record. {} without a folder."""
+    if folder is None:
+        return {}
+    folder, out = Path(folder), {}
+    names = {r["tokenizer"] for r in json.loads((folder / "tokenizers.json").read_text())["robots"].values()}
+    for f in [folder / "tokenizers.json", *sorted(p for n in sorted(names) for p in (folder / n).rglob("*") if p.is_file())]:
+        rel = f.relative_to(folder)
+        if not any(x.startswith((".", "__")) for x in rel.parts):      # no cache or half-copied file
+            out[rel.as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()[:16]
+    return out
+
+
+def changed_files(was: dict, now: dict) -> list[str]:
+    """The files that differ between two files_hash records, in words."""
+    return [f"{k} is {'new' if k not in was else 'gone' if k not in now else 'another'}" for k in sorted({*was, *now}) if was.get(k) != now.get(k)]
 
 
 def problems(fitted: dict | None, run: dict) -> list[str]:

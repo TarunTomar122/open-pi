@@ -8,6 +8,9 @@ the full size with only those bytes in them. The loader's code does not change a
 that holds the stores. A read that was not listed gives zeros, which are not a JPEG, so it stops the run.
 
   python v2_stage_reads.py pack --out <folder> --steps 260 -- <train.py arguments>     # with OPI_V2_MIX_CACHE set
+  python v2_stage_reads.py pack --out <folder> --steps 260 --run-steps 750000 -- ...   # the first 260 steps of a run of 750,000
+
+--run-steps is train.py's --steps, from which the cool-down starts (its last 12%). Without it the run is as long as the pack, --steps.
   python v2_stage_reads.py plant --pack <folder> --root <data root of links> --disk <local folder>
 
 A long run reads too much for one machine (4,000 steps: about 160 GB in millions of spans). `list` writes the reads down in
@@ -106,6 +109,7 @@ def validation_draws(a, vsrc) -> tuple[list, list]:
 
 
 def reads(argv, steps) -> set:
+    """argv: train.py's arguments, with the run's own --steps in them; steps: how many of its first steps to list."""
     sys.path.insert(0, str(HERE.parent))
     import fast_refit
     import train as T
@@ -295,7 +299,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("what", choices=["pack", "plant", "list", "copy"])
     ap.add_argument("--out", type=Path)
-    ap.add_argument("--steps", type=int, default=260)
+    ap.add_argument("--steps", type=int, default=260, help="the first steps of the run to list")
+    ap.add_argument("--run-steps", type=int, default=None, help="the run's own --steps, if it is longer (default: --steps)")
     ap.add_argument("--threads", type=int, default=512)
     ap.add_argument("--pack", type=Path)
     ap.add_argument("--root", type=Path)
@@ -310,7 +315,9 @@ def main():
         return pack(a.out / f"part-{a.part:03d}", read_list(a.out / f"list-{a.part:03d}.npz"), a.root, a.threads)
     import torch
     torch.set_num_threads(1)
-    got = reads([*sys.argv[cut + 1:], "--steps", str(a.steps)], a.steps)
+    if (a.run_steps or a.steps) < a.steps:
+        ap.error(f"--run-steps {a.run_steps} is less than --steps {a.steps}")
+    got = reads([*sys.argv[cut + 1:], "--steps", str(a.run_steps or a.steps)], a.steps)
     if a.what == "list":
         return write_lists(a.out, got, a.parts)
     pack(a.out, got, Path(sys.argv[sys.argv.index("--data-root") + 1]), a.threads)

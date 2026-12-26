@@ -111,7 +111,7 @@ What it writes (as stage 1 does):
                          About 36 to 40 GB at full size. On several GPUs <out>/ckpt/sharded/ instead.
   <out>/final.pt         the weights alone and the settings, at the end (stage 2b starts from it),
                          and final-step<N>.pt, a second name for the same file that a later
-                         continuation (a larger --steps) does not replace. With --eval-ema also
+                         continuation (a larger --steps, --allow-resume-changes) does not replace. With --eval-ema also
                          "ema" (parameter name -> float32 tensor) and "ema_info"; sim_server.py
                          --ema serves those weights
   <out>/weights/step<N>.pt  run v2: the weights and the evaluation EMA every --weights-every steps, in
@@ -119,7 +119,7 @@ What it writes (as stage 1 does):
   <out>/val-index.json   run v2: the fixed validation frames and their hash (fixed_val.py)
   <out>/results.json
   <page-out>/runs/<run id>/  the run page (tools/RUN_FORMAT.md) through tools/run_logger.py
-A run that has finished exits at once when started again, unless --steps asks for more steps;
+A run that has finished exits at once when started again, unless --steps asks for more steps (with --allow-resume-changes);
 then it continues from its last checkpoint with the learning rate where it was.
 
 Stage 2b also runs a swap check at each validation (--swap-check, 128 frames; 0 turns it off): the
@@ -149,6 +149,7 @@ import argparse
 import contextlib
 import copy
 import gc
+import hashlib
 import importlib.util
 import json
 import math
@@ -423,17 +424,23 @@ class EvalEma:
         # On several GPUs each holds the EMA of its own shards (multigpu.py gathers it for final.pt).
         self.shadow = {n: V.local(params[n].detach()).to(self.device, torch.float32, copy=True) for n in self.names}
         self.stage, self.updates, self.seconds = None, 0, 0.0
+        self.owed = 0          # steps whose decays the next update still has to take
 
     def rate(self, s):
         return min(self.decay, (1 + s) / (10 + s))
 
     @torch.no_grad()
-    def update(self, vla, s):
-        """After optimiser step s (0-based)."""
-        if (s + 1) % self.every:
+    def update(self, vla, s, bad=False):
+        """After optimiser step s (0-based). bad: the step was left out, its gradient was not finite. An update that falls on such a
+        step is made by the next good one, with the same decays (with every = 1 the next step has its own, and nothing is owed)."""
+        if (s + 1) % self.every == 0 and not (bad and self.every == 1):
+            self.owed += self.every
+        if not self.owed or bad:
             return
         t0 = time.time()
-        d = math.prod(self.rate(j) for j in range(max(0, s + 1 - self.every), s + 1))
+        end = (s + 1) // self.every * self.every
+        d = math.prod(self.rate(j) for j in range(max(0, end - self.owed), end))
+        self.owed = 0
         params = dict(vla.named_parameters())
         src = [V.local(params[n].detach()) for n in self.names]
         dst = [self.shadow[n] for n in self.names]
@@ -463,14 +470,14 @@ class EvalEma:
         self.seconds += time.time() - t0
 
     def state_dict(self):
-        return dict(shadow=self.shadow, decay=self.decay, every=self.every, updates=self.updates)
+        return dict(shadow=self.shadow, decay=self.decay, every=self.every, updates=self.updates, **({"owed": self.owed} if self.owed else {}))
 
     def load_state_dict(self, d):
         if set(d["shadow"]) != set(self.shadow):
             raise SystemExit("the checkpoint's evaluation EMA has other parameters than this model")
         for n, t in d["shadow"].items():
             self.shadow[n].copy_(t)
-        self.updates = int(d.get("updates", 0))
+        self.updates, self.owed = int(d.get("updates", 0)), int(d.get("owed", 0))
 
     def info(self):
         return dict(decay=self.decay, every=self.every, updates=self.updates)
@@ -550,8 +557,9 @@ def set_trainable(vla, groups, table, sched, s):
 def stay_through_a_stop(_):
     """For every DataLoader worker: the stop signal is for the training process, which ends its step and saves. torch's
     launcher (and Slurm) send it to the workers too, and a worker that dies of it stops the run before the save. The
-    workers end when their loader closes or their parent is gone."""
+    workers end when their loader closes or their parent is gone. SIGINT too: Ctrl-C and Modal's preemption send that one."""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
 def loader(ds, sampler, batch, workers, device):
@@ -1711,6 +1719,7 @@ def settle_mix(a, src, was_args=None):
     if not hasattr(src, "contents"):
         return
     a.mix_used = src.contents()
+    a.load_record = dict(getattr(src, "load_record", None) or {})
     if was_args is None:
         return
     was = was_args.get("mix_used")
@@ -1720,6 +1729,13 @@ def settle_mix(a, src, was_args=None):
         rows, now = was["rows"], a.mix_used["rows"]
         diff = [f"{n} {rows.get(n, 0):,} rows, now {now.get(n, 0):,}" for n in dict.fromkeys([*rows, *now]) if rows.get(n) != now.get(n)]
         refuse_change(a, "another robot mix (" + ("; ".join(diff) or "the same row counts, other rows or shares") + ")")
+    # what a row becomes when it is drawn (state dropout, the video targets' times, paraphrases): the rows above do not show it
+    now, was = getattr(src, "load_record", None) or {}, was_args.get("load_record")
+    if was is None:
+        print("WARNING the checkpoint does not say which loader options (OPI_V2_*) it was made with (an older one): not compared", flush=True)
+    elif was != now:
+        diff = [f"{k} {was.get(k, 'none')}, now {now.get(k, 'none')}" for k in dict.fromkeys([*was, *now]) if was.get(k) != now.get(k)]
+        refuse_change(a, "other options of the v2 loader (" + "; ".join(diff) + ")")
 
 
 def settle_so100(a, src, was_args=None):
@@ -1776,8 +1792,46 @@ def check_fast_record(a, src, fast, was_args=None):
     was = (was_args or {}).get("fast_settings")
     if was is not None and {**fast_record.BEFORE, **was} != run:
         refuse_change(a, "other FAST settings (" + "; ".join(fast_record.problems(was, run) or ["fewer sources"]) + ")")
+    a.fast_files = fast_record.files_hash(getattr(fast, "folder", None))
+    files = (was_args or {}).get("fast_files")
+    if was_args is not None and files is None:
+        print("WARNING the checkpoint does not say which FAST tokenizer files it was made with (an older one): not compared", flush=True)
+    elif was_args is not None and files != a.fast_files:
+        refuse_change(a, "other FAST tokenizer files (" + ", ".join(fast_record.changed_files(files, a.fast_files)) + ")")
     print(f"FAST: the tokenizer was fitted on this run's settings: {json.dumps({k: v for k, v in run.items() if k != 'stats'})}, "
           f"action statistics of {len(run['stats'])} sources", flush=True)
+
+
+def settle_steps(a, was_args, step):
+    """The run's length on a resume: the learning rates, the cool-down and the end all follow it, and without --steps it is the
+    default, which a long run is past. Another length is refused (refuse_change); one below the checkpoint's step always."""
+    if was_args is None:
+        return
+    if a.steps < step:
+        sys.exit(f"--steps {a.steps:,} is less than the checkpoint's step {step:,} (its run was to have {was_args.get('steps') or 0:,}): "
+                 "there is nothing left to train. Pass the run's own --steps")
+    if was_args.get("steps") not in (None, a.steps):
+        cool = f"; the cool-down would now start at step {cooldown_start(a):,}" if cooldown_start(a) is not None else ""
+        refuse_change(a, f"steps={was_args['steps']}, not {a.steps}{cool}")
+
+
+def settle_text(a, recs, was_args=None):
+    """The training image-text records, in order (their ids), go into the run's arguments, so into every checkpoint: a draw is a
+    position in that list, so with a file more or less the same position is another question. A resume on others is refused."""
+    h = hashlib.sha256()
+    for part in recs.ids.chunks if hasattr(recs.ids, "chunks") else [recs.ids]:
+        h.update("".join(f"{i}\n" for i in part.to_pylist()).encode())
+    names, n = np.unique(np.asarray(recs.source, dtype=str), return_counts=True)
+    a.text_used = dict(hash=h.hexdigest()[:16], rows=dict(zip(names.tolist(), n.tolist())))
+    if was_args is None:
+        return
+    was = was_args.get("text_used")
+    if was is None:
+        print("WARNING the checkpoint does not say which image-text records it was made on (an older one): not compared", flush=True)
+    elif was != a.text_used:
+        rows, now = was["rows"], a.text_used["rows"]
+        diff = [f"{k} {rows.get(k, 0):,} records, now {now.get(k, 0):,}" for k in dict.fromkeys([*rows, *now]) if rows.get(k) != now.get(k)]
+        refuse_change(a, "other image-text records (" + ("; ".join(diff) or "the same counts, other records or another order") + ")")
 
 
 def check_resume_args(a, was_args):
@@ -1831,9 +1885,6 @@ def check_resume_args(a, was_args):
     if float(was_args.get("cooldown_frac") or 0.0) != float(a.cooldown_frac):
         sys.exit(f"the checkpoint was made with cooldown_frac={was_args.get('cooldown_frac') or 0}, not {a.cooldown_frac}; "
                  "use a new --run-id")
-    if a.cooldown_frac and was_args.get("steps") not in (None, a.steps):
-        print(f"WARNING --steps {a.steps}, the checkpoint's was {was_args['steps']}: the cool-down now starts at step "
-              f"{cooldown_start(a)}", flush=True)
     # the wrist camera (24 Dec): a checkpoint without the setting had none; its dropout only matters with it
     if int(was_args.get("wrist") or 0) != int(a.wrist or 0) or (
             a.wrist and float(was_args.get("wrist_dropout") or 0.0) != float(a.wrist_dropout)):
@@ -1887,7 +1938,7 @@ def train(a, dist):
     if (out / "results.json").exists() and have_ckpt:
         last = json.loads((out / "results.json").read_text())["step"]
         if a.steps <= last:      # 0 = the default length, which the finished run reached
-            print(f"run {a.run_id} finished at step {last}; pass a larger --steps to continue it", flush=True)
+            print(f"run {a.run_id} finished at step {last}; pass a larger --steps (and --allow-resume-changes) to continue it", flush=True)
             return
     if a.smoke:
         import smoke_data
@@ -2104,6 +2155,8 @@ def train(a, dist):
     if a.stage == "2a" and not a.steps:
         a.steps = max(1, math.ceil(a.passes * len(text_recs) / a.batch))
     a.steps = a.steps or 5000
+    settle_steps(a, was_args, step)
+    settle_text(a, text_recs, was_args)
     if v2t is not None:
         v2t.last_step = a.steps      # with --quality-start past it, no advantage is kept (v2.Trainer.ranks_needed)
     if a.overfit:
@@ -2418,7 +2471,7 @@ def train(a, dist):
 
     stop = {"why": None}
     # Several GPUs: a signal only marks the stop; the GPUs agree on it at the end of a step.
-    for sig in (signal.SIGTERM, signal.SIGUSR1):
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
         signal.signal(sig, lambda s, f: stop.update(**{"sig" if dist.on else "why": f"signal {s}"}))
 
     saver = MG.BackgroundSave(dist, a.dist_timeout_min) if a.async_save else None
@@ -2691,7 +2744,7 @@ def train(a, dist):
     last_ckpt, t_log = time.time(), time.time()
     agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
     sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
-                             "dropped", "robot", "video", "selfflow", "with_video")}
+                             "dropped", "coded", "robot", "video", "selfflow", "with_video")}
     if v2t is not None:
         sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
                                       "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped")})
@@ -2745,6 +2798,7 @@ def train(a, dist):
                 agg["wait"] += time.time() - t_wait
                 replaced += sum(b.pop("substituted", 0) for b in rb)
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
+                n_coded = count(rb, "n_codes", lambda t: t >= 0)      # the rows that have FAST codes at all
                 n_flow = count(rb, "action_mask", lambda t: t.float())
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
                 use_vit = a.vit_action_loss_weight > 0
@@ -2754,7 +2808,7 @@ def train(a, dist):
                     n_value = count(rb, "v_has", lambda t: t.float())
                     n_drop = count(rb, "instr_dropped", lambda t: t.float()) if "instr_dropped" in rb[0] else 0
                 if dist.on:      # the whole step's counts: every GPU divides its sums by them
-                    n_fast, n_flow, n_vid = dist.sum([n_fast, n_flow, n_vid])
+                    n_fast, n_flow, n_vid, n_coded = dist.sum([n_fast, n_flow, n_vid, n_coded])
                     if v2t is not None:
                         n_reason, n_value, n_drop = dist.sum([n_reason, n_value, n_drop])
                     ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
@@ -2860,6 +2914,7 @@ def train(a, dist):
                     sums["with_video"] += n_vid / (V.N_PER_FRAME * len(V.VIDEO_OFFSETS))
                 sums["fast_tok"] += n_fast
                 sums["robot"] += a.batch
+                sums["coded"] += n_coded
                 agg["samples"] += a.batch
             if text_step:
                 t_wait = time.time()
@@ -2946,8 +3001,8 @@ def train(a, dist):
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
             if v2t is not None and not bad:
                 v2t.after_step(step)
-            if ema is not None and not bad:
-                ema.update(vla, step)
+            if ema is not None:
+                ema.update(vla, step, bad)
             prof.end("optimizer, clip, EMAs")
             prof.step_end(dict(text=bool(text_step), rows=sum(b["ids"].shape[0] for b in rb) if a.stage == "2b" else 0,
                                tokens=int(sum(b["attn"].sum() for b in rb)) if a.stage == "2b" else 0,
@@ -3012,7 +3067,7 @@ def train(a, dist):
                 extra = dict(lrs=lrs, grad_norm=round(agg["gnorm"] / agg["n"], 4), samples_per_s=round(agg["samples"] / dt, 1))
                 if sums["fast_tok"]:
                     extra.update(fast_acc=round(sums["fast_ok"] / sums["fast_tok"], 4),
-                                 fast_dropped=round(sums["dropped"] / max(sums["robot"], 1), 4))
+                                 fast_dropped=round(sums["dropped"] / max(sums["coded"], 1), 4))
                 if sums["text_tok"]:
                     extra["text_acc"] = round(sums["text_ok"] / sums["text_tok"], 4)
                 if "gnorm_expert" in agg:

@@ -809,7 +809,7 @@ def test_async_save_run():
         whole = {p.name: p.read_bytes() for p in ck.rglob("*.pt")}
         ck.chmod(0o555)
         try:
-            p = subprocess.run([sys.executable, str(HERE / "train.py"), *map(str, args), "--steps", "9", "--async-save", "1", "--run-id", ids[2]],
+            p = subprocess.run([sys.executable, str(HERE / "train.py"), *map(str, args), "--steps", "9", "--allow-resume-changes", "--async-save", "1", "--run-id", ids[2]],
                                cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
         finally:
             ck.chmod(0o755)
@@ -1671,7 +1671,12 @@ def test_stop_with_device_prefetch():
     return test_stop_from_outside(("mg-term-feed", "mg-term-feed-straight"), ["--device-prefetch", "1", "--prefetch-fsdp", "1"])
 
 
-def test_stop_from_outside(ids=("mg-term", "mg-term-straight"), more=()):
+def test_stop_by_interrupt():
+    """The same with SIGINT, which Ctrl-C and Modal's preemption send: a save and a resume, and no KeyboardInterrupt anywhere."""
+    return test_stop_from_outside(("mg-int", "mg-int-straight"), sig=2)
+
+
+def test_stop_from_outside(ids=("mg-term", "mg-term-straight"), more=(), sig=15):
     """A SIGTERM to the launcher, with data workers running, as from a machine that is taken away: torch passes it to every
     process of the job, the workers too; the run ends its step, saves and says so, and a resume gives the steps of a
     run without the stop."""
@@ -1685,11 +1690,12 @@ def test_stop_from_outside(ids=("mg-term", "mg-term-straight"), more=()):
     for line in p.stdout:
         out.append(line)
         if line.startswith("step      5 |"):
-            p.send_signal(signal.SIGTERM)          # relaunch replaced the process: this is torch's launcher
+            p.send_signal(signal.Signals(sig))     # relaunch replaced the process: this is torch's launcher
     p.wait()
     out = "".join(out)
     at = torch.load(OUT / ids[0] / "ckpt" / "sharded" / "meta.pt", weights_only=False)["step"]
-    assert 5 <= at < 40 and f"stopping at step {at} (signal 15)" in out and "killed by signal" not in out, out[-4000:]
+    assert 5 <= at < 40 and f"stopping at step {at} (signal {sig})" in out and "killed by signal" not in out, out[-4000:]
+    assert "KeyboardInterrupt" not in out, out[-4000:]
     assert f"resumed from step {at} (2 GPUs)" in run(base + ["--run-id", ids[0]])
     run(base + ["--run-id", ids[1]])
     a, b = metrics(ids[0]), metrics(ids[1])
@@ -1803,7 +1809,7 @@ def test_run_and_resume():
     ck = lambda r: OUT / r / "ckpt" / "sharded"
     r = CC.compare(ck(ids[1]), ck(ids[2]), 2)
     assert r["same"] and r["files"] == 2 and {"model", "opt", "ema", "eval_ema", "v2", "gen", "vgen", "torch_rng"} <= set(r["parts"]), r
-    run(base + ["--run-id", ids[2], "--gpus", "2", "--steps", "7"])
+    run(base + ["--run-id", ids[2], "--gpus", "2", "--steps", "7", "--allow-resume-changes"])
     r = CC.compare(ck(ids[1]), ck(ids[2]), 2)
     assert not r["same"] and r["parts"]["model"]["different"] and r["parts"]["opt"]["different"], r
     fresh(ids[2])
@@ -1963,6 +1969,8 @@ TESTS = [test_rank_slice, test_rank_balance, test_sort_buckets, test_sorted_grad
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
          test_wrist_run, test_two_wrist_run, test_latent_fsdp, test_past_fsdp, test_c1_gradients, test_two_backward_run, test_parallel_val, test_background_save, test_async_save_run,
          test_overfit]
+
+TESTS += [test_stop_by_interrupt]
 
 
 def main():
