@@ -60,7 +60,7 @@ def test_the_lists():
     """What the audits confirmed, as the files say it; one copy of every pair stays and the lists never drop it for something else."""
     rows = {s: E.rows(s) for s in E._read(tuple(E.FILES))}
     n = {s: dict(collections.Counter(r["fault"] for r in v)) for s, v in rows.items()}
-    assert n["fractal"] == {"duplicate": 488, "no_reward": 3863} and n["bc_z"] == {"duplicate": 2911}, n
+    assert n["fractal"] == {"duplicate": 492, "no_reward": 3863} and n["bc_z"] == {"duplicate": 2962}, n
     assert n["hydra"] == {"stale_start": 362, "no_wrist": 6} and {int(r["detail"]) for r in rows["hydra"] if r["fault"] == "stale_start"} == {1, 2, 3}
     assert n["droid"]["dark"] == 34 and n["droid"]["duplicate"] == 95 and len({r["episode"] for r in rows["droid"] if r["fault"] == "bad_phrase"}) == 758
     assert n["molmoact_household"] == {"no_wrist": 131, "duplicate": 69, "bad_phrase": 508} and n["molmoact_tabletop"] == {"duplicate": 29, "bad_phrase": 137}
@@ -79,7 +79,7 @@ def test_the_lists():
         s, _, e = r["detail"].removeprefix("of ").partition("/")
         assert (s, int(e)) not in drop, r
     assert {r["split"] for r in copies} == {"train"}          # of a pair across the splits the validation copy stays
-    assert len({(r["source"], r["episode"]) for r in copies}) == len(copies) == 488 + 2911 + 95 + 69 + 29 + 95 + 13 + 271
+    assert len({(r["source"], r["episode"]) for r in copies}) == len(copies) == 492 + 2962 + 95 + 69 + 29 + 95 + 13 + 271
 
 
 def test_rows_hold_for_one_packing(lists):
@@ -183,6 +183,23 @@ def test_hydra_opening_and_late_camera(tmp_path, lists):
     assert f.trims == {0: (2, 1), 1: (3, 4)} and f.ep_len == {0: 21, 1: 17} and not f.quality_problems
 
 
+def test_frame_scores_after_the_cut(tmp_path, lists):
+    """FrameSkip's scores of an episode whose opening rows are cut carry the packed row numbers, so every loaded row finds its own."""
+    import frame_importance as FI
+    from v2_frames import V2Source
+    root = make_store(tmp_path, "hydra", [eef_episode(40) for k in range(3)])
+    lists("hydra,1,train,stale_start,40,,3")
+    with redirect_stdout(io.StringIO()):
+        path, info = FI.score_v2_source("hydra", root)
+    f, scores = frames("hydra", root), FI.read_scores(path)
+    ep, row = scores[:2]
+    assert info["rows"] == 117 == len(f) and np.array_equal(ep, f.ep) and np.array_equal(row, f.stored_row)
+    assert row[ep == 1].tolist() == list(range(3, 40)) and row[ep == 2].tolist() == list(range(40)) and f.frame[f.ep == 1].tolist() == list(range(37))
+    assert FI.lookup(scores, f.ep, f.stored_row)[2].all() and not FI.lookup(scores, f.ep, f.frame)[2].all()
+    m, got = V2Source(f).importance_map(0.2)
+    assert got["episodes_without_scores"] == 0 and got["kept"] < 0.5 and (np.diff(m)[np.diff(f.ep) == 0] >= 0).all()
+
+
 def level_hand(n=40, seed=0, turn=3):
     """A Franka holding its hand near level (pitch about 88 degrees) and turning it by a few degrees a row: the numbers of DROID's false spikes."""
     rng = np.random.default_rng(seed)
@@ -220,6 +237,15 @@ def test_turns():
     assert np.allclose(C.turn_angle(s, big), [0.8, 0.1]) and np.array_equal(C.short_turns(s, big), big)
 
 
+def turn_range(store, deg):
+    """The store with +-deg as the range of its actions' roll, pitch and yaw, as thousands of plain rows give a real one."""
+    p = store / "meta" / "stats.json"
+    s = json.loads(p.read_text())
+    for e in s["keys"].values():
+        e["action"]["p01"][3:6], e["action"]["p99"][3:6] = [-np.radians(deg)] * 3, [np.radians(deg)] * 3
+    p.write_text(json.dumps(s))
+
+
 def test_loader_mends_turns(tmp_path, lists):
     """DROID's false turns are written small, wins and failures alike; Fractal's commanded rotations and WidowX's rows stay (2 pi off WidowX)."""
     lists()
@@ -230,6 +256,7 @@ def test_loader_mends_turns(tmp_path, lists):
     assert not np.array_equal(want, e["action"][:, 3:6])
     for name in ("droid", "droid_fail", "fractal"):
         root = make_store(tmp_path / name, name, [e])
+        turn_range(root / name, 2)
         f = frames(name, root)
         assert np.allclose(f.action[:, 3:6], e["action"][:, 3:6] if name == "fractal" else want, atol=1e-6), name
         assert (f.turns_mended > 0) == (name != "fractal") and np.array_equal(f.action[:, [0, 1, 2, 6]], e["action"][:, [0, 1, 2, 6]])
@@ -239,10 +266,37 @@ def test_loader_mends_turns(tmp_path, lists):
     assert f.turns_mended == 1 and abs(f.action[7, 5] + 0.1) < 1e-5
 
 
-def filter_rows(root, *names):
+def test_mend_never_worse(tmp_path, lists):
+    """Where the small numbers lose more to the Normaliser's clip than the stored ones, the row stays as it is."""
+    import v2_frames as F
+    lists()
+    rng = np.random.default_rng(3)
+    eps = []
+    for k in range(12):
+        e = eef_episode(40)
+        rpy = level_hand(40, k, turn=6)
+        e["state"][:, 3:6], e["action"][:, 3:6] = rpy[:-1], C.wrap(rpy[1:] - rpy[:-1]) * [1, 0.3 if k % 2 else 1, 1] + rng.normal(0, 0.02, (40, 3))
+        eps.append(e)
+    root = make_store(tmp_path, "droid", eps)
+    turn_range(root / "droid", 8)
+    f = frames("droid", root)
+    was = np.concatenate([e["action"][:, 3:6] for e in eps]).astype(np.float32)
+    want, rows = C.short_turns(f.state[:, 3:6], was), np.arange(len(f))
+    a, b = f._turn_left(rows, was, was), f._turn_left(rows, was, want)
+    n = next(iter(f.norm_of.values()))
+    got = n.action_inverse(n.action(np.c_[f.action[:, :3], was, f.action[:, 6:]]))[:, 3:6]
+    assert np.allclose(a, C.turn_angle(f.state[:, 3:6] + got, was - got), atol=1e-6)
+    changed = (want != was).any(1)
+    kept = changed & (b - a > F.MEND_LOSS)
+    assert 0 < kept.sum() < changed.sum() == f.turns_mended + kept.sum()
+    assert np.array_equal(f.action[kept, 3:6], was[kept]) and np.array_equal(f.action[~kept, 3:6], want[~kept])
+    assert (f._turn_left(rows, was, f.action[:, 3:6]) <= a + F.MEND_LOSS).all()
+
+
+def filter_rows(root, *names, **kw):
     import filter_v2 as Fl
     with redirect_stdout(io.StringIO()):
-        by = {n: Fl.run_source(root / n, 1) for n in names}
+        by = {n: Fl.run_source(root / n, 1, **kw) for n in names}
         Fl.mark_duplicates([x for r in by.values() for x in r])
         for n, r in by.items():
             Fl.write_lists(root / "lists", n, r)
@@ -279,15 +333,19 @@ def test_spike_rule(tmp_path, lists):
     f = frames("droid", root, filter_dir=str(root / "lists"))
     assert set(f.ep_len) == set(range(16)) - {13, 15} and not f.quality_problems
     # a list from before the change stops the run
-    p = root / "lists" / "droid.csv"
+    before_the_change(root / "lists" / "droid.csv")
+    f = frames("droid", root, filter_dir=str(root / "lists"))
+    assert len(f.quality_problems) == 1 and "small turn" in f.quality_problems[0] and "run filter_v2.py again" in f.quality_problems[0]
+
+
+def before_the_change(p):
+    """A filter list as it was before 26 December."""
     with open(p, newline="") as fh:
         rows = [{k: v for k, v in r.items() if k != "spike_rule"} for r in csv.DictReader(fh)]
     with open(p, "w", newline="") as fh:
         w = csv.DictWriter(fh, list(rows[0]))
         w.writeheader()
         w.writerows(rows)
-    f = frames("droid", root, filter_dir=str(root / "lists"))
-    assert len(f.quality_problems) == 1 and "run filter_v2.py again" in f.quality_problems[0]
 
 
 def test_duplicate_rule(tmp_path, lists):
@@ -306,6 +364,46 @@ def test_duplicate_rule(tmp_path, lists):
     why = {(s[-2:], e): r["reasons"] for s, v in got.items() for e, r in v.items()}
     assert why == {("v1", 0): ["duplicate"], ("v1", 1): [], ("v1", 2): ["fault_duplicate", "duplicate"], ("v1", 3): [],
                    ("v3", 0): [], ("v3", 1): ["duplicate"], ("v3", 2): [], ("v3", 3): [], ("v3", 4): ["fault_camera", "duplicate"]}, why
+    # the loader refuses lists made before the rule
+    use = lambda s: frames(s, root, filter_dir=str(root / "lists"), labels="off")
+    assert not use("so100_v1").quality_problems
+    before_the_change(root / "lists" / "so100_v1.csv")
+    f = use("so100_v1")
+    assert len(f.quality_problems) == 1 and "validation episode" in f.quality_problems[0] and "run filter_v2.py again" in f.quality_problems[0]
+
+
+def test_duplicate_rule_later_drops(tmp_path, lists, monkeypatch):
+    """The copy that stays is never one that the loader leaves out by the calibration check or as one of the swapped-camera episodes."""
+    import filter_v2 as Fl
+    import so100_calib
+    import sources
+    lists()
+    t = np.linspace(0, 1, 60)
+    move = lambda k: np.c_[np.outer(t, [30 + k, 40, 50 - k, 20, 10]), np.zeros(60), np.where(t < 0.5, 40.0, 2.0)]
+    ep = lambda k, s: episode(60, state=move(k), set_name=s, frames=[jpeg(50 + (r * 11) % 150, 20, 100 * k + len(s) + r) for r in range(60)])
+    make_store(tmp_path, "so100_v1", [ep(1, "a/bad"), ep(2, "a/unsure"), ep(3, "a/swap"), ep(4, "a/swap"), ep(5, "a/bad"), ep(6, "a/flip")])
+    root = make_store(tmp_path, "so100_v3", [ep(k, "b/fine") for k in (1, 2, 3, 4, 6)])
+    monkeypatch.setattr(sources, "SWAPPED_EPISODES", {("so100_v1", "a/swap"): (3, 9)})
+    p = tmp_path / "calib.json"
+    say = {"so100_v1/a/bad": "bad", "so100_v1/a/unsure": "unsure", "so100_v1/a/swap": "keep", "so100_v1/a/flip": "flip", "so100_v3/b/fine": "keep"}
+    p.write_text(json.dumps(dict(format=so100_calib.FORMAT, sets={k: dict(verdict=v) for k, v in say.items()})))
+    why = lambda **kw: {(s[-2:], e): r["reasons"] for s, v in filter_rows(root, "so100_v1", "so100_v3", **kw).items() for e, r in v.items() if r["reasons"]}
+    dup, swapped = ["duplicate"], ["fault_camera", "duplicate"]
+    assert why(calib=str(p)) == {("v1", 0): dup, ("v1", 1): dup, ("v3", 2): dup, ("v1", 3): swapped, ("v3", 4): dup}
+    assert why(calib=str(p), unsure="keep") == {("v1", 0): dup, ("v3", 1): dup, ("v3", 2): dup, ("v1", 3): swapped, ("v3", 4): dup}
+    assert why() == {("v3", 0): dup, ("v3", 1): dup, ("v3", 2): dup, ("v1", 3): swapped, ("v3", 4): dup}
+    # the script reads the loader's file, and does not run without it or with one of the older rule
+    monkeypatch.setattr(sys, "argv", ["filter_v2.py", "--data", str(root), "--out", str(tmp_path / "out"), "--workers", "1"])
+    monkeypatch.setenv("OPI_V2_SO100_CALIB", str(tmp_path / "none.json"))
+    with pytest.raises(SystemExit, match="so100_calib.py first"):
+        Fl.main()
+    monkeypatch.setenv("OPI_V2_SO100_CALIB", str(p))
+    with redirect_stdout(io.StringIO()):
+        Fl.main()
+    assert {e for e, r in Fl.read_lists(tmp_path / "out", "so100_v1").items() if r["reasons"]} == {0, 1, 3}
+    p.write_text(p.read_text().replace(so100_calib.FORMAT, so100_calib.FORMATS[1]))
+    with pytest.raises(SystemExit, match="so100_calib.py first"):
+        Fl.main()
 
 
 SCENES = {"put knife in pot cardboard fence": "put knife in pot", "open small4fbox flaps": "open small box flaps", "close large4fbox flaps": "close large box flaps",
@@ -315,6 +413,18 @@ SCENES = {"put knife in pot cardboard fence": "put knife in pot", "open small4fb
 
 def test_scene_text():
     assert {t: E.scene_text(t) for t in SCENES} == SCENES
+
+
+def test_scene_reasoning():
+    """The instruction's echo goes from the labels; episodes that work towards the "fence" give no reasoning; every other row is the same object."""
+    row = lambda e, **k: dict(episode_index=e, frame=0, is_task=True, **{c: None for c in E.REASON_TEXTS}, instruction="x") | k
+    echo = row(0, memory_in="<memory>\n[ ] put knife in pot cardboard fence\n</memory>", think="Reach for the small4fbox flaps.", motion="move left")
+    rows = [echo, row(1, think="Topple the pot onto the cardboard fence."), row(1, motion="move down"), row(2, memory_out="[x] put knife in pot"),
+            row(3, memory_out="[ ] put pan on board cardboard fence\nThe fence is behind it.")]
+    before = json.dumps(rows)
+    out, lost = E.scene_reasoning(rows)
+    assert lost == {1, 3} and [r["episode_index"] for r in out] == [0, 2] and out[1] is rows[3] and json.dumps(rows) == before
+    assert out[0] == echo | dict(memory_in="<memory>\n[ ] put knife in pot\n</memory>", think="Reach for the small box flaps.")
 
 
 def bridge_store(tmp_path):

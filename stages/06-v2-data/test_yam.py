@@ -488,6 +488,7 @@ with redirect_stdout(buf):
         for c, v in pq.read_table(path).to_pydict().items():
             put(f"{s}/importance/{c}", v)
         path.unlink()
+        os.environ["OPI_V2_SO100_CALIB"] = "off"
         sys.argv = ["filter_v2.py", "--data", root, "--out", out + ".lists", "--sources", s, "--workers", "1"]
         try:
             filter_v2.main()

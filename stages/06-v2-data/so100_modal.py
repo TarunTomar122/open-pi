@@ -376,7 +376,7 @@ def finish_remote(pilot: int) -> dict:
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         print(C.summary(ref, sets, C.MIN_CORR))
-        rows = {s: filter_v2.run_source(store, 4) for s, store in stores.items()}
+        rows = {s: filter_v2.run_source(store, 4, calib=str(q / "so100_calib.json")) for s, store in stores.items()}
         filter_v2.mark_duplicates([x for r in rows.values() for x in r])
         for s, r in rows.items():
             filter_v2.write_lists(q / "filter", s, r)

@@ -4931,7 +4931,8 @@ def test_vit_text_required():
 
 def test_bridge_v2_switches():
     """The v2 mix leaves Bridge's listed episodes out, wraps the 2 pi jumps of its yaw and shows the texts without the scene's
-    name, with their own embedding row; BridgeFrames as v1 calls it reads what is stored (episode_faults.py)."""
+    name, with their own embedding row, its reasoning labels too; BridgeFrames and load_reasoning as v1 calls them read what is stored
+    (episode_faults.py)."""
     import contextlib
     import io
     import types
@@ -4969,6 +4970,17 @@ def test_bridge_v2_switches():
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             train, val = build("train"), build("val")
+        rows = TF.reason_rows({0: 12, 3: 12}, text=None)
+        for r in rows:
+            r["motion"] = "move left"
+            if r["is_task"]:
+                r["memory_out"] = "<memory>\n[ ] put knife in pot cardboard fence\n</memory>" if r["episode_index"] == 0 else "<memory>\n[ ] reach the cardboard fence\n</memory>"
+        a.reasoning, a.reasoning_parquet = 1, str(tmp / "reasoning.parquet")
+        pq.write_table(pa.Table.from_pylist(rows), a.reasoning_parquet)
+        with contextlib.redirect_stdout(out):
+            mix = F.build_mix("train", a, weights={"bridge": 0.5, "bridge" + F.REASON_SUFFIX: 0.5}, root=tmp / "none")
+        told = mix.sets[mix.names.index("bridge" + F.REASON_SUFFIX)]
+        plain = mix.sets[mix.names.index("bridge")]
     finally:
         E.FILES = files
         for k, v in keep.items():
@@ -4977,6 +4989,10 @@ def test_bridge_v2_switches():
     x = train.get(0)
     assert x["instruction"] == "put knife in pot" and np.array_equal(x["text_emb"], vec("put knife in pot"))
     assert val.get(0)["instruction"] == "open small box flaps" and "1 episodes left out for a listed fault (wrong_text 1)" in out.getvalue()
+    said = json.dumps([told.get(i)["reason"] for i in range(len(told))])
+    assert set(told.index) == {0} and "[ ] put knife in pot\\n" in said and "fence" not in said and set(np.unique(plain.f.ep).tolist()) == {0, 3}
+    assert "1 labelled episodes give no reasoning" in out.getvalue()
+    assert sum("cardboard fence" in (r["memory_out"] or "") for r in W.load_reasoning(a.reasoning_parquet)) == 4          # v1
     v1 = BridgeFrames("train", root=tmp)
     assert np.array_equal(v1.action, A[:36]) and set(v1.ep.tolist()) == {0, 1, 3} and v1[0]["instruction"] == texts[0] and v1[0]["text_row"] == 0
 

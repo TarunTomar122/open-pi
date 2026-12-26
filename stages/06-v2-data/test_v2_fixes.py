@@ -978,7 +978,7 @@ def test_filter():
     argv, sys.argv = sys.argv, ["filter_v2.py", "--data", str(root), "--out", str(out), "--workers", "2"]
     buf = io.StringIO()
     try:
-        with redirect_stdout(buf):
+        with clean_env(OPI_V2_SO100_CALIB="off"), redirect_stdout(buf):
             Fl.main()
     finally:
         sys.argv = argv

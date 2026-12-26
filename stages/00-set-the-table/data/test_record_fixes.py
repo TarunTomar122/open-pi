@@ -224,14 +224,15 @@ def test_stories():
             ("You are a hiker. Which is further left, a or b?", "a is to the left of b."), ("You have a cake 12 inches wide. Does it fit on the table?", "Yes.")]     # stories without a point
     bad = [("You are a hiker. Which is closer, point (704, 39) or point (386, 525)?", "Point (704, 39)."), ("Where is the shirt at left?", "At point 0.602 on the x axis and 0.130 on the y axis."),
            ("If the frame is centred on your side, where is it?", "At (1, 20), to the left."), ("Give the 2D coordinates of a, with the origin at the bottom left corner.", "(510, 870)")]
+    blank = [("Where is the tree?", "The tree is located at point coordinates, so look left."), ("Where is a?", "It is at Point coordinates of (3, 40).")]
     rows = [record("r/0", [good[0], bad[0]], source="refspatial2d", group="C"), record("r/1", [bad[1], good[1], bad[2]], source="refspatial2d", group="C"),
             record("r/2", [bad[3]], source="refspatial2d", group="C"), record("r/3", good[2:4], source="refspatial2d", group="C"), record("r/4", [good[4], bad[0], good[5]], source="refspatial2d", group="C"),
-            record("v/0", [bad[0]], source="vqav2", group="D")]
+            record("r/5", [blank[0], good[0], blank[1]], source="refspatial2d", group="C"), record("v/0", [bad[0], blank[0]], source="vqav2", group="D")]
     out, n = F.repair(table(rows))
     got = {i: [(x["q"], x["a"]) for x in t] for i, t in zip(out["id"].to_pylist(), out["turns"].to_pylist())}
-    assert got == {"r/0": good[:1], "r/1": good[1:2], "r/3": good[2:4], "r/4": good[4:], "v/0": bad[:1]} and n == {"story": 5, "no turn left": 1}
+    assert got == {"r/0": good[:1], "r/1": good[1:2], "r/3": good[2:4], "r/4": good[4:], "r/5": good[:1], "v/0": [bad[0], blank[0]]} and n == {"story": 7, "no turn left": 1}
     out, n = F.repair(table(rows).slice(3))                              # a slice, as a filter leaves it
-    assert len(out) == 3 and n == {"story": 1}
+    assert len(out) == 4 and n == {"story": 3}
 
 
 def test_rests():

@@ -31,8 +31,10 @@ Rules, each one a reason in the lists (an episode can have several):
   duplicate           the same states and actions as another episode of a community set (across so100_v1, _v2
                       and _v3), whatever the camera; one stays: the validation copy if there is one, else the first. An
                       episode that leaves for another reason never counts as the copy that stays
-  fault_<name>        the episode is on episode_faults.py's lists, or its set's camera is no good (so100_cameras.csv).
-                      The loader leaves these out by itself; here they decide which of two copies stays
+  fault_<name>        the episode is on episode_faults.py's lists, or its camera is no good (sources.camera_faulty).
+                      The loader leaves these out by itself; here they decide which of two copies stays. So do, without
+                      a reason of their own, the sets that the per-set check or so100_calib.py's verdicts leave out:
+                      run so100_calib.py first
 Trims (computed, not applied; the same rule on successes and failures, so the value expert cannot tell
 an outcome by its idle tail): the rows before the arm first moves and after it last moves, beyond
 --keep-idle seconds (default 1) at each end.
@@ -70,7 +72,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from convert import MEASURED_TURNS, turn_angle  # noqa: E402
 from episode_faults import Faults  # noqa: E402
-from sources import MIN_GRIPPER_SPAN, SOURCES, camera_faults, gripper_slots, label_problem, value_only  # noqa: E402
+from load_options import LoadOptions  # noqa: E402
+from sources import MIN_GRIPPER_SPAN, SOURCES, camera_faulty, gripper_slots, label_problem, value_only  # noqa: E402
 
 FORMAT = "open-pi v2 filter 2"
 BLANK_STD, BLANK_SHARE = 5.0, 0.10
@@ -309,7 +312,8 @@ def episode_job(job):
 
 
 # ---------- one source ----------
-def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: int = 0, log=print) -> list[dict]:
+def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: int = 0, log=print, calib: str = "", unsure: str = "drop") -> list[dict]:
+    """calib, unsure: so100_calib.py's verdict file and LoadOptions.so100_unsure, for the community sets that the loader leaves out by it."""
     info = json.load(open(store / "meta" / "info.json"))
     name = info["source"]
     src = SOURCES[name]
@@ -344,14 +348,15 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
             pool.shutdown()
     by_ep = {r["episode"]: r for r in et}
     listed = Faults(name, {e: r["n_rows"] for e, r in by_ep.items()}, {e: r.get("set") or "" for e, r in by_ep.items()} if community else None)
-    camera = camera_faults(name) if community else {}
+    camera = {r["episode"] for r, bad in zip(et, camera_faulty(name, [r.get("set") or "" for r in et], [r.get("src_episode") for r in et])) if bad} if community else ()
     dropped = dropped_sets(name) if community else ()
+    lost = calib_lost(calib, unsure) if community else ()
     for x in found:
         r = by_ep[x["episode"]]
         st = r.get("set") or ""
-        x.update(source=name, set=st, split=r["split"], success=bool(r.get("success", True)), last=st in dropped,
+        x.update(source=name, set=st, split=r["split"], success=bool(r.get("success", True)), last=st in dropped or r["stats_key"] in lost,
                  spike_rule="turn" if turn else "number")
-        if x["episode"] in listed.drop or st in camera:
+        if x["episode"] in listed.drop or x["episode"] in camera:
             x["reasons"].append("fault_" + listed.drop.get(x["episode"], "camera"))
     log(f"{name}: {len(found)} episodes checked in {time.time() - t0:.0f} s", flush=True)
     return found
@@ -361,6 +366,14 @@ def dropped_sets(source: str) -> set[str]:
     """The community sets the per-set check leaves out (so100_ivy_sets.csv)."""
     from so100_sets import load_rules
     return {s for s, rule in load_rules("ivy", source).items() if rule == "drop"}
+
+
+def calib_lost(path: str, unsure: str = "drop") -> set[str]:
+    """The stats keys of the community sets that the loader leaves out by the verdict file `path` (V2Frames._calibration)."""
+    if not path:
+        return set()
+    from so100_calib import load_verdicts
+    return {k for k, v in load_verdicts(path).items() if v == "bad" or v == "unsure" and unsure == "drop"}
 
 
 def mark_duplicates(rows: list[dict]):
@@ -409,12 +422,13 @@ def read_lists(folder, source: str) -> dict[int, dict] | None:
     return out
 
 
-def old_spike_rule(folder, source: str) -> bool:
-    """Whether a list was made before the spike rule counted true turns (spike_rule), of a source it matters for."""
+def old_spike_rule(folder, source: str, turns: bool = True) -> bool:
+    """Whether a list was made before 26 December: without the column spike_rule or, for a source whose spike rule counts true turns
+    (turns), with another rule in it."""
     p = Path(folder) / f"{source}.csv"
     with open(p, newline="") as f:
         r = next(csv.DictReader(f), None)
-    return r is not None and r.get("spike_rule") != "turn"
+    return r is not None and (r.get("spike_rule") != "turn" if turns else "spike_rule" not in r)
 
 
 def summarise(rows_by: dict[str, list[dict]]) -> tuple[str, dict]:
@@ -466,13 +480,19 @@ def main():
     low_priority(a.nice)
     root, out = Path(a.data).expanduser(), Path(a.out).expanduser()
     names = a.sources.split(",") if a.sources else [n for n, s in SOURCES.items() if s.kind != "bridge" and s.role not in ("video_only", "human_pose")]
+    o = LoadOptions.from_env().resolved(root)        # the verdict file the loader will use
+    if o.calib and any(SOURCES[n].kind == "community" and (root / n).exists() for n in names):
+        from so100_calib import outdated
+        if not Path(o.calib).exists() or outdated(o.calib):
+            raise SystemExit(f"no calibration check of today's rule at {o.calib}: run so100_calib.py first. Without it a recording's only copy left "
+                             "can be one of a set that the loader leaves out (OPI_V2_SO100_CALIB=off to go on)")
     rows_by = {}
     for name in names:
         store = root / name
         if not (store / "meta" / "episodes.parquet").exists():
             print(f"{name}: not packed here, skipped", flush=True)
             continue
-        rows_by[name] = run_source(store, a.workers, a.keep_idle)
+        rows_by[name] = run_source(store, a.workers, a.keep_idle, calib=o.calib, unsure=o.so100_unsure)
     if not rows_by:
         raise SystemExit("no packed store found")
     mark_duplicates([x for rows in rows_by.values() for x in rows])

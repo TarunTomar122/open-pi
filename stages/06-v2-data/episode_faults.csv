@@ -33,6 +33,7 @@ bc_z,3815,train,duplicate,101,,of bc_z/1729
 bc_z,3848,train,duplicate,101,,of bc_z/2572
 bc_z,3917,train,duplicate,101,,of bc_z/3484
 bc_z,3971,train,duplicate,48,,of bc_z/772
+bc_z,4066,train,duplicate,101,,of bc_z/1989
 bc_z,4079,train,duplicate,101,,of bc_z/3264
 bc_z,4133,train,duplicate,82,,of bc_z/101
 bc_z,4230,train,duplicate,101,,of bc_z/3377
@@ -50,6 +51,7 @@ bc_z,4759,train,duplicate,100,,of bc_z/1210
 bc_z,4793,train,duplicate,101,,of bc_z/2349
 bc_z,4943,train,duplicate,101,,of bc_z/1341
 bc_z,4954,train,duplicate,101,,of bc_z/402
+bc_z,5028,train,duplicate,101,,of bc_z/1001
 bc_z,5040,train,duplicate,101,,of bc_z/3209
 bc_z,5120,train,duplicate,24,,of bc_z/3226
 bc_z,5194,train,duplicate,101,,of bc_z/5036
@@ -153,6 +155,7 @@ bc_z,8925,train,duplicate,101,,of bc_z/8474
 bc_z,8976,train,duplicate,101,,of bc_z/5918
 bc_z,9024,train,duplicate,55,,of bc_z/2671
 bc_z,9094,train,duplicate,101,,of bc_z/6790
+bc_z,9106,train,duplicate,101,,of bc_z/3540
 bc_z,9114,train,duplicate,101,,of bc_z/3877
 bc_z,9117,train,duplicate,101,,of bc_z/3433
 bc_z,9118,train,duplicate,101,,of bc_z/7922
@@ -161,6 +164,7 @@ bc_z,9194,train,duplicate,101,,of bc_z/6900
 bc_z,9238,train,duplicate,101,,of bc_z/6317
 bc_z,9243,train,duplicate,101,,of bc_z/5745
 bc_z,9292,train,duplicate,81,,of bc_z/6700
+bc_z,9313,train,duplicate,101,,of bc_z/449
 bc_z,9327,train,duplicate,101,,of bc_z/1113
 bc_z,9420,train,duplicate,42,,of bc_z/1680
 bc_z,9437,train,duplicate,101,,of bc_z/246
@@ -204,6 +208,7 @@ bc_z,10252,train,duplicate,101,,of bc_z/2274
 bc_z,10269,train,duplicate,81,,of bc_z/7605
 bc_z,10317,train,duplicate,101,,of bc_z/2676
 bc_z,10353,train,duplicate,69,,of bc_z/6167
+bc_z,10358,train,duplicate,101,,of bc_z/821
 bc_z,10551,train,duplicate,48,,of bc_z/835
 bc_z,10556,train,duplicate,101,,of bc_z/9876
 bc_z,10572,train,duplicate,101,,of bc_z/14450
@@ -215,6 +220,7 @@ bc_z,10637,train,duplicate,95,,of bc_z/31131
 bc_z,10642,train,duplicate,101,,of bc_z/4055
 bc_z,10646,train,duplicate,43,,of bc_z/6243
 bc_z,10647,train,duplicate,81,,of bc_z/7124
+bc_z,10649,train,duplicate,101,,of bc_z/8527
 bc_z,10689,train,duplicate,45,,of bc_z/5530
 bc_z,10770,train,duplicate,95,,of bc_z/8209
 bc_z,10781,train,duplicate,97,,of bc_z/9667
@@ -254,6 +260,7 @@ bc_z,11753,train,duplicate,101,,of bc_z/6518
 bc_z,11769,train,duplicate,101,,of bc_z/1660
 bc_z,11770,train,duplicate,101,,of bc_z/8930
 bc_z,11772,train,duplicate,84,,of bc_z/9115
+bc_z,11838,train,duplicate,101,,of bc_z/5997
 bc_z,11863,train,duplicate,97,,of bc_z/5809
 bc_z,11871,train,duplicate,101,,of bc_z/11865
 bc_z,11999,train,duplicate,48,,of bc_z/10996
@@ -303,6 +310,7 @@ bc_z,12814,train,duplicate,46,,of bc_z/3850
 bc_z,12864,train,duplicate,48,,of bc_z/10267
 bc_z,12878,train,duplicate,57,,of bc_z/624
 bc_z,12916,train,duplicate,101,,of bc_z/7817
+bc_z,12922,train,duplicate,101,,of bc_z/1442
 bc_z,12923,train,duplicate,94,,of bc_z/3063
 bc_z,12930,train,duplicate,18,,of bc_z/2446
 bc_z,12948,train,duplicate,69,,of bc_z/11790
@@ -362,6 +370,7 @@ bc_z,13640,train,duplicate,101,,of bc_z/2328
 bc_z,13663,train,duplicate,101,,of bc_z/38260
 bc_z,13747,train,duplicate,31,,of bc_z/6875
 bc_z,13759,train,duplicate,17,,of bc_z/7915
+bc_z,13765,train,duplicate,101,,of bc_z/3045
 bc_z,13805,train,duplicate,101,,of bc_z/32172
 bc_z,13818,train,duplicate,53,,of bc_z/6190
 bc_z,13830,train,duplicate,97,,of bc_z/12376
@@ -401,11 +410,13 @@ bc_z,14467,train,duplicate,101,,of bc_z/11837
 bc_z,14474,train,duplicate,67,,of bc_z/39243
 bc_z,14475,train,duplicate,101,,of bc_z/13857
 bc_z,14490,train,duplicate,101,,of bc_z/13834
+bc_z,14506,train,duplicate,101,,of bc_z/13585
 bc_z,14509,train,duplicate,101,,of bc_z/5666
 bc_z,14519,train,duplicate,101,,of bc_z/11970
 bc_z,14554,train,duplicate,101,,of bc_z/1232
 bc_z,14586,train,duplicate,56,,of bc_z/3522
 bc_z,14590,train,duplicate,34,,of bc_z/3462
+bc_z,14615,train,duplicate,101,,of bc_z/8294
 bc_z,14639,train,duplicate,101,,of bc_z/10228
 bc_z,14658,train,duplicate,76,,of bc_z/6193
 bc_z,14707,train,duplicate,99,,of bc_z/1889
@@ -587,6 +598,7 @@ bc_z,17459,train,duplicate,101,,of bc_z/14498
 bc_z,17460,train,duplicate,35,,of bc_z/75
 bc_z,17486,train,duplicate,101,,of bc_z/15870
 bc_z,17500,train,duplicate,101,,of bc_z/14435
+bc_z,17506,train,duplicate,101,,of bc_z/13045
 bc_z,17513,train,duplicate,46,,of bc_z/13401
 bc_z,17523,train,duplicate,32,,of bc_z/4367
 bc_z,17528,train,duplicate,101,,of bc_z/3430
@@ -611,6 +623,7 @@ bc_z,17828,train,duplicate,28,,of bc_z/2183
 bc_z,17832,train,duplicate,57,,of bc_z/7600
 bc_z,17846,train,duplicate,42,,of bc_z/2027
 bc_z,17853,train,duplicate,101,,of bc_z/586
+bc_z,17855,train,duplicate,101,,of bc_z/13812
 bc_z,17859,train,duplicate,101,,of bc_z/7405
 bc_z,17899,train,duplicate,63,,of bc_z/390
 bc_z,17900,train,duplicate,101,,of bc_z/6604
@@ -781,6 +794,7 @@ bc_z,20261,train,duplicate,101,,of bc_z/19369
 bc_z,20319,train,duplicate,101,,of bc_z/4412
 bc_z,20336,train,duplicate,47,,of bc_z/3229
 bc_z,20337,train,duplicate,101,,of bc_z/5471
+bc_z,20338,train,duplicate,101,,of bc_z/9825
 bc_z,20345,train,duplicate,75,,of bc_z/11975
 bc_z,20347,train,duplicate,29,,of bc_z/19711
 bc_z,20370,train,duplicate,101,,of bc_z/646
@@ -821,6 +835,7 @@ bc_z,20748,train,duplicate,60,,of bc_z/2933
 bc_z,20753,train,duplicate,101,,of bc_z/14146
 bc_z,20759,train,duplicate,61,,of bc_z/4413
 bc_z,20763,train,duplicate,101,,of bc_z/9652
+bc_z,20768,train,duplicate,101,,of bc_z/7194
 bc_z,20778,train,duplicate,65,,of bc_z/8919
 bc_z,20786,train,duplicate,101,,of bc_z/14240
 bc_z,20790,train,duplicate,90,,of bc_z/34597
@@ -847,12 +862,14 @@ bc_z,21019,train,duplicate,20,,of bc_z/9008
 bc_z,21024,train,duplicate,60,,of bc_z/7480
 bc_z,21025,train,duplicate,69,,of bc_z/4397
 bc_z,21036,train,duplicate,63,,of bc_z/18561
+bc_z,21037,train,duplicate,101,,of bc_z/12966
 bc_z,21046,train,duplicate,101,,of bc_z/12018
 bc_z,21066,train,duplicate,101,,of bc_z/20516
 bc_z,21073,train,duplicate,101,,of bc_z/33230
 bc_z,21081,train,duplicate,101,,of bc_z/12104
 bc_z,21082,train,duplicate,101,,of bc_z/2417
 bc_z,21083,train,duplicate,101,,of bc_z/17970
+bc_z,21107,train,duplicate,101,,of bc_z/16314
 bc_z,21116,train,duplicate,85,,of bc_z/6512
 bc_z,21127,train,duplicate,60,,of bc_z/4960
 bc_z,21140,train,duplicate,101,,of bc_z/18578
@@ -973,6 +990,7 @@ bc_z,22462,train,duplicate,82,,of bc_z/10279
 bc_z,22468,train,duplicate,101,,of bc_z/17581
 bc_z,22498,train,duplicate,101,,of bc_z/7159
 bc_z,22502,train,duplicate,75,,of bc_z/6229
+bc_z,22520,train,duplicate,101,,of bc_z/7253
 bc_z,22528,train,duplicate,101,,of bc_z/7724
 bc_z,22539,train,duplicate,101,,of bc_z/20815
 bc_z,22542,train,duplicate,101,,of bc_z/17227
@@ -1050,6 +1068,7 @@ bc_z,23318,train,duplicate,101,,of bc_z/17840
 bc_z,23352,train,duplicate,96,,of bc_z/13865
 bc_z,23355,train,duplicate,101,,of bc_z/38139
 bc_z,23373,train,duplicate,86,,of bc_z/4390
+bc_z,23385,train,duplicate,101,,of bc_z/4291
 bc_z,23397,train,duplicate,36,,of bc_z/8
 bc_z,23407,train,duplicate,101,,of bc_z/1224
 bc_z,23412,train,duplicate,101,,of bc_z/14054
@@ -1168,6 +1187,8 @@ bc_z,24547,train,duplicate,101,,of bc_z/24457
 bc_z,24550,train,duplicate,101,,of bc_z/999
 bc_z,24572,train,duplicate,101,,of bc_z/13950
 bc_z,24592,train,duplicate,21,,of bc_z/10666
+bc_z,24595,train,duplicate,101,,of bc_z/1998
+bc_z,24596,train,duplicate,101,,of bc_z/7296
 bc_z,24600,train,duplicate,101,,of bc_z/21338
 bc_z,24620,train,duplicate,87,,of bc_z/9900
 bc_z,24622,train,duplicate,101,,of bc_z/5632
@@ -1219,6 +1240,7 @@ bc_z,25090,train,duplicate,71,,of bc_z/19979
 bc_z,25094,train,duplicate,101,,of bc_z/2015
 bc_z,25103,train,duplicate,87,,of bc_z/3124
 bc_z,25120,train,duplicate,101,,of bc_z/2607
+bc_z,25128,train,duplicate,101,,of bc_z/5679
 bc_z,25146,train,duplicate,101,,of bc_z/17504
 bc_z,25151,train,duplicate,10,,of bc_z/18136
 bc_z,25166,train,duplicate,78,,of bc_z/16740
@@ -1250,6 +1272,7 @@ bc_z,25439,train,duplicate,89,,of bc_z/19635
 bc_z,25452,train,duplicate,53,,of bc_z/14818
 bc_z,25459,train,duplicate,101,,of bc_z/6069
 bc_z,25472,train,duplicate,53,,of bc_z/636
+bc_z,25477,train,duplicate,101,,of bc_z/21064
 bc_z,25486,train,duplicate,101,,of bc_z/1386
 bc_z,25488,train,duplicate,101,,of bc_z/5252
 bc_z,25505,train,duplicate,101,,of bc_z/270
@@ -1298,6 +1321,7 @@ bc_z,25879,train,duplicate,101,,of bc_z/23007
 bc_z,25882,train,duplicate,101,,of bc_z/9824
 bc_z,25906,train,duplicate,101,,of bc_z/7795
 bc_z,25943,train,duplicate,101,,of bc_z/684
+bc_z,25958,train,duplicate,101,,of bc_z/16830
 bc_z,25983,train,duplicate,101,,of bc_z/4790
 bc_z,25996,train,duplicate,101,,of bc_z/16749
 bc_z,25997,train,duplicate,68,,of bc_z/10274
@@ -1319,6 +1343,7 @@ bc_z,26127,train,duplicate,66,,of bc_z/4231
 bc_z,26131,train,duplicate,101,,of bc_z/355
 bc_z,26137,train,duplicate,53,,of bc_z/1857
 bc_z,26153,train,duplicate,84,,of bc_z/1309
+bc_z,26156,train,duplicate,101,,of bc_z/17679
 bc_z,26161,train,duplicate,101,,of bc_z/22312
 bc_z,26170,train,duplicate,101,,of bc_z/15684
 bc_z,26178,train,duplicate,101,,of bc_z/15996
@@ -1338,6 +1363,7 @@ bc_z,26304,train,duplicate,101,,of bc_z/5781
 bc_z,26305,train,duplicate,73,,of bc_z/11211
 bc_z,26306,train,duplicate,101,,of bc_z/16938
 bc_z,26312,train,duplicate,101,,of bc_z/15512
+bc_z,26333,train,duplicate,101,,of bc_z/15742
 bc_z,26340,train,duplicate,101,,of bc_z/24681
 bc_z,26342,train,duplicate,101,,of bc_z/785
 bc_z,26344,train,duplicate,64,,of bc_z/3656
@@ -1390,6 +1416,7 @@ bc_z,26812,train,duplicate,101,,of bc_z/6237
 bc_z,26830,train,duplicate,101,,of bc_z/10086
 bc_z,26839,train,duplicate,101,,of bc_z/13677
 bc_z,26857,train,duplicate,101,,of bc_z/21994
+bc_z,26867,train,duplicate,101,,of bc_z/16118
 bc_z,26874,train,duplicate,101,,of bc_z/16804
 bc_z,26905,train,duplicate,84,,of bc_z/26732
 bc_z,26908,train,duplicate,101,,of bc_z/14645
@@ -1478,6 +1505,7 @@ bc_z,27700,train,duplicate,93,,of bc_z/20724
 bc_z,27701,train,duplicate,45,,of bc_z/27583
 bc_z,27712,train,duplicate,101,,of bc_z/18912
 bc_z,27722,train,duplicate,63,,of bc_z/27651
+bc_z,27729,train,duplicate,101,,of bc_z/22483
 bc_z,27744,train,duplicate,38,,of bc_z/14591
 bc_z,27756,train,duplicate,63,,of bc_z/21418
 bc_z,27764,train,duplicate,101,,of bc_z/24881
@@ -1540,6 +1568,7 @@ bc_z,28266,train,duplicate,101,,of bc_z/8602
 bc_z,28284,train,duplicate,101,,of bc_z/13610
 bc_z,28301,train,duplicate,97,,of bc_z/11674
 bc_z,28310,train,duplicate,86,,of bc_z/19555
+bc_z,28319,train,duplicate,101,,of bc_z/14714
 bc_z,28320,train,duplicate,99,,of bc_z/5117
 bc_z,28329,train,duplicate,101,,of bc_z/12815
 bc_z,28339,train,duplicate,55,,of bc_z/1382
@@ -1702,6 +1731,7 @@ bc_z,29726,train,duplicate,101,,of bc_z/6653
 bc_z,29728,train,duplicate,34,,of bc_z/17791
 bc_z,29731,train,duplicate,101,,of bc_z/5050
 bc_z,29743,train,duplicate,67,,of bc_z/19089
+bc_z,29768,train,duplicate,101,,of bc_z/25253
 bc_z,29777,train,duplicate,92,,of bc_z/28979
 bc_z,29778,train,duplicate,101,,of bc_z/15597
 bc_z,29779,train,duplicate,27,,of bc_z/6328
@@ -1727,6 +1757,7 @@ bc_z,29983,train,duplicate,101,,of bc_z/17323
 bc_z,29986,train,duplicate,84,,of bc_z/27271
 bc_z,29991,train,duplicate,36,,of bc_z/26080
 bc_z,29996,train,duplicate,71,,of bc_z/28970
+bc_z,29999,train,duplicate,101,,of bc_z/25757
 bc_z,30002,train,duplicate,61,,of bc_z/11368
 bc_z,30021,train,duplicate,101,,of bc_z/22265
 bc_z,30030,train,duplicate,88,,of bc_z/4089
@@ -1765,6 +1796,7 @@ bc_z,30297,train,duplicate,101,,of bc_z/28702
 bc_z,30300,train,duplicate,52,,of bc_z/18591
 bc_z,30307,train,duplicate,101,,of bc_z/19025
 bc_z,30315,train,duplicate,101,,of bc_z/16264
+bc_z,30325,train,duplicate,101,,of bc_z/1082
 bc_z,30333,train,duplicate,101,,of bc_z/26878
 bc_z,30336,train,duplicate,51,,of bc_z/1943
 bc_z,30361,train,duplicate,101,,of bc_z/27995
@@ -1793,6 +1825,7 @@ bc_z,30500,train,duplicate,61,,of bc_z/3677
 bc_z,30501,train,duplicate,66,,of bc_z/27109
 bc_z,30517,train,duplicate,69,,of bc_z/10883
 bc_z,30524,train,duplicate,101,,of bc_z/20861
+bc_z,30535,train,duplicate,101,,of bc_z/5577
 bc_z,30563,train,duplicate,101,,of bc_z/13128
 bc_z,30569,train,duplicate,101,,of bc_z/1770
 bc_z,30572,train,duplicate,101,,of bc_z/26686
@@ -1835,6 +1868,7 @@ bc_z,30849,train,duplicate,101,,of bc_z/25788
 bc_z,30860,train,duplicate,101,,of bc_z/19812
 bc_z,30884,train,duplicate,49,,of bc_z/27474
 bc_z,30885,train,duplicate,101,,of bc_z/823
+bc_z,30889,train,duplicate,101,,of bc_z/15203
 bc_z,30891,train,duplicate,101,,of bc_z/11271
 bc_z,30894,train,duplicate,62,,of bc_z/15371
 bc_z,30909,train,duplicate,67,,of bc_z/23767
@@ -1845,6 +1879,7 @@ bc_z,30927,train,duplicate,101,,of bc_z/30684
 bc_z,30931,train,duplicate,87,,of bc_z/2185
 bc_z,30956,train,duplicate,101,,of bc_z/29385
 bc_z,30966,train,duplicate,101,,of bc_z/6259
+bc_z,30972,train,duplicate,101,,of bc_z/1843
 bc_z,30973,train,duplicate,101,,of bc_z/17805
 bc_z,30980,train,duplicate,101,,of bc_z/17082
 bc_z,30983,train,duplicate,101,,of bc_z/14287
@@ -1875,6 +1910,7 @@ bc_z,31204,train,duplicate,101,,of bc_z/7131
 bc_z,31207,train,duplicate,25,,of bc_z/11146
 bc_z,31212,train,duplicate,51,,of bc_z/13835
 bc_z,31219,train,duplicate,101,,of bc_z/1900
+bc_z,31228,train,duplicate,101,,of bc_z/6696
 bc_z,31229,train,duplicate,101,,of bc_z/143
 bc_z,31234,train,duplicate,101,,of bc_z/18231
 bc_z,31235,train,duplicate,101,,of bc_z/24355
@@ -1882,6 +1918,7 @@ bc_z,31236,train,duplicate,101,,of bc_z/17720
 bc_z,31238,train,duplicate,90,,of bc_z/23720
 bc_z,31257,train,duplicate,45,,of bc_z/6871
 bc_z,31261,train,duplicate,88,,of bc_z/21261
+bc_z,31267,train,duplicate,101,,of bc_z/20431
 bc_z,31278,train,duplicate,101,,of bc_z/30654
 bc_z,31279,train,duplicate,18,,of bc_z/17624
 bc_z,31288,train,duplicate,101,,of bc_z/12926
@@ -1998,6 +2035,7 @@ bc_z,32440,train,duplicate,101,,of bc_z/22999
 bc_z,32464,train,duplicate,101,,of bc_z/25765
 bc_z,32478,train,duplicate,101,,of bc_z/11496
 bc_z,32499,train,duplicate,101,,of bc_z/16982
+bc_z,32503,train,duplicate,101,,of bc_z/26031
 bc_z,32516,train,duplicate,101,,of bc_z/13570
 bc_z,32528,train,duplicate,77,,of bc_z/25822
 bc_z,32532,train,duplicate,92,,of bc_z/32175
@@ -2184,6 +2222,7 @@ bc_z,33973,train,duplicate,101,,of bc_z/4429
 bc_z,33982,train,duplicate,101,,of bc_z/25454
 bc_z,34003,train,duplicate,60,,of bc_z/9808
 bc_z,34004,train,duplicate,60,,of bc_z/16354
+bc_z,34005,train,duplicate,101,,of bc_z/14473
 bc_z,34008,train,duplicate,101,,of bc_z/19439
 bc_z,34020,train,duplicate,33,,of bc_z/26232
 bc_z,34031,train,duplicate,101,,of bc_z/33696
@@ -2212,6 +2251,7 @@ bc_z,34174,train,duplicate,78,,of bc_z/21962
 bc_z,34179,train,duplicate,101,,of bc_z/7612
 bc_z,34185,train,duplicate,60,,of bc_z/19566
 bc_z,34186,train,duplicate,15,,of bc_z/20752
+bc_z,34194,train,duplicate,101,,of bc_z/26553
 bc_z,34212,train,duplicate,101,,of bc_z/18787
 bc_z,34218,train,duplicate,98,,of bc_z/29046
 bc_z,34236,train,duplicate,101,,of bc_z/34207
@@ -2244,6 +2284,7 @@ bc_z,34470,train,duplicate,101,,of bc_z/19039
 bc_z,34485,train,duplicate,71,,of bc_z/12959
 bc_z,34488,train,duplicate,101,,of bc_z/31231
 bc_z,34497,train,duplicate,101,,of bc_z/25130
+bc_z,34516,train,duplicate,101,,of bc_z/23831
 bc_z,34525,train,duplicate,101,,of bc_z/7122
 bc_z,34526,train,duplicate,88,,of bc_z/23750
 bc_z,34538,train,duplicate,101,,of bc_z/24424
@@ -2262,6 +2303,7 @@ bc_z,34635,train,duplicate,101,,of bc_z/32225
 bc_z,34648,train,duplicate,89,,of bc_z/12140
 bc_z,34671,train,duplicate,101,,of bc_z/24295
 bc_z,34674,train,duplicate,101,,of bc_z/1731
+bc_z,34675,train,duplicate,101,,of bc_z/1371
 bc_z,34681,train,duplicate,101,,of bc_z/8023
 bc_z,34692,train,duplicate,101,,of bc_z/4708
 bc_z,34698,train,duplicate,101,,of bc_z/29423
@@ -2325,6 +2367,7 @@ bc_z,35171,train,duplicate,65,,of bc_z/7245
 bc_z,35173,train,duplicate,89,,of bc_z/31739
 bc_z,35175,train,duplicate,101,,of bc_z/20220
 bc_z,35176,train,duplicate,101,,of bc_z/18080
+bc_z,35182,train,duplicate,101,,of bc_z/31548
 bc_z,35196,train,duplicate,60,,of bc_z/21930
 bc_z,35199,train,duplicate,29,,of bc_z/29491
 bc_z,35214,train,duplicate,101,,of bc_z/33771
@@ -2370,6 +2413,7 @@ bc_z,35518,train,duplicate,47,,of bc_z/14113
 bc_z,35521,train,duplicate,101,,of bc_z/27536
 bc_z,35525,train,duplicate,35,,of bc_z/17
 bc_z,35529,train,duplicate,101,,of bc_z/30595
+bc_z,35537,train,duplicate,101,,of bc_z/8454
 bc_z,35539,train,duplicate,101,,of bc_z/15282
 bc_z,35545,train,duplicate,60,,of bc_z/30118
 bc_z,35549,train,duplicate,101,,of bc_z/18108
@@ -2478,6 +2522,7 @@ bc_z,36161,train,duplicate,53,,of bc_z/16699
 bc_z,36166,train,duplicate,101,,of bc_z/17464
 bc_z,36168,train,duplicate,93,,of bc_z/7051
 bc_z,36169,train,duplicate,101,,of bc_z/1907
+bc_z,36171,train,duplicate,101,,of bc_z/24806
 bc_z,36173,train,duplicate,101,,of bc_z/34123
 bc_z,36179,train,duplicate,101,,of bc_z/27350
 bc_z,36180,train,duplicate,101,,of bc_z/44
@@ -2580,6 +2625,7 @@ bc_z,36884,train,duplicate,84,,of bc_z/10887
 bc_z,36902,train,duplicate,101,,of bc_z/17406
 bc_z,36920,train,duplicate,101,,of bc_z/34737
 bc_z,36929,train,duplicate,90,,of bc_z/11210
+bc_z,36939,train,duplicate,101,,of bc_z/15262
 bc_z,36948,train,duplicate,101,,of bc_z/15014
 bc_z,36952,train,duplicate,101,,of bc_z/24782
 bc_z,36954,train,duplicate,90,,of bc_z/30760
@@ -2599,6 +2645,7 @@ bc_z,37093,train,duplicate,101,,of bc_z/25006
 bc_z,37112,train,duplicate,101,,of bc_z/8184
 bc_z,37113,train,duplicate,101,,of bc_z/37045
 bc_z,37114,train,duplicate,101,,of bc_z/19004
+bc_z,37117,train,duplicate,101,,of bc_z/26510
 bc_z,37118,train,duplicate,101,,of bc_z/28511
 bc_z,37137,train,duplicate,52,,of bc_z/33136
 bc_z,37146,train,duplicate,101,,of bc_z/28948
@@ -2656,6 +2703,7 @@ bc_z,37523,train,duplicate,101,,of bc_z/31094
 bc_z,37536,train,duplicate,101,,of bc_z/28184
 bc_z,37538,train,duplicate,101,,of bc_z/1704
 bc_z,37541,train,duplicate,101,,of bc_z/895
+bc_z,37543,train,duplicate,101,,of bc_z/5023
 bc_z,37553,train,duplicate,71,,of bc_z/9606
 bc_z,37563,train,duplicate,101,,of bc_z/1273
 bc_z,37574,train,duplicate,101,,of bc_z/17073
@@ -2708,12 +2756,14 @@ bc_z,37849,train,duplicate,57,,of bc_z/25443
 bc_z,37857,train,duplicate,101,,of bc_z/22543
 bc_z,37864,train,duplicate,101,,of bc_z/26200
 bc_z,37870,train,duplicate,101,,of bc_z/7778
+bc_z,37878,train,duplicate,101,,of bc_z/36533
 bc_z,37890,train,duplicate,94,,of bc_z/4247
 bc_z,37892,train,duplicate,57,,of bc_z/18600
 bc_z,37893,train,duplicate,101,,of bc_z/3806
 bc_z,37895,train,duplicate,44,,of bc_z/24516
 bc_z,37898,train,duplicate,26,,of bc_z/11624
 bc_z,37928,train,duplicate,101,,of bc_z/308
+bc_z,37930,train,duplicate,101,,of bc_z/11153
 bc_z,37936,train,duplicate,36,,of bc_z/21045
 bc_z,37937,train,duplicate,101,,of bc_z/4026
 bc_z,37939,train,duplicate,49,,of bc_z/36901
@@ -2839,6 +2889,7 @@ bc_z,38751,train,duplicate,75,,of bc_z/5414
 bc_z,38753,train,duplicate,101,,of bc_z/32955
 bc_z,38756,train,duplicate,50,,of bc_z/6792
 bc_z,38760,train,duplicate,101,,of bc_z/23498
+bc_z,38767,train,duplicate,101,,of bc_z/3070
 bc_z,38768,train,duplicate,101,,of bc_z/893
 bc_z,38773,train,duplicate,101,,of bc_z/8603
 bc_z,38788,train,duplicate,69,,of bc_z/10172
@@ -5249,6 +5300,7 @@ fractal,47659,train,duplicate,41,,of fractal/780
 fractal,47751,train,duplicate,115,,of fractal/24654
 fractal,47825,train,duplicate,83,,of fractal/28083
 fractal,48110,train,duplicate,53,,of fractal/34624
+fractal,48205,train,duplicate,60,,of fractal/39068
 fractal,48272,train,duplicate,80,,of fractal/30250
 fractal,48465,train,duplicate,66,,of fractal/27181
 fractal,48784,train,duplicate,53,,of fractal/33476
@@ -5435,6 +5487,7 @@ fractal,72052,train,duplicate,54,,of fractal/67452
 fractal,72071,train,duplicate,39,,of fractal/4130
 fractal,72416,train,duplicate,43,,of fractal/13534
 fractal,72523,train,duplicate,45,,of fractal/19264
+fractal,72598,train,duplicate,47,,of fractal/72379
 fractal,72621,train,duplicate,30,,of fractal/7628
 fractal,72637,train,duplicate,53,,of fractal/19809
 fractal,72641,train,duplicate,56,,of fractal/61388
@@ -5458,6 +5511,7 @@ fractal,74287,train,duplicate,26,,of fractal/71053
 fractal,74414,train,duplicate,42,,of fractal/14142
 fractal,74513,train,duplicate,80,,of fractal/19910
 fractal,74583,train,duplicate,72,,of fractal/60972
+fractal,74619,train,duplicate,100,,of fractal/61200
 fractal,74621,train,duplicate,48,,of fractal/430
 fractal,74623,train,duplicate,60,,of fractal/4994
 fractal,74624,train,duplicate,36,,of fractal/62798
@@ -5545,6 +5599,7 @@ fractal,83731,train,duplicate,59,,of fractal/45408
 fractal,83745,train,duplicate,54,,of fractal/21495
 fractal,83990,train,duplicate,30,,of fractal/36905
 fractal,84017,train,duplicate,43,,of fractal/54302
+fractal,84050,train,duplicate,65,,of fractal/83357
 fractal,84090,train,duplicate,31,,of fractal/49377
 fractal,84130,train,duplicate,43,,of fractal/19740
 fractal,84151,train,duplicate,41,,of fractal/18114

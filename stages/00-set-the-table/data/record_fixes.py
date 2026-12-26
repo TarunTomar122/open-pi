@@ -16,7 +16,8 @@ Rewritten (counted in turns):
   story     RefSpatial's 2D photos: the turns that put the reader in a scene ("You are a hiker ...") or speak of axes, an origin or percentages,
             and hold a point or a decimal number, are taken out of their record. A language model wrote them from points given as (y, x) with y
             counted upwards; the points were then turned into ours, its conclusions were not ("(632, 622) ... move 62.2 percent to the right").
-            Those without such a number stay: their left, right, above and below are as often right as in the other turns.
+            Those without such a number stay: their left, right, above and below are as often right as in the other turns. The turns that say
+            "point coordinates" go too ("The tree is located at point coordinates, so you should ..."; 203 turns that the rule above leaves).
   prefix    Visual7W's questions begin with "Question: ", and its answers and half of A-OKVQA's with "Answer: ", which batches.Prompter adds
             itself. A-OKVQA's questions ask for "Answer: <answer>", and the Prompter's own word gives that.
 
@@ -47,6 +48,7 @@ PREFIXED = ("visual7w", "aokvqa")
 STORIES = ("refspatial2d",)
 STORY = r"\bYou\b|\b[Yy]our\b|\byou (are|were)\b|\bax[ie]s\b|\borigin\b|\bpercent\b|(^|[^\d.])[01]?\.\d"          # in RE2, for pyarrow
 NUMBER = r"\(\d+, ?\d+\)|\.\d"         # a STORY turn goes only with one of these in its question or answer
+BLANK = r"(?i)\bpoint coordinates\b"       # the model's own template words, most of them with the point left out: goes with or without a number
 
 _ID = re.compile(r"/(\d+)-(\d+)")                  # ".../<episode>-<frame>", a box of the large set has "-<name>" after it
 _BOX = re.compile(r"Where is the (.+)\? Answer with a box\.")
@@ -104,11 +106,12 @@ def no_prefix(turns: pa.ListArray, which: np.ndarray) -> tuple[pa.ListArray, int
 
 
 def no_stories(turns: pa.ListArray, which: np.ndarray) -> tuple[pa.ListArray, int]:
-    """The turns without the STORY ones that hold a NUMBER in the records of `which` (a record may be left with none), and how many that were."""
+    """The turns without the STORY ones that hold a NUMBER and without the BLANK ones, in the records of `which` (a record may be left with
+    none), and how many that were."""
     off = turns.offsets.to_numpy()
     flat = turns.flatten()
-    story, number = (pc.or_(*(pc.match_substring_regex(flat.field(k), r) for k in "qa")).to_numpy(zero_copy_only=False) for r in (STORY, NUMBER))
-    stay = ~(story & number & np.repeat(which, np.diff(off)))
+    story, number, blank = (pc.or_(*(pc.match_substring_regex(flat.field(k), r) for k in "qa")).to_numpy(zero_copy_only=False) for r in (STORY, NUMBER, BLANK))
+    stay = ~((story & number | blank) & np.repeat(which, np.diff(off)))
     new = np.r_[0, np.cumsum(stay)][off - off[0]]
     return pa.ListArray.from_arrays(pa.array(new, pa.int32()), flat.filter(pa.array(stay))).cast(turns.type), int((~stay).sum())
 

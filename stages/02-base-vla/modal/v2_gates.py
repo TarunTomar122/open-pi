@@ -208,6 +208,7 @@ def filter_one(names: list[str]) -> str:
         if rc:
             raise RuntimeError("so100_calib failed")
         shutil.copyfile("/opi/calib.json", Path(GATES) / "derived" / "v2-quality" / "so100_calib.json")
+        e = {**e, "OPI_V2_SO100_CALIB": "/opi/calib.json"}
     rc, text = sh([VENV, "stages/06-v2-data/filter_v2.py", "--data", f"{ROOT}/datasets/v2", "--out", str(out), "--sources",
                    ",".join(names), "--workers", "8", "--nice", "0"], e, f"filter-{names[0]}")
     if rc:

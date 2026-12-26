@@ -121,7 +121,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.append(str(HERE.parent / "00-set-the-table" / "data"))
 sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_record
-from convert import MEASURED_TURNS, short_turns  # noqa: E402
+from convert import MEASURED_TURNS, short_turns, turn_angle  # noqa: E402
 from episode_faults import Faults, weak_label  # noqa: E402
 import fast_record  # noqa: E402
 import hand_pose as H  # noqa: E402
@@ -260,6 +260,9 @@ WRIST_DENY_SOURCE = ("taco_play",)     # its wrist camera is 84 x 84, a blur at 
 # Sources whose main camera runs late: the picture stored with row r shows the arm where the state and the wrist picture had it a row
 # (0.2 s) before (audit of 26 December 2026). Row r takes the main picture of row r + 1, the last row keeps its own.
 MAIN_LATE = {"hydra": 1}
+# V2Frames._mend_turns: how much worse than the stored numbers the small ones may do after the clip. Of the rows with a false turn, 2,012 of
+# DROID's 11,764 and 201 of the 332 of MolmoAct's household stay as they are for it (scaled by range).
+MEND_LOSS = np.radians(0.1)
 ROBOARENA_DONE = HERE / "roboarena_done.csv"      # rollouts called failures whose task was done (V2Frames._deny_done)
 # Other wordings of the Google robot's instructions (Fractal and BC-Z have few, each repeated thousands of
 # times): {"<instruction as stored>": [paraphrases]}, made by paraphrase/paraphrase.py. A training draw takes
@@ -862,7 +865,6 @@ class V2Frames:
             seen = np.repeat(self.hand_ok, 7, 1) & self.dim_mask
             self.state = np.where(seen, H.in_head(self.wrist_pose, self.head, H.facing(self.head)), 0).astype(np.float32)
             self.action = self.state                  # targets depend on the chunk's first row: chunk() makes them
-        self.turns_mended = self._mend_turns(split)
         self.shard = t["shard"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
         self.size = t["jpeg_size"].to_numpy()
@@ -947,6 +949,7 @@ class V2Frames:
             if SOURCES[source].turn:
                 print(f"{source} ({split}): slots {list(SOURCES[source].turn)} turned over (shoulder_lift counts the other way "
                       "on this set)", flush=True)
+        self.turns_mended = self._mend_turns(split)
         # Half-weight sets (_set_rules): samples start at every other row of theirs, so they get half the
         # draws per row; the skipped rows still serve as past frames and targets, and the TD partner (4 rows
         # on) is a sampled row too.
@@ -1166,7 +1169,8 @@ class V2Frames:
 
     def _mend_turns(self, split) -> int:
         """Arm deltas whose roll, pitch and yaw are far larger than the turn they stand for: written small (convert.short_turns) on the
-        embodiments whose action is a measured pose change; on WidowX the plain 2 pi jumps. Wins and failures alike. Returns the rows."""
+        embodiments whose action is a measured pose change; on WidowX the plain 2 pi jumps. A row stays as it is when the small numbers lose more
+        to the Normaliser's clip, by over MEND_LOSS. Wins and failures alike. Returns the rows."""
         emb = self.info["embodiment"]
         if emb not in (*MEASURED_TURNS, "widowx_bridge") or self.video_only or not len(self.action):
             return 0
@@ -1175,11 +1179,26 @@ class V2Frames:
             new = np.where(np.abs(was) > np.pi, wrap(was), was)
         else:
             new = short_turns(self.state[:, 3:6], was)
+            rows = np.flatnonzero((new != was).any(1))
+            worse = rows[self._turn_left(rows, was, new) - self._turn_left(rows, was, was) > MEND_LOSS]
+            new[worse] = was[worse]
         n = int((new != was).any(1).sum())
         if n:
             self.action[:, 3:6] = new
             print(f"{self.source} ({split}): {n:,} rows with a false turn in their arm action mended (convert.short_turns)", flush=True)
         return n
+
+    def _turn_left(self, rows, true, turns) -> np.ndarray:
+        """Per row, the angle between its turn in `true` and what `turns` comes to once scaled, clipped and scaled back (both roll, pitch and
+        yaw changes of every row; 0 without statistics)."""
+        left = np.zeros(len(rows))
+        for n in {id(n): n for n in self.norm_of.values()}.values():
+            at = np.flatnonzero([self.norm_of.get(e) is n for e in self.ep[rows].tolist()])
+            r = rows[at]
+            a = np.c_[self.action[r, :3], turns[r], self.action[r, 6:]]
+            got = n.action_inverse(n.action(a, self.state[r]), self.state[r])[:, 3:6]
+            left[at] = turn_angle(self.state[r, 3:6] + got, true[r] - got)
+        return left
 
     def _deny_done(self, et, all_eps, split):
         """RoboArena rollouts scored as failures whose video shows the task done (ROBOARENA_DONE: Ivy's check,
@@ -1296,9 +1315,12 @@ class V2Frames:
             self.quality_problems.append(f"{self.source}: no filter list in {self.opts.filter_dir} (run filter_v2.py)")
             print(f"{self.source}: WARNING no filter list in {self.opts.filter_dir}; every episode kept", flush=True)
             return et, {}
-        if self.info["embodiment"] in MEASURED_TURNS and not self.value_only and old_spike_rule(self.opts.filter_dir, self.source):
-            self.quality_problems.append(f"{self.source}: its filter list is from before 26 December, when a small turn near pitch +-90 counted as a "
-                                         "spike (1,369 good DROID episodes lost): run filter_v2.py again")
+        turns, community = self.info["embodiment"] in MEASURED_TURNS and not self.value_only, SOURCES[self.source].kind == "community"
+        if (turns or community) and old_spike_rule(self.opts.filter_dir, self.source, turns):
+            self.quality_problems.append(f"{self.source}: its filter list is from before 26 December, " + (
+                "when a small turn near pitch +-90 counted as a spike (1,369 good DROID episodes lost)" if turns else
+                "when a validation episode could leave as the copy of a training one (so100_v2 keeps 150 of 163, so100_v3 467 of 509)")
+                + ": run filter_v2.py again")
             print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
         ign = self.opts.filter_ignore
         keep = []
@@ -2850,7 +2872,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             print(f"bridge ({split}): {100 * sources['bridge'].still_share:.1f}% of rows start a near-still chunk with no "
                   "gripper change and are not sampled", flush=True)
         if use_reason and getattr(args, "reasoning_parquet", None):
-            labels["bridge"] = load_reasoning(args.reasoning_parquet)
+            labels["bridge"], fenced = episode_faults.scene_reasoning(load_reasoning(args.reasoning_parquet))
+            if fenced:
+                print(f"v2 reasoning ({split}): bridge: {len(fenced):,} labelled episodes give no reasoning, their texts work towards the scene's name "
+                      "(episode_faults.scene_reasoning)", flush=True)
             label_files["bridge"] = _reason_ends().file_hash(args.reasoning_parquet)
             import reason_motion_bridge
             if not reason_motion_bridge.marked(args.reasoning_parquet):

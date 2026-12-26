@@ -20,7 +20,7 @@ A row holds only while the store's episode of that number has n_rows rows: after
 Such rows do nothing, and the loader says so (quality_problems: train.py does not start).
 
 Two rules by the episode table itself: bridge_ivy keeps only episodes whose text the labeller was sure of and that finish (weak_label),
-and Bridge's texts lose the names of its scenes (scene_text).
+and Bridge's texts lose the names of its scenes (scene_text; scene_reasoning for its reasoning labels).
 
   python episode_faults.py <datasets/v2>      what the lists do to the stores there
 """
@@ -40,6 +40,9 @@ IVY_CONFIDENCE = 0.85          # bridge_ivy: a text below this is wrong too ofte
 
 # Bridge: the scene's code name went into the text ("put knife in pot cardboard fence", "open small4fbox flaps")
 _SCENE = ((re.compile(r"\s*\bcardboard fence\b"), ""), (re.compile(r"\b(small|large|white|brown)\d+fbox\b"), r"\1 box"))
+
+_ECHO = re.compile(r"\b(pot|board|bottle|plate) cardboard fence\b")          # the words before the name in the instructions that have it
+REASON_TEXTS = ("memory_in", "think", "subtask", "memory_out", "motion", "latest_subtask")
 
 
 @lru_cache(8)
@@ -110,6 +113,24 @@ def scene_text(text: str) -> str:
     for p, to in _SCENE:
         text = p.sub(to, text)
     return " ".join(text.split())
+
+
+def scene_reasoning(rows: list[dict]) -> tuple[list[dict], set[int]]:
+    """Bridge's reasoning labels without the names of its scenes: (the rows, the episodes that leave). A name repeated from the instruction
+    goes ("[ ] put knife in pot cardboard fence"). In other episodes the labeller took it for a thing, mostly the goal ("topple the metal
+    pot onto the cardboard fence"), while the task shown is "topple metal pot": they give no reasoning. The rows given do not change."""
+    box, name = _SCENE[1]
+    out, lost = [], set()
+    for r in rows:
+        new = {}
+        for k in REASON_TEXTS:
+            t = r.get(k)
+            if t and ("fence" in t or "fbox" in t):
+                new[k] = t = box.sub(name, _ECHO.sub(r"\1", t))
+                if re.search(r"\bfence\b", t, re.I):
+                    lost.add(int(r["episode_index"]))
+        out.append(dict(r, **new) if new else r)
+    return [r for r in out if int(r["episode_index"]) not in lost], lost
 
 
 def bridge(table, split: str) -> tuple[dict[int, str], dict[str, str]]:
