@@ -59,10 +59,8 @@ def main():
             state = np.asarray(r["state"], np.float32)
             before = last.get(r["episode"]) if int(r["step"]) else None
             prefix = np.tile(state[None], (n, 1)) if before is None else before[-n:]
-            w = r["wrist_image"]                            # the two views as sent: side by side, left first
-            half = w.shape[1] // 2
             obs = dict(state=state, prompt=prompts[task], images={
-                "top": r["image"].transpose(2, 0, 1), "left": w[:, :half].transpose(2, 0, 1), "right": w[:, half:].transpose(2, 0, 1)})
+                "top": r["image"].transpose(2, 0, 1), "left": r["wrist_left_image"].transpose(2, 0, 1), "right": r["wrist_right_image"].transpose(2, 0, 1)})
             m = p.model_config
             seed = np.abs(np.asarray(r["noise"]).view(np.int32)).astype(np.uint32).reshape(-1)[:8]
             z = np.random.default_rng(seed).standard_normal((m.chunk_length, m.action_dim), dtype=np.float32)

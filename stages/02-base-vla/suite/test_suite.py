@@ -52,8 +52,17 @@ def test_noise():
 
 def test_wrist():
     l, r = np.zeros((10, 20, 3), np.uint8), np.full((10, 20, 3), 255, np.uint8)
-    w = C.wrist_picture([l, r])
-    assert w.shape == (256, 256, 3) and w[:, :120].max() == 0 and w[:, 136:].min() == 255
+    w = C.wrist_pictures([l, r])
+    assert list(w) == ["wrist_left_image", "wrist_right_image"] and all(x.shape == (256, 256, 3) for x in w.values())
+    assert w["wrist_left_image"].max() == 0 and w["wrist_right_image"].min() == 255
+    assert list(C.wrist_pictures([l])) == ["wrist_image"] and C.wrist_pictures([]) == {}
+    raw = C.wrist_pictures([l, r], how="raw")               # the reference models make their own pictures
+    assert np.array_equal(raw["wrist_left_image"], l) and np.array_equal(raw["wrist_right_image"], r)
+    try:
+        C.wrist_pictures([l, l, r])
+        raise AssertionError("three wrist views were taken")
+    except ValueError:
+        pass
 
 
 def settings(a, v2=True, **kw):
@@ -100,6 +109,22 @@ def test_settings(a):
     finally:
         SS.RANDOM_V2.clear(), SS.RANDOM_V2.update(was)
         SS.load_model, SS.RobotNorm = load, norm
+    # a checkpoint trained with both wrist views in one picture is not served, nor any through a model folder of that time
+    import torch
+    import v2 as W
+    m, i = load(argparse.Namespace(random="qwen3", tiny=True, v2=True, ema=False))
+    args = dict(was, lm=i["lm"], stage="2b", tiny=True, wrist=1, projector=None)
+    with tempfile.TemporaryDirectory() as tmp:
+        ck = Path(tmp) / "old.pt"
+        torch.save(dict(model=m.state_dict(), args=args, step=1), ck)
+        refused("wrist layout 1", ckpt=str(ck), random=None)
+        torch.save(dict(model=m.state_dict(), args=dict(args, wrist_layout=W.WRIST_LAYOUT), step=1), ck)
+        assert S.SuitePolicy(settings(a, ckpt=str(ck), random=None)).wrist
+        keep, W.WRIST_LAYOUT, W.wrist_layout_problem = (W.WRIST_LAYOUT, W.wrist_layout_problem), 1, lambda saved: ""
+        try:
+            refused("this server sends layout 2", ckpt=str(ck), random=None)
+        finally:
+            W.WRIST_LAYOUT, W.wrist_layout_problem = keep
     seen, policy, argv = [], S.SuitePolicy, sys.argv
 
     class Stop(Exception):
@@ -152,8 +177,20 @@ def test_batches(a, v2: bool):
     if v2:
         y = [r for r in reqs if r["robot"] == "yam"][0]
         full = p.act([y])[0]["chunk_norm"]
-        no = p.act([{k: v for k, v in y.items() if k != "wrist_image"}])[0]["chunk_norm"]
-        assert np.abs(full - no).max() > 1e-6, "the wrist picture changes nothing"
+        sides = ("wrist_left_image", "wrist_right_image")
+        for gone in (sides[:1], sides[1:], sides):          # each view counts, and so does the side it is on
+            no = p.act([{k: v for k, v in y.items() if k not in gone}])[0]["chunk_norm"]
+            assert np.abs(full - no).max() > 1e-6, f"{gone} change nothing"
+        turned = dict(y, wrist_left_image=y[sides[1]], wrist_right_image=y[sides[0]])
+        assert np.abs(p.act([turned])[0]["chunk_norm"] - full).max() > 1e-6, "left and right are the same to the model"
+        d = [r for r in reqs if r["robot"] == "franka"][0]
+        for bad in (dict({k: v for k, v in y.items() if k not in sides}, wrist_image=y[sides[0]]),
+                    dict({k: v for k, v in d.items() if k != "wrist_image"}, wrist_left_image=d["wrist_image"])):
+            try:
+                p.act([bad])
+                raise AssertionError("a wrist picture of the other kind of robot was taken")
+            except ValueError as e:
+                assert "wrist camera" in str(e), e
         s2 = dict(y, state=y["state"] + np.where(np.arange(14) == 9, 30, 0).astype(np.float32))
         assert np.abs(p.act([s2])[0]["chunk_norm"] - full).max() > 1e-6, "the right arm's state changes nothing"
     print(f"batches {'v2' if v2 else 'v1'}: {len(reqs)} calls over {list(p.norms)} equal to one at a time")

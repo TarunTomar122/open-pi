@@ -2,7 +2,8 @@
 the model takes up to max_batch of them at once, so a few workers share one forward pass.
 
   POST /act   an .npz: robot, image [S, S, 3], state [D], instruction, noise [8, D]; optional past_images
-              [5, S, S, 3], past_valid [5], wrist_image [S, S, 3], episode, step
+              [5, S, S, 3], past_valid [5], episode, step, and the wrist camera: wrist_image [S, S, 3], or for a
+              two-arm robot wrist_left_image and wrist_right_image, each [S, S, 3]
               answer: an .npz with chunk_raw [8, D] in the robot's units, seconds, nonfinite, batch
   GET /info   JSON: the checkpoint, and per robot what the client must send and how much of a chunk it runs
 """

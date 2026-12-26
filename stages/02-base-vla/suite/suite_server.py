@@ -22,8 +22,8 @@
 """One of our checkpoints, served to every robot of the eval suite at once.
 
 It is sim_server.py's policy with three additions: any robot of robots.json in one process (each with its
-own store's statistics, prompt tag, horizon and width: 7 numbers, or 14 for two arms), both wrist views of a
-two-arm robot in one picture, and batches (serving.py: calls that wait at the same time share a forward
+own store's statistics, prompt tag, horizon and width: 7 numbers, or 14 for two arms), a left and a right wrist
+picture for a two-arm robot, and batches (serving.py: calls that wait at the same time share a forward
 pass; a batch may mix robots). The model code comes from --model-dir, a folder with vla.py and sim_server.py
 (and v2.py for a run-v2 checkpoint): this checkout's stages/02-base-vla by default, or a checkout of the
 branch the checkpoint was trained from. A v1 checkpoint serves the WidowX alone, as sim_server.py does.
@@ -75,6 +75,10 @@ class SuitePolicy:
             import v2 as W
             self.W, self.s, self.D = W, dict(self.v2.s), int(self.v2.s.get("act_dim", V.ACT_DIM))
             self.wrist = bool(self.s.get("wrist"))
+            # SS.Policy has refused a checkpoint of another layout than its v2.py's; this file sends layout 2's pictures
+            if self.wrist and getattr(W, "WRIST_LAYOUT", 1) != 2:
+                raise SystemExit(f"{a.model_dir}: its v2.py has wrist layout {getattr(W, 'WRIST_LAYOUT', 1)}, this server sends layout 2 (a "
+                                 "left and a right wrist picture for two-arm robots): use a checkout that has it")
             if a.reasoning != "off" and not self.s.get("reasoning"):
                 raise SystemExit("--reasoning needs a checkpoint trained with reasoning")
             self.thinkers = {}
@@ -140,11 +144,13 @@ class SuitePolicy:
                  embodiment=self.info["robots"][r["robot"]]["tag"], state=self.state(r), state_dim_mask=mask.copy(),
                  actions=np.zeros((V.CHUNK, len(mask)), np.float32), action_mask=np.arange(V.CHUNK) < hor,
                  action_dim_mask=mask.copy(), codes=None, reason=None, value=None, fps=float(self.table[r["robot"]]["hz"]))
-        for k in ("image", "wrist_image"):
-            if k in r and (r[k].shape != (side, side, 3) or r[k].dtype != np.uint8):
-                raise ValueError(f"{k} must be {side} x {side} x 3 uint8, got {r[k].shape} {r[k].dtype}")
-        if self.wrist and "wrist_image" in r:       # a checkpoint without the wrist camera never sees one
-            d.update(wrist_image=r["wrist_image"], has_wrist=True)
+        if r["image"].shape != (side, side, 3) or r["image"].dtype != np.uint8:
+            raise ValueError(f"image must be {side} x {side} x 3 uint8, got {r['image'].shape} {r['image'].dtype}")
+        one, two = {"wrist_image"} & set(r), {"wrist_left_image", "wrist_right_image"} & set(r)
+        if (one if len(mask) == 14 else two):        # a two-arm robot's old call held both views in one picture
+            raise ValueError(f"{r['robot']} has {'two wrist cameras: send wrist_left_image and wrist_right_image' if one else 'one wrist camera: send wrist_image'}")
+        if self.wrist and (one or two):              # a checkpoint without the wrist camera never sees one
+            d.update(W.served_wrist(r, True, side))
         if self.base.latent:
             d.update(video_frames=r["image"][None], has_video=False)
             if self.latents[r["robot"]] is not None:
@@ -232,7 +238,7 @@ class SuitePolicy:
                  noise=g.standard_normal((self.V.CHUNK, dim)).astype(np.float32), past_images=pic(5),
                  past_valid=np.arange(5) >= g.integers(0, 6), episode=f"e{seed}", step=0)
         if robot not in ("widowx", "google_robot"):
-            r["wrist_image"] = pic()
+            r.update({k: pic() for k in (("wrist_left_image", "wrist_right_image") if dim == 14 else ("wrist_image",))})
         return r
 
 

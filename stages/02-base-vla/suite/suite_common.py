@@ -69,18 +69,14 @@ def resize(frame: np.ndarray, side: int = SIDE, how: str = "bicubic", width: int
     return np.asarray(Image.fromarray(np.asarray(frame, np.uint8)).resize(size, Image.Resampling.BICUBIC))
 
 
-def wrist_picture(views: list, side: int = SIDE, how: str = "bicubic"):
-    """One wrist view as it is; two side by side, each squeezed to half width, left arm on the left (the YAM,
-    ALOHA and AgiBot stores' sidecars; paired.side_by_side)."""
-    if not views:
-        return None
-    if len(views) == 1:
-        return resize(views[0], side, "raw" if how == "raw" else "bicubic")
-    if len(views) != 2:
+def wrist_pictures(views: list, side: int = SIDE, how: str = "bicubic") -> dict:
+    """The wrist cameras as a call sends them, each a picture of its own at the full size: one view as wrist_image, a
+    two-arm robot's (left first) as wrist_left_image and wrist_right_image, as the stores hold them (06-v2-data's
+    wrist_pair.py). Never both in one picture: half the columns would be gone."""
+    keys = {0: (), 1: ("wrist_image",), 2: ("wrist_left_image", "wrist_right_image")}.get(len(views))
+    if keys is None:
         raise ValueError(f"{len(views)} wrist views: one or two")
-    if how == "raw":
-        return np.concatenate(views, 1)
-    return np.concatenate([resize(v, side, width=side // 2) for v in views], 1)
+    return {k: resize(v, side, "raw" if how == "raw" else "bicubic") for k, v in zip(keys, views)}
 
 
 class PastFrames:
@@ -163,7 +159,7 @@ def run_episode(sim, policy: Policy, ep: dict, act_steps: int, keep_frames: bool
         p_img, p_ok = past.get() if how != "raw" else (None, None)
         t1 = time.time()
         out = policy.act(robot=np.array(sim.ROBOT), image=img, past_images=p_img, past_valid=p_ok,
-                         wrist_image=wrist_picture(obs.get("wrist") or [], side, how),
+                         **wrist_pictures(obs.get("wrist") or [], side, how),
                          state=np.asarray(obs["state"], np.float32), instruction=np.array(text),
                          noise=noise(sim.ROBOT, ep["task"], ep["layout"], ep["seed"], call, int(spec["dim"])),
                          episode=np.array(ep["id"]), step=np.int64(step))

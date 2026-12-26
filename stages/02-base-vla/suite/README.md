@@ -62,7 +62,7 @@ We ran one released policy per new simulator (25 Dec 2026), to check the simulat
 
 | File | What it is |
 |---|---|
-| `suite_server.py`, `serving.py` | our checkpoint behind HTTP: any mix of robots in one batch, 7 or 14 numbers, two wrist views in one picture |
+| `suite_server.py`, `serving.py` | our checkpoint behind HTTP: any mix of robots in one batch, 7 or 14 numbers, a left and a right wrist picture for two arms |
 | `worker.py`, `suite_common.py` | the episode loop and the client |
 | `sim_*.py`, `franka_desk.py` | one simulator each, in our data's units |
 | `freeze.py`, `episodes.json`, `robots.json` | the frozen list and each robot's conventions |
