@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-26T15:50:00Z",
+  "updated": "2026-12-26T17:50:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
@@ -1194,19 +1194,31 @@
       },
       {
         "name": "Multi-robot reasoning chains",
-        "status": "done",
-        "note": "14,264 Bridge chains plus 11,661 from the other robots (4,815 DROID, 3,946 Fractal, 1,000 FMB, 559 Hydra, 426 MolmoAct and 915 SO-101), all public; 99.5% of the last batch passed our checks"
+        "status": "now",
+        "note": "Bridge and the first 11,661 multi-robot chains are public. More DROID and Fractal chains are being written now. A 6-hourly audit against the video found too many wrong steps on SO-100 and the two-arm YAM robot (30 to 65%), so those are paused while we give the labeller wrist cameras and better gripper hints",
+        "progress": 0.4
       },
       {
         "name": "Shared action tokenizer and statistics",
-        "status": "done",
-        "note": "one FAST tokenizer refit over all 20 robot and human-hand sources of the final mix, and passed its check on every one; each source has its own statistics, and the full run on 8 H100s loaded them all",
-        "progress": 1.0
+        "status": "next",
+        "note": "one FAST tokenizer over all 20 sources passed its check on 25 December. It is refitted once more before launch: arm movements are now scaled around zero, and SO-100 moves to targets relative to the arm's position with one shared scale in degrees, which beat the old setup on a 4-way test"
       },
       {
         "name": "Full check on 8 H100s",
         "status": "done",
         "note": "passed on 25 December: 2.33 seconds a step (median), validation about 2% of the time, a clean stop saves all 8 GPUs within a minute, and a resumed run gives the same losses, weights and averaged weights"
+      },
+      {
+        "name": "Fixes from four data audits",
+        "status": "done",
+        "progress": 1.0,
+        "note": "wrong-arm wrist views, mislabelled grippers, duplicate clips, wrong-object boxes, instruction shortcuts the value expert could cheat on, and failures that must never train the policy: all fixed and tested (128 tests) on 26 December"
+      },
+      {
+        "name": "Speed options",
+        "status": "now",
+        "progress": 0.5,
+        "note": "lossless options merged and off by default until the 8-GPU check: prefetching, sorted batches and faster expert attention. A test on one B200 measured 1.73 times an H100 per step. A free one-GPU A/B now tests several noise draws per action sample"
       }
     ]
   }
