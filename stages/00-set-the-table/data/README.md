@@ -141,6 +141,8 @@ In training, Hydra, FMB and the two MolmoAct sets share 7.7% of the reasoning dr
 
 If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training. `reason_more.py export` writes `mismatched.json` beside each cleaned table: the episodes whose video does not show their instruction (episode and instruction only). The cleaned table has no rows of them, and the loader needs the list to leave them out.
 
+`modal run stages/00-set-the-table/data/reason_modal.py::sensors` counts the steps whose text the gripper's readings contradict (`reason_sensors.py`); with `--write` it also writes `dropped_steps.json` beside each label file. The v2 loader and `reason_more.py export` leave out the reasoning of those steps. Run it again after new labels.
+
 ## Choices that differ from docs/data.md
 
 - **Frames are stored in tar files, not inside one Parquet file per episode.** The shared filesystem is slow with many small files. One tar per chunk (54 files of about 0.75 GB) plus one Parquet table per chunk holds the same data; the table stores each frame's byte offset in the tar, so reading a frame is one seek and one read.

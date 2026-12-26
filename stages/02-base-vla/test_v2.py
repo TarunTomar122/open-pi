@@ -3487,6 +3487,26 @@ def test_mismatched_everywhere():
     return {n: r for n, (_, r) in gone.items()}
 
 
+def test_v1_reads_no_drops():
+    """Run v1's records (v2.load_reasoning, reason_at) are the same with a dropped_steps.json beside its labels, and hold every keyframe."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    tmp = Path(tempfile.mkdtemp(prefix="opi-v1-drops-"))
+    try:
+        rows, p = TF.reason_rows({0: 40}), tmp / "reasoning.parquet"
+        pq.write_table(pa.Table.from_pylist(rows), p)
+        was = W.load_reasoning(p)
+        (tmp / "dropped_steps.json").write_text(json.dumps({"0": {"16": {"kind": "x", "says": "think 0/16"}, "24": {"kind": "x"}}}))
+        now = W.load_reasoning(p)
+        assert now == was and [r["frame"] for r in now] == [r["frame"] for r in rows] and not any("until" in r for r in now)
+        a, b = (W.index_reasoning(x)[0] for x in (was, now))
+        assert [W.reason_at(a, j) for j in range(40)] == [W.reason_at(b, j) for j in range(40)] and W.reason_at(b, 16)["think"] == "think 0/16"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_serve_wrist():
     """sim_server.py with a wrist checkpoint: a call with wrist_image gives v2.act's chunk for the
     sample with the wrist block (not centre-cropped), a call without it the chunk without the block;
@@ -5944,7 +5964,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_v2_old_behaviour,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
-         test_mismatched_everywhere, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
+         test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,

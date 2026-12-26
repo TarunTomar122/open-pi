@@ -13,7 +13,10 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
   lifted too early     the object is lifted or carried, and the arm has not moved since the jaws shut on it
   let go too late      let go now, and the jaws let go a while ago (in the thinks; counted apart where the words are the cleaner's own)
 
-  python reason_sensors.py [--root <root>] --sources so100_v1,droid [--out flags.json]
+  python reason_sensors.py [--root <root>] --sources so100_v1,droid [--out flags.json] [--drops]
+
+--drops writes dropped_steps.json beside each label file: the task steps with a think of the four serious kinds (serious()). Run v2's loader and
+reason_more.py export then leave their reasoning out (reason_ends.drop_steps); the label files stay as they are, and run v1 never reads the list.
 
 Rows near a change of the jaws are left out (sure()), and so is what the sensors cannot tell: FMB's and Fractal's jaws read as open or shut
 only, so nothing is said there about shut jaws that may hold something. A wrong object or a wrong place is not seen.
@@ -197,18 +200,39 @@ def check(V, source: str, root, path: Path, count: collections.Counter) -> list[
     return out
 
 
+def serious(x: dict) -> bool:
+    """A flag whose step loses its reasoning: a think that says open while the jaws hold something, lifted before the arm rose, held while the
+    jaws are empty, or empty while they hold something."""
+    return x["column"] == "think" and (x["kind"] in ("lifted too early", "held, jaws empty", "empty, jaws hold") or x["kind"] == "shut, said open" and x["jaws"] == "held")
+
+
+def drop_list(flags: list[dict]) -> dict:
+    """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}."""
+    out = {}
+    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"])):
+        out.setdefault(str(x["episode"]), {})[str(x["frame"])] = {"kind": "open, jaws hold" if x["kind"] == "shut, said open" else x["kind"], "says": x["sentence"]}
+    return out
+
+
 def main():
+    import reason_ends as ends
     import reason_v2 as V
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--sources", required=True)
     ap.add_argument("--run", default="off")
     ap.add_argument("--out", type=Path, help="the flags, as JSON")
+    ap.add_argument("--drops", action="store_true", help="write dropped_steps.json beside each label file")
     args = ap.parse_args()
     found = []
     for s in args.sources.split(","):
         count = collections.Counter()
-        found += check(V, s, args.root, V.out_root(args.root) / s / f"label-{args.run}" / "reasoning.parquet", count)
+        path = V.out_root(args.root) / s / f"label-{args.run}" / "reasoning.parquet"
+        flags = check(V, s, args.root, path, count)
+        found, listed = found + flags, drop_list(flags)
+        count["steps to drop"] = sum(map(len, listed.values()))
+        if args.drops:
+            V.atomic_write_json(path.with_name(ends.DROPPED), listed)
         print(json.dumps({"source": s, **dict(sorted(count.items()))}), flush=True)
     if args.out:
         args.out.write_text(json.dumps(found))

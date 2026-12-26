@@ -7,6 +7,7 @@
   modal run stages/00-set-the-table/data/reason_modal.py::motion [--write]             # reason_motion.py: count; then put the hints and texts right
   modal run stages/00-set-the-table/data/reason_modal.py::motion_bridge [--write]      # the same for Bridge's own labels (reason_motion_bridge.py);
                                                                                        # refused while another open-pi app is at work
+  modal run stages/00-set-the-table/data/reason_modal.py::sensors [--write]            # reason_sensors.py: count; then write dropped_steps.json
   modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
 
 label --ivy-project <id> --workers 160 uses the second labeller (ivy_backend.py). Otherwise it talks to the first labeller's endpoint with the key and address in the open-pi folder of the user's config, sent as a secret of this run
@@ -147,6 +148,25 @@ def motion_bridge(write: bool = False, sure: bool = False):
     for w in (False, True) if write else (False,):
         print("writing" if w else "counting (nothing is written)", flush=True)
         print(motion_bridge_one.remote(w), flush=True)
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=65536, timeout=3600)
+def sensors_one(source: str, write: bool) -> str:
+    view()
+    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_sensors.py", "--root", ROOT, "--sources", source, *(["--drops"] if write else [])],
+                       capture_output=True, text=True, cwd=REPO)
+    if p.returncode:
+        raise RuntimeError(p.stderr[-1500:])
+    if write:
+        vol.commit()
+    return p.stdout.strip().splitlines()[-1]
+
+
+@app.local_entrypoint()
+def sensors(sources: str = "so100_v1,so100_v2,so100_v3,droid,fractal," + FIRST_ONLY, write: bool = False):
+    """The one-arm labels against the gripper's readings (reason_sensors.py): counts; with --write also dropped_steps.json beside each label file."""
+    for x in sensors_one.starmap([(s, write) for s in sources.split(",")]):
+        print(x, flush=True)
 
 
 def app_list() -> list[dict]:

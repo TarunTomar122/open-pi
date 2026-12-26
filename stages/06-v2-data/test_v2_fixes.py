@@ -1358,6 +1358,39 @@ def test_mismatched():
     assert _reason_ends().mismatched(p) == {1: TEXT}
 
 
+def test_dropped_steps():
+    """dropped_steps.json beside a label file: the listed step's samples leave the reasoning view and stay in the plain source, every other
+    sample reads what it read before, and the mix's cache name changes. A load_clean without `drops` reads no such list (run v1's loader: test_v2.test_v1_reads_no_drops)."""
+    import types
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import mix_cache as MC
+    from v2_frames import REASON_COLUMNS, ReasonView, V2Frames, V2Source, _reason_ends, load_reasoning
+    root = Path(tempfile.mkdtemp(prefix="opi-drop-"))
+    store = root / "datasets" / "v2"
+    make_store(store, "droid", [eef_episode(n) for n in (40, 50)])
+    lab = root / "derived" / "reason-v2" / "droid" / "label-off" / "reasoning.parquet"
+    lab.parent.mkdir(parents=True)
+    rows = [dict(r, memory_in=f"mem {r['episode_index']}/{r['frame'] - 8}") if r["is_task"] and r["frame"] else r for r in reason_rows({0: 40, 1: 50})]
+    pq.write_table(pa.Table.from_pylist(rows), lab)
+    with redirect_stdout(io.StringIO()):
+        src = V2Source(V2Frames("droid", "train", root=store, options=opts()))
+    a = types.SimpleNamespace(data_root=str(root))
+    old = ReasonView(src, load_reasoning(lab))
+    name, v1 = MC.fingerprint("train", a, store), _reason_ends().load_clean(lab, REASON_COLUMNS)
+    lab.with_name(_reason_ends().DROPPED).write_text(json.dumps({"1": {"16": dict(kind="lifted too early", says="think 1/16"), "48": dict(kind="x", says="think 1/48")}}))
+    new = ReasonView(src, load_reasoning(lab))
+    where = lambda v: {(int(v.f.ep[r]), int(v.stored[r])): i for i, r in enumerate(v.frame_rows)}
+    was, now = where(old), where(new)
+    gap = {(1, f) for f in (*range(16, 24), 48, 49)}
+    assert set(was) - set(now) == gap & set(was) and (1, 16) in was and set(now) <= set(was) and len(src) == len(was)
+    for k, i in now.items():
+        x, y = old.outline(was[k])["reason"], new.outline(i)["reason"]
+        assert (y == dict(x, memory_in="mem 1/8") if k == (1, 24) else x == y), k
+    assert MC.fingerprint("train", a, store) != name
+    assert _reason_ends().load_clean(lab, REASON_COLUMNS) == v1
+
+
 def test_soar_domain():
     """SOAR's value domain is "soar_paired": in sources.py (pack_v2.finalize writes it to info.json), and in the
     loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""

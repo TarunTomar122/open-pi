@@ -52,3 +52,13 @@ def test_what_cannot_be_told():
 def test_sentences(text, jaws, moved, open_s, want):
     got = R.against(text, jaws, moved, open_s, "joint", V.held_claims)
     assert [k for k, _ in got] == ([want] if want else [])
+
+
+def test_drop_list():
+    """Only the thinks of the four serious kinds are listed: "open" on shut jaws counts where they hold something."""
+    x = lambda kind, jaws, f, column="think": dict(episode=3, frame=f, column=column, kind=kind, jaws=jaws, sentence=f"S{f}.")
+    got = R.drop_list([x("shut, said open", "held", 16), x("shut, said open", "shut", 24), x("shut, said open", "empty", 32), x("open, said shut", "open", 40), x("held, jaws open", "open", 48),
+                       x("lifted too early", "held", 8), x("held, jaws empty", "empty", 56), x("empty, jaws hold", "held", 64), x("empty, jaws hold", "held", 72, "motion"),
+                       x("let go too late, cleaner's words", "open", 80)])
+    assert {f: v["kind"] for f, v in got["3"].items()} == {"8": "lifted too early", "16": "open, jaws hold", "56": "held, jaws empty", "64": "empty, jaws hold"}
+    assert list(got) == ["3"] and got["3"]["16"]["says"] == "S16."

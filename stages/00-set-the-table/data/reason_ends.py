@@ -565,6 +565,60 @@ def mismatched(path) -> dict[int, str]:
     return out
 
 
+DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
+
+
+def dropped(path) -> dict[int, dict[int, dict]]:
+    """The steps of the DROPPED file beside a label file (reason_sensors.py writes it), {} without one."""
+    from pathlib import Path
+    beside = Path(path).with_name(DROPPED)
+    return {int(e): {int(f): x for f, x in fs.items()} for e, fs in json.loads(beside.read_text()).items()} if beside.exists() else {}
+
+
+def drop_steps(rows: list[dict], drops: dict[int, dict[int, dict]], count: collections.Counter | None = None) -> list[dict]:
+    """The rows (cleaned; any order, kept; the ones given are not changed) without the reasoning of the steps in `drops`. A step is
+    its task row and the motion rows up to the next task row, which read its memory and subtask. The task row after it reads the memory
+    that the dropped one read, so no text of a dropped step is left. The row before gets `until`, the frame where the gap begins: from there
+    to the next row the samples have no reasoning (v2_frames.ReasonView), and their plain draws stay.
+    A step goes only while its think still has the sentence `says`: labels made anew keep theirs. A cleaned table has no rows of the
+    steps, and the list beside it has no `says`: there only `until` is set."""
+    count, out, gone, by = collections.Counter() if count is None else count, list(rows), set(), collections.defaultdict(list)
+    for i, r in enumerate(rows):
+        if int(r["episode_index"]) in drops:
+            by[int(r["episode_index"])].append(i)
+    for e, idx in by.items():
+        idx.sort(key=lambda i: int(rows[i]["frame"]))
+        want, have = drops[e], {int(rows[i]["frame"]) for i in idx if rows[i]["is_task"]}
+        gaps = {f for f, x in want.items() if f not in have and "says" not in x}
+        off, memory, before = False, None, None                 # in a dropped step; what the step after it reads; the last row kept
+        count["steps without reasoning"] += len(gaps)
+        count["listed steps with other labels now, kept"] += sum(f not in have and "says" in x for f, x in want.items())
+        for i in idx:
+            r, f = rows[i], int(rows[i]["frame"])
+            for g in sorted(g for g in gaps if g < f):
+                gaps.remove(g)
+                if before is not None:
+                    out[before] = dict(out[before], until=min(g, out[before].get("until", g)))
+            if r["is_task"]:
+                was, off = off, f in want and ("says" not in want[f] or want[f]["says"] in (r.get("think") or ""))
+                count["listed steps with other labels now, kept"] += f in want and not off
+                count["steps without reasoning"] += off
+                if off:
+                    memory = memory if was else r.get("memory_in")
+                    if before is not None and not was:
+                        out[before] = dict(out[before], until=f)
+                elif was and memory is not None:
+                    out[i] = dict(r, memory_in=memory)
+            if off:
+                gone.add(i)
+                count["motion texts that go with them"] += not r["is_task"]
+            else:
+                before = i
+        if gaps and before is not None:
+            out[before] = dict(out[before], until=min(gaps))
+    return [r for i, r in enumerate(out) if i not in gone]
+
+
 def unfinished(path) -> set[int]:
     """The episodes of a label file whose last keyframe the labeller saw without the instruction's goal reached (`task_done_at_end`
     false), for the loaders: a demonstration still, but no success for the value expert (v2_frames.build_mix)."""
@@ -639,9 +693,9 @@ def file_hash(path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()[:16]
 
 
-def load_clean(path, columns, optional=(), count: collections.Counter | None = None) -> list[dict]:
+def load_clean(path, columns, optional=(), count: collections.Counter | None = None, drops: bool = False) -> list[dict]:
     """The columns of a reasoning.parquet (the optional ones if it has them) after matching, own_episodes, clean_ends and
-    clear_points."""
+    clear_points. drops: also without the steps of the DROPPED file beside it (drop_steps; run v2's loader asks for that)."""
     import pyarrow.parquet as pq
     have, count = pq.read_schema(path).names, collections.Counter() if count is None else count
     keep = [*columns, *(c for c in optional if c in have)]
@@ -656,7 +710,13 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
     if count["rows with a point taken out"]:
         print(f"reasoning labels: {path}: points that their own text contradicts, or of a gripper track that never moves, taken out of "
               f"{count['rows with a point taken out']:,} rows", flush=True)
-    return [{k: r[k] for k in keep} for r in rows]
+    if drops and (listed := dropped(path)):
+        rows = drop_steps(rows, listed, count)
+        print(f"reasoning labels: {path}: {count['steps without reasoning']:,} steps whose text the sensors contradict give no reasoning "
+              f"({count['motion texts that go with them']:,} motion texts go with them); their actions and video stay", flush=True)
+        if n := count["listed steps with other labels now, kept"]:
+            print(f"reasoning labels: {path}: WARNING {n:,} steps of {DROPPED} have other labels now and are kept: write it anew (reason_sensors.py --drops)", flush=True)
+    return [{k: r[k] for k in (*keep, *(("until",) if "until" in r else ()))} for r in rows]
 
 
 def main():

@@ -491,6 +491,73 @@ def test_export_names_mismatched(tmp_path):
     assert any(fnmatch.fnmatch("s/label-off/mismatched.json", x) for x in part.include)
 
 
+def moving(n=5):
+    """An episode of n task steps with a motion step after each, whose memories chain."""
+    mem = lambda k: f"<memory>\nEvent {k}.\n<plan>\n[ ] put the block in the bowl\n</plan>\n</memory>"
+    rows = []
+    for k in range(n):
+        base = dict(episode_index=7, chain_id="s-7", chain_len=1, position=0, task_done_at_end=True, instruction="put the block in the bowl", latest_subtask=f"part {k}")
+        rows += [dict(base, frame=8 * k, is_task=True, memory_in=mem(k - 1) if k else "<memory>\n</memory>", effort="low", think=f"The arm is at {k}. It moves.",
+                      subtask=f"part {k}", memory_out=mem(k), motion=f"Task motion {k}. Goal: go on. Move left."),
+                 dict(base, frame=8 * k + 4, is_task=False, memory_in=None, effort=None, think=None, subtask=None, memory_out=None, motion=f"Motion {k}. Goal: go on. Move up.")]
+    return rows
+
+
+def test_drop_steps():
+    """A listed step goes with its motion rows; the step after it reads the memory that the dropped one read; the row before says
+    where the gap begins; every other row is as it was. Labels made anew (another think) keep their reasoning."""
+    import collections
+    from reason_ends import drop_steps
+    rows = moving()
+    keep = [dict(r) for r in rows]
+    say = lambda *ks: {7: {8 * k: dict(kind="lifted too early", says=f"The arm is at {k}.") for k in ks}}
+    count = collections.Counter()
+    new = drop_steps(rows, say(2), count)
+    assert rows == keep and [r["frame"] for r in new] == [0, 4, 8, 12, 24, 28, 32, 36]
+    assert new[4] == dict(rows[6], memory_in=rows[4]["memory_in"]) and rows[4]["memory_in"] == rows[2]["memory_out"]
+    assert new[3] == dict(rows[3], until=16) and new[:3] == rows[:3] and new[5:] == rows[7:]
+    assert count == {"steps without reasoning": 1, "motion texts that go with them": 1, "listed steps with other labels now, kept": 0}
+    # two in a row, the first and the last
+    new = drop_steps(rows, say(1, 2))
+    assert [r["frame"] for r in new] == [0, 4, 24, 28, 32, 36] and new[1]["until"] == 8 and new[2]["memory_in"] == rows[2]["memory_in"]
+    new = drop_steps(rows, say(0, 4))
+    assert [r["frame"] for r in new] == [8, 12, 16, 20, 24, 28] and new[0]["memory_in"] == "<memory>\n</memory>" and new[-1]["until"] == 32 and "until" not in new[0]
+    # no list, another episode's, another text, a motion row's frame: nothing goes
+    for d in ({}, {8: say(2)[7]}, {7: {16: dict(kind="x", says="Something else.")}}, {7: {12: dict(kind="x", says="Motion 1.")}}):
+        count = collections.Counter()
+        assert drop_steps(rows, d, count) == rows and count["steps without reasoning"] == 0 and count["listed steps with other labels now, kept"] == (7 in d)
+
+
+def test_export_drops_steps(tmp_path):
+    """The public copy has no rows of the listed steps and names them by frame and kind; both copies load as the same rows, and run v1's
+    call (no `drops`) gives the rows as if there were no list."""
+    import fnmatch
+    import hf_backup as H
+    import reason_ends as E
+    d = tmp_path / "derived/reason-v2/s/label-off"
+    d.mkdir(parents=True)
+    p, cols = d / "reasoning.parquet", ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion", "latest_subtask"]
+    pq.write_table(pa.Table.from_pylist([*moving(), *(dict(r, episode_index=9) for r in moving())]), p)
+    v1 = E.load_clean(p, cols)
+    assert E.load_clean(p, cols, drops=True) == v1
+    listed = {"7": {str(8 * k): dict(kind="empty, jaws hold", says=f"The arm is at {k}.") for k in (1, 2, 4)}, "9": {"0": dict(kind="x", says="Another text.")}}
+    (d / E.DROPPED).write_text(json.dumps(listed))
+    want = E.load_clean(p, cols, drops=True)
+    assert E.load_clean(p, cols) == v1 and all("until" not in r for r in v1)
+    assert [r["frame"] for r in want if r["episode_index"] == 7] == [0, 4, 24, 28] and [r.get("until") for r in want if r["episode_index"] == 7] == [None, 8, None, 32]
+    assert [r for r in want if r["episode_index"] == 9] == [r for r in v1 if r["episode_index"] == 9]
+    root = tmp_path
+    for _ in range(2):
+        M.cmd_export(type("A", (), dict(root=root)))
+        root = root / "derived/reason-v2-clean"
+        out = root / "derived/reason-v2/s/label-off"
+        assert json.loads((out / E.DROPPED).read_text()) == {"7": {str(8 * k): {"kind": "empty, jaws hold"} for k in (1, 2, 4)}}
+        assert E.load_clean(out / "reasoning.parquet", cols, drops=True) == want
+        assert "until" not in pq.read_schema(out / "reasoning.parquet").names
+    part = {s.name: s for s in H.SETS}["reasoning-v2"].parts[0]
+    assert any(fnmatch.fnmatch(f"s/label-off/{E.DROPPED}", x) for x in part.include)
+
+
 def test_published_kind():
     """What the delete step of a publish leaves alone: chains and keyframes, no raw file and no old table."""
     import hf_backup as H

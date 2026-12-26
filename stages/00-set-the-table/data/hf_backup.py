@@ -323,7 +323,8 @@ SETS: list[Set] = [
         optional=True, base="derived/reason_public", own_card=False, repo_name="open-pi-bridge-reasoning"),
     Set("reasoning-v2", False, "our reasoning text (Apache-2.0) on episodes of openly licensed sets (CC BY 4.0, Apache-2.0, MIT)",
         [Part("derived/reason-v2", include=[
-            "*/chains*.parquet", "*/chains*.json", "*/keyframes*.parquet", "*/label-off/reasoning.parquet", "*/label-off/mismatched.json"],
+            "*/chains*.parquet", "*/chains*.json", "*/keyframes*.parquet", "*/label-off/reasoning.parquet", "*/label-off/mismatched.json",
+            "*/label-off/dropped_steps.json"],
             exclude=["code/*", "pilot*/*", "gripcheck/*", "*.log", "*.pid"])], "apache-2.0",
         "open-π1: reasoning labels on the v2 robot sets",
         "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID and "
@@ -333,7 +334,8 @@ SETS: list[Set] = [
         "of successful episodes. The labeller often wrote them earlier, while the arm was still moving away, and a policy "
         "trained on that stopped too early; `reason_ends.py` rewrote those steps. Episodes whose instruction the labeller did not see "
         "in the video have no rows in `reasoning.parquet`; `mismatched.json` beside it lists them (episode number and instruction), so that "
-        "a training run can leave them out altogether. The second round (25 December 2026) adds DROID and Fractal chains "
+        "a training run can leave them out altogether. Task steps whose reasoning the robot's own gripper readings contradict (\"lifted\" before the "
+        "arm rose, \"empty\" while it holds something) have no rows either; `dropped_steps.json` lists them (episode, frame, kind). The second round (25 December 2026) adds DROID and Fractal chains "
         "and the first on the community SO-100/101 sets and the two-arm YAM sets (`reason_more.py`; their chains and keyframes "
         "are the `-more` files). Frames are referenced by their place in the v2 packed store.",
         f"{script('reason_v2.py')} (docs/reasoning.md, section 7).",

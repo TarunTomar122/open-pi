@@ -2199,8 +2199,9 @@ def _reason_ends():
 
 def load_reasoning(path) -> list[dict]:
     """The rows of a reasoning.parquet, with every claim that the task is over taken out except on the last task step of a
-    successful episode (stages/00-set-the-table/data/reason_ends.py)."""
-    return _reason_ends().load_clean(path, REASON_COLUMNS, ("instruction",))
+    successful episode, and without the steps that the sensors contradict (dropped_steps.json beside it; both in
+    stages/00-set-the-table/data/reason_ends.py)."""
+    return _reason_ends().load_clean(path, REASON_COLUMNS, ("instruction",), drops=True)
 
 
 _SIGNS = {"plus": "minus", "+": "-", "up": "down", "positive": "negative"}
@@ -2228,7 +2229,8 @@ class ReasonView:
     """The samples of a source (V2Source, or the model side's BridgeV2Source) that have reasoning labels,
     as a source of their own for V2Mix: get() is the base sample with `reason` set from the labels,
     partner() maps the base partner into the view (-1 if that sample has no labels). Samples count from
-    an episode's first keyframe. Where the base crops the picture at random, the points in the text move with it
+    an episode's first keyframe; those of a step without reasoning (a row's `until`, reason_ends.drop_steps) are not in the view, only
+    in the base. Where the base crops the picture at random, the points in the text move with it
     (reason_ends.crop_reason).
 
     Three row numbers are in play, and mixing them up puts a text on the wrong picture without an error:
@@ -2260,7 +2262,12 @@ class ReasonView:
         ep, fr = np.asarray(f.ep)[frame_rows], self.stored[frame_rows]
         first = {e: rs[0][0] for e, rs in self.index.items()}
         start = np.array([first.get(int(e), 1 << 30) for e in ep], np.int64)
-        self.rows = np.flatnonzero(fr >= start).astype(np.int64)
+        inside = fr >= start
+        gaps = {e: [(r["until"], rs[k + 1][0] if k + 1 < len(rs) else 1 << 30) for k, (_, r) in enumerate(rs) if "until" in r]
+                for e, rs in self.index.items() if any("until" in r for _, r in rs)}
+        for i in np.flatnonzero(inside & np.isin(ep, list(gaps))).tolist() if gaps else ():
+            inside[i] = not any(a <= fr[i] < z for a, z in gaps[int(ep[i])])
+        self.rows = np.flatnonzero(inside).astype(np.int64)
         self.frame_rows = frame_rows[self.rows]
         here = set(np.unique(np.asarray(f.ep)).tolist())
         marks = {(e, j) for e, rs in self.index.items() if e in here for j, _ in rs}
@@ -2453,6 +2460,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             if use_reason and lab.exists():
                 labels[name] = load_reasoning(lab)
                 label_files[name] = _reason_ends().file_hash(lab)
+                if (drops := lab.with_name(_reason_ends().DROPPED)).exists():
+                    label_files[f"{name} {drops.name}"] = _reason_ends().file_hash(drops)
             elif use_reason and name in REASON_MIX:
                 print(f"v2 reasoning ({split}): WARNING no labels for {name} at {lab}", flush=True)
     for name, rows in labels.items():

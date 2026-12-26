@@ -197,26 +197,35 @@ def cmd_export(a):
     """The public copy of every source's labels, as a data root of its own (<root>/derived/reason-v2-clean): the tables
     after clean_rows without RAW_COLUMNS, and the chains and keyframes. No replies and no first tables. mismatched.json beside
     each table names the episodes clean_rows took out because their instruction does not match the video (episode number and
-    instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are."""
-    from reason_ends import MISMATCHED, mismatched
+    instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
+    The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
+    kind of contradiction, without the sentence."""
+    from reason_ends import DROPPED, MISMATCHED, drop_steps, dropped, mismatched
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     shutil.rmtree(out, ignore_errors=True)
     for p in sorted(src.glob("*/label-off/reasoning.parquet")):
         s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name
         (dst / "label-off").mkdir(parents=True)
         t, count = pq.read_table(p), collections.Counter()
-        rows = clean_rows(t.to_pylist(), count)
+        drops, rows = dropped(p), clean_rows(t.to_pylist(), count)
+        key = lambda r: (r["episode_index"], r["frame"])
+        had, rows = {key(r) for r in rows}, drop_steps(rows, drops, count)
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
         t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
         write_parquet(t, dst / "label-off" / "reasoning.parquet")
         gone = mismatched(p)
         atomic_write_json(dst / "label-off" / MISMATCHED, {str(e): gone[e] for e in sorted(gone)})
+        if drops:
+            gone = had - {key(r) for r in rows}                             # a step that kept its reasoning is not named
+            names = {str(e): {str(f): {"kind": x["kind"]} for f, x in sorted(fs.items()) if (e, f) in gone or "says" not in x} for e, fs in sorted(drops.items())}
+            atomic_write_json(dst / "label-off" / DROPPED, {e: fs for e, fs in names.items() if fs})
         for f in ("chains.parquet", "chains.json", "keyframes.parquet"):
             for at in (more_root(a.root) / "derived" / "reason-v2" / s / f, src / s / f):     # the second round's as <name>-more
                 if at.exists():
                     name = f if at.parent.parent == src else f.replace(".", "-more.")
                     shutil.copyfile(at, dst / name)
-        print(f"{s}: {len(t):,} keyframes, {count['rows changed']:,} rewritten in {count['episodes changed']:,} of {count['episodes']:,} episodes; {count['episodes dropped']:,} episodes left out", flush=True)
+        print(f"{s}: {len(t):,} keyframes, {count['rows changed']:,} rewritten in {count['episodes changed']:,} of {count['episodes']:,} episodes; {count['episodes dropped']:,} episodes left out; "
+              f"{count['steps without reasoning']:,} steps without reasoning", flush=True)
 
 
 def main():
