@@ -831,7 +831,7 @@ class V2Frames:
         if "set" in et.column_names:
             deny = [e for e, st in zip(et["episode"].to_pylist(), et["set"].to_pylist()) if WRIST_DENY_SET.search(st or "")]
             if deny:
-                self.wrist_ok &= ~np.isin(self.ep, np.asarray(deny, dtype=self.ep.dtype))
+                self.wrist_ok &= ~np.isin(self.ep, np.asarray(deny, dtype=self.ep.dtype))[:, None]   # [rows, cameras]
         if source in WRIST_DENY_SOURCE:
             self.wrist_ok[:] = False
         self.wrist_store = ShardStore(wdir) if wdir.is_dir() else None

@@ -337,7 +337,7 @@ class Policy:
             stats_file = self.norm.stats_file
             wrong = so100_mismatch(self.norm, self.info["so100_record"]) if "so100_record" in self.info else None      # random weights: no run
             if wrong and not getattr(args, "allow_mismatch", False):
-                raise SystemExit(wrong)
+                raise SystemExit(f"{wrong} (--allow-mismatch serves it anyway, with a warning)")
             if wrong:
                 print(f"WARNING {wrong}", flush=True)
         else:
@@ -650,6 +650,8 @@ def main():
                     help="arm targets relative to the state (as OPI_V2_SO100_RELATIVE trained; not needed for a checkpoint that says so)")
     g2.add_argument("--so100-calib", default=None,
                     help="so100_calib.py's verdict file of the run, or off (default: as the loader finds it)")
+    g2.add_argument("--allow-mismatch", action="store_true",
+                    help="serve a SO-100 set that the checkpoint's record says it took another way (a warning instead of a refusal)")
     g2.add_argument("--clean-latent", default=None, choices=["auto", "skip"],
                     help="the current frame's Wan latent as an input of the actions: auto (default) as the checkpoint "
                          "was trained; skip = serve without it (no VAE needed)")
