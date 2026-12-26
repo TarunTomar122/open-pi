@@ -26,6 +26,7 @@ Every function here works on numpy and lists. collate() makes the tensors.
 """
 from __future__ import annotations
 
+import itertools
 import sys
 
 import numpy as np
@@ -434,6 +435,50 @@ class RankSlice(Sampler):
         for k, x in enumerate(self.inner):
             if lo <= k % self.per_step < hi:
                 yield x
+
+
+def even_shares(cost, world, group=1):
+    """Splits len(cost) draws into `world` equally long parts whose summed costs are as even as a simple rule makes
+    them: the longest first, each to the least loaded part that still has room (LPT scheduling). `group`
+    consecutive draws stay together (a TD pair: 2). Ties go to the earlier draw and the lower part, so the answer is a
+    function of the costs alone. Returns the draws' places of each part, in their old order."""
+    c = np.asarray(cost, np.float64).reshape(-1, group).sum(1)
+    room = len(c) // world
+    if room * world != len(c):
+        raise ValueError(f"{len(c)} groups of {group} draws do not split over {world} GPUs")
+    load, parts = [0.0] * world, [[] for _ in range(world)]
+    for g in np.argsort(-c, kind="stable").tolist():
+        r = min((k for k in range(world) if len(parts[k]) < room), key=load.__getitem__)
+        parts[r].append(g)
+        load[r] += float(c[g])
+    return [[g * group + j for g in sorted(p) for j in range(group)] for p in parts]
+
+
+class RankBalance(RankSlice):
+    """RankSlice, with the same draws in every step, but shared out by estimated cost and not by position
+    (train.py --balance-ranks 1): under FSDP every GPU waits for the slowest one, so a step takes as long as the
+    GPU with the most tokens. cost(draws) -> one number per draw of a step (v2.DrawCosts), a function of the
+    draws alone: every GPU computes all shares itself, without a message, and a resumed run gets the same ones.
+    Every GPU still takes per_step / world draws, and `group` consecutive draws (a TD pair) stay on one GPU, side by side."""
+
+    def __init__(self, inner, per_step, rank=0, world=1, cost=None, group=2):
+        super().__init__(inner, per_step, rank, world)
+        if (self.per_step // self.world) % group:
+            raise ValueError(f"{self.per_step // self.world} draws per GPU do not split into groups of {group}")
+        self.cost, self.group = cost, int(group)
+
+    def __iter__(self):
+        if self.world == 1:
+            yield from self.inner
+            return
+        it, n = iter(self.inner), self.per_step // self.world
+        while True:
+            step = list(itertools.islice(it, self.per_step))
+            if len(step) < self.per_step:                      # the end of a finite stream: RankSlice's slices
+                yield from step[self.rank * n:(self.rank + 1) * n]
+                return
+            for j in even_shares(self.cost(step), self.world, self.group)[self.rank]:
+                yield step[j]
 
 
 class ResumableWeighted(Sampler):

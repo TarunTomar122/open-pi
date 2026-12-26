@@ -80,6 +80,8 @@ Tests:
                   paraphrases too); train.py stops when a source's cache is missing, incomplete or dropped by
                   the loader; a source without instructions keeps the null vector; text_embed.py's files
   counts          parameter counts at full size (meta build) and the step-cost estimate
+  speed options   (V2.md, section 6c) recomputation off, the advantages read later, pinned batches: the same
+                  numbers bit for bit; the cost estimate of --balance-ranks against the samples themselves
 """
 from __future__ import annotations
 
@@ -4662,6 +4664,154 @@ def test_logits_in_place():
     return dict(loss=float(got[1][1]))
 
 
+def test_advantages_read_later():
+    """While nothing will read the advantages but the log (quality token never on, no buffer), robot_loss does not wait for
+    them: they come back as a V.Later and numbers() gives the very log entries of the read at once. Losses, gradients and
+    random streams are the same bit for bit; with a buffer or the quality token on they are read at once, as before."""
+    b, s = _speed_batch(), dict(S_ALL, action_negatives=0.5, fail_policy="none")
+    b = dict(b, **V.host_parts(b))
+    m = wake(build(s))
+
+    def go(last, start=100, step=0):
+        tr = W.Trainer(m, s, quality_start=start)
+        tr.last_step = last
+        m.zero_grad(set_to_none=True)
+        o = tr.robot_loss(b, torch.Generator().manual_seed(1), step=step)
+        later = [k for k, v in o.items() if isinstance(v, V.Later)]
+        sum(o[f"{k}_sum"] for k in ("fast", "reason", "flow", "vit", "value")).backward()
+        return later, V.numbers(o), {k: p.grad.clone() for k, p in m.named_parameters() if p.grad is not None}, tr
+    (k0, o0, g0, t0), (k1, o1, g1, t1) = go(None), go(100)
+    assert k0 == [] and k1 == ["adv_rows"] and not t1.buffer.data and t0.buffer.data
+    assert o0 == o1 and {"adv_sum", "adv_sq", "v_mean_sum"} <= set(o1) and o1["adv_sum"] != 0
+    assert set(g0) == set(g1) and all(torch.equal(g0[k], g1[k]) for k in g0) and torch.equal(t0.qgen.get_state(), t1.qgen.get_state())
+    assert go(100, start=5, step=5)[0] == [] and go(101)[0] == []
+    return dict(adv_sum=o1["adv_sum"])
+
+
+def test_pinned_batch():
+    """The robot stream's batches go through the DataLoader's pinning thread on a GPU, as the image-text stream's always did:
+    a v2 batch comes out with the same keys, numbers, strings and lists, and every tensor in it is pinned."""
+    from unittest import mock
+    from torch.utils.data._utils.pin_memory import pin_memory
+    b, n = _speed_batch(), []
+    with mock.patch.object(torch.Tensor, "pin_memory", lambda t, *a: (n.append(1), t.clone())[1]):
+        out = pin_memory(b)
+    assert type(out) is dict and list(out) == list(b) and len(n) == sum(torch.is_tensor(v) for v in b.values()) > 20
+    for k, v in b.items():
+        same = torch.equal(out[k], v) and out[k].dtype == v.dtype if torch.is_tensor(v) else out[k] == v and type(out[k]) is type(v)
+        assert same, k
+    return dict(tensors=len(n), mb=round(sum(v.numel() * v.element_size() for v in b.values() if torch.is_tensor(v)) / 1e6, 1))
+
+
+def test_lm_checkpoint_skip():
+    """--lm-checkpoint-skip and --no-expert-checkpointing only choose what is kept and what is computed twice: every loss and
+    gradient is the recomputing run's bit for bit, padded and packed, and up to rounding with the compiled layers; the
+    layers that keep their activations run once, and they are the last ones."""
+    import fast_lm as FL
+    import train as T
+    b0, s = _speed_batch(), dict(S_ALL, action_negatives=0.5)
+    packed, got, runs = dict(b0, **V.host_parts(b0)), {}, {}
+    for name, bb, skip, expert, fuse in (("padded", b0, 0, True, False), ("padded, kept", b0, 1, False, False),
+                                         ("packed", packed, 0, True, False), ("packed, kept", packed, 1, False, False),
+                                         ("compiled", packed, 0, True, True), ("compiled, kept", packed, 1, False, True)):
+        m = wake(build(s)).train()
+        layers = m.lm.hf.model.layers
+        V.enable_checkpointing(m, skip)
+        m.expert.checkpoint = expert
+        assert [x.gradient_checkpointing for x in layers] == [True] * (len(layers) - skip) + [False] * skip
+        runs[name] = [0] * len(layers)
+        for i, x in enumerate(layers):         # forward passes with a graph: a recomputed layer makes two
+            feed_forward = x.mlp
+            feed_forward.act_fn.register_forward_hook(lambda *_, i=i, name=name: runs[name].__setitem__(i, runs[name][i] + torch.is_grad_enabled()))
+        if fuse:
+            FL.turn_on_compile()
+        try:
+            o = W.Trainer(m, s, quality_start=0).robot_loss(bb, torch.Generator().manual_seed(1), step=5)
+            (o["fast_sum"] + o["reason_sum"] + o["flow_sum"] + o["vit_sum"] + o["value_sum"]).backward()
+            if fuse:          # True: a version that recomputes; False: the value prefix without a graph, and the kept layer
+                assert {k[1] for k in FL.COMPILED[FL.lm_layer]} == {False, True}
+        finally:
+            FL.COMPILED.clear()
+        got[name] = (V.numbers(o), {k: p.grad.clone() for k, p in m.named_parameters() if p.grad is not None})
+    for k in ("padded", "packed"):
+        (o0, g0), (o1, g1) = got[k], got[k + ", kept"]
+        assert o0 == o1 and set(g0) == set(g1) and all(torch.equal(g0[n], g1[n]) for n in g0), k
+    (o0, g0), (o1, g1) = got["compiled"], got["compiled, kept"]
+    top = max(float(g.abs().max()) for g in g0.values())
+    loss = max(abs(o1[k] - o0[k]) / max(abs(o0[k]), 1e-3) for k in o0)
+    grad = max(float((g1[k] - g0[k]).abs().max()) / top for k in g0)
+    assert loss < 1e-4 and grad < 1e-5, (loss, grad)
+    n = len(m.lm.hf.model.layers)
+    assert runs["padded"][-1] == 2 and runs["padded, kept"][-1] == 1 and (n == 1 or runs["padded, kept"][0] == 2), runs
+    for bad in (-1, n + 1):
+        try:
+            V.enable_checkpointing(m, bad)
+            raise AssertionError(f"{bad} layers accepted")
+        except ValueError:
+            pass
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2"])
+    assert (a.lm_checkpoint_skip, a.balance_ranks, a.fuse_encoder, a.fuse_vision, a.no_expert_checkpointing, a.video_encode_chunk) == (0, 0, 0, 0, False, 8)
+    return dict(compiled_loss=loss, compiled_grad=grad, forward_passes={k: v for k, v in runs.items() if "padded" in k})
+
+
+def test_draw_costs():
+    """--balance-ranks: v2.DrawCosts on a mix of every kind of source (Bridge, stores with and without a wrist view, a
+    reasoning view, a value-only copy, FrameSkip's second range) against the samples V2Samples then builds from the same
+    draws: the estimate follows the tokens and pictures each really has, and reads no picture. The parts it takes from the
+    draws' own random streams (wrist dropout, the wrong instruction, the reasoning mode) match draw by draw."""
+    import contextlib
+    import io
+    from unittest import mock
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import v2_frames as F
+    import test_v2_fixes as TF
+    from common import Paths
+    from latents import LatentCache
+    smoke_data.make_v2_root(DATA)
+    args = argparse.Namespace(data_root=str(DATA), video_all=1, reasoning=0, video_augment=1, wrist=1)
+    with mock.patch.dict(os.environ, {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **NO_FILTERS}), contextlib.redirect_stdout(io.StringIO()):
+        mix = F.build_mix("train", args, fast=None, augment=None, latents=LatentCache(paths=Paths(DATA)))
+    sets = dict(zip(mix.names, mix.sets))
+    texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
+    sets["droid+reason"] = F.ReasonView(sets["droid"], [r for k in range(5) for r in TF.reason_rows({k: 30}, 4, 2, texts[k % 2])])
+    mix = F.V2Mix(sets, {n: 1.0 for n in sets})
+    src = W.Pruned(mix, np.arange(len(mix))[::-1])
+    s = dict(S_ALL, wrist=1, wrist_dropout=0.3, wrong_instruction=0.2, instruction_dropout=0.1, fail_policy="none", action_latent=1)
+    p = prompter()
+    cost, data = W.DrawCosts(src, s, seed=3, n_image=p.n_image), W.V2Samples(src, p, s, seed=3)
+    g = np.random.default_rng(0)
+    draws = [(int(i) + (src.N if k % 3 == 0 else 0), k) for k, i in enumerate(g.integers(0, len(mix), 240))]
+    with mock.patch.object(F.ShardStore, "image", side_effect=AssertionError("a picture was read")), \
+            mock.patch.object(W.BridgeV2Source, "image", side_effect=AssertionError("a picture was read")):
+        est = cost(draws)
+    assert np.array_equal(est, cost(draws))
+    exs = [data[d] for d in draws]
+    real = np.array([len(e["ids"]) + cost.PICTURE * e["has_wrist"] + cost.PAST * len(e["past_images"])
+                     + cost.ENCODED * len(e.get("video_frames", ())) for e in exs])
+    off = est - real
+    r = float(np.corrcoef(est, real)[0, 1])
+    assert r > 0.9 and off.std() < 0.5 * real.std(), (r, off.std(), real.std())
+    # switching one part off shows whose draws were taken as wrist, encoded or written: they are the samples'
+    base = {k: getattr(W.DrawCosts, k) for k in ("PICTURE", "ENCODED")}
+    for k, has in (("PICTURE", [e["has_wrist"] for e in exs]), ("ENCODED", [len(e.get("video_frames", ())) for e in exs])):
+        with mock.patch.object(W.DrawCosts, k, base[k] + 1000.0):
+            assert np.allclose((cost(draws) - est) / 1000.0, np.asarray(has, float)), k
+    modes = [e["reason_mode"] for e in exs]
+    assert {"full", "subtask", "none"} <= set(modes) and any(e["has_wrist"] for e in exs) and any(e["v_neg"] for e in exs)
+    with mock.patch.dict(W.CAPS, {k: 0 for k in W.CAPS}):
+        text = est - cost(draws)
+    assert [bool(x) for x in text] == [m != "none" for m in modes]
+    # and with two GPUs' worth of these draws in a step, the shares come out more even on the real numbers too
+    from batches import even_shares
+    c, w, step = real.reshape(5, 48), 4, []
+    for k in range(5):
+        parts = even_shares(est.reshape(5, 48)[k], w, 2)
+        step.append((c[k].reshape(w, -1).sum(1).max() / c[k].sum() * w, max(c[k][q].sum() for q in parts) / c[k].sum() * w))
+    before, after = np.mean(step, 0)
+    assert after < before, (before, after)
+    return dict(correlation=round(r, 4), slowest_share=(round(float(before), 3), round(float(after), 3)))
+
+
 def test_one_lm_pass():
     """While the quality token is off, the value expert reads the policy's LM pass (v2.Trainer.one_lm_pass), so the LM
     runs once a micro-batch. Every loss, count and gradient is the two passes' up to rounding (the matrix products run
@@ -5633,7 +5783,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
          test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
-         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
+         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 

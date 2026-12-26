@@ -66,6 +66,7 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -1256,15 +1257,26 @@ def number(t, b):
     return t.detach() if "host" in b else t.item()
 
 
+class Later:
+    """A float32 tensor in a loss dict whose log entries are worked out on the CPU: numbers() reads it with the rest and
+    puts fn(its numpy array)'s entries in its place, the same numbers as reading it at once would give."""
+
+    def __init__(self, t, fn):
+        self.t, self.fn = t.detach(), fn
+
+
 def numbers(out):
     """Every tensor of a loss dict as numbers (a list for a vector), in one read from the GPU."""
-    ks = [k for k, v in out.items() if torch.is_tensor(v)]
-    got = torch.cat([out[k].detach().double().reshape(-1) for k in ks]).tolist() if ks else []
+    ts = {k: v.t if isinstance(v, Later) else v for k, v in out.items() if torch.is_tensor(v) or isinstance(v, Later)}
+    got = torch.cat([t.detach().double().reshape(-1) for t in ts.values()]).tolist() if ts else []
     res, i = dict(out), 0
-    for k in ks:
-        n = out[k].numel()
-        res[k] = got[i] if out[k].dim() == 0 else got[i:i + n]
-        i += n
+    for k, t in ts.items():
+        x, i = got[i:i + t.numel()], i + t.numel()
+        if isinstance(out[k], Later):
+            res.pop(k)
+            res.update(out[k].fn(np.asarray(x, np.float32).reshape(tuple(t.shape))))
+        else:
+            res[k] = x[0] if t.dim() == 0 else x
     return res
 
 
@@ -1601,8 +1613,15 @@ def compile_layers(vla, dynamic=True):
     return len(mods)
 
 
-def enable_checkpointing(vla):
-    """Recompute activations in the LM and the vision encoder (the pilot's setting)."""
+def enable_checkpointing(vla, lm_skip=0):
+    """Recompute activations in the LM and the vision encoder (the pilot's setting). lm_skip: the last so many LM layers
+    keep theirs (train.py --lm-checkpoint-skip): the same losses and gradients without their second forward pass, for
+    more memory. The last ones, because the backward pass frees them first."""
+    n = len(vla.lm.hf.model.layers)
+    if not 0 <= lm_skip <= n:
+        raise ValueError(f"{lm_skip} LM layers without recomputation: the LM has {n}")
     kw = dict(gradient_checkpointing_kwargs={"use_reentrant": False})
     vla.lm.hf.gradient_checkpointing_enable(**kw)
     vla.vision.gradient_checkpointing_enable(**kw)
+    for layer in vla.lm.hf.model.layers[n - lm_skip:]:
+        layer.gradient_checkpointing = False

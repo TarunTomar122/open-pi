@@ -155,6 +155,7 @@ import os
 import signal
 import sys
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -169,7 +170,7 @@ import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 import multigpu as MG  # noqa: E402
-from batches import (ImageAug, Numbered, RankSlice, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
+from batches import (ImageAug, Numbered, RankBalance, RankSlice, ResumableWeighted, RobotSamples, TextSamples, collate,  # noqa: E402
                      make_prompter, regroup_by_length, require_text_table, robot_example, to_device)
 from common import Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights, pool_sets  # noqa: E402
@@ -556,6 +557,20 @@ def loader(ds, sampler, batch, workers, device):
     return DataLoader(ds, batch_size=batch, sampler=sampler, drop_last=True, **kw)
 
 
+def check_balance(sampler, cost, batch, dist, steps=8) -> str:
+    """--balance-ranks at the start of a stream: every GPU works out the shares of a step by itself, so they must come to the
+    same costs, or samples would be drawn twice or not at all. Returns the log line: how uneven the first steps are."""
+    import v2 as W
+    it, t0 = iter(sampler), time.perf_counter()
+    costs = [cost([next(it) for _ in range(batch)]) for _ in range(steps)]
+    ms = 1000 * (time.perf_counter() - t0) / steps
+    if len(set(dist.gather(zlib.crc32(np.stack(costs).tobytes())))) > 1:
+        raise SystemExit("--balance-ranks: the GPUs' processes estimate different costs for the same draws")
+    before, after = np.mean([W.rank_loads(c, dist.world) for c in costs], 0)
+    return (f"ranks balanced by estimated cost: the slowest GPU's share is {after:.3f}x the mean over the next {steps} steps, "
+            f"{before:.3f}x as consecutive slices ({ms:.1f} ms of CPU a step)")
+
+
 def end_workers(it):
     """Stop the worker processes of a DataLoader iterator now, and not whenever its last reference goes: they hold their
     copies of the mix and of open files. Nothing to do without workers."""
@@ -893,6 +908,9 @@ def parse_args(argv=None):
     ap.add_argument("--compile", action="store_true",
                     help="torch.compile each LM and action-expert layer (dynamic shapes); checkpoints are unchanged")
     ap.add_argument("--no-checkpointing", action="store_true", help="do not recompute activations")
+    ap.add_argument("--lm-checkpoint-skip", type=int, default=0,
+                    help="the last n LM layers keep their activations instead of recomputing them: the same numbers, about 6 ms a step "
+                         "less and 1 to 1.7 GiB more a layer at the 4B's launch batch (V2.md, section 6c)")
     ap.add_argument("--no-length-groups", action="store_true",
                     help="keep the image-text micro-batches as drawn, not regrouped by length (same gradient, more padding)")
     ap.add_argument("--pack", type=int, default=None, choices=[0, 1], help="1: the sequences of a micro-batch run through "
@@ -995,6 +1013,9 @@ def parse_args(argv=None):
     vg.add_argument("--video-encode-chunk", type=int, default=8,
                     help="frames per encoder call; bounds its working memory (0.11 GiB a frame in float16 on an H100). 32 is "
                          "10 ms a step faster than 8 and moves a latent by one rounding step of float16 at most")
+    vg.add_argument("--fuse-encoder", type=int, default=0, choices=[0, 1],
+                    help="1: the Wan encoder's one-frame path as one compiled channels-last function (video_encoder.FusedWan); the same "
+                         "latents up to float16 rounding")
     vg.add_argument("--latent-stats", default=None, choices=["bridge", "per_source"],
                     help="the statistics the frame-borne sources' latents are normalised with: per_source = each "
                          "source's own (its store's meta/latent_stats.json, source_latent_stats.py; Bridge keeps the "
@@ -1121,6 +1142,9 @@ def parse_args(argv=None):
     mg.add_argument("--gpus", type=int, default=1,
                     help="GPUs of this machine: the script starts one process per GPU (torch.distributed.run). --batch "
                          "and --text-batch stay the whole step's; --micro-batch is per GPU")
+    mg.add_argument("--balance-ranks", type=int, default=0, choices=[0, 1],
+                    help="1 (a v2 loader): each step's draws are shared out by their estimated cost, so that the GPUs finish together "
+                         "(batches.RankBalance, V2.md section 6c); 0: consecutive slices. The step's samples are the same")
     mg.add_argument("--reshard-after-forward", action="store_true",
                     help="free each layer's gathered weights after its forward pass (less memory, one more gather)")
     mg.add_argument("--dist-timeout-min", type=float, default=180,
@@ -1652,7 +1676,7 @@ def train(a, dist):
         V.check_markers(full if full is not None else vla)
     counts = V.count_parts(vla)
     if not a.no_checkpointing:
-        V.enable_checkpointing(vla)
+        V.enable_checkpointing(vla, a.lm_checkpoint_skip)
     v2s = v2_settings(a) if a.stage == "2b" else None
     rs = MG.SEED_STEP * dist.rank          # each GPU's own random streams; GPU 0's are the one-GPU ones
     shards = None
@@ -1707,7 +1731,8 @@ def train(a, dist):
         # the model makes their latents on this GPU (V2.md, section 5c)
         import video_encoder as VE
         venc = VE.VideoEncoder(a.video_encoder if a.video_encoder != "auto" else ("tiny" if a.tiny else "wan"), device,
-                               paths=paths, dtype=a.video_encoder_dtype, chunk=a.video_encode_chunk)
+                               paths=paths, dtype=a.video_encoder_dtype, chunk=a.video_encode_chunk,
+                               fuse=bool(a.fuse_encoder))
         vla.latent_encoder = venc      # validation's action passes need the clean latent too (v2.clean_ready)
     step, ema_state, was_args = 0, None, None
     if resume and dist.on:
@@ -1872,9 +1897,14 @@ def train(a, dist):
             else:
                 turn = src.turn_draws(a.turn_boost, a.turn_deg, a.seed) if a.turn_boost > 1 else None
                 sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch, turn=turn)
-            return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch,
-                                        sampler=RankSlice(sampler, a.batch, dist.rank, dist.world),
+            mine = RankSlice(sampler, a.batch, dist.rank, dist.world)
+            if a.balance_ranks and dist.on:      # the same draws, TD pairs together; which GPU takes which differs
+                cost = W.DrawCosts(src, settings, a.seed, vla.n_image)
+                mine = RankBalance(sampler, a.batch, dist.rank, dist.world, cost)
+                print(check_balance(sampler, cost, a.batch, dist), flush=True)
+            return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch, sampler=mine,
                                         collate_fn=W.collate, drop_last=True, num_workers=workers, worker_init_fn=stay_through_a_stop,
+                                        pin_memory=device == "cuda",
                                         **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {})))
 
         cool_at = cooldown_start(a)

@@ -1407,6 +1407,9 @@ class ThinnedBridge:
         p = self.base.partner(int(self.rows[k]))
         return int(self.pos_of[p]) if p >= 0 else -1
 
+    def outline(self, k: int, draw=None) -> dict:
+        return self.base.outline(int(self.rows[k]), draw)
+
     def other_instruction(self, k: int, draw: int = 0):
         return self.base.other_instruction(int(self.rows[k]), draw)
 
@@ -1559,6 +1562,20 @@ class V2Source:
         """Tags of this source and, over n rows drawn at random, the share whose chunk gets FAST codes
         the model trains on (codes not None and at most FAST_MAX), and the mean number of codes."""
         return coverage(self.f, self.f.ep_start, self.codes_at, len(self), n, seed)
+
+    def outline(self, k: int, draw=None) -> dict:
+        """What sample k holds, from the tables in memory and without reading a picture (v2.DrawCosts): which past frames
+        are valid, whether it has a wrist view, whether its video targets are encoded and how many frames that takes, the
+        text it writes (reason, of tracked hands; ReasonView sets the others') and what decides who it trains (value)."""
+        f, i = self.f, self.row(k)
+        ep = int(f.ep[i])
+        frames = 1 + len(f.future_rows[ep]) if self.latents is not None and self.video == "frames" else 0
+        inside = int(f.frame[i]) + f.future_rows[ep] <= int(f.row_len[i]) - 1
+        value = None if f.video_only or f.human_pose else dict(success=bool(f.success[ep]), bc=f.role == "bc",
+                                                               value_only=bool(f.value_only))
+        return dict(past_valid=f.past(i)[1], has_wrist=self.wrist and f.has_wrist(i), frames=frames,
+                    video=bool(frames) and not f.no_video and (bool(np.all(inside)) or self.past_end != "drop"),
+                    reason=f.human_text(i, draw)[1] if f.human_pose else None, value=value)
 
     def get(self, k: int, draw=None) -> dict:
         f, i = self.f, self.row(k)
@@ -1802,6 +1819,10 @@ class V2Mix:
                 s["value"].update(fps=5.0, time=s["time"])
         s["source"], s["index"] = self.names[k], int(i)
         return s
+
+    def outline(self, i: int, draw=None) -> dict:
+        k, row = self.locate(int(i))
+        return self.sets[k].outline(row, draw)
 
     def other_instruction(self, i: int, draw: int = 0):
         k, row = self.locate(int(i))
@@ -2247,6 +2268,11 @@ class ReasonView:
             return -1
         k = int(np.searchsorted(self.rows, p))
         return k if k < len(self.rows) and self.rows[k] == p else -1
+
+    def outline(self, i: int, draw=None) -> dict:
+        row = int(self.frame_rows[i])
+        return dict(self.base.outline(int(self.rows[i]), draw),
+                    reason=reason_at(self.index.get(int(self.f.ep[row])), int(self.stored[row])))
 
     def get(self, i: int, draw=None) -> dict:
         s = self.base.get(int(self.rows[i]), draw)

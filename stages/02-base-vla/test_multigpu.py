@@ -30,6 +30,8 @@ Tests:
   rank slice     the samplers on 2 and 4 simulated GPUs: each step's draws split into disjoint
                  slices whose union, in rank order, is the one-GPU step; the same again on a second
                  pass and from a resumed start; TD pairs stay on one GPU
+  rank balance   --balance-ranks: the same draws in every step, shared out by cost, pairs together; resumable
+  balanced run   train.py with it and the other options of V2.md, section 6c, on 2 processes
   uniform video  every sample running the video tokens (as on several GPUs) leaves the action loss
                  unchanged and gives samples without latents no video weight
   gradients      2 processes against 1 on the same batch at the same noise: every gradient of the
@@ -148,6 +150,73 @@ def test_rank_slice():
     except ValueError:
         pass
     return dict(draws_checked=res, worlds=[2, 4])
+
+
+def test_rank_balance():
+    """--balance-ranks (batches.RankBalance): every step holds exactly the draws RankSlice gives it, no draw twice and none
+    left out, every GPU gets as many, a TD pair stays together and in order on one GPU; the heaviest share is never above
+    the consecutive slices' on average and close to the mean; a second pass and a resume give the same shares; one GPU
+    gets the plain stream."""
+    import v2 as W
+    from batches import RankBalance, RankSlice, even_shares
+    take = lambda it, n: [next(it) for _ in range(n)]
+    partner = lambda i: i + 1 if i % 3 else -1
+    per, steps = 64, 5
+    make = lambda start: W.PairedNumbered(np.arange(400), 3, partner, start)
+    size = np.random.default_rng(1).choice([256.0, 512.0, 900.0], 400, p=[0.4, 0.45, 0.15]) + np.arange(400) % 7
+    cost = lambda draws: np.array([size[i] for i, _ in draws])
+    out = {}
+    for world in (2, 4, 8):
+        n = per // world
+        run_ = lambda cls, start, k, **kw: [[take(it, n) for it in its] for its in
+                                            [[iter(cls(make(start), per, r, world, **kw)) for r in range(world)]] for _ in range(k)]
+        old, new = run_(RankSlice, 0, steps), run_(RankBalance, 0, steps, cost=cost)
+        load = lambda parts: max(cost(p).sum() for p in parts) * world / sum(cost(p).sum() for p in parts)
+        for a, b in zip(old, new):
+            assert sorted(sum(a, []), key=lambda d: d[1]) == sorted(sum(b, []), key=lambda d: d[1]) == sum(a, [])
+            for part in b:
+                assert len(part) == n and [k for _, k in part] == sorted(k for _, k in part)
+                for (i, k), (j, k2) in zip(part[::2], part[1::2]):
+                    assert k % 2 == 0 and k2 == k + 1 and (partner(i) < 0 or j == partner(i)), part
+        assert run_(RankBalance, 0, steps, cost=cost) == new and run_(RankBalance, 2 * per, steps - 2, cost=cost) == new[2:]
+        out[world] = [round(float(np.mean([load(x) for x in xs])), 3) for xs in (old, new)]
+        assert out[world][1] < out[world][0] and out[world][1] < 1.06, out
+    assert take(iter(RankBalance(make(0), per, 0, 1, cost)), 9) == take(iter(make(0)), 9)
+    assert even_shares(np.ones(8), 2, 2) == [[0, 1, 4, 5], [2, 3, 6, 7]]          # equal costs: a fixed answer
+    for bad in (lambda: RankBalance(make(0), 12, 0, 4, cost), lambda: even_shares(np.ones(6), 4, 1)):
+        try:
+            bad()
+            raise AssertionError("uneven shares accepted")
+        except ValueError:
+            pass
+    return dict(slowest_over_mean_before_after=out)
+
+
+def test_balanced_run():
+    """The launch's step with the options of V2.md, section 6c, on 2 processes with the v2 loader, wrist views and data
+    workers: --balance-ranks 1 trains on the samples of the run without it, so step 1's losses that draw no noise are the
+    one-process run's; with --lm-checkpoint-skip, --no-expert-checkpointing and the compiled layers on top a stop and a
+    resume give the run without the stop, bit for bit."""
+    import test_v2 as T
+    ids = ("mg-bal-one", "mg-bal-two", "mg-bal-all", "mg-bal-again")
+    fresh(*ids)
+    smoke_data.make_v2_root(DATA)
+    base = ["--steps", "4", "--val-every", "2", "--wrist", "1", "--text-ratio", "0.25", "--action-negatives", "0"]
+    more = ["--balance-ranks", "1", "--lm-checkpoint-skip", "1", "--no-expert-checkpointing", "--fuse", "1", "--fuse-vision", "1",
+            "--fuse-encoder", "1", "--video-encode-chunk", "32", "--workers", "1"]
+    T._v2_loader_run(base, ids[0])
+    out = T._v2_loader_run(base + ["--balance-ranks", "1"], ids[1], gpus=2)
+    assert out.count("ranks balanced by estimated cost") == 1, out[-3000:]
+    T._v2_loader_run(base + more, ids[2], gpus=2)
+    T._v2_loader_run(base + more + ["--stop-at", "2"], ids[3], gpus=2)
+    T._v2_loader_run(base + more, ids[3], gpus=2)
+    one, two, every, again = (metrics(r) for r in ids)
+    for s in range(1, 5):
+        for k in ("fast", "vit", "value"):
+            if k in one[s]["loss"]:
+                assert abs(one[s]["loss"][k] - two[s]["loss"][k]) <= 2e-4, (s, k, one[s], two[s])
+        assert every[s] == again[s], (s, every[s], again[s])
+    return dict(line=[x for x in out.splitlines() if "ranks balanced" in x][0], step4=(one[4]["loss"], two[4]["loss"], every[4]["loss"]))
 
 
 def test_uniform_video():
@@ -931,7 +1000,7 @@ def test_overfit():
     return dict(first_and_last_5_steps=trend)
 
 
-TESTS = [test_rank_slice, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
+TESTS = [test_rank_slice, test_rank_balance, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
          test_wrist_run, test_latent_fsdp, test_past_fsdp, test_overfit]
 

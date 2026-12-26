@@ -1118,6 +1118,9 @@ class Pruned:
     def partner(self, i):
         return self.src.partner(self.base(i))
 
+    def outline(self, i, draw=None):
+        return self.src.outline(self.base(i), draw)
+
     def substitute(self, i, g):
         fn = getattr(self.src, "substitute", None)
         return fn(self.base(i), g) if fn is not None else int(g.integers(len(self.src)))
@@ -1187,6 +1190,70 @@ class PairedImportance(PairedNumbered):
             yield (p if p >= 0 else j + off, k)
             k += 1
             first = False
+
+
+# ---------- What a draw costs, for sharing a step's draws out evenly (batches.RankBalance) ----------
+class DrawCosts:
+    """draws [(index, draw number)] -> an estimate of the GPU time of each, in LM tokens (train.py --balance-ranks). It reads
+    no picture: src.outline(index, draw) says from the tables in memory what the sample holds, and the draws V2Samples
+    makes from the same seeds (wrong instruction, wrist dropout, the reasoning mode) are made here too. What it leaves
+    out is small or the same for every sample: the instruction's length, the FAST codes' number, the experts' own rows.
+    Only the shares depend on it, never a sample or a loss, so a poor estimate costs time and nothing else.
+    The weights are the parts' times on 8 x H100 (modal/V2_PREFLIGHT.md, "Where the time went") over the LM's time for
+    one token, forward and backward (0.06 ms)."""
+    PICTURE = 37.0          # SigLIP on one picture with its backward pass (the wrist view)
+    PAST = 12.5             # SigLIP on one past frame (no graph)
+    ENCODED = 22.0          # the Wan encoder on one frame
+    FAST = 25.0             # the FAST codes of a policy sample, about
+    PAST_KEPT = 0.8         # the share of the past frames that history dropout leaves, about
+    CHARS = 3.5             # characters in a token of the reasoning text, about
+
+    def __init__(self, src, settings, seed=0, n_image=256):
+        self.src, self.s, self.seed, self.n_image = src, settings, seed, int(n_image)
+
+    def __call__(self, draws):
+        return np.array([self.one(int(i), int(k)) for i, k in draws])
+
+    def _draw(self, stream, draw):
+        return np.random.default_rng((self.seed, stream, draw))
+
+    def one(self, i, draw):
+        s, o = self.s, self.src.outline(i, draw)
+        v, reason, video = o["value"], o["reason"], o["video"]
+        wrong = v is not None and s.get("wrong_instruction", 0.0) > 0 and self._draw(61, draw).random() < s["wrong_instruction"]
+        policy = not wrong and policy_role(v, s)[0]
+        if not policy:
+            reason, video = None, video and not wrong and s.get("fail_policy") != "none"
+        else:                # with action_latent a policy sample's current frame is encoded even without a video target
+            video = video or bool(s.get("action_latent"))
+        if reason is not None and s.get("instruction_dropout", 0.0) > 0 and is_demonstration(o):
+            reason = None if self._draw(71, draw).random() < s["instruction_dropout"] else reason
+        cost = self.n_image + (self.FAST if policy else 0.0) + self.ENCODED * (o["frames"] if video else 0)
+        if s.get("wrist") and o["has_wrist"] and not (s.get("wrist_dropout", 0.0) > 0
+                                                      and self._draw(WRIST_STREAM, draw).random() < s["wrist_dropout"]):
+            cost += self.n_image + self.PICTURE
+        hist = min(int(s.get("history", 0)), N_PAST)
+        past = np.asarray(o["past_valid"], bool)[N_PAST - hist:] if hist else np.zeros(0, bool)
+        n_past = self.PAST_KEPT * past.sum()
+        if reason is not None and s.get("reasoning"):
+            rng = self._draw(9, draw)                       # the order of v2_example's draws
+            if hist:
+                if rng.random() < s.get("history_dropout", 0.2):
+                    rng.integers(0, N_PAST)
+                rng.random(N_PAST)
+            u = rng.random()
+            mode = "full" if u < REASON_SPLIT[0] else "subtask" if u < REASON_SPLIT[0] + REASON_SPLIT[1] else "none"
+            mem, pieces = reason_pieces(reason, mode)
+            for text, _, cap in ([(mem, False, CAPS["memory"])] if mem else []) + pieces:
+                cost += min(len(text) / self.CHARS, cap)
+        return cost + n_past * (int(s.get("history_tokens", HISTORY_TOKENS)) + self.PAST)
+
+
+def rank_loads(cost, world, group=2):
+    """(the slowest GPU's cost over the mean, with consecutive slices, with even_shares) for one step's draw costs."""
+    c = np.asarray(cost, np.float64)
+    even = [c[p].sum() for p in B.even_shares(c, world, group)]
+    return float(c.reshape(world, -1).sum(1).max() * world / c.sum()), float(max(even) * world / c.sum())
 
 
 # ---------- Data: Bridge as a v2 source (until the v2 loader exists; the smoke runs) ----------
@@ -1288,6 +1355,16 @@ class BridgeV2Source:
     def partner(self, i):
         f = self.f
         return i + self.td if int(f.frame[i]) + self.td < int(f.row_len[i]) else -1
+
+    def outline(self, i, draw=None):
+        """What sample i holds, from the tables alone (DrawCosts)."""
+        f, j, L, ep = self.f, int(self.f.frame[i]), int(self.f.row_len[i]), int(self.f.ep[i])
+        valid = [j + int(k) <= L - 1 for k in getattr(f, "future", (5, 10))]
+        frames = 1 + len(valid) if self.latents is not None and self.video == "frames" else 0      # cached latents: no encoding
+        return dict(past_valid=[j - int(round(sec * self.fps)) >= 0 for sec in PAST_SECONDS], has_wrist=False, frames=frames,
+                    video=bool(frames) and (all(valid) or self.video_past_end != "drop"),
+                    reason=reason_at(self.reason.get(ep), j),
+                    value=dict(success=self._success(ep)))
 
     def image(self, row):
         f = self.f
@@ -1863,7 +1940,17 @@ class Trainer:
                                          c["v_success"].tolist(), has.tolist(), scale)
             out.update(value_loss(b, vl, ql, ev, w, pert))
             e_v = expectation(ev)
-            adv, e_v = torch.stack([expectation(eq) - e_v, e_v]).cpu().numpy()       # the one wait: q needs the advantages
+            adv = torch.stack([expectation(eq) - e_v, e_v])
+            # q and the buffer need the advantages now, and the CPU waits for the GPU here. While neither will ever read
+            # them (the launch), they are for the log alone, and are read with the step's other numbers (V.Later)
+            later = "host" in b and not self.ranks_needed() and (vla.v2.quality is None or step < self.quality_start)
+            sums = lambda x: dict(adv_sum=float(x[0][has].sum()), adv_sq=float((x[0][has] ** 2).sum()), v_mean_sum=float(x[1][has].sum()))
+            if later:
+                out["adv_rows"] = V.Later(adv, sums)
+            else:
+                adv = adv.cpu().numpy()
+                out.update(sums(adv))
+                adv = adv[0]
             push = has & ~neg                  # negatives' advantages say nothing about their actions
             r = np.zeros(Bn, np.float32)
             keys = [k for k, h_ in zip(b["v_key"], push) if h_]
@@ -1884,7 +1971,6 @@ class Trainer:
                         k_, a_, t_ = [k_[n] for n in on_], a_[on_], None if t_ is None else [t_[n] for n in on_]
                     if k_:
                         self.buffer.push(k_, a_, t_)
-            out.update(adv_sum=float(adv[has].sum()), adv_sq=float((adv[has] ** 2).sum()), v_mean_sum=float(e_v[has].sum()))
             if q is None:
                 if vla.v2.quality is not None and step >= self.quality_start:
                     q = draw_quality(r, c["v_has"].cpu() & ~torch.as_tensor(neg), self.qgen, self.p_zero)

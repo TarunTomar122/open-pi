@@ -28,6 +28,7 @@ whether it came from the cache or from here, up to the GPU's arithmetic.
 """
 from __future__ import annotations
 
+import functools
 import time
 
 import numpy as np
@@ -60,6 +61,94 @@ class TinyEncoder(nn.Module):
         return F.conv2d(x, self.mix) + F.conv2d(x, self.w, padding=1)
 
 
+def _norm(x, gamma, scale):
+    """diffusers' WanRMS_norm: unit length over the channels, in float32."""
+    return F.normalize(x.float(), dim=1).to(x.dtype) * scale * gamma
+
+
+class _Norm(nn.Module):
+    def __init__(self, m):
+        super().__init__()
+        self.scale = m.scale
+        self.register_buffer("gamma", m.gamma.detach().reshape(-1, 1, 1).clone())
+
+    def forward(self, x):
+        return _norm(x, self.gamma, self.scale)
+
+
+def _conv2d(m) -> nn.Conv2d:
+    """A convolution of the VAE as a 2D one: a 2D one's copy, or the last time slice of a causal 3D one's kernel, the only
+    one that meets a frame with nothing before it (p8_latents.one_frame_convs)."""
+    if isinstance(m, nn.Conv3d):
+        w, stride, pad = m.weight[:, :, -1], m.stride[1:], (m._padding[2], m._padding[0])
+        if m.stride[0] != 1 or m._padding[4] != m.kernel_size[0] - 1:
+            raise ValueError(f"not a causal convolution of stride 1 in time: {m}")
+    else:
+        w, stride, pad = m.weight, m.stride, m.padding
+    out = nn.utils.skip_init(nn.Conv2d, w.shape[1] * m.groups, w.shape[0], w.shape[2:], stride=stride, padding=pad,
+                             dilation=m.dilation[-2:], groups=m.groups, bias=m.bias is not None, device=w.device, dtype=w.dtype)
+    with torch.no_grad():
+        out.weight.copy_(w)
+        if m.bias is not None:
+            out.bias.copy_(m.bias)
+    return out
+
+
+class _Res(nn.Module):
+    def __init__(self, m):
+        super().__init__()
+        self.act = m.nonlinearity
+        self.norm1, self.conv1, self.norm2, self.conv2 = _Norm(m.norm1), _conv2d(m.conv1), _Norm(m.norm2), _conv2d(m.conv2)
+        self.short = nn.Identity() if isinstance(m.conv_shortcut, nn.Identity) else _conv2d(m.conv_shortcut)
+
+    def forward(self, x):
+        h = self.conv1(self.act(self.norm1(x)))
+        return self.conv2(self.act(self.norm2(h))) + self.short(x)
+
+
+class _Attn(nn.Module):
+    def __init__(self, m):
+        super().__init__()
+        self.norm, self.qkv, self.proj = _Norm(m.norm), _conv2d(m.to_qkv), _conv2d(m.proj)
+
+    def forward(self, x):
+        q, k, v = self.qkv(self.norm(x)).flatten(2).transpose(1, 2).unsqueeze(1).chunk(3, -1)
+        a = F.scaled_dot_product_attention(q.contiguous(), k.contiguous(), v.contiguous())
+        return self.proj(a.squeeze(1).transpose(1, 2).unflatten(2, x.shape[2:])) + x
+
+
+class FusedWan(nn.Module):
+    """diffusers' AutoencoderKLWan.encode for one-frame clips, written as the 2D network it then is: no cache of past frames
+    (every convolution's input copied for a next frame that never comes), no time axis, and one graph that
+    torch.compile can fuse. frames [N, 3, H, W] -> the mean of the latent distribution [N, z, H / 8, W / 8]. It copies the
+    weights it uses. A VAE it does not know (Wan 2.2's patches and residual blocks) is refused."""
+
+    def __init__(self, vae):
+        super().__init__()
+        from diffusers.models.autoencoders import autoencoder_kl_wan as A
+        e = vae.encoder
+        if vae.config.patch_size is not None or vae.use_tiling or vae.use_slicing:
+            raise ValueError("FusedWan is Wan 2.1's encoder without patches, tiles or slices")
+
+        def part(m):
+            if isinstance(m, A.WanResidualBlock):
+                return _Res(m)
+            if isinstance(m, A.WanAttentionBlock):
+                return _Attn(m)
+            if isinstance(m, A.WanResample) and m.mode in ("downsample2d", "downsample3d"):      # the time step waits for a second clip
+                return nn.Sequential(nn.ZeroPad2d((0, 1, 0, 1)), _conv2d(m.resample[1]))
+            raise ValueError(f"FusedWan does not know {type(m).__name__}")
+        mid = [e.mid_block.resnets[0]]
+        for attn, res in zip(e.mid_block.attentions, e.mid_block.resnets[1:]):
+            mid += [attn, res]
+        self.net = nn.Sequential(_conv2d(e.conv_in), *(part(m) for m in [*e.down_blocks, *mid]), _Norm(e.norm_out),
+                                 e.nonlinearity, _conv2d(e.conv_out), _conv2d(vae.quant_conv))
+        self.eval().requires_grad_(False).to(memory_format=torch.channels_last)
+
+    def forward(self, x):
+        return self.net(x).chunk(2, 1)[0]
+
+
 class VideoEncoder:
     """encoder(frames) -> float16 latents. frames: uint8 [N, H, W, 3] (a tensor on any device);
     the result [N, 16, 32, 32] sits on `device`. Frames go through in chunks of `chunk`, which
@@ -70,7 +159,8 @@ class VideoEncoder:
     frames and seconds count the work done, for the log. On a GPU seconds is the GPU's own time, from events that
     are read when seconds is (once a log line): the step never waits for them."""
 
-    def __init__(self, kind: str, device, paths=None, dtype: str = "auto", chunk: int = 8):
+    def __init__(self, kind: str, device, paths=None, dtype: str = "auto", chunk: int = 8, fuse: bool = False):
+        """fuse (train.py --fuse-encoder; wan only): encode through FusedWan, compiled. The float32 fallback stays P8's."""
         if kind not in KINDS:
             raise ValueError(f"video encoder {kind!r}: use one of {KINDS}")
         self.kind, self.device, self.chunk = kind, torch.device(device), max(1, int(chunk))
@@ -82,6 +172,19 @@ class VideoEncoder:
             import p8_latents as P8
             self.net = P8.Encoder(paths, str(self.device), dtype)     # checks z_dim == 16
             self.dtype = str(self.net.dtype).replace("torch.", "")
+        self.fused = None
+        if fuse and kind == "wan":
+            self.fused = torch.compile(FusedWan(self.net.vae), fullgraph=True)
+            self.net._encode = functools.partial(self._fused_encode, self.net._encode)
+
+    def _fused_encode(self, plain, vae, x_uint8):
+        """p8_latents.Encoder._encode through FusedWan."""
+        if vae is not self.net.vae:
+            return plain(vae, x_uint8)
+        x = x_uint8.to(self.device, non_blocking=True).permute(0, 3, 1, 2).to(vae.dtype)
+        x = (x / 127.5 - 1).contiguous(memory_format=torch.channels_last)
+        torch._dynamo.maybe_mark_dynamic(x, 0)          # the last chunk is shorter
+        return (self.fused(x).float() - self.net.mean) / self.net.std
 
     @property
     def seconds(self) -> float:
@@ -108,7 +211,7 @@ class VideoEncoder:
         if self.kind == "tiny":
             return "a fixed tiny stand-in (laptop tests), float32"
         return (f"the Wan 2.1 VAE as P8 ran it ({self.dtype}, {self.n_params() / 1e6:.0f}M frozen numbers, "
-                f"chunks of {self.chunk} frames)")
+                f"chunks of {self.chunk} frames{', one compiled function' if self.fused is not None else ''})")
 
     def __call__(self, frames) -> torch.Tensor:
         # always in its own precision: validation's reports call it inside the model's autocast, where a GPU would

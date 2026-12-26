@@ -36,6 +36,7 @@ Tests:
              says to fetch them; through v2.encode_video it fills exactly the rows with frames
   chunks     one read from the GPU for all chunks: the latents of one chunk at a time, bit for bit, with
              the float32 fallback for the chunk that needs it
+  fused      --fuse-encoder: the one-frame encode as a 2D network, compiled, against P8's path
   sizes      the VAE's size and FLOPs per frame are the ones estimate_memory.py counts
 """
 from __future__ import annotations
@@ -188,7 +189,47 @@ def test_sizes():
     return dict(params=n, gflop_per_frame=round(flop / 1e9, 1))
 
 
-TESTS = [test_wan, test_chunks, test_sizes]
+def test_fused():
+    """--fuse-encoder: FusedWan is diffusers' one-frame encode written as a 2D network. Run as it stands it gives P8's
+    latents up to float32 rounding, and exactly where the memory layout is the same; compiled and channels-last, in the
+    encoder's own chunks (a shorter last one, and one of a single frame), the same up to rounding; the finite check and
+    the float32 fallback are P8's; a VAE with other parts is refused."""
+    import p8_latents as P8
+    from common import Paths
+    x = frames(5, seed=5)
+    enc = VE.VideoEncoder("wan", "cpu", paths=Paths(wan_root()), chunk=2)
+    px = (x.permute(0, 3, 1, 2).float() / 127.5 - 1).contiguous()
+    f = VE.FusedWan(enc.net.vae)
+    with torch.inference_mode():
+        want = enc.net.vae.encode(px.unsqueeze(2)).latent_dist.mean[:, :, 0]
+        eager = f(px.contiguous(memory_format=torch.channels_last))
+        plain = f.to(memory_format=torch.contiguous_format)(px)
+    top = float(want.abs().max())
+    off = {k: float((v - want).abs().max()) / top for k, v in dict(channels_last=eager, contiguous=plain).items()}
+    assert max(off.values()) < 1e-4, off
+    fused = VE.VideoEncoder("wan", "cpu", paths=Paths(wan_root()), chunk=2, fuse=True)
+    assert "compiled" in fused.describe() and enc.fused is None and "compiled" not in enc.describe()
+    z0, z1 = enc(x), fused(x)              # chunks of 2, 2 and 1
+    tol = float(z0.abs().max()) * 2 ** -10 + 1e-3
+    err = float((z0.float() - z1.float()).abs().max())
+    assert z1.dtype == torch.float16 and z1.grad_fn is None and err <= tol, (err, tol)
+    assert fused.n_params() == enc.n_params() and fused.frames == 5 and fused.fallbacks == 0
+    # a chunk that goes non-finite is encoded again by the float32 copy, on P8's own path
+    net, inner = fused.net, fused.fused
+    net._fp32 = P8.Encoder(Paths(wan_root()), "cpu", "float32").vae
+    fused.fused = lambda y: inner(y) * (float("nan") if len(y) == 1 else 1.0)
+    z2 = fused(x)
+    assert fused.fallbacks == 1 and torch.equal(z2[:4], z1[:4]) and torch.equal(z2[4:], enc(x[4:]))
+    enc.net.vae.use_slicing = True
+    try:
+        VE.FusedWan(enc.net.vae)
+        raise AssertionError("a sliced VAE was accepted")
+    except ValueError:
+        pass
+    return dict(eager_against_p8=off, compiled_max_diff=err, tol=round(tol, 5))
+
+
+TESTS = [test_wan, test_chunks, test_fused, test_sizes]
 
 
 def main():

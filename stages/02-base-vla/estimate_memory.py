@@ -120,22 +120,24 @@ def layer_work(b, t, h, i):
     return b * t * (16 * h + 6 * i)
 
 
-def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10, vision_tokens=256, neg=0.0, views=1.0):
+def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10, vision_tokens=256, neg=0.0, views=1.0,
+                     lm_skip=0, ckpt_expert=True):
     """neg: perturbed-action negatives per robot sample (--action-negatives), extra rows of the value expert.
+    lm_skip, ckpt_expert: LM layers that keep their activations (--lm-checkpoint-skip), and whether the action expert's are recomputed.
     views: current frames per robot sample through the vision encoder (1 + the wrist share)."""
     L, H, I = sh["L"], sh["H"], sh["I"]
 
-    def tower(b_, t_, layers, h, i):
-        if ckpt:
-            return layers * b_ * t_ * h * 4 + 2 * layer_work(b_, t_, h, i)
+    def tower(b_, t_, layers, h, i, keep=0):
+        if ckpt and keep < layers:
+            return (layers - keep) * b_ * t_ * h * 4 + 2 * layer_work(b_, t_, h, i) + keep * layer_work(b_, t_, h, i)
         return layers * layer_work(b_, t_, h, i)
 
-    robot = dict(lm=tower(b, t_lm, L, H, I), vision=tower(b * views, vision_tokens, sh["Lv"], sh["Hv"], sh["Iv"]),
+    robot = dict(lm=tower(b, t_lm, L, H, I, lm_skip), vision=tower(b * views, vision_tokens, sh["Lv"], sh["Hv"], sh["Iv"]),
                  lm_keys_values=2 * sh["Le"] * b * t_lm * sh["kv"] * 2,
-                 expert=tower(b, t_exp, sh["Le"], sh["He"], sh["Ie"]) if sh["Le"] else 0,
+                 expert=tower(b, t_exp, sh["Le"], sh["He"], sh["Ie"], 0 if ckpt_expert else sh["Le"]) if sh["Le"] else 0,
                  value=tower(b * (1 + neg), t_val, sh["Le"], sh["Hval"], sh["Ival"]) if sh["Le"] and sh["Hval"] else 0,
                  word_logits=2 * min(2048, b * 300) * sh["vocab"] * 4)
-    text = dict(lm=tower(b_text, t_text, L, H, I), vision=tower(b_text, vision_tokens, sh["Lv"], sh["Hv"], sh["Iv"]),
+    text = dict(lm=tower(b_text, t_text, L, H, I, lm_skip), vision=tower(b_text, vision_tokens, sh["Lv"], sh["Hv"], sh["Iv"]),
                 word_logits=2 * 2048 * sh["vocab"] * 4)
     return robot, text
 
@@ -167,7 +169,7 @@ def report(sz, a):
     st = state_bytes(sz, a.gpus, a.reshard_after_forward, a.video, a.value, video_encoder=venc)
     robot, text = activation_bytes(sh, a.micro_batch, t_lm, t_text, a.text_micro_batch or a.micro_batch,
                                    not a.no_checkpointing, t_exp=200 if a.video else 8, neg=a.action_negatives,
-                                   views=1 + a.wrist_share)
+                                   views=1 + a.wrist_share, lm_skip=a.lm_checkpoint_skip, ckpt_expert=not a.no_expert_checkpointing)
     fr, ft = flops_per_sample(sh, t_lm, t_text, t_vp, min(a.history, 4.0), not a.no_checkpointing, a.video, a.value,
                               neg=a.action_negatives, views=1 + a.wrist_share)
     # the encoder: the current frame and 2 targets per encoded sample, a forward pass only; its working
@@ -260,6 +262,8 @@ def main(argv=None):
     ap.add_argument("--wrist-share", type=float, default=0.0,
                     help="share of robot samples with the wrist block (V2.md, section 5e; 1 = the padded worst case)")
     ap.add_argument("--no-checkpointing", action="store_true")
+    ap.add_argument("--lm-checkpoint-skip", type=int, default=0, help="LM layers that keep their activations (train.py's flag)")
+    ap.add_argument("--no-expert-checkpointing", action="store_true", help="the action expert keeps its activations (train.py's flag)")
     ap.add_argument("--reshard-after-forward", action="store_true")
     ap.add_argument("--mfu", type=float, default=0.4, help="share of the GPU's peak the run reaches")
     ap.add_argument("--peak-tflops", type=float, default=H100_BF16 / 1e12)
