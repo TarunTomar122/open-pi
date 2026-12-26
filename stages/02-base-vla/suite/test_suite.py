@@ -68,7 +68,7 @@ def test_wrist():
 def settings(a, v2=True, **kw):
     n = argparse.Namespace(ckpt=None, random="qwen3", tiny=True, v2=v2, ema=False, model_dir=a.model_dir, stores=a.stores,
                            stats=a.stats, data_root=None, robots=None, tags="split", quality=0.0, reasoning="off",
-                           flow_steps=4, device="cpu", precision="fp32")
+                           flow_steps=4, device="cpu", precision="fp32", so100_arm=None, allow_mismatch=False)
     vars(n).update(kw)
     return n
 
@@ -177,6 +177,88 @@ def test_settings(a):
     print("settings: clips, action scale and tags from the checkpoint, others refused")
 
 
+def test_so100(a):
+    """An SO-100/101 that the run never saw, served with no statistics of its own (--so100-arm): a chunk of the checkpoint's one scale in
+    degrees comes back as the joint targets to 1e-5 degrees, whichever way the arm counts its joints; 0 is hold still, exactly.
+    So does a set of a packed store. Another scale in the environment, a checkpoint without one, and model code that does not
+    know it stop the server."""
+    import json
+    import os
+    from unittest import mock
+    import torch
+    import suite_server as S
+    sys.path[:0] = [a.model_dir, str(Path(a.model_dir).parent / "06-v2-data")]
+    import sim_server as SS
+    if not hasattr(SS.Policy, "robot_norm"):
+        print("SO-100: skipped, the model folder is from before 26 December's scale")
+        return
+    import so100_calib as K
+    import test_v2_fixes as TF
+    import v2 as W
+    import v2_frames as VF
+    from load_options import SO100_SCALE
+    deg = np.array([float(x) for x in SO100_SCALE.split(",")])
+    lives = lambda lo, hi, g: dict(sets=9, state=[lo, hi], gripper_state=g, gripper_action=g)
+    arm = dict(new=lives([-34.0, -99, -41, 18, -60], [37.0, 41, 96, 83, 85], [1.0, 42]), old=lives([-37.0, 45, 37, 28, -56], [41.0, 189, 177, 97, 31], [0.5, 40]))
+
+    def refused(word, **kw):
+        try:
+            S.SuitePolicy(settings(a, random=None, **kw))
+        except SystemExit as e:
+            assert word in str(e), e
+        else:
+            raise AssertionError(f"not refused: {word}")
+    m, i = SS.load_model(argparse.Namespace(random="qwen3", tiny=True, v2=True, ema=False))
+    args = dict(SS.RANDOM_V2, lm=i["lm"], stage="2b", tiny=True, wrist=SS.RANDOM_V2.get("wrist", 0), wrist_layout=W.WRIST_LAYOUT, projector=None,
+                so100_relative=True, so100_scale=deg.tolist(), so100_scales=dict(so100_v1={"so100_v1/a/old": deg.tolist()}), so100_arm=arm,
+                so100_record=dict(sources=["so100_v1"], calib="made-up", turned={}, gripper_low_open=[]))
+    worst, n = 0.0, 0
+    with tempfile.TemporaryDirectory() as tmp, TF.clean_env():
+        ck = Path(tmp) / "run.pt"
+        save = lambda **kw: torch.save(dict(model=m.state_dict(), args={**args, **kw}, step=1), ck)
+        save()
+        TF.make_store(Path(tmp) / "v2", "so100_v1", [TF.episode(120, *TF.arm_rows("old", j), set_name="a/old") for j in range(3)])
+        (Path(tmp) / "calib.json").write_text(json.dumps(dict(format=K.FORMAT, sets={"so100_v1/a/old": dict(verdict="keep", units="degrees", slots=[])})))
+        packed = dict(store="so100_v1", stats_key="so100_v1/a/old", tag="so100", split_tag="so100", dim=7, act_steps=4, hz=5.0, resize="bicubic")
+        for units in (*SS.SO100_ARMS, "packed"):
+            with mock.patch.object(C, "robots", lambda all=C.robots(): dict(all, arm=packed) if units == "packed" else all), \
+                    mock.patch.dict(os.environ, {"OPI_V2_SO100_CALIB": str(Path(tmp) / "calib.json")} if units == "packed" else {}):
+                p = S.SuitePolicy(settings(a, ckpt=str(ck), random=None, **(dict(stores=str(Path(tmp) / "v2"), robots=["arm"]) if units == "packed" else dict(so100_arm=units))))
+            names = ["arm"] if units == "packed" else ["so100", "so101"]
+            assert set(p.norms) == (set(names) if units == "packed" else {*C.robots(), *names}) and all(p.info["robots"][x]["tag"] == ("so100" if x == "arm" else x) for x in names)
+            new, unit = units in ("degrees", "percent"), VF.SO100_DEGREES if units == "percent" else np.ones(5)
+            sign = np.array([1, -1 if new else 1, 1, 1, 1])
+            St, Ac = TF.arm_rows("new" if new else "old", 99, alike=0.6)              # its own motion, and its own zero
+            St, Ac = (np.c_[(z[:, :5] * 0.8 + [7, -4, 3, 6, -9]) / unit, z[:, 5:]].astype(np.float32) for z in (St, Ac))
+            # the model's own answer, then a chunk whose targets are known
+            reqs = [dict(p.example(names[k % len(names)], k), state=St[k]) for k in range(0, 110, 13)]
+            for r, o in zip(reqs[:2], p.act(reqs[:2])):
+                assert np.allclose(o["chunk_raw"][:, :5], r["state"][:5] + np.clip(o["chunk_norm"][:, :5], -2, 2) * deg * sign / unit, atol=1e-4), units
+            want = [Ac[k: k + 8, :5] for k in range(0, 110, 13)]
+            chunks = np.zeros((len(reqs), 8, p.D), np.float32)
+            for c, r, w in zip(chunks, reqs, want):
+                c[:, :5] = (w.astype(np.float64) - r["state"][:5]) * unit * sign / deg
+            assert np.abs(chunks).max() < 2
+            p.chunks = lambda x: torch.from_numpy(chunks)
+            for o, w in zip(p.act(reqs), want):
+                worst, n = max(worst, float((np.abs(o["chunk_raw"][:, :5].astype(np.float64) - w) * unit).max())), n + 1
+            p.chunks = lambda x: torch.zeros(len(x), 8, p.D)
+            assert all(np.array_equal(o["chunk_raw"][:, :5], np.tile(r["state"][:5], (8, 1))) for o, r in zip(p.act(reqs), reqs)), units
+        assert worst < 1e-5, worst
+        kw = dict(ckpt=str(ck), so100_arm="degrees", robots=["so101"])
+        for env in (dict(OPI_V2_SO100_SCALE="50,90,90,60,60"), dict(OPI_V2_SO100_RELATIVE="0")):
+            with mock.patch.dict(os.environ, env):
+                refused(next(iter(env)), **kw)
+                p = S.SuitePolicy(settings(a, random=None, allow_mismatch=True, **kw))
+                assert np.allclose(p.norms["so101"][0].n.rel_m, deg, rtol=1e-12), env                     # a warning, and still the checkpoint's
+        with mock.patch.object(SS.Policy, "robot_norm"):
+            del SS.Policy.robot_norm                                                          # an older checkout's server
+            refused("cannot scale an SO-100", **kw)
+        save(so100_relative=False, so100_scale=None, so100_scales={})
+        refused("one scale in degrees", **kw)
+    print(f"SO-100: {n} chunks of arms without statistics come back to {worst:.1e} degrees")
+
+
 def made_up(a, tmp: Path):
     """Stores with made-up episodes for every robot, and Bridge's statistics, from the model checkout's own test writers."""
     sys.path[:0] = [a.model_dir, str(Path(a.model_dir).parent / "06-v2-data")]
@@ -281,6 +363,7 @@ if __name__ == "__main__":
         test_batches(a, (Path(a.model_dir) / "v2.py").exists())
         if (Path(a.model_dir) / "v2.py").exists():
             test_settings(a)
+            test_so100(a)
     elif a.stats:
         test_batches(a, False)
     test_frozen()

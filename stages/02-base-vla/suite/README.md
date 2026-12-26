@@ -28,6 +28,8 @@ python run.py compare runs/<a> runs/<b>
 
 The server takes each robot's state clip, action clip and action scale from the checkpoint, and `--tags split` is the default. The action scale (`OPI_V2_ACTION_SCALE`, 26 December) says how a chunk goes back to metres and degrees: `symmetric` around no movement, or `range`, the 1st to 99th percentile, which is also what a checkpoint without the setting gets. The server stops at start if the checkpoint was trained with other robot tags, if a robot's clips or scale are not the checkpoint's, or if the code in `--model-dir` does not know its scale.
 
+**An SO-100 or SO-101 of your own.** Add `--so100-arm degrees` (or `percent`, or `old`), and the server also serves the robots `so100` and `so101` to an arm no training set had, with no statistics of its own. Run v2 trains these arms on relative targets with one scale in degrees for everybody, and that scale is in the checkpoint. The option only says how the arm counts its joints: LeRobot's present calibration in degrees, the same in percent of each joint's range, or the calibration from before June 2025. The server refuses a checkpoint without that scale, and stops if `OPI_V2_SO100_RELATIVE` or `OPI_V2_SO100_SCALE` is set to something else than the checkpoint's (`--allow-mismatch` turns this into a warning; the checkpoint's numbers are used either way). There is no SO-100 simulator in the suite, so these robots have no score here.
+
 `go` picks up where it stopped. `envs.json` names each simulator's Python and variables. It holds machine paths, so it is not in the repository; the format is at the top of `run.py`.
 
 ## Controls: released policies on the same list
@@ -68,4 +70,4 @@ We ran one released policy per new simulator (25 Dec 2026), to check the simulat
 | `freeze.py`, `episodes.json`, `robots.json` | the frozen list and each robot's conventions |
 | `reference_*.py` | released policies behind the same calls, to check the simulators |
 | `check_droid_replay.py` | replays real DROID motions through the Franka's inverse kinematics |
-| `test_suite.py` | a batch of mixed robots equals one call at a time |
+| `test_suite.py` | a batch of mixed robots equals one call at a time; every robot gets the checkpoint's scale; a new SO-100 gets its joint targets back |

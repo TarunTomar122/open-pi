@@ -33,6 +33,12 @@ Defaults for the suite's score: reasoning off, quality 0 (the quality token neve
   uv run stages/02-base-vla/suite/suite_server.py --ckpt outputs/stage2/<run>/final.pt --ema \\
       --model-dir <v2 checkout>/stages/02-base-vla --stores open-pi-data/datasets/v2 --port 8800
   uv run stages/02-base-vla/suite/suite_server.py --random qwen3 --v2 --tiny ...      # plumbing only
+
+--so100-arm degrees|percent|old serves two robots more, so100 and so101 (the prompt says which): an arm the run never saw, with no
+statistics of its own. The checkpoint brings the five degrees that scale its chunks (relative targets, the same on every arm) and
+the training arms' typical range for its state and gripper; the option says how the arm counts its joints (sim_server.py). The
+model code must know it (a --model-dir from 26 December on). An SO-100 robot of robots.json (a packed store) is scaled by the
+checkpoint's five degrees too; OPI_V2_SO100_RELATIVE or _SCALE set here to something else stops the server.
 """
 from __future__ import annotations
 
@@ -73,9 +79,10 @@ class SuitePolicy:
         self.base = SS.Policy(one)                  # the model, its precision, the prompter, the Bridge statistics
         self.vla, self.p = self.base.vla, self.base.p
         self.v2 = getattr(self.vla, "v2", None)
-        self.table = C.robots()
+        arm = getattr(a, "so100_arm", None)
+        self.table = {**C.robots(), **(C.new_so100(arm) if arm else {})}
         names = a.robots or (list(self.table) if self.v2 is not None else ["widowx"])
-        if self.v2 is None and names != ["widowx"]:
+        if self.v2 is None and (names != ["widowx"] or arm):
             raise SystemExit("a v1 checkpoint knows only the WidowX (--robots widowx)")
         if self.v2 is not None:
             import v2 as W
@@ -101,9 +108,10 @@ class SuitePolicy:
                 norm, dim, hor, mask, sha = self.base.norm, 7, V.CHUNK, np.ones(7, bool), self.base.info["stats_sha256"]
             else:
                 store = Path(a.stores or Path(a.data_root or Path.home() / "open-pi-data").expanduser() / "datasets" / "v2") / t["store"]
-                norm = SS.RobotNorm(store, t.get("stats_key"), **self.clips)
+                norm = self.robot_norm(n, t, store)
                 dim, hor, mask = len(norm.dim_mask), norm.horizon, norm.dim_mask
-                sha = hashlib.sha256((store / "meta" / "stats.json").read_bytes()).hexdigest()
+                new = getattr(norm, "new", False)           # no statistics of its own
+                sha = norm.stats_sha if new else hashlib.sha256((store / "meta" / "stats.json").read_bytes()).hexdigest()
             if dim != int(t["dim"]) or (self.v2 is not None and dim > self.D):
                 raise SystemExit(f"{n}: its store has {dim} numbers, robots.json says {t['dim']}, the model takes "
                                  f"{self.D if self.v2 is not None else 7}")
@@ -115,7 +123,7 @@ class SuitePolicy:
             was, now = ((self.base.info.get("trained") or {}).get("stats") or {}).get(src), getattr(norm, "action_stats", None)
             if key in (each := (self.base.info.get("key_stats") or {}).get(src) or {}):      # its own entry: the store may have gained sets since
                 was, now = each[key], norm.key_stats
-            if was is not None and was != now:
+            if was is not None and was != now and not getattr(norm, "new", False):
                 raise SystemExit(f"{n}: the action statistics of its store are not the ones the checkpoint was trained with")
             self.norms[n] = (norm, mask, hor)
             info[n] = dict(dim=dim, horizon=hor, act_steps=int(t["act_steps"]), hz=t["hz"], resize=t["resize"],
@@ -124,6 +132,17 @@ class SuitePolicy:
         self.latents = {n: self.latent_stats(n) for n in names} if self.v2 is not None else {}
         self.info = dict(self.base.info, served_tags=a.tags, robots=info, policy="open-pi", reasoning=a.reasoning if self.v2 is not None else None,
                          quality=a.quality if self.v2 is not None else None)
+
+    def robot_norm(self, name, t, store):
+        """The scaling of a robot with its own store, or of a new SO-100 (t["so100_arm"]), as the checkpoint was trained:
+        sim_server.Policy.robot_norm, which knows its SO-100 targets. A model folder from before that has no relative SO-100
+        targets to give back, so an SO-100 is refused there if the checkpoint trained on them."""
+        if hasattr(self.base, "robot_norm"):
+            return self.base.robot_norm(store, t.get("stats_key"), arm=t.get("so100_arm"), allow=bool(getattr(self.a, "allow_mismatch", False)))
+        if t.get("so100_arm") or (self.base.info.get("so100_relative") and t["tag"].startswith("so10")):
+            raise SystemExit(f"{name}: the code in {self.a.model_dir} cannot scale an SO-100 as this checkpoint was trained: give a checkout "
+                             "from 26 December on")
+        return self.SS.RobotNorm(store, t.get("stats_key"), **self.clips)
 
     def check_scale(self, a):
         """Stop if the checkpoint names an action scale that the code of --model-dir does not know: it would turn every chunk
@@ -142,7 +161,7 @@ class SuitePolicy:
         if not self.base.latent or tr.get("latent_stats") != "per_source" or robot == "widowx":
             return None
         import video_encoder as VE
-        store = self.norms[robot][0].stats_file.parent
+        store = self.norms[robot][0].stats_file.parent         # of a new SO-100: so100_v3's, if it is there
         st = VE.read_stats(store / VE.STATS_FILE)
         if st is None:
             raise SystemExit(f"no {store / VE.STATS_FILE}: the run scaled this robot's latents with it")
@@ -280,6 +299,11 @@ def main():
     ap.add_argument("--stats", default=None, help="Bridge's stats.json (default: under --data-root)")
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--robots", nargs="*", default=None)
+    ap.add_argument("--so100-arm", default=None, choices=["degrees", "percent", "old"],
+                    help="serve so100 and so101 too: an arm the run never saw, without statistics; how it counts its joints (LeRobot's "
+                         "present calibration in degrees or in percent of the range, or the one before June 2025)")
+    ap.add_argument("--allow-mismatch", action="store_true",
+                    help="serve an SO-100 although OPI_V2_SO100_RELATIVE or _SCALE here, or the verdict on its joints, is not the run's (a warning)")
     ap.add_argument("--tags", default="split", choices=["plain", "split"],
                     help="the run's OPI_V2_TAGS; refused if the checkpoint says it was trained with the other")
     ap.add_argument("--quality", type=float, default=0.0,

@@ -41,6 +41,12 @@ def robots() -> dict:
     return json.loads((HERE / "robots.json").read_text())
 
 
+def new_so100(units: str) -> dict:
+    """The robots so100 and so101 for an arm that no store has (suite_server.py --so100-arm). units: how it counts its joints. The store
+    is only read for the statistics of its picture latents, by a checkpoint that takes them per source."""
+    return {n: dict(tag=n, split_tag=n, store="so100_v3", so100_arm=units, dim=7, act_steps=4, hz=5.0, resize="bicubic") for n in ("so100", "so101")}
+
+
 def normalise_instruction(text: str) -> str:
     """The stage-0 rule (common.normalise_instruction): one line, lower case, no final full stop."""
     return re.sub(r"\s+", " ", str(text)).strip().lower().rstrip(".").strip()
