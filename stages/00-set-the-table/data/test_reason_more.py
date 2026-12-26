@@ -293,25 +293,24 @@ def test_a_shut_gripper_does_not_let_go():
 
 
 def test_open_jaws_have_let_go():
-    """Once the jaws have been open for 0.8 s the cleaner says "move clear", not "let go and move clear"; not where a text says that they
+    """Where the frame shows open jaws the cleaner says "move clear", not "let go and move clear"; not where a text says that they
     hold something, or the motion opens them now, and never for Bridge, whose gripper field is a point (run v1's records)."""
-    from reason_ends import act, clean_ends, open_long
+    from reason_ends import act, clean_ends, has_let_go
     up, step = "The gripper is still. Goal: stop. Move up.", "put the peg in the box"
     say = lambda think=None, motion=up, grip="open", gone=True: act(motion, step, ["peg", "box"], think, grip, gone)
     assert say() == say("The gripper is empty.") == "move clear of the peg" and say(gone=False) == "let go and move clear of the peg"
     assert say("The peg is held in the gripper.") == say(motion="The gripper holds the peg. Goal: stop. Move up.") == "let go and move clear of the peg"
     assert say(motion="The gripper is still. Goal: stop. Open gripper, then move up.") == "let go and move clear of the peg"
-    jaws = lambda words, rate=5.0, every=4: open_long([dict(frame=every * k, gripper=g, rate=rate) for k, g in enumerate(words)])
-    assert jaws(["open", "open", "closed", "opening (commanded to open)", "open", "open", "open"]) == [False, True, False, False, False, True, True]
-    assert jaws(["open"] * 3, every=2) == [False, False, True] and jaws(["open"] * 3, rate=3.0, every=2) == [False, False, True] and not any(jaws(["open"] * 3, rate=None))
-    assert jaws(["left: open | right: open"] * 2)[1] and not any(jaws(["left: open | right: closed"] * 3)) and not any(jaws([[412, 388], None, [1, 2]]))
+    jaws = lambda grip, rate=5.0: has_let_go(dict(gripper=grip, rate=rate))
+    assert jaws("open") and jaws("left: open | right: open") and not jaws("open", None)
+    assert not any(map(jaws, ("closed", "opening (commanded to open)", "partly open (it may be around something)", "left: open | right: closed", [412, 388], None)))
 
     def episode(grip, **more):
         rows = [dict(r, gripper=grip(r["frame"]), **more) for r in ended_early()]
         return [dict(r, motion="The gripper is above the bowl. Goal: hold position. Move backward.") if 16 <= r["frame"] < 32 else r for r in rows]
     new = {r["frame"]: r for r in clean_ends(episode(lambda f: "open" if f >= 16 else "closed", rate=5.0))}
     let, clear = "Let go and move clear of the block.", "Move clear of the block."
-    assert let in new[16]["think"] and let not in new[24]["think"] and clear in new[24]["think"] and f"Goal: {clear[0].lower()}{clear[1:]}" in new[20]["motion"]
+    assert all(let not in new[f]["think"] and clear in new[f]["think"] for f in (16, 24)) and f"Goal: {clear[0].lower()}{clear[1:]}" in new[20]["motion"]
     assert clean_ends(list(new.values())) == list(new.values())
     # a step that only picks up: "open" in the think does not turn the motion's "keep hold" into "let go" (so100_v3, 4394@24)
     pick = [dict(r, memory_out=(r["memory_out"] or "").replace("[x] pick up the block\n", "").replace("put the block in the bowl", "pick up the block") or None,
@@ -322,6 +321,25 @@ def test_open_jaws_have_let_go():
     for grip in (lambda f: [500, 400], lambda f: None):
         a, b = clean_ends(episode(grip)), clean_ends(episode(grip, rate=5.0))
         assert [{k: v for k, v in r.items() if k != "rate"} for r in b] == a and let in a[4]["think"] and let in a[6]["think"]
+
+
+def test_no_open_work_on_a_placed_object():
+    """An early "task complete" becomes "still working on this step" only while the object is not in its place (yam_molmoact 931@200)."""
+    from reason_ends import clean_ends, in_place
+    say = lambda state, sub=None, step="put the red packet in the container": in_place(step, sub, f"<memory>\nX.\n<plan>\n[ ] {step}\n</plan>\nred packet: {state}\ndrawer: {state}\n</memory>")
+    assert say("in container") and say("resting inside the container") and say("on the table", "move clear of the container") and say("closed", step="close the drawer")
+    assert not any(map(say, ("on the table", "held above the container", "held in the container", "between the open fingers"))) and not say("half closed", step="close the drawer")
+    assert not say("open", step="close the drawer") and not say("on the table", "pick up the red packet")
+    from reason_ends import _LEAVE
+    assert all(map(_LEAVE.search, ("return", "return to the start", "return the arm to its rest", "return the robot arm"))) and not any(map(_LEAVE.search, ("return the cup to the shelf", "return the red cup")))
+    mem = lambda state: f"<memory>\nTask complete, waiting.\n<plan>\n[ ] put the red packet in the container\n</plan>\nred packet: {state}\n</memory>"
+    row = lambda f, state, sub, **kw: dict(episode_index=0, frame=f, is_task=True, task_done_at_end=True, chain_id="x", chain_len=1, position=0, think="It rests.", subtask=sub, memory_in="<memory>\n</memory>",
+                                           memory_out=mem(state), motion="It rests. Goal: wait. Hold still.", latest_subtask=sub, instruction="pack", **kw)
+    event = lambda state, sub, **kw: clean_ends([row(0, state, sub, **kw), row(8, state, "done", **kw)])[0]["memory_out"].split("\n")[1]
+    grip = dict(gripper="left: open | right: open", rate=5.0)
+    assert event("in container", "move clear of the container", **grip) == "Hold position."
+    assert event("on the table", "reach for the red packet", **grip) == "Still working on this step: put the red packet in the container."
+    assert event("in container", "move clear of the container", gripper=[1, 2]).startswith("Still working")          # run v1's records stay
 
 
 def chain_rows():

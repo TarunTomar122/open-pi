@@ -10,7 +10,7 @@ of a successful episode may say so. On every other step (`clean_ends`, which bot
 - once the task was first called done, "think", the memory's event and the motion's goal say what the arm still does: "let go and move
   clear of the <object>" when the row's motion moves it ("keep hold of the <object>" where the step is only to pick it up; where
   the gripper is shut and stays shut, "keep hold of the <object>" if it still holds it, else "move clear of the <object>", as also where the jaws
-  have been open for LET_GO_S: they let go before), "hold position" only when it is still;
+  are open in the frame: they have let go), "hold position" only when it is still;
 - a sentence, or part of one, that says the task, the plan or every step is done is taken out of "think" and of the memory's event,
   and so is any other "done" from the step on that first called the task done; a text with nothing left names the open step;
 - "stop" becomes "hold still": the arm may rest for a moment, and nothing says that it is over.
@@ -179,28 +179,22 @@ def thing(step: str, names=()) -> str:
     return min(got)[2] if got else "object"
 
 
-LET_GO_S = 0.8           # jaws open for this long have let go already (reason_sensors.LATE_S)
-
-
 def wide(gripper) -> bool:
     """The gripper field of a v2 row says that the jaws, of both arms if there are two, are open."""
     return isinstance(gripper, str) and all(g == "open" for g in re.sub(r"\b(?:left|right): ", "", gripper).split(" | "))
 
 
-def open_long(rows: list[dict]) -> list[bool]:
-    """For each row of one episode, in order: have the jaws been open for LET_GO_S? Counted from the first keyframe that shows them open, so
-    never too early. False without the gripper's words and the rate (Bridge: run v1's labels)."""
-    out, since = [], None
-    for r in rows:
-        since = (r["frame"] if since is None else since) if wide(r.get("gripper")) and r.get("rate") else None
-        out.append(since is not None and (r["frame"] - since) / r["rate"] >= LET_GO_S - 1e-6)
-    return out
+def has_let_go(r: dict) -> bool:
+    """The jaws are open in this row's frame, so nothing is left to let go of (until 26 December this waited for 0.8 s of open jaws, counted
+    from a keyframe that can come 0.8 s after they opened: DROID 23273@56, Fractal 30695@32). False without the gripper's words and the rate
+    (Bridge: run v1's labels)."""
+    return wide(r.get("gripper")) and bool(r.get("rate"))
 
 
 def act(motion: str | None, step: str, names=(), think: str | None = None, gripper=None, gone: bool = False) -> str:
     """What the arm does on a step after the task was called done and before the episode's end. gripper: the row's gripper field; jaws that
-    are shut, and that the motion does not open, have nothing to let go of: they hold it still, or are clear of it. gone: the jaws have been
-    open for a while (open_long), so they let go before, unless a text says that they hold something (SO-100 jaws count as open from 15%
+    are shut, and that the motion does not open, have nothing to let go of: they hold it still, or are clear of it. gone: the jaws are
+    open (has_let_go), so they let go before, unless a text says that they hold something (SO-100 jaws count as open from 15%
     on, also around a wide object) or the motion opens them now."""
     if not moves(motion):
         return "hold position"
@@ -230,8 +224,31 @@ def _event(memory: str) -> tuple[str, str, str]:
     return (head, rest[:k].strip("\n"), rest[k:]) if memory.startswith(head) and k >= 0 else (memory, "", "")
 
 
-def clean_memory(memory: str | None, own: int, late: bool, now: str = "hold position") -> str | None:
-    """now: what the arm does (act), for an event that only said the task is over."""
+_LEAVE = re.compile(r"^\W*(?:let\s+go|release|move\s+(?:the\s+|both\s+|\w+\s+)?(?:(?:gripper|grippers|arm|arms)\s+)?(?:clear|away|back)|retreat|retract|withdraw|back\s+away|return(?=\s*[.;,]|\s*$|\s+(?:to|home|up|back)\b|\s+(?:the\s+|both\s+)?(?:\w+\s+)?(?:gripper|arm|hand)s?\b)|hold\s+(?:still|position)|stay|wait|"
+                    r"(?:check|confirm|verify)\b.*\b(?:stays?|rests?|stable|placement))\b", re.I)
+_WHERE = re.compile(r".*\b(?:in|into|inside|on|onto|to|near|under|behind|beside|over|with|at)\s+(?:the\s+)?([a-z][a-z' -]*)$", re.I)
+
+
+def in_place(step: str, subtask: str | None, memory: str | None) -> bool:
+    """Is the work of a plan step over but for leaving? The subtask only lets go or moves away, or the memory has the step's object where the step
+    wants it ("red packet: in container"; "drawer: closed")."""
+    if _LEAVE.search(subtask or ""):
+        return True
+    states = dict(x.split(": ", 1) for x in (memory or "").partition("</plan>")[2].split("\n") if ": " in x)
+    name = thing(step, states).lower()
+    state = next((s for n, s in states.items() if n.lower() == name or name.endswith(" " + n.lower()) or n.lower().endswith(" " + name)), "").lower()
+    if not state or re.search(r"\b(?:held|not|partly|half|almost|above|toward|towards|between)\b", state):
+        return False
+    verb = re.match(r"\W*(open|close|shut)\b", step, re.I)
+    if verb:
+        return re.search(r"\bopen(?:ed)?\b" if verb[1].lower() == "open" else r"\b(?:closed|shut)\b", state) is not None
+    to = _WHERE.match(step.rstrip(" ."))
+    return bool(to) and re.search(rf"\b(?:in|inside|on|near|under|behind|beside|next\s+to|at|over|with)\b.*\b{re.escape(to[1].split()[-1].lower())}\b", state) is not None
+
+
+def clean_memory(memory: str | None, own: int, late: bool, now: str = "hold position", there: bool = False) -> str | None:
+    """now: what the arm does (act), for an event that only said the task is over. there: the object is in its place already (in_place), so
+    the step is not called open work."""
     if not memory:
         return memory
     head, event, rest = _event(memory)
@@ -251,7 +268,7 @@ def clean_memory(memory: str | None, own: int, late: bool, now: str = "hold posi
     if claims(event, late):
         event = cut(event, late)
         if not event or claims(event, late):
-            event = _say(now) if late else f"Still working on this step: {steps[own]}." if own < len(steps) else ""
+            event = _say(now) if late or there else f"Still working on this step: {steps[own]}." if own < len(steps) else ""
     return head + (still(event) + "\n" if event else "") + plan + end + "\n".join(lines)
 
 
@@ -319,12 +336,11 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
         own = min(int(rows[tasks[0]].get("position") or 0), len(steps) - 1) if many else len(steps) - 1
         step = steps[own].lower().rstrip(".") if steps else (rows[tasks[0]].get("instruction") or "the task").lower().rstrip(".")
         chain, late, changed, names = rows[idx[0]].get("chain_id"), False, False, []
-        gone = dict(zip(idx, open_long([rows[i] for i in idx])))
         prev = after.get(chain)             # (the memory the episode before ended with, the same after cleaning)
         for i in idx:
             r = rows[i]
             new = dict(r)
-            clear = gone[i] and not in_grip(r["gripper"], step, names, r.get("think"))
+            clear = has_let_go(r) and not in_grip(r["gripper"], step, names, r.get("think"))
             if r["is_task"] and prev and r.get("memory_in") == prev[0]:
                 new["memory_in"] = prev[1]
             if int(r["frame"]) < last:
@@ -338,7 +354,8 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
                     latest = new["subtask"]
                     names = _names(r.get("memory_out"))
                     now = act(r.get("motion"), step, names, r.get("think"), r.get("gripper"), clear)
-                    new["memory_out"] = clean_memory(r.get("memory_out"), max(own, 0), late, now)
+                    there = isinstance(r.get("gripper"), str) and in_place(step, sub if sub != step else None, r.get("memory_out"))       # not for run v1's Bridge
+                    new["memory_out"] = clean_memory(r.get("memory_out"), max(own, 0), late, now, there)
                     new["think"] = clean_think(r.get("think"), latest, late, now)
                 elif r.get("latest_subtask"):
                     latest = latest if any(int(rows[t]["frame"]) < int(r["frame"]) for t in tasks) else r["latest_subtask"]
@@ -624,7 +641,7 @@ def drop_steps(rows: list[dict], drops: dict[int, dict[int, dict]], count: colle
     its task row and the motion rows up to the next task row, which read its memory and subtask. The task row after it reads the memory
     that the dropped one read, so no text of a dropped step is left. The row before gets `until`, the frame where the gap begins: from there
     to the next row the samples have no reasoning (v2_frames.ReasonView), and their plain draws stay.
-    A step goes only while its think still has the sentence `says`: labels made anew keep theirs. A cleaned table has no rows of the
+    A step goes only while one of its own texts still has the sentence `says`: labels made anew keep theirs. A cleaned table has no rows of the
     steps, and the list beside it has no `says`: there only `until` is set."""
     count, out, gone, by = collections.Counter() if count is None else count, list(rows), set(), collections.defaultdict(list)
     for i, r in enumerate(rows):
@@ -644,7 +661,7 @@ def drop_steps(rows: list[dict], drops: dict[int, dict[int, dict]], count: colle
                 if before is not None:
                     out[before] = dict(out[before], until=min(g, out[before].get("until", g)))
             if r["is_task"]:
-                was, off = off, f in want and ("says" not in want[f] or want[f]["says"] in (r.get("think") or ""))
+                was, off = off, f in want and ("says" not in want[f] or any(want[f]["says"] in (r.get(k) or "") for k in ("think", "subtask", "memory_out", "motion")))
                 count["listed steps with other labels now, kept"] += f in want and not off
                 count["steps without reasoning"] += off
                 if off:

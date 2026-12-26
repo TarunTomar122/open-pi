@@ -1,4 +1,4 @@
-"""Do the reasoning labels say what the sensors say? A check of the one-arm sources; it only reads.
+"""Do the reasoning labels say what the sensors say? It only reads.
 
 A label comes from pictures, and a shut gripper in a picture can look full or empty. The packed state settles it on most robots: jaws that
 stand still wider than their command are stopped by something. For every labelled keyframe this works out what the jaws do and how far the arm
@@ -10,16 +10,22 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
   empty, jaws hold     the gripper is empty, and the jaws are stopped on something
   shut, said open      the gripper is open, and it is shut
   open, said shut      the gripper is closed, and it is open
-  lifted too early     the object is lifted or carried, and the arm has not moved since the jaws shut on it
+  lifted too early     the object is lifted or carried, and the arm has not moved since the jaws shut on it; or it is lifted, and the gripper has
+                       not risen RISE since they were told to close (end-effector robots, also while the jaws still close, and where shut
+                       jaws do not say whether they hold something)
+  released, not opened (two arms) let go already, and the jaws that hold something have not opened since the step before
+  not plain words      Chinese characters, or words of the request ("the hint says ...")
   let go too late      let go now, and the jaws let go a while ago (in the thinks; counted apart where the words are the cleaner's own)
 
   python reason_sensors.py [--root <root>] --sources so100_v1,droid [--out flags.json] [--drops]
 
---drops writes dropped_steps.json beside each label file: the task steps with a think of the four serious kinds (serious()). Run v2's loader and
-reason_more.py export then leave their reasoning out (reason_ends.drop_steps); the label files stay as they are, and run v1 never reads the list.
+--drops writes dropped_steps.json beside each label file: the task steps with a text of a serious kind (serious()), and every step of an episode
+where the sensors contradict MANY steps or a share of MOST of them. Run v2's loader and reason_more.py export then leave their reasoning out
+(reason_ends.drop_steps); the label files stay as they are, and run v1 never reads the list.
 
 Rows near a change of the jaws are left out (sure()), and so is what the sensors cannot tell: FMB's and Fractal's jaws read as open or shut
-only, so nothing is said there about shut jaws that may hold something. A wrong object or a wrong place is not seen.
+only, so nothing is said there about shut jaws that may hold something. SO-100 jaws may stop on a thick object while their command still counts as
+open: stopped() finds that. The YAM arms are checked one by one, by the words that name the arm. A wrong object or a wrong place is not seen.
 """
 from __future__ import annotations
 
@@ -33,8 +39,12 @@ import numpy as np
 
 EMPTY, GAP, STEADY = 0.07, 0.05, 0.03          # jaw opening, 0 shut and 1 the widest: as good as shut; wider than the command; standing still
 THICK, WIDEST = 0.12, 0.9                      # a thing this wide cannot sit in shut jaws; jaws this wide have not shut at all
+OFF = 0.15                                     # no arm's free jaws stand wider than their command by more than this
 AT, NEAR = dict(joint=12.0, eef=0.015), dict(joint=30.0, eef=0.05)       # how far the arm is from a spot: degrees of the joint that differs most, metres
 LATE_S = 0.8                                   # let go this long ago is over
+RISE = 0.02                                    # metres: a gripper that rose less than this since it closed has lifted nothing
+ALARM = 0.3                                    # a list that drops more of a source's episodes than this is not written unasked
+MANY, MOST = 2, 0.25                           # an episode with this many contradicted steps, or this share of them, gives no reasoning at all
 ONLY_OPEN_OR_SHUT = ("google_fractal", "franka_fmb")
 
 _G = r"\{?(?:gripper|fingers|jaws)\}?"
@@ -46,10 +56,18 @@ _BARE = re.compile(rf"{_G}[^.;,]*?\b(?:is|are|remains?|stays?|and)\s+(?:(?:now|s
 _OPEN = re.compile(rf"\b(?:the|an|its|with|now)\s+(?:\w+\s+)?open\s+{_G}|{_G}\s+(?:(?:is|are|remains?|stays?|now|still|fully|wide)\s+)+open\b", re.I)
 _CLOSED = re.compile(rf"\b(?:closed|shut)\s+{_G}|{_G}\s+(?:(?:is|are|remains?|stays?|now|still|fully)\s+)+(?:closed|shut)\b", re.I)
 _LIFTED = re.compile(r"\b(?:lifted|raised|picked up|carried)\b|\boff the (?:\w+ )?(?:table|desk|counter|mat|surface|floor)\b|\b(?:carries|carrying|lifts|lifting)\b", re.I)
+_RAISED = re.compile(r"\b(?:lifted|raised|picked up)\b|\boff the (?:\w+ )?(?:table|desk|counter|mat|surface|floor)\b", re.I)
 _NOT_YET = re.compile(r"\b(?:not|never|yet|nothing|no longer|still on|lift (?:it|the)|to lift|ready|begin\w*|start\w*|keep|continue)\b|n't", re.I)
 _RELEASE = re.compile(rf"^\W*(?:now\s+)?(?:release|let\s+go|drop\s+(?:it|the)|open\s+the\s+{_G})\b(?!\s+(?:is|was|done|succe\w+|confirm\w+|complete\w*|worked))", re.I)
 _CLEANERS = re.compile(r"^\W*let go and move clear of\b", re.I)          # reason_ends.act's words, not the labeller's
-_STAYS = re.compile(r"\bhold(?:s|ing)\b[^.;]*\b(?:door|drawer|lid|cabinet)\b|\bheld\s+(?:\w+\s+)?(?:still|open|clear|position|steady|stationary|above|near|over|at)\b|\bhold(?:s|ing)?\s+(?:above|near|over|at|here|clear|it\s+open)\b", re.I)
+_STAYS = re.compile(r"\bholds?\s+(?:its|the|this)\s+(?:\w+\s+){0,2}(?:position|pose)\b|\bhold(?:s|ing)\b[^.;]*\b(?:door|drawer|lid|cabinet)\b|\bheld\s+(?:\w+\s+)?(?:still|open|clear|position|steady|stationary|above|near|over|at)\b|\bhold(?:s|ing)?\s+(?:above|near|over|at|here|clear|it\s+open)\b|"
+                    # held, but not by the gripper: "held by a person", "held inside the drawer"; or it is the arm that is held still
+                    r"\bheld\s+(?:by|in|inside)\s+(?!(?:[\w-]+\s+){0,3}\{?(?:left |right )?(?:gripper|fingers|jaws|arm|hand|robot|air)\b)|\bgrasped\s+and\s+(?:placed|released|dropped)\b|\b(?:pose|position)\s+held\b|\bh(?:olds?|olding|eld)\s+(?:the\s+|its\s+)?(?:gripper|arm)\b", re.I)
+
+
+# "The open gripper is raised above the bowl.": the gripper went up, not an object
+_ITSELF = re.compile(r"\b(?:gripper|arm|hand|fingers|jaws)\}?\s+(?:(?:now|still|then|already|slightly)\s+)*(?:is|are|remains?|stays?)\s+(?:(?:now|still|then|already|slightly|open|closed|empty|and|fully|well)\s+)*"
+                     r"(?:raised|lifted)\b(?:\s+(?:\w+\s+){0,2}off\s+the\s+(?:\w+\s+)?(?:table|desk|counter|mat|surface|floor)\b)?|\b(?:raised|lifted)\s+\{?(?:gripper|arm|hand|surface|platform|shelf|edge)\b", re.I)
 
 
 def sentences(text: str | None) -> list[str]:
@@ -60,10 +78,38 @@ def far(a, b, kind: str) -> float:
     return float(np.abs(a[:4] - b[:4]).max()) if kind == "joint" else float(np.linalg.norm(a[:3] - b[:3]))
 
 
-def stretches(S: np.ndarray, o: np.ndarray, cmd: np.ndarray, kind: str, widths: bool) -> list[dict]:
-    """The stretches of rows with the command shut: a, z (the first open row, or the length), held (True: stopped on something; False: shut on
+def calm(o: np.ndarray) -> np.ndarray:
+    """The rows in which the jaws stand still: as wide as in the row before or after."""
+    d = np.abs(np.diff(o)) < STEADY
+    return np.r_[False, d] | np.r_[d, False] if len(o) > 1 else np.zeros(len(o), bool)
+
+
+def offsets(o: np.ndarray, near: np.ndarray, told_open: np.ndarray) -> tuple[float, float, bool]:
+    """How far free jaws stand wider than their command (some SO-100 arms are off by a constant): (told open, told shut, is that known).
+    Learned where nothing can be held yet: from the open jaws that stand still before the first closing. Later rows do not count, since a thick
+    object held there looks the same. Too few such rows, or more than OFF: not known, and nothing is taken off. Told shut, the jaws are off by
+    no more than that, nor by more than they are at their best when shut."""
+    still, falls = calm(o) & calm(near), (np.maximum.accumulate(o) - o >= GAP) | (np.maximum.accumulate(near) - near >= GAP)
+    first = int(np.argmax(falls)) if falls.any() else len(o)
+    before = (o - near)[:first][(still & told_open)[:first]]
+    if len(before) < 2 or (free := max(0.0, float(np.percentile(before, 25)))) > OFF:
+        return 0.0, 0.0, False
+    shut = (o - near)[calm(o) & ~told_open]
+    return free, float(np.clip(shut.min(), 0.0, free)) if len(shut) else free, True
+
+
+def stopped(o: np.ndarray, near: np.ndarray, more: float = 0.0) -> np.ndarray:
+    """The rows where something between the jaws stops them. For SO-100: its operators close on a thick object with a command that still counts
+    as open. The jaws closed to there, stand still for two rows or more, and stay GAP wider than the command (and `more`, where the arm's
+    offset is not known). o: without the offset; near: the command in the opening's units."""
+    on = calm(o) & (o - near >= GAP + more) & (o >= EMPTY) & (np.maximum.accumulate(o) - o >= GAP)
+    return on & (np.r_[False, on[:-1]] | np.r_[on[1:], False])
+
+
+def stretches(S: np.ndarray, o: np.ndarray, cmd: np.ndarray, kind: str, widths: bool, on_thing: np.ndarray | None = None) -> list[dict]:
+    """The stretches of rows with the command shut (or, with on_thing, the jaws stopped on something: stopped()): a, z (the first open row, or the length), held (True: stopped on something; False: shut on
     nothing for certain; None: cannot tell), settle (the first row the jaws stand still in)."""
-    shut, n, out, r = cmd < 0.5, len(o), [], 0
+    shut, n, out, r = cmd < 0.5 if on_thing is None else (cmd < 0.5) | on_thing, len(o), [], 0
     while r < n:
         if not shut[r]:
             r += 1
@@ -89,9 +135,10 @@ def stretches(S: np.ndarray, o: np.ndarray, cmd: np.ndarray, kind: str, widths: 
     return out
 
 
-def sure(cs: list[dict], o: np.ndarray, cmd: np.ndarray, r: int, wide: float = 2 * EMPTY) -> str | None:
+def sure(cs: list[dict], o: np.ndarray, cmd: np.ndarray, r: int, wide: float = 2 * EMPTY, beside: bool = True) -> str | None:
     """What the jaws do at row r and at the rows beside it: "open", "held", "empty", "shut" (perhaps on something thin), or None near a change.
-    wide: the opening from which open jaws have let go. cmd: in the opening's units; "open" jaws that stay wider than it sit on something wide."""
+    wide: the opening from which open jaws have let go. cmd: in the opening's units; "open" jaws that stay wider than it sit on something wide.
+    beside False: by row r alone."""
     n = len(o)
 
     def one(i):
@@ -101,15 +148,114 @@ def sure(cs: list[dict], o: np.ndarray, cmd: np.ndarray, r: int, wide: float = 2
         if i < c["settle"]:
             return None
         return "held" if c["held"] and o[i] >= EMPTY else "empty" if c["held"] is False and o[i] < EMPTY else "shut" if o[i] < EMPTY else None
-    got = {one(i) for i in (r - 1, r, r + 1) if 0 <= i < n}
-    return got.pop() if len(got) == 1 else None
+    got = {one(i) for i in ((r - 1, r, r + 1) if beside else (r,)) if 0 <= i < n}
+    return got.pop() if len(got) == 1 else "shut" if got == {"held", "shut"} else None        # on something thin, at the edge of what counts
 
 
-def against(text: str | None, jaws: str, moved: float | None, open_s: float | None, kind: str, held_claims) -> list[tuple[str, str]]:
+class Jaws:
+    """One gripper over an episode: at(r) is what it does at row r (sure()), cs its shut stretches. o: its opening, cmd: the command in force (0.5:
+    where it counts as open), wide: what turns the opening's units into the command's. c: the opening without the arm's offset (offsets())."""
+
+    def __init__(self, V, S, o, cmd, wide: float, embodiment: str):
+        self.kind = V.profile_for(embodiment)["moves"]
+        self.o = self.c = o
+        self.near, self.on, told_open, more = cmd / wide, None, cmd >= 0.5, 0.0
+        self.known = bool(o.min() >= -0.5 and o.max() <= 2)
+        self.fixed = False
+        self.wide = 2 * EMPTY if self.kind == "joint" else V.OPEN_JAWS                # SO-100 arms open only as far as the task needs
+        if self.kind == "joint" and self.known:
+            free, shut, sure_of_it = offsets(o, self.near, told_open)
+            more = 0.0 if sure_of_it else OFF
+            self.c = o - np.where(told_open, free, shut)
+            self.on = stopped(self.c, self.near, more)
+            self.fixed = bool(np.ptp(o) < GAP and o.min() >= self.wide)              # never moved: a tool may be fixed in them
+        # the command's 0.5 is where the gripper counts as open; the gap is taken in the opening's own units
+        shut = ~told_open if self.on is None else ~told_open | self.on
+        self.cs = stretches(S, self.c, np.where(shut, self.near + more, cmd), self.kind, embodiment not in ONLY_OPEN_OR_SHUT, self.on)
+
+    def at(self, r: int, beside: bool = True) -> str | None:
+        return None if self.fixed or not self.known else sure(self.cs, self.c, self.near, r, self.wide, beside)
+
+    def now(self, r: int) -> dict | None:
+        return next((c for c in self.cs if c["a"] <= r < c["z"]), None)
+
+    def gaps(self) -> tuple[int, int]:
+        """(the rows where the jaws stand still well inside their command, those where they stand well outside it), without the rows at either
+        end of their travel, where a command past the end stops them too."""
+        x, still = self.o - self.near, calm(self.o)
+        return int((still & (x <= -0.1) & (self.o < self.o.max() - 0.1)).sum()), int((still & (x >= 0.1) & (self.o > self.o.min() + 0.1)).sum())
+
+
+# Sets that upside_down() names, but whose frames show jaws read the right way (one episode each, 26 December): these arms stay short of a command to open
+SEEN = frozenset(("so100_v1/356c/so100_nut_sort_1", "so100_v1/pierfabre/pig2", "so100_v1/pierfabre/sheep", "so100_v1/pierfabre/cow2", "so100_v1/koenvanwijk/orange50-1",
+                  "so100_v2/zaringleb/so100_cube_2", "so100_v2/zaringleb/so100_cube_4_binary", "so100_v2/bnarin/so100_tic_tac_toe_we_do_it_live",
+                  "so100_v3/dongseon/so100_062802", "so100_v3/kyomangold/so100_ttt_A2", "so100_v1/pierfabre/pig3", "so100_v2/bnarin/so100_tic_tac_toe_move_2_1",
+                  "so100_v3/dongseon/so100_062801", "so100_v3/vicwu666/so100_test2"))
+
+
+def upside_down(key: str, narrow: int, wider: int, rows: int) -> bool:
+    """Do the jaws of a set keep stopping narrower than their command? An object can only stop them wider, so the set's numbers may be read with
+    shut and open the wrong way round (sources.GRIPPER_LOW_OPEN_OWNERS). Only a reason to look at its frames."""
+    return key not in SEEN and narrow > 2 * wider and narrow > 0.1 * rows
+
+
+def risen(S: np.ndarray, c: dict | None, r: int) -> float | None:
+    """How far an end-effector robot's gripper rose, from row r back to when it was told to close (of the stretch c): the most above the lowest
+    height before it, since it often still goes down as the jaws close. None where that is not known."""
+    if c is None or c["a"] == 0 or r < c["a"]:
+        return None
+    z = S[c["a"]:r + 1, 2]
+    return float((z - np.minimum.accumulate(z)).max())
+
+
+class ArmJaws:
+    """One YAM gripper over an episode. Its operators set the jaws to any opening, so reason_v2.aperture_text reads them: "open", "held" (stopped
+    wider than the command), "shut", or None in between and near a change."""
+
+    def __init__(self, V, S, A):
+        self.o, self.rows = S[:, 6], []
+        for r in range(len(S)):
+            t = V.aperture_text(S, A, r)
+            self.rows.append("open" if t == "open" else "held" if V.PART_WAY in t else "shut" if t == "closed" else None)
+
+    def at(self, r: int) -> str | None:
+        got = {self.rows[i] for i in (r - 1, r, r + 1) if 0 <= i < len(self.rows)}
+        return got.pop() if len(got) == 1 else None
+
+    def opened(self, a: int, b: int) -> bool:
+        """Did the jaws open by a tenth or more anywhere in the rows a ... b?"""
+        x = self.o[max(a, 0):b + 1]
+        return bool(len(x) > 1 and (x - np.minimum.accumulate(x)).max() >= 0.1)
+
+
+_LET_GO = re.compile(r"\b(?:released|dropped|let go|has let go|lets go|placed|no longer holds)\b", re.I)
+_WISH = re.compile(r"\b(?:being|to|not|never|yet|will|before|until|ready|prepare|about|must|should|next|now|then|once|when|if)\b|n't", re.I)
+
+
+def against_arm(text: str | None, side: str, jaws: str | None, opened: bool, arm_claims) -> list[tuple[str, str]]:
+    """against() for one of two arms: only the sentences that name it. opened: its jaws opened since the task step before."""
+    out, me = [], rf"\{{?{side}\s+(?:gripper|hand|arm|fingers|jaws)\}}?"
+    is_open = re.compile(rf"{me}\s+(?:(?:is|are|remains?|stays?|now|still|fully|wide)\s+)+open\b|\bopen\s+{me}", re.I)
+    let_go = re.compile(rf"{me}\s+(?:(?:has|have|just|already|now)\s+)*(?:released|dropped|let go|lets go)\b|\b(?:released|dropped)\s+(?:by|from)\s+(?:the\s+)?{me}", re.I)
+    for x in sentences(text):
+        if jaws is None or _MAYBE.search(x):
+            continue
+        if jaws == "open" and arm_claims(x, side) and not _STAYS.search(x):
+            out.append(("held, jaws open", x))
+        elif jaws in ("held", "shut") and is_open.search(x) and not re.search(r"\b(?:partly|half|slightly)\b", x, re.I):
+            out.append(("shut, said open", x))
+        elif jaws == "held" and not opened and let_go.search(x) and not _WISH.search(x):
+            out.append(("released, not opened", x))
+    return out
+
+
+def against(text: str | None, jaws: str, moved: float | None, open_s: float | None, kind: str, held_claims, rise: float | None = None) -> list[tuple[str, str]]:
     """[(the kind of contradiction, the sentence)] of one text. moved: how far the arm is from where the jaws shut, on "held" rows.
+    rise: how far the gripper rose since it was told to close (risen()), on rows with shut or "closing" jaws.
     open_s: for how long the jaws have been open (or shut on nothing) since they let go of something, or None."""
     out = []
     for x in sentences(text):
+        up = _ITSELF.sub(" ", x)
         if _MAYBE.search(x):
             hold = bare = said = False
         else:
@@ -122,15 +268,18 @@ def against(text: str | None, jaws: str, moved: float | None, open_s: float | No
             out.append(("shut, said open", x))
         elif said and jaws == "open" and _CLOSED.search(x) and not _OPEN.search(x):
             out.append(("open, said shut", x))
-        elif said and jaws == "held" and moved is not None and moved <= AT[kind] and _LIFTED.search(x) and not _NOT_YET.search(x):
+        elif said and jaws == "held" and moved is not None and moved <= AT[kind] and _LIFTED.search(up) and not _NOT_YET.search(x):
+            out.append(("lifted too early", x))
+        elif said and jaws in ("held", "shut", "closing") and rise is not None and rise < RISE and _RAISED.search(up) and not _NOT_YET.search(x):
             out.append(("lifted too early", x))
         elif jaws in ("open", "empty") and open_s is not None and open_s >= LATE_S and _RELEASE.search(x):
             out.append(("let go too late" + (", cleaner's words" if _CLEANERS.search(x) else ""), x))
     return out
 
 
-def episodes(V, source: str, root, want: dict[int, set], shards):
-    """(episode, rate, state, jaw opening, command in force) of the wanted episodes, from the packed store's numbers (no pictures)."""
+def loaded(V, source: str, root, want, shards, more=()):
+    """(episode, its row of episodes.parquet, rate, state, action, wide, the columns `more` of its rows) of the wanted episodes, from the packed
+    store's numbers (no pictures). The gripper as reason_v2.scaled makes it."""
     import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
@@ -140,76 +289,160 @@ def episodes(V, source: str, root, want: dict[int, set], shards):
     meta = {e["episode"]: e for e in pq.read_table(src / "meta" / "episodes.parquet").to_pylist() if e["episode"] in want}
     scales, wide = V.gripper_scales(src), 0.5 / prof["open_at"] if prof.get("open_at") else 1.0
     for shard in sorted(shards):
-        t = pq.read_table(src / "data" / f"shard-{shard:04d}.parquet", columns=["episode", "row", "state", "action"])
+        t = pq.read_table(src / "data" / f"shard-{shard:04d}.parquet", columns=["episode", "row", "state", "action", *more])
         t = t.filter(pc.is_in(t["episode"], pa.array(sorted(want), t["episode"].type))).sort_by([("episode", "ascending"), ("row", "ascending")])
         ep = t["episode"].to_numpy()
         S, A = (t[k].combine_chunks().flatten().to_numpy().reshape(len(t), -1).astype(np.float64) for k in ("state", "action"))
+        rest = {k: t[k].to_numpy() for k in more}
         for e in np.unique(ep).tolist():
             i, m = np.flatnonzero(ep == e), meta[e]
             key = m.get("stats_key") or source
             s, a = V.scaled(S[i], A[i], prof, scales.get(key), gripper_low_open(key))      # not stats.json's list: it may be an old one
-            yield e, m["fps"] / m["step"], s, s[:, 6] / wide, np.r_[a[0, 6], a[:-1, 6]], wide
+            yield e, m, m["fps"] / m["step"], s, a, wide, {k: x[i] for k, x in rest.items()}
 
 
-def check(V, source: str, root, path: Path, count: collections.Counter) -> list[dict]:
-    """The flags of one source's labels: episode, frame, column, kind, the sentence, what the jaws do."""
+def in_force(a: np.ndarray) -> np.ndarray:
+    """The gripper command in force at each row: the action of the row before."""
+    return np.r_[a[0, 6], a[:-1, 6]]
+
+
+def episodes(V, source: str, root, want: dict[int, set], shards):
+    """(episode, rate, state, jaw opening, command in force, wide) of the wanted episodes of a one-arm source."""
+    for e, _, rate, s, a, wide, _ in loaded(V, source, root, want, shards):
+        yield e, rate, s, s[:, 6] / wide, in_force(a), wide
+
+
+def check(V, source: str, root, path: Path, count: collections.Counter, steps: dict | None = None) -> list[dict]:
+    """The flags of one source's labels: episode, frame, column, kind, the sentence, what the jaws do. steps: gets {episode: {frame of a task step:
+    its think}}, for drop_list."""
+    import pyarrow.parquet as pq
     import reason_ends as ends
     keep = ["episode_index", "frame", "image_shard", "image_offset", "image_size", "is_task", "instruction", "subtask", "think", "memory_out", "motion"]
-    rows, by = ends.load_clean(path, keep), collections.defaultdict(list)
+    rows, by, steps = ends.load_clean(path, keep), collections.defaultdict(list), {} if steps is None else steps
     for r in rows:
         by[r["episode_index"]].append(r)
-    prof = json.load(open(V.store(source, root) / "meta" / "info.json"))["embodiment"]
-    kind, widths, out = V.profile_for(prof)["moves"], prof not in ONLY_OPEN_OR_SHUT, []
-    for e, rate, S, o, cmd, wide in episodes(V, source, root, {k: set() for k in by}, {r["image_shard"] for r in rows}):
-        if o.min() < -0.5 or o.max() > 2:
+        if r["is_task"]:
+            steps.setdefault(r["episode_index"], {})[r["frame"]] = r["think"] or ""
+    robot, out = json.load(open(V.store(source, root) / "meta" / "info.json"))["embodiment"], []
+    two = V.profile_for(robot)["moves"] == "two_arms"
+
+    def flag(r, col, what, x, jaws, opening):
+        count[f"{col}: {what}"] += 1
+        out.append(dict(source=source, episode=r["episode_index"], frame=r["frame"], column=col, kind=what, sentence=x, jaws=jaws, opening=round(float(opening), 3),
+                        task=bool(r["is_task"])))
+
+    def texts(r):
+        """(column, text): the memory gives its event, and each object's state ("red cup: held above the tray")."""
+        if r["is_task"]:
+            yield "think", r["think"]
+            yield "subtask", r["subtask"]
+        yield "motion", r["motion"]
+        if r["is_task"]:
+            event, _, states = (r["memory_out"] or "").removeprefix("<memory>").removesuffix("</memory>").partition("</plan>")
+            yield "memory_out", event.partition("<plan>")[0].strip()
+            for x in states.strip().split("\n"):
+                yield "memory state", x
+
+    def agrees(col, found):
+        """A subtask is an order ("open the left gripper", "turn off the table lamp"): only what it says about a held thing counts."""
+        return [x for x in found if col != "subtask" or x[0].startswith(("held", "empty"))][:1]
+
+    said = {e["episode"]: " ".join(e.get("instructions") or []) for e in pq.read_table(V.store(source, root) / "meta" / "episodes.parquet").to_pylist() if e["episode"] in by}
+    sets = collections.defaultdict(lambda: [0, 0, 0])
+    for r in rows:
+        allowed = f"{r['instruction']} {said.get(r['episode_index'], '')}"           # every phrasing, as the request's check does
+        for col in ("think", "motion", "memory_out", "subtask") if r["is_task"] else ("motion",):
+            if x := V.odd_words(r[col], allowed):
+                flag(r, col, "not plain words", x, "", 0)
+    for e, m, rate, S, A, wide, _ in loaded(V, source, root, by, {r["image_shard"] for r in rows}):
+        rs = sorted((r for r in by[e] if r["frame"] < len(S)), key=lambda r: r["frame"])
+        if two:
+            arms = {side: ArmJaws(V, S[:, k:k + 7], A[:, k:k + 7]) for side, k in zip(V.SIDES, (0, 7))}
+            tasks = [r["frame"] for r in rs if r["is_task"]]
+            for r in rs:
+                f = r["frame"]
+                jaws = {side: arm.at(f) for side, arm in arms.items()}
+                count["rows"] += 1
+                count["steps"] += bool(r["is_task"])
+                count["steps checked"] += bool(r["is_task"]) and any(jaws.values())
+                before = max((x for x in tasks if x < f), default=0)
+                for col, text in texts(r):
+                    for side, arm in arms.items():
+                        for what, x in agrees(col, against_arm(text, side, jaws[side], arm.opened(before - 2, f), V.arm_claims)):
+                            flag(r, col, what, x, f"{side}: {jaws[side]}", arm.o[f])
+                    # "Dropped the marker in the box.", with no arm named: one of them must have opened since the step before
+                    said = next((x for x in sentences(text) if _LET_GO.search(x) and not _WISH.search(x)), None) if col == "memory_out" else None
+                    if said and "held" in jaws.values() and not any(arm.opened(before - 2, f) for arm in arms.values()):
+                        flag(r, col, "released, not opened", said, " | ".join(f"{s}: {j}" for s, j in jaws.items()), 0)
+            continue
+        j = Jaws(V, S, S[:, 6] / wide, in_force(A), wide, robot)
+        kind, o = j.kind, j.o
+        if not j.known:
             count["rows of episodes with unknown jaw units"] += len(by[e])
             continue
-        # the command's 0.5 is where the gripper counts as open; the gap is taken in the opening's own units
-        near = cmd / wide
-        cs = stretches(S, o, np.where(cmd < 0.5, near, cmd), kind, widths)
-        for r in by[e]:
+        if kind == "joint":
+            for k, x in enumerate((*j.gaps(), len(o))):
+                sets[m.get("stats_key") or source][k] += x
+        for r in rs:
             f = r["frame"]
-            if f >= len(o):
-                continue
-            jaws = sure(cs, o, near, f, 2 * EMPTY if kind == "joint" else V.OPEN_JAWS)      # SO-100 arms open only as far as the task needs
+            jaws, now = j.at(f), j.now(f)
+            if jaws is None and kind == "eef" and now and now["a"] and f <= now["settle"] + 1 and o[now["a"] - 1] >= j.wide:
+                jaws = "closing"                             # nothing can be lifted yet, whatever they close on
             count["rows"] += 1
             count["steps"] += bool(r["is_task"])
             count[f"jaws {jaws or 'not sure'}"] += 1
-            # the label prompt said "open (nothing held in this frame)" here
-            count["called open, but stopped on something wide"] += int(kind == "joint" and cmd[f] >= 0.5 and 0 < f < len(o) - 1 and all(
-                o[i] - near[i] >= GAP and abs(o[i] - o[i - 1]) < STEADY for i in (f, f + 1)))
+            # the label prompt said "open (nothing held in this frame)" here until 26 December
+            count["called open, but stopped on something wide"] += bool(j.on is not None and j.on[f] and in_force(A)[f] >= 0.5)
             if jaws is None:
                 continue
             count["steps checked"] += bool(r["is_task"])
-            now = next((c for c in cs if c["a"] <= f < c["z"]), None)
-            gone = [c for c in cs if c["z"] <= f and c["held"] is not False]
+            gone = [c for c in j.cs if c["z"] <= f and c["held"] is not False]
             moved = max(far(S[k], S[now["settle"]], kind) for k in range(now["settle"], f + 1)) if jaws == "held" else None
+            rise = risen(S, now, f) if kind == "eef" else None
             since = (f - gone[-1]["z"]) / rate if gone else None
-            for col in ("think", "motion", "memory_out"):
-                if col != "motion" and not r["is_task"]:
-                    continue
-                text = (r[col] or "").replace("<memory>", "").strip().split("\n")[0] if col == "memory_out" else r[col]
-                for what, x in against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims)[:1]:
-                    count[f"{col}: {what}"] += 1
-                    out.append(dict(source=source, episode=e, frame=f, column=col, kind=what, sentence=x, jaws=jaws, opening=round(float(o[f]), 3),
-                                    task=bool(r["is_task"])))
+            for col, text in texts(r):
+                for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
+                    flag(r, col, what, x, jaws, o[f])
     flagged = {(x["episode"], x["frame"]) for x in out if x["column"] == "think" and not x["kind"].endswith("cleaner's words")}
     count["steps with a flagged think"] = len(flagged)
+    for key, x in sorted(sets.items()):
+        if upside_down(key, *x):
+            count[f"UPSIDE DOWN? look at {key}: rows narrower than the command"] = x[0]
     count["episodes"], count["episodes with a flagged think"] = len(by), len({e for e, _ in flagged})
     return out
 
 
+ODD = "not plain words"
+SERIOUS = ("lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
+
+
 def serious(x: dict) -> bool:
-    """A flag whose step loses its reasoning: a think that says open while the jaws hold something, lifted before the arm rose, held while the
-    jaws are empty, or empty while they hold something."""
-    return x["column"] == "think" and (x["kind"] in ("lifted too early", "held, jaws empty", "empty, jaws hold") or x["kind"] == "shut, said open" and x["jaws"] == "held")
+    """A flag whose step loses its reasoning: a text of a task step (its think, subtask, memory or motion) of the SERIOUS kinds, or of one YAM arm that
+    holds something while its jaws are open; or words that no label may have."""
+    return x["task"] and (x["kind"] == ODD or x["kind"] in SERIOUS or x["kind"] == "held, jaws open" and ": " in x["jaws"])
 
 
-def drop_list(flags: list[dict]) -> dict:
-    """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}."""
-    out = {}
-    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"])):
-        out.setdefault(str(x["episode"]), {})[str(x["frame"])] = {"kind": "open, jaws hold" if x["kind"] == "shut, said open" else x["kind"], "says": x["sentence"]}
+def too_many(listed: dict, steps: dict) -> str | None:
+    """Why a drop list is not to be written without a look at it: more than ALARM of the labelled episodes would go whole."""
+    whole = sum(len(fs) == len(steps[int(e)]) for e, fs in listed.items())
+    return f"{whole} of {len(steps)} episodes would lose all their reasoning" if whole > ALARM * len(steps) else None
+
+
+def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
+    """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}. steps (check's): with them, an episode whose texts go
+    against the sensors on MANY steps or on MOST of them is listed whole."""
+    out, hit = {}, collections.defaultdict(set)
+    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] == ODD)):
+        kind = "open, jaws hold" if x["kind"] == "shut, said open" and x["jaws"].endswith("held") else x["kind"]
+        out.setdefault(str(x["episode"]), {}).setdefault(str(x["frame"]), {"kind": kind, "says": x["sentence"]})
+        if x["kind"] != ODD:
+            hit[x["episode"]].add(x["frame"])
+    for e, frames in hit.items():
+        thinks = (steps or {}).get(e) or {}
+        if len(frames) >= MANY or thinks and len(frames) >= MOST * len(thinks):
+            for f, think in thinks.items():
+                out[str(e)].setdefault(str(f), {"kind": "episode with other wrong steps", "says": think})
+            out[str(e)] = dict(sorted(out[str(e)].items(), key=lambda x: int(x[0])))
     return out
 
 
@@ -222,14 +455,20 @@ def main():
     ap.add_argument("--run", default="off")
     ap.add_argument("--out", type=Path, help="the flags, as JSON")
     ap.add_argument("--drops", action="store_true", help="write dropped_steps.json beside each label file")
+    ap.add_argument("--allow-many", action="store_true", help=f"write the list even where more than {ALARM:.0%} of a source's episodes go whole")
     args = ap.parse_args()
     found = []
     for s in args.sources.split(","):
         count = collections.Counter()
         path = V.out_root(args.root) / s / f"label-{args.run}" / "reasoning.parquet"
-        flags = check(V, s, args.root, path, count)
-        found, listed = found + flags, drop_list(flags)
+        steps = {}
+        flags = check(V, s, args.root, path, count, steps)
+        found, listed = found + flags, drop_list(flags, steps)
         count["steps to drop"] = sum(map(len, listed.values()))
+        count["steps to drop for themselves"] = sum(map(len, drop_list(flags).values()))
+        count["episodes dropped whole"] = sum(len(fs) == len(steps[int(e)]) for e, fs in listed.items())
+        if args.drops and (why := too_many(listed, steps)) and not args.allow_many:
+            raise SystemExit(f"{s}: {why}; nothing written for it. Look at the flags (--out), or add --allow-many")
         if args.drops:
             V.atomic_write_json(path.with_name(ends.DROPPED), listed)
         print(json.dumps({"source": s, **dict(sorted(count.items()))}), flush=True)

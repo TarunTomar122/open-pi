@@ -1,0 +1,264 @@
+"""reason_ask.py and the requests with the sensors' additions, on the tiny store of test_reason_v2.py (no network)."""
+import copy
+import json
+import shutil
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+import reason_ask as Q
+import reason_sensors as R
+import reason_v2 as V
+from test_reason_v2 import args, fake_reply, make_store
+
+
+def words(messages):
+    return "\n".join(c["text"] for c in messages[1]["content"] if c["type"] == "text")
+
+
+def pictures(messages):
+    return sum(c["type"] == "image_url" for c in messages[1]["content"])
+
+
+def with_wrist(store):
+    """A wrist sidecar that is the main view again, for episode 0 alone."""
+    (store / "wrist").mkdir()
+    shutil.copy(store / "frames/shard-0000.tar", store / "wrist/shard-0000.tar")
+    t = pq.read_table(store / "data/shard-0000.parquet").to_pylist()
+    pq.write_table(pa.Table.from_pylist([dict(episode=r["episode"], row=r["row"], wrist_offset=r["jpeg_offset"] if r["episode"] == 0 else -1,
+                                              wrist_size=r["jpeg_size"] if r["episode"] == 0 else 0) for r in t]), store / "wrist/shard-0000.parquet")
+
+
+def test_droid_request(tmp_path):
+    make_store(tmp_path)
+    V.cmd_chains(args(tmp_path))
+    before = (tmp_path / "derived/reason-v2/droid/keyframes.parquet").read_bytes()
+    plain, run = (V.SourceRun(tmp_path, "droid", n, None, ask=a) for n, a in (("p", "plain"), ("s", "sensors")))
+    msg = lambda r, c="droid-0": V.build_messages(c, r.by_chain[c], r.frames, r.system, r.wrist)
+    a, b = words(msg(plain)), words(msg(run))
+    assert "timeline" not in a and "lifted" not in a and pictures(msg(plain)) == pictures(msg(run))
+    # told to close at row 12, seen at 13; the arm rises from row 15 on
+    assert "Gripper timeline (sensors): the jaws begin to close after e1f12, shut from e1f16 to e1f30 (stopped on something, probably holding it)." in b
+    rows = {r["frame"]: r for r in run.by_chain["droid-0"]}
+    assert {f for f, r in rows.items() if r["not_lifted"]} == {16} and f"- arm: {V.NOT_LIFTED}" in b
+    assert (plain.temperature, run.temperature) == (0.7, 0.25) and V.body_for([], 0.25)["temperature"] == 0.25 and V.body_for([])["temperature"] == 0.7
+    assert plain.system == V.system_prompt("franka_droid") and "never that it holds" not in plain.system and "never that it holds" in run.system and "arm_obs" not in run.system
+    assert (tmp_path / "derived/reason-v2/droid/keyframes.parquet").read_bytes() == before
+    # a restart reads the same from the run's folder
+    kept = pq.read_table(run.dir / Q.FILE)
+    again = V.SourceRun(tmp_path, "droid", "s", None)
+    assert words(msg(again)) == b and pq.read_table(run.dir / Q.FILE).equals(kept)
+
+
+def test_so100_request_and_build(tmp_path):
+    """The hint in the request is the hint in the labels; replies to the plain request keep the old one."""
+    with_wrist(make_store(tmp_path, "so100_x", "so100"))
+    V.cmd_chains(args(tmp_path, source="so100_x"))
+    run = V.SourceRun(tmp_path, "so100_x", "s", None)
+    msg = lambda c: V.build_messages(c, run.by_chain[c], run.frames, run.system, run.wrist)
+    n, tasks = len(run.by_chain["so100_x-0"]), sum(r["is_task"] for r in run.by_chain["so100_x-0"])
+    assert pictures(msg("so100_x-0")) == n + tasks and pictures(msg("so100_x-1")) == n and "wrist view" in words(msg("so100_x-0"))
+    assert "timeline" not in words(msg("so100_x-0")) and run.temperature == 0.7
+    old = {r["frame"]: r["gripper"] for r in pq.read_table(tmp_path / "derived/reason-v2/so100_x/keyframes.parquet").to_pylist() if r["episode_index"] == 0}
+    new = {r["frame"]: r["gripper"] for r in run.by_chain["so100_x-0"]}
+    assert old[20] == "closed" and new[20] == "closed" + V.PART_WAY
+    for ask in ({"ask": Q.RULE}, {}):
+        with open(run.dir / "attempts.jsonl", "w") as f:
+            e = run.expects["so100_x-0"]
+            f.write(json.dumps(dict(chain_id="so100_x-0", type="reply", raw="{}", reply=fake_reply(e["task_ids"], e["motion_ids"]), errors=[], seconds=1.0, finish_reason="stop", **ask) | {"try": 0}) + "\n")
+        V.write_replies(run.dir, V.read_jsonl(run.dir / "attempts.jsonl"))
+        if not ask:
+            with pytest.raises(SystemExit, match="new run name"):        # two kinds of request in one run
+                V.SourceRun(tmp_path, "so100_x", "s", None)
+        rows, _ = V.build_rows(tmp_path, "so100_x", "s")
+        assert {r["frame"]: r["gripper"] for r in rows} == (new if ask else old)
+
+
+def test_another_store_is_refused(tmp_path):
+    """The additions belong to the keyframes, the store and the rule they were made with; and SO-100 and YAM need wrist pictures."""
+    d = make_store(tmp_path, "so100_x", "so100")
+    V.cmd_chains(args(tmp_path, source="so100_x"))
+    run = lambda name="s": V.SourceRun(tmp_path, "so100_x", name, None)
+    with pytest.raises(SystemExit, match="no task keyframe has a wrist picture"):
+        run("none")
+    with_wrist(d)
+    r = run()
+    e = r.expects["so100_x-0"]
+    line = dict(chain_id="so100_x-0", type="reply", raw="{}", reply=fake_reply(e["task_ids"], e["motion_ids"]), errors=[], ask=Q.RULE) | {"try": 0}
+    V.write_replies(r.dir, [line])
+    assert run().chains and V.build_rows(tmp_path, "so100_x", "s")[0]
+    V.write_replies(r.dir, [dict(line, ask="sensors-1")])
+    with pytest.raises(SystemExit, match="sensors-1"):
+        V.build_rows(tmp_path, "so100_x", "s")
+    V.write_replies(r.dir, [line])
+    json.dump(dict(gripper_state="none", keys={}), open(d / "meta/stats.json", "w"))
+    for go in (run, lambda: V.build_rows(tmp_path, "so100_x", "s")):
+        with pytest.raises(SystemExit, match="new run name"):
+            go()
+    assert run("s2").chains
+
+
+def yam_store(root, pair):
+    """A YAM store in the robot's units (jaws in metres, 0.01 shut and 0.09 open). The left arm closes on a thing at row 8 and opens at 20, the
+    right one stays open until it shuts on nothing at 24. pair: wrist_left/ (dark) and wrist_right/ (light), or one stitched wrist/."""
+    import io
+    import tarfile
+    from PIL import Image
+    d = make_store(root, "yam_x", "yam_bimanual")
+    t = pq.read_table(d / "data/shard-0000.parquet").to_pylist()
+    for r in t:
+        k = r["row"]
+        left, lcmd = (.4 if 9 <= k < 21 else 1.0), (0.0 if 8 <= k < 20 else 1.0)
+        right, rcmd = (0.0 if k >= 25 else 1.0), (0.0 if k >= 24 else 1.0)
+        S, A = [0.5 * k, 20, 30, 0, 0, 0, left, 0, 20, 30, 0, 0, 0, right], [0.5 * k, 20, 30, 0, 0, 0, lcmd, 0, 20, 30, 0, 0, 0, rcmd]
+        r["state"], r["action"] = ([x if i % 7 < 6 else .01 + .08 * x for i, x in enumerate(M)] for M in (S, A))
+    pq.write_table(pa.Table.from_pylist(t), d / "data/shard-0000.parquet")
+    q = dict(p01=([0.0] * 6 + [.01]) * 2, p99=([1.0] * 6 + [.09]) * 2)
+    json.dump(dict(gripper_state="minmax", gripper_action="minmax", keys={"yam_x": dict(state=q, action=q)}), open(d / "meta/stats.json", "w"))
+    for name, shade in (("wrist_left", 30), ("wrist_right", 220)) if pair else (("wrist", 30),):
+        (d / name).mkdir()
+        rows = []
+        with tarfile.open(d / name / "shard-0000.tar", "w", format=tarfile.USTAR_FORMAT) as tar:
+            for r in t:
+                b = io.BytesIO()
+                im = Image.new("RGB", (256, 256), (shade,) * 3)
+                if name == "wrist":
+                    im.paste((220,) * 3, (128, 0, 256, 256))
+                im.save(b, "JPEG", quality=95, subsampling=0)
+                ti = tarfile.TarInfo(f"{r['episode']}/{r['row']}.jpg")
+                ti.size = len(b.getvalue())
+                tar.addfile(ti, io.BytesIO(b.getvalue()))
+                dead = name == "wrist_right" and r["episode"] == 1
+                rows.append(dict(episode=r["episode"], row=r["row"], wrist_offset=-1 if dead else tar.offset - (ti.size + 511) // 512 * 512, wrist_size=0 if dead else ti.size))
+        pq.write_table(pa.Table.from_pylist(rows), d / name / "shard-0000.parquet")
+    return d
+
+
+@pytest.mark.parametrize("pair", [True, False])
+def test_yam_request(tmp_path, pair, capsys):
+    """Each arm's jaws and wrist view stay with their side, and the jaws are read in the robot's own units."""
+    import base64
+    import collections
+    import io
+    from PIL import Image
+    yam_store(tmp_path, pair)
+    V.cmd_chains(args(tmp_path, source="yam_x"))
+    run = V.SourceRun(tmp_path, "yam_x", "s", None)
+    out = capsys.readouterr().out
+    assert "(100%) have a wrist picture" in out and ("from the pair" in out) == pair
+    line = min(run.by_chain["yam_x-0"], key=lambda r: r["frame"])["timeline"]
+    left, right = line.split(" right gripper ")
+    assert left.startswith("left gripper closes on something from e1f") and "fully" not in left and right.startswith("closes fully") and "on something from" not in right.replace("on something thin", "")
+    def shades(c):
+        m = V.build_messages(c, run.by_chain[c], run.frames, run.system, run.wrist)[1]["content"]
+        got = {x["text"].split(", ")[1][:11]: m[k + 1] for k, x in enumerate(m) if x["type"] == "text" and " wrist (the" in x["text"] and x["text"].startswith("e1f00")}
+        im = {k: np.asarray(Image.open(io.BytesIO(base64.b64decode(v["image_url"]["url"].split(",")[1]))).convert("L"), float) for k, v in got.items()}
+        assert all(a.shape == (256, 256) for a in im.values())
+        return {k.strip(): float(round(a.mean(), -1)) for k, a in im.items()}
+    assert shades("yam_x-0") == {"Left wrist": 30, "Right wrist": 220}                       # the old picture is cut in two
+    assert not pair or shades("yam_x-1") == {"Left wrist": 30}                              # its right camera is dead
+    # the check of the labels
+    row = lambda f, think: dict(episode_index=0, frame=f, image_shard=0, image_offset=0, image_size=1, is_task=True, instruction="x", subtask="s", think=think, memory_out="", motion="")
+    p = tmp_path / "t.parquet"
+    memory = "<memory>\nMoved.\n<plan>\n[ ] x\n</plan>\nblock: held by the right gripper\nbowl: placed on the table\n</memory>"
+    pq.write_table(pa.Table.from_pylist([row(4, "The {left gripper} holds the {block}."), dict(row(12, "x"), memory_out=memory), row(14, "The {left gripper} holds the {block}."), row(16, "The {right gripper} holds the {block}.")]), p)
+    got = R.check(V, "yam_x", tmp_path, p, collections.Counter())
+    assert [(x["frame"], x["kind"], x["jaws"]) for x in got] == [(4, "held, jaws open", "left: open"), (12, "held, jaws open", "right: open"), (16, "held, jaws open", "right: open")]
+
+
+def test_real_units(tmp_path):
+    """Jaws in degrees with a stats.json (SO-100): the hints and the check read them scaled; the words of every phrasing are allowed."""
+    import collections
+    d = make_store(tmp_path, "so100_x", "so100")
+    V.cmd_chains(args(tmp_path, source="so100_x"))
+    want = pq.read_table(tmp_path / "derived/reason-v2/so100_x/keyframes.parquet").to_pylist()
+    t = pq.read_table(d / "data/shard-0000.parquet").to_pylist()
+    for r in t:
+        r["state"][6], r["action"][6] = (5 + 40 * r[k][6] for k in ("state", "action"))
+    pq.write_table(pa.Table.from_pylist(t), d / "data/shard-0000.parquet")
+    q = dict(p01=[0.0] * 6 + [5.0], p99=[1.0] * 6 + [45.0])
+    json.dump(dict(gripper_state="minmax", gripper_action="minmax", keys={"so100_x": dict(state=q, action=q)}), open(d / "meta/stats.json", "w"))
+    with_wrist(d)
+    V.cmd_chains(args(tmp_path, source="so100_x"))
+    assert [r["gripper"] for r in pq.read_table(tmp_path / "derived/reason-v2/so100_x/keyframes.parquet").to_pylist()] == [r["gripper"] for r in want]
+    run = V.SourceRun(tmp_path, "so100_x", "s", None)
+    assert {r["frame"]: r["gripper"] for r in run.by_chain["so100_x-0"]}[20] == "closed" + V.PART_WAY
+    row = lambda f, think: dict(episode_index=0, frame=f, image_shard=0, image_offset=0, image_size=1, is_task=True, instruction="x", subtask="s", think=think, memory_out="", motion="")
+    p, eps = tmp_path / "t.parquet", pq.read_table(d / "meta/episodes.parquet").to_pylist()
+    pq.write_table(pa.Table.from_pylist([dict(e, instructions=[*e["instructions"], "take the sensor"]) for e in eps]), d / "meta/episodes.parquet")
+    pq.write_table(pa.Table.from_pylist([row(20, "The open gripper is empty."), row(24, "The sensor lies there."), row(28, "The timeline says so.")]), p)
+    assert [(x["frame"], x["kind"]) for x in R.check(V, "so100_x", tmp_path, p, collections.Counter())] == [(28, R.ODD), (20, "empty, jaws hold")]
+
+
+def test_wide_box():
+    """DROID jaws stopped at 0.88 by a box have closed; where a closing cannot be read there is no timeline."""
+    S, ids = np.zeros((30, 7)), [(4 * k, f"e1f{4 * k:02d}") for k in range(8)]
+    line = lambda stop: Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [stop] * 10 + [1.0] * 10), np.array([1.0] * 10 + [0.0] * 10 + [1.0] * 10), 1.0, "franka_droid"), True, ids)
+    assert "shut from e1f12 to e1f" in line(.88) and "probably holding" in line(.88) and line(.95) is None
+    assert Q.one_arm_line(R.Jaws(V, S, np.ones(30), np.ones(30), 1.0, "franka_droid"), True, ids) == "the jaws never close in this episode."
+
+
+@pytest.mark.parametrize("robot", ["franka_droid", "google_fractal", "so100", "so101", "yam_bimanual", "franka_fmb"])
+def test_prompts(robot):
+    ask, plain = V.ask_for(robot), V.system_prompt(robot)
+    text = V.system_prompt(robot, ask)
+    assert V.ask_for(robot, "plain") is None and V.PUSH_RULE in text and V.PUSH_RULE not in plain and V.WORDS_RULE in text
+    assert (V.TIMELINE_RULE in text, "wrist" in text, V.BETWEEN_RULE in text) == tuple(bool(ask.get(k)) for k in ("timeline", "wrist", "between"))
+    numbers = [int(x.split(".")[0]) for x in text.split("\n\nTASK STEPS")[0].split("RULES FOR ALL TEXT\n")[1].split("\n")]
+    assert numbers == list(range(1, len(numbers) + 1))
+    assert ("arm_obs" in text) == (robot == "yam_bimanual") and "arm_obs" not in json.dumps(V.rf.REPLY_SCHEMA)
+
+
+def two_arm_reply():
+    y = V.two_arm_example()
+    return dict(arm_obs=[dict(id=s["id"], left="open and idle", right=x) for s, x in zip(y["task_steps"], V.EXAMPLE_OBS)], **y)
+
+
+def test_arm_obs():
+    y = two_arm_reply()
+    e = dict(task_ids=[s["id"] for s in y["task_steps"]], motion_ids=[m["id"] for m in y["motion_steps"]], episodes=1, names=[], plan_range=[1, 5], ordered=True, parts=2,
+             grippers=["left gripper", "right gripper"], open_arms={"e1f08": {"right": "open"}}, plain="pick up the marker", obs=True)
+    assert V.check(copy.deepcopy(y), e) == ([], [])                       # the prompt's own example
+    for change, want in ((lambda o: o.pop(), "exactly these ids"), (lambda o: o[1].update(right="holds the marker"), "e1f08 arm_obs right: the right gripper's hint"),
+                         (lambda o: o[0].update(left="above 2 cups"), "no digits"), (lambda o: o[0].pop("left"), "1-12 words")):
+        bad = copy.deepcopy(y)
+        change(bad["arm_obs"])
+        assert any(want in x for x in V.check(bad, e)[1]), want
+    fine = copy.deepcopy(y)
+    fine["arm_obs"][1]["right"] = "open beside the marker held by the left gripper"
+    assert V.check(fine, e)[1] == []
+    bad = {k: v for k, v in copy.deepcopy(y).items() if k != "arm_obs"}
+    assert any(x.startswith("arm_obs") for x in V.check(bad, e)[1]) and V.check(bad, dict(e, obs=False))[1] == []
+
+
+def test_no_filler_before_the_last_cycle():
+    rows = [dict(step_id=f"e1f{8 * k:02d}", frame=8 * k, is_task=k % 2 == 0, gripper=f"left: {a} | right: {b}") for k, (a, b) in enumerate(
+        [("open", "closed"), ("closed", "closed"), ("open", "open"), ("open", V.PARTLY), ("open", "closed" + V.PART_WAY), ("open", "closed"), ("closed", "open"), ("open", "open")])]
+    assert V.before_last_close(rows) == ["e1f00", "e1f16", "e1f32"] and V.before_last_close(rows[:1]) == []
+    step = lambda i, x: dict(id=i, subtask=x)
+    got = lambda *s: V.filler_errors(dict(task_steps=list(s)), dict(unfinished=["e1f16"]))
+    assert len(got(step("e1f16", "check the box"), step("e1f48", "check the box"), step("e1f16", "pick up the check card"))) == 1 and V.filler_errors(dict(task_steps=[step("a", "adjust it")]), {}) == []
+
+
+def test_words_no_label_may_have():
+    for x in ("Must放回 it.", "The move hint says close.", "By the timeline it is shut.", "As in the last keyframe.", "Seen in frame 12.", "The sensor shows it.", "The prompt says so."):
+        assert V.odd_words("The {cup} stands there. " + x) == x
+    assert V.odd_words("A photo frame stands there. It\u2019s promptly done \u2013 fine. A hint of red shows.") is None and V.odd_words(None) is None
+    assert V.odd_words("Pick up the sensor.", "put the motion sensors in the box") is None and V.odd_words("Pick up 放 the sensor.", "放 sensor")
+    y = copy.deepcopy(V.EXAMPLE)
+    e = dict(task_ids=[t["id"] for t in y["task_steps"]], motion_ids=[m["id"] for m in y["motion_steps"]], episodes=1, names=[], plan_range=[1, 5], ordered=True, parts=2)
+    y["task_steps"][1]["memory"]["objects"][0]["state"] = "即将 held"
+    y["motion_steps"][0]["motion"] += " The hint says so."
+    assert V.check(copy.deepcopy(y), e)[1] == []                         # the plain request, as before
+    assert [x.split(":")[0] for x in V.check(y, dict(e, plain="x"))[1]] == ["e1f08 memory objects state", "e1f00 motion"]
+
+
+def test_lines():
+    ids = [(4 * k, f"e1f{4 * k:02d}") for k in range(8)]
+    S, A = np.zeros((32, 7)), np.zeros((32, 7))
+    S[:, 6], A[:, 6] = [1] * 8 + [.4] * 8 + [1] * 5 + [0] * 2 + [1] * 9, [1] * 7 + [0] * 8 + [1] * 5 + [0] * 2 + [1] * 10
+    line = Q.arm_line(R.ArmJaws(V, S, A), ids)
+    assert line == "closes on something from e1f08 to e1f12; fully (empty or on something thin) only between e1f20 and e1f24; not closed at any other keyframe"
+    assert Q.arm_line(R.ArmJaws(V, np.r_[S[:4]], np.r_[A[:4]]), ids) == "never closes" and Q.swings(S[:, 6])[0] == (7, 8, -1)
