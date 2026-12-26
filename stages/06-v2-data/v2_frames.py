@@ -995,7 +995,10 @@ class V2Frames:
         (mismatched), which the refit does not know, still count here. A failure source takes the scales of the set
         whose statistics it borrows (stats_from), or V could tell a failure by its scaling."""
         parent = SOURCES[self.source].stats_from
-        if parent and (self.dir.parent / parent / "meta" / "stats.json").exists():
+        if parent and not (self.dir.parent / parent / "meta" / "stats.json").exists():
+            raise RuntimeError(f"{self.source} borrows the statistics of {parent}, which is not under {self.dir.parent}: with its "
+                               "own relative scale the value expert could tell its episodes by their scaling")
+        if parent:
             with contextlib.redirect_stdout(io.StringIO()):
                 rel = V2Frames(parent, "train", root=self.dir.parent, chunk_len=self.chunk_len, labels=labels, options=self.opts).rel_scale
             return {"": rel.get(parent, rel[""])}
