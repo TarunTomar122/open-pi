@@ -59,3 +59,31 @@ All arms start from one checkpoint, so they train on the same draws from the sam
 ## 3. Then
 
 Put the measured numbers in V2.md, section 6c, and the options that passed in the launch command of section 6b. Build the mix cache again first: `v2_frames.py` changed, and the cache's name covers it.
+
+## Measured, part 1 (26 December)
+
+One 141 GB card on the university cluster, code f6950bc, about 7 minutes of GPU time. Not like for like with the H100 numbers of V2_PREFLIGHT.md, part 2c; compare the arms with each other.
+
+**Encoder** (96 frames): fused with chunks of 32 is fastest, 39.5 ms against 145.5 ms unfused with chunks of 8; `max_diff` 0.0039, 0 fallbacks. Pass. The first fused call compiles for about 24 s. The equality part uses stored latents, so it does not test the fused encoder: arm D of part 2 has to.
+
+**Steps** (32 rows, 14,557 real tokens), each option on top of the last:
+
+| Arm | ms | peak GiB |
+|---|---|---|
+| today | 1,400.2 | 46.85 |
+| `--fuse-encoder 1 --video-encode-chunk 32` | 1,301.8 | 46.85 |
+| `--fuse-vision 1` | 1,279.3 | 46.41 |
+| `--no-expert-checkpointing` | 1,243.5 | 62.21 |
+| `--lm-checkpoint-skip 4` | 1,225.8 | 69.62 |
+| skip 8 instead | 1,205.7 | 77.04 |
+| skip 10 instead | 1,195.8 | 80.74 |
+
+Reading the advantages later saves nothing measurable on one GPU (1.6 ms).
+
+**Equality** against the first arm: today's arm is as close as the first arm's own second run (losses identical; gradients LM 0.36%, vision 0.39%, expert 0.15%). `--fuse-vision` moves the gradients to about 1.0% (largest: fast_embed 2.2%, state_lm 1.9%, vit_head 1.8%), a little over the expected 0.85%. The arms after it add nothing (within 0.1 points), losses within 1.3e-4.
+
+**Attention:** padded 7.6 ms a layer, packed 3.8 ms; at most about 137 ms a step over 36 layers, over the 30 ms bar. The variable-length form is not built.
+
+**Balance** (simulated, no GPU): slowest rank 1.101x the mean before, 1.010x after, about 115 ms a step.
+
+**For part 2:** take `--fuse-encoder 1 --video-encode-chunk 32`, `--no-expert-checkpointing` and `--balance-ranks 1`, and start at `--lm-checkpoint-skip 4`. No expert checkpointing plus skip 4, 8 or 10 added 23, 31 or 34 GiB here, about 64, 72 or 75 GiB on the 8-GPU base [est], so skip 10 breaks the 74 GiB rule and skip 8 needs the measured peak. `--fuse-vision` saves 22 ms for the largest numerical change: off unless part 2 shows it harmless.
