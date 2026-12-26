@@ -122,8 +122,8 @@ def tracks(files) -> dict[int, dict[int, tuple]]:
     return out
 
 
-def positions(store: Path, episodes) -> dict[int, np.ndarray]:
-    """{episode: the gripper's x, y, z per frame} from the frame store (data/ only, no pictures)."""
+def positions(store: Path, episodes, n: int = 3) -> dict[int, np.ndarray]:
+    """{episode: the gripper's x, y, z per frame (n=6: roll, pitch, yaw too)} from the frame store (data/ only, no pictures)."""
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
     out, by = {}, collections.defaultdict(set)
@@ -133,7 +133,7 @@ def positions(store: Path, episodes) -> dict[int, np.ndarray]:
         t = pq.read_table(store / "data" / f"chunk-{c:03d}.parquet", columns=["episode_index", "frame_index", "observation.state"])
         t = t.sort_by([("episode_index", "ascending"), ("frame_index", "ascending")])
         ep = t["episode_index"].to_numpy()
-        S = pc.list_flatten(t["observation.state"].combine_chunks()).to_numpy(zero_copy_only=False).reshape(len(ep), -1)[:, :3]
+        S = pc.list_flatten(t["observation.state"].combine_chunks()).to_numpy(zero_copy_only=False).reshape(len(ep), -1)[:, :n]
         first = np.flatnonzero(np.r_[True, ep[1:] != ep[:-1]])
         out.update({int(ep[a]): S[a:b] for a, b in zip(first, np.r_[first[1:], len(ep)]) if int(ep[a]) in want})
     return out

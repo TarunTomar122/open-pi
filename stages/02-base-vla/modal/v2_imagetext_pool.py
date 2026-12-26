@@ -21,7 +21,8 @@ BASE = "/data/open-pi-data"
 REPO = "open-pi-grounding-web"               # private, under the token's own account: the sets made of web photos
 app = modal.App("open-pi-v2-imagetext-pool")
 vol = modal.Volume.from_name("opi-data", create_if_missing=False, version=2)
-FILES = ("imagetext_loader.py", "common.py", "fd_lru.py", "grip_frozen.py", "grip_frozen.csv")      # what the loader imports and reads
+FILES = ("imagetext_loader.py", "common.py", "fd_lru.py", "grip_frozen.py", "grip_frozen.csv", "record_fixes.py", "grip_camera.csv",
+         "bridge_rest.csv")      # what the loader imports and reads
 image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("huggingface_hub==2.8.0", "numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0")
          .env({"HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONUNBUFFERED": "1"}))
@@ -60,7 +61,7 @@ def passes_remote(steps: int, batch: int) -> str:
     import numpy as np
     out = {}
     for mix, every in (("2b", 1), ("2b", 4), ("2b-v2", 4)):
-        rec = ImageTextRecords("train", root=BASE, pool=pool_sets(mix), frozen_grip=(mix == "2b-v2"))      # as train.py has it
+        rec = ImageTextRecords("train", root=BASE, pool=pool_sets(mix), frozen_grip=(mix == "2b-v2"), fixes=(mix == "2b-v2"))      # as train.py has it
         draws = steps // every * batch
         out[f"{mix}, every {every}"] = {k: dict(v, passes=round(draws * v["share"] / v["records"], 2)) for k, v in mix_counts(rec, mix).items()}
         for s in pool_sets(mix):                     # read some of the pool's pictures through the loader

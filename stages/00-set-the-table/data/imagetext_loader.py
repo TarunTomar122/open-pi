@@ -163,10 +163,12 @@ class ImageTextRecords:
 
     frozen_grip=True (run v2: train.py passes it under --recipe v2) leaves the Bridge records out of the training split whose gripper point sat
     still on something else while the robot moved (grip_frozen.py, grip_frozen.csv); n_frozen says how many. Off by default, so that v1's runs
-    keep their records and their draws. The held-out records stay as they are, so that scores compare."""
+    keep their records and their draws. The held-out records stay as they are, so that scores compare.
+
+    fixes=True (run v2 too) leaves out or rewrites more faulty training records (record_fixes.py); n_fixed says how many of each kind."""
 
     def __init__(self, split: str = "train", root=None, sources=None, groups=None, tasks=None, index=None,
-                 verified_bridge: bool = True, d7_glob: str | None = D7_GLOB, pool=(), frozen_grip: bool = False):
+                 verified_bridge: bool = True, d7_glob: str | None = D7_GLOB, pool=(), frozen_grip: bool = False, fixes: bool = False):
         self.paths = paths = Paths(root)
         t = pq.read_table(index or paths.imagetext / "index.parquet")
         verified = paths.imagetext / "records" / "bridge_verified.parquet"
@@ -211,6 +213,12 @@ class ImageTextRecords:
                 stay[bad] = False
                 t = t.filter(pa.array(stay))
                 print(f"image-text records: {len(bad):,} Bridge questions left out, their gripper point sat still on something else (grip_frozen.csv)", flush=True)
+        self.n_fixed = {}
+        if split == "train" and fixes and index is None:
+            import record_fixes
+            t, self.n_fixed = record_fixes.repair(t)
+            if self.n_fixed:
+                print("image-text records: " + ", ".join(f"{k} {v:,}" for k, v in self.n_fixed.items()) + " (record_fixes.py)", flush=True)
         self.ids = t["id"]
         self.turns = t["turns"].combine_chunks()
         enc = pc.dictionary_encode(t["image_tar"].combine_chunks())

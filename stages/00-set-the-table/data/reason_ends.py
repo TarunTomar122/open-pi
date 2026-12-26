@@ -436,7 +436,23 @@ def _apart(a, b, by: int) -> bool:
     return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 > by ** 2
 
 
-def wrong_points(rows: list[dict], count: collections.Counter | None = None) -> dict[int, set]:
+def bridge_grip() -> dict[int, list[tuple[int, int]]]:
+    """{Bridge episode: [(first frame, last frame)]} where ECoT's gripper point lies on something else (grip_frozen.py, grip_camera.py)."""
+    import grip_camera
+    import grip_frozen
+    out = collections.defaultdict(list)
+    for part in (grip_frozen.read_list(), grip_frozen.read_list(grip_camera.LIST)):
+        for e, spans in part.items():
+            out[e] += spans
+    return dict(out)
+
+
+def listed_grip(columns) -> dict[int, list[tuple[int, int]]] | None:
+    """bridge_grip() for Bridge's own labels, None for the v2 sets', whose episode numbers are their own: those have a `source` column."""
+    return None if "source" in columns else bridge_grip()
+
+
+def wrong_points(rows: list[dict], count: collections.Counter | None = None, grip_off: dict | None = None) -> dict[int, set]:
     """{index of a row: names whose points its own text contradicts}. Needs the columns `points` and `gripper`; {} without them.
       held     the text says the object is in the gripper, and its point is more than FAR from the gripper's. One of the two is on
                something else, most often the object's, so both go. Not for cloths, doors and other wide things;
@@ -444,7 +460,8 @@ def wrong_points(rows: list[dict], count: collections.Counter | None = None) -> 
                moves there: what stays in place while the object is carried is another object, and was from the first frame on.
                Not for pots and bowls, which are held at the rim;
       inside   the text says it is in a pot, bowl, basket ... whose point is more than FAR away: the object's point goes;
-      frozen   the gripper's points of an episode that never move: they are on something else."""
+      frozen   the gripper's points of an episode that never move: they are on something else;
+      listed   the gripper's points on the frames of grip_off (bridge_grip). Such a point says nothing about the object's either."""
     by, bad, count = collections.defaultdict(list), collections.defaultdict(set), collections.Counter() if count is None else count
     filled = {}
     for i, r in enumerate(rows):
@@ -462,10 +479,12 @@ def wrong_points(rows: list[dict], count: collections.Counter | None = None) -> 
         pts = {i: filled[i] for i in idx}
         grip = {i: tuple(rows[i]["gripper"]) for i in idx if rows[i].get("gripper")}
         frozen = len(grip) >= 4 and all(max(p[k] for p in grip.values()) - min(p[k] for p in grip.values()) < FROZEN for k in (0, 1))
+        off = {i for i in idx if any(a <= int(rows[i]["frame"]) <= b for a, b in (grip_off or {}).get(int(rows[i]["episode_index"]), ()))}
+        grip = {i: p for i, p in grip.items() if i not in off}
         for at, i in enumerate(idx):
             names = [n for n in pts[i] if n != "gripper"]
-            if frozen:
-                drop(i, "gripper", "frozen")
+            if frozen or i in off:
+                drop(i, "gripper", "frozen" if frozen else "listed")
             any_of = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
             inside = re.compile(rf"\b({any_of}){_XY}(?: [a-z]+){{1,5}}? (?:in|inside|within) (?:the )?({any_of}){_XY}", re.I) if any(map(_VESSEL.search, names)) else None
             for text in (rows[i].get("think"), rows[i].get("motion")):
@@ -493,11 +512,11 @@ def wrong_points(rows: list[dict], count: collections.Counter | None = None) -> 
     return {i: names for i, names in bad.items() if names}
 
 
-def clear_points(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
+def clear_points(rows: list[dict], count: collections.Counter | None = None, grip_off: dict | None = None) -> list[dict]:
     """The rows with the points of wrong_points taken out of think and motion: "spoon (578, 586)" -> "spoon", as where the detector
     found nothing (their entries in `points` become null too). No other word changes. The rows given are not changed."""
     count, out = collections.Counter() if count is None else count, list(rows)
-    for i, names in wrong_points(rows, count).items():
+    for i, names in wrong_points(rows, count, grip_off).items():
         spot = re.compile(rf"\b({'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))}) \(\d{{1,4}}, \d{{1,4}}\)", re.I)
         new = {k: spot.sub(r"\1", rows[i][k]) for k in ("think", "motion") if rows[i].get(k)}
         if any(new[k] != rows[i][k] for k in new):
@@ -718,14 +737,15 @@ def file_hash(path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()[:16]
 
 
-def load_clean(path, columns, optional=(), count: collections.Counter | None = None, drops: bool = False) -> list[dict]:
+def load_clean(path, columns, optional=(), count: collections.Counter | None = None, drops: bool = False, grip: bool = False) -> list[dict]:
     """The columns of a reasoning.parquet (the optional ones if it has them) after matching, own_episodes, clean_ends and
-    clear_points. drops: also without the steps of the DROPPED file beside it (drop_steps; run v2's loader asks for that)."""
+    clear_points. drops: also without the steps of the DROPPED file beside it (drop_steps). grip: also without the gripper points of
+    listed_grip. Run v2's loader asks for both; v1's reads its labels as before."""
     import pyarrow.parquet as pq
     have, count = pq.read_schema(path).names, collections.Counter() if count is None else count
     keep = [*columns, *(c for c in optional if c in have)]
     rows = pq.read_table(path, columns=[*keep, *(c for c in NEEDS if c in have and c not in keep)]).to_pylist()
-    rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count)
+    rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(have) if grip else None)
     if count["episodes dropped"] or count["episodes cut from a chain"]:
         print(f"reasoning labels: {path}: {count['episodes dropped']:,} episodes left out, their instruction does not match their video; "
               f"{count['episodes cut from a chain']:,} episodes of longer chains cut to their own plan step", flush=True)
@@ -733,7 +753,7 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
         print(f"reasoning labels: {path}: the task was called over too early in {count['episodes with an early end']:,} of {count['episodes']:,} "
               f"episodes ({count['rows with an early end']:,} of {count['rows']:,} rows): rewritten", flush=True)
     if count["rows with a point taken out"]:
-        print(f"reasoning labels: {path}: points that their own text contradicts, or of a gripper track that never moves, taken out of "
+        print(f"reasoning labels: {path}: points that their own text contradicts, or of a gripper track that follows something else, taken out of "
               f"{count['rows with a point taken out']:,} rows", flush=True)
     if drops and (listed := dropped(path)):
         rows = drop_steps(rows, listed, count)

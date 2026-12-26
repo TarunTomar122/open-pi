@@ -187,10 +187,10 @@ RAW_COLUMNS = ("raw_reply", "think_raw", "motion_raw", "memory_json")      # the
 
 
 def clean_rows(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
-    """Whole rows as the loaders clean them (reason_ends.load_clean does the same to the columns it reads from a file)."""
-    from reason_ends import clean_ends, clear_points, matching, own_episodes
+    """Whole rows as run v2's loader cleans them (reason_ends.load_clean(grip=True) does the same to the columns it reads from a file)."""
+    from reason_ends import clean_ends, clear_points, listed_grip, matching, own_episodes
     count = collections.Counter() if count is None else count
-    return clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count)
+    return clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(rows[0]) if rows else None)
 
 
 def cmd_export(a):

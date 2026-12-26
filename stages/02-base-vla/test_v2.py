@@ -3635,6 +3635,28 @@ def test_v1_reads_no_drops():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_v1_keeps_its_gripper_points():
+    """Run v1's Bridge labels (v2.load_reasoning) hold the gripper points of grip_frozen.csv and grip_camera.csv as before; run v2's loader
+    takes them out. On an episode and a frame that the real lists name."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import v2_frames as F
+    (e, spans), *_ = sorted(W.RE.bridge_grip().items())
+    f, said = spans[0][0], "The open gripper (90, 930) is above the table. Goal: go down."
+    row = lambda frame: dict(episode_index=e, frame=frame, is_task=False, memory_in=None, effort=None, think=None, subtask=None, memory_out=None, motion=said,
+                             latest_subtask="go down", instruction="go down", gripper=[90, 930], points=json.dumps(dict(think=[], motion=[["gripper", [90, 930]]])))
+    tmp = Path(tempfile.mkdtemp(prefix="opi-v1-grip-"))
+    try:
+        p, rows = tmp / "reasoning.parquet", [row(f), row(max(b for _, b in spans) + 1)]
+        pq.write_table(pa.Table.from_pylist(rows), p)
+        v1, now = W.load_reasoning(p), F.load_reasoning(p)
+        assert v1 == [{k: r[k] for k in v1[0]} for r in rows]
+        assert [r["motion"] for r in now] == ["The open gripper is above the table. Goal: go down.", said]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_serve_wrist():
     """sim_server.py with a wrist checkpoint: a call with wrist_image gives v2.act's chunk for the
     sample with the wrist block (not centre-cropped), a call without it the chunk without the block;
@@ -4751,10 +4773,10 @@ def test_image_text_ratio():
     assert got(*v2) == (8, "2b-v2") and T.parse_args(v2).text_ratio == 0.125
     m, v1 = IT.MIXES["2b-v2"], IT.MIXES["2b"]
     assert abs(sum(m.values()) - 1) < 1e-9 and v1 == dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12)
-    # 25 Dec: passes over each bucket in the launch run (records counted on the training volume): the small ones no longer above 22
-    records = dict(bridge_grounding=2_219_701, robot_grounding=196_349, spatial_large=483_790, vqa=112_426, captions=199_829)
+    # passes over each bucket in the launch run (records counted on the training volume; Bridge after record_fixes.py, 26 Dec): none above 22
+    records = dict(bridge_grounding=2_028_753, robot_grounding=196_349, spatial_large=483_790, vqa=112_426, captions=199_829)
     passes = {k: round(750_000 / 8 * 256 * m[k] / n, 1) for k, n in records.items()}
-    assert passes == dict(bridge_grounding=4.9, robot_grounding=18.3, spatial_large=8.9, vqa=21.3, captions=14.4), passes
+    assert passes == dict(bridge_grounding=5.3, robot_grounding=18.3, spatial_large=8.9, vqa=21.3, captions=14.4), passes
     weight = lambda *x: T.parse_args([*x]).text_weight
     assert weight(*v2) == 0.3 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
     assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
@@ -6307,7 +6329,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_real_without_failures, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,
          test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
-         test_v2_old_behaviour,
+         test_v2_old_behaviour, test_v1_keeps_its_gripper_points,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,

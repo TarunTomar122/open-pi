@@ -1530,7 +1530,8 @@ def reason_at(rows, j):
 
 
 def load_reasoning(path):
-    """As v2_frames.load_reasoning: "the task is done" is left only on the last task step of a successful episode."""
+    """As v2_frames.load_reasoning, without its drops and its list of wrong gripper points (run v1's labels stay as they were): "the task
+    is done" is left only on the last task step of a successful episode."""
     cols = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
             "latest_subtask"]
     return RE.load_clean(path, cols)

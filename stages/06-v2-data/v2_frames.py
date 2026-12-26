@@ -2447,9 +2447,9 @@ def _reason_ends():
 
 def load_reasoning(path) -> list[dict]:
     """The rows of a reasoning.parquet, with every claim that the task is over taken out except on the last task step of a
-    successful episode, and without the steps that the sensors contradict (dropped_steps.json beside it; both in
-    stages/00-set-the-table/data/reason_ends.py)."""
-    return _reason_ends().load_clean(path, REASON_COLUMNS, ("instruction",), drops=True)
+    successful episode, without the steps that the sensors contradict (dropped_steps.json beside it) and, for Bridge, without the
+    gripper points that lie on something else (all in stages/00-set-the-table/data/reason_ends.py)."""
+    return _reason_ends().load_clean(path, REASON_COLUMNS, ("instruction",), drops=True, grip=True)
 
 
 # The words of a motion text that say which way a joint goes, each with the word for the other way. After the joint's name, any joint:
