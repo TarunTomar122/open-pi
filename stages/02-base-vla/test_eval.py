@@ -150,7 +150,9 @@ def test_ema_absent():
         assert serve(tmp / "old.pt", True)[1]["weights"] == "EMA (0.999)"
         (tmp / "ckpt" / "sharded").mkdir(parents=True)
         torch.save(plain, tmp / "ckpt" / "sharded" / "rank0.pt")
-        for path in (tmp / "ckpt" / "sharded", tmp / "ckpt" / "sharded" / "rank0.pt"):
+        torch.save(dict(step=4, args={}), tmp / "ckpt" / "sharded" / "meta.pt")          # no "model": it used to end in a KeyError
+        shutil.copytree(tmp / "ckpt" / "sharded", tmp / "ckpt" / "sharded-step3")
+        for path in (tmp / "ckpt" / "sharded", *(tmp / "ckpt" / d / f for d in ("sharded", "sharded-step3") for f in ("rank0.pt", "meta.pt"))):
             refused(lambda: serve(path, False), "sharded", "--weights-every")
             refused(lambda: G.load_checkpoint_model(path, "cpu"), "sharded", "--weights-every")
         return dict(holes=1, old=len(old))
@@ -211,6 +213,10 @@ def test_value_knows_only_the_source():
     lines = W.value_lines({f"value_{k}": v for k, v in {**d, **c}.items()})
     assert any("value real: no AUROC, wins only" in s for s in lines) and any("is no score" in s and "0.9" in s for s in lines), lines
     assert sum("n " in s and "episodes" in s and " to " in s for s in lines) == 5 and any("mean of the 5 paired domains" in s for s in lines), lines
+    few = {k: v for k, v in c.items() if not k.startswith(("paired_auroc", "armnetbench_paired"))}                       # a store is missing
+    few = {f"value_{k}": v for k, v in few.items()}
+    few.update(W.paired_mean(few))
+    assert few["value_paired_auroc_domains"] == 4 and any("mean of only 4 paired domains" in s and "with all 5 domains" in s for s in W.value_lines(few)), few
     one = dom == "soar_paired"
     s = W.value_diagnostics(**{k: v[one] for k, v in x.items()}, group=[("soar_paired", "x/soar_paired")] * int(one.sum()))
     assert "auroc_mid" in s and W.POOLED_AUROC not in s

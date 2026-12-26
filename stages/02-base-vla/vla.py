@@ -1649,9 +1649,10 @@ def load_weights(vla, state_dict) -> list:
 
 def read_checkpoint(path) -> dict:
     """One whole checkpoint file: final.pt, ckpt/latest.pt or weights/step<N>.pt. The sharded checkpoint of a run on several
-    GPUs (ckpt/sharded: a folder of one file per GPU, or one of those files) holds only pieces, and is refused by name."""
+    GPUs (ckpt/sharded, or an older ckpt/sharded-step<N>: one file per GPU and meta.pt) holds only pieces: the folder and
+    everything in it are refused by name."""
     p = Path(path)
-    if p.is_dir() or (p.name.startswith("rank") and p.parent.name.startswith("sharded")):
+    if p.is_dir() or p.resolve().parent.name.startswith("sharded"):
         raise SystemExit(f"{path} is the sharded checkpoint of a run on several GPUs, which only a resume can read: every file holds one "
                          "GPU's piece. Give a weights/step<N>.pt (train.py --weights-every) or the final.pt of that run")
     return torch.load(p, map_location="cpu", weights_only=False, mmap=True)

@@ -2901,8 +2901,10 @@ def value_lines(numbers: dict) -> list[str]:
         out.append(f"value {d}: wins against failures AUROC {span(f'{d}_auroc')}" + (f", half-way {span(f'{d}_auroc_mid')}" if f"{d}_auroc_mid" in x else "")
                    + f" | n {x[f'{d}_n']} frames of {x[f'{d}_episodes_won']} won and {x[f'{d}_episodes_failed']} failed episodes")
     if "paired_auroc" in x:
-        out.append(f"value, mean of the {x['paired_auroc_domains']} paired domains: AUROC {span('paired_auroc')}. Chance is 0.5, and knowing "
-                   f"only which policy drove gives {BY_POLICY_NAME[0]:.2f} to {BY_POLICY_NAME[1]:.2f}: the lower end has to be above that")
+        some = x["paired_auroc_domains"] < len(PAIRED_DOMAINS)          # a store is missing, or a domain has one outcome only
+        out.append(f"value, mean of {'only ' if some else 'the '}{x['paired_auroc_domains']} paired domains: AUROC {span('paired_auroc')}. Chance is 0.5, and "
+                   f"knowing only which policy drove gives {BY_POLICY_NAME[0]:.2f} to {BY_POLICY_NAME[1]:.2f}: the lower end has to be above that"
+                   + (f", with all {len(PAIRED_DOMAINS)} domains" if some else ""))
     if POOLED_AUROC in x:
         out.append(f"value {POOLED_AUROC} {f(x[POOLED_AUROC])} is no score: it compares wins and failures of different sources, which "
                    "the source alone tells apart")
