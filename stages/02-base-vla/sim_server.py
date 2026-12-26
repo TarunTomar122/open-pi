@@ -90,6 +90,11 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                                      loader trained with shoulder_lift turned over is turned back here.
                                      Default as the loader: $OPI_V2_SO100_CALIB, else the file under the
                                      store's data root; "off" only if the run trained without it
+                --allow-mismatch     serve although a setting differs from the run's (below)
+              A run on a v2 mix wrote its settings and each source's action statistics into the checkpoint
+              ("fast_settings", "key_stats"). The server compares the robot tag and the
+              statistics of the set it serves with them, and --quality with the step at which the quality token
+              switched on, and stops on a difference: the policy would still answer, with wrong actions.
               The state is then the robot's 7 raw numbers in the store's units (convert.py), and
               chunk_raw comes back in the same units.
 
@@ -141,6 +146,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import vla as V  # noqa: E402  (also puts the stage-0 data folder on the path)
 from batches import Prompter, collate, make_prompter, robot_example, to_device  # noqa: E402
+import fast_record  # noqa: E402
 from common import Paths, normalise_instruction  # noqa: E402
 from loader import Normaliser  # noqa: E402
 
@@ -185,8 +191,11 @@ class RobotNorm:
             key = next(iter(stats["keys"]))
         if key not in known:
             raise SystemExit(f"{store}: no statistics entry {key!r}")
-        self.key, self.embodiment = key, info["embodiment"]
+        self.key, self.embodiment, self.source = key, info["embodiment"], stats["source"]
+        self.action_stats = fast_record.stats_hash(stats, (scales or {}).get(stats["source"]))       # with the run's load-time scales, as the run's
+        self.key_stats = fast_record.key_hashes(stats)[key]
         self.two_wrists = stats["source"] in VF.TWO_WRISTS
+        self.robots, self.rate = self.recorded(store, key, info)
         self.n = VF.Normaliser(stats, key, self.turn_of(VF, store, stats["source"], key, calib),
                                VF.STATE_CLIP if state_clip is None else state_clip,
                                VF.ACTION_CLIP if action_clip is None else action_clip, action_scale)
@@ -213,6 +222,24 @@ class RobotNorm:
         if calib is None:
             return LoadOptions.from_env().resolved(Path(store).resolve().parent).calib
         return "" if calib.lower() in OFF else calib
+
+    @staticmethod
+    def recorded(store, key, info):
+        """(the robots of the entry's episodes, the store's grid rate for them in rows per second: 5, or 3 for Fractal). A
+        copy of the store's meta folder without episodes.parquet has no robots, and its info.json gives the rate."""
+        import pyarrow.parquet as pq
+        f = store / "meta" / "episodes.parquet"
+        if not f.exists():
+            return [], float(np.median([r / s for r, s in zip(info.get("source_fps", [5.0]), info.get("steps", [1]))]))
+        t = pq.read_table(f)
+        rows = t.select([c for c in ("robot", "stats_key", "fps", "step") if c in t.column_names]).to_pylist()
+        rows = [r for r in rows if r.get("stats_key") == key] or rows
+        return sorted({r.get("robot") or "" for r in rows}), float(np.median([r["fps"] / r["step"] for r in rows]))
+
+    def tags(self, split):
+        """The prompt tags training gave this entry's episodes (sources.tag_of)."""
+        from sources import tag_of
+        return sorted({tag_of(self.source, r, split=split) for r in self.robots or ('so100', 'so101')})
 
     @staticmethod
     def turn_of(VF, store, source, key, calib):
@@ -327,6 +354,8 @@ def load_model(args):
             raise SystemExit(f"{args.ckpt} holds no EMA weights (train.py --eval-ema writes them into final.pt)")
         V.apply_ema(vla, ck["ema"])
         which = f"EMA ({ck.get('ema_info', {}).get('decay', '?')})"
+    elif "ema" in ck:
+        print("the checkpoint also holds EMA weights; serving the raw ones (--ema serves the EMA)", flush=True)
     p = Path(args.ckpt).resolve()
     run = p.parent.parent if p.parent.name in ("ckpt", "weights") else p.parent
     return vla, dict(lm=a["lm"], stage="2b", step=int(ck["step"]), ckpt=p.name, tiny=a["tiny"], run_id=run.name,
@@ -336,6 +365,7 @@ def load_model(args):
                      action_scale=trained_scale(a, getattr(vla, "v2", None) is not None), so100_scales=a.get("so100_scales"),
                      **{k: v for k, v in (a.get("fast_settings") or {}).items() if k in ("so100_relative", "so100_scale")},
                      tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
+                     trained=a.get("fast_settings"), key_stats=a.get("key_stats"), quality_start=a.get("quality_start"), fail_policy=a.get("fail_policy"),
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")})
 
 
@@ -418,9 +448,15 @@ class Policy:
             raise SystemExit(f"--robot {self.robot} needs --robot-store: the WidowX's Bridge statistics would scale it wrongly")
         rn = self.norm if isinstance(self.norm, RobotNorm) else None
         self.two_wrists = rn is not None and rn.two_wrists       # the store says how many wrist cameras its robot has
+        self.rate = rn.rate if rn is not None else 5.0
+        wrong = self.mismatches(rn, "robot" in given)
+        if wrong and not getattr(args, "allow_mismatch", False):
+            raise SystemExit("not what the checkpoint was trained with:\n  " + "\n  ".join(wrong) + "\n(--allow-mismatch serves it anyway)")
+        for w in wrong:
+            print(f"WARNING not what the checkpoint was trained with: {w}", flush=True)
         self.dim_mask = rn.dim_mask if rn is not None else np.ones(V.ACT_DIM, bool)
         self.horizon = rn.horizon if rn is not None else V.CHUNK
-        self.info["v2"] = dict(history=int(self.s.get("history", 0)), past_seconds=list(W.PAST_SECONDS), fps=5.0,
+        self.info["v2"] = dict(history=int(self.s.get("history", 0)), past_seconds=list(W.PAST_SECONDS), fps=self.rate,
                                quality=self.quality, reasoning=self.reasoning, best_of=self.best_of, best_of_pick=self.pick,
                                cfg_scale=self.cfg, act_dim=self.D, embodiment=self.robot, wrist=self.wrist,
                                stats_key=rn.key if rn is not None else None, horizon=self.horizon,
@@ -428,6 +464,33 @@ class Policy:
                                turned_slots=list(rn.turn) if rn is not None else [])
 
         self.setup_latent(args, given.get("clean_latent", "auto"))
+
+    def mismatches(self, rn, named) -> list[str]:
+        """What this server was asked to serve that the run did not train (a checkpoint from before a record passes its
+        check). How the run took a SO-100 set is checked before this, where its store is opened. A robot whose store the run did
+        not have only gets a warning. rn: the --robot-store's RobotNorm, or None
+        for the WidowX; named: --robot was given."""
+        out, was = [], self.info.get("trained") or {}
+        start = self.info.get("quality_start")
+        if self.quality and start is not None and self.info["step"] <= start and self.info.get("fail_policy") != "low_q":
+            out.append(f"--quality {self.quality:g}: the quality token stayed at 0 up to step {start:,}, and this is step {self.info['step']:,}")
+        tags = rn.tags(was.get("tags") == "split") if rn is not None else []
+        if rn is not None and self.robot not in tags and (was.get("tags") or not named):      # a WidowX store (soar) needs no --robot
+            out.append((f"--robot {self.robot}" if named else f"--robot-store {rn.source} without --robot: the prompt would say {self.robot}")
+                       + f": training said {' or '.join(tags)} for {rn.source}")
+        stats = was.get("stats") or {}
+        name = rn.source if rn is not None else "bridge"
+        keys = (self.info.get("key_stats") or {}).get(name)
+        if rn is not None and keys:                   # by entry: the store may have gained sets since
+            if rn.key not in keys:
+                print(f"WARNING the run had no set {rn.key} of {name}: its scaling is new to the checkpoint", flush=True)
+            elif keys[rn.key] != rn.key_stats:
+                out.append(f"the action statistics of {rn.key} ({name}) are not the ones the run used")
+        elif name in stats and stats[name] != (rn.action_stats if rn is not None else fast_record.bridge_hash(self.norm)):
+            out.append(f"the action statistics of {name} are not the ones the run used")
+        elif stats and name not in stats:
+            print(f"WARNING {name} is not a policy source of this run: its robot, scaling and tag are new to the checkpoint", flush=True)
+        return out
 
     def setup_latent(self, args, mode):
         """The clean current-frame latent the actions of an --action-latent checkpoint read (V2.md,
@@ -494,7 +557,7 @@ class Policy:
                    embodiment=self.robot, state=state, state_dim_mask=dm.copy(),
                    actions=np.zeros((V.CHUNK, V.ACT_DIM), np.float32),
                    action_mask=np.arange(V.CHUNK) < self.horizon,       # a shorter horizon hidden, as in training
-                   action_dim_mask=dm.copy(), codes=None, reason=None, value=None, fps=5.0)
+                   action_dim_mask=dm.copy(), codes=None, reason=None, value=None, fps=self.rate)
         raw.update(wrist)
         if self.latent:
             # the current frame, no target: the picture the policy sees, or for a run without --video-augment the
@@ -506,7 +569,7 @@ class Policy:
         rs, role = None, None
         if self.reasoning == "on":
             if int(step) == 0 or episode not in self.episodes:
-                self.episodes = {episode: W.Reasoner()}       # one episode at a time: the last one's state goes
+                self.episodes = {episode: W.Reasoner(self.rate)}       # one episode at a time: the last one's state goes
             rs = self.episodes[episode]
             raw["reason"] = rs.reason(int(step))
             role = raw["reason"]["role"]
@@ -684,7 +747,8 @@ def main():
     g2.add_argument("--so100-calib", default=None,
                     help="so100_calib.py's verdict file of the run, or off (default: as the loader finds it)")
     g2.add_argument("--allow-mismatch", action="store_true",
-                    help="serve a SO-100 set that the checkpoint's record says it took another way (a warning instead of a refusal)")
+                    help="serve although the robot tag, the statistics, --quality or how the run took this SO-100 set are not what it "
+                         "trained with (a warning instead of a refusal)")
     g2.add_argument("--clean-latent", default=None, choices=["auto", "skip"],
                     help="the current frame's Wan latent as an input of the actions: auto (default) as the checkpoint "
                          "was trained; skip = serve without it (no VAE needed)")

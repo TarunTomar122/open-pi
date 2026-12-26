@@ -37,6 +37,7 @@ from torch.utils.data import Dataset, Sampler
 
 import vla as V
 import batches as B
+import wrong_text
 import reason_format as RF   # noqa: E402  (vla puts the stage-0 data folder on the path)
 import reason_ends as RE   # noqa: E402
 from reason_ends import crop_reason   # noqa: E402
@@ -136,9 +137,9 @@ def upgrade_settings(a: dict) -> dict:
 # Stage 5's guards against shortcuts (V2.md, section 5b). A missing key means v2's earlier
 # behaviour, so older checkpoints and runs without the flags train exactly as before.
 STAGE5_OLD = dict(value_fail_share=0.0, value_sim_fail_share=0.0, wrong_instruction=0.0, return_norm="fixed",
-                  return_alpha=0.4, return_fail=0.4, adv_key="source", fail_policy="bc", fail_q_max=0.2)
+                  return_alpha=0.4, return_fail=0.4, adv_key="source", fail_policy="bc", fail_q_max=0.2, value_memory=1)
 STAGE5_V2 = dict(value_fail_share=0.4, value_sim_fail_share=0.5, wrong_instruction=0.15, return_norm="per_key",
-                 return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="none", fail_q_max=0.2)
+                 return_alpha=0.4, return_fail=0.4, adv_key="source_task", fail_policy="none", fail_q_max=0.2, value_memory=0)
 
 
 def stage5_settings(a: dict) -> dict:
@@ -163,7 +164,7 @@ class ValueExpert(nn.Module):
     """pi-1's value expert (section 3.4) in the action expert's layout: one layer per LM layer,
     each reading that layer's keys and values (gradient stopped) beside its own. Its tokens: a
     learned V token, the data's clean action chunk (Linear(act_dim -> width) per step) and a learned
-    Q token. V sees only the LM prefix (images, prompt, state, input memory) and itself; the action
+    Q token. V sees only the LM prefix (images, prompt, state; the input memory only with value_memory) and itself; the action
     tokens see the prefix and each other; Q sees the prefix, the actions and itself. Each of V and Q
     gives a distribution over N_BINS return bins on [-1, 0]."""
 
@@ -737,9 +738,14 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
             for j, t in enumerate(toks):      # position start + j - 1 predicts token j
                 tgt[start + j - 1] = t
 
+    # The value expert reads positions 0 ... vlen - 1. The input memory stays outside (value_memory 0, --recipe v2): only a
+    # demonstration with its own instruction has one, never a failure, a value-only sample or a wrong-instruction negative,
+    # so a memory in the prefix would tell V and Q the outcome.
+    vlen = len(ids)
     if mem is not None:
         add(mem + "\n", False, CAPS["memory"])
-    vlen = len(ids)                           # the value expert reads positions 0 ... vlen - 1
+        if s.get("value_memory", 1):          # as before 26 Dec
+            vlen = len(ids)
     if s.get("quality"):
         ids.append(p.pad_id)
         kind.append(KIND_QUALITY)
@@ -1322,8 +1328,8 @@ class DrawCosts:
                     rng.integers(0, N_PAST)
                 rng.random(N_PAST)
             u = rng.random()
-            mode = "full" if u < REASON_SPLIT[0] else "subtask" if u < REASON_SPLIT[0] + REASON_SPLIT[1] else "none"
-            mem, pieces = reason_pieces(reason, mode)
+            full, sub, _ = s.get("reason_split") or REASON_SPLIT      # as v2_example (--reason-split)
+            mem, pieces = reason_pieces(reason, "full" if u < full else "subtask" if u < full + sub else "none")
             for text, _, cap in ([(mem, False, CAPS["memory"])] if mem else []) + pieces:
                 cost += min(len(text) / self.CHARS, cap)
                 length += min(len(text) / self.CHARS, cap)
@@ -1386,24 +1392,22 @@ class BridgeV2Source:
         for practice in (False, True):            # practice runs and demonstrations are separate sources
             part = [e for e in eps if (e in self.outcomes) == practice]
             self.t_ref.update(reference_times({e: sec[e] for e in part}, self.ep_task, ok))
-        self._texts = None
+        self._several = None                      # other_instruction: whether there is another task at all
 
     def _success(self, ep):
         return bool(self.outcomes.get(ep, True)) and ep not in self.real_failures
 
-    def other_instruction(self, i, draw=0):
-        """Another instruction of this source (for wrong-instruction negatives), or None."""
-        if self._texts is None:
-            self._texts = sorted({t for t in self.ep_task.values() if t})
-        here = self.ep_task.get(int(self.f.ep[i]), "")
-        if len(self._texts) < 2:
+    def other_instruction(self, i, draw=0, pick=None):
+        """Another instruction of this source for a wrong-instruction negative, or None: the text of a randomly drawn frame's
+        episode, as written there (wrong_text.py). pick(g) gives a random frame that training draws (None: any)."""
+        if self._several is None:
+            self._several = len({t for t in self.ep_task.values() if t}) > 1
+        if not self._several:
             return None
-        g = np.random.default_rng((int(draw), 4242))
-        for _ in range(8):
-            t = self._texts[int(g.integers(len(self._texts)))]
-            if t != here:
-                return t
-        return None
+        pick = pick or (lambda g: int(g.integers(len(self))))
+        texts = self.f.episode_instruction
+        return wrong_text.other_text(lambda g: int(self.f.ep[pick(g)]), self.unrated, lambda ep, _: texts.get(ep) or "",
+                             {self.ep_task.get(int(self.f.ep[i]), "")}, draw)
 
     def __len__(self):
         return len(self.f)
@@ -1449,7 +1453,7 @@ class BridgeV2Source:
         return dict(past_valid=[j - int(round(sec * self.fps)) >= 0 for sec in PAST_SECONDS], n_wrist=0, frames=frames,
                     video=bool(frames) and (all(valid) or self.video_past_end != "drop"),
                     reason=reason_at(self.reason.get(ep), j),
-                    value=dict(success=self._success(ep)))
+                    value=None if ep in self.unrated else dict(success=self._success(ep)))
 
     def image(self, row):
         f = self.f
@@ -1685,8 +1689,8 @@ def _rows(x, idx, B):
 
 
 def value_pass(vla, b, emb, ema=None, neg=None, kv=None):
-    """The value prefix (images, prompt, state, input memory) through the LM without a graph, then
-    the value expert (with its graph) and its slow copy on those keys and values. The quality token
+    """The value prefix (images, prompt, state; with value_memory the input memory too) through the LM without a graph,
+    then the value expert (with its graph) and its slow copy on those keys and values. The quality token
     and everything after it sit beyond the value prefix, so q, the reasoning, the FAST tokens and
     the policy never reach V or Q. Returns the online V and Q logits and the slow copy's.
     neg (perturbed-action negatives, --action-negatives): dict(idx [m], actions [m, chunk, D]): rows idx
@@ -2355,7 +2359,8 @@ class Reasoner:
     """The reasoning state of one episode at run time (sim_server.py --reasoning on), on P13's
     cadence (reason_format: a task-level step every TASK_EVERY frames, motion steps in between):
     the memory a task step wrote is the next steps' input memory, and its subtask the motion steps'
-    context. Frame numbers are the environment's steps (5 Hz, Bridge's rate).
+    context. Frame numbers are the environment's steps, rate of them a second (5: Bridge's): the labels' cadence at that
+    rate, a task step every 1.6 s (reason_v2.cadence: 8 frames at 5 Hz, 4 at Fractal's 3 Hz).
 
     One early "done" does not end the episode (25 Dec: the model wrote it too soon in 92 of 96 episodes, and the arm
     stopped). guard: a task step that calls the task over is taken at its word only at the last step of a plan of several,
@@ -2363,12 +2368,16 @@ class Reasoner:
     the text with the open plan step in place of the claim. act and act_plan call it on what the model wrote (reason()
     hands it over), before the actions read the text; the text they return is the model's own."""
 
-    def __init__(self):
+    def __init__(self, rate=5.0):
         self.memory, self.subtask, self.last_task, self.said_done = None, "", None, False
+        self.every = RF.TASK_EVERY
+        if rate != 5:
+            from reason_v2 import cadence
+            self.every = cadence(rate)[1]
 
     def reason(self, frame):
         """The raw sample's "reason" for the call at this frame."""
-        if self.last_task is None or frame - self.last_task >= RF.TASK_EVERY:
+        if self.last_task is None or frame - self.last_task >= self.every:
             return dict(role="task", memory_in=self.memory, guard=self.guard)
         return dict(role="motion", memory_in=self.memory, latest_subtask=self.subtask)
 
@@ -2440,11 +2449,11 @@ def _drop_tail(p, ex, tail):
 def _with_memory(p, ex, mem, s):
     """Insert the input memory before the quality token of a no-text example."""
     toks = p.ids(mem + "\n")[: CAPS["memory"]]
-    at = ex["vlen"]
+    at = ex["vlen"]                           # the end of the state: the no-text example has no memory
     ex = dict(ex)
     for k, fill in (("ids", None), ("kind", V.KIND_TEXT), ("reason_tgt", -100), ("fast_code", -1), ("fast_tgt", -100)):
         ex[k] = ex[k][:at] + (toks if fill is None else [fill] * len(toks)) + ex[k][at:]
-    ex["vlen"] = at + len(toks)
+    ex["vlen"] = at + len(toks) if s.get("value_memory", 1) else at      # as v2_example
     ex["prefix_len"] += len(toks)
     return ex
 

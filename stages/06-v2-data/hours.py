@@ -4,7 +4,8 @@
 # ///
 """Hours of every packed v2 source, by group of the mix: as packed, and as the loader serves them (quality filters,
 calibration, trims and the environment's options applied), with the share of the served train rows that training draws
-start from (near-still chunks, mistakes and half-weight sets left out).
+start from (near-still chunks, mistakes and half-weight sets left out). The episodes of tasks with one outcome only, which
+build_mix takes from the paired sets (v2_frames.settle_outcomes), are still counted here.
 
   uv run stages/06-v2-data/hours.py --data <datasets/v2> [--out hours.json]
 

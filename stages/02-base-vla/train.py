@@ -1101,6 +1101,9 @@ def parse_args(argv=None):
                     help="failures and value-only sources: bc (train the policy as any sample), none (value only), "
                          "low_q (the policy only at q in (0, --fail-q-max]; only with the quality token on). Default none with --recipe v2")
     wg.add_argument("--fail-q-max", type=float, default=None)
+    wg.add_argument("--value-memory", type=int, default=None, choices=[0, 1],
+                    help="1: the value expert also reads the input memory (before 26 Dec). Only demonstrations have one, so it tells "
+                         "V the outcome (default 0 with --recipe v2, else 1)")
     wg.add_argument("--quality", type=int, default=None, help="1: the quality token (the advantage quantile q)")
     wg.add_argument("--quality-start", type=int, default=None,
                     help="q stays 0 before this step (with --fail-policy low_q failures keep their low q; default 750001 with --recipe v2, so never in the launch run, else 1000)")
@@ -1565,6 +1568,11 @@ RESUME_ALWAYS = ("seed", "lr_new", "lr_lm", "lr_vision", "lr_new_pre", "freeze_s
 RESUME_VALUE = ("value_weight", "value_width", "value_mlp", "value_ema", "value_step", "value_scale", "fail_penalty",
                 "value_fail_share", "value_sim_fail_share", "wrong_instruction", "return_norm", "return_alpha", "return_fail",
                 "adv_key", "fail_policy", "fail_q_max", "quality_start", "value_clip", "action_noise")
+# With --recipe v2 also what a sample holds and what each loss weighs, but for --text-weight, which is made to be changed on the way.
+RESUME_V2 = ("history_tokens", "history_grad", "history_dropout", "frame_dropout", "corrupt_memory", "reason_weight", "pad_mask", "text_max_len",
+             "vit_action_loss_weight", "no_video_context", "video_weight",
+             "video_motion_weight", "video_shift", "video_mask_ratio", "self_flow_weight", "ema_decay", "eval_ema", "eval_ema_every", "clip", "clip_mode",
+             "no_image_aug", "crop_scale", "crop_ratio", "vit_text_dropout", "cooldown_wrist_dropout")
 
 
 def refuse_change(a, what):
@@ -1649,6 +1657,7 @@ def check_fast_record(a, src, fast, was_args=None):
         raise SystemExit(f"v2: the FAST tokenizer {a.fast_dir} does not fit this run: " + "; ".join(bad) +
                          ". Refit it with the run's settings (V2.md, section 2)")
     a.fast_settings = run
+    a.key_stats = src.key_stats() if hasattr(src, "key_stats") else {}      # for sim_server.py, by statistics entry
     was = (was_args or {}).get("fast_settings")
     if was is not None and {**fast_record.BEFORE, **was} != run:
         refuse_change(a, "other FAST settings (" + "; ".join(fast_record.problems(was, run) or ["fewer sources"]) + ")")
@@ -1675,8 +1684,14 @@ def check_resume_args(a, was_args):
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id"
                      + (f", or OPI_V2_ACTION_SCALE={was}" if k == "action_scale" else ""))
+    same = lambda x, y: (tuple(x) if isinstance(x, list) else x) == (tuple(y) if isinstance(y, list) else y)
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
-               if k in was_args and was_args[k] != getattr(a, k)]
+               + (RESUME_V2 if a.stage == "2b" and a.recipe == "v2" else ()) if k in was_args and not same(was_args[k], getattr(a, k))]
+    if a.stage == "2b" and a.value:
+        import v2 as W
+        was, now = (W.STAGE5_OLD["value_memory"] if x is None else x for x in (was_args.get("value_memory"), a.value_memory))       # none: before 26 Dec
+        if was != now:
+            changed.append(f"value_memory={was}, not {now}")
     if a.reasoning:
         import v2 as W
         was, now = W.reason_split(was_args.get("reason_split")), W.reason_split(a.reason_split)      # none: before 26 Dec

@@ -1022,6 +1022,15 @@ def test_filter():
     assert trimmed._reference_times(one)[e] == (29 - 1) / 5 and kept._reference_times(one)[e] == (40 - 1) / 5
     s = trimmed[i]
     assert s["frame"] == 0 and not s["past_valid"].any()
+    # droid_fail takes its reference time from droid's episodes as trained: trimmed, also when none of its own has an idle end
+    from unittest import mock
+    cut = lambda n, a, b: {k: dict(reasons=[], trim_start=a, trim_end=b) for k in range(n)}
+    lists = dict(droid=cut(len(names), 4, 7), droid_fail=cut(1, 0, 0))
+    with redirect_stdout(io.StringIO()), mock.patch.object(Fl, "old_spike_rule", lambda *_: False), \
+            mock.patch.object(Fl, "read_lists", lambda d, s: lists.get(s)):
+        make_store(root, "droid_fail", [eef_episode(40, success=False)])
+        ref = [V2Frames("droid_fail", "train", root=root, options=opts(filter_dir=str(out), trim=x)) for x in (False, True)]
+    assert not ref[1].trims and [round(f.t_ref[0], 6) for f in ref] == [39 / 5, 28 / 5], [f.t_ref for f in ref]
 
 
 # ---------- task 3: FAST coverage guard ----------
@@ -1911,12 +1920,56 @@ def test_paraphrases():
         assert abs(n[texts[0]] / 3000 - 0.7) < 0.03 and all(abs(v / 3000 - 0.1) < 0.025 for k, v in n.items() if k != texts[0]), n
         assert src.get(0, 5)["instruction"] == src.get(0, 5)["instruction"] and src.get(0)["instruction"] == texts[0]
         assert {src.get(25, d)["instruction"] for d in range(50)} == {texts[1]}                  # no key: the original
-        assert src.other_instruction(0, 3) == texts[1]
+        assert {src.other_instruction(0, d) for d in range(50)} == {texts[1]}
+        assert {src.other_instruction(25, d) for d in range(200)} == set(n)                     # a negative's text is reworded too
     for name, env in (("droid", {"OPI_V2_PARAPHRASES": str(p)}), ("fractal", {"OPI_V2_PARAPHRASES": str(tmp / "none.json")}),
                       ("fractal", {"OPI_V2_PARAPHRASES": "off"})):
         src, log = source(name, **env)
         assert {src.get(0, d)["instruction"] for d in range(50)} == {texts[0]}, (name, env)
         assert ("WARNING no paraphrases" in log) == ("none.json" in str(env))
+
+
+def test_negative_texts():
+    """A wrong instruction's text comes as a true draw's does: that of a randomly drawn row's episode, so long and frequent
+    episodes count for what they are drawn, in one of the episode's phrasings, reworded as often as true draws are. It
+    comes only from rows that are sampled, in a reasoning view only from the labelled ones; never the sample's own task,
+    in any wording. A small model on the words, the same one for true draws and negatives, cannot tell them apart."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    tmp = Path(tempfile.mkdtemp(prefix="opi-negtext-"))
+    # episodes of 40, 10, 20 and 30 rows; the third has two phrasings, the first three paraphrases
+    said = [["Pick coke can."], ["Move apple near sponge"], ["Open Drawer", "pull the drawer open"], ["close top drawer"]]
+    para = {said[0][0]: ["grab the coke can", "take the can of coke", "lift it"], said[2][0]: ["get it open"]}
+    p = tmp / "p.json"
+    p.write_text(json.dumps(para))
+    make_store(tmp, "fractal", [eef_episode(n, text=t[0], robot="google_robot", fps=3.0, step=1) for n, t in zip((40, 10, 20, 30), said)])
+    ep = tmp / "fractal" / "meta" / "episodes.parquet"
+    t = pq.read_table(ep)
+    pq.write_table(t.set_column(t.column_names.index("instructions"), "instructions", pa.array(said)), ep)
+    with clean_env(OPI_V2_PARAPHRASES=str(p)), redirect_stdout(io.StringIO()):
+        src = F.V2Source(F.V2Frames("fractal", "train", root=tmp, options=opts()))
+    f, N = src.f, 20_000
+    g = np.random.default_rng(3)
+    share = lambda x: {k: v / len(x) for k, v in zip(*np.unique(x, return_counts=True))}
+    true = share([f.shown(int(f.ep[int(g.integers(len(f)))]), int(g.integers(1 << 31))) for _ in range(N)])
+    assert all(src.get(i, d)["instruction"] == f.shown(int(f.ep[i]), d) for i, d in ((0, 5), (45, 7), (60, 8), (61, 9), (99, 1)))      # what get shows
+    for i, own in ((45, {said[1][0]}), (0, {said[0][0], *para[said[0][0]]}), (60, {*said[2], *para[said[2][0]]})):
+        neg = share([src.other_instruction(i, d) for d in range(N)])
+        rest = {k: v for k, v in true.items() if k not in own}
+        assert set(neg) == set(rest), (own, neg)
+        assert all(abs(neg[k] - v / sum(rest.values())) < 0.012 for k, v in rest.items()), (own, neg, rest)
+    f.unrated = {0}                                   # an episode without value data is no true draw of the value expert's
+    assert not {src.other_instruction(45, d) for d in range(500)} & {said[0][0], *para[said[0][0]]}
+    f.unrated = set()
+    src.leave_out({3})                                # not sampled: its text neither; the view: only episodes 0 and 1 are labelled
+    assert said[3][0] not in {src.other_instruction(45, d) for d in range(500)} and len(src) == 70 and src.partner(69) == -1
+    row = lambda e, r: dict(episode_index=e, frame=r, is_task=True, instruction=said[e][0], memory_in=None, effort="low", think=None,
+                            subtask="x", memory_out="m", motion="stay")
+    view = F.ReasonView(src, [row(0, 0), row(1, 0)])
+    assert {view.other_instruction(45, d) for d in range(500)} == {said[0][0], *para[said[0][0]]}
+    mix = F.V2Mix({"fractal": src}, {"fractal": 1.0})
+    assert mix.other_instruction(int(mix.offsets[0]), 3) == src.other_instruction(0, 3)
 
 
 def test_droid_text_check():

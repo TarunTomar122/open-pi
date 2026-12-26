@@ -25,6 +25,18 @@ def stats_hash(stats: dict, relative_scales: dict | None = None) -> str:
                        gripper=stats.get("gripper_action")))
 
 
+def key_hashes(stats: dict) -> dict[str, str]:
+    """The same by statistics entry, {entry or fallback name: hash}: what scales the actions of that entry's episodes. A policy
+    server compares the one it serves, so a set added to a store later does not count against the others."""
+    fall, rel = stats.get("fallback", {}), stats.get("relative")
+    out = {}
+    for k in {**stats["keys"], **fall}:
+        e = stats["keys"][fall.get(k, k)]["action"]
+        r = None if rel is None else {**rel, "keys": rel["keys"].get(k) or rel["keys"].get(stats.get("source"))}
+        out[k] = digest(dict(action={q: e[q] for q in ("p01", "p99")}, relative=r, gripper=stats.get("gripper_action")))
+    return out
+
+
 def bridge_hash(norm) -> str:
     """Bridge's, from loader.Normaliser: another hash under another scale."""
     return digest([norm.a_lo.tolist(), norm.a_hi.tolist()])

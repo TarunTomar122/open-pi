@@ -53,6 +53,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
 | `droid_text_check.py` | Whether the instruction alone tells DROID's failures from its wins (D2 below); exits with 1 above an AUROC of 0.6 |
+| `shortcut_probe.py` | Whether the value prefix without its pictures (text, length, past frames, wrist view, real steps) tells a failure from a win or a wrong-instruction negative from a true draw, on training's own draws; exits with 1 above an AUROC of 0.6 (V2.md, section 5b) |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters are on by default, the rest off (below) |

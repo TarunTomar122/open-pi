@@ -120,10 +120,11 @@ import pyarrow.parquet as pq
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.append(str(HERE.parent / "00-set-the-table" / "data"))
-sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_record
+sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_record and wrong_text
 from convert import MEASURED_TURNS, short_turns, turn_angle  # noqa: E402
 from episode_faults import Faults, weak_label  # noqa: E402
 import fast_record  # noqa: E402
+import wrong_text  # noqa: E402
 import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 import wrist_pair as WP  # noqa: E402
@@ -226,6 +227,8 @@ DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
 # tell them apart by that. SOAR holds both outcomes and is left whole; so are the practice runs.
 PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 T_REF_MIN_EPISODES = 5
+# A person drove these episodes of a paired domain (policy_type), so they give no value data; the stores that must say so.
+BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench",)
 # The most slots of a V2Mix. The launch mix needs 143 million (321 million in its cool-down) for a slot for every row; at
 # 64 million, the limit until 25 Dec, yam_abc, fineart and agibot had none for over half of their rows. Slots cost no
 # memory (v2.shuffled), except under --frame-importance: 4 bytes each.
@@ -280,6 +283,55 @@ def td_frames(fps: float) -> int:
 
 def _task(text) -> str:
     return " ".join(str(text or "").split()).lower().rstrip(".").strip()
+
+
+def one_sided(sources: dict) -> dict[str, set]:
+    """{source: episodes} that must not reach the value expert: those of a paired domain whose task (or whose robot and scene,
+    match_group) has only wins or only failures among the domain's rated episodes that are sampled at all. The instruction
+    alone would give their outcome away: ArmnetBench's policies never put the Displayport cable into its holder, 266 failures
+    and 27% of the domain's failure rows. The other half of a pair goes with it, so a store of pairs stays half and half.
+    Repeated until every task, scene and pair left holds both."""
+    eps = {}
+    for name, s in sources.items():
+        if isinstance(s, V2Source) and s.f.domain.endswith("_paired"):
+            f = s.f
+            for e in np.unique(f.ep if s.rows is None else f.ep[s.rows]).tolist():
+                if e not in f.unrated:
+                    where = [(f.domain, "task", f.task[e])] + ([(f.domain, "scene", f.match_group[e])] if f.match_group else [])
+                    eps[name, e] = bool(f.success[e]), where, (name, f.pair[e]) if e in f.pair else None
+    out: dict[str, set] = {}
+    while True:
+        seen: dict = {}
+        for ok, where, _ in eps.values():
+            for w in where:
+                seen.setdefault(w, set()).add(ok)
+        bad = {k for k, (_, where, _) in eps.items() if any(len(seen[w]) < 2 for w in where)}
+        halves = {eps[k][2] for k in bad} - {None}
+        bad |= {k for k, (_, _, pair) in eps.items() if pair in halves}
+        if not bad:
+            return out
+        for name, e in bad:
+            out.setdefault(name, set()).add(e)
+            del eps[name, e]
+
+
+def settle_outcomes(sources: dict, split: str, drawn=None):
+    """Takes the one_sided episodes away from the value expert, in place, over the sources in drawn (None: all). A win of a
+    behaviour-cloning source gives no value data and still trains the policy. Any other episode is not sampled at all: without
+    value data it would train the policy as a demonstration."""
+    for name, bad in one_sided({n: s for n, s in sources.items() if drawn is None or n in drawn}).items():
+        s = sources[name]
+        f = s.f
+        keep = {e for e in bad if f.role == "bc" and not f.value_only and f.success[e]}
+        f.unrated |= keep
+        n = len(f.ep_start)
+        if bad - keep:
+            s.leave_out(bad - keep)
+        print(f"{name} ({split}): {len(bad):,} of {n:,} episodes are of a task or scene with one outcome only in {f.domain} (or the other half of such a "
+              f"pair): {len(keep):,} give no value data, {len(bad - keep):,} are not sampled", flush=True)
+        if not len(s):
+            print(f"v2 robot mix ({split}): WARNING {name} is left out: no task of {f.domain} has both a win and a failure", flush=True)
+            del sources[name]
 
 
 def reference_times(seconds: dict, task: dict, success: dict, min_eps: int = T_REF_MIN_EPISODES) -> dict:
@@ -696,7 +748,7 @@ class V2Frames:
             if len(future_seconds) != len(self.opts.video_seconds):
                 raise RuntimeError(f"{source} has {len(future_seconds)} video targets, the run {len(self.opts.video_seconds)} "
                                    "(OPI_V2_VIDEO_SECONDS): one batch needs the same number")
-        self.action_clip, self.action_stats = float(action_clip), None      # fast_settings
+        self.action_clip, self.action_stats, self.key_stats = float(action_clip), None, {}      # fast_settings, key_stats
         self.rel_scale: dict | None = None            # {stats key: [5]}: the scale of SO-100's relative targets
         self.dir = root / source
         self.info = json.load(open(H.meta_file(self.dir, "info.json")))
@@ -779,8 +831,15 @@ class V2Frames:
         fps, step = col("fps"), col("step")
         # Stores packed before 21 December have no success column: every episode was a success then.
         self.success = col("success") if "success" in et.column_names else {e: True for e in eps}
-        # The robot and scene an episode is compared within (soar); every group holds both outcomes.
+        # Episodes without value data (value None; the policy trains on them as on any demonstration). ArmnetBench's wins are 515
+        # rollouts of policies and 400 of a person's own demonstrations, its failures all policies: a person's motion alone
+        # would say "win" (AUROC 0.99 from 5 s of it), so a person's wins say nothing to the value expert. build_mix adds the
+        # wins of a task nobody failed at (one_sided).
+        self.unrated = {e for e, p in zip(eps, et["policy_type"].to_pylist()) if p == BY_HAND} if self.has_by_hand(all_eps, split) else set()
+        # The robot and scene an episode is compared within (soar, the paired sets), and the pair it belongs to; every group
+        # and every pair holds both outcomes.
         self.match_group = col("match_group") if "match_group" in et.column_names else {}
+        self.pair = col("pair") if "pair" in et.column_names else {}
 
         parts = []
         self.wrist_keys = wrist_views(source)
@@ -916,7 +975,7 @@ class V2Frames:
         self.store = ShardStore(self.dir / "frames")
         self.task = {e: _task(t[0] if t else "") for e, t in self.instructions.items()}
         self.t_ref = self._reference_times(all_eps)
-        self._texts = None
+        self._several = None                          # other_instruction: whether there is another task at all
         self.paraphrases = load_paraphrases(source)
         if self.paraphrases:
             have = sum(any(t in self.paraphrases for t in texts) for texts in self.instructions.values())
@@ -931,6 +990,7 @@ class V2Frames:
             if SOURCES[source].stats_from and stats.get("stats_from") != SOURCES[source].stats_from:
                 print(f"{source}: WARNING statistics are its own, not {SOURCES[source].stats_from}'s; the value "
                       "expert may tell its failures by their scaling. Run stats_v2.py again.", flush=True)
+            self.key_stats = fast_record.key_hashes(stats)
             turn = self.calib_turn
             norms = {k: Normaliser(stats, k, turn.get(k, ()), state_clip, action_clip, self.opts.action_scale) for k in set(stats_key.values())}
             if self.opts.so100_relative and self.info["embodiment"] == "so100":
@@ -1095,6 +1155,18 @@ class V2Frames:
         self.off_steps = len(off)
         if off:
             print(f"{self.source} ({split}): {len(off):,} episodes keep their task but lose their step texts, which name nothing of it", flush=True)
+
+    def has_by_hand(self, all_eps, split) -> bool:
+        """Whether the store says which of a paired domain's wins a person drove (policy_type). A BY_HAND_SOURCES store that does not,
+        or that names nobody, is a problem train.py stops on: all its wins would count, and a person's motion would mean "win"."""
+        if not self.domain.endswith("_paired"):
+            return False
+        there = "policy_type" in all_eps.column_names
+        if self.source in BY_HAND_SOURCES and not (there and BY_HAND in set(all_eps["policy_type"].to_pylist())):
+            self.quality_problems.append(f"{self.source}: " + (f"no episode has policy_type \"{BY_HAND}\"" if there else "its episodes.parquet has no policy_type")
+                                         + ", so its demonstrations by a person count as wins against policies' failures (pack it again)")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
+        return there
 
     def _drop_junk(self, et, split):
         """The episode table (every split) without the instructions that are not a task (junk_text.py: "no action", a keyboard mash);
@@ -1390,21 +1462,23 @@ class V2Frames:
         """{episode: t_ref}, the typical length in seconds of a successful episode of the same task in
         this source's family (from every split, so train and val agree); a value-only store takes its
         family's successful episodes when that store is here (droid_fail from droid). With trims, the
-        trimmed lengths (the family's from its own filter list)."""
+        trimmed lengths (the family's from its own filter list). A person's wins in a paired domain are not among them."""
+        by_hand = self.domain.endswith("_paired")
+
         def lengths(t, trims):
             sec = {}
-            for r in t.select([c for c in ("episode", "n_rows", "fps", "step", "instruction", "success")
+            for r in t.select([c for c in ("episode", "n_rows", "fps", "step", "instruction", "success", "policy_type")
                                if c in t.column_names]).to_pylist():
                 n = r["n_rows"] - sum(trims.get(r["episode"], (0, 0)))
                 sec[r["episode"]] = ((n - 1) / (float(r["fps"]) / int(r["step"])), _task(r["instruction"]),
-                                     bool(r.get("success", True)))
+                                     bool(r.get("success", True)) and not (by_hand and r.get("policy_type") == BY_HAND))
             return sec
         own = lengths(all_eps, self.trims)
         ref = {}
         fam = self.dir.parent / self.family / "meta" / "episodes.parquet"
         if self.family != self.source and fam.exists():
             fam_trims = {}
-            if self.trims:
+            if self.opts.trim and self.opts.filter_dir:      # also when no episode of this store has an idle end
                 from filter_v2 import read_lists
                 fl = read_lists(self.opts.filter_dir, self.family) or {}
                 fam_trims = {e: (r["trim_start"], r["trim_end"]) for e, r in fl.items()}
@@ -1520,19 +1594,17 @@ class V2Frames:
         import frame_importance as FI
         return FI.tail_rows(self.ep, self.horizon)
 
-    def other_instruction(self, i: int, draw: int = 0):
-        """Another instruction of this source, for a wrong-instruction negative (v2.V2Samples), or None."""
-        if self._texts is None:
-            self._texts = sorted({t for t in self.task.values() if t})
-        if len(self._texts) < 2:
+    def other_instruction(self, i: int, draw: int = 0, pick=None):
+        """Another instruction of this source, for a wrong-instruction negative of row i (v2.V2Samples), or None. pick(g) gives
+        a random row that training draws, by the generator g (None: any row)."""
+        if self._several is None:
+            self._several = len({t for t in self.task.values() if t}) > 1
+        if not self._several:
             return None
-        here = self.task.get(int(self.ep[i]), "")
-        g = np.random.default_rng((int(draw), 4242))
-        for _ in range(8):
-            t = self._texts[int(g.integers(len(self._texts)))]
-            if t != here:
-                return t
-        return None
+        pick = pick or (lambda g: int(g.integers(len(self))))
+        texts = self.instructions[int(self.ep[i])]
+        own = {_task(x) for t in texts for x in (t, *self.paraphrases.get(t, ()))}
+        return wrong_text.other_text(lambda g: int(self.ep[pick(g)]), self.unrated, self.shown, own, draw)
 
     def __len__(self):
         return len(self.ep)
@@ -1660,12 +1732,11 @@ class V2Frames:
             # state dropout (its own random stream): no state at all, and a mask that says so
             state, state_mask = np.zeros_like(self.state[i]), np.zeros_like(state_mask)
         rows, ok = self.past(i)
-        texts = self.instructions[ep]
         reason = None
         if self.human_pose:
             text, reason = self.human_text(i, draw)
         else:
-            text = texts[0] if draw is None else self.reworded(texts[draw % len(texts)], draw)
+            text = self.shown(ep, draw)
         return dict(
             image=self.image(i),
             past_images=np.stack([self.image(int(j)) for j in rows]),
@@ -1691,10 +1762,15 @@ class V2Frames:
             **({"future_images": self.future_images(i)} if self.opts.future_images else {}),
         )
 
+    def shown(self, ep: int, draw: int | None = None) -> str:
+        """The instruction a draw of episode ep shows, its own or, for a wrong-instruction negative, another episode's: one of
+        its phrasings, by the draw number, or that one's paraphrase. Without a draw (validation) the first phrasing."""
+        texts = self.instructions[ep]
+        return texts[0] if draw is None else self.reworded(texts[draw % len(texts)], draw)
+
     def reworded(self, text: str, draw: int) -> str:
         """The instruction a training draw shows: with probability PARAPHRASE_P one of its paraphrases, if it
-        has any. Only the shown text changes: the value task, its typical time (t_ref) and the choice of a
-        wrong instruction go by the original."""
+        has any. Only the shown text changes: the value task and its typical time (t_ref) go by the original."""
         other = self.paraphrases.get(text)
         if not other:
             return text
@@ -1812,8 +1888,9 @@ class ThinnedBridge:
     def outline(self, k: int, draw=None) -> dict:
         return self.base.outline(int(self.rows[k]), draw)
 
-    def other_instruction(self, k: int, draw: int = 0):
-        return self.base.other_instruction(int(self.rows[k]), draw)
+    def other_instruction(self, k: int, draw: int = 0, pick=None):
+        pick = pick or (lambda g: int(g.integers(len(self))))
+        return self.base.other_instruction(int(self.rows[k]), draw, lambda g: int(self.rows[pick(g)]))
 
     def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
         return self.base.importance_map(ratio, mode, rows=self.rows)
@@ -1932,8 +2009,17 @@ class V2Source:
     def __len__(self):
         return len(self.rows) if self.rows is not None else len(self.f)
 
-    def other_instruction(self, k: int, draw: int = 0):
-        return self.f.other_instruction(self.row(k), draw)
+    def other_instruction(self, k: int, draw: int = 0, pick=None):
+        """V2Frames.other_instruction of sample k; pick(g) gives a random sample number (None: any of this source's)."""
+        pick = pick or (lambda g: int(g.integers(len(self))))
+        return self.f.other_instruction(self.row(k), draw, lambda g: self.row(pick(g)))
+
+    def leave_out(self, episodes):
+        """No sample starts in these episodes any more (their rows are left out as the near-still ones are)."""
+        rows = np.arange(len(self.f)) if self.rows is None else self.rows
+        self.f.sample_rows = self.rows = rows[~np.isin(self.f.ep[rows], np.asarray(sorted(episodes), self.f.ep.dtype))]
+        self.pos_of = np.full(len(self.f), -1, np.int64)
+        self.pos_of[self.rows] = np.arange(len(self.rows))
 
     def partner(self, k: int) -> int:
         f, i = self.f, self.row(k)
@@ -1984,8 +2070,8 @@ class V2Source:
         ep = int(f.ep[i])
         frames = 1 + len(f.future_rows[ep]) if self.latents is not None and self.video == "frames" else 0
         inside = int(f.frame[i]) + f.future_rows[ep] <= int(f.row_len[i]) - 1
-        value = None if f.video_only or f.human_pose else dict(success=bool(f.success[ep]), bc=f.role == "bc",
-                                                               value_only=bool(f.value_only))
+        rated = not (f.video_only or f.human_pose or ep in f.unrated)
+        value = dict(success=bool(f.success[ep]), bc=f.role == "bc", value_only=bool(f.value_only)) if rated else None
         return dict(past_valid=f.past(i)[1], n_wrist=f.n_wrist(i) if self.wrist else 0, frames=frames,
                     video=bool(frames) and not f.no_video and (bool(np.all(inside)) or self.past_end != "drop"),
                     reason=f.human_text(i, draw)[1] if f.human_pose else None, value=value)
@@ -2017,9 +2103,11 @@ class V2Source:
             s.update(codes=None, value=None)
         if f.human_pose:                              # hands: the policy and video losses, never the value expert
             s["value"] = None
-        if f.match_group:
+        if ep in f.unrated:                           # it trains the policy; its outcome is not evidence
+            s["value"] = None
+        if f.match_group and s["value"] is not None:
             s["value"]["match_group"] = f.match_group[ep]
-        if f.value_only:
+        if f.value_only and s["value"] is not None:
             s["value"]["value_only"] = True
         if self.latents is not None and self.video == "frames":
             fut = s.pop("future_images", None)
@@ -2280,6 +2368,11 @@ class V2Mix:
             raise RuntimeError(f"the community sources of the mix use {len(files)} different verdict files of so100_calib.py")
         turned = {k: list(v) for f in fs.values() for k, v in f.calib_turn.items() if k.split("/")[0] in fs}
         return dict(sources=sorted(fs), calib=next(iter(files), None), turned=dict(sorted(turned.items())), gripper_low_open=list(GRIPPER_LOW_OPEN_OWNERS))
+
+    def key_stats(self) -> dict:
+        """{source: {statistics entry: hash}} of the packed policy sources, for the policy server (fast_record.key_hashes)."""
+        f = {n: s.f for n, s in zip(self.names, self.sets) if not n.endswith(REASON_SUFFIX) and isinstance(getattr(s, "f", None), V2Frames)}
+        return {n: dict(x.key_stats) for n, x in f.items() if x.role in ("bc", HUMAN_POSE) and not x.video_only}
 
     def fast_report(self, fast, n: int = 64) -> tuple[list[str], list[str]]:
         """(log lines, problems) for train.py at start: which tokenizer each source's codes come from
@@ -2740,9 +2833,12 @@ class ReasonView:
     def importance_map(self, ratio: float = 0.2, mode: str = "snap"):
         return None, dict(pruned=False, why="reasoning samples")
 
-    def other_instruction(self, i: int, draw: int = 0):
+    def other_instruction(self, i: int, draw: int = 0, pick=None):
         fn = getattr(self.base, "other_instruction", None)
-        return fn(int(self.rows[i]), draw) if fn is not None else None
+        if fn is None:
+            return None
+        pick = pick or (lambda g: int(g.integers(len(self))))
+        return fn(int(self.rows[i]), draw, lambda g: int(self.rows[pick(g)]))      # the texts of the labelled rows only
 
     def partner(self, i: int) -> int:
         p = self.base.partner(int(self.rows[i]))
@@ -2920,7 +3016,10 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                     label_files[f"{name} {drops.name}"] = _reason_ends().file_hash(drops)
             elif use_reason and name in REASON_MIX:
                 print(f"v2 reasoning ({split}): WARNING no labels for {name} at {lab}", flush=True)
-    for name, rows in labels.items():
+    table = parse_mix(os.environ.get("OPI_V2_MIX")) or without_failures(weights or DEFAULT_MIX)
+    # before the reasoning views, which number their base's samples
+    settle_outcomes(sources, split, {n.removesuffix(REASON_SUFFIX) for n, v in table.items() if v > 0})
+    for name, rows in ((n, r) for n, r in labels.items() if n in sources):
         view = ReasonView(sources[name], rows)
         c = view.info
         print(f"v2 reasoning ({split}): {name}: {c['episodes']:,} of {c['labelled']:,} labelled episodes in this split, "
@@ -2931,7 +3030,6 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                   "their episode's (labels made for another packing of the store?)", flush=True)
         if len(view):
             sources[name + REASON_SUFFIX] = view
-    table = parse_mix(os.environ.get("OPI_V2_MIX")) or without_failures(weights or DEFAULT_MIX)
     absent = {}
     for n, v in table.items():
         s = n.removesuffix(REASON_SUFFIX)

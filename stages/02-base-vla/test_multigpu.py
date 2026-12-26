@@ -67,6 +67,8 @@ Tests:
                  noise-free terms agree at every step
   latent         (V2.md, section 5g) a sharded step where only process 0 has clean current-frame latents
                  for the actions to read: it finishes and gives the one-process gradients
+  lopsided       a sharded step in which one process has only value-only failures and the other no value data: it finishes, with the
+                 one-process gradients
   overfit        train.py --smoke --stage 2b --overfit 4 for 20 steps on 1 and 2 processes: the FAST,
                  ViT-head and image-text losses are the same at every step and fall, and so does the
                  total; sim_server.py's Policy acts with the 2-process final.pt (--ema)
@@ -911,6 +913,71 @@ def test_outcome_balance():
     return dict(failures=round(fail / real, 3), per_micro_batch=round(old_fail / old_real, 3))
 
 
+# ---------- a process whose samples lack whole losses ----------
+def worker_lopsided():
+    """Run under torch.distributed.run with 2 processes (test_lopsided_fsdp starts it). Process 0 has only failures of a value-only
+    source (no flow, FAST or text target); process 1 only demonstrations without value data."""
+    import multigpu as MG
+    import test_v2 as T
+    import v2 as W
+    dist = MG.Dist().start("cpu", 3)             # a process that waits for ever fails the test in 3 minutes
+    S = dict(T.S5, value_fail_share=0.0, value_sim_fail_share=0.0)
+    p, src = T.prompter(), T.source(fps=5)
+    r = [src.get(i) for i in (61, 90, 8, 40)]
+    raws = [dict(x, codes=None, value=dict(x["value"], success=False, bc=False, value_only=True)) for x in r[:2]] + \
+           [dict(x, value=None) for x in r[2:]]
+    b = lambda k: W.collate([W.v2_example(p, x, S, None, mode="full") for x in raws[2 * k:2 * k + 2]])
+    has = lambda k: dict(flow=int(b(k)["action_mask"].sum()), fast=int((b(k)["fast_tgt"] >= 0).sum()), text=int((b(k)["reason_tgt"] >= 0).sum()),
+                         value=int(b(k)["v_has"].sum()))
+    out = {}
+    for start in (100, 0):                       # the quality token off, as at launch, and on
+        def loss(tr, k):
+            o = tr.robot_loss(b(k), torch.Generator().manual_seed(7 + k), step=5)
+            return sum(v for n, v in o.items() if n.endswith("_sum") and torch.is_tensor(v) and v.requires_grad)
+        ref = T.wake(V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=S)).train()
+        ref.lm.word_table.requires_grad_(False)
+        one = W.Trainer(ref, S, quality_start=start)
+        (loss(one, 0) + loss(one, 1)).backward()
+        sk = V.build(LM, "2b", weights="random", tiny=True, seed=0, empty=True, v2=S)
+        tr = W.Trainer(sk, S, quality_start=start, gather=dist.gather)
+        sh = MG.Shards(sk, None, tr.ema, dist, "fp32", True)
+        sh.load_full(sk, ref.state_dict() if dist.main else None)
+        MG.copy_module(tr.ema.value, sk.v2.value)
+        sk.train()
+        sk.lm.word_table.requires_grad_(False)
+        loss(tr, dist.rank).backward()
+        opt = MG.optimizer({"all": [q for q in sk.parameters() if q.requires_grad]})
+        for grp in opt.param_groups:
+            grp["lr"] = 1.0
+        sh.finish_grads(opt)
+        got = sh.full({k: q.grad for k, q in sk.named_parameters() if q.grad is not None})
+        if dist.main:
+            want = {k: q.grad for k, q in ref.named_parameters() if q.grad is not None}
+            keys = [k for k in want if not k.endswith("k_proj.bias")]          # their true gradient is 0 (worker_wrist)
+            worst = max((float((got[k] - want[k]).abs().max() / (want[k].abs().max() + 1e-12)), k) for k in keys)
+            out[f"quality from {start}"] = dict(worst=worst, same_keys=set(want) <= set(got),
+                                                  finite=all(bool(torch.isfinite(got[k]).all()) for k in want),
+                                                  value=sum("value" in k and bool(g.any()) for k, g in want.items()),
+                                                  expert=sum(k.startswith("expert") and bool(g.any()) for k, g in want.items()))
+    if dist.main:
+        print(json.dumps(dict(out, targets=[has(0), has(1)])), flush=True)
+    dist.close()
+
+
+def test_lopsided_fsdp():
+    """A sharded step in which one process drew only value-only failures and the other only samples without value data ends, with
+    the one-process gradients: every process makes the same calls whatever its samples hold."""
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "lopsided"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-1200:] + p.stdout[-300:]
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    a, b = r["targets"]
+    assert a["flow"] == a["fast"] == a["text"] == b["value"] == 0 and a["value"] and b["flow"] and b["fast"] and b["text"], r
+    assert all(x["same_keys"] and x["finite"] and x["worst"][0] < 1e-4 and x["value"] and x["expert"] for k, x in r.items() if k != "targets"), r
+    return r
+
+
 # ---------- the wrist camera on two processes (V2.md, section 5e) ----------
 WRIST_ROWS = ((1, 1, 0, 0), (2, 2, 1, 1), (2, 1, 0, 0), (0, 0, 2, 0))      # wrist views of the four rows: rows 0 and 1 go to process 0
 
@@ -1402,12 +1469,13 @@ def _check_final(run):
     def nan(c): c["model"][big].view(-1)[-1] = float("nan")
     def swap(c): c["ema"][big] = c["ema"][big].flip(0)
     def lose(c): del c["model"][big]
+    def raw(c): del c["ema"][big]
     with tempfile.TemporaryDirectory() as tmp:
-        for what, needs in ((nan, "not finite"), (swap, "not what the GPUs held"), (lose, "only in the shards")):
+        for what, needs in ((nan, "not finite"), (swap, "not what the GPUs held"), (lose, "only in the shards"), (raw, "missing, though it trains")):
             c = dict(ck, model={k: v.clone() for k, v in ck["model"].items()}, ema={k: v.clone() for k, v in ck["ema"].items()})
             what(c)
             torch.save(c, Path(tmp) / "bad.pt")
-            r = C.check(Path(tmp) / "bad.pt", run / "ckpt" / "sharded", against=good)
+            r = C.check(Path(tmp) / "bad.pt", run / "ckpt" / "sharded", against=good, build=what is raw)
             assert any(needs in x and big in x for x in r["problems"]) and any("differs from the checked" in x for x in r["problems"]), (what, r["problems"][:5])
     return {k: good[k] for k in ("tensors", "zero", "ema_equal_to_model")}
 
@@ -1479,7 +1547,7 @@ def test_overfit():
 
 
 TESTS = [test_rank_slice, test_rank_balance, test_sort_buckets, test_sorted_gradients, test_fused_adamw, test_prefetch, test_all_speed_flags,
-         test_stop_with_device_prefetch, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
+         test_stop_with_device_prefetch, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_lopsided_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
          test_wrist_run, test_two_wrist_run, test_latent_fsdp, test_past_fsdp, test_overfit]
 
@@ -1492,7 +1560,8 @@ def main():
     if args.worker:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         return {"gradients": worker_gradients, "value_clip": worker_value_clip, "balance": worker_balance, "wrist": worker_wrist,
-                "latent": worker_latent, "past": worker_past, "sorted": worker_sorted, "fused": worker_fused, "prefetch": worker_prefetch}[args.worker]()
+                "latent": worker_latent, "past": worker_past, "sorted": worker_sorted, "fused": worker_fused, "prefetch": worker_prefetch,
+                "lopsided": worker_lopsided}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True

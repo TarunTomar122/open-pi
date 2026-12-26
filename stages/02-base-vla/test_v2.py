@@ -1135,8 +1135,9 @@ def test_paired_domains_balance():
 
 def test_armnetbench_balance():
     """ArmnetBench's wins (demonstrations) and failures (value only) on the launch mix's own draws, in micro-batches of
-    16 TD pairs on 8 ranks, with instruction dropout taking a tenth of the demonstrations out of the value loss: in their
-    shared domain the failures carry about half of its value weight; as "real" they carried over 90%, which teaches V
+    16 TD pairs on 8 ranks, with instruction dropout taking a tenth of the demonstrations out of the value loss and only the
+    policies' wins, 53% of the demonstrations' rows, giving value data: in their
+    shared domain the failures carry a little over half of its value weight (0.58); as "real" they carried over 90%, which teaches V
     that this booth means failure. The two draws' shares come from the mix, the domains from sources.py."""
     sys.path.insert(0, str(HERE.parent / "06-v2-data"))
     from sources import SOURCES
@@ -1146,6 +1147,7 @@ def test_armnetbench_balance():
     wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)
     p = {n: v * (1.0 if n in wins or n.endswith("_fail") else 0.9) for n, v in DEFAULT_MIX.items()
          if v > 0 and SOURCES[n].role in ("bc", "value")}
+    p["armnetbench"] *= 0.53
     src_p = np.array(list(p.values())) / sum(p.values())
     share = {}
     for fixed in (True, False):
@@ -1167,7 +1169,7 @@ def test_armnetbench_balance():
                         tot[0] += x * (not o)
                         tot[1] += x
         share[fixed] = tot[0] / tot[1]
-    assert abs(share[True] - 0.5) < 0.07 and share[False] > 0.9, share
+    assert 0.45 < share[True] < 0.62 and share[False] > 0.9, share        # above a half: a running count of so few wins is noisy
     return dict(shared_domain=round(share[True], 3), as_real=round(share[False], 3))
 
 
@@ -1260,7 +1262,7 @@ def test_stage5_wrong_instruction():
     assert bn["v_next"][0] < 0 or texts[0] == texts[1]
     assert (W.collate([plain[0], negs[1]])["v_next"] < 0).all() and (W.collate([negs[0], plain[1]])["v_next"] < 0).all()
     texts = set(texts)
-    assert texts <= set(src._texts), texts
+    assert texts <= {str(t) for t in src.f.episode_instruction.values()}, texts        # as written there, not in lower case
     # a negative keeps its latents but no video target (the true future under the wrong instruction)
     raw = dict(src.get(8, 101), latents=np.zeros((3, 16, 32, 32), np.float16), has_video=True)
     neg = W.wrong_instruction(raw, "another task")
@@ -1372,7 +1374,7 @@ def test_v2_old_behaviour():
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
                "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0",
-               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1"]
+               "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1"]
         out = {}
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("now", HERE, off)):
             rid = f"v2old-{which}"
@@ -2117,7 +2119,10 @@ def test_resume_changes_refused():
     T.check_resume_args(parse(), was)
     for flag, v in (("--seed", 1), ("--lr-new", 3e-4), ("--lr-lm", 2e-5), ("--lr-vision", 1e-6), ("--value-fail-share", 0.3),
                     ("--value-ema", 0.99), ("--value-clip", 2), ("--quality-start", 10), ("--fail-policy", "bc"),
-                    ("--return-norm", "fixed"), ("--decay-frac", 0.3), ("--weight-decay", 0.05)):
+                    ("--return-norm", "fixed"), ("--decay-frac", 0.3), ("--weight-decay", 0.05), ("--value-memory", 1), ("--history-tokens", 8),
+                    ("--history-dropout", 0.5), ("--reason-weight", 0.5), ("--pad-mask", 0), ("--video-weight", 0.5), ("--eval-ema", 0.99),
+                    ("--clip-mode", "joint" if was["clip_mode"] != "joint" else "split"), ("--text-max-len", was["text_max_len"] + 64),
+                    ("--vit-action-loss-weight", 0.5)):
         try:
             T.check_resume_args(parse(flag, v), was)
             raise AssertionError(f"{flag} was let through")
@@ -2140,6 +2145,28 @@ def test_resume_changes_refused():
         except SystemExit as e:
             assert what in str(e), (what, e)
     T.check_resume_args(parse("--weight-decay", 0, "--state-clip", 1, "--action-clip", 1), old)
+    assert was["value_memory"] == 0
+    before = {k: v for k, v in was.items() if k != "value_memory"}                 # a checkpoint of before 26 Dec: V read the memory
+    T.check_resume_args(parse("--value-memory", 1), before)
+    try:
+        T.check_resume_args(parse(), before)
+        raise AssertionError("another value prefix was let through")
+    except SystemExit as e:
+        assert "value_memory=1, not 0" in str(e), e
+    T.check_resume_args(parse(), dict(was, crop_scale=list(was["crop_scale"])))
+    try:
+        T.check_resume_args(parse("--crop-scale", 0.5, 1.0), was)
+        raise AssertionError("another crop was let through")
+    except SystemExit as e:
+        assert "crop_scale=" in str(e), e
+    try:
+        T.check_resume_args(parse(), dict(was, no_video_context=True))
+        raise AssertionError("a run without the clean current-frame tokens went on with them")
+    except SystemExit as e:
+        assert "no_video_context=True, not False" in str(e), e
+    # every loss weight is compared but the image-text one's
+    weights = [k for k in was if k.endswith("_weight") and k not in ("text_weight", "high_text_weight")]
+    assert len(weights) >= 6 and not set(weights) - {*T.RESUME_ALWAYS, *T.RESUME_VALUE, *T.RESUME_V2}, weights
     T.check_resume_args(parse("--log-every", 5, "--high-text-weight"), was)        # made to be changed on the way
     T.check_resume_args(parse(), {k: v for k, v in was.items() if k not in ("seed", "value_clip")})      # an older one
     mix, a = _v2_loader_mix(), parse()
@@ -2838,6 +2865,356 @@ def _task_text(plan, ticks, subtask, think, motion, event="- Holding the carrot.
             f"<events>\n{event}\n</events>\n</memory>\n<motion>{motion}</motion>\n")
 
 
+def test_value_memory():
+    """The value expert's prefix (0 ... vlen - 1) under --recipe v2 holds no input memory: only a demonstration with its own
+    instruction has one, so with it there V and Q could read the outcome off its presence. The same sample as a
+    demonstration with a memory, without one, as a failure and as a value-only one gives the same prefix, V and Q; the memory still
+    reaches the policy; the served sample has the same layout; --value-memory 1 is the layout of before."""
+    import train as T
+    p, src = prompter(), source()
+    rows = W.index_reasoning(W.synthetic_reasoning(src.f))
+    raw = src.get(8)
+    r = W.reason_at(rows[int(src.f.ep[8])], 8)
+    assert r["role"] == "task" and W.reason_pieces(r, "full")[0], r
+    demo, plain = dict(raw, reason=r), dict(raw, reason=None)
+    fail = dict(demo, value=dict(raw["value"], success=False))
+    only = dict(demo, value=dict(raw["value"], bc=False, value_only=True))
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2"])
+    assert a.value_memory == 0 and W.settings_from_args(vars(a))["value_memory"] == 0 and S5["value_memory"] == 0
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2", "--value-memory", "1"]).value_memory == 1
+    assert W.settings_from_args(dict(history=5, value=True))["value_memory"] == 1         # a checkpoint of before 26 Dec
+    exs = [W.v2_example(p, x, S5, None, mode="full") for x in (demo, plain, fail, only)]
+    d, n = exs[0], exs[1]
+    assert all(e["ids"][: e["vlen"]] == n["ids"][: n["vlen"]] and e["vlen"] == n["vlen"] for e in exs)
+    mem = p.ids(W.reason_pieces(r, "full")[0] + "\n")[: W.CAPS["memory"]]
+    assert d["ids"][d["vlen"]: d["vlen"] + len(mem)] == mem and d["kind"][d["vlen"] + len(mem)] == W.KIND_QUALITY
+    old = [W.v2_example(p, x, dict(S5, value_memory=1), None, mode="full") for x in (demo, plain, fail)]
+    assert old[0]["ids"] == d["ids"] and old[0]["vlen"] == d["vlen"] + len(mem) and old[1]["vlen"] == old[2]["vlen"] == n["vlen"]
+    served = W._with_memory(p, n, W.reason_pieces(r, "full")[0], S5)
+    k = served["prefix_len"]
+    assert served["vlen"] == d["vlen"] and served["ids"][:k] == d["ids"][:k]
+    m = wake(build(S5))
+
+    def v(ex):
+        b = W.collate([ex])
+        with torch.no_grad():
+            _, img = W.image_tokens(m, b, False)
+            vl, ql, _, _ = W.value_pass(m, b, W.lm_inputs(m, b, img))
+        return torch.cat([vl[0], ql[0]])
+    base = v(n)
+    off = {k: float((v(e) - base).abs().max()) for k, e in (("memory", d), ("failure", exs[2]), ("value only", exs[3]), ("before", old[0]))}
+    assert max(off[k] for k in ("memory", "failure", "value only")) < 1e-4 < 1e-2 < off["before"], off
+    return dict(memory_tokens=len(mem), logit_change={k: round(x, 6) for k, x in off.items()})
+
+
+def test_draw_costs_settings():
+    """v2.DrawCosts follows the run's --reason-split, and counts no value data for a Bridge episode without an outcome
+    (unrated), as the sample has none."""
+    src = source()
+    p = prompter()
+    rows = [(i, 0) for i in range(0, 200, 8)]
+    size = {}
+    for name, split in (("default", None), ("all full", (1.0, 0.0, 0.0)), ("all none", (0.0, 0.0, 1.0))):
+        s = dict(S_ALL, **({} if split is None else {"reason_split": split}))
+        cost, data = W.DrawCosts(src, s, seed=3, n_image=p.n_image), W.V2Samples(src, p, s, seed=3)
+        modes = [data[d]["reason_mode"] for d in rows]
+        est = cost(rows)
+        with __import__("unittest").mock.patch.dict(W.CAPS, {k: 0 for k in W.CAPS}):
+            text = est - cost(rows)
+        assert [bool(x) for x in text] == [m != "none" for m in modes], name
+        size[name] = float(est.mean())
+    assert size["all none"] < size["default"] < size["all full"], size
+    f = src.f
+    ep = int(f.ep[0])
+    un = W.BridgeV2Source(f, None, reasoning=W.synthetic_reasoning(f), unrated={ep})
+    i = next(k for k in range(len(un)) if int(f.ep[k]) != ep)
+    assert un.outline(0)["value"] is None and un.get(0)["value"] is None
+    assert un.outline(i)["value"] is not None and un.get(i)["value"] is not None
+    return {k: round(v, 1) for k, v in size.items()}
+
+
+def test_armnetbench_by_hand():
+    """ArmnetBench's wins shown by a person (policy_type "teleoperated") give no value data and still train the policy; its
+    policies' wins and failures are the paired domain. The fixed validation frames of the domain and the typical length
+    leave the person's out too. A store that does not say who drove is a problem train.py stops on."""
+    import contextlib
+    import io
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import fixed_val as FV
+    import stats_v2
+    import test_v2_fixes as TF
+    import v2_frames as F
+    tmp = Path(tempfile.mkdtemp(prefix="opi-byhand-"))
+    try:
+        by = dict(armnetbench=["teleoperated", "pi05", "teleoperated", "act"], armnetbench_fail=["pi05", "act", "pi05"])
+        src, log = {}, io.StringIO()
+        with contextlib.redirect_stdout(log):
+            for name, types_ in by.items():
+                d = TF.make_store(tmp, name, [TF.episode(60 if t == "teleoperated" else 30, robot="so101", fps=20.0, step=4, success=name == "armnetbench")
+                                              for t in types_]) / name
+                if name.endswith("_fail"):
+                    (d / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(d, tmp)))
+            load = lambda n: F.V2Source(F.V2Frames(n, "train", root=tmp, labels="off", options=TF.opts()))
+            table = {n: tmp / n / "meta" / "episodes.parquet" for n in by}
+            for name, types_ in by.items():
+                old, plain = load(name), pq.read_table(table[name])
+                assert not old.f.unrated and all(old.get(int(i))["value"] for i in range(0, len(old), 10))
+                assert any("no policy_type" in x for x in old.f.quality_problems) == (name == "armnetbench"), old.f.quality_problems
+                pq.write_table(plain.append_column("policy_type", pa.array(["pi05"] * len(types_))), table[name])      # nobody named
+                assert any("no episode has policy_type" in x for x in load(name).f.quality_problems) == (name == "armnetbench")
+                pq.write_table(plain.append_column("policy_type", pa.array(types_)), table[name])
+            src = {n: load(n) for n in by}
+        assert "WARNING armnetbench: its episodes.parquet has no policy_type" in log.getvalue()
+        assert not [x for s_ in src.values() for x in s_.f.quality_problems if "policy_type" in x]
+        assert src["armnetbench"].f.unrated == {0, 2} and not src["armnetbench_fail"].f.unrated
+        for name, s_ in src.items():
+            for i in range(0, len(s_), 10):
+                x, e = s_.get(i), int(s_.f.ep[i])
+                rated = not (name == "armnetbench" and e in (0, 2))
+                assert (x["value"] is not None) == (s_.outline(i)["value"] is not None) == rated, (name, e)
+                assert W.policy_role(x["value"], dict(fail_policy="none"))[0] == (name == "armnetbench") == bool(W.is_demonstration(x))
+                if rated:
+                    assert x["value"]["domain"] == "armnetbench_paired" and abs(x["value"]["t_ref"] - 29 / 5) < 1e-6, x["value"]
+        mix = F.V2Mix(src, dict(armnetbench=0.5, armnetbench_fail=0.5))
+        doc = FV.build(mix, dict(source=4, domain=20, turn=0, reason=0))
+        doms = doc["sets"]["domain"]
+        assert set(doms) == {"armnetbench_paired"} and {e for e, _ in doms["armnetbench_paired"]["armnetbench"]} == {1, 3}, doms
+        assert all(mix.get(int(i))["value"] for i in FV.resolve(mix, doc)["domain armnetbench_paired"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_bridge_negatives():
+    """A wrong instruction on Bridge is the text of a randomly drawn frame's episode, as written there: as often as the
+    true draws show it (their share, but for the sample's own task), with its capitals and full stop. Never the
+    sample's own task, nor the text of an episode without value data; with ThinnedBridge only of rows it samples."""
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    from types import SimpleNamespace
+    import v2_frames as F
+    lens, said = [40, 10, 30, 20, 100], ["Put it down.", "Open the Drawer", "put it  down", "Fold the cloth.", "Never shown"]
+    ep = np.repeat(np.arange(5), lens)
+
+    class Frames(SimpleNamespace):
+        def __len__(self):
+            return len(self.ep)
+
+    frames = lambda texts: Frames(ep=ep, row_len=np.repeat(lens, lens), frame=np.concatenate([np.arange(n) for n in lens]),
+                                  episode_instruction=dict(enumerate(texts)))
+    src = W.BridgeV2Source(frames(said), unrated={4})
+    share = lambda got: {t: round(got.count(t) / len(got), 3) for t in said}
+    got = share([src.other_instruction(85, d) for d in range(8000)])          # a frame of "Fold the cloth."
+    for t, n in zip(said, (40, 10, 30, 0, 0)):
+        assert abs(got[t] - n / 80) < 0.02, got
+    got = share([src.other_instruction(5, d) for d in range(8000)])           # "Put it down.": its other spelling is the same task
+    assert abs(got[said[1]] - 1 / 3) < 0.02 and abs(got[said[3]] - 2 / 3) < 0.02 and got[said[0]] == got[said[2]] == 0, got
+    thin = F.ThinnedBridge.__new__(F.ThinnedBridge)
+    thin.base, thin.rows = src, np.r_[0:40:4, 45:50, 80:100]                  # 10, 5, 0 and 20 rows
+    got = share([thin.other_instruction(20, d) for d in range(8000)])
+    assert abs(got[said[0]] - 2 / 3) < 0.02 and abs(got[said[1]] - 1 / 3) < 0.02 and got[said[2]] == 0, got
+    assert W.BridgeV2Source(frames(["One task"] * 5)).other_instruction(0, 1) is None
+    return got
+
+
+def test_paired_outcomes():
+    """Every task of a paired domain that reaches the value expert has a win and a failure there, in both splits of build_mix, in the
+    fixed validation frames and in the reasoning views. A win of a demonstration source loses its value data; any other
+    episode of a one-sided task is not sampled, so no failure ever trains the policy; the other half of its pair goes too."""
+    import contextlib
+    import io
+    from types import SimpleNamespace
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import fixed_val as FV
+    import stats_v2
+    import test_paired as TP
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from sources import SOURCES
+    tmp = Path(tempfile.mkdtemp(prefix="opi-outcomes-"))
+    paired = [n for n, s_ in SOURCES.items() if s_.domain.endswith("_paired") and not s_.disabled]
+    assert {SOURCES[n].domain for n in paired} == set(W.PAIRED_DOMAINS), paired
+    # a store's 12 episodes of a split: wins and failures of "both", pairs of one text; then "won" and "lost", one pair of two texts
+    texts = ["Both a."] * 4 + ["both B"] * 4 + ["Won.", "lost"] * 2
+    lone = {8, 9, 10, 11}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            for name in paired:
+                arm = name.startswith("armnetbench")
+                two = TP.arms(name)
+                eps = []
+                for k in range(24):
+                    ok = not name.endswith("_fail") if arm else k % 2 == 0
+                    text = texts[k % 12] if not arm else ("Both a.", "both B", "Won." if ok else "lost")[k % 3]
+                    kw = dict(success=ok, split="val" if k >= 12 else "train", text=text)
+                    eps.append(TF.episode(20, robot="so101", fps=20.0, step=4, **kw) if arm else two(TF.eef_episode(20, **kw), k))
+                d = TF.make_store(tmp, name, eps) / name
+                if name.endswith("_fail"):
+                    (d / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(d, tmp)))
+                t = pq.read_table(d / "meta" / "episodes.parquet")
+                add = dict(policy_type=["teleoperated" if name == "armnetbench" and k % 12 == 3 else "act" for k in range(24)]) if arm else dict(
+                    match_group=[f"{name}/{k // 4}" for k in range(24)], **({} if name == "soar" else dict(pair=[k // 2 for k in range(24)])))
+                for c, v in add.items():
+                    t = t.append_column(c, pa.array(v))
+                pq.write_table(t, d / "meta" / "episodes.parquet")
+                if not arm:
+                    info = json.loads((d / "meta" / "info.json").read_text())
+                    (d / "meta" / "info.json").write_text(json.dumps(dict(info, value_only=True, domain=SOURCES[name].domain)))
+        with TF.clean_env():
+            for split in ("train", "val"):
+                log = io.StringIO()
+                with contextlib.redirect_stdout(log):
+                    mix = F.build_mix(split, SimpleNamespace(data_root=str(tmp)), root=tmp, bridge=False, weights={n: 1.0 for n in paired})
+                assert set(mix.names) == set(paired), log.getvalue()
+                seen, first = {}, 12 * (split == "val")
+                for name, s_ in zip(mix.names, mix.sets):
+                    for k in range(len(s_)):
+                        v = s_.get(k)["value"]
+                        assert (s_.outline(k)["value"] is None) == (v is None)
+                        if v is None:             # it trains the policy, so it has to be a demonstration that worked
+                            assert name == "armnetbench" and s_.f.success[int(s_.f.ep[s_.row(k)])], name
+                        else:
+                            seen.setdefault((v["domain"], v["task"]), set()).add(v["success"])
+                    left = set(np.unique(s_.f.ep[s_.rows] if s_.rows is not None else s_.f.ep).tolist())
+                    if name == "armnetbench":     # every demonstration stays: the task its policies never failed at, the person's
+                        assert left == set(range(first, first + 12)) and s_.f.unrated == {first + k for k in (2, 5, 8, 11, 3)}
+                    elif name == "armnetbench_fail":
+                        assert left == {first + k for k in range(12) if k % 3 != 2}, left
+                    else:
+                        assert left == {first + k for k in range(12) if k not in lone}, (name, left)
+                    assert "episodes are of a task or scene with one outcome only" in log.getvalue()
+                assert len(seen) == 2 * len(W.PAIRED_DOMAINS) and all(v == {True, False} for v in seen.values()), seen
+                doc = FV.build(mix, dict(source=0, domain=60, turn=0, reason=0))
+                sets = {k: v for k, v in FV.resolve(mix, doc).items() if k.startswith("domain ")}
+                assert set(sets) == {f"domain {x}" for x in W.PAIRED_DOMAINS}
+                for dom, idx in sets.items():
+                    got = {}
+                    for i in idx:
+                        v = mix.get(int(i))["value"]
+                        got.setdefault(v["task"], set()).add(v["success"])
+                    assert set(got) == {"both a", "both b"} and all(len(x) == 2 for x in got.values()), (dom, got)
+        # the pairs' chain: a task that loses its only failure with another task's pair goes as well
+        S_ = lambda f: F.V2Source.__new__(F.V2Source)
+        s_ = S_(None)
+        s_.rows = None
+        s_.f = SimpleNamespace(ep=np.arange(6), domain="x_paired", unrated=set(), match_group={}, success={k: k % 2 == 0 for k in range(6)},
+                               task=dict(enumerate("a b b c d d".split())), pair={k: k // 2 for k in range(6)})
+        assert F.one_sided({"x": s_}) == {"x": {0, 1, 2, 3}}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_serve_mismatch():
+    """sim_server.py stops on what the run did not train: another robot tag than the store's episodes had (or none given),
+    other action statistics, a quality level the run never switched on. --allow-mismatch serves with a warning. The right
+    settings pass; SO-100 targets are relative as the run's were, without a flag; Fractal's store is served at 3 rows a second, with the labels' cadence at that rate."""
+    import contextlib
+    import io
+    import fast_record as FR
+    import sim_server as SS
+    from loader import Normaliser
+    from reason_v2 import cadence
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    from sources import GRIPPER_LOW_OPEN_OWNERS
+    tmp = Path(tempfile.mkdtemp(prefix="opi-mismatch-"))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "droid", [TF.eef_episode(30) for _ in range(3)])
+            TF.make_store(tmp, "fractal", [TF.eef_episode(30, robot="google_robot", fps=3.0, step=1) for _ in range(3)])
+            TF.make_store(tmp, "armnetbench", [TF.episode(40, robot="so101", fps=20.0, step=4) for _ in range(3)])
+            TF.make_store(tmp, "soar", [TF.eef_episode(30) for _ in range(3)])
+            TF.make_store(tmp, "so100_v1", [TF.episode(40, set_name=x) for x in ("a/one", "b/two")])
+        stats = {n: FR.stats_hash(json.loads((tmp / n / "meta" / "stats.json").read_text())) for n in ("droid", "fractal", "armnetbench")}
+        bridge = DATA / "datasets" / "bridge_jpeg" / "meta" / "stats.json"
+        stats["bridge"] = FR.bridge_hash(Normaliser(json.loads(bridge.read_text()), 5.0, 2.0, SS.RANDOM_V2["action_scale"]))
+        run = dict(tags="split", fast_steps="valid", action_clip=2.0, action_scale=SS.RANDOM_V2["action_scale"], so100_relative=False, stats=stats)
+        so100 = dict(sources=["so100_v1"], calib=None, turned={}, gripper_low_open=list(GRIPPER_LOW_OPEN_OWNERS))       # as settle_so100
+        sd, path = build().state_dict(), tmp / "final.pt"
+
+        def serve(record=run, start=750_001, step=100, key_stats=None, **kw):
+            args = dict(lm=LM, stage="2b", tiny=True, quality_start=start, fail_policy="none", so100_record=so100, **SS.RANDOM_V2)
+            torch.save(dict(model=sd, args=dict(args, key_stats=key_stats, **({} if record is None else {"fast_settings": record})), step=step), path)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                try:
+                    pol = _policy(path, **kw)
+                except SystemExit as e:
+                    return None, str(e)
+            return pol, out.getvalue()
+        store = lambda n: str(tmp / n)
+        for kw in (dict(), dict(robot="franka_droid", robot_store=store("droid")), dict(robot="so101", robot_store=store("armnetbench")),
+                   dict(quality=0.0), dict(quality=1.0, start=50), dict(quality=1.0, start=None)):
+            pol, said = serve(**kw)
+            assert pol is not None and "not what" not in said and "WARNING" not in said, (kw, said)
+            assert pol.info["v2"]["fps"] == 5.0
+        bad = lambda s: dict(run, stats=dict(stats, **{s: "0"}))
+        for kw, want in ((dict(robot_store=store("droid")), "training said franka_droid"),
+                         (dict(robot="franka", robot_store=store("droid")), "training said franka_droid for droid"),
+                         (dict(robot="franka_droid", robot_store=store("droid"), record=dict(run, tags="source")), "training said franka for droid"),
+                         (dict(record=bad("bridge")), "statistics of bridge"),
+                         (dict(robot="franka_droid", robot_store=store("droid"), record=bad("droid")), "statistics of droid"),
+                         (dict(quality=1.0), "stayed at 0 up to step 750,001")):
+            pol, said = serve(**kw)
+            assert pol is None and want in said and "--allow-mismatch" in said, (kw, said)
+            pol, said = serve(allow_mismatch=True, **kw)
+            assert pol is not None and "WARNING" in said and want in said, (kw, said)
+        arm = dict(robot="so101", robot_store=store("armnetbench"))
+        assert "absolute SO-100 targets" in serve(so100_relative=True, **arm)[1]
+        pol, said = serve(record=dict(run, so100_relative=True), **arm)
+        assert pol.norm.relative and not serve(**arm)[0].norm.relative and "WARNING" not in said, said
+        # a robot the run never had: served, with a warning; a checkpoint without a record as before
+        less = dict(run, stats={k: v for k, v in stats.items() if k != "droid"})
+        pol, said = serve(robot="franka_droid", robot_store=store("droid"), record=less)
+        assert pol is not None and "not a policy source" in said, said
+        assert serve(robot="anything", robot_store=store("droid"), record=None)[0] is not None
+        # a WidowX store needs no --robot: the prompt says widowx either way (soar trains no policy, so its statistics are new)
+        pol, said = serve(robot_store=store("soar"))
+        assert pol is not None and "not what" not in said and pol.robot == "widowx", said
+        assert serve(robot_store=store("soar"), record=None)[0] is not None
+        # one set of a store of many: another set added since, or changed, does not count against it
+        f = tmp / "so100_v1" / "meta" / "stats.json"
+        packed = json.loads(f.read_text())            # two sets this small share the pooled entry; as if each had its own
+        packed.update(keys={f"so100_v1/{x}": next(iter(packed["keys"].values())) for x in ("a/one", "b/two")}, fallback={})
+        f.write_text(json.dumps(packed))
+        rec = dict(record=dict(run, stats=dict(stats, so100_v1=FR.stats_hash(packed))), key_stats=dict(so100_v1=FR.key_hashes(packed)))
+        kw = dict(robot="so100", robot_store=str(tmp / "so100_v1"), so100_calib="off", stats_key="so100_v1/a/one")
+        assert set(rec["key_stats"]["so100_v1"]) == {"so100_v1/a/one", "so100_v1/b/two"}
+        warned = lambda said: [x for x in said.splitlines() if "WARNING" in x and "no calibration check (off)" not in x]
+        pol, said = serve(**kw, **rec)
+        assert pol is not None and not warned(said), said
+        two = packed["keys"]["so100_v1/b/two"]
+        moved = json.loads(json.dumps(two))
+        moved["action"]["p99"][0] += 1.0
+        for keys, served, want in (({"so100_v1/c/new": moved}, "a/one", None), ({"so100_v1/b/two": moved}, "a/one", None),
+                                   ({"so100_v1/b/two": moved}, "b/two", "statistics of so100_v1/b/two"), ({"so100_v1/c/new": moved}, "c/new", "had no set")):
+            f.write_text(json.dumps(dict(packed, keys={**packed["keys"], **keys})))
+            pol, said = serve(**dict(kw, stats_key=f"so100_v1/{served}"), **rec)
+            assert (pol is None) == (want is not None and "statistics" in want), (keys.keys(), served, said)
+            assert (bool(warned(said)) or pol is None) == (want is not None) and (want or "") in said, said
+            if want is None:                      # a checkpoint without the entries: the whole file counts, as before
+                assert serve(**dict(kw, stats_key=f"so100_v1/{served}"), record=rec["record"])[0] is None
+        # relative SO-100 targets: the hash of the whole file holds the scales the run made at load time, as V2Frames.action_stats does
+        f.write_text(json.dumps(packed))
+        m = dict(so100_v1={"": [1.0, 2.0, 3.0, 4.0, 5.0]})
+        with contextlib.redirect_stdout(io.StringIO()):
+            rn = SS.RobotNorm(tmp / "so100_v1", "so100_v1/a/one", True, "off", scale="symmetric", action_scale="symmetric", scales=m)
+        assert rn.action_stats == FR.stats_hash(packed, m["so100_v1"]) != FR.stats_hash(packed)
+        # Fractal: 3 rows a second
+        pol, _ = serve(robot="google_robot_fractal", robot_store=store("fractal"), reasoning="on")
+        assert pol.rate == pol.info["v2"]["fps"] == 3.0 and pol.horizon == 5
+        assert [W.Reasoner(r).every for r in (5.0, 3.0)] == [cadence(5.0)[1], cadence(3.0)[1]] == [8, 4]
+        rs, roles = W.Reasoner(3.0), []
+        for f in range(0, 10, 2):
+            roles.append(rs.reason(f)["role"])
+            rs.update(f, roles[-1], "")
+        assert roles == ["task", "motion"] * 2 + ["task"], roles
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_reason_done_guard():
     """Reasoner: one early "the task is done" is not acted on. It counts at the last step of a plan of several with the
     others ticked before, or when the task step before said it too. The text the actions read has the open step in its
@@ -3074,7 +3451,7 @@ def test_wrist_off_identical():
     without it is the sample without one. (2) train.py --smoke --recipe v2 (Bridge, no wrist view)
     with --wrist 0 and with --wrist 1 gives the same losses, validation numbers and final weights,
     bit for bit, as the code before the wrist camera ($OPI_WRIST_REF, default BEFORE_WRIST), with the settings whose
-    rules changed on 25 Dec (failures in the policy, outcome weights, action negatives) the same or off in all three."""
+    rules changed since (failures in the policy, outcome weights, action negatives, the texts of wrong instructions) the same or off in all three."""
     src = source()
     p = prompter()
     m0, mw = build(S_ALL), build(S_WRIST)
@@ -3111,8 +3488,8 @@ def test_wrist_off_identical():
         for d in ("stages/00-set-the-table", "stages/01-noise-into-motion", "tools"):
             os.symlink(V.REPO / d, ref / d)
         out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
-                         "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1"]
-        same = ["--fail-policy", "low_q", "--value-fail-share", "0", "--value-sim-fail-share", "0", "--action-negatives", "0"]
+                         "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1"]
+        same = ["--fail-policy", "low_q", "--value-fail-share", "0", "--value-sim-fail-share", "0", "--action-negatives", "0", "--wrong-instruction", "0"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
             rid = f"wristoff-{which}"
@@ -6719,6 +7096,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_real_without_failures, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
          test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,
+         test_value_memory, test_draw_costs_settings, test_armnetbench_by_hand, test_paired_outcomes, test_bridge_negatives, test_serve_mismatch,
          test_reason_done_guard, test_serve_v2, test_latent_stats_per_source,
          test_v2_old_behaviour, test_v1_keeps_its_gripper_points,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,

@@ -43,7 +43,7 @@ def parse_sizes(text: str) -> dict:
 
 class Rows:
     """The samples of one source of the mix: for sample k its frame row, episode and row as packed, and by episode the
-    outcome; domain is None for a source without value data."""
+    outcome; domain is None for a source without value data, unrated are the episodes of another that give none."""
 
     def __init__(self, src):
         from v2_frames import frame_rows_of
@@ -55,9 +55,9 @@ class Rows:
         base = getattr(src, "base", src)
         if hasattr(f, "domain"):                      # a packed store
             self.domain = None if f.video_only or f.human_pose else f.domain
-            self.won = lambda e: bool(f.success[e])
+            self.unrated, self.won = f.unrated, lambda e: bool(f.success[e])
         else:                                         # Bridge through the model side's BridgeV2Source
-            self.domain, self.won = "real", base._success
+            self.domain, self.unrated, self.won = "real", base.unrated, base._success
 
     def key(self):
         return self.ep << 32 | self.row
@@ -117,16 +117,16 @@ def build(mix, sizes: dict | None = None, deg: float = 45.0, drawn=()) -> dict:
         if len(sets[what][name]) < n[what]:
             short[f"{what} {name}"] = len(sets[what][name])
 
-    for d in sorted({rows[x].domain for x in plain} - {None}):
+    for d in sorted({rows[x].domain for x in plain if rows[x].domain}):
         pools: dict[bool, dict] = {True: {}, False: {}}
         for x in plain:
             r = rows[x]
             if r.domain != d:
                 continue
             won = {int(e): r.won(int(e)) for e in np.unique(r.ep)}
-            ok = np.array([won[int(e)] for e in r.ep], bool)
+            ok, here = np.array([won[int(e)] for e in r.ep], bool), ~np.isin(r.ep, sorted(r.unrated))
             for w in (True, False):
-                k = np.flatnonzero(ok == w)
+                k = np.flatnonzero(here & (ok == w))
                 if len(k):
                     pools[w][x] = k[spread(r.ep[k], PER_EPISODE, _rng("domain", d, x, w))]
         have = {w: sum(map(len, p.values())) for w, p in pools.items()}
