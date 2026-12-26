@@ -439,8 +439,9 @@
         {
           "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
-          "status": "todo",
-          "note": "750,000 steps at batch 256, about 25 days on 8 H100s or about 13 on 16; it starts as soon as the machine is ready."
+          "status": "doing",
+          "note": "Its new 2a with Qwen3-4B is done: 2,000 steps, gate passed on 26 December (65.8% on VQAv2, 83.6% of Bridge boxes found). The main run starts from it once the data fixes are merged.",
+          "progress": 0.05
         },
         {
           "name": "Run the full simulator test on every stage's final model and publish the result of every test episode.",
@@ -790,7 +791,7 @@
             },
             "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the fresh 4B stage 2a is training on a spare university GPU: step 1,000 of 2,000 on 26 December, text loss down from 1.56 to 1.02; meanwhile we fix the data and the reasoning labels for the launch"
+            "status_note": "the fresh 4B stage 2a finished its 2,000 steps on 26 December and passed its gate: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before), text loss down from 1.56 to 0.83; it is the starting point for the v2 run, while we finish the data and label fixes for the launch"
           },
           {
             "k": "ev",
