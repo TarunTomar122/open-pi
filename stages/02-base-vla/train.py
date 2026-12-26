@@ -1363,6 +1363,8 @@ def parse_args(argv=None):
             ap.error("--sort-buckets does not go with --overfit")
     if a.prefetch_fsdp and a.world < 2:
         ap.error("--prefetch-fsdp belongs to several GPUs (--gpus)")
+    if a.prefetch_fsdp and a.reshard_after_forward:
+        ap.error("--prefetch-fsdp gathers every unit at the start of the step, which undoes --reshard-after-forward's memory saving: pick one")
     return a
 
 
