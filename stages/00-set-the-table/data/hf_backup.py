@@ -110,12 +110,11 @@ ECOT_CREDIT = ("Embodied Chain-of-Thought labels (Zawalski et al., 2024, "
 YAM_LAYOUT = ("Frames are 256 × 256 JPEG at quality 90 on the 5 Hz grid (`frames/`). State and action have 14 numbers: the left "
               "arm in 0-6 and the right in 7-13, each six joints in degrees and a gripper in 0 ... 100 (100 = open); the "
               "action is the absolute joint target. `meta/stats.json` has the statistics, also of the targets relative to "
-              "the state, which is how our loader serves them. `wrist/` holds both wrist cameras in one 256 × 256 image "
-              "per row (`wrist_offset` -1: none): the left arm's view in the left half and the right arm's in the right "
-              "half, each squeezed to 128 wide.")
+              "the state, which is how our loader serves them. `wrist_left/` and `wrist_right/` hold the two wrist cameras, "
+              "one 256 × 256 image per row and camera (`wrist_offset` -1: none).")
 YAM_BUILT = (f"[`yam.py`]({GH}/blob/main/stages/06-v2-data/yam.py) and "
              f"[`yam_modal.py`]({GH}/blob/main/stages/06-v2-data/yam_modal.py).")
-PAIRED_TABLE = ("Frames are 256 × 256 JPEG at quality 90 on a 5 Hz grid (`frames/`, wrist views in `wrist/`). "
+PAIRED_TABLE = ("Frames are 256 × 256 JPEG at quality 90 on a 5 Hz grid (`frames/`, wrist views in `wrist/`, of two arms in `wrist_left/` and `wrist_right/`). "
                 "`meta/episodes.parquet` has `success`, `partial_success`, `policy`, `pair` (the two halves share it), "
                 "`pair_by` (what the halves share: `same_policy`, `start`, `scene_task` or `scene_policy`) and `match_group` (the "
                 "scene, a number).")
@@ -421,8 +420,8 @@ SETS += [
         "function: half of the episodes are failures, so do not imitate them blindly. " + PAIRED_TABLE +
         " Franka: 7 numbers, the pose in metres and radians and the gripper (1 = open); the action is the measured change of the pose "
         "over 0.2 s. YAM: 14 numbers, the left arm in 0-6 and the right in 7-13, each six joints in degrees and a "
-        "gripper in 0 ... 100 (100 = open); the action is the absolute joint target, and `wrist/` holds the left arm's "
-        "view in the left half of the image and the right arm's in the right half.",
+        "gripper in 0 ... 100 (100 = open); the action is the absolute joint target, and `wrist_left/` and `wrist_right/` hold the "
+        "two wrist cameras, one image per row and camera.",
         PAIRED_BUILT, "RoboColosseum 25K (Nguyen, Wang et al., 'RoboColosseum: Evaluating Physical Intelligence at Scale "
         "In-The-Wild', arXiv 2611.02497), Apache-2.0, read from `RoboColosseum/RoboColosseum-25K`. Changes: a "
         "selection of trials (none driven by a commercial language model, no failure scored above 0.75), 5 Hz, "

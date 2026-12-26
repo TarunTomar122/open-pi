@@ -93,8 +93,9 @@ samples come from --v2-data: "bridge" (Bridge alone, until the v2 loader is read
 loader's <module>:<function>. Everything else is pi1's 2b (schedule, the two clips with the value
 expert in the action expert's, the evaluation EMA over every trained weight, the ViT head reading
 the instruction, the crop). Each v2 flag also works on its own with --recipe pi1; with every one of
-them off, a run is v1 exactly. --wrist 1 adds the wrist camera's current frame where the v2 loader
-has one (its own "Wrist camera:" block, --wrist-dropout 0.15 under the recipe; V2.md, section 5e);
+them off, a run is v1 exactly. --wrist 1 adds the wrist cameras' current frames where the v2 loader
+has them (a "Wrist camera:" block, or a "Left wrist camera:" and a "Right wrist camera:" one for a
+two-arm robot; --wrist-dropout 0.15 under the recipe; V2.md, section 5e);
 it stays 0 by default, also under --recipe v2, until the wrist sidecars are packed.
   uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3 --run-id v2-qwen3-1 \\
       --init outputs/stage2/s2a-qwen3-1/final.pt --v2-data <module>:<function>
@@ -1036,10 +1037,11 @@ def parse_args(argv=None):
     wg.add_argument("--frame-dropout", type=float, default=0.1, help="chance of dropping each past frame")
     wg.add_argument("--wrist", type=int, default=0, choices=[0, 1],
                     help="1: the wrist camera's current frame as its own 'Wrist camera:' block of image tokens after "
-                         "the external one, where the v2 loader has a wrist view (V2.md, section 5e); 0 (default, also "
+                         "the external one, where the v2 loader has a wrist view, and for a two-arm robot a left and a right "
+                         "block of full size (V2.md, section 5e); 0 (default, also "
                          "under --recipe v2 until the wrist sidecars are packed): no wrist view, the run of before")
     wg.add_argument("--wrist-dropout", type=float, default=None,
-                    help="with --wrist 1: share of training samples whose wrist view is left out (never the external "
+                    help="with --wrist 1: share of training samples whose wrist views are left out, all at once (never the external "
                          "view; 0.15 with --recipe v2, else 0)")
     wg.add_argument("--reasoning", type=int, default=None, help="1: reasoning text in the robot sequences (P13 format)")
     wg.add_argument("--reason-weight", type=float, default=0.8, help="weight of the reasoning text loss")
@@ -1140,6 +1142,9 @@ def parse_args(argv=None):
     ug.add_argument("--allow-mix-drift", action="store_true",
                     help="start although the v2 loader's shares have drifted from the approved mix (a source above 1.5 "
                          "times its share or a group above 1.25 times: stores missing; v2_frames.check_drift)")
+    ug.add_argument("--allow-stitched-wrists", action="store_true",
+                    help="with --wrist 1: start although some two-arm stores still have both wrist views in one old picture, 128 "
+                         "columns each (v2_frames.check_stitched)")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -1227,6 +1232,9 @@ def parse_args(argv=None):
         a.wrist_dropout = 0.0
     if not 0.0 <= a.wrist_dropout < 1.0:
         ap.error("--wrist-dropout must be in [0, 1)")
+    if a.wrist:                      # not a flag: how this code shows the wrist cameras, for the checkpoint
+        import v2 as W
+        a.wrist_layout = W.WRIST_LAYOUT
     if a.wrist and a.stage != "2b":
         ap.error("--wrist belongs to stage 2b (stage 2a stays single-image)")
     if a.video_all is None:
@@ -1613,6 +1621,10 @@ def check_resume_args(a, was_args):
             a.wrist and float(was_args.get("wrist_dropout") or 0.0) != float(a.wrist_dropout)):
         sys.exit(f"the checkpoint was made with wrist={was_args.get('wrist') or 0} (dropout "
                  f"{was_args.get('wrist_dropout') or 0}), not wrist={a.wrist} (dropout {a.wrist_dropout}); use a new --run-id")
+    if a.wrist:
+        import v2 as W
+        if W.wrist_layout_problem(was_args):
+            sys.exit(f"{W.wrist_layout_problem(was_args)}; use a new --run-id")
     if a.frame_importance:      # the draws of every pruned step follow these
         for k in ("fi_ratio", "fi_warmup", "fi_cycle", "fi_draw"):
             if k in was_args and was_args[k] != getattr(a, k):
@@ -1888,6 +1900,9 @@ def train(a, dist):
             from v2_frames import check_drift
             phases = {"main mix": src, **({"cool-down": src.cooldown()} if cooldown_start(a) is not None else {})}
             print(check_drift(phases, a.allow_mix_drift), flush=True)
+            if a.wrist:
+                from v2_frames import check_stitched
+                print(check_stitched({"train": src, "val": vsrc}, a.allow_stitched_wrists), flush=True)
             print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
         settle_labels(a, src, was_args)
         settle_mix(a, src, was_args)
@@ -1965,19 +1980,20 @@ def train(a, dist):
         v2_val_raws = [W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
         if a.wrist:
             # the view checks (v2.view_report): the copycat samples plus up to 32 held-out samples with a
-            # wrist view, the first ones found among the validation draws
+            # wrist view, the first ones found among the validation draws, at least 8 of them with two (a two-arm robot)
+            two = lambda rs: sum(len(W.wrist_views(r)) == 2 for r in rs)
             picked = {int(i) for i in val_idx[:: max(1, len(val_idx) // 32)][:32]}
             wr = [r for r in v2_val_raws if r.get("has_wrist")]
             for i in val_idx[:512]:
-                if len(wr) >= 32:
+                if len(wr) >= 32 and two(wr) >= 8:
                     break
                 if int(i) not in picked:
                     r_ = W.read_sample(vsrc, int(i), seed=a.seed)[1]
-                    if r_.get("has_wrist"):
+                    if r_.get("has_wrist") and (len(wr) < 32 or len(W.wrist_views(r_)) == 2):
                         wr.append(r_)
             v2_view_raws = [r for r in v2_val_raws if not r.get("has_wrist")] + wr
             print(f"wrist camera: on, dropout {a.wrist_dropout:g} in training; view checks on {len(v2_view_raws)} held-out "
-                  f"samples, {len(wr)} with a wrist view", flush=True)
+                  f"samples, {len(wr)} with a wrist view ({two(wr)} with a left and a right one)", flush=True)
             if not wr:
                 print("WARNING wrist camera: no held-out sample has a wrist view (no wrist sidecar under the v2 stores, "
                       "or --v2-data bridge): the run trains as without it", flush=True)

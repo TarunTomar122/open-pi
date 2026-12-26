@@ -221,6 +221,43 @@ def make_v2_root(root) -> Path:
     return root
 
 
+def make_two_arm_root(root) -> Path:
+    """A smoke root (make_root, make_v2_root) with two more v2 stores, of two-arm robots (14 numbers): yam_abc with a wrist
+    pair, wrist_left/ and wrist_right/ (its first training episode's right camera dead, its second without any wrist
+    view), and fineart with the old stitched wrist/ alone (its first episode's left half dead), which the loader
+    cuts in two and train.py takes only with --allow-stitched-wrists. A root of its own, so
+    the other smoke runs keep their mix."""
+    import sys
+    root = make_v2_root(make_root(root))
+    out = root / "datasets" / "v2"
+    stamp = out / "smoke_two_arms.json"
+    if stamp.exists():
+        return root
+    sys.path.insert(0, str(V2_DATA))
+    import test_v2_fixes as TF
+    import test_yam as TY
+    n = 30
+    pic = lambda seed: TF.jpeg(60 + (seed * 53) % 140, 40, seed, size=256)
+    eps = lambda first, robot: [TY.yam_episode(*TY.walk(n, first + k), frames=[pic(1000 * (first + k) + r) for r in range(n)], robot=robot,
+                                               text=("Fold the towel.", "Put the cup on the plate.")[k % 2],     # two, as in make_v2_root
+                                               split="val" if k >= 4 else "train") for k in range(6)]
+    TF.make_store(out, "yam_abc", eps(30, "yam_bimanual"))
+    for s, side in enumerate(("left", "right")):
+        TF.make_wrist(out / "yam_abc", {(k, r): None if k == 1 else pic(50_000 + 5000 * s + 100 * k + r) for k in range(6) for r in range(n)},
+                      std={(0, r): 1.0 for r in range(n)} if side == "right" else None, folder=f"wrist_{side}")
+    TF.make_store(out, "fineart", eps(40, "aloha_bimanual"))
+
+    def half_dead(blob):
+        im = Image.open(io.BytesIO(blob)).convert("RGB")
+        im.paste((2, 2, 2), (0, 0, 128, 256))
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=95, subsampling=0)
+        return b.getvalue()
+    TF.make_wrist(out / "fineart", {(k, r): (half_dead if k == 0 else bytes)(pic(70_000 + 100 * k + r)) for k in range(6) for r in range(n)})
+    stamp.write_text("{}")
+    return root
+
+
 if __name__ == "__main__":
     import sys
     print(make_root(sys.argv[1] if len(sys.argv) > 1 else "outputs/smoke/data"))

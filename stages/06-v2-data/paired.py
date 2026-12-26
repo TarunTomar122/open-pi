@@ -356,19 +356,22 @@ def pack_episode(job) -> dict:
     return dict(episode=u["episode"], frames=frames, state=state, action=action, jpegs=jpegs, std=std, short=short)
 
 
-def side_by_side(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    """Two wrist views in one 256 x 256 image, each squeezed to 128 wide, as the YAM stores' sidecars."""
-    from PIL import Image
-    half = lambda im: np.asarray(Image.fromarray(im).resize((IMAGE_SIZE // 2, IMAGE_SIZE), Image.Resampling.BICUBIC))
-    return np.concatenate([half(left), half(right)], 1)
-
-
 def wrist_frames(u: dict, frames) -> tuple[dict, str]:
-    """pack_wrist.wrist_frames for one of the plan's units: ({native frame: picture}, why there are none)."""
+    """pack_wrist.wrist_frames for one of the plan's units with one wrist camera: ({native frame: picture}, why there are
+    none). Two cameras are two pictures: wrist_episode."""
     if not u["wrist"]:
         return {}, "no wrist camera"
-    views = [pictures(u["stats_key"], u, v, frames)[0] for v in u["wrist"]]
-    return dict(zip([int(f) for f in frames], [side_by_side(a, b) for a, b in zip(*views)] if len(views) == 2 else views[0])), ""
+    if len(u["wrist"]) != 1:
+        raise ValueError(f"{u['stats_key']} has {len(u['wrist'])} wrist cameras: pack them with wrist_pair.py")
+    return dict(zip([int(f) for f in frames], pictures(u["stats_key"], u, u["wrist"][0], frames)[0])), ""
+
+
+def wrist_episode(job):
+    """wrist_pair.pack_shard's worker (robocolosseum_yam): each camera's frames, resized as the main ones."""
+    import wrist_pair as WP
+    name, u, rows, frames = job
+    items, why = WP.each_side(u, rows, lambda i: pictures(name, u, u["wrist"][i], frames)[0])
+    return u["episode"], items, [0, 0], why
 
 
 # ---------- the finished store ----------
@@ -417,8 +420,11 @@ def view_motion(store: Path, k: int, n: int = 12) -> list[dict]:
                     g.append(np.asarray(im, np.float32))
                 out[int(e)] = round(float(np.percentile(np.ptp(np.stack(g), 0), 95)), 1)
         return out
-    main, wrist = spread("frames", "data", "jpeg_offset", "jpeg_size"), spread("wrist", "wrist", "wrist_offset", "wrist_size")
-    return [dict(episode=e, main=m, wrist=wrist.get(e)) for e, m in main.items()]
+    main = spread("frames", "data", "jpeg_offset", "jpeg_size")
+    import wrist_pair as WP
+    folders = tuple(WP.DIRS.values()) if WP.ready(store, k) else ("wrist",)
+    views = [spread(d, d, "wrist_offset", "wrist_size") for d in folders]      # two cameras: the one that moves more
+    return [dict(episode=e, main=m, wrist=max((v[e] for v in views if e in v), default=None)) for e, m in main.items()]
 
 
 def drop_halves(table: pa.Table) -> pa.Table:

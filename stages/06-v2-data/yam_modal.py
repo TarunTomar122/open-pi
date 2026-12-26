@@ -7,7 +7,7 @@ Run from the repo root with MODAL_ENVIRONMENT set, one source at a time:
   modal run stages/06-v2-data/yam_modal.py::shards --source yam_abc --last 0    # a pilot: shard 0 only
   modal run --detach stages/06-v2-data/yam_modal.py::shards --source yam_abc    # the rest (a done shard is skipped)
   modal run stages/06-v2-data/yam_modal.py::finish --source yam_abc             # episodes, info, statistics, idle share
-  modal run --detach stages/06-v2-data/yam_modal.py::wrists --source yam_abc    # the wrist sidecar (also --last 0)
+  modal run --detach stages/06-v2-data/yam_modal.py::wrists --source yam_abc    # wrist_left/ and wrist_right/ (also --last 0)
   modal run --detach stages/06-v2-data/yam_modal.py::upload --source yam_abc --readme <card>
 Start a detached run with nohup and a log file, never inside a timeout: killing the local client can cancel it.
 
@@ -297,9 +297,10 @@ def wrist_plan_remote(source: str) -> int:
               max_containers=5)          # more run into the Hub's request limit
 def wrist_shard(source: str, k: int) -> dict:
     _code()
+    import wrist_pair
     import yam
     t0, out = time.time(), _store(source)
-    if (out / "reports" / f"wrist-shard-{k:04d}.json").exists():
+    if wrist_pair.done(out, k):                      # the old stitched wrist/ (reports/wrist-shard-*.json) does not count
         return dict(shard=k, skipped=True)
     plan = json.load(open(Path(WORK) / source / "wrist_plan.json"))
     units = [dict(u, wrist=plan[str(u["episode"])]) for u in json.load(open(out / "meta" / "plan.json"))["shards"][k]]

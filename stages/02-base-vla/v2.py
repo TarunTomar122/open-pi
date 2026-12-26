@@ -61,9 +61,15 @@ EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka":
                    "human_hands": "human two hands", "human_left_hand": "human left hand", "human_right_hand": "human right hand"}
 TAG_CAP = 16                # tokens of "Robot: <tag>\n"; every tag above fits (8 cut the longer split tags)
 HANDS_TASK_CAP = 48         # tokens of "Task: ..." for tracked human hands: batches.TASK_CAP (32) cuts 6 to 12% of their texts, this 1 to 2%
-# The optional wrist camera (V2.md, section 5e): its current frame only, as its own block after the
-# external one, "[end] Wrist camera: [start] [n_image tokens] [end]", or no token at all without one.
-WRIST_TAG = "Wrist camera:"
+# The optional wrist cameras (V2.md, section 5e): their current frames only, each as its own block after the external one,
+# "[end] <tag> [start] [n_image tokens] [end]", or no token at all without one. The key in a raw sample -> the tag, in the
+# order of the blocks: a one-arm robot has the first, a two-arm one the other two, each at full size with its side in words
+# (their order alone would not say which is which when one is missing). No sample has all three.
+WRIST_VIEWS = {"wrist_image": "Wrist camera:", "wrist_left_image": "Left wrist camera:", "wrist_right_image": "Right wrist camera:"}
+# How the wrist cameras are shown, as a number that every checkpoint carries (train.py's arguments, "wrist_layout"). 1: until
+# 26 December, a two-arm robot's two views in one picture under "Wrist camera:". 2: WRIST_VIEWS. The weights fit either way, so
+# only this number can tell them apart (wrist_layout_problem). Raise it whenever the blocks change.
+WRIST_LAYOUT = 2
 WRIST_AUG_SEED = 1_000_003  # the wrist view's colour jitter: ImageAug(seed + this), a draw apart from the external one
 WRIST_STREAM = 67           # V2Samples' random stream for wrist dropout (61, 71, 73: the other per-sample streams)
 CLEAN_STREAM = 79           # the same for clean-latent dropout
@@ -616,10 +622,53 @@ def drop_instruction(raw: dict) -> dict:
     return out
 
 
+def wrist_layout_problem(saved: dict) -> str:
+    """Why a checkpoint with the arguments `saved` cannot go on (a resume, a server) under this code's wrist blocks, or "". One
+    without the wrist camera always can; one with it that names no layout was made before the number, with layout 1."""
+    was = int(saved.get("wrist_layout") or 1)
+    if not int(saved.get("wrist") or 0) or was == WRIST_LAYOUT:
+        return ""
+    return (f"the checkpoint was trained with wrist layout {was} ({'both views of a two-arm robot in one picture' if was == 1 else 'unknown to this code'}), "
+            f"this code has layout {WRIST_LAYOUT} (a left and a right picture; v2.WRIST_LAYOUT)")
+
+
+def wrist_views(raw: dict) -> dict:
+    """{key: picture} of a raw sample's wrist views, in WRIST_VIEWS' order; empty when has_wrist is missing or False
+    (wrist dropout, the wrist_off check), whatever pictures the sample still carries."""
+    if not raw.get("has_wrist", False):
+        return {}
+    got = {k: np.asarray(raw[k], np.uint8) for k in WRIST_VIEWS if raw.get(k) is not None}
+    if not got or ("wrist_image" in got and len(got) > 1):
+        raise ValueError(f"has_wrist, with {sorted(got) or 'no picture'}: one of wrist_image, or wrist_left_image and wrist_right_image")
+    return got
+
+
+def served_wrist(got, on: bool, side: int, two: bool | None = None) -> dict:
+    """For a policy server: the raw-sample keys of the wrist pictures a request brings (got: a mapping with some of
+    WRIST_VIEWS' keys, or none; a missing or None one is no view), or ValueError when one cannot be used. on: the checkpoint
+    was trained with the wrist camera. two: whether the robot has two wrist cameras (None: not known). A two-arm robot sends wrist_left_image and wrist_right_image, never both in one
+    picture: that is not what training showed."""
+    views = {k: np.asarray(got[k]) for k in WRIST_VIEWS if k in got and got[k] is not None}
+    if not views:
+        return {}
+    if not on:
+        raise ValueError(f"{', '.join(views)}: this checkpoint was trained without the wrist camera (--wrist 0)")
+    if "wrist_image" in views and len(views) > 1:
+        raise ValueError("wrist_image is a one-arm robot's only wrist camera; a two-arm one sends wrist_left_image and wrist_right_image")
+    if two is not None and two == ("wrist_image" in views):
+        raise ValueError("this robot has two wrist cameras: send wrist_left_image and wrist_right_image, each a picture of its own" if two
+                         else "this robot has one wrist camera: send wrist_image")
+    for k, im in views.items():
+        if im.shape != (side, side, 3) or im.dtype != np.uint8:
+            raise ValueError(f"{k} must be {side} x {side} x 3 uint8, got {im.shape} {im.dtype}")
+    return dict(views, has_wrist=True)
+
+
 def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past=None) -> dict:
     """One training or evaluation sequence from a raw sample (V2.md, "Interface"):
         [start] [past frames, 16 tokens each, oldest first] [current frame, p.n_image] [end]
-        [Wrist camera: [start] [wrist frame, p.n_image] [end]]   (s["wrist"] and a wrist view only)
+        [Wrist camera: [start] [wrist frame, p.n_image] [end]]   (s["wrist"] and a wrist view only; a two-arm
+            robot: Left wrist camera: [start] [...] [end] Right wrist camera: [start] [...] [end])
         Robot: <tag>\\nTask: <instruction>\\n [STATE] <memory> ... </memory>\\n [QUALITY]
         <effort> <think> <subtask> <memory> <motion>   (or <subtask> alone, or nothing)
         [FAST codes]
@@ -642,10 +691,10 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
 
     ids = [p.start_id] + [p.pad_id] * n_img + [p.end_id]
     kind = [V.KIND_TEXT] + [V.KIND_IMAGE] * n_img + [V.KIND_TEXT]
-    # the wrist view: its own block after the external one, or no token at all (V2.md, section 5e)
-    has_wrist = bool(s.get("wrist")) and bool(raw.get("has_wrist", False))
-    if has_wrist:
-        wt = p.ids(WRIST_TAG)
+    # the wrist views: a block each after the external one, or no token at all (V2.md, section 5e)
+    views = wrist_views(raw) if s.get("wrist") else {}
+    for key in views:
+        wt = p.ids(WRIST_VIEWS[key])
         ids += wt + [p.start_id] + [p.pad_id] * p.n_image + [p.end_id]
         kind += [V.KIND_TEXT] * (len(wt) + 1) + [V.KIND_IMAGE] * p.n_image + [V.KIND_TEXT]
     tag = EMBODIMENT_TAGS.get(raw.get("embodiment", "widowx"), str(raw.get("embodiment", "")).replace("_", " "))
@@ -723,13 +772,12 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
               embodiment=raw.get("embodiment", "widowx"), index=raw.get("index", 0), pad_id=p.pad_id,
               source=str(raw.get("source") or raw.get("embodiment", "widowx")))
     if s.get("wrist"):
-        # every sample of a wrist run carries both keys (zeros without a view), so collate's wrist_image
-        # is dense [B, H, W, 3] and head() and _rows() slice it like any per-sample tensor
+        # [views, H, W, 3], none for a sample without a wrist view: like the past frames, collate joins them over the batch
         img0 = np.asarray(raw["image"])
-        ex.update(has_wrist=has_wrist,
-                  wrist_image=np.asarray(raw["wrist_image"], np.uint8) if has_wrist else np.zeros_like(img0))
-        if has_wrist and ex["wrist_image"].shape != img0.shape:
-            raise ValueError(f"wrist_image {ex['wrist_image'].shape} is not the frame's shape {img0.shape}")
+        for key, im in views.items():
+            if im.shape != img0.shape:
+                raise ValueError(f"{key} {im.shape} is not the frame's shape {img0.shape}")
+        ex["wrist_images"] = np.stack(list(views.values())) if views else np.zeros((0, *img0.shape), np.uint8)
     v = raw.get("value")
     if v is not None:
         if "fps" not in raw:
@@ -822,10 +870,11 @@ def collate(samples):
     out["past_images"] = torch.from_numpy(np.concatenate([s["past_images"] for s in samples]))
     out["past_seconds"] = torch.from_numpy(np.concatenate([s["past_seconds"] for s in samples]))
     out["past_count"] = torch.tensor([len(s["past_images"]) for s in samples])
-    if any("has_wrist" in s for s in samples):      # a wrist run (s["wrist"]): has_wrist [B], wrist_image [B, H, W, 3]
-        z = np.zeros_like(np.asarray(samples[0]["image"]))
-        out["has_wrist"] = torch.tensor([bool(s.get("has_wrist", False)) for s in samples])
-        out["wrist_image"] = torch.from_numpy(np.stack([s["wrist_image"] if s.get("has_wrist") else z for s in samples]))
+    if any("wrist_images" in s for s in samples):      # a wrist run (s["wrist"]): 0, 1 or 2 views each, as the past frames
+        z = np.zeros((0, *np.asarray(samples[0]["image"]).shape), np.uint8)
+        views = [s.get("wrist_images", z) for s in samples]
+        out["wrist_images"] = torch.from_numpy(np.concatenate(views))      # [all views, H, W, 3]
+        out["wrist_count"] = torch.tensor([len(v) for v in views])         # [B]
     for k in ("state_dim_mask", "action_dim_mask", "prev_action"):
         out[k] = torch.from_numpy(np.stack([s[k] for s in samples]))
     out["v_has"] = torch.tensor([s["v_has"] for s in samples])
@@ -925,17 +974,20 @@ def video_offsets(seconds, fps) -> np.ndarray:
 
 def head(b, n):
     """The first n samples of a collated v2 batch (train.py's vision-gradient check): the per-sample
-    tensors and lists, the past frames of those samples (past_images and past_seconds are
-    concatenated over the batch), and TD partners that fall outside the slice dropped."""
+    tensors and lists, the past frames and wrist views of those samples (past_images, past_seconds
+    and wrist_images are concatenated over the batch), and TD partners that fall outside the slice dropped."""
     Bn = len(b["index"])
     n = min(int(n), Bn)
     keep = int(b["past_count"][:n].sum())
+    keep_wrist = int(b["wrist_count"][:n].sum()) if "wrist_count" in b else 0
     out = {}
     for k, v in b.items():
         if k in ("video_frames", "video_rows", "video_stats"):      # the check runs no video: nothing to encode
             continue
         if k in ("past_images", "past_seconds"):
             out[k] = v[:keep]
+        elif k == "wrist_images":
+            out[k] = v[:keep_wrist]
         elif torch.is_tensor(v) and v.dim() and v.shape[0] == Bn:
             out[k] = v[:n]
         elif isinstance(v, list) and len(v) == Bn:
@@ -988,7 +1040,7 @@ class V2Samples(Dataset):
                 raw = drop_instruction(raw)
         p_wrist = float(self.s.get("wrist_dropout", 0.0))
         if self.train and p_wrist > 0 and self.s.get("wrist") and raw.get("has_wrist"):
-            # wrist dropout (never the external view), from its own stream too
+            # wrist dropout (never the external view), from its own stream too; both wrists of a two-arm robot together
             if np.random.default_rng((self.seed, WRIST_STREAM, i if draw is None else draw)).random() < p_wrist:
                 raw = dict(raw, has_wrist=False)
         rng = np.random.default_rng((self.seed, 9, i if draw is None else draw)) if self.train else None
@@ -1209,7 +1261,7 @@ class DrawCosts:
     Only the shares depend on it, never a sample or a loss, so a poor estimate costs time and nothing else.
     The weights are the parts' times on 8 x H100 (modal/V2_PREFLIGHT.md, "Where the time went") over the LM's time for
     one token, forward and backward (0.06 ms)."""
-    PICTURE = 37.0          # SigLIP on one picture with its backward pass (the wrist view)
+    PICTURE = 37.0          # SigLIP on one picture with its backward pass (each wrist view)
     PAST = 12.5             # SigLIP on one past frame (no graph)
     ENCODED = 22.0          # the Wan encoder on one frame
     FAST = 25.0             # the FAST codes of a policy sample, about
@@ -1237,9 +1289,9 @@ class DrawCosts:
         if reason is not None and s.get("instruction_dropout", 0.0) > 0 and is_demonstration(o):
             reason = None if self._draw(71, draw).random() < s["instruction_dropout"] else reason
         cost = self.n_image + (self.FAST if policy else 0.0) + self.ENCODED * (o["frames"] if video else 0)
-        if s.get("wrist") and o["has_wrist"] and not (s.get("wrist_dropout", 0.0) > 0
-                                                      and self._draw(WRIST_STREAM, draw).random() < s["wrist_dropout"]):
-            cost += self.n_image + self.PICTURE
+        if s.get("wrist") and o["n_wrist"] and not (s.get("wrist_dropout", 0.0) > 0
+                                                    and self._draw(WRIST_STREAM, draw).random() < s["wrist_dropout"]):
+            cost += o["n_wrist"] * (self.n_image + self.PICTURE)          # two for a two-arm robot
         hist = min(int(s.get("history", 0)), N_PAST)
         past = np.asarray(o["past_valid"], bool)[N_PAST - hist:] if hist else np.zeros(0, bool)
         n_past = self.PAST_KEPT * past.sum()
@@ -1372,7 +1424,7 @@ class BridgeV2Source:
         f, j, L, ep = self.f, int(self.f.frame[i]), int(self.f.row_len[i]), int(self.f.ep[i])
         valid = [j + int(k) <= L - 1 for k in getattr(f, "future", (5, 10))]
         frames = 1 + len(valid) if self.latents is not None and self.video == "frames" else 0      # cached latents: no encoding
-        return dict(past_valid=[j - int(round(sec * self.fps)) >= 0 for sec in PAST_SECONDS], has_wrist=False, frames=frames,
+        return dict(past_valid=[j - int(round(sec * self.fps)) >= 0 for sec in PAST_SECONDS], n_wrist=0, frames=frames,
                     video=bool(frames) and (all(valid) or self.video_past_end != "drop"),
                     reason=reason_at(self.reason.get(ep), j),
                     value=dict(success=self._success(ep)))
@@ -1522,26 +1574,27 @@ def synthetic_reasoning(frames, episodes=None):
 def image_tokens(vla, b, train_vision=True):
     """SigLIP features of the current frame (for the ViT head) and the image tokens of every
     sample in slot order: its past frames (pooled, with their time embedding), then the current
-    frame's n_image tokens, then (with a wrist view, V2.md section 5e) the wrist frame's n_image
-    tokens through the same projector. Past frames run without a graph unless history_grad is on.
-    The current external frames and the batch's wrist frames go through ONE vision-encoder call, so
-    every GPU makes the same calls whether or not its micro-batch holds a wrist view (a second call
-    on some GPUs only would hang FSDP). Without a wrist row this is the call of before, bit for bit."""
+    frame's n_image tokens, then those of its wrist views (none, one, or the left and the right one;
+    V2.md section 5e), n_image each, through the same projector. Past frames run without a graph
+    unless history_grad is on.
+    The current external frames and ALL the batch's wrist views go through ONE vision-encoder call, so
+    every GPU makes the same calls whether its micro-batch holds two-arm samples, one-arm samples or no
+    wrist view at all (a second call on some GPUs only would hang FSDP): only the number of pictures in
+    the call differs. Without a wrist view this is the call of before, bit for bit."""
     parts = vla.v2
     Bn = b["image"].shape[0]
     c = V.on_cpu(b)
-    wr = c["has_wrist"].nonzero().flatten().tolist() if "has_wrist" in b else []
-    if wr:
-        views = torch.cat([b["image"], b["wrist_image"][V.up(torch.tensor(wr), b["wrist_image"].device)]])
-        f_all = vla.vision_features(views, train_vision)
+    n_wrist = c["wrist_count"].tolist() if "wrist_count" in b else [0] * Bn
+    if sum(n_wrist):
+        f_all = vla.vision_features(torch.cat([b["image"], b["wrist_images"]]), train_vision)
         t_all = vla.projector(f_all)
         feats, cur = f_all[:Bn], t_all[:Bn]          # the ViT head and the video parts read the external view only
-        wrist = dict(zip(wr, t_all[Bn:]))
+        wrist = torch.split(t_all[Bn:], n_wrist)
     else:
         feats = vla.vision_features(b["image"], train_vision)
         cur = vla.projector(feats)
-        wrist = {}
-    view = lambda i: [cur[i], wrist[i]] if i in wrist else [cur[i]]      # slot order: external, wrist
+        wrist = None
+    view = lambda i: [cur[i], *wrist[i]] if wrist else [cur[i]]          # slot order: external, wrist (left, right)
     counts = c["past_count"].tolist()
     grad = train_vision and parts.s.get("history_grad", False)
     # On several GPUs every rank makes the past-frame call too, a rank without any past frame on one picture whose
@@ -1558,7 +1611,7 @@ def image_tokens(vla, b, train_vision=True):
         pt = pt + parts.time_embedding(b["past_seconds"]).to(pt.dtype)[:, None]
         per = torch.split(pt, counts)
         img = torch.cat([torch.cat([per[i].flatten(0, 1), *view(i)]) for i in range(len(counts))])
-    elif wrist:
+    elif wrist:                                      # a wrist view, no past frame
         img = torch.cat([x for i in range(Bn) for x in view(i)])
     else:
         img = cur.flatten(0, 1)
@@ -2388,8 +2441,9 @@ def view_report(vla, p, s, raws, steps=10, seed=0):
       instr        with the instruction of another sample whose instruction differs
     and the samples with a wrist view (s["wrist"] on) also
       wrist_on     as recorded
-      wrist_off    without the wrist block
-      wrist_swap   with the wrist frame of a sample from another episode.
+      wrist_off    without any wrist block
+      wrist_swap   with the wrist views of a sample from another episode that has the same cameras (one, or a
+                   left and a right one), so only the pictures change; n_wrist_swap samples have such a partner.
     Errors are mean absolute differences in the model's units over valid steps and numbers:
     <k>_swap_mae (against the recorded chunk), <k>_swap_step0_mae (first action only), <k>_swap_val_mae
     (against the truth); swap_norm_mae and wrist_on_val_mae are the recorded chunks against the truth.
@@ -2435,15 +2489,22 @@ def view_report(vla, p, s, raws, steps=10, seed=0):
         rs = [raws[i] for i in wr]
         on = sample(rs, wr)
         out["wrist_on_val_mae"] = mae(on, true[wr], wr)
-        variants = dict(wrist_off=[dict(r, has_wrist=False) for r in rs])
+        variants = dict(wrist_off=(list(range(len(rs))), [dict(r, has_wrist=False) for r in rs]))
         ep = [str((r.get("value") or {}).get("episode", r.get("episode", k))) for k, r in enumerate(rs)]
-        ow = _other(ep) if len(rs) >= 2 else None
-        if ow is not None:
-            variants["wrist_swap"] = [dict(r, wrist_image=rs[j]["wrist_image"]) for r, j in zip(rs, ow)]
-        for k, v in variants.items():
-            alt = sample(v, wr)
-            out.update({f"{k}_swap_mae": mae(on, alt, wr), f"{k}_swap_step0_mae": mae(on, alt, wr, True),
-                        f"{k}_swap_val_mae": mae(alt, true[wr], wr)})
+        views = [wrist_views(r) for r in rs]
+        ow = {}
+        for cams in dict.fromkeys(tuple(v) for v in views):
+            at = [i for i, v in enumerate(views) if tuple(v) == cams]
+            ow.update({at[i]: at[j] for i, j in enumerate(_other([ep[i] for i in at]) or [])})
+        if ow:
+            at = sorted(ow)
+            variants["wrist_swap"] = (at, [dict(rs[i], **views[ow[i]]) for i in at])
+        out["n_wrist_swap"], out["n_two_wrists"] = len(ow), sum(len(v) == 2 for v in views)
+        for k, (at, v) in variants.items():
+            rows = [wr[i] for i in at]
+            alt = sample(v, rows)
+            out.update({f"{k}_swap_mae": mae(on[at], alt, rows), f"{k}_swap_step0_mae": mae(on[at], alt, rows, True),
+                        f"{k}_swap_val_mae": mae(alt, true[rows], rows)})
     return out
 
 

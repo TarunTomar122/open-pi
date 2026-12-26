@@ -258,6 +258,10 @@ def test_pack():
         pq.write_table(pa.table({c: vec(v) if c.startswith(("obs", "act")) else v for c, v in cols.items()}), raw / "d.parquet")
         for cam, base in (("m", 40), ("l", 60), ("r", 130)):   # frame k of an episode has brightness base + k / 2; FineART's first is black
             pics = [np.full((90, 160, 3), 0 if name == "fineart" and k == 0 else base + k // 2, np.uint8) for n in lens for k in range(n)]
+            if cam != "m":                                     # a wrist view shows something: 20 brighter above, 20 darker below
+                for f in pics:
+                    if f.any():
+                        f[:45], f[45:] = f[:45] + 20, f[45:] - 20
             c = __import__("av").open(str(raw / f"{cam}.mp4"), "w")
             s = c.add_stream("libx264", rate=fps)
             s.codec_context.height, s.codec_context.width, s.codec_context.pix_fmt = 90, 160, "yuv420p"
@@ -275,10 +279,10 @@ def test_pack():
         rep = T.quiet(pack_v2.pack_shard, src, store, 0, units, 1, packer=B.pack_episode)
         assert not rep["bad_episodes"] and rep["frames_std_below_2"] == rep["frames"], rep       # flat pictures
         w = Y.pack_wrist_shard(name, store, 0, units, 1, worker=B.wrist_episode)
-        assert w["with_wrist"] == w["rows"] == rep["frames"], w
+        assert w["with_both"] == w["rows"] == rep["frames"], w
         info = T.quiet(pack_v2.finalize, src, store, plan)
         T.quiet(stats_v2.build, store)
-        assert Y.wrist_info(name, store)["camera"] == list(B.WRIST_KEYS[name])
+        assert Y.wrist_info(name, store)["camera"] == dict(zip(("left", "right"), B.WRIST_KEYS[name]))
         assert info["embodiment_id"] == EMBODIMENTS[src.embodiment] and info["redistribute"] == src.redistribute
         s = V2Source(T.frames_of(out, name), wrist=False)
         n0 = -(-lens[0] // src.step)
@@ -289,11 +293,12 @@ def test_pack():
             assert abs(x["image"].mean() - (40 + native // 2)) < 3, (name, i, x["image"].mean())
         import io
         from PIL import Image
-        t = pq.read_table(store / "wrist" / "shard-0000.parquet").to_pylist()[3]
-        blob = (store / "wrist" / "shard-0000.tar").read_bytes()[t["wrist_offset"]: t["wrist_offset"] + t["wrist_size"]]
-        im = np.asarray(Image.open(io.BytesIO(blob)))
         k = 3 * src.step // 2
-        assert im.shape == (256, 256, 3) and abs(im[:, :120].mean() - 60 - k) < 3 and abs(im[:, 136:].mean() - 130 - k) < 3
+        for folder, base in (("wrist_left", 60), ("wrist_right", 130)):
+            t = pq.read_table(store / folder / "shard-0000.parquet").to_pylist()[3]
+            blob = (store / folder / "shard-0000.tar").read_bytes()[t["wrist_offset"]: t["wrist_offset"] + t["wrist_size"]]
+            im = np.asarray(Image.open(io.BytesIO(blob)))
+            assert im.shape == (256, 256, 3) and abs(im.mean() - base - k) < 3 and 17 < im.std() < 23, (folder, im.mean(), im.std())
         et = pq.read_table(store / "meta" / "episodes.parquet").to_pylist()
         assert et[0]["source_task"] == "7" if name == "agibot" else et[0]["subtasks"] == ["Pick it up."]
 

@@ -21,7 +21,7 @@ Which wrist camera (WRIST_KEY): MolmoAct wrist, FMB image_wrist_1, Hydra wrist_i
 (wins and failures), Taco Play rgb_gripper, RoboArena's wrist video (failures; DROID's own wrist packs
 elsewhere), and for the community SO-100/101 sets only the camera so100_wrist.csv marks view "wrist"
 (the checked SigLIP 2 and eye verdicts; no name rules). The raw streams come from fetch_wrist.py,
-under $OPI_DATA/raw/v2/<set>/wrist/.
+under $OPI_DATA/raw/v2/<set>/wrist/. A two-arm store has a sidecar per wrist camera: wrist_pair.py.
 
   uv run stages/06-v2-data/pack_wrist.py --source hydra [--workers 3]
   uv run stages/06-v2-data/pack_wrist.py --source hydra --sheet 50     # contact sheet of 50 random pairs

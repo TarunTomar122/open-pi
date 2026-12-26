@@ -29,23 +29,24 @@ All arms start from one checkpoint, so they train on the same draws from the sam
 |---|---|
 | A | nothing |
 | B | `--balance-ranks 1` |
-| C | B, `--no-expert-checkpointing --lm-checkpoint-skip 8` |
-| D | C, `--fuse-encoder 1 --video-encode-chunk 32 --fuse-vision 1` |
-| E, if C peaks under 70 GiB | D with `--lm-checkpoint-skip 10` |
+| C | B, `--lm-checkpoint-skip 4` |
+| D, the launch | C, `--fuse-encoder 1 --video-encode-chunk 32` |
+
+**D is the one flag list for the launch:** `--balance-ranks 1 --lm-checkpoint-skip 4 --fuse-encoder 1 --video-encode-chunk 32`. No `--no-expert-checkpointing`: since two-arm samples have two wrist views (26 December) it does not fit with skip 4, 77.1 GiB on the average micro-batch of one H100 and out of memory on the heaviest ([V2.md](../V2.md), section 5e). `--fuse-vision` stays 0: it saves 22 ms for the largest numerical change (measured below).
 
 **What to time**
 
 - `step_s` in the log, steps 221 to 239 (the first steps compile; the profiled ones are slower). Compare the same step numbers, and steps with and without image-text apart (1 in 8). Give the median and the mean.
-- The profile's rows (`<out>/profile.json`): "LM backward" and the action expert's rows (C), the video encoder and SigLIP (D), "data wait" (all: pinning must not raise it).
+- The profile's rows (`<out>/profile.json`): "LM backward" (C), the video encoder (D), "data wait" (all: pinning must not raise it).
 - The profile's list of waits: the line that read the advantages (`v2.py`, `robot_loss`) must be gone from all arms.
 - The log line "ranks balanced by estimated cost" (B): about 1.10x before and under 1.03x after. If "before" is under 1.05x on the real mix, B saves half of the estimate or less. Its CPU time should be under 10 ms a step.
 - `nvidia-smi` utilisation of the 8 GPUs: closer together in B than in A.
 
 **Memory to watch**
 
-- The highest peak of the 8 GPUs (in the log). Expected [est]: A about 41 GiB, C about 67, E about 70.
-- `nvidia-smi` as well: the allocator has held 5 to 10 GiB more than the peak. **Stop at 76 GiB in use**, and take `--lm-checkpoint-skip 4` instead.
-- The peak follows the longest batch, and 50 steps do not meet the longest one. Before the launch, run the chosen arm for 1,000 steps and check that the peak stays under 74 GiB. A validation (`--val-every`) should run once as well: GPU 0 then holds every gathered unit.
+- The highest peak of the 8 GPUs (in the log). Expected [est]: A about 56 GiB, C and D 64 to 67.
+- `nvidia-smi` as well: the allocator has held 5 to 10 GiB more than the peak. **Stop at 76 GiB in use.**
+- The peak follows the longest batch, and 50 steps do not meet the longest one. So check the first 1,000 steps and one validation (`--val-every`; GPU 0 then holds every gathered unit) on the 8 GPUs. If the peak is over 74 GiB, go on with `--lm-checkpoint-skip 0`.
 
 **The same losses over 50 steps**
 
@@ -86,4 +87,4 @@ Reading the advantages later saves nothing measurable on one GPU (1.6 ms).
 
 **Balance** (simulated, no GPU): slowest rank 1.101x the mean before, 1.010x after, about 115 ms a step.
 
-**For part 2:** take `--fuse-encoder 1 --video-encode-chunk 32`, `--no-expert-checkpointing` and `--balance-ranks 1`, and start at `--lm-checkpoint-skip 4`. No expert checkpointing plus skip 4, 8 or 10 added 23, 31 or 34 GiB here, about 64, 72 or 75 GiB on the 8-GPU base [est], so skip 10 breaks the 74 GiB rule and skip 8 needs the measured peak. `--fuse-vision` saves 22 ms for the largest numerical change: off unless part 2 shows it harmless.
+**For part 2 and the launch:** `--balance-ranks 1 --lm-checkpoint-skip 4 --fuse-encoder 1 --video-encode-chunk 32`, arm D above. These measurements were made with stitched wrist pictures. With two wrist views `--no-expert-checkpointing` no longer fits beside skip 4, and skip 8 alone reaches 76.3 GiB on the heaviest micro-batch, so neither is in the list. `--fuse-vision` saves 22 ms for the largest numerical change: off.

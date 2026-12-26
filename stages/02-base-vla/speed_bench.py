@@ -86,14 +86,15 @@ class Clock:
 # ---------- the shares of a step (no GPU) ----------
 def launch_draws(rng, steps, batch=256):
     """Made-up draw costs [steps, batch], in LM tokens, with the shares V2_PREFLIGHT.md and v2_frames.py give for the launch:
-    wrist views on 57% of the draws before 15% dropout, reasoning on 25% (half full text, a quarter the subtask), the
+    wrist views on 57% of the draws before 15% dropout (two of them on 27%: the two-arm stores), reasoning on 25% (half full text, a quarter the subtask), the
     encoder on 90%. A pair (a row and the one 0.8 s later) shares its source; the dropouts are each row's own."""
     import v2 as W
     C = W.DrawCosts
     pair = lambda p: np.repeat(rng.random((steps, batch // 2)) < p, 2, 1)
     own = lambda p: rng.random((steps, batch)) < p
     x = np.full((steps, batch), 256.0 + 40 + C.FAST)
-    x += (pair(0.57) & own(0.85)) * (256 + C.PICTURE)
+    u = np.repeat(rng.random((steps, batch // 2)), 2, 1)
+    x += ((u < 0.57).astype(int) + (u < 0.27)) * own(0.85) * (256 + C.PICTURE)
     x += np.minimum(np.repeat(rng.integers(0, 12, (steps, batch // 2)), 2, 1), 5) * C.PAST_KEPT * (16 + C.PAST)
     x += pair(0.9) * 3 * C.ENCODED
     mode = rng.random((steps, batch))
@@ -142,7 +143,8 @@ def encoder(a):
 
 # ---------- the step on one GPU ----------
 def micro_batch(tiny, n):
-    """n samples of the smoke data at the launch's lengths: up to five past frames, a wrist view on half, the reasoning
+    """n samples of the smoke data at the launch's lengths: up to five past frames, a wrist view on half (two of them
+    on a quarter), the reasoning
     text on a quarter, video targets on all."""
     import smoke_data
     import test_v2 as T2
@@ -166,7 +168,7 @@ def micro_batch(tiny, n):
     ex = []
     for k in range(n):
         i = int(has[(k * 7) % len(has)])
-        e = W.v2_example(p, T2.with_wrist(src.get(i), i, k % 2 == 0), s, None, mode="full" if k % 4 == 0 else "none")
+        e = W.v2_example(p, T2.with_wrist(src.get(i), i, [2, 0, 1, 0][k % 4]), s, None, mode="full" if k % 4 == 0 else "none")
         e.update(neg_pick=k % 4 == 1, neg_seed=k)
         ex.append(e)
     b = W.collate(ex)

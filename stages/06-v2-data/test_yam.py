@@ -20,7 +20,7 @@ Run from the repo root:
   picks           hours per task, even spacing, whole files
   pack            a made-up LeRobot video and table through yam.pack_episode, pack_shard, finalize, the statistics
                   and the loader
-  wrist           the wrist sidecar: both views side by side, cropped, in the loader's format; a missing video
+  wrist           the wrist pair: each view a picture of its own, cropped, in the loader's format; a missing video
   single arm      one-arm robots: the statistics, filter lists, frame scores, samples and FAST chunks are bit for bit
                   those of the code before the two-arm change (git commit BEFORE; skipped without git history)
 """
@@ -372,41 +372,53 @@ def test_pack():
         assert Y.bars([im]) == want, (top, bottom)
 
 
-def test_wrist():
-    """The sidecar of a packed store: left view in the left half, right in the right, no bars, read by the loader."""
-    from v2_frames import V2Source
-    big = [jpeg(100, 20, r, 256) for r in range(20)]
-    root = yam_store([yam_episode(*walk(20, i), frames=big, split=sp) for i, sp in enumerate(("train", "val"))])
+def wrist_videos(frames=230, per_episode=116):
+    """(a folder with l.mp4 and r.mp4, letterboxed 224 x 224 as ABC's, two episodes in each; the plan's units). The left
+    view's brightness is 40 + half the frame within the episode, the right one's 140 + that."""
     raw = Path(tempfile.mkdtemp(prefix="opi-yamwrist-"))
     for side, base in (("l", 40), ("r", 140)):
         pics = []
-        for k in range(230):                        # episode 0 at frame 0, episode 1 at frame 116 (one frame short)
+        for k in range(frames):                     # episode 0 at frame 0, episode 1 at frame 116 (one frame short)
             im = np.zeros((224, 224, 3), np.uint8)
-            im[49:175] = base + (k % 116) // 2
+            im[49:175] = base + (k % per_episode) // 2
+            im[49:175, 100:124:4] = 255             # thin upright bars: gone in a picture squeezed to 128 columns
             pics.append(im)
         write_video(raw / f"{side}.mp4", pics)
-    units = [dict(episode=e, length=115, fps=30.0, root=str(raw), wrist=[("l.mp4", e * 116 / 30), ("r.mp4", e * 116 / 30)])
-             for e in range(2)]
+    return raw, [dict(episode=e, length=115, fps=30.0, root=str(raw), wrist=[("l.mp4", e * 116 / 30), ("r.mp4", e * 116 / 30)])
+                 for e in range(2)]
+
+
+def test_wrist():
+    """The wrist pair of a packed store: each camera in a picture of its own, no bars, read by the loader."""
+    from v2_frames import V2Source
+    big = [jpeg(100, 20, r, 256) for r in range(20)]
+    root = yam_store([yam_episode(*walk(20, i), frames=big, split=sp) for i, sp in enumerate(("train", "val"))])
+    raw, units = wrist_videos()
     store = root / "yam_abc"
     (store / "reports").mkdir(exist_ok=True)
     rep = Y.pack_wrist_shard("yam_abc", store, 0, units, 1)
-    assert rep["with_wrist"] == rep["rows"] == 40 and rep["bars"] == {"49/49": 2} and not rep["missing_why"], rep
+    assert rep["with_both"] == rep["with_wrist"] == rep["rows"] == 40 and rep["bars"] == {"49/49": 2} and not rep["missing_why"], rep
     info = Y.wrist_info("yam_abc", store)
-    assert info["coverage"] == 1.0 and info["near_blank_rows"] == 0
+    assert info["coverage"] == info["both"] == 1.0 and info["near_blank_rows"] == dict(left=0, right=0)
+    assert info["camera"] == dict(zip(("left", "right"), Y.WRIST_KEYS["yam_abc"])) and not (store / "wrist").exists()
     for split in ("train", "val"):
         src = V2Source(frames_of(root, split=split), wrist=True)
         for i in (0, 7, 18):
             x = src.get(i)
-            w = x["wrist_image"]
-            assert x["has_wrist"] and w.shape == (256, 256, 3)
-            for half, base in ((w[:, 4:124], 40), (w[:, 132:252], 140)):
-                assert abs(half.mean() - (base + 6 * i // 2)) < 4 and half[0].mean() > base - 12 and half[-1].mean() > base - 12, (i, half.mean())
-    units[1]["wrist"][1] = ("gone.mp4", 0.0)        # a missing video: that episode has no view, the other keeps its own
-    for f in (store / "reports" / "wrist-shard-0000.json", store / "wrist" / "shard-0000.parquet"):
-        f.unlink()
+            assert x["has_wrist"] and "wrist_image" not in x
+            for key, base in (("wrist_left_image", 40), ("wrist_right_image", 140)):
+                w = x[key]
+                assert w.shape == (256, 256, 3)
+                flat = np.r_[w[:, 4:100].reshape(-1), w[:, 156:252].reshape(-1)]        # the full picture is this one camera's
+                assert abs(flat.mean() - (base + 6 * i // 2)) < 4 and w[0, :100].mean() > base - 12 and w[-1, :100].mean() > base - 12
+                assert np.ptp(w[128, 114:142].mean(-1)) > 60, "the thin bars are gone: a squeezed picture"
+    # a missing video costs its own view only; the other camera and the other episode keep theirs
+    units[1]["wrist"][1] = ("gone.mp4", 0.0)
+    (store / "reports" / "wrist-pair-shard-0000.json").unlink()
     rep = Y.pack_wrist_shard("yam_abc", store, 0, units, 1)
-    assert rep["with_wrist"] == 20 and list(rep["missing_why"]) == ["1"] and Y.wrist_info("yam_abc", store)["coverage"] == 0.5
-    assert not V2Source(frames_of(root, split="val"), wrist=True).get(0)["has_wrist"]
+    assert (rep["with_left"], rep["with_right"], rep["with_both"]) == (40, 20, 20) and list(rep["missing_why"]["1"]) == ["right"], rep
+    x = V2Source(frames_of(root, split="val"), wrist=True).get(0)
+    assert x["has_wrist"] and "wrist_left_image" in x and "wrist_right_image" not in x
 
 
 # ---------- one-arm robots: nothing changes ----------

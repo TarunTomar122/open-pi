@@ -1,6 +1,6 @@
 """Seconds per action chunk of a run-v2 checkpoint on one GPU, as the policy server computes it (sim_server.Policy), with
 CogACT's adaptive ensemble on top (ensemble.py: one call every control step, up to 7 chunks blended). Every setting gets
-the same made-up pictures: a scene view, five past frames, and a wrist view where it says so.
+the same made-up pictures: a scene view, five past frames, and none, one or two wrist views (`wrist`).
 
   python stages/02-base-vla/modal/v2_serve_bench.py --ckpt <final.pt> --data-root <root> --out latency.json
 """
@@ -29,14 +29,15 @@ def run(p, n, wrist):
     """n control steps of one episode: a chunk from the policy, then the blended action. Milliseconds of each."""
     rng = np.random.default_rng(0)
     pic = lambda *k: rng.integers(0, 256, (*k, V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
-    img, past, wr = pic(), pic(5), pic()
+    img, past = pic(), pic(5)
+    wr = {k: pic() for k in ((), ("wrist_image",), ("wrist_left_image", "wrist_right_image"))[wrist]}
     state = np.array([0.30, 0.02, 0.07, 0.05, -0.10, 0.20, 1.0], np.float32)
     ens = E.Ensembler("adaptive", chunk=V.CHUNK, **{k: v for k, v in E.DEFAULTS["adaptive"].items()})
     model, blend, text = [], [], ""
     for k in range(n + 3):
         t0 = time.perf_counter()
         out = p.act_v2(img, state, "Put the carrot on the plate.", rng.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32),
-                       past, np.ones(5, bool), "bench", k, wr if wrist else None)
+                       past, np.ones(5, bool), "bench", k, **wr)
         t1 = time.perf_counter()
         ens.add(k, out["chunk_raw"])
         ens.act(k)
@@ -62,7 +63,7 @@ def main():
           f"{p.info['device']}, {p.info['precision']}; {json.dumps(p.info['v2'], default=str)}", flush=True)
     value, res = p.v2.value, []
 
-    def setting(name, wrist=True, value_on=True, latent=True, best_of=1, reasoning="off", calls=a.calls):
+    def setting(name, wrist=1, value_on=True, latent=True, best_of=1, reasoning="off", calls=a.calls):
         p.v2.value = value if value_on else None
         p.vla.skip_clean_latent, p.latent = not latent, latent
         p.best_of, p.reasoning = best_of, reasoning
@@ -78,7 +79,7 @@ def main():
 
     both = [("as the server runs it", True, True), ("no value expert", False, True), ("no clean video latent", True, False),
             ("neither", False, False)]
-    for wrist in (True, False):
+    for wrist in (2, 1, 0):
         for name, v, lat in both:
             setting(name, wrist, v, lat)
     setting("best of 8 by the value expert", best_of=8)
@@ -88,7 +89,7 @@ def main():
         m.to(torch.bfloat16)
     try:
         for name, v, lat in both[:1] + both[3:]:
-            setting(name + ", bfloat16 weights", True, v, lat)
+            setting(name + ", bfloat16 weights", 1, v, lat)
     except RuntimeError as e:
         print(f"SERVE bfloat16 weights: {e}", flush=True)
 

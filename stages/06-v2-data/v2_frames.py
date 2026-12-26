@@ -61,8 +61,12 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             this row has a usable wrist view in the store's sidecar
                                             (wrist/shard-XXXX.parquet and .tar; offset -1 or size 0:
                                             none; a near-blank frame, wrist_std < WRIST_BLANK_STD: none)
-  wrist_image       uint8 [256, 256, 3]     the wrist view, colour jitter only (its own draw), when
-                                            has_wrist; absent otherwise
+  wrist_image       uint8 [256, 256, 3]     a one-wrist store's view, colour jitter only (its own draw),
+                                            when has_wrist; absent otherwise
+  wrist_left_image, wrist_right_image       a two-arm store's views (sources.TWO_WRISTS; wrist_left/ and
+                    uint8 [256, 256, 3]     wrist_right/, wrist_pair.py), each with a colour draw of its
+                                            own; a camera without a usable frame is absent, and has_wrist
+                                            says whether either is there
   video_frames, has_video, video_valid      in a run with video (a latent cache is passed) and
                     uint8 [1 + F, 256, 256, 3], bool, bool [F]
                                             video "frames" (train.py --video-all 1, the v2 recipe):
@@ -116,9 +120,10 @@ sys.path.append(str(HERE.parent / "02-base-vla"))       # last: only for fast_re
 import fast_record  # noqa: E402
 import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
+import wrist_pair as WP  # noqa: E402
 from fd_lru import lru_open  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
-from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, arm_slots, gripper_low_open,  # noqa: E402
+from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open,  # noqa: E402
                      gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -231,6 +236,11 @@ STEP_AS_TASK, STEP_STREAM = 0.5, 7171      # role human_pose: how often a step's
 # a row without a wrist view) and wrist/shard-XXXX.tar of JPEG bytes per data shard. A source without
 # the folder has no wrist view. A wrist frame whose pixel spread is under filter_v2.BLANK_STD counts
 # as no view (a lens cap, a dead camera).
+# A two-arm store (sources.TWO_WRISTS) has a sidecar for each wrist camera, wrist_left/ and wrist_right/ (wrist_pair.py),
+# and gives two views. Its older wrist/ holds both in one picture, each squeezed to 128 columns: a shard without a pair
+# is read from there, cut in two and stretched back, and every such row is counted and reported (V2Frames.stitched_rows);
+# train.py refuses such a run without --allow-stitched-wrists (check_stitched). Once meta/wrist_pair.json says the pairs are
+# complete, a shard without a whole pair is an error: nothing may fall back, or lose its views, unseen.
 WRIST_DIR = "wrist"
 WRIST_COLUMNS = ("episode", "row", "wrist_offset", "wrist_size", "wrist_std")
 WRIST_BLANK_STD = 5.0
@@ -276,9 +286,9 @@ def read_wrist(folder: Path, shard: int):
     return pq.read_table(f, columns=list(WRIST_COLUMNS)) if f.exists() else None
 
 
-def join_wrist(t: pa.Table, w: pa.Table | None) -> tuple[pa.Table, int]:
+def join_wrist(t: pa.Table, w: pa.Table | None, suffix: str = "") -> tuple[pa.Table, int]:
     """t (a data shard as read, every row) with wrist_offset (int64, -1: none), wrist_size (int32, 0:
-    none) and wrist_std (float32, NaN: unknown) from the sidecar w, matched on (episode, row), the row
+    none) and wrist_std (float32, NaN: unknown), each name + suffix, from the sidecar w, matched on (episode, row), the row
     as packed. It runs before any episode filter, sort or trim, which carry the columns along.
     Returns the table and the number of its rows the sidecar does not list (0 for a complete one)."""
     n = len(t)
@@ -299,18 +309,24 @@ def join_wrist(t: pa.Table, w: pa.Table | None) -> tuple[pa.Table, int]:
         size[hit] = w["wrist_size"].to_numpy(zero_copy_only=False)[src]
         std[hit] = w["wrist_std"].to_numpy(zero_copy_only=False).astype(np.float32)[src]
         missing = int((~hit).sum())
-    t = t.append_column("wrist_offset", pa.array(off, pa.int64())).append_column("wrist_size", pa.array(size, pa.int32()))
-    return t.append_column("wrist_std", pa.array(std, pa.float32())), missing
+    t = t.append_column("wrist_offset" + suffix, pa.array(off, pa.int64())).append_column("wrist_size" + suffix, pa.array(size, pa.int32()))
+    return t.append_column("wrist_std" + suffix, pa.array(std, pa.float32())), missing
 
 
-def wrist_aug(augment):
-    """The wrist view's augmentation from the external one (a batches.ImageAug): the same colour
-    jitter, no crop (scale and ratio 1), its own draws (seed + WRIST_AUG_SEED). None without one."""
+def wrist_views(source: str) -> tuple[str, ...]:
+    """The sample keys of a source's wrist cameras, in the order the model reads them (v2.WRIST_VIEWS)."""
+    return ("wrist_left_image", "wrist_right_image") if source in TWO_WRISTS else ("wrist_image",)
+
+
+def wrist_aug(augment, camera: int = 0):
+    """A wrist view's augmentation from the external one (a batches.ImageAug): the same colour
+    jitter, no crop (scale and ratio 1), its own draws (seed + WRIST_AUG_SEED for the first or only
+    camera, + 2 x that for a right wrist: two cameras drift apart). None without one."""
     if augment is None:
         return None
     import copy
     w = copy.copy(augment)
-    w.seed, w.scale, w.ratio = int(augment.seed) + WRIST_AUG_SEED, (1.0, 1.0), (1.0, 1.0)
+    w.seed, w.scale, w.ratio = int(augment.seed) + (camera + 1) * WRIST_AUG_SEED, (1.0, 1.0), (1.0, 1.0)
     return w
 
 
@@ -696,8 +712,19 @@ class V2Frames:
         self.match_group = col("match_group") if "match_group" in et.column_names else {}
 
         parts = []
+        self.wrist_keys = wrist_views(source)
+        two = len(self.wrist_keys) == 2
         wdir = self.dir / WRIST_DIR
+        if two and (self.dir / "meta" / "wrist.json").exists():
+            layout = json.loads((self.dir / "meta" / "wrist.json").read_text()).get("layout", "")
+            if WP.STITCHED_LAYOUT not in layout:
+                raise RuntimeError(f"{self.dir}/wrist: a two-arm store's old sidecar should hold both views side by side, its "
+                                   f"meta/wrist.json says {layout!r}")
         self.wrist_missing, self.wrist_shards = 0, 0     # data rows the sidecar does not list; shards with one
+        self.stitched_shards: list[int] = []             # two-arm shards read from the old stitched pictures
+        self.wristless_shards: list[int] = []            # two-arm shards with neither a whole pair nor a stitched picture
+        self.stitched_dead: np.ndarray | None = None     # [episodes, 2]: probe_stitched()
+        paired = two and WP.finished(self.dir)
         keep_eps = pa.array(eps)
 
         def read(shard):
@@ -705,8 +732,19 @@ class V2Frames:
                               columns=["episode", "row", "state", "action", "jpeg_offset", "jpeg_size"])
             # the wrist sidecar, joined on (episode, row as packed) before the episode filter, the sort
             # and OPI_V2_TRIM (which renumbers rows)
-            w = read_wrist(wdir, shard) if wdir.is_dir() else None
-            t, miss = join_wrist(t, w)
+            pair = two and WP.ready(self.dir, shard)
+            if paired and not pair:
+                return shard
+            if pair:
+                has, stitched, miss = True, False, 0
+                for side in WP.SIDES:
+                    t, m = join_wrist(t, read_wrist(self.dir / WP.DIRS[side], shard), f"_{side}")
+                    miss = max(miss, m)
+            else:
+                w = read_wrist(wdir, shard) if wdir.is_dir() else None
+                has, stitched = w is not None, two and w is not None
+                for sfx in ("_left", "_right") if two else ("",):    # stitched: both views are in the same picture
+                    t, miss = join_wrist(t, w, sfx)
             if self.human_pose:
                 p = H.read_sidecar(self.dir, shard)
                 if p is None or not (p["episode"].equals(t["episode"]) and p["row"].equals(t["row"])):
@@ -714,13 +752,23 @@ class V2Frames:
                 for c in ("wrist", "head", "hand_ok"):
                     t = t.append_column(c, p[c])
             t = t.filter(pc.is_in(t["episode"], keep_eps))
-            return t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))), miss, w is not None
+            return t.append_column("shard", pa.array(np.full(len(t), shard, np.int16))), miss, has, stitched, shard
 
         # hundreds of small files: several at once, in order (one by one, a network disk takes minutes)
         with ThreadPoolExecutor(8) as pool:
-            for t, miss, has in pool.map(read, sorted(set(et["shard"].to_pylist()))):
+            got = list(pool.map(read, sorted(set(et["shard"].to_pylist()))))
+            broken = [k for k in got if isinstance(k, int)]
+            if broken:
+                raise RuntimeError(f"{self.dir}: meta/wrist_pair.json says every shard has its wrist pair, but {len(broken)} of {len(got)} "
+                                   f"do not: {'; '.join(WP.missing(self.dir, k) for k in broken[:5])}. Copy or pack them again (a store "
+                                   "moved without all of wrist_left/ and wrist_right/?)")
+            for t, miss, has, stitched, k in got:
                 self.wrist_missing += miss if has else 0
                 self.wrist_shards += has
+                if stitched:
+                    self.stitched_shards.append(k)
+                elif two and not has:
+                    self.wristless_shards.append(k)
                 parts.append(t)
         t = pa.concat_tables(parts).sort_by([("episode", "ascending"), ("row", "ascending")])
         shift = np.zeros(len(t), np.int32)
@@ -747,10 +795,10 @@ class V2Frames:
         self.shard = t["shard"].to_numpy()
         self.offset = t["jpeg_offset"].to_numpy()
         self.size = t["jpeg_size"].to_numpy()
-        self.wrist_offset = t["wrist_offset"].to_numpy()
-        self.wrist_size = t["wrist_size"].to_numpy()
-        wstd = t["wrist_std"].to_numpy(zero_copy_only=False)
-        self.wrist_ok = (self.wrist_offset >= 0) & (self.wrist_size > 0) & ~(wstd < WRIST_BLANK_STD)
+        # [rows, cameras]: one column, or the left and the right wrist's
+        cams = lambda name: np.stack([t[name + x].to_numpy(zero_copy_only=False) for x in (("_left", "_right") if two else ("",))], 1)
+        self.wrist_offset, self.wrist_size = cams("wrist_offset"), cams("wrist_size")
+        self.wrist_ok = (self.wrist_offset >= 0) & (self.wrist_size > 0) & ~(cams("wrist_std") < WRIST_BLANK_STD)
         if "set" in et.column_names:
             deny = [e for e, st in zip(et["episode"].to_pylist(), et["set"].to_pylist()) if WRIST_DENY_SET.search(st or "")]
             if deny:
@@ -758,7 +806,10 @@ class V2Frames:
         if source in WRIST_DENY_SOURCE:
             self.wrist_ok[:] = False
         self.wrist_store = ShardStore(wdir) if wdir.is_dir() else None
-        if self.wrist_store is not None and self.wrist_missing:
+        self.wrist_pair_store = [ShardStore(self.dir / WP.DIRS[s]) for s in WP.SIDES] if two else []
+        self.stitched = np.isin(self.shard, np.asarray(self.stitched_shards, self.shard.dtype)) if self.stitched_shards else None
+        self.stitched_rows = int((self.stitched & self.wrist_ok.any(1)).sum()) if self.stitched_shards else 0
+        if self.wrist_shards and self.wrist_missing:
             print(f"{source} ({split}): WARNING the wrist sidecar does not list {self.wrist_missing:,} data rows "
                   f"(of {self.wrist_shards} shards with one); they have no wrist view. Pack the sidecar again.", flush=True)
         starts = np.flatnonzero(np.r_[True, self.ep[1:] != self.ep[:-1]])
@@ -1222,18 +1273,63 @@ class V2Frames:
         return self.store.image(int(self.shard[i]), int(self.offset[i]), int(self.size[i]))
 
     def has_wrist(self, i: int) -> bool:
-        return bool(self.wrist_ok[i]) and self.wrist_store is not None
+        return bool(self.wrist_ok[i].any())
 
-    def wrist_image(self, i: int) -> np.ndarray:
-        """Row i's wrist view as stored (wrist/shard-XXXX.tar of the same shard number)."""
-        return self.wrist_store.image(int(self.shard[i]), int(self.wrist_offset[i]), int(self.wrist_size[i]))
+    def n_wrist(self, i: int) -> int:
+        """How many wrist views row i has, from the tables alone; of a stitched picture without the cameras that
+        probe_stitched() found dead."""
+        ok = self.wrist_ok[i]
+        if self.stitched_dead is not None and self.stitched[i] and ok.any():
+            ok = ok & ~self.stitched_dead[int(np.searchsorted(self.stitched_eps, self.ep[i]))]
+        return int(ok.sum())
 
-    def wrist_share(self, rows=None) -> float:
-        """The share of rows (default every row) with a usable wrist view."""
-        if self.wrist_store is None:
-            return 0.0
+    def probe_stitched(self):
+        """Which halves of the old stitched pictures are dead, by episode, for n_wrist: the sidecar's table knows the whole
+        picture's spread only. A camera that shows nothing a quarter and three quarters into the episode counts as dead.
+        One picture an episode is read, a second one only if a half of the first is blank."""
+        if self.stitched is None or self.stitched_dead is not None:
+            return
+        rows = np.flatnonzero(self.stitched & self.wrist_ok.any(1))
+        self.stitched_eps, first, n = np.unique(self.ep[rows], return_index=True, return_counts=True)
+
+        def dead(j):
+            out = np.ones(2, bool)
+            for q in (0.25, 0.75):
+                i = int(rows[first[j] + int(q * (n[j] - 1))])
+                im = self.wrist_store.image(int(self.shard[i]), int(self.wrist_offset[i, 0]), int(self.wrist_size[i, 0]))
+                half = im.shape[1] // 2
+                out &= [im[:, :half].std() < WRIST_BLANK_STD, im[:, half:].std() < WRIST_BLANK_STD]
+                if not out.any():
+                    break
+            return out
+        with ThreadPoolExecutor(8) as pool:
+            self.stitched_dead = np.array(list(pool.map(dead, range(len(first)))), bool).reshape(-1, 2)
+
+    def wrist_images(self, i: int) -> dict[str, np.ndarray]:
+        """Row i's usable wrist views as stored, by sample key (wrist_views), in the model's order; empty without any. A row
+        of a stitched shard: the picture cut in two, each half stretched back, a near-blank half left out."""
+        ok, shard = self.wrist_ok[i], int(self.shard[i])
+        at = lambda c: (shard, int(self.wrist_offset[i, c]), int(self.wrist_size[i, c]))
+        if not ok.any():
+            return {}
+        if self.stitched is not None and self.stitched[i]:
+            halves = WP.split_stitched(self.wrist_store.image(*at(0)))
+            return {k: im for k, im in zip(self.wrist_keys, halves) if im.std() >= WRIST_BLANK_STD}
+        stores = self.wrist_pair_store or [self.wrist_store]
+        return {k: stores[c].image(*at(c)) for c, k in enumerate(self.wrist_keys) if ok[c]}
+
+    def wrist_share(self, rows=None, both: bool = False) -> float:
+        """The share of rows (default every row) with a usable wrist view; both: with two of them."""
         ok = self.wrist_ok if rows is None else self.wrist_ok[rows]
-        return float(ok.mean()) if len(ok) else 0.0
+        return float((ok.sum(1) >= (2 if both else 1)).mean()) if len(ok) else 0.0
+
+    def stitched_share(self, rows=None) -> float:
+        """The share of rows whose wrist views come out of an old stitched picture: 128 columns each, stretched."""
+        if self.stitched is None:
+            return 0.0
+        at = self.stitched & self.wrist_ok.any(1)
+        at = at if rows is None else at[rows]
+        return float(at.mean()) if len(at) else 0.0
 
     def past(self, i: int):
         """The rows of the 5 past frames of sample i, oldest first, and whether each is valid."""
@@ -1506,8 +1602,8 @@ class V2Source:
     Sample k is frame row k, or with OPI_V2_IDLE row frames.sample_rows[k] (near-still chunks left out;
     their rows still serve as past frames, and a partner that falls on one is -1).
     wrist (train.py --wrist 1): every sample says has_wrist, and a row with a wrist view gives
-    wrist_image, the current wrist frame only, with colour jitter of its own draw and no crop
-    (wrist_aug); without it the samples are as before and no wrist frame is read.
+    wrist_image, or of a two-arm store wrist_left_image and wrist_right_image: the current wrist
+    frames only, each with colour jitter of its own draw and no crop (wrist_aug); without it the samples are as before and no wrist frame is read.
     text (train.py --vit-head-text): require_text_rows(frames); every sample then carries text_emb and
     has_text, with the per-draw dropout of BridgeV2Source (text_dropout, text_seed)."""
 
@@ -1522,12 +1618,23 @@ class V2Source:
         self.text, self.text_row = text if text is not None else (None, {})
         self.text_dropout, self.text_seed = float(text_dropout), int(text_seed)
         self.wrist = bool(wrist)
-        self.wrist_augment = wrist_aug(augment) if self.wrist else None
-        if self.wrist and frames.wrist_store is not None and frames.wrist_ok.any():
-            k = int(np.flatnonzero(frames.wrist_ok)[0])          # the model takes the main frame's size
-            if frames.wrist_image(k).shape != frames.image(k).shape:
-                raise ValueError(f"{frames.dir}: wrist frames are {frames.wrist_image(k).shape}, the main frames "
-                                 f"{frames.image(k).shape}: pack the wrist sidecar at the main frame's size")
+        self.wrist_augment = {k: wrist_aug(augment, c) for c, k in enumerate(frames.wrist_keys)} if self.wrist and augment is not None else None
+        if self.wrist and frames.wrist_ok.any():
+            k = int(np.flatnonzero(frames.wrist_ok.any(1))[0])   # the model takes the main frame's size
+            for name, w in frames.wrist_images(k).items():
+                if w.shape != frames.image(k).shape:
+                    raise ValueError(f"{frames.dir}: {name} is {w.shape}, the main frames {frames.image(k).shape}: "
+                                     "pack the wrist sidecar at the main frame's size")
+        if self.wrist and frames.wristless_shards:
+            bar, at = "!" * 100, np.isin(frames.shard, frames.wristless_shards)
+            print(f"{bar}\n{frames.source}: WARNING {int(at.sum()):,} of {len(frames):,} rows ({len(frames.wristless_shards)} shards, e.g. "
+                  f"{frames.wristless_shards[:5]}) have NO WRIST VIEW: neither a whole pair (wrist_left/ and wrist_right/, table and tar) nor "
+                  f"an old stitched picture. This robot has two wrist cameras; pack or copy those shards\n{bar}", flush=True)
+        if self.wrist and frames.stitched_rows:                  # never silently: and train.py stops there (check_stitched)
+            print(f"{frames.source}: WARNING {frames.stitched_rows:,} of {len(frames):,} rows "
+                  f"({len(frames.stitched_shards)} shards) take their two wrist views from the old stitched picture, 128 columns "
+                  "per camera stretched to 256: no wrist_left/ and wrist_right/ yet", flush=True)
+            frames.probe_stitched()
         self.fast = fast if is_multi(fast) else None
         self.rows = frames.sample_rows
         self.latent_info, self.latent_src = None, None
@@ -1595,7 +1702,7 @@ class V2Source:
 
     def outline(self, k: int, draw=None) -> dict:
         """What sample k holds, from the tables in memory and without reading a picture (v2.DrawCosts): which past frames
-        are valid, whether it has a wrist view, whether its video targets are encoded and how many frames that takes, the
+        are valid, how many wrist views it has, whether its video targets are encoded and how many frames that takes, the
         text it writes (reason, of tracked hands; ReasonView sets the others') and what decides who it trains (value)."""
         f, i = self.f, self.row(k)
         ep = int(f.ep[i])
@@ -1603,7 +1710,7 @@ class V2Source:
         inside = int(f.frame[i]) + f.future_rows[ep] <= int(f.row_len[i]) - 1
         value = None if f.video_only or f.human_pose else dict(success=bool(f.success[ep]), bc=f.role == "bc",
                                                                value_only=bool(f.value_only))
-        return dict(past_valid=f.past(i)[1], has_wrist=self.wrist and f.has_wrist(i), frames=frames,
+        return dict(past_valid=f.past(i)[1], n_wrist=f.n_wrist(i) if self.wrist else 0, frames=frames,
                     video=bool(frames) and not f.no_video and (bool(np.all(inside)) or self.past_end != "drop"),
                     reason=f.human_text(i, draw)[1] if f.human_pose else None, value=value)
 
@@ -1615,10 +1722,10 @@ class V2Source:
             stack = self.augment(np.concatenate([s["past_images"], s["image"][None]]), draw)
             s["past_images"], s["image"] = stack[:-1], stack[-1]
         if self.wrist:
-            s["has_wrist"] = f.has_wrist(i)
-            if s["has_wrist"]:
-                w = f.wrist_image(i)
-                s["wrist_image"] = self.wrist_augment(w, draw) if self.wrist_augment is not None and draw is not None else w
+            views = f.wrist_images(i)
+            s["has_wrist"] = bool(views)
+            for k, w in views.items():
+                s[k] = self.wrist_augment[k](w, draw) if self.wrist_augment is not None and draw is not None else w
         r, L = s["frame"], int(f.row_len[i])
         prev = f.action[i - 1] if r > 0 and not f.human_pose else f.action[i]      # hands: the pose just reached, row i's
         codes = self._codes(s["actions"], s["embodiment"], s["action_dim_mask"])
@@ -2520,10 +2627,12 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     for line in mix.describe():
         print(f"v2 robot mix ({split}): {line}", flush=True)
     if getattr(args, "wrist", 0):
+        both = lambda s: wrist_share_of(s, both=True)
         print(f"v2 wrist views ({split}): " + ", ".join(
-            f"{n} {100 * wrist_share_of(s):.1f}% of rows" if hasattr(s.f, "wrist_share") else f"{n} none"
-            for n, s in zip(mix.names, mix.sets))
-              + f"; {100 * wrist_draw_share(mix):.1f}% of draws before dropout", flush=True)
+            f"{n} {100 * wrist_share_of(s):.1f}% of rows" + (f" (left and right: {100 * both(s):.1f}%)" if both(s) else "")
+            if hasattr(s.f, "wrist_share") else f"{n} none" for n, s in zip(mix.names, mix.sets))
+              + f"; {100 * wrist_draw_share(mix):.1f}% of draws before dropout, {100 * wrist_draw_share(mix, both=True):.1f}% with two views",
+              flush=True)
     return mix
 
 
@@ -2547,6 +2656,19 @@ def check_drift(phases: dict, allow: bool = False) -> str:
     return f"{text}\n{bar}\nWARNING --allow-mix-drift: training on a mix that has drifted from the approved one:\n{why}\n{bar}"
 
 
+def check_stitched(mixes: dict, allow: bool = False) -> str:
+    """For train.py at start with the wrist camera on ({"train": V2Mix, "val": V2Mix}): what to print, or SystemExit when any
+    draws would take their two wrist views from an old stitched picture, unless allow (--allow-stitched-wrists)."""
+    got = {name: stitched_report(m, name) for name, m in mixes.items()}
+    text = "\n".join(x for x in got.values() if x)
+    if not text:
+        return "v2 wrist views: no draw comes from an old stitched picture"
+    if not allow:
+        raise SystemExit(f"{text}\nv2: two-arm stores without their wrist pairs. To train on half-width wrist views on purpose: "
+                         "--allow-stitched-wrists.")
+    return f"{text}\nWARNING --allow-stitched-wrists: training on them all the same"
+
+
 def mix_warnings(sources: dict, weights: dict[str, float]) -> list[str]:
     """What the mix would leave out silently: a packed source it does not name (it gets no draws: name it in
     DEFAULT_MIX or $OPI_V2_MIX, at 0 to leave it out on purpose, as sim_practice is) and a weighted name that
@@ -2559,15 +2681,46 @@ def mix_warnings(sources: dict, weights: dict[str, float]) -> list[str]:
     return out
 
 
-def wrist_share_of(s) -> float:
-    """The share of a source's samples (V2Source or ReasonView) with a usable wrist view; 0 for Bridge."""
+def rows_of(s):
+    """The frame rows a source draws from, None for all of them."""
+    return s.frame_rows if isinstance(s, ReasonView) else s.rows
+
+
+def wrist_share_of(s, both: bool = False) -> float:
+    """The share of a source's samples (V2Source or ReasonView) with a usable wrist view (both: with two); 0 for Bridge."""
     fn = getattr(s.f, "wrist_share", None)
-    return fn(s.frame_rows if isinstance(s, ReasonView) else s.rows) if fn is not None else 0.0
+    return fn(rows_of(s), both) if fn is not None else 0.0
 
 
-def wrist_draw_share(mix: V2Mix) -> float:
-    """The share of the mix's draws that come with a wrist view (each source's share times its rows')."""
-    return float(sum(mix.share[n] * wrist_share_of(s) for n, s in zip(mix.names, mix.sets)))
+def wrist_draw_share(mix: V2Mix, both: bool = False) -> float:
+    """The share of the mix's draws that come with a wrist view (each source's share times its rows'); both: with two."""
+    return float(sum(mix.share[n] * wrist_share_of(s, both) for n, s in zip(mix.names, mix.sets)))
+
+
+def stitched_draws(mix: V2Mix) -> dict[str, tuple[float, float]]:
+    """{source: (the share of its samples, the share of all draws) whose two wrist views are cut out of an old stitched
+    picture}, for the sources that have any. Empty once every two-arm store has its pairs."""
+    out = {}
+    for n, s in zip(mix.names, mix.sets):
+        fn = getattr(s.f, "stitched_share", None)
+        x = fn(rows_of(s)) if fn is not None else 0.0
+        if x:
+            out[n] = (x, float(mix.share[n] * x))
+    return out
+
+
+def stitched_report(mix: V2Mix, split: str) -> str:
+    """The banner for wrist views that are still half-width, "" without any."""
+    got = stitched_draws(mix)
+    if not got:
+        return ""
+    bar = "!" * 100
+    shards = {n: len(s.f.stitched_shards) for n, s in zip(mix.names, mix.sets) if n in got}
+    return (f"{bar}\nv2 wrist views ({split}): WARNING {100 * sum(d for _, d in got.values()):.1f}% of all draws take their two wrist views "
+            "from an OLD STITCHED picture (128 columns per camera, cut in two and stretched to 256: half the detail across):\n"
+            + "\n".join(f"  {n}: {100 * x:.1f}% of its samples ({shards[n]} shards), {100 * d:.1f}% of all draws" for n, (x, d) in got.items())
+            + "\nPack wrist_left/ and wrist_right/ for these stores (stages/06-v2-data/README.md, \"Two wrist cameras\") before "
+            f"a long run.\n{bar}")
 
 
 def source(split, args=None, fast=None, augment=None, latents=None):

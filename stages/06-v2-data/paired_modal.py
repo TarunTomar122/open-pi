@@ -119,20 +119,27 @@ def shard(source: str, k: int, pilot: bool = False) -> dict:
     import pack_v2
     import pack_wrist
     import paired
-    from sources import SOURCES
-    t0, src, out = time.time(), SOURCES[source], _store(source, pilot)
-    if (out / "wrist" / f"shard-{k:04d}.parquet").exists() and pack_v2.shard_paths(out, k)[2].exists():
+    import wrist_pair
+    from sources import SOURCES, TWO_WRISTS
+    t0, src, out, two = time.time(), SOURCES[source], _store(source, pilot), source in TWO_WRISTS
+    main = pack_v2.shard_paths(out, k)[2].exists()
+    if main and (wrist_pair.done(out, k) if two else (out / "wrist" / f"shard-{k:04d}.parquet").exists()):
         return dict(shard=k, skipped=True)
     units = json.load(open(out / "meta" / "plan.json"))["shards"][k]
-    names = sorted({n for u in units for n in [u.get("data") or u.get("npz"), u["video"][0]] + [w[0] for w in u["wrist"]]})
+    # a shard whose main frames are packed keeps them and needs its wrist videos only
+    names = sorted({n for u in units for n in ([] if main else [u.get("data") or u.get("npz"), u["video"][0]]) + [w[0] for w in u["wrist"]]})
     root = _fetch(src.repo, src.revision, names, f"{RAW}/{source}-{k}")
     t_dl, gb = time.time() - t0, sum(os.path.getsize(f"{root}/{n}") for n in names) / 1e9
     units = [dict(u, root=root) for u in units]
-    rep = pack_v2.pack_shard(src, out, k, units, WORKERS, packer=paired.pack_episode)
+    rep = json.load(open(pack_v2.shard_paths(out, k)[2])) if main else pack_v2.pack_shard(src, out, k, units, WORKERS, packer=paired.pack_episode)
     bad = {b["episode"] for b in rep["bad_episodes"]}
-    jobs = {u["episode"]: dict(source=source, camera="wrist", unit=u) for u in units if u["episode"] not in bad}
-    wr = pack_wrist.pack_shard(source, out, k, jobs, WORKERS)
-    pack_wrist.check(out, [k])
+    if two:
+        wr = wrist_pair.pack_shard(source, out, k, units, WORKERS, paired.wrist_episode)
+        print(json.dumps(dict(shard=k, against_stitched=wr["against_stitched"])), flush=True)
+    else:
+        jobs = {u["episode"]: dict(source=source, camera="wrist", unit=u) for u in units if u["episode"] not in bad}
+        wr = pack_wrist.pack_shard(source, out, k, jobs, WORKERS)
+        pack_wrist.check(out, [k])
     vol.commit()
     shutil.rmtree(root, ignore_errors=True)
     r = dict(shard=k, episodes=rep["episodes"], frames=rep["frames"], kb=rep["kb_per_frame"], bad=len(bad),
@@ -144,7 +151,7 @@ def shard(source: str, k: int, pilot: bool = False) -> dict:
 
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=2.0, memory=16384, timeout=1800)
 def finish(source: str, pilot: bool = False) -> dict:
-    """episodes.parquet, info.json, wrist.json and the borrowed statistics; then paired.check_store and a load."""
+    """episodes.parquet, info.json, wrist.json (or wrist_pair.json) and the borrowed statistics; then paired.check_store and a load."""
     _code()
     import pyarrow.parquet as pq
 
@@ -153,7 +160,8 @@ def finish(source: str, pilot: bool = False) -> dict:
     import paired
     import stats_v2
     from load_options import LoadOptions
-    from sources import SOURCES
+    import wrist_pair
+    from sources import SOURCES, TWO_WRISTS
     from v2_frames import V2Frames, V2Source
     src, out = SOURCES[source], _store(source, pilot)
     plan = json.load(open(out / "meta" / "plan.json"))
@@ -175,15 +183,17 @@ def finish(source: str, pilot: bool = False) -> dict:
     if source == "robocolosseum_yam":
         info["units"] = "joints in degrees, grippers 0 ... 100 (100 = open); left arm 0-6, right arm 7-13"
     pack_v2.atomic_write_json(out / "meta" / "info.json", info)
-    reps = [json.load(open(out / "reports" / f"wrist-shard-{k:04d}.json")) for k in range(len(plan["shards"]))]
-    pack_wrist.check(out, list(range(len(reps))))
-    add = lambda key: sum(r[key] for r in reps)
-    pack_v2.atomic_write_json(out / "meta" / "wrist.json", dict(
-        format=pack_wrist.FORMAT, source=source, camera=list(paired.WRIST_KEYS.get(source, ("video_wrist",))),
-        layout="left arm's view in the left half, right arm's in the right half" if source == "robocolosseum_yam" else "one view",
-        image_size=256, jpeg_quality=90, jpeg_subsampling="4:4:4", shards=len(reps), rows=add("rows"), rows_with_wrist=add("with_wrist"),
-        coverage=round(add("with_wrist") / max(add("rows"), 1), 4), episodes=add("episodes"),
-        episodes_with_wrist=add("episodes_with_wrist"), gb=round(add("tar_bytes") / 1e9, 2)))
+    if source in TWO_WRISTS:
+        w = wrist_pair.info(source, out, paired.WRIST_KEYS[source])
+    else:
+        reps = [json.load(open(out / "reports" / f"wrist-shard-{k:04d}.json")) for k in range(len(plan["shards"]))]
+        pack_wrist.check(out, list(range(len(reps))))
+        add = lambda key: sum(r[key] for r in reps)
+        w = dict(format=pack_wrist.FORMAT, source=source, camera=list(paired.WRIST_KEYS.get(source, ("video_wrist",))), layout="one view",
+                 image_size=256, jpeg_quality=90, jpeg_subsampling="4:4:4", shards=len(reps), rows=add("rows"), rows_with_wrist=add("with_wrist"),
+                 coverage=round(add("with_wrist") / max(add("rows"), 1), 4), episodes=add("episodes"),
+                 episodes_with_wrist=add("episodes_with_wrist"), gb=round(add("tar_bytes") / 1e9, 2))
+        pack_v2.atomic_write_json(out / "meta" / "wrist.json", w)
     checks = paired.check_store(out)
     from huggingface_hub import HfApi
     me, name = HfApi().whoami()["name"], f"datasets/v2/{src.stats_from}/meta/stats.json"
@@ -195,7 +205,7 @@ def finish(source: str, pilot: bool = False) -> dict:
     vol.commit()
     return dict(source=source, episodes=info["episodes"], pairs=info["pairs"], dropped=info["halves_dropped"], bad=info["bad_episodes"],
                 frames=info["frames_listed"], win_share_of_rows=round(info["win_rows"] / info["frames_listed"], 3), hours=info["hours_native"],
-                gb=info["jpeg_gb"], wrist_gb=round(add("tar_bytes") / 1e9, 2), wrist_coverage=round(add("with_wrist") / add("rows"), 4),
+                gb=info["jpeg_gb"], wrist_gb=w["gb"], wrist_coverage=w["coverage"],
                 blank=info["frames_std_below_2"], short=info["short_videos"], inside=st["inside_share"], checks=checks,
                 sample={k: str(v) for k, v in s["value"].items()}, train_rows=len(fr))
 
@@ -290,6 +300,33 @@ def pack(source: str, work: str):
 def check(source: str):
     """The last step of pack alone, for a store whose shards are all there."""
     print(json.dumps(finish.remote(source), indent=1), flush=True)
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=16384, timeout=1800)
+def wrist_finish(source: str) -> dict:
+    _code()
+    import paired
+    import wrist_pair
+    w = wrist_pair.info(source, _store(source), paired.WRIST_KEYS[source])
+    vol.commit()
+    return w
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=2048, timeout=300)
+def n_shards(source: str) -> int:
+    return len(json.load(open(_store(source) / "meta" / "plan.json"))["shards"])
+
+
+@app.local_entrypoint()
+def wrists(source: str = "robocolosseum_yam"):
+    """The wrist pair of a packed two-arm store (sources.TWO_WRISTS): shard() leaves the main frames as they are."""
+    n, bad = n_shards.remote(source), 0
+    for r in shard.starmap([(source, k) for k in range(n)], return_exceptions=True):
+        bad += isinstance(r, Exception)
+        print(f"failed: {type(r).__name__} {str(r)[:300]}" if isinstance(r, Exception) else json.dumps(r), flush=True)
+    print(f"{source}: {n - bad} of {n} shards done", flush=True)
+    if not bad:
+        print(json.dumps(wrist_finish.remote(source), indent=1), flush=True)
 
 
 @app.local_entrypoint()

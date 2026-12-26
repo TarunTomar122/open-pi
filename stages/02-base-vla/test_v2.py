@@ -108,6 +108,7 @@ import smoke_data  # noqa: E402
 
 DATA = V.REPO / "outputs" / "smoke" / "data"
 OUT = V.REPO / "outputs" / "smoke"
+TWO_ARMS = V.REPO / "outputs" / "smoke-two-arms" / "data"      # smoke_data.make_two_arm_root
 LM = "qwen3"
 os.environ["OPI_V2_REASON_PASSES"] = "0"      # the made-up stores have a few hundred labelled rows: no limit on them
 ENV = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
@@ -3029,22 +3030,25 @@ def wrist_view(i, seed=0):
     return np.kron(base, np.ones((16, 16, 1), np.uint8))
 
 
-def with_wrist(r, i, on=True):
-    return dict(r, has_wrist=True, wrist_image=wrist_view(i)) if on else dict(r)
+def with_wrist(r, i, n=1):
+    """r with n made-up wrist views: 0, 1, or 2 (a two-arm robot's left and right one)."""
+    if int(n) == 2:
+        return dict(r, has_wrist=True, wrist_left_image=wrist_view(i, 1), wrist_right_image=wrist_view(i, 2))
+    return dict(r, has_wrist=True, wrist_image=wrist_view(i)) if n else dict(r)
 
 
 class WristSource:
-    """A BridgeV2Source whose samples all carry a made-up wrist view (the v2 loader's has_wrist and
-    wrist_image), for the model-side tests."""
+    """A BridgeV2Source whose samples all carry a made-up wrist view, or two (n; the v2 loader's has_wrist and
+    wrist_image, or wrist_left_image and wrist_right_image), for the model-side tests."""
 
-    def __init__(self, src):
-        self.src = src
+    def __init__(self, src, n=1):
+        self.src, self.n = src, n
 
     def __len__(self):
         return len(self.src)
 
     def get(self, i, draw=None):
-        return with_wrist(self.src.get(i, draw), i)
+        return with_wrist(self.src.get(i, draw), i, self.n)
 
     def partner(self, i):
         return self.src.partner(i)
@@ -3077,7 +3081,7 @@ def test_wrist_off_identical():
     raws = [src.get(i) for i in idx]
     b0 = W.collate([W.v2_example(p, r, S_ALL, None) for r in raws])
     bw = W.collate([W.v2_example(p, r, S_WRIST, None) for r in raws])
-    assert "has_wrist" not in b0 and not bw["has_wrist"].any() and not bw["wrist_image"].any()
+    assert "wrist_count" not in b0 and not bw["wrist_count"].any() and len(bw["wrist_images"]) == 0
     for k in b0:
         assert _same(b0[k], bw[k]) if not isinstance(b0[k], list) else b0[k] == bw[k], k
     with torch.no_grad():
@@ -3090,7 +3094,8 @@ def test_wrist_off_identical():
     # a wrist view under settings without the wrist camera is ignored
     e0 = W.v2_example(p, raws[1], S_ALL, None)
     e1 = W.v2_example(p, with_wrist(raws[1], 7), S_ALL, None)
-    assert e0["ids"] == e1["ids"] and "has_wrist" not in e1
+    e2 = W.v2_example(p, with_wrist(raws[1], 7, 2), S_ALL, None)
+    assert e0["ids"] == e1["ids"] == e2["ids"] and "wrist_images" not in e1 and "wrist_images" not in e2
     # the training runs
     tmp = Path(tempfile.mkdtemp(prefix="opi-wristref-"))
     try:
@@ -3125,55 +3130,94 @@ def test_wrist_off_identical():
 
 
 def test_wrist_layout():
-    """The wrist block: "[end] Wrist camera: [start] [n_image] [end] Robot: ..." right after the
-    external frame, n_image more image slots, nothing else moved; its tokens are the projector's
-    tokens of the wrist frame's SigLIP features, from the one vision call of the batch; the ViT
-    head's features stay the external frame's; the wrist view changes the actions."""
+    """The wrist blocks: "[end] Wrist camera: [start] [n_image] [end] Robot: ..." right after the external frame for a
+    one-arm robot, token for token as before the two-arm change; "Left wrist camera: ..." and "Right wrist camera: ..." for
+    a two-arm one, each with its own n_image slots, left first whatever the order in the sample, or only the one that is
+    there. Nothing else moves. Every view's tokens are the projector's tokens of that frame's own SigLIP features at full
+    size, from the one vision call of the batch; the ViT head's features stay the external frame's; the views, and which
+    side each is on, change the actions."""
     src = source()
     p = prompter()
     m = wake(build(S_WRIST))
     r = src.get(40)
     e0 = W.v2_example(p, r, S_WRIST, None)
-    e1 = W.v2_example(p, with_wrist(r, 40), S_WRIST, None)
     n_ext = sum(k == V.KIND_IMAGE for k in e0["kind"])
     at = e0["ids"].index(p.end_id)                     # the external frame's end marker
-    wt = p.ids(W.WRIST_TAG)
-    block = wt + [p.start_id] + [p.pad_id] * p.n_image + [p.end_id]
-    assert e1["ids"][:at + 1] == e0["ids"][:at + 1]
-    assert e1["ids"][at + 1:at + 1 + len(block)] == block
-    assert e1["ids"][at + 1 + len(block):] == e0["ids"][at + 1:]
-    assert sum(k == V.KIND_IMAGE for k in e1["kind"]) == n_ext + p.n_image
-    assert e1["vlen"] == e0["vlen"] + len(block) and e1["prefix_len"] == e0["prefix_len"] + len(block)
-    assert p.tok.decode(e1["ids"][at + 1:at + 1 + len(wt)]) == W.WRIST_TAG
-    b = W.collate([e1])
+    L_, R_ = wrist_view(40, 1), wrist_view(40, 2)
+    one, two = with_wrist(r, 40), with_wrist(r, 40, 2)
+    turned = {k: two[k] for k in reversed(list(two))}  # the keys the other way round
+    cases = dict(one=(one, [("Wrist camera:", wrist_view(40))]),
+                 two=(two, [("Left wrist camera:", L_), ("Right wrist camera:", R_)]),
+                 turned=(turned, [("Left wrist camera:", L_), ("Right wrist camera:", R_)]),
+                 left=(dict(r, has_wrist=True, wrist_left_image=L_), [("Left wrist camera:", L_)]),
+                 right=(dict(r, has_wrist=True, wrist_right_image=R_, wrist_left_image=None), [("Right wrist camera:", R_)]))
+    v, sizes = {}, {}
     with torch.no_grad():
-        feats, img = W.image_tokens(m, b, False)
-        ext = m.vision_features(b["image"], False)
-        wtok = m.projector(m.vision_features(torch.from_numpy(wrist_view(40))[None], False))[0]
-    assert feats.shape == ext.shape and torch.allclose(feats, ext, atol=1e-5)
-    assert torch.allclose(img[-p.n_image:], wtok, atol=1e-5) and img.shape[0] == n_ext + p.n_image
-    with torch.no_grad():
-        v_on, _ = velocity(m, b)
-        v_off, _ = velocity(m, W.collate([e0]))
-    gap = float((v_on - v_off).abs().max())
-    assert gap > 1e-4, gap
-    return dict(block_tokens=len(block), image_slots=n_ext + p.n_image, wrist_changes_velocity=round(gap, 5))
+        v[None], _ = velocity(m, W.collate([e0]))
+    for name, (raw, views) in cases.items():
+        e = W.v2_example(p, raw, S_WRIST, None)
+        block = []
+        for tag, _ in views:
+            block += p.ids(tag) + [p.start_id] + [p.pad_id] * p.n_image + [p.end_id]
+        assert e["ids"] == e0["ids"][:at + 1] + block + e0["ids"][at + 1:], name
+        assert e["kind"][:at + 1] == e0["kind"][:at + 1] and e["kind"][at + 1 + len(block):] == e0["kind"][at + 1:]
+        assert sum(k == V.KIND_IMAGE for k in e["kind"]) == n_ext + len(views) * p.n_image
+        assert e["vlen"] == e0["vlen"] + len(block) and e["prefix_len"] == e0["prefix_len"] + len(block)
+        assert np.array_equal(e["wrist_images"], np.stack([im for _, im in views]))
+        b = W.collate([e])
+        assert b["wrist_count"].tolist() == [len(views)]
+        with torch.no_grad():
+            feats, img = W.image_tokens(m, b, False)
+            ext = m.vision_features(b["image"], False)
+            own = torch.cat([m.projector(m.vision_features(torch.from_numpy(im)[None], False))[0] for _, im in views])
+            v[name], _ = velocity(m, b)
+        assert feats.shape == ext.shape and torch.allclose(feats, ext, atol=1e-5)
+        assert torch.allclose(img[n_ext:], own, atol=1e-5) and img.shape[0] == n_ext + len(own)
+        sizes[name] = len(block)
+    assert sizes["two"] == sizes["left"] + sizes["right"] and torch.equal(v["two"], v["turned"])
+    gap = {k: round(float((x - v[None]).abs().max()), 5) for k, x in v.items() if k}
+    assert min(gap.values()) > 1e-4, gap
+    with torch.no_grad():                              # the same two pictures on the other sides are another sample
+        other, _ = velocity(m, W.collate([W.v2_example(p, dict(two, wrist_left_image=R_, wrist_right_image=L_), S_WRIST, None)]))
+    assert float((other - v["two"]).abs().max()) > 1e-4
+    # what no robot has is refused: a picture that is not whole, three cameras, a promise without a picture
+    for bad in (dict(two, wrist_left_image=L_[:, :128]), dict(two, wrist_image=L_), dict(r, has_wrist=True)):
+        try:
+            W.v2_example(p, bad, S_WRIST, None)
+            raise AssertionError("a bad set of wrist views was taken")
+        except ValueError:
+            pass
+    return dict(block_tokens=sizes, wrist_changes_velocity=gap)
 
 
 def test_wrist_mixed_batch():
-    """Gate 1b: in a micro-batch where some samples have a wrist view and some do not, every row's
-    velocity, LM state and value logits equal those of the row run alone (the combined vision call
-    and the slot order mix nothing between rows); and the wrist rows differ from themselves
-    without the view."""
+    """Gate 1b: in a micro-batch of two-arm samples (two wrist views), one-arm ones (one), a two-arm one with a dead camera
+    and samples without any, every row's velocity, LM state and value logits equal those of the row run alone (the
+    combined vision call and the slot order mix nothing between rows); the rows with a view differ from themselves without
+    it. head() cuts such a batch to its first samples with their own views, also when the number of views is the number
+    of samples."""
     src = source(fps=5)
     p = prompter()
     m = wake(build(S_WRIST))
-    idx = (3, 40, 61, 90, 120)
-    on = (True, False, True, False, True)
-    raws = [with_wrist(src.get(i), i, w) for i, w in zip(idx, on)]
+    idx = (3, 40, 61, 90, 120, 150)
+    n = (2, 0, 1, 2, 0, 1)
+    raws = [with_wrist(src.get(i), i, w) for i, w in zip(idx, n)]
+    raws[5] = dict(src.get(150), has_wrist=True, wrist_right_image=wrist_view(150, 2))
     exs = [W.v2_example(p, r, S_WRIST, None) for r in raws]
     b = W.collate(exs)
-    assert b["has_wrist"].tolist() == list(on)
+    assert b["wrist_count"].tolist() == list(n) and len(b["wrist_images"]) == sum(n) == len(idx)
+    for k in range(1, len(idx) + 1):                   # six views for six samples: the first size does not say which it is
+        h_, want = W.head(b, k), W.collate(exs[:k])
+        assert torch.equal(h_["wrist_images"], want["wrist_images"]) and torch.equal(h_["wrist_count"], want["wrist_count"]), k
+        assert torch.equal(h_["past_images"], want["past_images"])
+    calls = []
+    real = m.vision_features
+    m.vision_features = lambda x, t=True: (calls.append(len(x)), real(x, t))[1]
+    with torch.no_grad():
+        W.image_tokens(m, b, False)
+        W.image_tokens(m, W.head(b, 2), False)
+    m.vision_features = real
+    assert calls == [len(idx) + sum(n), 2 + 2], calls    # one call, however many views
     g = torch.Generator().manual_seed(4)
     noise = torch.randn(len(idx), V.CHUNK, W.D_MAX, generator=g)
     with torch.no_grad():
@@ -3190,12 +3234,32 @@ def test_wrist_mixed_batch():
             for x, y in ((v[k], vk[0]), (hs[k], hk[bk["kind"] == V.KIND_STATE][0]), (vl[k], vlk[0]), (ql[k], qlk[0])):
                 worst = max(worst, float((x - y).abs().max() / (y.abs().max() + 1e-6)))
         off = W.collate([W.v2_example(p, dict(r, has_wrist=False), S_WRIST, None) for r in raws])
+        assert not off["wrist_count"].any()
         v_off, _ = velocity(m, off, noise=noise)
     assert worst < 1e-4, worst
     d = (v - v_off).abs().flatten(1).max(1).values
-    assert all(float(d[k]) > 1e-4 for k in range(len(idx)) if on[k]), d
-    assert all(float(d[k]) < 1e-4 for k in range(len(idx)) if not on[k]), d
+    assert all(float(d[k]) > 1e-4 for k in range(len(idx)) if n[k]), d
+    assert all(float(d[k]) < 1e-4 for k in range(len(idx)) if not n[k]), d
     return dict(worst_relative_diff=worst, wrist_effect=[round(float(x), 5) for x in d])
+
+
+def test_wrist_one_lm_pass():
+    """A micro-batch of two-arm, one-arm and view-less samples through train.py's fast path (the LM on real tokens end to
+    end, --pack; the value expert on the policy pass's keys and values) gives the losses of the plain path."""
+    src, p, m = source(fps=5), prompter(), wake(build(S_WRIST))
+    idx, n = (3, 40, 61, 90), (2, 0, 1, 2)
+    b = W.collate([W.v2_example(p, with_wrist(src.get(i), i, w), S_WRIST, None) for i, w in zip(idx, n)])
+    out = {}
+    for name, bb in (("plain", b), ("packed", dict(b, **V.host_parts(b)))):
+        assert ("lengths" in bb) == (name == "packed")
+        out[name] = W.Trainer(m, S_WRIST).robot_loss(bb, torch.Generator().manual_seed(1), step=100)
+    assert torch.equal(V.host_parts(b)["host"]["wrist_count"], torch.tensor(n))
+    worst = 0.0
+    for k, x in out["plain"].items():
+        if torch.is_tensor(x) and x.is_floating_point() and x.numel():
+            worst = max(worst, float((x - out["packed"][k]).detach().abs().max() / (x.detach().abs().max() + 1e-6)))
+    assert worst < 1e-4, worst
+    return dict(worst_relative_diff=worst)
 
 
 def test_wrist_dropout():
@@ -3205,27 +3269,30 @@ def test_wrist_dropout():
     train.py flags (0.15 under --recipe v2, 0 outside; --wrist belongs to 2b; a resume with another
     wrist setting is refused)."""
     import train as T
-    ws = WristSource(source(fps=5))
     p = prompter()
-    s_drop = dict(S_WRIST, wrist_dropout=0.5)
-    keep = W.V2Samples(ws, p, dict(S_WRIST, wrist_dropout=0.0), seed=3)
-    drop = W.V2Samples(ws, p, s_drop, seed=3)
-    plain = W.V2Samples(ws.src, p, S_WRIST, seed=3)
-    n, dropped = 120, 0
-    for k in range(n):
-        key = (k * 7 % len(ws), k)
-        a, b, c = keep[key], drop[key], plain[key]
-        assert a["has_wrist"] and a["ids"] != c["ids"]
-        if b["has_wrist"]:
-            assert b["ids"] == a["ids"] and np.array_equal(b["wrist_image"], a["wrist_image"])
-        else:
-            dropped += 1
-            assert b["ids"] == c["ids"] and b["reason_tgt"] == c["reason_tgt"] and not b["wrist_image"].any()
-        assert np.array_equal(b["image"], a["image"])
-    share = dropped / n
+    s_drop, gone = dict(S_WRIST, wrist_dropout=0.5), {}
+    n = 120
+    for views in (1, 2):                                 # a two-arm robot loses both views or none, on the same draws
+        ws = WristSource(source(fps=5), views)
+        keep = W.V2Samples(ws, p, dict(S_WRIST, wrist_dropout=0.0), seed=3)
+        drop = W.V2Samples(ws, p, s_drop, seed=3)
+        plain = W.V2Samples(ws.src, p, S_WRIST, seed=3)
+        gone[views] = set()
+        for k in range(n):
+            key = (k * 7 % len(ws), k)
+            a, b, c = keep[key], drop[key], plain[key]
+            assert len(a["wrist_images"]) == views and a["ids"] != c["ids"]
+            if len(b["wrist_images"]):
+                assert b["ids"] == a["ids"] and np.array_equal(b["wrist_images"], a["wrist_images"])
+            else:
+                gone[views].add(k)
+                assert b["ids"] == c["ids"] and b["reason_tgt"] == c["reason_tgt"]
+            assert np.array_equal(b["image"], a["image"])
+        val = W.V2Samples(ws, p, s_drop, train=False)
+        assert all(len(val[i]["wrist_images"]) == views for i in range(10))
+    assert gone[1] == gone[2]
+    share = len(gone[1]) / n
     assert 0.35 < share < 0.65, share
-    val = W.V2Samples(ws, p, s_drop, train=False)
-    assert all(val[i]["has_wrist"] for i in range(10))
     base = ["--stage", "2b", "--lm", LM, "--smoke"]
     a = T.parse_args(base + ["--recipe", "v2"])
     assert a.wrist == 0 and a.wrist_dropout == 0.15
@@ -3239,6 +3306,12 @@ def test_wrist_dropout():
             raise AssertionError(f"took {bad}")
         except SystemExit:
             pass
+    # the wrist layout: in every checkpoint of a wrist run; one trained on both views in one picture does not go on here
+    on = T.parse_args(base + ["--recipe", "v2", "--wrist", "1"])
+    assert on.wrist_layout == W.WRIST_LAYOUT == 2 and not hasattr(a, "wrist_layout")
+    T.check_resume_args(on, dict(vars(on)))
+    for was in ({k: v for k, v in vars(on).items() if k != "wrist_layout"}, dict(vars(on), wrist_layout=1), dict(vars(on), wrist_layout=3)):
+        _refused(lambda: T.check_resume_args(on, was), "wrist layout", "--run-id")
     old = dict(vars(a))
     old.pop("wrist"), old.pop("wrist_dropout")          # a checkpoint from before the wrist camera
     T.check_resume_args(a, old)                          # --wrist 0: resumes
@@ -3263,14 +3336,27 @@ def test_wrist_views():
     idx = (3, 40, 61, 90, 120, 150, 170)
     raws = [with_wrist(src.get(i), i, k % 3 != 1) for k, i in enumerate(idx)]
     res = W.view_report(m, p, S_WRIST, raws, steps=3)
-    keys = {"n", "n_wrist", "swap_norm_mae", "instr_swap_mae", "instr_swap_step0_mae", "instr_swap_val_mae",
+    keys = {"n", "n_wrist", "n_wrist_swap", "n_two_wrists", "swap_norm_mae", "instr_swap_mae", "instr_swap_step0_mae", "instr_swap_val_mae",
             "wrist_on_val_mae", "wrist_off_swap_mae", "wrist_off_swap_step0_mae", "wrist_off_swap_val_mae",
             "wrist_swap_swap_mae", "wrist_swap_swap_step0_mae", "wrist_swap_swap_val_mae"}
     assert set(res) == keys, set(res) ^ keys
-    assert res["n"] == 7 and res["n_wrist"] == 5
+    assert res["n"] == 7 and res["n_wrist"] == res["n_wrist_swap"] == 5 and res["n_two_wrists"] == 0
     assert res["wrist_off_swap_mae"] > 1e-4 and res["wrist_swap_swap_mae"] > 1e-4 and res["instr_swap_mae"] > 1e-4, res
     # the same noise: the report is repeatable, and no wrist view gives no wrist checks
     assert W.view_report(m, p, S_WRIST, raws, steps=3) == res
+    # one-arm and two-arm samples together: a view is swapped only for one of the same camera, so the prompt stays; the
+    # one two-arm sample whose right camera is dead has no partner with its cameras and is left out of the swap
+    both = [with_wrist(src.get(i), i, (1, 2, 1, 2, 0, 2)[k]) for k, i in enumerate(idx[:6])]
+    both.append(dict(src.get(170), has_wrist=True, wrist_left_image=wrist_view(170, 1)))
+    seen, real = [], W.v2_example
+    W.v2_example = lambda p_, r, *a, **kw: (seen.append(tuple(W.wrist_views(r))), real(p_, r, *a, **kw))[1]
+    try:
+        two = W.view_report(m, p, S_WRIST, both, steps=3)
+    finally:
+        W.v2_example = real
+    assert set(two) == keys and (two["n_wrist"], two["n_wrist_swap"], two["n_two_wrists"]) == (6, 5, 3), two
+    pair, w1 = ("wrist_left_image", "wrist_right_image"), ("wrist_image",)
+    assert seen[-5:] == [w1, pair, w1, pair, pair] and two["wrist_swap_swap_mae"] > 1e-4 and two["wrist_off_swap_mae"] > 1e-4, seen[-5:]
     none = W.view_report(m, p, S_WRIST, [dict(r, has_wrist=False) for r in raws], steps=3)
     assert none["n_wrist"] == 0 and "wrist_off_swap_mae" not in none and "instr_swap_mae" in none, none
     loader = [W.collate([W.v2_example(p, r, S_WRIST, None) for r in raws[:4]])]
@@ -3308,6 +3394,46 @@ def test_wrist_loader_run():
     det = [json.loads(x) for x in open(page / "runs" / ids[0] / "metrics.jsonl") if '"views"' in x]
     assert det, "no view checks logged"
     return dict(wrist_line=line[0][:160], step6=a[6]["loss"])
+
+
+def two_arm_run(ids, gpus=(1, 1)):
+    """train.py --smoke --wrist 1 on a root with two-arm stores, once per id: (its output, its metrics)."""
+    root, page = smoke_data.make_two_arm_root(TWO_ARMS), OUT / "run-page"
+    out = []
+    for rid, g in zip(ids, gpus):
+        shutil.rmtree(OUT / rid, ignore_errors=True)
+        shutil.rmtree(page / "runs" / rid, ignore_errors=True)
+        text = _v2_loader_run(["--steps", "4", "--val-every", "2", "--wrist", "1", "--wrist-dropout", "0", "--text-ratio", "0.25", "--pack", "1",
+                               "--balance-ranks", "1", "--data-root", root, "--allow-stitched-wrists"], rid, gpus=g,
+                              OPI_V2_MIX="yam_abc=0.4,fineart=0.2,droid=0.3,fractal=0.1")
+        out.append((text, metrics(page, rid)))
+    return out
+
+
+def test_two_wrist_run():
+    """train.py --smoke --recipe v2 --wrist 1 with two-arm stores beside one-arm ones, --pack and --balance-ranks on: it
+    trains and validates on batches with two, one and no wrist view; the start-up log says which share of the draws has
+    two views and warns, with the numbers, of the store whose views still come out of the old stitched picture. Without
+    --allow-stitched-wrists the run does not start; the checkpoint names its wrist layout."""
+    ((out, m),) = two_arm_run(("v2two",))
+    assert "WARNING --allow-stitched-wrists" in out
+    assert torch.load(OUT / "v2two" / "ckpt" / "latest.pt", weights_only=False, map_location="cpu")["args"]["wrist_layout"] == W.WRIST_LAYOUT
+    _fresh("v2two-no")
+    mix = dict(OPI_V2_MIX="yam_abc=0.4,fineart=0.2,droid=0.3,fractal=0.1")
+    no = _smoke_fail(["--steps", "2", "--wrist", "1", "--data-root", TWO_ARMS], "v2two-no", **mix)
+    assert "fineart: 100.0% of its samples" in no and "To train on half-width wrist views on purpose: --allow-stitched-wrists" in no, no[-2000:]
+    assert not (OUT / "v2two-no" / "ckpt").exists() and "== step" not in no
+    assert "stitched" not in _v2_loader_run(["--steps", "1", "--val-every", "0", "--data-root", TWO_ARMS], "v2two-no", **mix)      # without the camera: nothing to refuse
+    line = next(x for x in out.splitlines() if x.startswith("v2 wrist views (train)") and "of rows" in x)
+    assert "yam_abc 75.0% of rows (left and right: 50.0%)" in line and "fineart 100.0% of rows (left and right: 100.0%)" in line, line
+    assert "fractal 0.0% of rows" in line and "with two views" in line, line
+    assert "WARNING 20.0% of all draws take their two wrist views from an OLD STITCHED picture" in out, out[-3000:]
+    assert "  fineart: 100.0% of its samples (1 shards), 20.0% of all draws" in out and "  yam_abc:" not in out
+    view = next(x for x in out.splitlines() if x.startswith("wrist camera: on"))
+    assert re.search(r"\([1-9]\d* with a left and a right one\)", view), view
+    losses = {k: x["loss"] for k, x in m.items() if "loss" in x}
+    assert set(losses) == {1, 2, 3, 4} and all(np.isfinite(v) for x in losses.values() for v in x.values()), m
+    return dict(line=line[:200], view=view[-90:])
 
 
 def test_mix_cache():
@@ -3525,7 +3651,11 @@ def test_serve_wrist():
     tmp = Path(tempfile.mkdtemp(prefix="opi-servew-"))
     try:
         path = tmp / "final.pt"
-        args = dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2, wrist=1, wrist_dropout=0.15)
+        args = dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2, wrist=1, wrist_dropout=0.15, wrist_layout=W.WRIST_LAYOUT)
+        old = tmp / "old.pt"                 # trained when a two-arm robot's views shared one picture: not for this code
+        for was in ({k: v for k, v in args.items() if k != "wrist_layout"}, dict(args, wrist_layout=1)):
+            torch.save(dict(model=m.state_dict(), args=was, step=7), old)
+            _refused(lambda: _policy(old), "wrist layout 1", "the code that trained it")
         torch.save(dict(model=m.state_dict(), args=args, step=7), path)
         pol = _policy(path, center_crop=0.9)
         assert pol.info["v2"]["wrist"] and pol.info["v2"]["embodiment"] == "widowx"
@@ -3550,27 +3680,53 @@ def test_serve_wrist():
         assert dw < 1e-5 and dn < 1e-5, (dw, dn)
         assert bool(out_w["wrist"]) and not bool(out_n["wrist"])
         assert float(np.abs(out_w["chunk_norm"] - out_n["chunk_norm"]).max()) > 1e-4
-        for bad in (wimg[:128], wimg.astype(np.float32)):
+        # a two-arm robot's two cameras, or the one that works: the training sample's sequence and chunk
+        call = lambda pol_, **kw: pol_.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "e", 0, **kw)
+        pair = dict(wrist_left_image=wrist_view(40, 1), wrist_right_image=wrist_view(40, 2))
+        outs = {}
+        for one_arm in (dict(wrist_left_image=wimg), pair):        # the WidowX has one wrist camera at most
             try:
-                pol.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "e", 0, bad)
+                call(pol, **one_arm)
+                raise AssertionError("a one-arm robot took a left or right wrist view")
+            except ValueError as e:
+                assert "one wrist camera" in str(e), e
+        pol.two_wrists = True                 # as a two-arm store sets it (below)
+        try:
+            call(pol, wrist_image=wimg)
+            raise AssertionError("a two-arm robot took a single wrist picture")
+        except ValueError as e:
+            assert "two wrist cameras" in str(e), e
+        for name, views in (("both", pair), ("left", dict(wrist_left_image=pair["wrist_left_image"])), ("right", dict(wrist_right_image=pair["wrist_right_image"]))):
+            outs[name] = call(pol, **views)
+            want, _ = W.act(sm, pol.p, dict(crop, has_wrist=True, **views), S, q=0.0, noise=pol.noises(nz)[:1], steps=4)
+            dw = max(dw, float(np.abs(outs[name]["chunk_norm"] - want[:, :V.ACT_DIM].numpy()).max()))
+            assert dw < 1e-5 and bool(outs[name]["wrist"]), (name, dw)
+        chunks = [o["chunk_norm"] for o in (out_w, out_n, *outs.values())]
+        assert all(float(np.abs(a - b).max()) > 1e-4 for k, a in enumerate(chunks) for b in chunks[:k])
+        for bad in (dict(wrist_image=wimg[:128]), dict(wrist_image=wimg.astype(np.float32)), dict(wrist_left_image=wimg[:, :128]),
+                    dict(wrist_image=wimg, wrist_left_image=wimg)):
+            try:
+                call(pol, **bad)
                 raise AssertionError("a bad wrist image was taken")
             except ValueError:
                 pass
+        pol.two_wrists = False
         # over HTTP
         srv = HTTPServer(("127.0.0.1", 0), SS.make_handler(pol))
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
         try:
-            buf = _io.BytesIO()
-            np.savez(buf, image=x["image"], state=rawf[40]["state"], instruction=np.array(x["instruction"]), noise=nz,
-                     past_images=x["past_images"], past_valid=x["past_valid"], episode=np.array("e"), step=np.int32(0),
-                     wrist_image=wimg)
-            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=60)
-            c.request("POST", "/act", body=buf.getvalue(), headers={"Content-Length": str(len(buf.getvalue()))})
-            r = c.getresponse()
-            z = np.load(_io.BytesIO(r.read()))
-            c.close()
-            assert r.status == 200 and bool(z["wrist"]) and np.allclose(z["chunk_norm"], out_w["chunk_norm"], atol=1e-6)
+            for views, want in ((dict(wrist_image=wimg), out_w), (pair, outs["both"]), ({}, out_n)):
+                pol.two_wrists = views is pair
+                buf = _io.BytesIO()
+                np.savez(buf, image=x["image"], state=rawf[40]["state"], instruction=np.array(x["instruction"]), noise=nz,
+                         past_images=x["past_images"], past_valid=x["past_valid"], episode=np.array("e"), step=np.int32(0), **views)
+                c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=60)
+                c.request("POST", "/act", body=buf.getvalue(), headers={"Content-Length": str(len(buf.getvalue()))})
+                r = c.getresponse()
+                z = np.load(_io.BytesIO(r.read()))
+                c.close()
+                assert r.status == 200 and bool(z["wrist"]) == bool(views) and np.allclose(z["chunk_norm"], want["chunk_norm"], atol=1e-6)
         finally:
             srv.shutdown()
         # a checkpoint without the wrist camera refuses the image
@@ -3579,11 +3735,12 @@ def test_serve_wrist():
         torch.save(dict(model=m0.state_dict(), args=dict(lm=LM, stage="2b", tiny=True, **SS.RANDOM_V2), step=0), p0)
         pol0 = _policy(p0)
         assert not pol0.info["v2"]["wrist"]
-        try:
-            pol0.act_v2(x["image"], rawf[40]["state"], x["instruction"], nz, x["past_images"], x["past_valid"], "e", 0, wimg)
-            raise AssertionError("a checkpoint without the wrist camera took a wrist image")
-        except ValueError as e:
-            assert "without the wrist camera" in str(e)
+        for views in (dict(wrist_image=wimg), pair):
+            try:
+                call(pol0, **views)
+                raise AssertionError("a checkpoint without the wrist camera took a wrist image")
+            except ValueError as e:
+                assert "without the wrist camera" in str(e)
         # another robot: the SO-100 smoke store's normalisation
         smoke_data.make_v2_root(DATA)
         sys.path.insert(0, str(smoke_data.V2_DATA))
@@ -3603,6 +3760,15 @@ def test_serve_wrist():
         assert np.allclose(o["chunk_raw"], fr.norm_of[int(fr.ep[i])].action_inverse(o["chunk_norm"]), atol=1e-5)
         ex = W.v2_example(ps.p, dict(crop, embodiment="so100", has_wrist=True, wrist_image=wimg), S, None, mode="none")
         assert ps.p.tok.decode(ex["ids"]).count("Robot: so100") == 1
+        # a two-arm store: the policy knows from it that one wrist picture is not enough (as suite_server.py)
+        arms = smoke_data.make_two_arm_root(TWO_ARMS) / "datasets" / "v2" / "yam_abc"
+        pa_ = _policy(path, robot="yam_bimanual", robot_store=str(arms))
+        assert pa_.two_wrists and not ps.two_wrists and not pol0.two_wrists
+        try:
+            pa_.act_v2(x["image"], np.zeros(14, np.float32), "fold the towel", nz, x["past_images"], x["past_valid"], "y", 0, wimg)
+            raise AssertionError("a two-arm store took a single wrist_image")
+        except ValueError as e:
+            assert "send wrist_left_image and wrist_right_image" in str(e), e
         for kw in (dict(robot="so100"), dict(stats_key=key)):
             try:
                 _policy(path, **kw)
@@ -4937,8 +5103,22 @@ def test_lm_checkpoint_skip():
     return dict(compiled_loss=loss, compiled_grad=grad, forward_passes={k: v for k, v in runs.items() if "padded" in k})
 
 
+def test_two_wrist_memory_note():
+    """estimate_memory.py says, whenever it counts samples with two wrist views, that its peak is too low and by how much."""
+    import contextlib
+    import io
+    import estimate_memory as EM
+    said = {}
+    for t in ("0", "0.27"):
+        b = io.StringIO()
+        with contextlib.redirect_stdout(b):
+            EM.main(["--wrist-share", "0.57", "--two-wrist-share", t])
+        said[t] = b.getvalue()
+    assert "WARNING two wrist views" in said["0.27"] and "6.1 GiB" in said["0.27"] and "WARNING two wrist" not in said["0"]
+
+
 def test_draw_costs():
-    """--balance-ranks: v2.DrawCosts on a mix of every kind of source (Bridge, stores with and without a wrist view, a
+    """--balance-ranks: v2.DrawCosts on a mix of every kind of source (Bridge, stores with two, one and no wrist view, a
     reasoning view, a value-only copy, FrameSkip's second range) against the samples V2Samples then builds from the same
     draws: the estimate follows the tokens and pictures each really has, and reads no picture. The parts it takes from the
     draws' own random streams (wrist dropout, the wrong instruction, the reasoning mode) match draw by draw."""
@@ -4950,11 +5130,13 @@ def test_draw_costs():
     import test_v2_fixes as TF
     from common import Paths
     from latents import LatentCache
-    smoke_data.make_v2_root(DATA)
-    args = argparse.Namespace(data_root=str(DATA), video_all=1, reasoning=0, video_augment=1, wrist=1)
+    smoke_data.make_two_arm_root(TWO_ARMS)
+    args = argparse.Namespace(data_root=str(TWO_ARMS), video_all=1, reasoning=0, video_augment=1, wrist=1)
     with mock.patch.dict(os.environ, {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **NO_FILTERS}), contextlib.redirect_stdout(io.StringIO()):
-        mix = F.build_mix("train", args, fast=None, augment=None, latents=LatentCache(paths=Paths(DATA)))
+        mix = F.build_mix("train", args, fast=None, augment=None, latents=LatentCache(paths=Paths(TWO_ARMS)))
     sets = dict(zip(mix.names, mix.sets))
+    dead = sets["fineart"].f.stitched_dead                 # the old stitched picture whose left half shows nothing: one view, not two
+    assert dead[0].tolist() == [True, False] and not dead[1:].any() and sets["fineart"].outline(3)["n_wrist"] == 1, dead
     texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
     sets["droid+reason"] = F.ReasonView(sets["droid"], [r for k in range(5) for r in TF.reason_rows({k: 30}, 4, 2, texts[k % 2])])
     mix = F.V2Mix(sets, {n: 1.0 for n in sets})
@@ -4969,18 +5151,18 @@ def test_draw_costs():
         est = cost(draws)
     assert np.array_equal(est, cost(draws))
     exs = [data[d] for d in draws]
-    real = np.array([len(e["ids"]) + cost.PICTURE * e["has_wrist"] + cost.PAST * len(e["past_images"])
+    real = np.array([len(e["ids"]) + cost.PICTURE * len(e["wrist_images"]) + cost.PAST * len(e["past_images"])
                      + cost.ENCODED * len(e.get("video_frames", ())) for e in exs])
     off = est - real
     r = float(np.corrcoef(est, real)[0, 1])
     assert r > 0.9 and off.std() < 0.5 * real.std(), (r, off.std(), real.std())
     # switching one part off shows whose draws were taken as wrist, encoded or written: they are the samples'
     base = {k: getattr(W.DrawCosts, k) for k in ("PICTURE", "ENCODED")}
-    for k, has in (("PICTURE", [e["has_wrist"] for e in exs]), ("ENCODED", [len(e.get("video_frames", ())) for e in exs])):
+    for k, has in (("PICTURE", [len(e["wrist_images"]) for e in exs]), ("ENCODED", [len(e.get("video_frames", ())) for e in exs])):
         with mock.patch.object(W.DrawCosts, k, base[k] + 1000.0):
             assert np.allclose((cost(draws) - est) / 1000.0, np.asarray(has, float)), k
     modes = [e["reason_mode"] for e in exs]
-    assert {"full", "subtask", "none"} <= set(modes) and any(e["has_wrist"] for e in exs) and any(e["v_neg"] for e in exs)
+    assert {"full", "subtask", "none"} <= set(modes) and {0, 1, 2} == {len(e["wrist_images"]) for e in exs} and any(e["v_neg"] for e in exs)
     with mock.patch.dict(W.CAPS, {k: 0 for k in W.CAPS}):
         text = est - cost(draws)
     assert [bool(x) for x in text] == [m != "none" for m in modes]
@@ -5965,10 +6147,10 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
-         test_wrist_layout, test_wrist_mixed_batch, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
-         test_wrist_off_identical, test_wrist_loader_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
+         test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration,
+         test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
-         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
+         test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
          test_video_motion_weight, test_reason_split,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]

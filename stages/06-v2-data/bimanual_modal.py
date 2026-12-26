@@ -8,6 +8,7 @@ Run from the repo root with MODAL_ENVIRONMENT set:
   modal run stages/06-v2-data/bimanual_modal.py::sheet --source fineart --k 0 --out sheet.png
   modal run --detach stages/06-v2-data/bimanual_modal.py::shards --source fineart # the rest (a done shard is skipped)
   modal run stages/06-v2-data/bimanual_modal.py::finish --source fineart          # episodes, info, statistics, wrist
+  modal run --detach stages/06-v2-data/bimanual_modal.py::wrists --source fineart # a packed store's wrist_left/ and wrist_right/ alone
   modal run --detach stages/06-v2-data/bimanual_modal.py::upload --source fineart --readme <card>
 Start a detached run with nohup and a log file, never inside a timeout.
 
@@ -350,19 +351,34 @@ def _pack(source: str, k: int, units: list[dict], root: str) -> dict:
     from sources import SOURCES
     out, t0 = _store(source), time.time()
     units = [dict(u, root=root) for u in units]
-    rep = pack_v2.pack_shard(SOURCES[source], out, k, units, WORKERS, packer=B.pack_episode)
+    # a shard whose main frames are packed keeps them as they are (their files were not even downloaded: _files)
+    rep = json.load(open(pack_v2.shard_paths(out, k)[2])) if _main_done(source, k) else pack_v2.pack_shard(
+        SOURCES[source], out, k, units, WORKERS, packer=B.pack_episode)
     w = yam.pack_wrist_shard(source, out, k, units, WORKERS, worker=B.wrist_episode)
     vol.commit()
     r = dict(shard=k, episodes=rep["episodes"], frames=rep["frames"], kb=rep["kb_per_frame"], bad=len(rep["bad_episodes"]),
              errors=rep["bad_episodes"][:3], short=rep["short_videos"], wrist=w["with_wrist"], wrist_gb=round(w["tar_bytes"] / 1e9, 2),
-             wrist_missing=len(w["missing_why"]), pack_s=round(time.time() - t0))
+             wrist_missing=len(w["missing_why"]), against_stitched=w["against_stitched"], pack_s=round(time.time() - t0))
     print(json.dumps(r), flush=True)
     return r
 
 
+def _main_done(source: str, k: int) -> bool:
+    import pack_v2
+    tar, table, report = pack_v2.shard_paths(_store(source), k)
+    return report.exists() and table.exists() and tar.exists() and tar.stat().st_size == json.load(open(report))["tar_bytes"]
+
+
 def _done(source: str, k: int) -> bool:
-    rep = _store(source) / "reports"
-    return (rep / f"shard-{k:04d}.json").exists() and (rep / f"wrist-shard-{k:04d}.json").exists()
+    """The main frames and both wrist cameras' own pictures; the old stitched wrist/ does not count, so `shards` on a
+    packed store packs the wrist pairs only."""
+    import wrist_pair
+    return _main_done(source, k) and wrist_pair.done(_store(source), k)
+
+
+def _files(source: str, k: int, units: list[dict]) -> set[str]:
+    """The videos shard k still needs: its wrist cameras', and the main one's unless it is packed."""
+    return {v for u in units for v, _ in u["wrist"]} | (set() if _main_done(source, k) else {u["video"] for u in units})
 
 
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=5400, retries=1, max_containers=16)
@@ -372,7 +388,7 @@ def fineart_shard(k: int) -> list[dict]:
     if _done("fineart", k):
         return [dict(shard=k, skipped=True)]
     units = json.load(open(_store("fineart") / "meta" / "plan.json"))["shards"][k]
-    names = sorted({u["data"] for u in units} | {u["video"] for u in units} | {v for u in units for v, _ in u["wrist"]})
+    names = sorted(_files("fineart", k, units) | (set() if _main_done("fineart", k) else {u["data"] for u in units}))
     t0, root = time.time(), f"{RAW}/fineart-{k}"
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(lambda n: _save("fineart", n, root), names))
@@ -395,12 +411,15 @@ def agibot_task(task: str, parts: list, ks: list[int]) -> list[dict]:
         return []
     plan = json.load(open(_store("agibot") / "meta" / "plan.json"))["shards"]
     units = [u for k in ks for u in plan[k]]
-    want = {u["video"] for u in units} | {v for u in units for v, _ in u["wrist"]}
+    want = {v for k in ks for v in _files("agibot", k, plan[k])}
+    numbers = not all(_main_done("agibot", k) for k in ks)          # the data files are for the main frames' shards only
     t0, root = time.time(), f"{RAW}/agibot-{task}"
     streams, tables, left = [Parts(B.AGIBOT_REPO, B.AGIBOT_REVISION, [p]) for p in parts], [], set(want)
     eps = pa.array(sorted({u["src_episode"] for u in units}))
     for tar, m, name in _members(streams, task):
         if name.startswith("data/"):
+            if not numbers:
+                continue
             t = pq.read_table(io.BytesIO(tar.extractfile(m).read()), columns=["episode_index", "frame_index", *B.COLUMNS["agibot"]])
             tables.append(t.filter(pc.is_in(t["episode_index"], eps)))
         elif name in left:
@@ -411,10 +430,11 @@ def agibot_task(task: str, parts: list, ks: list[int]) -> list[dict]:
         if not left:
             break
     read = sum(x.total for x in streams)
-    if left or not tables:                            # never pack a task with holes
+    if left or (numbers and not tables):                            # never pack a task with holes
         raise RuntimeError(f"task {task}: {len(left)} of {len(want)} videos not in the archive, e.g. {sorted(left)[:2]}")
-    Path(root, "tables").mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.concat_tables(tables), f"{root}/tables/{task}.parquet")
+    if numbers:
+        Path(root, "tables").mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.concat_tables(tables), f"{root}/tables/{task}.parquet")
     dl = round(time.time() - t0)
     print(f"task {task}: {read / 1e9:.1f} GB read in {dl} s, {len(want)} videos kept", flush=True)
     out = [dict(_pack("agibot", k, plan[k], root), task=task) for k in ks]
@@ -426,6 +446,7 @@ def agibot_task(task: str, parts: list, ks: list[int]) -> list[dict]:
 @app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=1.0, memory=8192, timeout=300)
 def jobs_remote(source: str) -> list:
     """What to run: fineart [(shard,)], agibot [(task, its archive's parts, its shards)], longest first."""
+    _code()
     plan = json.load(open(_store(source) / "meta" / "plan.json"))
     if source == "fineart":
         return [(k,) for k in range(len(plan["shards"])) if not _done(source, k)]
@@ -438,7 +459,7 @@ def jobs_remote(source: str) -> list:
 
 @app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=8192, timeout=600)
 def sheet_remote(source: str, k: int, episodes: int = 8) -> tuple[bytes, list]:
-    """Evenly spaced episodes of a packed shard, five rows each: main view above the wrist pair, as PNG, and each
+    """Evenly spaced episodes of a packed shard, five rows each: main view above the left and the right wrist's, as PNG, and each
     picture's instruction, subtask and grippers."""
     _code()
     import numpy as np
@@ -446,21 +467,23 @@ def sheet_remote(source: str, k: int, episodes: int = 8) -> tuple[bytes, list]:
     from PIL import Image
     out = _store(source)
     units = {u["episode"]: u for u in json.load(open(out / "meta" / "plan.json"))["shards"][k]}
-    d, w = (pq.read_table(out / x / f"shard-{k:04d}.parquet") for x in ("data", "wrist"))
+    d, wl, wr = (pq.read_table(out / x / f"shard-{k:04d}.parquet") for x in ("data", "wrist_left", "wrist_right"))
     ep, S = d["episode"].to_numpy(), np.array(d["state"].to_pylist())
     es = np.unique(ep)
     es = es[np.linspace(0, len(es) - 1, min(episodes, len(es))).astype(int)]
-    page, notes = Image.new("RGB", (5 * 200, len(es) * 410), "white"), []
-    with open(out / "frames" / f"shard-{k:04d}.tar", "rb") as f, open(out / "wrist" / f"shard-{k:04d}.tar", "rb") as g:
+    page, notes = Image.new("RGB", (5 * 200, len(es) * 310), "white"), []
+    with (open(out / "frames" / f"shard-{k:04d}.tar", "rb") as f, open(out / "wrist_left" / f"shard-{k:04d}.tar", "rb") as gl,
+          open(out / "wrist_right" / f"shard-{k:04d}.tar", "rb") as gr):
         for i, e in enumerate(es.tolist()):
             rows = np.flatnonzero(ep == e)
             u = units[e]
             for j, r in enumerate(rows[np.linspace(0, len(rows) - 1, 5).astype(int)].tolist()):
-                for h, off, size, y in ((f, d["jpeg_offset"][r].as_py(), d["jpeg_size"][r].as_py(), 0),
-                                        (g, w["wrist_offset"][r].as_py(), w["wrist_size"][r].as_py(), 200)):
+                for h, off, size, x0, y, side in ((f, d["jpeg_offset"][r].as_py(), d["jpeg_size"][r].as_py(), 0, 0, 200),
+                                                  (gl, wl["wrist_offset"][r].as_py(), wl["wrist_size"][r].as_py(), 0, 200, 100),
+                                                  (gr, wr["wrist_offset"][r].as_py(), wr["wrist_size"][r].as_py(), 100, 200, 100)):
                     if off >= 0:
                         h.seek(off)
-                        page.paste(Image.open(io.BytesIO(h.read(size))).resize((200, 200)), (j * 200, i * 410 + y))
+                        page.paste(Image.open(io.BytesIO(h.read(size))).resize((side, side)), (j * 200 + x0, i * 310 + y))
                 row = r - int(rows[0])
                 x = u["extra"]
                 sub = [t for a, t in zip(x.get("subtask_rows", []), x.get("subtasks", [])) if a <= row][-1:]
@@ -473,7 +496,7 @@ def sheet_remote(source: str, k: int, episodes: int = 8) -> tuple[bytes, list]:
 # ---------- the finished store ----------
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=49152, timeout=3600)
 def finish_remote(source: str) -> dict:
-    """episodes.parquet and info.json (pack_v2.finalize), stats.json, wrist.json, and what the loader would leave out."""
+    """episodes.parquet and info.json (pack_v2.finalize), stats.json, wrist_pair.json, and what the loader would leave out."""
     _code()
     import bimanual  # noqa: F401  (adds its cameras to yam.WRIST_KEYS)
     import pack_v2
@@ -496,7 +519,7 @@ def finish_remote(source: str) -> dict:
     eps = json.load(open(out / "meta" / "info.json"))
     return dict(episodes=info["episodes"], rows=eps["frames"], hours=round(eps["frames"] / 5 / 3600, 1), jpeg_gb=info["jpeg_gb"], bad=info["bad_episodes"],
                 blank=info["frames_std_below_2"], short=info["short_videos"], train_rows=len(fr), idle=round(float(still.mean()), 4), inside=st["inside_share"],
-                wrist={k: wrist[k] for k in ("coverage", "near_blank_rows", "gb", "episodes_missing_why")},
+                wrist={k: wrist[k] for k in ("coverage", "both", "near_blank_rows", "gb", "episodes_missing_why")},
                 state={p: st["keys"][source]["state"][p] for p in ("p01", "p99")}, relative=st["relative"]["keys"][source])
 
 
@@ -558,6 +581,11 @@ def plan(source: str, hours: float = 0.0):
 @app.local_entrypoint()
 def shards(source: str, only: str = ""):
     """only: shard numbers (fineart) or task ids (agibot), comma separated."""
+    _shards(source, only)
+
+
+def _shards(source: str, only: str) -> int:
+    """Run what is not packed yet; returns how many jobs failed."""
     jobs = [j for j in jobs_remote.remote(source) if not only or str(j[0]) in only.split(",")]
     print(f"{source}: {len(jobs)} jobs", flush=True)
     bad = 0
@@ -569,6 +597,27 @@ def shards(source: str, only: str = ""):
             for x in r:
                 print(json.dumps(x), flush=True)
     print(f"{source}: {len(jobs) - bad} of {len(jobs)} jobs done", flush=True)
+    return bad
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=16384, timeout=3600)
+def wrist_finish_remote(source: str) -> dict:
+    """Every shard's pair checked, and meta/wrist_pair.json; nothing else of the store is written."""
+    _code()
+    import bimanual  # noqa: F401  (adds its cameras to yam.WRIST_KEYS)
+    import yam
+    w = yam.wrist_info(source, _store(source))
+    vol.commit()
+    return w
+
+
+@app.local_entrypoint()
+def wrists(source: str, only: str = ""):
+    """wrist_left/ and wrist_right/ of a packed store: `shards` keeps its main frames, and its statistics stay as they are."""
+    if _shards(source, only):
+        raise SystemExit("some jobs failed: run it again")
+    if not only:
+        print(json.dumps(wrist_finish_remote.remote(source), indent=1), flush=True)
 
 
 @app.local_entrypoint()

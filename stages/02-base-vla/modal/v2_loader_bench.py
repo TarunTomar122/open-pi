@@ -53,8 +53,8 @@ def lengths(robot, text, batches, out):
             break
         n, L = b["attn"].sum(1), b["ids"].shape[1]
         for i in range(len(n)):
-            rows.append((k, L, int(n[i]), int(b["vlen"][i]), int(b["prefix_len"][i]), int(b["past_count"][i]), int(b["has_wrist"][i])
-                         if "has_wrist" in b else 0, {"none": 0, "subtask": 1, "full": 2}[b["reason_mode"][i]]))
+            rows.append((k, L, int(n[i]), int(b["vlen"][i]), int(b["prefix_len"][i]), int(b["past_count"][i]), int(b["wrist_count"][i])
+                         if "wrist_count" in b else 0, {"none": 0, "subtask": 1, "full": 2}[b["reason_mode"][i]]))
     for k, b in enumerate(text):
         if k == batches // 4:
             break

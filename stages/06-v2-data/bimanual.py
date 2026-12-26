@@ -1,6 +1,6 @@
 """The two other two-arm sources: which episodes each one packs, with which instruction, and how an episode is
 packed. bimanual_modal.py runs it on CPU containers; the store is pack_v2.py's format with 14 numbers of state and
-action, the left arm first, and yam.py's wrist sidecar (both wrist cameras side by side).
+action, the left arm first, and a sidecar per wrist camera (wrist_pair.py).
 
   fineart   lerobot/FineART (ALOHA, CC BY 4.0): at most HOURS_PER_TASK hours of each of its 151 tasks, evenly
             spaced over the task's episodes. The annotators' subtasks are kept as yam_abc's are (subtask_rows,
@@ -311,13 +311,10 @@ def pack_episode(job):
 
 
 def wrist_episode(job):
-    """yam.wrist_episode, but every frame is made small as it is decoded: FineART's episodes run for minutes."""
-    import pack_v2
+    """yam.wrist_episode, but every frame is made 256 x 256 as it is decoded, one camera after the other: FineART's
+    episodes run for minutes."""
+    import wrist_pair as WP
     name, u, rows, frames = job
-    try:
-        half = (IMAGE_SIZE // 2, IMAGE_SIZE)
-        left, right = (yam.decode(f"{u['root']}/{v}", t0, u["length"], u["fps"], shown(name, frames, u["fps"]), half)[0] for v, t0 in u["wrist"])
-        jpegs, std = pack_v2.encode_frames([np.concatenate(p, 1) for p in zip(left, right)])
-    except Exception as e:
-        return u["episode"], [], [0, 0], f"{type(e).__name__}: {str(e)[:120]}"
-    return u["episode"], list(zip(rows, jpegs, std)), [0, 0], ""
+    items, why = WP.each_side(u, rows, lambda i: yam.decode(f"{u['root']}/{u['wrist'][i][0]}", u["wrist"][i][1], u["length"], u["fps"],
+                                                            shown(name, frames, u["fps"]), IMAGE_SIZE)[0])
+    return u["episode"], items, [0, 0], why

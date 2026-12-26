@@ -25,7 +25,7 @@ model's real sizes (a build on the meta device: no download, no GPU) and token c
   uv run stages/02-base-vla/estimate_memory.py                            # run v2: 4B, 8 GPUs, micro-batch 32
   uv run stages/02-base-vla/estimate_memory.py --micro-batch 16 --no-checkpointing
   uv run stages/02-base-vla/estimate_memory.py --expert-width 1024 --expert-mlp 3072 --action-negatives 0   # before 24 Dec
-  uv run stages/02-base-vla/estimate_memory.py --wrist-share 0.37      # with the wrist camera (V2.md, section 5e)
+  uv run stages/02-base-vla/estimate_memory.py --wrist-share 0.57 --two-wrist-share 0.27   # run v2's wrist cameras (V2.md, section 5e)
   uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3-4b --gpus 8 --dry-run-memory
 
 An estimate, not a measurement: the 8 x H100 pilot (V2.md) measures both. What it counts:
@@ -44,7 +44,10 @@ An estimate, not a measurement: the 8 x H100 pilot (V2.md) measures both. What i
   wrist camera (--wrist-share s, V2.md section 5e): a share s of robot samples carries the wrist block
               (its n_image tokens and 6 text tokens) in the LM, the value prefix and the vision encoder's one
               call. s = 1 is the padded worst case: a micro-batch pads every row to its longest, so one
-              wrist sample makes every row as long as its own in the LM.
+              wrist sample makes every row as long as its own in the LM. --two-wrist-share t: of all robot samples, the
+              share with a left and a right view (a two-arm robot), a second block of the same size; t is part of s.
+              --worst-pad: the LM's captured keys and values at the length of a row with every block (they are padded
+              even when --pack runs the LM on real tokens only).
   video encoder (--video-all 1, run v2): the frozen Wan VAE whole on every GPU in float16; its working
               memory per chunk of frames, which lives before each forward pass and so within the
               activations' room; its forward FLOPs for 3 frames of each encoded sample.
@@ -70,7 +73,12 @@ WAN_PARAMS, WAN_FLOP_PER_FRAME, WAN_GB_PER_FRAME = 126_892_531, 152.5e9, 0.42
 # Share of robot samples whose targets are encoded: every source but Bridge (30% of the mix x 0.88
 # after the failure sources), less the 15% wrong-instruction negatives, which carry no video.
 VIDEO_ENCODE_SHARE = (1 - 0.30 * 0.88) * 0.85
-WRIST_TEXT_TOKENS = 6        # "Wrist camera:" (4 Qwen3 tokens), its start and end markers
+# Two wrist views on one H100 (26 December, the whole 4B, micro-batch 32, forward and backward; V2.md, section 5e). The formulas
+# below give only about 2.5 GiB of it: they leave out most of the padding of the captured keys and values.
+TWO_WRIST_NOTE = ("WARNING two wrist views: this peak is too low. Measured on one H100 at micro-batch 32, the second views add 6.1 GiB to an "
+                  "average step and 7.6 to the heaviest (about 8 and 10 with --lm-checkpoint-skip 4); the formulas here add about 2.5. Choose "
+                  "the speed flags from the table in V2.md, section 5e, not from this number")
+WRIST_TEXT_TOKENS = 6        # "Wrist camera:" (4 Qwen3 tokens; "Left wrist camera:" and "Right wrist camera:" too), its start and end markers
 
 
 def sizes(vla, teacher_video=True):
@@ -121,10 +129,11 @@ def layer_work(b, t, h, i):
 
 
 def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10, vision_tokens=256, neg=0.0, views=1.0,
-                     lm_skip=0, ckpt_expert=True):
+                     lm_skip=0, ckpt_expert=True, t_kv=None):
     """neg: perturbed-action negatives per robot sample (--action-negatives), extra rows of the value expert.
     lm_skip, ckpt_expert: LM layers that keep their activations (--lm-checkpoint-skip), and whether the action expert's are recomputed.
-    views: current frames per robot sample through the vision encoder (1 + the wrist share)."""
+    views: current frames per robot sample through the vision encoder (1 + the wrist shares). t_kv: the length the
+    captured keys and values are padded to (default t_lm)."""
     L, H, I = sh["L"], sh["H"], sh["I"]
 
     def tower(b_, t_, layers, h, i, keep=0):
@@ -133,7 +142,7 @@ def activation_bytes(sh, b, t_lm, t_text, b_text, ckpt=True, t_exp=200, t_val=10
         return layers * layer_work(b_, t_, h, i)
 
     robot = dict(lm=tower(b, t_lm, L, H, I, lm_skip), vision=tower(b * views, vision_tokens, sh["Lv"], sh["Hv"], sh["Iv"]),
-                 lm_keys_values=2 * sh["Le"] * b * t_lm * sh["kv"] * 2,
+                 lm_keys_values=2 * sh["Le"] * b * (t_kv or t_lm) * sh["kv"] * 2,
                  expert=tower(b, t_exp, sh["Le"], sh["He"], sh["Ie"], 0 if ckpt_expert else sh["Le"]) if sh["Le"] else 0,
                  value=tower(b * (1 + neg), t_val, sh["Le"], sh["Hval"], sh["Ival"]) if sh["Le"] and sh["Hval"] else 0,
                  word_logits=2 * min(2048, b * 300) * sh["vocab"] * 4)
@@ -161,17 +170,22 @@ def report(sz, a):
     sh = sz["shape"]
     hist = a.history * a.history_tokens
     img = sz.get("n_image", 256)
-    wrist = a.wrist_share * (img + WRIST_TEXT_TOKENS)      # the wrist block's tokens per sample, on average
+    if a.two_wrist_share > a.wrist_share:
+        raise SystemExit("--two-wrist-share is part of --wrist-share: it cannot be larger")
+    n_wrist = a.wrist_share + a.two_wrist_share            # wrist views per sample, on average
+    wrist = n_wrist * (img + WRIST_TEXT_TOKENS)            # and their blocks' tokens
     t_lm = 2 + img + hist + a.prompt + 1 + (1 if a.value else 0) + a.reasoning * a.reasoning_share + a.fast + wrist
     t_text = a.text_tokens or (2 + img + 200)
     t_vp = 2 + img + hist + a.prompt + 1 + 45 + wrist  # the value prefix: images, prompt, state, input memory
     venc = a.video and a.video_all
     st = state_bytes(sz, a.gpus, a.reshard_after_forward, a.video, a.value, video_encoder=venc)
+    full = t_lm - wrist - a.reasoning * a.reasoning_share + a.reasoning + (2 if a.two_wrist_share else 1 if a.wrist_share else 0) * (img + WRIST_TEXT_TOKENS)
     robot, text = activation_bytes(sh, a.micro_batch, t_lm, t_text, a.text_micro_batch or a.micro_batch,
                                    not a.no_checkpointing, t_exp=200 if a.video else 8, neg=a.action_negatives,
-                                   views=1 + a.wrist_share, lm_skip=a.lm_checkpoint_skip, ckpt_expert=not a.no_expert_checkpointing)
+                                   views=1 + n_wrist, lm_skip=a.lm_checkpoint_skip, ckpt_expert=not a.no_expert_checkpointing,
+                                   t_kv=full if a.worst_pad else None)
     fr, ft = flops_per_sample(sh, t_lm, t_text, t_vp, min(a.history, 4.0), not a.no_checkpointing, a.video, a.value,
-                              neg=a.action_negatives, views=1 + a.wrist_share)
+                              neg=a.action_negatives, views=1 + n_wrist)
     # the encoder: the current frame and 2 targets per encoded sample, a forward pass only; its working
     # set lives before each forward pass, when the activations are freed, so it counts against them
     enc_flop = 3 * WAN_FLOP_PER_FRAME * VIDEO_ENCODE_SHARE if venc else 0.0
@@ -187,7 +201,7 @@ def report(sz, a):
           f"{sh['Hval']} wide, MLP {sh['Ival']}, {sh['value'] / 1e6:.1f}M")
     print(f"tokens per robot sample in the LM: {t_lm:.0f} ({img} + {hist} image, {a.prompt} prompt, "
           f"{a.reasoning * a.reasoning_share:.0f} reasoning, {a.fast} FAST"
-          + (f", {wrist:.0f} wrist at share {a.wrist_share:g}" if a.wrist_share else "") + f"); image-text: {t_text}")
+          + (f", {wrist:.0f} wrist at share {a.wrist_share:g}, {a.two_wrist_share:g} with two" if a.wrist_share else "") + f"); image-text: {t_text}")
     print("per GPU, GB:")
     for k, v in st.items():
         print(f"  {k:<16} {v / GB:7.2f}")
@@ -198,6 +212,8 @@ def report(sz, a):
               f"forward pass: within the activations' room, not added)")
     print(f"  {'other':<16} {a.overhead:7.2f}  (CUDA context, allocator slack, communication buffers)")
     print(f"  {'peak':<16} {peak / GB:7.2f}  of 80")
+    if a.two_wrist_share:
+        print(TWO_WRIST_NOTE)
     step = a.batch * (fr + ft / a.text_every)
     sec = step / (a.gpus * a.peak_tflops * 1e12 * a.mfu)
     print(f"FLOPs: robot sample {fr / 1e12:.1f} TFLOP (the video encoder {enc_flop / 1e12:.2f} of it), image-text sample "
@@ -260,7 +276,10 @@ def main(argv=None):
     ap.add_argument("--action-negatives", type=float, default=0.25,
                     help="perturbed-action negatives per value sample (v2: 0.25), extra value-expert rows")
     ap.add_argument("--wrist-share", type=float, default=0.0,
-                    help="share of robot samples with the wrist block (V2.md, section 5e; 1 = the padded worst case)")
+                    help="share of robot samples with a wrist view (V2.md, section 5e; 1 = the padded worst case)")
+    ap.add_argument("--two-wrist-share", type=float, default=0.0,
+                    help="share of robot samples with a left and a right wrist view, counted in --wrist-share too")
+    ap.add_argument("--worst-pad", action="store_true", help="the captured keys and values padded to a row with every block")
     ap.add_argument("--no-checkpointing", action="store_true")
     ap.add_argument("--lm-checkpoint-skip", type=int, default=0, help="LM layers that keep their activations (train.py's flag)")
     ap.add_argument("--no-expert-checkpointing", action="store_true", help="the action expert keeps its activations (train.py's flag)")

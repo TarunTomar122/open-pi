@@ -3,7 +3,8 @@ and on several GPUs every process does it. With OPI_V2_MIX_CACHE=<folder> the fi
 there once and the others (and every later start) map the same file, so the big arrays are in memory once.
 
 The file is used only for exactly the run that made it: its name is a hash of the split, the arguments and OPI_V2_*
-variables the loader reads, the loader's code, and the name, size and time of every table and list it reads (the reasoning labels: their contents). Anything
+variables the loader reads, the loader's code, and the name, size and time of every table and list it reads (the reasoning labels: their contents) and of
+the wrist cameras' picture files, so that a lost one is seen here and not at the first draw. Anything
 else gives a new name, and the mix is built again. Unset, nothing changes.
 
 The format is pickle protocol 5 with the arrays' bytes beside it in one file, mapped read-only. A cache is this
@@ -52,7 +53,7 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     root = Path(root)
     for d in sorted(root.iterdir()) if root.is_dir() else ():
         if d.is_dir():
-            add(d.name, list(_files(d, ("meta/*", "data/*.parquet", "wrist/*.parquet", "pose/*"))))
+            add(d.name, list(_files(d, ("meta/*", "data/*.parquet", "wrist/*.parquet", "wrist_left/*.parquet", "wrist_right/*.parquet", "wrist*/*.tar", "pose/*"))))
     data = Path(getattr(args, "data_root", None) or root.parents[1])
     add("bridge", list(_files(data / "datasets", ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet"))))
     for name in ("v2-quality", "reason-v2", "reason"):

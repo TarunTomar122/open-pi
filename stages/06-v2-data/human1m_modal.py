@@ -11,6 +11,7 @@ Run from the repo root with MODAL_ENVIRONMENT set:
   modal run --detach stages/06-v2-data/human1m_modal.py::index                    # every batch (a done one is skipped)
   modal run stages/06-v2-data/human1m_modal.py::plan --source human1m_real --hours 350
   modal run --detach stages/06-v2-data/human1m_modal.py::shards --source human1m_real
+  modal run --detach stages/06-v2-data/human1m_modal.py::wrists --source human1m_studio     # its wrist pair alone
   modal run stages/06-v2-data/human1m_modal.py::finish --source human1m_real
   modal run stages/06-v2-data/human1m_modal.py::overlays --source human1m_real --out overlay.png
   modal run --detach stages/06-v2-data/human1m_modal.py::egodex_poses             # the pose sidecar of the EgoDex store
@@ -432,7 +433,7 @@ def shard(store: str, k: int) -> dict:
     r = dict(shard=k, episodes=rep["episodes"], frames=rep["frames"], kb=rep["kb_per_frame"], bad=rep["bad_episodes"][:5], n_bad=len(rep["bad_episodes"]),
              copy_gb=round(man["bytes"] / 1e9, 2), copy_failed=man["failed"], fetch_s=round(t1 - t0))
     if M.WRISTS[source]:
-        w = yam.pack_wrist_shard(source, out, k, units, WORKERS, worker=M.wrist_episode)
+        w = yam.pack_wrist_shard(source, out, k, units, WORKERS, worker=M.wrist_episode)     # wrist_left/ and wrist_right/
         r.update(wrist=w["with_wrist"], wrist_gb=round(w["tar_bytes"] / 1e9, 2), wrist_missing=list(w["missing_why"].values())[:3])
     r["poses"] = _poses(store, k, units)
     r["seconds"] = round(time.time() - t0)
@@ -492,6 +493,46 @@ def _map(fn, jobs, what: str):
 def shards(source: str, first: int = 0, last: int = -1):
     n = n_shards.remote(f"{STORES}/{source}")
     _map(shard, [(source, k) for k in range(first, n if last < 0 else last + 1)], source)
+
+
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=8.0, memory=16384, timeout=5400, retries=1, max_containers=16,
+              ephemeral_disk=524288)
+def wrist_shard(store: str, k: int) -> dict:
+    """The wrist pair of a packed shard, from the clips' copies on the volume; nothing else of the store changes."""
+    _code()
+    import human1m as M
+    import wrist_pair
+    source, out, t0 = source_of(store), Path(STORES) / store, time.time()
+    if wrist_pair.done(out, k):
+        return dict(shard=k, skipped=True)
+    units = json.loads((out / "meta" / "plan.json").read_text())["shards"][k]
+    local, _ = _fetch(source, units, k, store)
+    os.environ["OPI_HUMAN1M_RAW"] = str(local)
+    w = wrist_pair.pack_shard(source, out, k, units, WORKERS, M.wrist_episode)
+    vol.commit()
+    shutil.rmtree(local, ignore_errors=True)
+    r = dict(shard=k, rows=w["rows"], with_both=w["with_both"], gb=round(w["tar_bytes"] / 1e9, 2),
+             missing=list(w["missing_why"].items())[:3], against_stitched=w["against_stitched"], seconds=round(time.time() - t0))
+    print(json.dumps(r), flush=True)
+    return r
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=16384, timeout=1800)
+def wrist_finish_remote(store: str) -> dict:
+    _code()
+    import human1m as M
+    import wrist_pair
+    w = wrist_pair.info(source_of(store), Path(STORES) / store, [f"observation.images.{x}" for x in M.WRISTS[source_of(store)]])
+    vol.commit()
+    return w
+
+
+@app.local_entrypoint()
+def wrists(source: str = "human1m_studio", first: int = 0, last: int = -1):
+    n = n_shards.remote(f"{STORES}/{source}")
+    _map(wrist_shard, [(source, k) for k in range(first, n if last < 0 else last + 1)], source)
+    if last < 0 and first == 0:
+        print(json.dumps(wrist_finish_remote.remote(source), indent=1))
 
 
 @app.local_entrypoint()

@@ -107,7 +107,7 @@ wrist/shard-XXXX.parquet    episode, row, wrist_offset, wrist_size, wrist_std (o
 wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the main frames
 ```
 
-`V2Frames` joins it on (episode, row) right after reading each data shard, before the episode filters, the sort and `OPI_V2_TRIM`. A row the sidecar does not list (with a warning), or with `wrist_std` under 5, has no wrist view; a source without `wrist/` has none. `train.py --wrist 1` reads it (stages/02-base-vla/V2.md, section 5e).
+`V2Frames` joins it on (episode, row) right after reading each data shard, before the episode filters, the sort and `OPI_V2_TRIM`. A row the sidecar does not list (with a warning), or with `wrist_std` under 5, has no wrist view; a source without `wrist/` has none. A two-arm store has `wrist_left/` and `wrist_right/` in place of `wrist/` ("Two wrist cameras" below). `train.py --wrist 1` reads it (stages/02-base-vla/V2.md, section 5e).
 
 ## Two arms (YAM)
 
@@ -119,7 +119,7 @@ The spike rule of `filter_v2.py` differs on two arms: a jump of the command coun
 
 The main frames are the top camera.
 
-The wrist sidecar (`wrist/`, the format above) puts both wrist cameras in one 256 × 256 image: the left arm's view in the left half, the right arm's in the right half. **Each half is squeezed to 128 wide**, so objects look narrower than on one-arm robots.
+Each arm's wrist camera has a sidecar of its own ("Two wrist cameras" below).
 
 ABC's videos hold a picture between black bars in several shapes (mostly 28, 42 or 49 of 224 rows); the bars are measured per episode and cut on every camera, then the picture is resized.
 
@@ -137,7 +137,7 @@ A FAST tokenizer fitted on these two alone gives 25.6 (`yam_abc`) and 21.9 (`yam
 
 ## Two arms (FineART and AgiBot)
 
-Both stores have the layout of the YAM ones: 14 numbers, the left arm first, grippers in slots 6 and 13 (0 ... 100, 100 = open), arm targets served relative to the chunk's first state, and both wrist cameras in one picture. In both sources the recorded action at a frame is the measured state of the next frame (checked on every row), so nothing is shifted again: the target of a 5 Hz row is the state at the next one.
+Both stores have the layout of the YAM ones: 14 numbers, the left arm first, grippers in slots 6 and 13 (0 ... 100, 100 = open), arm targets served relative to the chunk's first state, and a sidecar per wrist camera ("Two wrist cameras" below). In both sources the recorded action at a frame is the measured state of the next frame (checked on every row), so nothing is shifted again: the target of a 5 Hz row is the state at the next one.
 
 `fineart`: six joints and a gripper per arm, in degrees.
 
@@ -224,7 +224,7 @@ The order on the box: the quality lists (above), `smoke_fixes.py`, `fast_refit.p
 
 Steps 2 to 5 were done on 24 December on the full stores, and their files can be copied from the Modal volume ([modal/V2_GATES.md](../02-base-vla/modal/V2_GATES.md): results, hours and paths). Do them again only if a store or a loader option changes.
 
-1. Copy the packed stores to `$OPI_DATA/datasets/v2`. `robocolosseum_yam` needs `yam_molmoact` beside it, whose statistics it borrows. The tracked-hands stores (`human1m_real`, `human1m_studio`, `egodex` with its `pose/` folder) and the two below are on the Modal volume only, since they are not public and the private Hugging Face space is near its cap: pull `human1m_real` and `human1m_studio` (260 GB) from `open-pi-data/v2-gates/datasets/v2`, `egodex` (34 GB) from `open-pi-data/datasets/v2/egodex`, `agibot` (about 275 GB) from `open-pi-data/derived/bimanual/agibot/stage` and `epic_kitchens` (25 GB) from `open-pi-data/datasets/v2/epic_kitchens`. Also copy `derived/grounding` (RefSpatial's 2D part, 12.9 GB, for the image-text mix) from the Modal volume to the same path under `$OPI_DATA`, and the ViT head's instruction embeddings: `meta/text_siglip2_base.npy` and `.parquet` of Bridge and of every store, the tracked hands included (`text_embed.py` makes them; [modal/v2_text_embed.py](../02-base-vla/modal/v2_text_embed.py) did on the full stores). `train.py` stops without them. Run `text_embed.py` again when an instruction or a paraphrase changes.
+1. Copy the packed stores to `$OPI_DATA/datasets/v2`, the two-arm ones with `wrist_left/`, `wrist_right/` and `meta/wrist_pair.json` ("Two wrist cameras" below; the old `wrist/` of these stores is not needed then). `robocolosseum_yam` needs `yam_molmoact` beside it, whose statistics it borrows. The tracked-hands stores (`human1m_real`, `human1m_studio`, `egodex` with its `pose/` folder) and the two below are on the Modal volume only, since they are not public and the private Hugging Face space is near its cap: pull `human1m_real` and `human1m_studio` (260 GB) from `open-pi-data/v2-gates/datasets/v2`, `egodex` (34 GB) from `open-pi-data/datasets/v2/egodex`, `agibot` (about 275 GB) from `open-pi-data/derived/bimanual/agibot/stage` and `epic_kitchens` (25 GB) from `open-pi-data/datasets/v2/epic_kitchens`. Also copy `derived/grounding` (RefSpatial's 2D part, 12.9 GB, for the image-text mix) from the Modal volume to the same path under `$OPI_DATA`, and the ViT head's instruction embeddings: `meta/text_siglip2_base.npy` and `.parquet` of Bridge and of every store, the tracked hands included (`text_embed.py` makes them; [modal/v2_text_embed.py](../02-base-vla/modal/v2_text_embed.py) did on the full stores). `train.py` stops without them. Run `text_embed.py` again when an instruction or a paraphrase changes.
 2. Copy `derived/v2-quality/so100_calib.json` and `derived/v2-quality/filter/so100_v3.csv` from the public `open-pi-v2-so100-v3` repository (`so100_modal.py` puts them there) to the same paths under `$OPI_DATA`. This calibration file covers `so100_v1`, `_v2` and `_v3` and **replaces the old one**: with the old file every `so100_v3` set counts as unknown and is not turned over. ArmnetBench needs no file.
 3. Run `filter_v2.py` again with this code for every other source, then `smoke_fixes.py`. Lists made before the two-arm spike rule ("Two arms" above) are out of date for the two-arm sources: they throw out good fast motions.
 4. Refit FAST (`fast_refit.py`) with every source of the final mix there, `yam_abc`, `yam_molmoact`, `fineart`, `agibot` and the tracked hands included. The exact command is in [V2.md](../02-base-vla/V2.md), section 2. `train.py` refuses the earlier fits (`v2-scale10-v1024-hands`, `v2-scale10-v1024`): they do not say what they were fitted on. Chunks of more than 48 codes are left out of the FAST loss, so check that their share stays small for every robot. A tokenizer fitted before a source joined, or before ArmnetBench's shoulder_lift was turned over, is out of date.
@@ -323,6 +323,35 @@ modal run stages/06-v2-data/human1m_modal.py::overlays --source <store> --out <p
 ## Wrist sidecars
 
 `pack_wrist.py --source <name>` adds `wrist/shard-XXXX.tar` and `wrist/shard-XXXX.parquet` next to a store, one pair per data shard with the same number. The parquet has one row per row of `data/shard-XXXX.parquet`, in its order, keyed by its own `episode` and `row`: `wrist_offset` (int64, a byte offset into the tar), `wrist_size` (int32) and `wrist_std` (float32, the pixel spread of the 256 × 256 frame before JPEG, as `pixel_std`; under 5 counts as blank). A row without a wrist frame has offset −1, size 0 and std 0; no row is ever left out. The JPEGs are made exactly as the main frames (`pack_v2.encode_frames`: 256 × 256, quality 90, 4:4:4), and the loader joins them with `v2_frames.join_wrist` (branch v2-wrist). Cameras: MolmoAct `wrist`, FMB `image_wrist_1`, Hydra `wrist_image`, ArmnetBench `wrist`, RoboArena the wrist video, Taco Play `rgb_gripper` (84 × 84, so soft at 256), and the community sets only where `so100_wrist.csv` says `wrist`. DROID's sidecar is built elsewhere. Build reports go to `reports/wrist-shard-XXXX.json`, the coverage to `meta/wrist.json`, so `wrist/` holds only the tar and parquet files. `hf_backup.py` uploads a store's sidecar with the store, and Taco Play's and the community sets' alone (`v2-<name>-wrist`).
+
+## Two wrist cameras
+
+The two-arm stores (`sources.TWO_WRISTS`: `yam_abc`, `yam_molmoact`, `fineart`, `agibot`, `robocolosseum_yam`, and the Human-1M studio) have one sidecar per camera, in the format of the section above (`wrist_pair.py`):
+
+```
+wrist_left/shard-XXXX.{parquet,tar}     the left arm's camera, 256 x 256, quality 90, 4:4:4
+wrist_right/shard-XXXX.{parquet,tar}    the right arm's camera, the same
+reports/wrist-pair-shard-XXXX.json      written last, after the pictures were confirmed: the shard is done
+meta/wrist_pair.json                    written by the finish step, after every shard was checked
+```
+
+Each view is resized to 256 × 256 as the main frames are. Each camera has its own `wrist_std` and its own gaps: a dead or broken camera costs its own view, never the other arm's.
+
+**The old stitched pictures.** Until 26 December `wrist/` held both views of these stores in one 256 × 256 picture, 128 columns each. The loader still reads it for a shard that has no pair: cut in two, each half stretched back to 256 × 256, and `train.py` refuses to start on it, with the stores and their share of all draws, unless `--allow-stitched-wrists` is given. On real frames such a half keeps half of the horizontal gradient (50 to 58%), and a true 256 × 256 view all of it.
+
+**Packing the pairs of a store that has the old pictures.** The data shards and main frames stay as they are; only the wrist videos are read again, with the plan the store was packed from, so rows and episodes match. A done shard is skipped. A shard is written under names ending in `.part` and gets its real names, and its mark, only after `wrist_pair.confirm` has passed, so a job killed at any point packs that shard again. `confirm` checks the shard against `data/` and holds six rows of **every episode, each side by itself**, against the stitched pictures. It stops the job when a side matches under 30 dB or matches the other side better, when the row before or after matches better (a shift in time), when a side lost views the old picture has, when more than 2% of a side's rows do not match, or when a camera shows nothing in the whole shard. On 24 real episodes of three stores all 288 views matched at 36.5 dB or better, the other side at 8 to 16. The numbers are in the job's log and the shard's report (`against_stitched`). Run each from the repo root with nohup and a log, never inside a timeout, and start with one shard:
+
+```bash
+modal run stages/06-v2-data/yam_modal.py::wrists --source yam_molmoact --last 0          # a trial: shard 0
+modal run --detach stages/06-v2-data/yam_modal.py::wrists --source yam_molmoact          # then the rest, and meta/wrist_pair.json
+modal run --detach stages/06-v2-data/yam_modal.py::wrists --source yam_abc
+modal run --detach stages/06-v2-data/bimanual_modal.py::wrists --source fineart          # --only 0 for one shard
+modal run --detach stages/06-v2-data/bimanual_modal.py::wrists --source agibot           # --only <task id> for one task
+modal run --detach stages/06-v2-data/paired_modal.py::wrists --source robocolosseum_yam
+modal run --detach stages/06-v2-data/human1m_modal.py::wrists --source human1m_studio    # from the clips on the volume
+```
+
+From the moment `meta/wrist_pair.json` is there, the loader takes a shard with a missing file as an error. Delete a store's `wrist/` only once it is there, after a look at the lowest match of any episode in it (`against_stitched`), and no run or cached mix still reads the old pictures. The pairs take about 1.7 times the space of the stitched pictures.
 
 ## Rules for the sets above
 

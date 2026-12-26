@@ -61,7 +61,7 @@ def bench(tiny: bool, rounds: int, wan_root: str | None, dev: str):
     teacher = V.EmaTeacher(m).to(dev)
     say("model", seconds=round(time.time() - t0), billions=round(sum(p.numel() for p in m.parameters()) / 1e9, 2))
 
-    # 32 samples: five past frames, a wrist view on 57%, the whole reasoning on 25%, video on all, three frames each to encode
+    # 32 samples: five past frames, a wrist view on 57% (two on 27%), the whole reasoning on 25%, video on all, three frames each to encode
     repo = V.LMS["qwen3-4b"]["tokenizer"]
     p = Prompter(AutoTokenizer.from_pretrained(repo, revision=REVISIONS[repo]), "qwen3-4b")
     src = T2.source(outcomes={}, fps=5)
@@ -71,7 +71,7 @@ def bench(tiny: bool, rounds: int, wan_root: str | None, dev: str):
     n = 6 if tiny else 32
     for k in range(n):
         i = int(has[(k * 7) % len(has)])
-        r = T2.with_wrist(src.get(i), i, k % 7 < 4)
+        r = T2.with_wrist(src.get(i), i, [2, 1, 2, 1, 0, 0, 0][k % 7])
         e = W.v2_example(p, r, s, None, mode="full" if k % 4 == 0 else "none")
         e.update(neg_pick=k % 4 == 1, neg_seed=k)
         ex.append(e)

@@ -359,17 +359,17 @@ def pack_episode(job):
 
 
 def wrist_episode(job):
-    """yam.pack_wrist_shard's worker: the left wrist's view in the left half, the right one's in the right half."""
-    import pack_v2
-    source, u, rows, frames = job
-    try:
-        half = (IMAGE_SIZE // 2, IMAGE_SIZE)
-        views = [frames_at(Path(os.environ["OPI_HUMAN1M_RAW"], u["src_episode"], f"{w}.mkv"), u["videos"][w]["t0"] + u["a"] / FPS,
-                           u["length"], STEP, half) for w in WRISTS[source]]
-        jpegs, std = pack_v2.encode_frames([np.concatenate(p, 1) for p in zip(*views)])
-    except Exception as e:                            # noqa: BLE001
-        return u["episode"], [], [0, 0], f"{type(e).__name__}: {str(e)[:120]}"
-    return u["episode"], [(r, jpegs[r], std[r]) for r in rows], [0, 0], ""
+    """wrist_pair.pack_shard's worker: each wrist camera's frames at 256 x 256."""
+    import wrist_pair as WP
+    source, u, rows, _ = job
+
+    def view(i):
+        w = WRISTS[source][i]
+        got = frames_at(Path(os.environ["OPI_HUMAN1M_RAW"], u["src_episode"], f"{w}.mkv"), u["videos"][w]["t0"] + u["a"] / FPS,
+                        u["length"], STEP, IMAGE_SIZE)
+        return [got[r] for r in rows]
+    items, why = WP.each_side(u, rows, view)
+    return u["episode"], items, [0, 0], why
 
 
 def poses_of(t, u: dict) -> dict:

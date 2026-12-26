@@ -412,6 +412,12 @@ TAGS["fineart"] = SPLIT_TAGS["fineart"] = "aloha"
 TAGS["agibot"] = SPLIT_TAGS["agibot"] = "agibot"
 
 
+# The stores with two wrist cameras (two arms, or a person's two hands): the loader reads wrist_left/ and wrist_right/
+# (wrist_pair.py) and gives wrist_left_image and wrist_right_image. Their old wrist/ folder holds both views stitched into
+# one picture; it is only read, cut in two, for a shard without a pair. Every other store has one wrist camera at most.
+TWO_WRISTS = ("yam_abc", "yam_molmoact", "fineart", "agibot", "robocolosseum_yam", "human1m_studio")
+
+
 def value_only(name: str, info: dict) -> bool:
     """Whether a store's samples train the value expert and nothing else (info: its meta/info.json). Narrower than
     role "value": with train.py --fail-policy low_q (not run v2's default) droid_fail's and armnetbench_fail's

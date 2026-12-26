@@ -155,8 +155,6 @@ def test_numbers():
         raise RuntimeError("a wrong length passed")
     except ValueError:
         pass
-    im = P.side_by_side(np.zeros((256, 256, 3), np.uint8), np.full((256, 256, 3), 200, np.uint8))
-    assert im.shape == (256, 256, 3) and im[:, :120].max() == 0 and im[:, 136:].min() == 200
     if not hasattr(C, "yam"):
         print("      (no convert.yam in this checkout: the YAM half is skipped)")
         return

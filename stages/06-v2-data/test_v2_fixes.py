@@ -175,14 +175,14 @@ def make_text_table(store: Path, leave_out=()):
                    d / "meta" / f"{F.TEXT_TABLE}.parquet")
 
 
-def make_wrist(store: Path, frames: dict, std: dict | None = None, order_seed: int = 0, shard: int = 0) -> Path:
-    """A wrist sidecar beside a store's shard (pack layout of the wrist spec): wrist/shard-XXXX.tar of
-    JPEG bytes and wrist/shard-XXXX.parquet with episode, row, wrist_offset, wrist_size, wrist_std for
+def make_wrist(store: Path, frames: dict, std: dict | None = None, order_seed: int = 0, shard: int = 0, folder: str = "wrist") -> Path:
+    """A wrist sidecar beside a store's shard (pack layout of the wrist spec): <folder>/shard-XXXX.tar of
+    JPEG bytes and <folder>/shard-XXXX.parquet with episode, row, wrist_offset, wrist_size, wrist_std for
     every key of frames ({(episode, row): JPEG bytes, or None for a row without a wrist view: offset -1,
     size 0}), the table's rows shuffled (order_seed) so a reader must join on the keys."""
     import pyarrow as pa
     import pyarrow.parquet as pq
-    d = Path(store) / "wrist"
+    d = Path(store) / folder
     d.mkdir(parents=True, exist_ok=True)
     tar_path = d / f"shard-{shard:04d}.tar"
     keys = sorted(frames)
@@ -1104,11 +1104,11 @@ def test_wrist():
         fr = V2Frames("droid", "train", root=root, options=opts())
         fx = V2Frames("fractal", "train", root=root, options=opts())
     assert "does not list 1 data rows" in buf.getvalue(), buf.getvalue()
-    i0 = fr.ep_start[0]
+    i0, view = fr.ep_start[0], lambda f, i: f.wrist_images(i)["wrist_image"]
     has = [fr.has_wrist(i0 + r) for r in range(n)]
     assert has[3] is False and has[4] is False and has[5] is False and sum(has) == n - 3, has
     for r in (0, 6, n - 1):
-        assert np.array_equal(fr.wrist_image(i0 + r), F._decode_jpeg(wj(0, r)))
+        assert np.array_equal(view(fr, i0 + r), F._decode_jpeg(wj(0, r)))
     assert fr.wrist_share() == (2 * n - 3) / (2 * n)
     assert fx.wrist_store is None and not any(fx.has_wrist(i) for i in range(len(fx))) and fx.wrist_share() == 0.0
     # 2. before the episode filter and OPI_V2_TRIM: a trimmed episode's row k is the stored row k + trim_start
@@ -1120,10 +1120,10 @@ def test_wrist():
     j0 = tr.ep_start[1]
     assert tr.ep_len[1] == n - 11 and tr.frame[j0] == 0
     for k in (0, 5, n - 12):
-        assert tr.has_wrist(j0 + k) and np.array_equal(tr.wrist_image(j0 + k), F._decode_jpeg(wj(1, k + 4))), k
+        assert tr.has_wrist(j0 + k) and np.array_equal(view(tr, j0 + k), F._decode_jpeg(wj(1, k + 4))), k
     with redirect_stdout(io.StringIO()):
         va = V2Frames("droid", "val", root=root, options=opts())
-    assert np.array_equal(va.wrist_image(va.ep_start[2] + 7), F._decode_jpeg(wj(2, 7)))
+    assert np.array_equal(view(va, va.ep_start[2] + 7), F._decode_jpeg(wj(2, 7)))
     # 3. V2Source: has_wrist and wrist_image only with wrist=True; colour jitter of its own seed, no crop
 
     class Aug:                                   # records how it was called (a batches.ImageAug stand-in)
@@ -1138,14 +1138,14 @@ def test_wrist():
     plain = V2Source(fr, augment=aug).get(i0 + 6, draw=9)
     assert "has_wrist" not in plain and "wrist_image" not in plain and len(aug.calls) == 1
     src = V2Source(fr, augment=aug, wrist=True)
-    assert src.wrist_augment.seed == 11 + F.WRIST_AUG_SEED and src.wrist_augment.scale == (1.0, 1.0)
-    assert src.wrist_augment.ratio == (1.0, 1.0) and aug.scale == (0.8, 1.0)          # the external one unchanged
+    assert src.wrist_augment["wrist_image"].seed == 11 + F.WRIST_AUG_SEED and src.wrist_augment["wrist_image"].scale == (1.0, 1.0)
+    assert src.wrist_augment["wrist_image"].ratio == (1.0, 1.0) and aug.scale == (0.8, 1.0)          # the external one unchanged
     aug.calls.clear()
-    src.wrist_augment.calls = []                 # (a shallow copy shares the stand-in's list)
+    src.wrist_augment["wrist_image"].calls = []                 # (a shallow copy shares the stand-in's list)
     s = src.get(i0 + 6, draw=9)
     assert s["has_wrist"] and np.array_equal(s["wrist_image"], 255 - F._decode_jpeg(wj(0, 6)))
     assert aug.calls == [(11, (0.8, 1.0), (0.9, 1.1), 4, 9)], aug.calls                 # the external stack, as before
-    assert src.wrist_augment.calls == [(11 + F.WRIST_AUG_SEED, (1.0, 1.0), (1.0, 1.0), 3, 9)]
+    assert src.wrist_augment["wrist_image"].calls == [(11 + F.WRIST_AUG_SEED, (1.0, 1.0), (1.0, 1.0), 3, 9)]
     assert np.array_equal(s["image"], plain["image"]) and np.array_equal(s["past_images"], plain["past_images"])
     assert np.array_equal(src.get(i0 + 6)["wrist_image"], F._decode_jpeg(wj(0, 6)))     # no draw: as stored
     miss = src.get(i0 + 3, draw=9)
@@ -1153,6 +1153,8 @@ def test_wrist():
     assert V2Source(fx, wrist=True).get(0)["has_wrist"] is False
     assert F.WRIST_DENY_SET.search("Chojins/chess_game_000_white") and F.WRIST_DENY_SET.search("bensprenger/chess_game_001_blue_stereo")
     assert not F.WRIST_DENY_SET.search("bensprenger/left_arm_yellow_brick_in_box_v0")
+    assert fr.wrist_keys == ("wrist_image",) and fr.n_wrist(i0 + 6) == 1 and fr.n_wrist(i0 + 3) == 0 and fr.wrist_images(i0 + 3) == {}
+    assert fr.stitched is None and fr.stitched_rows == 0 and src.outline(i0 + 6)["n_wrist"] == 1      # one-arm stores: never stitched
     # 4. the mix: the Tier-1 sets are named; a packed source without a weight, or a typo, is reported
     tier1 = ("molmoact_household", "molmoact_tabletop", "fmb", "hydra", "armnetbench")
     assert all(F.DEFAULT_MIX[k] > 0 and F.COOLDOWN_MIX[k] > 0 for k in tier1)

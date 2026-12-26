@@ -70,6 +70,9 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                              main one; never centre-cropped. Without it the sample has no wrist block,
                              as training's samples without a wrist view; a checkpoint without the
                              wrist camera refuses it
+                wrist_left_image, wrist_right_image  the same for a two-arm robot, one picture per
+                             camera, in place of wrist_image; one may be missing. Never both views in
+                             one picture
               A checkpoint trained with --action-latent 1 (V2.md, section 5g) also reads the Wan latent of
               the current frame, which the server encodes itself:
                 --clean-latent auto|skip   auto (default): as trained; skip: without it (no VAE needed)
@@ -176,6 +179,7 @@ class RobotNorm:
         if key not in known:
             raise SystemExit(f"{store}: no statistics entry {key!r}")
         self.key, self.embodiment = key, info["embodiment"]
+        self.two_wrists = stats["source"] in VF.TWO_WRISTS
         self.n = VF.Normaliser(stats, key, self.turn_of(VF, store, stats["source"], key, calib),
                                VF.STATE_CLIP if state_clip is None else state_clip,
                                VF.ACTION_CLIP if action_clip is None else action_clip)
@@ -237,6 +241,10 @@ def load_model(args):
     a = ck["args"]
     if a["stage"] != "2b":
         raise SystemExit(f"{args.ckpt} is a stage-{a['stage']} checkpoint, which has no action expert")
+    if a.get("wrist"):
+        import v2 as W
+        if W.wrist_layout_problem(a):
+            raise SystemExit(f"{args.ckpt}: {W.wrist_layout_problem(a)}; serve it with the code that trained it")
     # Built as gate.load_checkpoint_model does: its projector, and the video parts of a stage-3 run or
     # the v2 parts of a run-v2 checkpoint (not used here, but the weights load strictly); kept on the
     # CPU until the precision is chosen.
@@ -323,6 +331,7 @@ class Policy:
         if self.robot != "widowx" and not isinstance(self.norm, RobotNorm):
             raise SystemExit(f"--robot {self.robot} needs --robot-store: the WidowX's Bridge statistics would scale it wrongly")
         rn = self.norm if isinstance(self.norm, RobotNorm) else None
+        self.two_wrists = rn is not None and rn.two_wrists       # the store says how many wrist cameras its robot has
         self.dim_mask = rn.dim_mask if rn is not None else np.ones(V.ACT_DIM, bool)
         self.horizon = rn.horizon if rn is not None else V.CHUNK
         self.info["v2"] = dict(history=int(self.s.get("history", 0)), past_seconds=list(W.PAST_SECONDS), fps=5.0,
@@ -379,20 +388,16 @@ class Policy:
 
     @torch.no_grad()
     def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0,
-               wrist_image=None) -> dict:
+               wrist_image=None, wrist_left_image=None, wrist_right_image=None) -> dict:
         W = self.W
         if past_images.shape != (W.N_PAST, V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or past_images.dtype != np.uint8:
             raise ValueError(f"past_images must be {W.N_PAST} x {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
                              f"{past_images.shape} {past_images.dtype}")
-        if wrist_image is not None:
-            if not self.wrist:
-                raise ValueError("wrist_image: this checkpoint was trained without the wrist camera (--wrist 0)")
-            if wrist_image.shape != (V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or wrist_image.dtype != np.uint8:
-                raise ValueError(f"wrist_image must be {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
-                                 f"{wrist_image.shape} {wrist_image.dtype}")
+        wrist = W.served_wrist(dict(wrist_image=wrist_image, wrist_left_image=wrist_left_image, wrist_right_image=wrist_right_image),
+                               self.wrist, V.IMAGE_SIDE, two=self.two_wrists)
         t0 = time.time()
         whole = image
-        if self.crop < 1:            # the external view only: the wrist view is never cropped (nor in training)
+        if self.crop < 1:            # the external view only: a wrist view is never cropped (nor in training)
             image = center_crop(image, self.crop)
             past_images = np.stack([center_crop(f, self.crop) for f in past_images])
         state_in = np.asarray(state_raw, np.float32).reshape(V.STATE_DIM)
@@ -404,8 +409,7 @@ class Policy:
                    actions=np.zeros((V.CHUNK, V.ACT_DIM), np.float32),
                    action_mask=np.arange(V.CHUNK) < self.horizon,       # a shorter horizon hidden, as in training
                    action_dim_mask=dm.copy(), codes=None, reason=None, value=None, fps=5.0)
-        if wrist_image is not None:
-            raw.update(wrist_image=wrist_image, has_wrist=True)
+        raw.update(wrist)
         if self.latent:
             # the current frame, no target: the picture the policy sees, or for a run without --video-augment the
             # whole frame, as that run encoded the stored one
@@ -434,7 +438,7 @@ class Policy:
         scores = out["scores"]
         chunk_raw = (self.norm.action_inverse(norm_chunk, state_in) if isinstance(self.norm, RobotNorm)
                      else self.norm.action_inverse(norm_chunk))
-        return dict(chunk_norm=norm_chunk, chunk_raw=chunk_raw, state_norm=state, wrist=np.bool_(wrist_image is not None),
+        return dict(chunk_norm=norm_chunk, chunk_raw=chunk_raw, state_norm=state, wrist=np.bool_(bool(wrist)),
                     seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad), text=np.array(out["text"]),
                     role=np.array(role or ""), best=np.int32(out["best"]),
                     scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),
@@ -520,7 +524,7 @@ def make_handler(policy: Policy):
                     out = policy.act_v2(z["image"], z["state"], str(z["instruction"]), z["noise"], z["past_images"],
                                         z["past_valid"], str(z["episode"]) if "episode" in z else "",
                                         int(z["step"]) if "step" in z else 0,
-                                        z["wrist_image"] if "wrist_image" in z else None)
+                                        **{k: z[k] for k in policy.W.WRIST_VIEWS if k in z})
                 else:
                     out = policy.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
                 self._send(200, npz_bytes(out), "application/octet-stream")
@@ -544,10 +548,11 @@ def self_test(policy: Policy, n=5):
         nz = rng.standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
         if policy.v2 is not None:
             past = rng.integers(0, 256, (5, V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
-            wrist = rng.integers(0, 256, (V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8) if policy.wrist and k % 2 else None
+            views = (("wrist_left_image", "wrist_right_image") if policy.two_wrists else ("wrist_image",)) if policy.wrist and k % 2 else ()
+            wrist = {v: rng.integers(0, 256, (V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8) for v in views}
             st = state if not isinstance(policy.norm, RobotNorm) else (policy.norm.n.s_lo + policy.norm.n.s_hi) / 2
             out = policy.act_v2(img, st, "Put the carrot on the plate.", nz, past, np.arange(5) >= 4 - k,
-                                "self-test", 4 * k, wrist)
+                                "self-test", 4 * k, **wrist)
         else:
             out = policy.act(img, state, "Put the carrot on the plate.", nz)
         times.append(float(out["seconds"]))
