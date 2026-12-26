@@ -33,6 +33,7 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "06-v2-data")]
+import reason_motion as RM  # noqa: E402
 import reason_v2 as V  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
 
@@ -147,6 +148,9 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 def cmd_publish(a):
     base = more_root(a.root)
+    for s in a.sources.split(","):                      # before anything is written
+        if (base / "derived" / "reason-v2" / s / "label-off" / "replies.jsonl").exists():
+            RM.need_rule(V, base, s)
     for s in a.sources.split(","):
         run = base / "derived" / "reason-v2" / s / "label-off"
         if not (run / "replies.jsonl").exists():
@@ -164,8 +168,17 @@ def cmd_publish(a):
             tmp.write_bytes(now.read_bytes())
             os.replace(tmp, keep)
         t = join(pq.read_table(keep) if first else None, pa.Table.from_pylist(rows))
-        write_parquet(t.replace_schema_metadata({KEY: JOINED}), now)
+        new = dst / "reasoning.new"                     # the loader's file changes only once its motion texts, the first round's too, are right
+        try:
+            write_parquet(t.replace_schema_metadata({KEY: JOINED}), new)
+            count = RM.repair_table(V, new, s, a.root, keep=False)
+            if now.exists() and not RM.by_rule(now):
+                RM.before(now, "reasoning-before-motion.parquet")
+            os.replace(new, now)
+        finally:
+            new.unlink(missing_ok=True)
         atomic_write_json(dst / "quality-more.json", q)
+        print(f"{s}: motion texts against the hints of 26 December: {dict(count)}", flush=True)
         print(f"{s}: {q['valid']:,} new chains valid of {q['chains_tried']:,} ({q['fail_rate']:.1%} failed), {q['rows']:,} new keyframes; "
               f"{len(t):,} keyframes of {len(set(t['episode_index'].to_pylist())):,} chains -> {now}", flush=True)
 

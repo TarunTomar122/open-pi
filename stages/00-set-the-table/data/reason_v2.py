@@ -87,8 +87,9 @@ import pyarrow.parquet as pq
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reason_ends as ends  # noqa: E402
 import reason_format as rf  # noqa: E402
+import reason_motion as rm  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
-from yam_fk import gripper_pose, turned  # noqa: E402
+from yam_fk import gripper_pose, rpy_matrix, turned  # noqa: E402
 
 MODEL = "Qwen/Qwen3.5-397B-A17B-FP8"
 MAX_TOKENS = 14000
@@ -102,6 +103,7 @@ MAX_WORKERS = 64
 TIME_UP = "time limit"           # label --hours: stopped to be started again, not by a fault
 CFG = Path("~/.config/open-pi").expanduser()
 MOTION_S, LAST_GAP_S, AHEAD_S = 0.8, 0.6, 0.8
+LATER_S = 1.6                    # how far a hint looks for the next motion when the arm rests over AHEAD_S (the action chunk's length)
 HINTS = "none"                   # no coordinate hints on the v2 sets (module notes)
 
 # Episodes to label per source, and the length window (seconds). DROID: a uniform draw; Fractal:
@@ -131,49 +133,54 @@ DEFAULT_SELECT = dict(n=1000, min_s=3.0, max_s=60.0, by="instruction")
 # 39 degrees for a ring, about 0.34; shut is about 1 degree). measured=False: the hint is the command
 # alone (SO-101's jaws stop on objects at any opening, and follow the command within a row). jaws: the measured gripper opening is reliable enough to say that
 # the jaws stopped part-way (DROID: 0 = shut, 1 = open; Fractal reads fully shut on a held can too).
+# still: how far the arm may go over AHEAD_S and count as resting (pos in metres, rot in radians, joint in degrees), and the change
+# of the measured opening over half of it that counts as moving jaws. Measured on 26 December: below these the two halves of a window go
+# different ways as often as the same way (jitter), above them they agree. command: the gripper is told only open or shut, so jaws that
+# move against the command are pushed, not moving by themselves.
+_STILL = dict(pos=0.008, rot=0.05, jaw=0.05, command=True)
 PROFILES = {
     "franka_droid": dict(
         robot="a Franka Panda arm with a two-finger gripper (the DROID dataset)",
         scene="recorded by many labs in homes, offices, kitchens and labs: tables, counters, sinks, shelves, "
               "drawers, beds, toys and household objects",
         camera="one fixed camera stands beside or in front of the robot, so the arm can enter the image from any side",
-        moves="eef", jaws=True),
+        moves="eef", jaws=True, still=_STILL),
     "google_fractal": dict(
         robot="a Google mobile manipulator, one arm with a two-finger gripper (the RT-1 Fractal dataset)",
         scene="office kitchens: counters, drawers of a cabinet, cans, bottles, fruit, chips bags, sponges, bowls",
         camera="the camera is on the robot's head and looks down at the counter from behind the arm",
-        moves="eef", jaws=False),
+        moves="eef", jaws=False, still=dict(_STILL, pos=0.005)),
     "franka_hydra": dict(
         robot="a Franka Panda arm with a two-finger gripper (the Stanford HYDRA dataset)",
         scene="a kitchen mock-up with long tasks of many steps: a Keurig coffee machine with mugs and coffee pods, "
               "a toaster oven with bread and plates, a sink area with dishes and a dish rack",
-        camera="one fixed camera views the workspace", moves="eef", jaws=False),
+        camera="one fixed camera views the workspace", moves="eef", jaws=False, still=_STILL),
     "franka_fmb": dict(
         robot="a Franka Panda arm with a two-finger gripper (the Functional Manipulation Benchmark)",
         scene="a tabletop with a board that has shaped holes and coloured plastic pieces (round, square, star, arch, "
               "hexagon and other shapes); a piece is picked up, often put down and grasped again or turned to a "
               "new orientation, and then inserted into its hole in the board",
-        camera="a fixed camera views the table from the side", moves="eef", jaws=False),
+        camera="a fixed camera views the table from the side", moves="eef", jaws=False, still=_STILL),
     "franka_molmoact": dict(
         robot="a Franka arm with a two-finger gripper (the MolmoAct dataset)",
         scene="homes and tabletops: drawers, doors, boxes, pillows, dishwashers, towels, toys and household objects",
-        camera="one fixed camera views the workspace", moves="eef", jaws=False),
+        camera="one fixed camera views the workspace", moves="eef", jaws=False, still=_STILL),
     "franka": dict(
         robot="a Franka Panda arm with a two-finger gripper",
         scene="tabletop manipulation",
         camera="one fixed camera views the workspace",
-        moves="eef", jaws=False),
+        moves="eef", jaws=False, still=_STILL),
     "so100": dict(
         robot="a small low-cost SO-100 or SO-101 arm with a two-finger gripper",
         scene="desks and tabletops with small objects",
         camera="one fixed camera views the desk",
-        moves="joint", jaws=False, joint_min=4.0, open_at=0.15, measured=False),
+        moves="joint", jaws=False, joint_min=4.0, open_at=0.15, measured=False, still=dict(joint=3.0, jaw=0.1)),
     "yam_bimanual": dict(
         robot="two YAM arms side by side, a left and a right one, each with a two-finger gripper (the ABC-130k and "
               "MolmoAct2-BimanualYAM datasets)",
         scene="a tabletop in front of both arms: clothes, boxes, bags, dishes, tools, toys and household objects",
         camera="one fixed camera above looks at the table, with the left arm on the left of the image and the right arm on the right",
-        moves="two_arms", jaws=True),
+        moves="two_arms", jaws=True, still=dict(pos=0.008, rot=0.08, jaw=0.1)),
 }
 SIDES = ("left", "right")
 
@@ -252,29 +259,72 @@ def joint_words(d: np.ndarray, grip_from: float, grip_to: float, min_change=0.08
     return w
 
 
-def moves_ahead(state: np.ndarray, action: np.ndarray, r: int, rate: float, kind: str,
-                joint_min: float = 0.08) -> list[str]:
-    """The motion over the next AHEAD_S seconds in two halves, each a short phrase ("forward, down" /
-    "down, close gripper"); "stop" where nothing moves, "end" after the episode's last row."""
-    n = len(state)
+def jaw_words(opening: np.ndarray, cmd: np.ndarray, a: int, b: int, rate: float, still: dict | None) -> list[str]:
+    """["close gripper"], ["open gripper"] or [] over the rows a ... b: the command changes there; or the measured jaws move, on their way
+    after an earlier command; or that command is recent and they have not set off yet (Fractal's jaws follow by 1.3 s)."""
+    g0, g1 = cmd[a - 1] if a > 0 else cmd[a], cmd[b - 1]      # the command in force at row a, and at row b
+    if g0 >= 0.5 > g1:
+        return ["close gripper"]
+    if g0 < 0.5 <= g1:
+        return ["open gripper"]
+    if still is None:
+        return []
+    shut, change = g1 < 0.5, opening[b] - opening[a]
+    if abs(change) >= still["jaw"] and (not still.get("command") or shut == (change < 0)):
+        return ["close gripper" if change < 0 else "open gripper"]
+    if still.get("command"):
+        k = max(1, round(RECENT_S * rate))
+        before, after = cmd[max(a - 1 - k, 0):a], cmd[a:a + k]
+        end = a + (int(np.argmax((after < 0.5) != shut)) if ((after < 0.5) != shut).any() else len(after))
+        to_go = opening[min(end, len(opening) - 1)] - opening[a]
+        if ((before < 0.5) != shut).any() and abs(to_go) >= 2 * still["jaw"] and shut == (to_go < 0):
+            return ["close gripper" if shut else "open gripper"]
+    return []
+
+
+def arm_moves(r: int, n: int, rate: float, change, say, jaws, still: dict | None) -> list[str]:
+    """One arm's motion from row r of n over the next AHEAD_S seconds, in two halves, and (only when it rests over both) the first motion after
+    them within LATER_S. change(a, b): its displacement; say(d, small): that in words, by the size a glance would see, or small = (the
+    least position or joint change, the least rotation) that count; jaws(a, b): jaw_words. "slightly" marks a motion only the small sizes
+    see. still None: the rule before 26 December, which said "stop" for all of these."""
     half = max(1, round(AHEAD_S * rate / 2))
-    out = []
-    a = r
-    for _ in range(2):
-        b = min(a + half, n - 1)
-        if b <= a:
-            out.append("end")
-            break
-        d = state[b, :6] - state[a, :6]
-        g0 = action[a - 1, 6] if a > 0 else action[a, 6]      # the command in force at row a
-        if kind == "eef":
-            d[3:6] = _wrap(d[3:6])
-            w = eef_words(d, g0, action[b - 1, 6])
-        else:
-            w = joint_words(d, g0, action[b - 1, 6], joint_min)
-        out.append(", ".join(w) if w else "stop")
-        a = b
+    ends_ = [r] + [min(r + k * half, n - 1) for k in (1, 2)]
+    spans = [(a, b) for a, b in zip(ends_, ends_[1:]) if b > a]
+    size = lambda d: (np.abs(d[:3]).max(), np.abs(d[3:6]).max()) if "pos" in still else (np.abs(d[:5]).max(), 0.0)
+    floor = None if still is None else (still["pos"], still["rot"]) if "pos" in still else (still["joint"], np.inf)
+
+    def words(d, least=None):
+        w = say(d, None)
+        return w if w or still is None else [f"{', '.join(x)} slightly"] if (x := say(d, least or floor)) else []
+    arm = [words(change(a, b)) for a, b in spans]
+    if still is not None and spans and not all(arm):           # a half is small: does it have its share of a motion over the whole window?
+        whole = size(change(spans[0][0], spans[-1][1]))
+        arm = [w or words(change(a, b), [f / 2 if x >= f else np.inf for x, f in zip(whole, floor)]) for w, (a, b) in zip(arm, spans)]
+    out = [", ".join(w + jaws(a, b)) or "stop" for w, (a, b) in zip(arm, spans)] + ["end"] * (len(spans) < 2)
+    later = min(r + max(2 * half, round(LATER_S * rate)), n - 1)
+    if still is not None and out == ["stop", "stop"] and later > ends_[2]:
+        w = words(change(ends_[2], later)) + jaws(ends_[2], later)
+        out += [", ".join(w)] * bool(w)
     return out
+
+
+def moves_ahead(state: np.ndarray, action: np.ndarray, r: int, rate: float, kind: str,
+                joint_min: float = 0.08, still: dict | None = None) -> list[str]:
+    """The motion over the next AHEAD_S seconds in two halves, each a short phrase ("forward, down" /
+    "down slightly, close gripper"); "stop" where nothing moves, "end" after the episode's last row (arm_moves). A turn is the rotation from
+    one pose to the other about the base's axes; the rule before 26 December took the difference of roll, pitch and yaw, and near a vertical
+    pitch (Fractal's is above 72 degrees in one row of ten) roll and yaw swing while the gripper hardly turns."""
+    def change(a, b):
+        d = state[b, :6] - state[a, :6]
+        if kind == "eef":
+            d[3:6] = _wrap(d[3:6]) if still is None else turned(rpy_matrix(state[a, 3:6]), rpy_matrix(state[b, 3:6]))
+        return d
+
+    def say(d, small):
+        if kind == "eef":
+            return eef_words(d, 0, 0, *(small or ()))
+        return joint_words(d, 0, 0, small[0] if small else joint_min)
+    return arm_moves(r, len(state), rate, change, say, lambda a, b: jaw_words(state[:, 6], action[:, 6], a, b, rate, still), still)
 
 
 OPEN_JAWS = 0.8        # measured opening (1 = open) at or above which the jaws count as open
@@ -350,28 +400,27 @@ def aperture_text(state: np.ndarray, action: np.ndarray, r: int) -> str:
     return "opening (the jaws are moving open in this frame)" if cmd >= o + 0.1 else PARTLY
 
 
-def two_arm_hints(state: np.ndarray, action: np.ndarray, rows, rate: float) -> dict[int, tuple[str, str, list[str]]]:
+def two_arm_hints(state: np.ndarray, action: np.ndarray, rows, rate: float, still: dict | None = None) -> dict[int, tuple[str, str, list[str]]]:
     """{row: (gripper, gripper command, moves)} for two arms of seven slots each (joints in degrees, the gripper
     already 0 ... 1). The moves are those of each gripper in its own arm's base frame (yam_fk.py), in the same
-    halves and words as moves_ahead's."""
-    n, half = len(state), max(1, round(AHEAD_S * rate / 2))
+    halves and words as moves_ahead's; a third entry names only the arms that rest over both halves and move after them."""
+    n = len(state)
     arms = [(state[:, k:k + 7], action[:, k:k + 7], *gripper_pose(state[:, k:k + 6])) for k in (0, 7)]
     out = {}
     for r in rows:
-        moves, a = [], r
-        for _ in range(2):
-            b = min(a + half, n - 1)
-            if b <= a:
-                moves.append("end")
-                break
-            words = []
-            for side, (_, A, p, R) in zip(SIDES, arms):
-                w = eef_words(np.r_[p[b] - p[a], turned(R[a], R[b])], 0, 0)
-                change = A[b - 1, 6] - A[max(a - 1, 0), 6]
-                w += ["close gripper"] if change <= -0.3 else ["open gripper"] if change >= 0.3 else []
-                words.append(f"{side} arm: {', '.join(w) if w else 'stop'}")
-            moves.append("; ".join(words))
-            a = b
+        each = {}
+        for side, (Z, A, p, R) in zip(SIDES, arms):
+            def jaws(a, b):
+                told, went = A[b - 1, 6] - A[max(a - 1, 0), 6], Z[b, 6] - Z[a, 6]
+                by = told if abs(told) >= 0.3 else went if still is not None and abs(went) >= still["jaw"] else 0
+                return ["close gripper" if by < 0 else "open gripper"] if by else []
+            each[side] = arm_moves(r, n, rate, lambda a, b: np.r_[p[b] - p[a], turned(R[a], R[b])],
+                                   lambda d, small: eef_words(d, 0, 0, *(small or ())), jaws, still)
+        moves = []
+        for k in range(3):
+            got = {side: m[k] for side, m in each.items() if k < len(m)}
+            if got:
+                moves.append("end" if set(got.values()) == {"end"} else "; ".join(f"{side} arm: {w}" for side, w in got.items()))
         out[r] = (" | ".join(f"{side}: {aperture_text(S, A, r)}" for side, (S, A, _, _) in zip(SIDES, arms)),
                   " | ".join(f"{side}: {gripper_command(A, r)}" for side, (_, A, _, _) in zip(SIDES, arms)), moves)
     return out
@@ -423,6 +472,45 @@ def scale_gripper(S: np.ndarray, A: np.ndarray, scales) -> None:
         if sc:
             slots = slice(6, None, 7) if isinstance(sc[0], list) else 6
             M[:, slots] = (M[:, slots] - np.asarray(sc[0])) / (np.asarray(sc[1]) - np.asarray(sc[0]))
+
+
+def scaled(S: np.ndarray, A: np.ndarray, prof: dict, scales, low_open: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Copies of an episode's state and action with the gripper as the hints need it: 0 = shut, 0.5 = where it counts as open. low_open: a
+    community set whose value falls as the jaws open."""
+    S, A = S.astype(np.float64), A.astype(np.float64)
+    scale_gripper(S, A, scales)
+    for M in (S, A):
+        if low_open:
+            M[:, 6] = 1 - M[:, 6]
+        if prof.get("open_at"):              # so that 0.5 means "open" on this robot too
+            M[:, 6] *= 0.5 / prof["open_at"]
+    return S, A
+
+
+def move_hints(S: np.ndarray, A: np.ndarray, rows, rate: float, prof: dict, old: bool = False) -> dict[int, list[str]]:
+    """{row: its motion hint} of a scaled episode. old: by the rule before 26 December."""
+    still = None if old else prof["still"]
+    if still and prof.get("open_at"):
+        still = dict(still, jaw=still["jaw"] * 0.5 / prof["open_at"])
+    if prof["moves"] == "two_arms":
+        return {r: h[2] for r, h in two_arm_hints(S, A, rows, rate, still).items()}
+    return {r: moves_ahead(S, A, r, rate, prof["moves"], prof.get("joint_min", 0.08), still) for r in rows}
+
+
+def true_turns(S: np.ndarray, rows, rate: float, prof: dict) -> dict[int, dict]:
+    """{row: {side ("" for one arm): [the turns of the gripper in the hint's first half, in its second]}}, as eef_words names them, of every turn
+    from still["rot"] on in the half; one that only the whole window reaches counts for both. A hint itself names a turn beside a fast move only from 0.2 rad. {} for a robot whose
+    hints name joints."""
+    if prof["moves"] == "joint":
+        return {}
+    R = {side: gripper_pose(S[:, k:k + 6])[1] for side, k in zip(SIDES, (0, 7))} if prof["moves"] == "two_arms" else {"": np.array([rpy_matrix(x) for x in S[:, 3:6]])}
+    half, out = max(1, round(AHEAD_S * rate / 2)), {}
+    for r in rows:
+        a, b, c = (min(r + k * half, len(S) - 1) for k in range(3))
+        words = lambda M, i, j: set(eef_words(np.r_[0, 0, 0, turned(M[i], M[j])], 0, 0, rot_min=prof["still"]["rot"]))
+        got = {side: (words(M, a, b), words(M, b, c), words(M, a, c)) for side, M in R.items()}
+        out[r] = {side: [x | (both - x - y), y | (both - x - y)] for side, (x, y, both) in got.items()}
+    return out
 
 
 def norm_instr(t: str) -> str:
@@ -501,18 +589,12 @@ def cmd_chains(args):
             idx = np.flatnonzero(ep_col == ep)
             e = meta[ep]
             rate = e["fps"] / e["step"]
-            S, A = st[idx].astype(np.float64), ac[idx].astype(np.float64)
-            scale_gripper(S, A, scales.get(e.get("stats_key") or args.source))
-            if e.get("stats_key") in low_open:           # a community set whose value falls as the jaws open
-                S[:, 6], A[:, 6] = 1 - S[:, 6], 1 - A[:, 6]
-            if prof.get("open_at"):              # so that 0.5 means "open" on this robot too
-                S[:, 6] *= 0.5 / prof["open_at"]
-                A[:, 6] *= 0.5 / prof["open_at"]
+            S, A = scaled(st[idx], ac[idx], prof, scales.get(e.get("stats_key") or args.source), e.get("stats_key") in low_open)
             task, motion = keyframes(len(idx), rate)
             tset, two = set(task), prof["moves"] == "two_arms"
+            moves = move_hints(S, A, motion, rate, prof)
             hint = two_arm_hints(S, A, motion, rate) if two else {
-                r: (gripper_text(S, A, r, rate, prof["jaws"], prof.get("measured", True)), gripper_command(A, r),
-                    moves_ahead(S, A, r, rate, prof["moves"], prof.get("joint_min", 0.08))) for r in motion}
+                r: (gripper_text(S, A, r, rate, prof["jaws"], prof.get("measured", True)), gripper_command(A, r)) for r in motion}
             notes = step_notes(e, motion)
             for r in motion:
                 rows.append(dict(
@@ -521,7 +603,7 @@ def cmd_chains(args):
                     frame=int(r), step_id=sid(r), is_task=r in tset, length=int(len(idx)), rate=float(rate),
                     instruction=e["instruction"], instructions=list(e.get("instructions") or [e["instruction"]]),
                     shard=int(shard), image_offset=int(off[idx[r]]), image_size=int(size[idx[r]]),
-                    gripper=hint[r][0], gripper_cmd=hint[r][1], moves=hint[r][2], note=notes.get(r), hints=HINTS))
+                    gripper=hint[r][0], gripper_cmd=hint[r][1], moves=moves[r], note=notes.get(r), hints=HINTS))
         if n_done % 20 == 0:
             print(f"   shard {n_done + 1}/{len(by_shard)}, {len(rows):,} keyframes, {time.time() - t0:.0f} s", flush=True)
     rows.sort(key=lambda r: (r["order"], r["frame"]))
@@ -533,7 +615,7 @@ def cmd_chains(args):
     n_task = sum(r["is_task"] for r in rows)
     atomic_write_json(d / "chains.json", dict(
         source=args.source, embodiment=info["embodiment"], robot=eps[0]["tag"] if eps else None, select=sel,
-        seed=args.seed, chains=len(chains), keyframes=len(rows), task_steps=n_task, hints=HINTS,
+        seed=args.seed, move_rule=rm.RULE, chains=len(chains), keyframes=len(rows), task_steps=n_task, hints=HINTS,
         distinct_instructions=len({norm_instr(e["instruction"]) for e in eps}),
         mean_seconds=round(float(np.mean([(e["n_rows"] - 1) / (e["fps"] / e["step"]) for e in eps])), 2) if eps else 0,
         cadence_rows=dict(zip(("motion", "task", "last_gap"), cadence(eps[0]["fps"] / eps[0]["step"]))) if eps else None))
@@ -557,7 +639,7 @@ RULES FOR ALL TEXT
 1. Never write a number or a coordinate anywhere, not even as a digit. Refer to an object only as {{name}}, with braces, using a name from your "objects" list, and to the gripper as {{gripper}}. Use braces in "think" and "motion" for every object you mention. Never use braces in "subtask", "memory" or "chain_task".
 2. "objects": the task-relevant objects of the episode, lower case, 1 to 4 words each, each name once: the objects the instruction acts on and the places they go, plus any object the robot touches or must avoid. Name only objects you can see in the frames, with a short plain name a person would use ("red cup", "top drawer", "blue towel"). Never invent an object the frames do not show. Never list the robot, the arm, the gripper, the table, the counter, the floor or a wall.
 3. Write each step as the robot at that moment: use what the frames up to that keyframe show and that keyframe's hints. "think" describes the current frame. Never mention what happens later, except that a motion step's goal and gripper motion describe the next one to two seconds, which the move hints give you.
-4. Places: in "think", say where things are in the image (left, right, top, bottom, near the camera, far from it) or relative to other objects. Motion directions: in "motion", describe the gripper's motion with the words of the "move" hints, which are exact and computed from the robot's joint readings in the robot's own frame{frame}. The camera may show these mirrored or turned; copy the hint's direction words, not what the image seems to show. When the hint says "stop", the arm holds still for a moment: write "hold still", never "stop" or "end".
+4. Places: in "think", say where things are in the image (left, right, top, bottom, near the camera, far from it) or relative to other objects. Motion directions: in "motion", describe the gripper's motion with the words of the "move" hints, which are exact and computed from the robot's joint readings in the robot's own frame{frame}. The camera may show these mirrored or turned; copy the hint's direction words, not what the image seems to show. Write "hold still" only for a part of the hint that says "stop": "stop / then down" is "hold still, then move down". When any part of the hint moves the arm or the gripper, "hold still" alone is wrong. "slightly" is a slow, small, careful motion, and "close gripper" or "open gripper" may mean that the fingers are still on their way: say both. When every part says "stop", the robot waits, so the goal is a wait too ("wait above the cup", "keep the cup steady"), never an act such as "close the fingers" or "lift it". Never write "stop" or "end".
 5. Gripper: the gripper hint says what this frame shows. "open": the jaws are open and hold nothing. "closing": the robot was just told to close, but the jaws are still open in this frame, so they hold nothing yet. "closed": the jaws are shut or shutting on something. "opening": the robot was just told to open and is letting go. "think" must agree with the hint: on an "open" or "closing" keyframe never write that the gripper holds, grasps or carries an object, even when the move hint says "close gripper" (that close comes after this frame); say the fingers are around, above or beside it. A closed gripper holds an object only when the frame shows the object between the fingers or lifted with them. When the hint says the jaws stopped part-way, the gripper probably holds something. A closed gripper without that note may be empty, may pinch something thin or soft (a handle, a bag, a cloth, a cable) or may push with closed fingers: look at the frame. A closed, empty gripper is often used on purpose to push or press (drawers, doors, buttons, switches, lids).
 6. These episodes are demonstrations that the people who recorded them marked successful, so most steps work. The operator may adjust the gripper or grasp again; call a step failed only when the frames clearly show it (the object did not move, slipped or fell), never from the gripper hint alone. Never search for or "locate" an object that is in view. Never write a question: state the most likely reading of the frames.
 7. Plain words, short sentences, present tense, no filler. Write every field in English. Write a name that holds digits in words ("seven up can", not the digit).
@@ -637,8 +719,8 @@ TWO_ARMS = (
     ("and to the gripper as {{gripper}}.", "and to the grippers only as {{left gripper}} and {{right gripper}}, never as {{gripper}}."),
     ("Never list the robot, the arm, the gripper,", "Never list the robot, an arm, a gripper,"),
     ("describe the gripper's motion with the words of the \"move\" hints", "describe each gripper's motion with the words of the \"move\" hints for its arm"),
-    ("When the hint says \"stop\", the arm holds still for a moment: write \"hold still\", never \"stop\" or \"end\".",
-     "When the hint says \"stop\", that arm holds still for a moment: write \"holds still\", never \"stop\" or \"end\". Say in a few words what each arm does; an idle arm needs only \"the right arm holds still\"."),
+    ("When every part says \"stop\", the robot waits",
+     "This goes for each arm on its own. Say in a few words what each arm does; an arm whose every part is \"stop\" needs only \"the right arm holds still\". When both arms only have \"stop\", the robot waits"),
     ("5. Gripper: the gripper hint says what this frame shows.", "5. Grippers: the gripper hint says for each gripper, left and right, what this frame shows. \"partly open\": the jaws stand at an opening between shut and wide; look at the frame to see whether something is between them. Read the rest of this rule for each gripper on its own, and never mix up left and right. \"motion\" must agree with the hints too: never say a gripper holds something where its hint is \"open\"."),
     ("and what the gripper holds; (b)", "and what each gripper holds; (b)"),
     ("(within reach, gripper free or holding the right object)", "(within reach, a gripper free or holding the right object)"),
@@ -1043,6 +1125,7 @@ class SourceRun:
 
     def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None,
                  retry_failed: bool = False):
+        rm.need_rule(sys.modules[__name__], root, source)
         self.source, self.dir = source, out_root(root) / source / f"label-{run}"
         self.dir.mkdir(parents=True, exist_ok=True)
         kf = pq.read_table(out_root(root) / source / "keyframes.parquet").to_pylist()
@@ -1288,7 +1371,9 @@ DIRS = ("forward", "backward", "left", "right", "up", "down", "rotate", "tilt", 
 
 
 def build_rows(root: Path, source: str, run: str):
-    """Reasoning rows of every chain with a valid reply, and the replies."""
+    """Reasoning rows of every chain with a valid reply, and the replies. `motion` agrees with its hint (rm.repair); `motion_raw` is the
+    labeller's own text."""
+    rm.need_rule(sys.modules[__name__], root, source)
     base = out_root(root) / source
     kf = pq.read_table(base / "keyframes.parquet").to_pylist()
     replies = {x["chain_id"]: x for x in read_jsonl(base / f"label-{run}" / "replies.jsonl")}
@@ -1305,7 +1390,8 @@ def build_rows(root: Path, source: str, run: str):
         motion = {s["id"]: s["motion"] for s in y["motion_steps"]}
         e1 = y["episodes"][0]
         mem_prev, sub_prev, first = None, None, True
-        for r in sorted(by_chain[cid], key=lambda r: r["frame"]):
+        krs = sorted(by_chain[cid], key=lambda r: r["frame"])
+        for r in krs:
             row = dict(chain_id=cid, source=source, robot=r["robot"], embodiment=r["embodiment"], chain_len=1, position=0,
                        episode_index=r["episode_index"], split=r["split"], frame=r["frame"], rate=r["rate"],
                        step_id=r["step_id"], is_task=r["is_task"], instruction=r["instruction"],
@@ -1328,7 +1414,10 @@ def build_rows(root: Path, source: str, run: str):
                 row.update(memory_in=None, effort=None, think=None, think_raw=None, subtask=None, memory_out=None,
                            memory_json=None)
             m = motion[r["step_id"]]
-            row.update(latest_subtask=sub_prev, motion=rf.fill(m, {})[0], motion_raw=m, points="[]")
+            said = rf.fill(m, {})[0]
+            if r is not krs[-1]:                 # the last keyframe alone may say that the robot stops
+                said = rm.repair(said, r["moves"], sub_prev)       # its turns: repair_table, which has the poses
+            row.update(latest_subtask=sub_prev, motion=said, motion_raw=m, points="[]")
             rows.append(row)
     return rows, replies
 
@@ -1343,6 +1432,7 @@ def quality(rows, replies, attempts) -> dict:
             words["subtask"].append(rf.words(r["subtask"]))
             words["memory"].append(rf.words(r["memory_out"]))
         words["motion"].append(rf.words(r["motion"]))
+        q["motion: put right by its hint"] += r["motion"] != rf.fill(r["motion_raw"], {})[0]
         want = {d for m in r["moves"] for d in DIRS if re.search(rf"\b{d}", m)} - {"stop"}
         if want:
             got = {d for d in DIRS if re.search(rf"\b{d}", r["motion"].lower())}

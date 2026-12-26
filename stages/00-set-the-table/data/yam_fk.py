@@ -31,6 +31,12 @@ def gripper_pose(degrees: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return p + R @ np.asarray(GRASP, float), R
 
 
+def rpy_matrix(rpy) -> np.ndarray:
+    """The rotation of roll, pitch, yaw in radians (about the fixed x, then y, then z axis): stages/06-v2-data/convert.rpy_to_matrix for one pose."""
+    (cr, cp, cy), (sr, sp, sy) = np.cos(rpy), np.sin(rpy)
+    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr], [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr], [-sp, cp * sr, cp * cr]])
+
+
 def turned(Ra: np.ndarray, Rb: np.ndarray) -> np.ndarray:
     """The rotation from Ra to Rb as a vector in the base frame (radians about x, y, z)."""
     D = Rb @ Ra.T

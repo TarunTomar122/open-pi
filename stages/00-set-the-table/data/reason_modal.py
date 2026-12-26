@@ -4,6 +4,7 @@
   modal run stages/00-set-the-table/data/reason_modal.py::label --run pilot --max-chains 6 --sheet pilot.jpg
   modal run --detach stages/00-set-the-table/data/reason_modal.py::label               # the full run; returns at once, ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
+  modal run stages/00-set-the-table/data/reason_modal.py::motion [--write]             # reason_motion.py: count; then put the hints and texts right
   modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
 
 label talks to the labeller's endpoint with the key and address in the open-pi folder of the user's config, sent as a secret of this run
@@ -29,6 +30,7 @@ BASE, GATES = f"{DATA}/open-pi-data", f"{DATA}/open-pi-data/v2-gates"        # a
 IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_v3": "datasets/v2/so100_v3",
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
 SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc,yam_molmoact"
+FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
 CFG = Path.home() / ".config" / "open-pi"
 
 app = modal.App("open-pi-v2-reason")
@@ -48,7 +50,7 @@ def view() -> str:
     """A data root of links into the volume; the new chains' own root sees the same stores."""
     root = Path(ROOT)
     (root / "datasets" / "v2").mkdir(parents=True, exist_ok=True)
-    for s in SOURCES.split(","):
+    for s in f"{SOURCES},{FIRST_ONLY}".split(","):
         at = root / "datasets" / "v2" / s
         if not at.is_symlink():
             at.symlink_to(f"{BASE}/{IN_VOLUME[s]}" if s in IN_VOLUME else f"{GATES}/datasets/v2/{s}")
@@ -86,6 +88,40 @@ def plan_one(source: str) -> dict:
 def plan(sources: str = SOURCES):
     for r in plan_one.map(sources.split(","), return_exceptions=True):
         print(json.dumps(r) if isinstance(r, dict) else f"FAILED {type(r).__name__}: {str(r)[:300]}", flush=True)
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=49152, timeout=3 * 3600)
+def motion_one(source: str, write: bool) -> str:
+    """The hints of the chains still to label, and the texts of the labelled ones (reason_motion.py)."""
+    top, out = view(), []
+    dry = [] if write else ["--dry-run"]
+    for command, root, needs in (("rehint", top, "keyframes.parquet"), ("repair", ROOT, "label-off/reasoning.parquet")):
+        if not Path(f"{root}/derived/reason-v2/{source}/{needs}").exists():
+            out.append(f"{command} {source}: no files ({needs})")
+            continue
+        p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_motion.py", command, "--root", root, "--sources", source, *dry],
+                           capture_output=True, text=True, cwd=REPO)
+        if p.returncode:
+            raise RuntimeError(f"{command}: {p.stderr[-1500:]}")
+        out.append(f"{command}: {p.stdout.strip()}")
+    if all(": no files" in x for x in out):
+        raise RuntimeError("no files: neither keyframes nor labels")
+    if write:
+        vol.commit()
+    return "\n".join(out)
+
+
+@app.local_entrypoint()
+def motion(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False):
+    """Counts for every source; with --write, and only if every source passed, the files are then put right. Refused while a label run is going."""
+    names = sources.split(",")
+    for w in (False, True) if write else (False,):
+        print("writing" if w else "counting (nothing is written)", flush=True)
+        got = list(motion_one.map(names, [w] * len(names), return_exceptions=True))
+        for s, r in zip(names, got):
+            print(r if isinstance(r, str) else f"FAILED {s}: {type(r).__name__}: {str(r)[:1500]}", flush=True)
+        if failed := [s for s, r in zip(names, got) if not isinstance(r, str)]:
+            raise SystemExit(f"FAILED: {', '.join(failed)}" + ("" if w else ": nothing was written"))
 
 
 def finished(st: dict) -> bool:
