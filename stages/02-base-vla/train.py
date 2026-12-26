@@ -919,6 +919,10 @@ def parse_args(argv=None):
                     "layers as compiled functions (fast_lm.py; the start takes a minute or two longer); default: with --pack on a GPU")
     ap.add_argument("--fuse-vision", type=int, default=0, choices=[0, 1], help="1: with --fuse, SigLIP's layers compiled as "
                     "well (1.3%% of a step; the same numbers up to bf16 rounding)")
+    ap.add_argument("--fp8-lm", type=int, default=0, choices=[0, 1], help="1: the seven matrix products of each LM layer (q, k, "
+                    "v, o, gate, up, down) in FP8 with dynamic per-tensor scales (fast_lm.py). Needs --pack 1, a Qwen3 LM and a GPU of "
+                    "compute capability 8.9+ (H100); fast only with --fuse 1. Weights, optimiser and checkpoints stay bf16/fp32, and "
+                    "validation runs in bf16, so a run may resume with it on or off. Near-lossless, not bit-equal: A/B it first")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
@@ -1266,6 +1270,8 @@ def parse_args(argv=None):
         ap.error("the v2 flags belong to stage 2b")
     if a.pack is None:
         a.pack = int(a.recipe == "v2")
+    if a.fp8_lm and not a.pack:
+        ap.error("--fp8-lm 1 needs --pack 1: FP8 runs inside the LM's flat path (fast_lm.py)")
     a.crop_scale, a.crop_ratio = tuple(a.crop_scale), tuple(a.crop_ratio)
     if a.vit_head_text and a.stage != "2b":
         ap.error("--vit-head-text belongs to stage 2b")
@@ -1634,6 +1640,11 @@ def train(a, dist):
     precision = a.precision if a.precision != "auto" else ("bf16" if device == "cuda" else "fp32")
     if device == "cuda" and precision == "bf16" and torch.cuda.get_device_capability()[0] < 8:
         sys.exit("this card has no native bfloat16; stage 2 trains in bf16 only")
+    if a.fp8_lm:
+        import fast_lm
+        why = fast_lm.fp8_refusal(device)
+        if why:
+            sys.exit(f"--fp8-lm 1: {why}. Run without it (--fp8-lm 0, the default)")
     amp = autocast(device, precision)
     workers = a.workers if a.workers >= 0 else (max(1, min(3, (n_cpus() - 1) // 2)) if device == "cuda" else 0)
     if device == "cuda":
@@ -1815,6 +1826,14 @@ def train(a, dist):
         fast_lm.turn_on_compile(vision=eyes)
         print(f"compiled: the LM's layer{', ' if eyes else ' and '}the experts' layer{' and SigLIP' + chr(39) + 's layer' if eyes else ''} "
               "(fast_lm.py)", flush=True)
+    if a.fp8_lm:
+        import fast_lm
+        why = "the LM has no flat path (fast_lm.py: Qwen3 only)" if not vla.lm.flat else fast_lm.fp8_shapes_refusal(vla.lm.hf)
+        if why:
+            sys.exit(f"--fp8-lm 1: {why}")
+        fast_lm.turn_on_fp8()
+        print("FP8: the LM's q, k, v, o, gate, up and down products in float8 with per-tensor scales, in passes with gradients; "
+              "weights, optimiser and checkpoints as without it (fast_lm.py)", flush=True)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.

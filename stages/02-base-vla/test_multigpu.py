@@ -59,6 +59,8 @@ Tests:
                  loader on 2 processes against 1: the noise-free terms agree at every step
   latent         (V2.md, section 5g) a sharded step where only process 0 has clean current-frame latents
                  for the actions to read: it finishes and gives the one-process gradients
+  fp8            --fp8-lm 1 under FSDP2 with compiled, recomputed layers on 2 processes: losses within 5% of bf16's,
+                 a stop and resume bit for bit, plain shards
   overfit        train.py --smoke --stage 2b --overfit 4 for 20 steps on 1 and 2 processes: the FAST,
                  ViT-head and image-text losses are the same at every step and fall, and so does the
                  total; sim_server.py's Policy acts with the 2-process final.pt (--ema)
@@ -90,9 +92,9 @@ LM = "qwen3"
 ENV = {**os.environ, "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE", "1"), "PYTHONWARNINGS": "ignore"}
 
 
-def run(args):
+def run(args, **more_env):
     cmd = [sys.executable, str(HERE / "train.py")] + [str(a) for a in args]
-    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=V.REPO, env={**ENV, **more_env}, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
     return p.stdout
 
@@ -913,6 +915,38 @@ def test_speed_paths():
     return dict(worst_fused_against_plain=worst, step4=fast[4]["loss"])
 
 
+def test_fp8_fsdp():
+    """--fp8-lm 1 under FSDP2 with the compiled, recomputed layers (--gpus 2 --fuse 1), on the CPU through
+    OPI_TEST_FP8_CPU=1: the losses stay within 5% of the bf16 run's at every step; a stop and a resume give the run
+    without the stop bit for bit (the scales come from the tensors, so the second forward pass computes the same); the
+    shards hold no float8 tensor, and the same keys, shapes and dtypes as the run without FP8."""
+    ids = ("mg-fp8-off", "mg-fp8-on", "mg-fp8-resumed")
+    fresh(*ids)
+    base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--val-every", "2", "--text-ratio", "0.5",
+            "--gpus", "2", "--fuse", "1"]
+    fp8 = dict(OPI_TEST_FP8_CPU="1")
+    run(base + ["--run-id", ids[0]])
+    out = run(base + ["--run-id", ids[1], "--fp8-lm", "1"], **fp8)
+    assert out.count("FP8: the LM's") >= 1, out[-2000:]
+    run(base + ["--run-id", ids[2], "--fp8-lm", "1", "--stop-at", "2"], **fp8)
+    run(base + ["--run-id", ids[2], "--fp8-lm", "1"], **fp8)
+    off, on, again = (metrics(r) for r in ids)
+    worst = 0.0
+    for s_ in range(1, 5):
+        assert on[s_] == again[s_], (s_, on[s_], again[s_])
+        worst = max(worst, *(abs(on[s_]["loss"][k] - off[s_]["loss"][k]) / max(abs(off[s_]["loss"][k]), 1e-3) for k in off[s_]["loss"]))
+    assert worst < 0.05, (worst, off, on)
+    import compare_ckpts as CC
+    ck = lambda r: OUT / r / "ckpt" / "sharded"
+    assert CC.compare(ck(ids[1]), ck(ids[2]), 2)["same"]
+    f8 = {torch.float8_e4m3fn, torch.float8_e5m2}
+    for rank in ("rank000.pt", "rank001.pt"):
+        ta, tb = ({k: (v.dtype, tuple(v.shape)) for k, v in CC.leaves(torch.load(ck(r) / rank, map_location="cpu", weights_only=False))
+                   if torch.is_tensor(v)} for r in (ids[0], ids[1]))
+        assert ta == tb and len(tb) > 100 and not any(d in f8 for d, _ in tb.values()), rank
+    return dict(worst_fp8_against_bf16=worst, step4=on[4]["loss"])
+
+
 def _check_final(run):
     """check_final.py passes a good final.pt (against the shards, a copy, the model) and names what is wrong with a bad one."""
     import check_final as C
@@ -1001,7 +1035,7 @@ def test_overfit():
 
 
 TESTS = [test_rank_slice, test_rank_balance, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
-         test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
+         test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_fp8_fsdp, test_video_all,
          test_wrist_run, test_latent_fsdp, test_past_fsdp, test_overfit]
 
 

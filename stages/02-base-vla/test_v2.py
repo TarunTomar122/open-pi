@@ -80,6 +80,11 @@ Tests:
                   paraphrases too); train.py stops when a source's cache is missing, incomplete or dropped by
                   the loader; a source without instructions keeps the null vector; text_embed.py's files
   counts          parameter counts at full size (meta build) and the step-cost estimate
+  fp8             (train.py --fp8-lm) the float8 product pads any row count to 16 and cuts it back; off, and without
+                  gradients, the step is bit for bit as before; on, only the LM's seven products change (losses within
+                  2%, LM layer gradients at cosine >= 0.98), the same with recomputation and compiled; refused on the
+                  CPU, pre-8.9 GPUs and without --pack; its checkpoints are plain bf16/fp32, resume with it off and
+                  load in sim_server.py
   speed options   (V2.md, section 6c) recomputation off, the advantages read later, pinned batches: the same
                   numbers bit for bit; the cost estimate of --balance-ranks against the samples themselves
 """
@@ -4769,6 +4774,239 @@ def test_packed_lm():
     return dict(tokens=f"{real.numel()} -> {f.T}", worst_loss=worst, worst_grad=diff)
 
 
+# ---------- FP8 for the LM's matrix products (train.py --fp8-lm; fast_lm.py) ----------
+def _cos(a, b):
+    a, b = a.double().flatten(), b.double().flatten()
+    return float(a @ b / (a.norm() * b.norm()).clamp(min=1e-30))
+
+
+def test_fp8_linear():
+    """fast_lm.fp8_linear: any number of rows (1, 13, 37, ...), each float8 product run on rows padded to a multiple of 16
+    and the result cut back; output and gradients in the input's and the weight's dtype; the padding changes nothing (the
+    same numbers as a call on 16 rows); close to F.linear (cosine >= 0.99 for output and both gradients)."""
+    import torch.nn.functional as F
+    import fast_lm as FL
+    seen, real = [], torch._scaled_mm
+
+    def spy(a, b, **k):
+        seen.append((tuple(a.shape), tuple(b.shape), a.dtype, b.dtype))
+        return real(a, b, **k)
+    torch._scaled_mm = spy
+    worst = 1.0
+    try:
+        g = torch.Generator().manual_seed(0)
+        for dt in (torch.float32, torch.bfloat16):
+            for n in (1, 13, 16, 37):
+                x = torch.randn(n, 64, generator=g).to(dt).requires_grad_()
+                w = (torch.randn(48, 64, generator=g) * 0.05).to(dt).requires_grad_()
+                up = torch.randn(n, 48, generator=g).to(dt)
+                seen.clear()
+                y = FL.fp8_linear(x, w)
+                gx, gw = torch.autograd.grad(y, (x, w), up)
+                assert y.shape == (n, 48) and y.dtype == gx.dtype == gw.dtype == dt and gx.shape == x.shape and gw.shape == w.shape
+                assert len(seen) == 3 and all(d % FL.ALIGN == 0 for sa, sb, *_ in seen for d in sa + sb), seen
+                assert [x_[2:] for x_ in seen] == [(torch.float8_e4m3fn,) * 2] + [(torch.float8_e5m2, torch.float8_e4m3fn)] * 2
+                y0 = F.linear(x, w)
+                gx0, gw0 = torch.autograd.grad(y0, (x, w), up)
+                worst = min(worst, _cos(y, y0), _cos(gx, gx0), _cos(gw, gw0))
+                # the same rows padded by hand to 16: the same output and input gradient on the real rows
+                xp = torch.cat([x.detach(), x.new_zeros(16 * -(-n // 16) - n, 64)]).requires_grad_()
+                upp = torch.cat([up, up.new_zeros(len(xp) - n, 48)])
+                yp = FL.fp8_linear(xp, w)
+                gxp, gwp = torch.autograd.grad(yp, (xp, w), upp)
+                assert torch.equal(yp[:n], y) and torch.equal(gxp[:n], gx) and torch.equal(gwp, gw), (dt, n)
+        z = FL.fp8_linear(torch.zeros(5, 32), torch.zeros(16, 32))        # an all-zero tensor: no division by zero
+        assert z.shape == (5, 16) and not z.any() and torch.isfinite(z).all()
+    finally:
+        torch._scaled_mm = real
+    assert worst >= 0.99, worst
+    return dict(worst_cosine=round(worst, 5))
+
+
+def test_fp8_lm_step():
+    """The v2 step on the packed LM path (fast_lm.lm_layer) with FP8 off is the step as it was, bit for bit; with FP8
+    on but no gradients (validation, the teacher, serving) too; with FP8 on and gradients, only the LM's seven products
+    change: losses within 2%, every LM layer's gradient at cosine >= 0.98 of bf16's; the same with recomputation and with
+    the layers compiled (torch.compile), whose FP8 numbers equal the plain FP8 run's up to rounding."""
+    import fast_lm as FL
+    b = _speed_batch()
+    s = dict(S_ALL, action_negatives=0.5)
+
+    def step(fp8, mode="plain", grad=True):
+        FL.turn_on_fp8(fp8)
+        FL.COMPILED.clear()
+        m = wake(build(s))
+        if mode == "compiled":
+            FL.turn_on_compile()
+            FL.fp8_linear = real              # the counter below would break the compiled graph; FP8 shows in the numbers
+        if mode in ("recomputed", "compiled"):
+            m.train()
+            V.enable_checkpointing(m)
+            m.expert.checkpoint = True
+        try:
+            with torch.set_grad_enabled(grad):
+                o = W.Trainer(m, s, quality_start=0).robot_loss(dict(b, **V.host_parts(b)), torch.Generator().manual_seed(1), step=5)
+                if grad:
+                    (o["fast_sum"] + o["reason_sum"] + o["flow_sum"] + o["vit_sum"] + o["value_sum"]).backward()
+            ran[mode] = {k[0][5] for k in FL.COMPILED.get(FL.lm_layer, {})}         # compiled: which FP8 settings ran
+            return V.numbers(o), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}
+        finally:
+            FL.turn_on_fp8(False)
+            FL.COMPILED.clear()
+            FL.fp8_linear = count
+
+    calls, real, ran = [0], FL.fp8_linear, {}
+    def count(x, w):
+        calls[0] += 1
+        return real(x, w)
+    FL.fp8_linear = count
+    try:
+        o0, g0 = step(False)
+        o0b, g0b = step(False)
+        assert calls[0] == 0 and o0 == o0b and all(torch.equal(g0[k], g0b[k]) for k in g0)
+        n0, _ = step(False, grad=False)
+        n1, _ = step(True, grad=False)                       # FP8 on, no gradients: bf16 path, bit for bit
+        assert calls[0] == 0 and n0 == n1, (n0, n1)
+        res = {}
+        lm_layers = V.build(LM, "2b", weights="random", tiny=True, seed=0, v2=s).lm.n_layers
+        for mode in ("plain", "recomputed", "compiled"):
+            calls[0] = 0
+            o1, g1 = step(True, mode)
+            assert calls[0] >= 7 * lm_layers if mode != "compiled" else True in ran[mode], (mode, calls[0], ran)
+            assert o1 != o0, mode                      # FP8 did change the numbers
+            assert set(g1) == set(g0)
+            rel = {k: abs(o1[k] - o0[k]) / max(abs(o0[k]), 1e-3) for k in o0 if np.isscalar(o0[k])}
+            assert max(rel.values()) < 0.02, (mode, rel)
+            layer = {}
+            for k in g0:
+                if k.startswith("lm.hf.model.layers."):
+                    i = int(k.split(".")[4])
+                    a_, b_ = layer.setdefault(i, [[], []])
+                    a_.append(g1[k].flatten()), b_.append(g0[k].flatten())
+            cos = {i: _cos(torch.cat(a_), torch.cat(b_)) for i, (a_, b_) in layer.items()}
+            assert len(cos) == lm_layers and min(cos.values()) >= 0.98, (mode, cos)
+            res[mode] = (o1, g1, dict(worst_loss=max(rel.values()), worst_layer_cos=min(cos.values())))
+        (op, gp, _), out = res["plain"], {}
+        for mode in ("recomputed", "compiled"):
+            o2, g2, info = res[mode]
+            top = max(float(g.abs().max()) for g in gp.values())
+            same = max(abs(o2[k] - op[k]) / max(abs(op[k]), 1e-3) for k in op if np.isscalar(op[k]))
+            gdiff = max(float((g2[k] - gp[k]).abs().max()) / top for k in gp)
+            assert same < 1e-4 and gdiff < 1e-4, (mode, same, gdiff)
+            out[mode] = dict(info, against_plain_fp8=same)
+        out["plain"] = res["plain"][2]
+        return out
+    finally:
+        FL.fp8_linear = real
+
+
+def test_fp8_capability():
+    """--fp8-lm 1 refuses cleanly: on the CPU (without the laptop tests' OPI_TEST_FP8_CPU), on an A100 (8.0), when a
+    test float8 product fails, and on an LM whose sizes are not multiples of 16; it is accepted on an H100 (9.0) and an
+    L40S (8.9). Without --pack it is an argument error."""
+    import fast_lm as FL
+    import train as T
+    cuda = torch.cuda
+    saved = (os.environ.pop("OPI_TEST_FP8_CPU", None), cuda.is_available, cuda.get_device_capability, cuda.get_device_name, FL.fp8_probe)
+    out = {}
+    try:
+        out["cpu"] = FL.fp8_refusal("cpu")
+        assert out["cpu"] and "compute capability 8.9" in out["cpu"], out
+        cuda.is_available = lambda: True
+        for name, cc in (("NVIDIA A100-SXM4-80GB", (8, 0)), ("NVIDIA L40S", (8, 9)), ("NVIDIA H100 80GB HBM3", (9, 0))):
+            cuda.get_device_capability, cuda.get_device_name = (lambda *_, c=cc: c), (lambda *_, n=name: n)
+            FL.fp8_probe = lambda dev: None
+            out[name] = FL.fp8_refusal("cuda")
+        assert "compute capability 8.0" in out["NVIDIA A100-SXM4-80GB"] and out["NVIDIA L40S"] is None and out["NVIDIA H100 80GB HBM3"] is None, out
+        def broken(dev):
+            raise RuntimeError("CUBLAS_STATUS_NOT_SUPPORTED")
+        FL.fp8_probe = broken
+        out["probe"] = FL.fp8_refusal("cuda")
+        assert "test float8 product failed" in out["probe"] and "CUBLAS_STATUS_NOT_SUPPORTED" in out["probe"], out
+    finally:
+        if saved[0] is not None:
+            os.environ["OPI_TEST_FP8_CPU"] = saved[0]
+        cuda.is_available, cuda.get_device_capability, cuda.get_device_name, FL.fp8_probe = saved[1:]
+    m = build(S_ALL)
+    assert FL.fp8_shapes_refusal(m.lm.hf) is None
+    m.lm.hf.model.layers[1].mlp.up_proj.weight = torch.nn.Parameter(torch.zeros(120, 64))
+    assert "layer 1's up_proj is (120, 64)" in FL.fp8_shapes_refusal(m.lm.hf)
+    p = subprocess.run([sys.executable, str(HERE / "train.py"), "--stage", "2b", "--fp8-lm", "1", "--pack", "0", "--smoke"],
+                       cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert p.returncode == 2 and "--fp8-lm 1 needs --pack 1" in p.stderr, p.stderr[-1500:]
+    assert T.parse_args(["--stage", "2b", "--recipe", "v2"]).fp8_lm == 0
+    return {k: v for k, v in out.items()}
+
+
+def test_fp8_lm_run():
+    """train.py --smoke --recipe v2 --fp8-lm 1 (on the CPU here, through OPI_TEST_FP8_CPU=1): refused without that
+    variable, with a clear reason; trains and logs FP8 at the start; its checkpoint holds the same keys, dtypes and shapes
+    as a run without FP8 (no float8 tensor anywhere: model, EMAs, optimiser); a stop and a resume with --fp8-lm 0 runs on
+    from it; its final.pt loads and acts in sim_server.py (raw and --ema), and the weights it loads are the file's."""
+    import fast_lm as FL
+    page = OUT / "run-page"
+    ids = ("fp8check-off", "fp8check-on", "fp8check-switch")
+    for r in ids + ("fp8check-refused",):
+        shutil.rmtree(OUT / r, ignore_errors=True)
+        shutil.rmtree(page / "runs" / r, ignore_errors=True)
+    base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "4", "--val-every", "2", "--text-ratio", "0.5"]
+    p = subprocess.run([sys.executable, str(HERE / "train.py"), *base, "--run-id", "fp8check-refused", "--fp8-lm", "1"],
+                       cwd=V.REPO, env={k: v for k, v in ENV.items() if k != "OPI_TEST_FP8_CPU"}, capture_output=True, text=True)
+    assert p.returncode == 1 and "--fp8-lm 1: FP8 needs an NVIDIA GPU of compute capability 8.9" in p.stderr, p.stderr[-1500:]
+    run(base + ["--run-id", ids[0]])
+    out = run(base + ["--run-id", ids[1], "--fp8-lm", "1"], OPI_TEST_FP8_CPU="1")
+    assert "FP8: the LM's q, k, v, o, gate, up and down products in float8" in out, out[-2000:]
+    run(base + ["--run-id", ids[2], "--fp8-lm", "1", "--stop-at", "2"], OPI_TEST_FP8_CPU="1")
+    out2 = run(base + ["--run-id", ids[2], "--fp8-lm", "0"])
+    assert "resumed from step 2" in out2 and "FP8:" not in out2
+    off, on, sw = (metrics(page, r) for r in ids)
+    assert set(off) == set(on) == set(sw) and max(off) == 4
+    worst = max(abs(on[s_]["loss"][k] - off[s_]["loss"][k]) / max(abs(off[s_]["loss"][k]), 1e-3)
+                for s_ in off if "loss" in off[s_] for k in off[s_]["loss"])
+    assert worst < 0.05, (worst, off, on)
+    assert sw[1]["loss"] == on[1]["loss"] and sw[2]["loss"] == on[2]["loss"]       # the same FP8 steps before the stop
+
+    def leaves(x, at=""):
+        if isinstance(x, torch.Tensor):
+            yield at, x
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                yield from leaves(v, f"{at}/{k}")
+        elif isinstance(x, (list, tuple)):
+            for i, v in enumerate(x):
+                yield from leaves(v, f"{at}/{i}")
+    f8 = {torch.float8_e4m3fn, torch.float8_e5m2, torch.float8_e4m3fnuz, torch.float8_e5m2fnuz}
+    shapes = {}
+    for r in ids:
+        for name in ("final.pt", "ckpt/latest.pt"):
+            ck = torch.load(OUT / r / name, map_location="cpu", weights_only=False)
+            t = dict(leaves({k: ck[k] for k in ck if k != "args"}))
+            assert not any(v.dtype in f8 for v in t.values()), (r, name)
+            shapes[(r, name)] = {k: (v.dtype, tuple(v.shape)) for k, v in t.items() if not k.startswith(("/gen", "/vgen", "/torch_rng"))}
+    for name in ("final.pt", "ckpt/latest.pt"):
+        assert shapes[(ids[0], name)] == shapes[(ids[1], name)] == shapes[(ids[2], name)], name
+    ck = torch.load(OUT / ids[1] / "final.pt", map_location="cpu", weights_only=False)
+    assert ck["args"]["fp8_lm"] == 1
+    assert not FL.FP8["on"]
+    from loader import BridgeFrames
+    x, raw = source().get(40), BridgeFrames("train", root=DATA, normalise=False)[40]
+    nz = np.random.default_rng(0).standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+    chunks = {}
+    for ema in (False, True):
+        pol = _policy(OUT / ids[1] / "final.pt", ema=ema)
+        sd, want = pol.vla.state_dict(), ck["ema" if ema else "model"]
+        assert all(torch.equal(sd[k], want[k].to(sd[k].dtype)) for k in want if k in sd)
+        act = lambda: pol.act_v2(x["image"], raw["state"], x["instruction"], nz, x["past_images"], x["past_valid"])["chunk_norm"]
+        chunks[ema] = act()
+        FL.turn_on_fp8(True)          # serving has no gradients: the switch, even if on, changes nothing
+        try:
+            assert np.array_equal(act(), chunks[ema])
+        finally:
+            FL.turn_on_fp8(False)
+        assert np.isfinite(chunks[ema]).all()
+    return dict(worst_fp8_against_off=worst, step4_off=off[4]["loss"], step4_on=on[4]["loss"])
+
+
 def test_compiled_vision():
     """SigLIP's layer as one compiled function (fast_lm.vision_layer): the features and every gradient are transformers'
     own up to rounding, with and without recomputation, for several numbers of pictures, in float32 and bf16 autocast;
@@ -5971,6 +6209,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_fast_r
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
          test_video_motion_weight, test_reason_split,
+         test_fp8_linear, test_fp8_lm_step, test_fp8_capability, test_fp8_lm_run,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
 
