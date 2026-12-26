@@ -121,14 +121,14 @@ def joint_norm(f, i: int):
 
 
 def own_scale(f, min_rows=500) -> int:
-    """Give each held-out set the symmetric scale of its own recordings (a person who calibrated on their own data) in place
+    """Give each held-out set the scale of its own recordings (symmetric, or p01 ... p99 with OPI_V2_SO100_SCALE=range) (a person who calibrated on their own data) in place
     of the pooled one the run falls back to for sets it never trained on. Returns the sets changed."""
     rel, done = F.relative_stats(f.dir, f.chunk_len, f.horizon, min_rows), {}
     for e, k in f.stats_key.items():
         n = f.norm_of[e]
         if k in rel and k not in (f.rel_scale or {}) and id(n) not in done:
             m = np.maximum(np.abs(rel[k][0]), np.abs(rel[k][1]))
-            n.set_relative(-m, m)
+            n.set_relative(*(rel[k] if f.opts.so100_scale == "range" else (-m, m)))       # both in the set's own units, not turned
             done[id(n)] = 1
     return len(done)
 
