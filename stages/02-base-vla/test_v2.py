@@ -6108,9 +6108,10 @@ def test_c1_flags():
     _refused(lambda: T.parse_args(["--stage", "2b", "--lm-checkpoint-skip", "-1"]), "lm-checkpoint-skip")
     n = T.auto_lm_skip
     table = {(179, 0, 0): 36, (179, 1, 0): 36, (140, 1, 0): 36, (140, 0, 1): 32, (140, 0, 0): 28, (79, 0, 0): 4, (79, 0, 1): 4,
-             (79, 1, 0): 10, (47, 1, 1): 0, (0, 1, 1): 0}
+             (79, 1, 0): 4, (47, 1, 1): 0, (0, 1, 1): 0}
     assert all(n(gib, 36, bool(two), bool(sort)) == want for (gib, two, sort), want in table.items())
-    assert n(79, 36, keep_expert=True) == 0 and n(79, 36, True, keep_expert=True) == 10 and n(140, 36, keep_expert=True) == 22
+    assert n(79, 36, keep_expert=True) == 0 and n(79, 36, True, keep_expert=True) == 4 and n(140, 36, keep_expert=True) == 22
+    assert n(140, 36, encoder_gib=12.8) == 4 and n(79, 36, encoder_gib=3.2) == 4 and n(79, 36, encoder_gib=12.8) == 0
     assert n(179, 28) == 28 and n(140, 28, sort_buckets=True) == 28 and n(179, 36, True, rows=64) == 0
     alone = types.SimpleNamespace(on=False, local_rank=0, max=lambda xs: xs)
     a = T.parse_args(v2 + ["--lm-checkpoint-skip", "auto", "--micro-batch", "32"])
@@ -6121,6 +6122,11 @@ def test_c1_flags():
     with card(139.8):
         assert T.lm_skip(a, "cuda", 36, alone) == 28 and T.lm_skip(a, "cuda", 36, two_cards) == 4
         assert T.lm_skip(argparse.Namespace(**dict(vars(a), tiny=True)), "cuda", 3, alone) == 0
+        sorted_ = argparse.Namespace(**dict(vars(a), sort_buckets=1))        # 1.5 x 32 = 48 rows on one GPU: nothing kept
+        assert T.lm_skip(sorted_, "cuda", 36, alone) == 0
+        assert T.lm_skip(argparse.Namespace(**dict(vars(sorted_), micro_batch=16, text_micro_batch=16)), "cuda", 36, alone) == 32
+        ahead = argparse.Namespace(**dict(vars(a), wan_prefetch=1, video_encode_chunk=32))   # the encoder's 12.8 GB come first
+        assert T.lm_skip(ahead, "cuda", 36, alone) == 4
     return dict(table={str(k): v for k, v in table.items()})
 
 

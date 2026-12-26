@@ -857,16 +857,20 @@ def latent_stats(cache, n, seed):
 video_settings = V.video_settings      # the VideoParts settings of vla.build, or None for a plain run
 
 
-def auto_lm_skip(gib, layers, two_backward=False, sort_buckets=False, keep_expert=False, rows=32):
+def auto_lm_skip(gib, layers, two_backward=False, sort_buckets=False, keep_expert=False, rows=32, encoder_gib=0.0):
     """--lm-checkpoint-skip auto: how many LM layers may keep their activations on a card of `gib` GiB. From the memory of the
     launch's step: the 4B, 32 rows a GPU with two wrist views, on the heaviest batch 55.5 GiB with everything recomputed, 2.7 a
     layer that is kept and 17 for the action expert (V2.md, sections 5e and 6e). Estimates, on the safe side; a smaller LM fits as
     well, and with more rows than 32 a GPU nothing is kept. two_backward: the LM's activations are gone before the experts'
-    come; sort_buckets: no GPU gets the heaviest rows; keep_expert: --no-expert-checkpointing."""
+    come; sort_buckets: no GPU gets the heaviest rows; keep_expert: --no-expert-checkpointing. rows: the most rows a GPU can get
+    in a step (with --sort-buckets, the cap times the micro-batch); encoder_gib: memory the step does not reuse, such as the video
+    encoder's working memory under --wan-prefetch, taken off the card first. With two backward passes on 80 GB it keeps 4, as
+    without, until a measured peak says more fit."""
+    gib = gib - encoder_gib
     if rows > 32 or gib < 75:
         n = 0
     elif gib < 130:                 # 80 GB
-        n = 10 if two_backward else 0 if keep_expert else 4
+        n = 0 if keep_expert and not two_backward else 4
     elif gib < 170:                 # 141 GB
         n = layers if two_backward else 22 if keep_expert else 32 if sort_buckets else 28
     else:                           # 180 GB and more
@@ -880,8 +884,12 @@ def lm_skip(a, device, layers, dist):
         return a.lm_checkpoint_skip
     gib = torch.cuda.get_device_properties(dist.local_rank if dist.on else 0).total_memory / 2**30 if device == "cuda" else 0.0
     gib = -dist.max([-gib])[0]
+    rows = max(a.micro_batch, a.text_micro_batch)
+    if a.sort_buckets:              # a GPU can get up to the cap times its share of rows
+        rows = math.ceil(rows * a.sort_buckets_cap)
+    enc = 0.4 * a.video_encode_chunk if a.wan_prefetch else 0.0     # the encoder's working memory, about 0.4 GB a frame (section 6e)
     n = 0 if a.tiny else auto_lm_skip(gib, layers, bool(a.two_backward), bool(a.sort_buckets), a.no_expert_checkpointing,
-                                      max(a.micro_batch, a.text_micro_batch))
+                                      rows, enc)
     print(f"--lm-checkpoint-skip auto: the last {n} of {layers} LM layers keep their activations ("
           + (f"{gib:.0f} GiB a card" if gib else "no GPU") + f", two backward passes {'on' if a.two_backward else 'off'})", flush=True)
     return n

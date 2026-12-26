@@ -105,7 +105,7 @@ Reading the advantages later saves nothing measurable on one GPU (1.6 ms).
 | `peak_gib` over 1,000 steps with `--sort-buckets 1` | under 74 GiB; the GPU with the most rows and the one with the longest take turns at the peak |
 | `data_wait_s` with `--device-prefetch 1` | lower than without |
 
-**The memory cap.** `--sort-buckets-cap` is 1.5 by default: at most 48 rows on a GPU at 32 a GPU. Before the run, force the worst case: 20 steps with `OPI_TEST_FULL_BUCKET=1`, which gives one GPU 48 of the longest rows in every step. If `peak_gib` stays under 74, no step of the run can pass it. If not, lower the cap (1.25) or `--lm-checkpoint-skip`.
+**The memory cap.** `--sort-buckets-cap` is 1.5 by default: at most 48 rows on a GPU at 32 a GPU. Before the run, force the worst case: 20 steps with `OPI_TEST_FULL_BUCKET=1`, which gives one GPU 48 of the longest rows in every step. If `peak_gib` stays under 74, the run should stay under it too, though 20 steps may miss the very longest rows, and linked pairs can push a GPU past the cap (the log then says so once). If not, lower the cap (1.25) or `--lm-checkpoint-skip`.
 
 ## 5. The flags of section 6e (26 December, not run yet)
 

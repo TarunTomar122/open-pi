@@ -696,7 +696,12 @@ class SortBuckets(RankSlice):
             c, n, r, world, end = c[:k], n[:k], r[:k], world - 1, [len(units)]
         for most in itertools.count(self.most):
             try:
-                return equal_runs(c, n, r, world, self.GRID, self.ROW, most) + end
+                runs = equal_runs(c, n, r, world, self.GRID, self.ROW, most) + end
+                if most != self.most and not getattr(self, "warned_cap", False):     # once, so the log shows the cap was passed
+                    self.warned_cap = True
+                    print(f"WARNING --sort-buckets-cap: the linked pairs did not fit under {self.most} rows a GPU; a step gave one GPU up to {most} "
+                          "(shown once)", flush=True)
+                return runs
             except ValueError:
                 if most >= sum(r):
                     raise
