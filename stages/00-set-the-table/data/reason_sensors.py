@@ -39,6 +39,7 @@ from pathlib import Path
 import numpy as np
 
 EMPTY, GAP, STEADY = 0.07, 0.05, 0.03          # jaw opening, 0 shut and 1 the widest: as good as shut; wider than the command; standing still
+SLOW = 0.01                                    # as good as the end of a closing
 THICK, WIDEST = 0.12, 0.9                      # a thing this wide cannot sit in shut jaws; jaws this wide have not shut at all
 OFF = 0.15                                     # where an arm's offset is not known, only jaws this much wider than their command (and GAP) are held
 AT, NEAR = dict(joint=12.0, eef=0.015), dict(joint=30.0, eef=0.05)       # how far the arm is from a spot: degrees of the joint that differs most, metres
@@ -84,6 +85,24 @@ def calm(o: np.ndarray) -> np.ndarray:
     """The rows in which the jaws stand still: as wide as in the row before or after."""
     d = np.abs(np.diff(o)) < STEADY
     return np.r_[False, d] | np.r_[d, False] if len(o) > 1 else np.zeros(len(o), bool)
+
+
+def closing(o: np.ndarray) -> np.ndarray:
+    """The rows in which SO-100 jaws are on their way shut, however slowly: they fell to this row, fall on after it, and by GAP or more in all. A row
+    without a move does not end it. The last part of a slow close counted as open jaws (so100_v3 21539 at frame 52, the cube between them)."""
+    out, r, n = np.zeros(len(o), bool), 0, len(o)
+    while r < n - 1:
+        if o[r + 1] >= o[r]:
+            r += 1
+            continue
+        z = r + 1                                          # the last row it fell to
+        while z + 1 < n and (o[z + 1] < o[z] or z + 2 < n and o[z + 1] == o[z] and o[z + 2] < o[z + 1]):
+            z += 1
+        if o[r] - o[z] >= GAP:
+            k = np.arange(r + 1, z)
+            out[k] = o[k] - o[z] >= SLOW
+        r = z
+    return out
 
 
 def offsets(o: np.ndarray, near: np.ndarray, told_open: np.ndarray) -> tuple[float, float, bool]:
@@ -166,6 +185,7 @@ class Jaws:
         self.near, self.on, told_open, more = cmd / wide, None, cmd >= 0.5, 0.0
         self.known = bool(o.min() >= -0.5 and o.max() <= 2)
         self.fixed = False
+        self.closing = closing(o) if self.kind == "joint" else np.zeros(len(o), bool)
         self.wide = 2 * EMPTY if self.kind == "joint" else V.OPEN_JAWS                # SO-100 arms open only as far as the task needs
         if self.kind == "joint" and self.known:
             free, shut, sure_of_it = offsets(o, self.near, told_open)
@@ -178,7 +198,8 @@ class Jaws:
         self.cs = stretches(S, self.c, np.where(shut, self.near + more, cmd), self.kind, embodiment not in ONLY_OPEN_OR_SHUT, self.on)
 
     def at(self, r: int, beside: bool = True) -> str | None:
-        return None if self.fixed or not self.known else sure(self.cs, self.c, self.near, r, self.wide, beside)
+        got = None if self.fixed or not self.known else sure(self.cs, self.c, self.near, r, self.wide, beside)
+        return None if got == "open" and self.closing[r] else got                  # still on their way shut, perhaps with something between them
 
     def now(self, r: int) -> dict | None:
         return next((c for c in self.cs if c["a"] <= r < c["z"]), None)
@@ -321,6 +342,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
     its think}}, for drop_list."""
     import pyarrow.parquet as pq
     import reason_ends as ends
+    import reason_repair as repair
     keep = ["episode_index", "frame", "image_shard", "image_offset", "image_size", "is_task", "instruction", "subtask", "think", "memory_out", "motion"]
     rows, by, steps = ends.load_clean(path, keep), collections.defaultdict(list), {} if steps is None else steps
     for r in rows:
@@ -351,6 +373,11 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         """A subtask is an order ("open the left gripper", "turn off the table lamp"): only what it says about a held thing counts."""
         return [x for x in found if col != "subtask" or x[0].startswith(("held", "empty"))][:1]
 
+    beside = path.with_name(repair.FLIPPED)              # the steps whose text a repair left as it was, but for the word about the jaws
+    flipped = json.loads(beside.read_text()) if beside.exists() else {}
+    for r in rows:
+        if r["is_task"] and r["think"] and flipped.get(str(r["episode_index"]), {}).get(str(r["frame"])) == r["think"]:
+            flag(r, "think", FLIPS, r["think"], "", 0)
     said = {e["episode"]: " ".join(e.get("instructions") or []) for e in pq.read_table(V.store(source, root) / "meta" / "episodes.parquet").to_pylist() if e["episode"] in by}
     sets = collections.defaultdict(lambda: [0, 0, 0])
     for r in rows:
@@ -427,10 +454,13 @@ CARRIED = "memory of a wrong step"
 SERIOUS = (CARRIED, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
+FLIPS = "only the jaw word repaired"
+
+
 def serious(x: dict) -> bool:
     """A flag whose step loses its reasoning: a text of a task step (its think, subtask, memory or motion) of the SERIOUS kinds, or of one YAM arm that
     holds something while its jaws are open; or words that no label may have."""
-    return x["task"] and (x["kind"] == ODD or x["kind"] in SERIOUS or x["kind"] == "held, jaws open" and ": " in x["jaws"])
+    return x["task"] and (x["kind"] in (ODD, FLIPS) or x["kind"] in SERIOUS or x["kind"] == "held, jaws open" and ": " in x["jaws"])
 
 
 def too_many(listed: dict, steps: dict) -> str | None:
@@ -450,10 +480,10 @@ def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
     """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}. steps (check's): with them, an episode whose texts go
     against the sensors on too many steps (gone_whole) is listed whole."""
     out, hit = {}, collections.defaultdict(set)
-    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in (ODD, CARRIED))):
+    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in (ODD, CARRIED, FLIPS))):
         kind = "open, jaws hold" if x["kind"] == "shut, said open" and x["jaws"].endswith("held") else x["kind"]
         out.setdefault(str(x["episode"]), {}).setdefault(str(x["frame"]), {"kind": kind, "says": x["sentence"]})
-        if x["kind"] not in (ODD, CARRIED):
+        if x["kind"] not in (ODD, CARRIED, FLIPS):
             hit[x["episode"]].add(x["frame"])
     for e, frames in hit.items():
         thinks = (steps or {}).get(e) or {}

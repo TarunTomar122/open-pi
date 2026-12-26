@@ -147,6 +147,7 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 
 def cmd_publish(a):
+    from reason_ends import MISMATCHED
     base = more_root(a.root)
     for s in a.sources.split(","):                      # before anything is written
         if (base / "derived" / "reason-v2" / s / "label-off" / "replies.jsonl").exists():
@@ -178,6 +179,11 @@ def cmd_publish(a):
         finally:
             new.unlink(missing_ok=True)
         atomic_write_json(dst / "quality-more.json", q)
+        V.write_flips(dst, replies.values())
+        if gone := V.write_mismatched(base, s, run, V.read_jsonl(run / "attempts.jsonl")):          # the loader leaves these episodes out whole
+            old = json.loads((dst / MISMATCHED).read_text()) if (dst / MISMATCHED).exists() else {}
+            atomic_write_json(dst / MISMATCHED, {**old, **gone})
+            print(f"{s}: {len(gone):,} episodes whose instruction is another task's, listed for the loader", flush=True)
         print(f"{s}: motion texts against the hints of 26 December: {dict(count)}", flush=True)
         print(f"{s}: {q['valid']:,} new chains valid of {q['chains_tried']:,} ({q['fail_rate']:.1%} failed), {q['rows']:,} new keyframes; "
               f"{len(t):,} keyframes of {len(set(t['episode_index'].to_pylist())):,} chains -> {now}", flush=True)

@@ -89,9 +89,11 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reason_cloth as cloth  # noqa: E402
+import reason_look as lk  # noqa: E402
 import reason_ends as ends  # noqa: E402
 import reason_format as rf  # noqa: E402
 import reason_motion as rm  # noqa: E402
+import reason_repair as rr  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
 from yam_fk import gripper_pose, rpy_matrix, turned  # noqa: E402
 
@@ -192,20 +194,21 @@ SIDES = ("left", "right")
 # from the sensors' whole-episode reading (reason_sensors.Jaws), not from the command alone. timeline: when the jaws closed and opened, in the
 # header. lift_note: a line after the jaws closed, until the arm has risen. wrist: the wrist view at task keyframes, where there is one. between: the
 # main view halfway to the next keyframe. cycles: match the closings of the timeline to the objects, and no filler steps before the last one. arm_obs: the reply first says what each arm does at every task keyframe.
-# cloth: in a cloth task each task step first gives the cloth's state and whether its goal is visible (reason_cloth.py).
+# push: a line where shut jaws hold nothing, so they can only push. look: a short question before the labels (reason_look.py).
 ASKS = {
-    "so100": dict(grip=True, wrist=True),
+    "so100": dict(grip=True, wrist=True, push=True, look="end"),
     "franka_droid": dict(temperature=0.25, timeline=True, lift_note=True),
     "google_fractal": dict(temperature=0.25, timeline=True, lift_note=True),
-    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True, cloth=True),
+    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True),
 }
+SOURCE_ASKS = {"yam_molmoact": dict(look="alike")}           # its scenes have several plates, bowls or blocks
 
 
-def ask_for(embodiment: str, ask: str = "sensors") -> dict | None:
-    """The additions for a robot, {} for one that has none of its own (the push rule only); None: the plain request."""
+def ask_for(embodiment: str, ask: str = "sensors", source: str | None = None) -> dict | None:
+    """The additions for a robot and a source, {} for one that has none of its own (the push rule only); None: the plain request."""
     if ask == "plain":
         return None
-    return ASKS.get("so100" if embodiment.startswith("so10") else embodiment, {})
+    return {**ASKS.get("so100" if embodiment.startswith("so10") else embodiment, {}), **SOURCE_ASKS.get(source, {})}
 
 
 def profile_for(embodiment: str) -> dict:
@@ -773,6 +776,9 @@ TIMELINE_RULE = ("Where the request begins with a gripper timeline, the robot's 
                  "stopped them, and when they open. It is exact. Nothing is grasped, lifted or carried before the jaws have closed on it, and nothing is "
                  "released, dropped or placed before they open again: at each keyframe say only what is true by then, and nothing of a later closing or opening.")
 LIFT_RULE = "Where a keyframe says that the arm has not moved up yet, nothing is off its place there: do not say that the object is lifted, raised or carried."
+UNHELD_RULE = ("Where a keyframe has a \"jaws\" line, the sensors show that the shut jaws hold nothing there: never say that an object is held, grasped, gripped, lifted or carried. If the "
+               "object moves there, the closed gripper pushes, presses, slides or turns it: say that, and use such a verb in the plan and the subtask too. Only a tool that the first picture "
+               "already shows in the jaws is held.")
 WRIST_RULE = ("After the main picture, a task keyframe can have {two}. Use it to see what is between or under the "
               "fingers; places (left, right, near the camera) are those of the main picture.")
 BETWEEN_RULE = ("Between two keyframes there is a picture of the main camera halfway, with no id: use it to follow which object is taken, moved and let go, and "
@@ -792,21 +798,19 @@ WORDS_RULE = "Never write about the request itself: no \"hint\", \"keyframe\", \
 
 def ask_rules(ask: dict, two: bool) -> str:
     """The rules that go with a request's additions, one line each, numbered after rule 9 (two arms: rule 10)."""
-    got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note"))
+    got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note")) + [UNHELD_RULE] * bool(ask.get("push"))
     got += [WRIST_RULE.format(two="two more, \"Left wrist\" from the camera on the left arm's wrist and \"Right wrist\" from the right arm's" if two else
                               "a second picture from the camera on the wrist")] * bool(ask.get("wrist"))
-    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [cloth.RULE] * bool(ask.get("cloth_task")) + [WORDS_RULE]
+    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [WORDS_RULE]
     return "".join(f"\n{k}. {x}" for k, x in enumerate(got, 11 if two else 10))
 
 
 def reply_schema(ask: dict | None) -> dict:
-    """The reply's schema: reason_format's, with arm_obs first and each step's cloth where the request asks for them."""
+    """The reply's schema: reason_format's, with arm_obs first where the request asks for it."""
     if not (ask or {}).get("arm_obs"):
         return rf.REPLY_SCHEMA
     one = {"type": "object", "properties": {k: {"type": "string"} for k in ("id", *SIDES)}, "required": ["id", *SIDES], "additionalProperties": False}
     fields = dict(rf.REPLY_SCHEMA["properties"])
-    if ask.get("cloth_task"):
-        fields["task_steps"] = dict(fields["task_steps"], items=cloth.schema(fields["task_steps"]["items"]))
     return dict(rf.REPLY_SCHEMA, properties={"arm_obs": {"type": "array", "items": one}, **fields},
                 required=["arm_obs", *rf.REPLY_SCHEMA["required"]])
 
@@ -831,8 +835,6 @@ def system_prompt(embodiment: str, ask: dict | None = None) -> str:
         rules = rules.replace(push, push + PUSH_RULE).replace("\n\nTASK STEPS", ask_rules(ask, two).replace("{", "{{").replace("}", "}}") + "\n\nTASK STEPS", 1)
         if ask.get("arm_obs"):
             example = dict(arm_obs=[dict(id=s["id"], left="open and idle", right=x) for s, x in zip(example["task_steps"], EXAMPLE_OBS)], **example)
-        if ask.get("cloth_task"):                # the example has no cloth: it shows where the fields go
-            example["task_steps"] = [{"id": s["id"], "cloth_state": "flat", "goal_visible": s is example["task_steps"][-1], **s} for s in example["task_steps"]]
     frame = (" (for each arm on its own: forward is away from that arm's base, left is that arm's left, up is away from the table)" if two
              else " (forward is away from the robot's base, left is the robot's left, up is away from the table)"
              if p["moves"] == "eef" else " (joint names with + or - for the direction of each joint)")
@@ -973,10 +975,10 @@ def expect_for(krs, ask: dict | None = None) -> dict:
     if ask is not None:
         more.update(plain=" ".join([krs[0]["instruction"], *(krs[0].get("instructions") or [])]), obs=bool(ask.get("arm_obs")), digits=own_digits(krs))
         more["jaws"] = {r["step_id"]: r["jaws"] for r in krs if r.get("jaws")}
+        more["unheld"] = {r["step_id"]: r["unheld"] for r in krs if r.get("unheld")}
+        more["freed"] = rr.freed(krs, arm_grippers)
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
-        if ask.get("cloth") and cloth.task(krs[0]["instruction"]):
-            more["cloth"] = dict(one=cloth.one(krs[0]["instruction"]))
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
                 episodes=1, names=[], plan_range=[1, 5], ordered=True,
                 parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
@@ -1166,20 +1168,15 @@ def end_errors(reply: dict) -> list[str]:
 JAWS = "but the gripper was measured"
 
 
-def jaw_errors(reply: dict, expect: dict) -> list[str]:
+def jaw_spots(reply: dict, expect: dict) -> list[tuple[str, str, str, str]]:
     """The texts that call jaws open which the sensors are sure are shut, or say that open jaws hold something: the drop list's own reading and words
-    (reason_sensors.check), so that a repair turn can save the step. They fail no chain: cmd_label sends them back once."""
+    (reason_sensors.check), so that a repair turn can save the step: (step, field, sentence, what is wrong)."""
     if not expect.get("jaws"):
         return []
     import reason_sensors as sensors
     kinds, err = {"shut, said open": "shut", "held, jaws open": "open"}, []
-    texts = [(s.get("id"), "motion", s.get("motion")) for s in reply.get("motion_steps") or []]
-    for s in reply.get("task_steps") or []:
-        mem = s.get("memory") or {}
-        texts += [(s.get("id"), k, x) for k, x in (("think", s.get("think")), ("subtask", s.get("subtask")), ("memory event", mem.get("event")))]
-        texts += [(s.get("id"), "memory objects", f"{o.get('name')}: {o.get('state')}") for o in mem.get("objects") or [] if isinstance(o, dict)]
-    for i, col, text in texts:
-        if not isinstance(text, str) or not (jaws := expect["jaws"].get(i)):
+    for i, col, text in rr.texts(reply):
+        if not (jaws := expect["jaws"].get(i)):
             continue
         arms = arm_grippers(jaws)
         for side, now in (arms or {"": jaws}).items():
@@ -1187,8 +1184,31 @@ def jaw_errors(reply: dict, expect: dict) -> list[str]:
             for kind, x in found:
                 if kind in kinds and (col != "subtask" or kind.startswith("held")):        # "open the gripper" is an order
                     is_ = "open, with nothing in it" if kinds[kind] == "open" else "shut on something" if now == "held" else "shut"
-                    err.append(f"{i} {col}: {x[:120]!r}, {JAWS} {is_} here{f' ({side} gripper)' if side else ''}. Look at this frame again and make the text agree")
+                    err.append((i, col, x, f"{i} {col}: {x[:120]!r}, {JAWS} {is_} here{f' ({side} gripper)' if side else ''}. Look at this frame again and make the text agree"))
                     break
+    return err
+
+
+def jaw_errors(reply: dict, expect: dict) -> list[str]:
+    """What is wrong at the jaw_spots. They fail no chain: cmd_label sends them back once."""
+    return [x[-1] for x in jaw_spots(reply, expect)]
+
+
+def unheld_errors(reply: dict, expect: dict) -> list[str]:
+    """Texts that say something is held or lifted where the sensors show that shut jaws hold nothing. A tool that sits in the jaws from the start is held as
+    long as they have not moved: then the first task step says so."""
+    why, steps = expect.get("unheld") or {}, reply.get("task_steps") or []
+    if not why or not steps:
+        return []
+    import reason_sensors as sensors
+    says = lambda x: isinstance(x, str) and any((held_claims(y) and not sensors._STAYS.search(y)) or (sensors._RAISED.search(sensors._ITSELF.sub(" ", y)) and not sensors._NOT_YET.search(y))
+                                                for y in sensors.sentences(x) if not sensors._MAYBE.search(y))
+    texts = lambda s: [("think", s.get("think")), ("subtask", s.get("subtask")), ("memory event", (s.get("memory") or {}).get("event"))] + [
+        ("memory objects", f"{o.get('name')}: {o.get('state')}") for o in (s.get("memory") or {}).get("objects") or [] if isinstance(o, dict)]
+    tool, err = any(says(x) for _, x in texts(steps[0])), []
+    for i, col, x in [(s.get("id"), *t) for s in steps for t in texts(s)] + [(s.get("id"), "motion", s.get("motion")) for s in reply.get("motion_steps") or []]:
+        if i in why and says(x) and not (tool and why[i] == "start"):
+            err.append(f"{i} {col}: {str(x)[:120]!r}, but the jaws {UNHELD[why[i]]}: if the object moves here, the closed gripper pushes, presses or turns it")
     return err
 
 
@@ -1203,7 +1223,7 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
                 s[key] = to
                 fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
     more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else []) + filler_errors(reply, expect)
-    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more + cloth.errors(reply, expect) + jaw_errors(reply, expect)
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more + unheld_errors(reply, expect) + lk.alike_errors(reply, expect.get("alike") or []) + jaw_errors(reply, expect)
 
 
 def stored_check(a: dict, expect: dict) -> tuple[list[str], list[str]]:
@@ -1224,6 +1244,7 @@ def grip_line(gripper: str) -> str:
     return gripper + OPEN_NOTE if gripper == "open" else gripper
 
 
+UNHELD = dict(start="have been shut since the episode began, so they have picked nothing up", nothing="are shut with nothing between them")
 NOT_LIFTED = "it has not moved up yet since the jaws closed"
 
 
@@ -1260,8 +1281,8 @@ def wrist_views(wrist: dict, r: dict, two: bool) -> list[tuple[str, dict]]:
     return out
 
 
-def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | None = None):
-    """wrist: the Frames of the wrist folders, by name. The request of a chain. Rows that went through reason_ask.add carry what the sensors and the wrist cameras add; the others make the plain one."""
+def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | None = None, seen: str | None = None):
+    """wrist: the Frames of the wrist folders, by name. seen: a line for the header (reason_look). The request of a chain. Rows that went through reason_ask.add carry what the sensors and the wrist cameras add; the others make the plain one."""
     krs = sorted(krs, key=lambda r: r["frame"])
     r0 = krs[0]
     rate, L = r0["rate"], r0["length"]
@@ -1275,6 +1296,8 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
         head.append("Digits: these words of the instruction may be written as they are, a number only together with its word: " + ", ".join(f"\"{w}\"" for w in own) + "; no other digits.")
     if r0.get("timeline"):
         head.append(f"Gripper timeline (sensors): {r0['timeline']}")
+    if seen:
+        head.append(seen)
     head.append("Known objects: none from the hints; name the task-relevant objects you see.")
     content = [{"type": "text", "text": "\n".join(head)}]
     for r in krs:
@@ -1284,6 +1307,7 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
         text = (f"{r['step_id']} | frame {r['frame']}, {r['frame'] / rate:.1f} s | {kind}\n"
                 f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}"
                 + (f"\n- arm: {NOT_LIFTED}" if r.get("not_lifted") else "")
+                + (f"\n- jaws: they {UNHELD[r['unheld']]}" if r.get("unheld") else "")
                 + (f"\n- annotated step: {r['note']}" if r.get("note") and not HIDE_NOTES else ""))
         content.append({"type": "text", "text": text})
         content.append(picture(frames, r["shard"], r["image_offset"], r["image_size"]))
@@ -1386,7 +1410,7 @@ def write_replies(d: Path, attempts: list[dict]) -> dict:
         for cid in sorted(best):
             a = best[cid]
             f.write(json.dumps(dict(chain_id=cid, round=a["try"], raw=a["raw"], reply=a["reply"], errors=a["errors"],
-                                    fixes=a.get("fixes", []), model=a.get("model") or MODEL, mode="off", hints=HINTS, **({"ask": a["ask"]} if a.get("ask") else {}))) + "\n")
+                                    fixes=a.get("fixes", []), model=a.get("model") or MODEL, mode="off", hints=HINTS, **{k: a[k] for k in ("ask", "left_out") if a.get(k)})) + "\n")
     os.replace(d / "replies.jsonl.tmp", d / "replies.jsonl")
     return best
 
@@ -1425,7 +1449,9 @@ class SourceRun:
         if max_chains:
             self.chains = self.chains[:max_chains]
         self.embodiment = kf[0]["embodiment"]
-        self.ask, self.asked = ask_for(self.embodiment, ask), None
+        self.ask, self.asked = ask_for(self.embodiment, ask, source), None
+        if (self.ask or {}).get("look") == "end":
+            self.chains = [c for c in self.chains if not lk.unread(self.by_chain[c][0]["instruction"])]
         self.temperature = (self.ask or {}).get("temperature", 0.7)
         if self.ask is not None:
             import reason_ask
@@ -1434,13 +1460,19 @@ class SourceRun:
             if share := reason_ask.wrist_share(source, {c: self.by_chain[c] for c in self.chains}, self.ask):
                 print(share, flush=True)
         self.system = system_prompt(self.embodiment, self.ask)
-        self.cloth_system = system_prompt(self.embodiment, dict(self.ask, cloth_task=True)) if (self.ask or {}).get("cloth") else self.system
         self.frames, self.wrist = Frames(store(source, root) / "frames"), {k: Frames(store(source, root) / k) for k in ("wrist", "wrist_left", "wrist_right")}
         self.attempts = read_jsonl(self.dir / "attempts.jsonl")
-        if other := {a.get("ask") for a in self.attempts if a["type"] == "reply"} - {self.asked}:
+        if other := {a.get("ask") for a in self.attempts if a["type"] in ("reply", "look")} - {self.asked}:
             raise SystemExit(f"{self.dir} has replies to requests by the rule {', '.join(str(x or 'plain') for x in other)}, not {self.asked or 'plain'}: take a new run name")
         self.expects = {c: expect_for(self.by_chain[c], self.ask) for c in self.chains}
         atomic_write_json(self.dir / "expect.json", self.expects)
+        self.looks = collections.defaultdict(list)
+        for a in self.attempts:
+            if a["type"] == "look":
+                self.looks[a["chain_id"]].append(a)
+                if a["step"] == "alike" and a["reply"] and a["chain_id"] in self.expects:
+                    self.expects[a["chain_id"]]["alike"] = a["reply"]["kinds"]
+        self.mismatched = lk.mismatched(self.attempts) & set(self.expects)         # settled: no labels, and build lists them
         for a in self.attempts:                 # check stored replies again under the current rules
             if a["type"] == "reply" and a.get("reply") and a["chain_id"] in self.expects:
                 fixes, errs = stored_check(a, self.expects[a["chain_id"]])
@@ -1449,21 +1481,17 @@ class SourceRun:
                     errs = [f"finish reason {a.get('finish_reason')}"] + errs
                 a["errors"] = errs
         best = best_replies(self.attempts)
-        self.done = {c for c, a in best.items() if not a["errors"]}
+        self.done = {c for c, a in best.items() if not a["errors"] and c in self.expects} | self.mismatched
         self.tried = collections.Counter(a["chain_id"] for a in self.attempts if a["type"] == "reply")
         if retry_failed:                      # a fresh first reply and its repairs for every failed chain
             for c in [c for c in self.tried if c not in self.done]:
                 self.tried[c] = 0
         self.failed = {c for c in self.tried if c not in self.done and c in self.expects
                        and self.tried[c] >= tries_for(self.expects[c], best[c]["errors"])}
-        self.cloth_failed = {c for c in self.failed if cloth.only(best[c]["errors"])}       # no sign that the job goes wrong: cmd_label does not stop for them
         self.tok_in = sum(usage_of(a)[0] for a in self.attempts)
         self.tok_out = sum(usage_of(a)[1] for a in self.attempts)
         self.f = open(self.dir / "attempts.jsonl", "a")
         self.job_done = 0
-
-    def system_for(self, cid: str) -> str:
-        return self.cloth_system if self.expects[cid].get("cloth") else self.system
 
     def todo(self):
         return [c for c in self.chains if c not in self.done and c not in self.failed]
@@ -1475,7 +1503,7 @@ class SourceRun:
         left = len(self.chains) - tried
         st = dict(updated=time.strftime("%Y-%m-%d %H:%M:%S"), source=self.source, model=MODEL, mode="off", hints=HINTS,
                   chains_total=len(self.chains), chains_done=len(self.done), chains_failed=len(self.failed),
-                  chains_left=left, fail_rate=round(len(self.failed) / max(1, tried), 4),
+                  chains_mismatched=len(self.mismatched), chains_left=left, fail_rate=round(len(self.failed) / max(1, tried), 4),
                   tokens_in=self.tok_in, tokens_out=self.tok_out,
                   tokens_in_per_chain=round(self.tok_in / max(1, tried)), tokens_out_per_chain=round(self.tok_out / max(1, tried)),
                   workers=workers, job_chains_done=self.job_done, job_hours=round(hours, 2),
@@ -1532,12 +1560,12 @@ def cmd_label(args):
             run.tok_in += a
             run.tok_out += b
 
-    def one(run, cid, messages, tr):
+    def one(run, cid, messages, tr, temperature=None):
         delay, spent = 10.0, 0.0
         while spent < TRIES:
             if state["stop"]:
                 return None
-            status, res, secs = ep.chat(body_for(messages, run.temperature))
+            status, res, secs = ep.chat(body_for(messages, run.temperature if temperature is None else temperature))
             if status == 200:
                 return res, secs
             log(run, {"chain_id": cid, "try": tr, "type": "http_error", "status": status, "error": res,
@@ -1563,11 +1591,32 @@ def cmd_label(args):
             delay = min(delay * 2, 120 if status == 429 else 300)
         return None
 
+    def look(run: SourceRun, cid: str) -> dict | None:
+        """The answer to the short question that comes first (reason_look.py), {} where the source has none; None: no reply."""
+        if not (which := (run.ask or {}).get("look")):
+            return {}
+        used = {}
+
+        def send(messages, temperature):
+            got = one(run, cid, messages, -1, temperature)
+            used.update(dict(usage=got[0].get("usage") or {}, seconds=round(got[1], 1)) if got else {})
+            return None if got is None else got[0]["choices"][0]["message"].get("content") or ""
+        return lk.ask(sys.modules[__name__], which, sorted(run.by_chain[cid], key=lambda r: r["frame"]), run.frames, run.wrist, run.looks[cid], send,
+                      lambda rec: log(run, {"chain_id": cid, "type": "look", **rec, **used}))
+
     def label(run: SourceRun, cid: str):
-        messages = build_messages(cid, run.by_chain[cid], run.frames, run.system_for(cid), run.wrist)
         expect = run.expects[cid]
+        if (seen := look(run, cid)) is None:
+            return None
+        if seen.get("verdict") == "other":
+            run.mismatched.add(cid)
+            return True
+        if seen.get("kinds"):
+            expect["alike"] = seen["kinds"]
+        messages = build_messages(cid, run.by_chain[cid], run.frames, run.system, run.wrist, lk.alike_line(expect.get("alike") or []))
         base, tr, tries = messages, run.tried[cid], LONG_TRIES
-        kept = told = False             # a reply is accepted already; the jaws' readings were sent back
+        kept = told = twice = False     # a reply is accepted already; the jaws' readings were sent back; so were the texts where only that word changed
+        before, spots = None, []        # the reply before, and its sentences that went back for the jaws
         while tr < tries:
             got = one(run, cid, messages, tr)
             if got is None:
@@ -1575,10 +1624,13 @@ def cmd_label(args):
             res, secs = got
             ch = res["choices"][0]
             text = ch["message"].get("content") or ""
-            reply, errors, fixes = None, [], []
+            reply, errors, fixes, same, wrong = None, [], [], [], []
             try:
                 reply = parse_reply(text)
+                back = rr.keep_ends(reply, before, expect.get("freed") or ())
                 fixes, errors = check(reply, expect)
+                wrong = [x[:3] for x in jaw_spots(reply, expect)]
+                fixes, same = back + fixes, rr.flips(reply, spots, wrong)
             except (ValueError, json.JSONDecodeError, AttributeError, TypeError) as e:
                 errors = [f"not valid JSON: {type(e).__name__}: {str(e)[:120]}"]
             if ch.get("finish_reason") not in ("stop", None):
@@ -1590,15 +1642,20 @@ def cmd_label(args):
                 # stays the chain's if the next one is wrong
                 again = errors if not told and not kept and any(JAWS in e for e in errors) else []
                 fixes, errors = fixes + errors, []
+            if same and not twice and not errors:
+                again = again + rr.flip_errors(same)
             log(run, {"chain_id": cid, "try": tr, "type": "reply", "seconds": round(secs, 1),
                       "usage": res.get("usage") or {}, "finish_reason": ch.get("finish_reason"), "raw": text,
-                      "reply": reply, "errors": errors, "fixes": fixes,
+                      "reply": reply, "errors": errors, "fixes": fixes, "left_out": rr.left_out(same, expect["task_ids"], expect["motion_ids"]),
                       "keyframes": len(expect["motion_ids"]), "task_steps": len(expect["task_ids"])})
-            if kept or not errors and not again:
+            if not again and (kept or not errors):
                 return True
             if again:
                 kept, tries = True, tr + 2
-            errors = errors or again
+            errors = errors + rr.flip_errors(same) if errors else again
+            twice = twice or bool(same)
+            if reply is not None:
+                before, spots = reply, same + wrong
             told = told or any(JAWS in e for e in errors[:40])
             if tr < tries - 1:                # the repair turn answers the latest reply only
                 messages = base + [{"role": "assistant", "content": text},
@@ -1606,8 +1663,6 @@ def cmd_label(args):
                                         + "\n".join(f"- {e}" for e in errors[:40])
                                         + "\nWrite the whole JSON reply again with every problem fixed."}]
             tr += 1
-        if cloth.only(errors):
-            run.cloth_failed.add(cid)
         return False
 
     # Interleave the sources in proportion, so that all of them end together.
@@ -1649,13 +1704,12 @@ def cmd_label(args):
                     state["in_a_row"], state["pauses"], state["failing"] = 0, 0, None
                 elif ok is False:
                     run.failed.add(cid)
-                    state["in_a_row"] += cid not in run.cloth_failed
+                    state["in_a_row"] += 1
                 else:
                     no_reply[cid] += 1
                     state["in_a_row"] += 1
                 done_n = sum(len(r.done) for r in runs.values())
                 fail_n = sum(len(r.failed) for r in runs.values())
-                fail_n -= sum(len(r.cloth_failed) for r in runs.values())
                 if done_n + fail_n >= 60 and fail_n > (done_n + fail_n) / 3:
                     state["stop"] = state["stop"] or f"{fail_n} of {done_n + fail_n} chains failed"
                 pause = state["in_a_row"] >= 8 and not state["stop"]
@@ -1824,13 +1878,41 @@ def quality(rows, replies, attempts) -> dict:
     return out
 
 
+def write_flips(d: Path, replies) -> int:
+    """The steps that the replies name in left_out, for the drop list, into the file beside a label table."""
+    out = {}
+    for x in replies:
+        for s in ((x.get("reply") or {}).get("task_steps") or []) if x.get("left_out") and not x["errors"] else []:
+            if s["id"] in x["left_out"]:
+                out.setdefault(x["chain_id"].rsplit("-", 1)[1], {})[str(rf.parse_id(s["id"])[1])] = rf.fill(s["think"], {})[0]
+    if out or (d / rr.FLIPPED).exists():
+        atomic_write_json(d / rr.FLIPPED, out)
+    return sum(map(len, out.values()))
+
+
+def write_mismatched(root: Path | None, source: str, d: Path, attempts: list[dict]) -> dict[str, str]:
+    """{episode: instruction} of the chains whose instruction is another task's by both looks (reason_look), into the file that the loaders read beside a label
+    table. An episode with labels is not in it."""
+    chains = lk.mismatched(attempts, source) - {c for c, a in best_replies(attempts).items() if not a["errors"]}
+    kf = pq.read_table(out_root(root) / source / "keyframes.parquet", columns=["chain_id", "episode_index", "instruction"]).to_pylist() if chains else []
+    gone = {str(e): t for e, t in sorted({(r["episode_index"], r["instruction"]) for r in kf if r["chain_id"] in chains})}
+    if gone or (d / ends.MISMATCHED).exists():
+        atomic_write_json(d / ends.MISMATCHED, gone)
+    return gone
+
+
 def cmd_build(args):
     for s in args.sources.split(","):
         d = out_root(args.root) / s / f"label-{args.run}"
         rows, replies = build_rows(args.root, s, args.run)
         if rows:
             write_parquet(pa.Table.from_pylist(rows), d / "reasoning.parquet")
-        q = quality(rows, replies, read_jsonl(d / "attempts.jsonl"))
+        attempts = read_jsonl(d / "attempts.jsonl")
+        if n := write_flips(d, replies.values()):
+            print(f"{s}: {n:,} steps where a repair changed only the word about the jaws -> {d / rr.FLIPPED}, for the drop list", flush=True)
+        if gone := write_mismatched(args.root, s, d, attempts):
+            print(f"{s}: {len(gone):,} episodes whose instruction is another task's -> {d / ends.MISMATCHED}", flush=True)
+        q = quality(rows, replies, attempts)
         atomic_write_json(d / "quality.json", q)
         print(f"{s}: {q['valid']:,} of {q['chains_tried']:,} chains valid ({q['fail_rate']:.1%} failed), "
               f"{q['rows']:,} rows -> {d / 'reasoning.parquet'}", flush=True)

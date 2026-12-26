@@ -11,6 +11,8 @@ gets). All of it comes from the packed store: the numbers of data/, and the plac
                reason_sensors.RISE since
   wrist        the wrist camera's picture at the task keyframes, where the episode has one. Two arms: from wrist_left/ and wrist_right/ (right: the
                right arm's), or from the old wrist/ with both views in one picture where a shard has no pair
+  unheld       SO-100: why shut jaws hold nothing here: they have been shut since the start (never(); so100_v1 8541 pushes a card and was told as a hold),
+               or they shut on nothing. The request says it, and check() refuses a reply that says something is held or lifted there
   mid          the main picture halfway to the next keyframe
 
 The file also holds a fingerprint of the keyframes and the store it was made from: a restart, or a build, on others is refused.
@@ -32,15 +34,15 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-8"             # one more whenever what is added can change
+RULE = "sensors-9"             # one more whenever what is added can change
 FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
-FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
+FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 NOT_SURE = "not sure"
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
-SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()),
+SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()),
                     ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
 
@@ -49,6 +51,8 @@ def jaw_hint(V, j: R.Jaws, cmd: np.ndarray, r: int) -> str:
     o, told_open = j.o, cmd[r] >= 0.5
     if j.fixed or not j.known:
         return V.PARTLY if told_open else "closed"
+    if j.closing[r] and j.at(r) is None and j.at(r, beside=False) is None:
+        return V.SHUTTING
     words = {"held": "closed" + V.PART_WAY, "open": "open", "empty": "closed", "shut": "closed"}
     if (got := j.at(r)) is not None:
         return words[got]
@@ -64,6 +68,19 @@ def jaw_hint(V, j: R.Jaws, cmd: np.ndarray, r: int) -> str:
     if min(ahead, back) <= -R.GAP and max(ahead, back) < R.GAP:
         return V.SHUTTING
     return V.PARTLY if told_open else "closed"
+
+
+START, NOTHING = "start", "nothing"
+
+
+def unheld(j: R.Jaws, cmd: np.ndarray, r: int) -> str | None:
+    """Why the shut jaws of a SO-100 row hold nothing: START, they have not moved since the episode began, so they have picked nothing up (a tool may sit in
+    them from the start); NOTHING, they shut on nothing; None: they may hold something, or are open."""
+    if not j.known or j.fixed:
+        return None
+    if cmd[0] < 0.5 and j.o[0] < R.EMPTY and np.ptp(j.o[:r + 1]) < R.GAP:
+        return START
+    return NOTHING if j.at(r) == "empty" else None
 
 
 def _before(ids, r: int) -> str:
@@ -187,6 +204,8 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                                        jaws=" | ".join(f"{side}: {arm.at(r['frame']) or NOT_SURE}" for side, arm in arms.items()) if two else j.at(r["frame"]))
                 if ask.get("grip") and not two:
                     x["gripper"] = jaw_hint(V, j, cmd, f)
+                if ask.get("push") and not two:
+                    x["unheld"] = unheld(j, cmd, f)
                 if ask.get("lift_note") and not two and (c := j.now(f)) and (c["held"] or robot in R.ONLY_OPEN_OR_SHUT) and (up := R.risen(S, c, f)) is not None:
                     x["not_lifted"] = bool(up < R.RISE and (f - c["a"]) / rate <= JUST_S and not V.holds_nothing(r["gripper"]))
                 if (e, f) in seen.get("wrist", {}):

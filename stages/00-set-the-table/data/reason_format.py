@@ -122,6 +122,11 @@ STOP = set("a an the to of in on into onto from with and then it its at by for u
            "top bottom front back over under near next".split())
 
 
+# What the robot does once nothing is left to take: no step of the plan has these words. Allowed as a subtask after the last release (expect["freed"])
+END = re.compile(r"(?:(?:now|then)\s+)?(?:(?:wait|pause|stop|retreat|retract|return|withdraw|idle|rest|hold\s+(?:still|steady|position)|stay\s+(?:still|put))\b|"
+                 r"(?:move|back|pull|lift|raise|get|go|stay|keep|swing|step)\b.*\b(?:clear|away|back|home)\b)", re.I)
+
+
 def content_words(text: str) -> set:
     return {w for w in re.findall(r"[a-z]+", (text or "").lower()) if w not in STOP and len(w) > 2}
 
@@ -239,10 +244,12 @@ def validate(reply: dict, expect: dict) -> list[str]:
         open_steps = [t for t, d in zip(plan, done) if not d] + just_done
         s_norm = norm_step(sub)
         if any(not d for d in done):
-            if s_norm == DONE_SUBTASK or not (any(content_words(sub) & content_words(t) for t in open_steps)
+            freed = sid in (expect.get("freed") or ())
+            if s_norm == DONE_SUBTASK or not (freed and END.match(s_norm) or any(content_words(sub) & content_words(t) for t in open_steps)
                                               or s_norm.split()[:1] in (["release"], ["retreat"], ["return"], ["retract"], ["withdraw"], ["stop"])
                                               or s_norm.startswith(("move away", "back away", "open the gripper"))):
-                err.append(f"{sid}: the subtask {sub!r} shares no object or verb with any open plan step")
+                err.append(f"{sid}: the subtask {sub!r} shares no object or verb with any open plan step" + (
+                    "; the last release is behind this step, so say what the gripper does now (\"move clear of the bin\", \"wait\") and never name an earlier step again" if freed else ""))
         elif s_norm != DONE_SUBTASK:
             err.append(f"{sid}: every plan step is done, so the subtask must be {DONE_SUBTASK!r}")
     if out_of_order:
