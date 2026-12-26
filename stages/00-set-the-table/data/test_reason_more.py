@@ -259,6 +259,39 @@ def test_no_contradiction():
     assert early["motion"] == "The block is near. Goal: put the block in the bowl. Move left." and early["think"] == "The block (412, 388) is held."
 
 
+def test_a_shut_gripper_does_not_let_go():
+    """A shut gripper that the motion does not open has nothing to let go of: it holds the object still, or moves clear of it."""
+    from reason_ends import act, clean_ends, shut
+    part, step = "closed, jaws stopped part-way (probably holding something)", "insert the peg in the board"
+    up = "The gripper is still. Goal: stop. Move up."
+    say = lambda think, grip="closed", motion=up, step=step: act(motion, step, ["peg", "board"], think, grip)
+    assert say("The closed gripper holds the peg seated in the board hole.") == "keep hold of the peg"                    # fmb 349
+    assert say("The {peg} is in the {board}, held in the closed {gripper}.") == say(None, part) == say("Hold position.", part) == "keep hold of the peg"
+    for x in ("Gripper closed on air.", "The peg rests in the board and the closed gripper is above it.", "The closed gripper holds still above the peg.", "The closed gripper holds position.",
+              "The gripper is closed and empty after release, stay still.", "The closed gripper no longer holds the peg.", "The gripper is closed but idle, no object held.", "Final position held.", "The board holds the peg.", None):
+        assert say(x) == "move clear of the peg", x
+    # one text that calls it empty outweighs another; an empty box is no empty gripper; it may hold something else than the step's object
+    assert say("The closed gripper is empty.", motion="The gripper still holds the peg. Goal: stop. Move up.") == "move clear of the peg"
+    assert say("The peg is held in the closed gripper. The box is empty.") == "keep hold of the peg"
+    assert act("The closed gripper holds bread. Goal: stop. Move left.", "open the oven door", ["oven door", "bread"], "The gripper is idle.", "closed") == "keep hold of the bread"
+    assert say("The gripper holds the tongs.") == "keep hold of the object" and say("The gripper still holds it.") == "keep hold of the peg"
+    assert say("The gripper is empty and clear of the peg.", part) == "move clear of the peg"
+    # it opens now, it is open, or nothing is known of it (Bridge's gripper field is a point): as before
+    for grip, motion in (("closed", "The gripper is above. Goal: stop. Move back, open gripper."), ("open", up), (None, up), ([412, 388], up)):
+        assert say("The peg is held.", grip, motion) == "let go and move clear of the peg", (grip, motion)
+    assert say(None, motion="The gripper is still. Goal: stop. Hold still.") == "hold position"
+    assert say("The peg is held up.", step="pick up the peg") == "keep hold of the peg" and say("The gripper is empty.", step="pick up the peg") == "move clear of the peg"
+    assert shut("left: closed | right: " + part) and not shut("left: closed | right: open") and not shut("closing (commanded to close)")
+    # a row says one thing in all its texts
+    rows = [dict(r, gripper="closed") for r in ended_early()]
+    for r in rows:
+        if 16 <= r["frame"] < 24:
+            r["motion"] = "The closed gripper is above the bowl. Goal: hold position. Move backward."
+    new = {r["frame"]: r for r in clean_ends(rows)}
+    assert new[16]["think"] == "The block rests in the bowl. Move clear of the block." and "Goal: move clear of the block. Move backward." in new[16]["motion"] and "Goal: move clear" in new[20]["motion"]
+    assert clean_ends(list(new.values())) == list(new.values())
+
+
 def chain_rows():
     """Bridge's shape: a chain of two episodes with one plan step each, called done early, and speaking of each other."""
     plan = lambda a, b, e: f"<memory>\n{e}\n<plan>\n[{a}] open the drawer\n[{b}] lift the red spoon onto the tray\n</plan>\ndrawer: open\n</memory>"

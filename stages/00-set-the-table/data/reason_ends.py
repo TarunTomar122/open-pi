@@ -8,8 +8,9 @@ of a successful episode may say so. On every other step (`clean_ends`, which bot
   and in the memory the next step reads;
 - the subtask is that plan step instead of "done";
 - once the task was first called done, "think", the memory's event and the motion's goal say what the arm still does: "let go and move
-  clear of the <object>" when the row's motion moves it ("keep hold of the <object>" where the step is only to pick it up), "hold
-  position" only when it is still;
+  clear of the <object>" when the row's motion moves it ("keep hold of the <object>" where the step is only to pick it up; where
+  the gripper is shut and stays shut, "keep hold of the <object>" if it still holds it, else "move clear of the <object>"), "hold position"
+  only when it is still;
 - a sentence, or part of one, that says the task, the plan or every step is done is taken out of "think" and of the memory's event,
   and so is any other "done" from the step on that first called the task done; a text with nothing left names the open step;
 - "stop" becomes "hold still": the arm may rest for a moment, and nothing says that it is over.
@@ -121,6 +122,45 @@ _PICK = re.compile(r"^\W*(?:pick|lift|grab|grasp|hold|raise|get)\b(?!.*\b(?:and|
 _OPENED = re.compile(r"\b(?:open(?:s|ed|ing)?|releas\w+|dropped|let(?:s|ting)?\s+go)\b", re.I)
 
 
+# said of a shut gripper (its name in braces or not): it has something, or it has nothing
+_IN_GRIP = re.compile(r"(?<!position )(?<!pose )(?<!state )\b(?:held|gripped|grasped|clamped|pinched)\b(?!\s+(?:still|steady|position))|\b(?:in|between|inside)\s+(?:the\s+|its\s+)?(?:(?:closed|shut|robot'?s?)\s+)*\{?(?:gripper|fingers|jaws)\b|"
+                      r"\b(?:gripper|fingers|jaws|arm)\}?\s+(?:(?:is|are|now|still|firmly|securely|remains?|stays?|closed|and)\s+)*(?:hold|grip|carr|clutch|grasp|clamp)(?:s|ing|y|ies|ying|ping|ped)?\b"
+                      r"(?!\s+(?:(?:its|the|this|a|steady|still)\s+)*(?:still|position|pose|steady|stationary|nothing|no|briefly|here|in\s+place)\b|\s*[.,;]|\s*$)|"
+                      r"\bclosed\s+(?:around|on|over|onto)\b(?!\s+(?:air|nothing|itself))", re.I)
+_NO_GRIP = re.compile(r"\b(?:empty|nothing|no\s+longer|not|never|released|releas(?:es|ing)|let\s+go|lets\s+go|dropped|clear\s+of|(?:is|stays?|remains?|now|gripper\}?)\s+clear|away\s+from|on\s+air|without|"
+                      r"no\s+contact|withdr\w+|retreat\w*|retract\w*|was|after|before|until|once)\b", re.I)
+
+
+_EMPTY = re.compile(r"\b(?:gripper|fingers|jaws)\b[^.;]*?\b(?:empty|nothing|no\s+longer|releas(?:ed|es|ing)|on\s+air)\b|\bno\s+(?:object|item|\w+)\s+(?:is\s+)?(?:held|in\s+the\s+(?:gripper|fingers|jaws))\b|"
+                    r"\b(?:empty|released?\s+by\s+the)\s+(?:closed\s+)?(?:gripper|fingers|jaws)\b", re.I)
+
+
+def shut(gripper) -> bool:
+    """The gripper field of a v2 row (words; Bridge has a point there) says that the jaws, of both arms if there are two, are closed."""
+    return isinstance(gripper, str) and all(g.startswith("closed") for g in re.sub(r"\b(?:left|right): ", "", gripper).split(" | "))
+
+
+def in_grip(gripper: str, step: str, names, *texts) -> str | None:
+    """What a shut gripper holds, or None. The row's own texts say it (one that calls the gripper empty outweighs the others), and else
+    whether the jaws stopped on something. It is the object of the step, or another of `names` if the text
+    says that one is held; "object" when it names neither."""
+    whole = [p for t in texts for p in re.split(r"(?<=[.;!?])\s+", t or "")]
+    if any(_EMPTY.search(p) for p in whole):
+        return None
+    own = thing(step, names)
+    others = [n for n in names if n and not re.search(r"\b(?:gripper|arm)\b", n)]
+    split = [(x, p) for p in whole for x in re.split(r",\s+|\s+(?:and|while|but|so)\s+", p)]
+    for part, sentence in split:
+        if _IN_GRIP.search(part) and not _NO_GRIP.search(part):
+            for p in (part, sentence):
+                if own.lower().split()[-1] in p.lower():
+                    return own
+                if other := [(m.start(), n) for n in others if (m := re.search(rf"\b{re.escape(n)}\b", p, re.I))]:
+                    return min(other)[1]
+            return own if re.search(r"\b(?:it|its|them|that)\b", sentence, re.I) else "object"
+    return own if "stopped part-way" in gripper and not any(_NO_GRIP.search(x) for x, _ in split) else None
+
+
 def moves(motion: str | None) -> bool:
     """Does a motion text move the arm? Its last part says so ("Move back, then stop."), or without one its state."""
     state, _, move = _GOAL.fullmatch(motion or "").groups()
@@ -139,10 +179,15 @@ def thing(step: str, names=()) -> str:
     return min(got)[2] if got else "object"
 
 
-def act(motion: str | None, step: str, names=(), think: str | None = None) -> str:
-    """What the arm does on a step after the task was called done and before the episode's end."""
+def act(motion: str | None, step: str, names=(), think: str | None = None, gripper=None) -> str:
+    """What the arm does on a step after the task was called done and before the episode's end. gripper: the row's gripper field; jaws that
+    are shut, and that the motion does not open, have nothing to let go of: they hold it still, or are clear of it."""
     if not moves(motion):
         return "hold position"
+    state, goal, move = _GOAL.fullmatch(motion).groups()
+    if shut(gripper) and not _OPENED.search(move or ("" if goal else state)):
+        has = in_grip(gripper, step, names, think, state)
+        return f"keep hold of the {has}" if has else f"move clear of the {thing(step, names)}"
     held = _PICK.search(step) and not _OPENED.search(f"{motion} {think or ''}")
     return f"keep hold of the {thing(step, names)}" if held else f"let go and move clear of the {thing(step, names)}"
 
@@ -267,14 +312,14 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
                     new["subtask"] = still(sub) if sub != step else sub
                     latest = new["subtask"]
                     names = _names(r.get("memory_out"))
-                    now = act(r.get("motion"), step, names, r.get("think"))
+                    now = act(r.get("motion"), step, names, r.get("think"), r.get("gripper"))
                     new["memory_out"] = clean_memory(r.get("memory_out"), max(own, 0), late, now)
                     new["think"] = clean_think(r.get("think"), latest, late, now)
                 elif r.get("latest_subtask"):
                     latest = latest if any(int(rows[t]["frame"]) < int(r["frame"]) for t in tasks) else r["latest_subtask"]
                 if r.get("latest_subtask"):
                     new["latest_subtask"] = latest
-                new["motion"] = clean_motion(r.get("motion"), late, step, act(r.get("motion"), step, names))
+                new["motion"] = clean_motion(r.get("motion"), late, step, act(r.get("motion"), step, names, r.get("think") if shut(r.get("gripper")) else None, r.get("gripper")))
             if r["is_task"]:
                 prev = (r.get("memory_out"), new.get("memory_out"))
             diff = [k for k in ("memory_in", "think", "subtask", "memory_out", "motion", "latest_subtask") if new.get(k) != r.get(k)]
