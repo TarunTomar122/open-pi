@@ -477,7 +477,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "The fixed rerun finished at step 26,042 on 25 December at about 22:25 UTC. At 2,500 steps it scored 33.3% over three test seeds with reasoning off and 32.3% with it on, so reasoning no longer costs much. Its 5,000-step tests run on the A100 now. Stage 5 started at once: the model practises in the simulator on tasks it has never seen, in rounds of about two hours until the evening of 26 December, while spare university GPUs run its practice episodes. Stage 5's first round is kept: on five simulator practice tasks it never trains on, success rose from 32% to 73% (500 tries each time); the four official test tasks stay untouched until the end of Stage 5. Stage 2b (acting only) still holds the best score, 37.2% over three test seeds.",
+    "now": "The fixed rerun finished at step 26,042 on 25 December at about 22:25 UTC. At 2,500 steps it scored 33.3% over three test seeds with reasoning off and 32.3% with it on, so reasoning no longer costs much. Its 5,000-step tests run on the A100 now. Stage 5 started at once: the model practises in the simulator on tasks it has never seen, in rounds of about two hours until the evening of 26 December, while spare university GPUs run its practice episodes. Stage 5 has kept two rounds: on five simulator practice tasks it never trains on, success rose from 32% to 73% and then 81% (500 tries each time); the four official test tasks stay untouched until the end of Stage 5. Stage 2b (acting only) still holds the best score, 37.2% over three test seeds.",
     "open": "4",
     "lanes": [
       {
@@ -940,10 +940,10 @@
       "text": "Practising in the simulator",
       "block": "5",
       "from_step": 0,
-      "step": 1,
+      "step": 2,
       "to_step": 10,
       "eta": "2026-12-26T19:30:00Z",
-      "updated": "2026-12-26T00:12:00Z"
+      "updated": "2026-12-26T01:57:00Z"
     },
     "pilot_blocks": [
       "2a",
