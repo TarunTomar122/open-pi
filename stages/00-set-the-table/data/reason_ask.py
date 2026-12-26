@@ -30,7 +30,7 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-3"             # one more whenever what is added can change
+RULE = "sensors-4"             # one more whenever what is added can change
 FILE = "asks.parquet"
 JUST_S = 2.5
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
@@ -89,7 +89,10 @@ def one_arm_line(j: R.Jaws, widths: bool, ids) -> str | None:
         wide = next((r for r in range(opens, n) if o[r] >= j.wide), n)
         text = "" if c["a"] == 0 else f"begin to close {_before(ids, go)}, "
         text += "shut " + _shut(ids, min(c["settle"], c["z"] - 1), opens)
-        text += "" if not widths else " (stopped on something, probably holding it)" if c["held"] else " (fully: empty, or on something thin)"
+        if c["settle"] >= c["z"] and o[c["a"]:c["z"]].min() >= R.EMPTY:
+            text += " (only part of the way, for a moment)"                 # opened again before they stood still
+        else:
+            text += "" if not widths else " (stopped on something, probably holding it)" if c["held"] else " (fully: empty, or on something thin)"
         if opens < n:
             again = [s for f, s in ids if f >= wide]
             text += f", begin to open {_before(ids, opens)}" + (f", open from {again[0]} on" if again else "")

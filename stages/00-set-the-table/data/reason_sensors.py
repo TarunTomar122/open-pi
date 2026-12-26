@@ -20,7 +20,7 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
   python reason_sensors.py [--root <root>] --sources so100_v1,droid [--out flags.json] [--drops]
 
 --drops writes dropped_steps.json beside each label file: the task steps with a text of a serious kind (serious()), and every step of an episode
-where the sensors contradict MANY steps or a share of MOST of them. Run v2's loader and reason_more.py export then leave their reasoning out
+with too many of them (gone_whole()). Run v2's loader and reason_more.py export then leave their reasoning out
 (reason_ends.drop_steps); the label files stay as they are, and run v1 never reads the list.
 
 Rows near a change of the jaws are left out (sure()), and so is what the sensors cannot tell: FMB's and Fractal's jaws read as open or shut
@@ -39,12 +39,13 @@ import numpy as np
 
 EMPTY, GAP, STEADY = 0.07, 0.05, 0.03          # jaw opening, 0 shut and 1 the widest: as good as shut; wider than the command; standing still
 THICK, WIDEST = 0.12, 0.9                      # a thing this wide cannot sit in shut jaws; jaws this wide have not shut at all
-OFF = 0.15                                     # no arm's free jaws stand wider than their command by more than this
+OFF = 0.15                                     # where an arm's offset is not known, only jaws this much wider than their command (and GAP) are held
 AT, NEAR = dict(joint=12.0, eef=0.015), dict(joint=30.0, eef=0.05)       # how far the arm is from a spot: degrees of the joint that differs most, metres
 LATE_S = 0.8                                   # let go this long ago is over
 RISE = 0.02                                    # metres: a gripper that rose less than this since it closed has lifted nothing
 ALARM = 0.3                                    # a list that drops more of a source's episodes than this is not written unasked
-MANY, MOST = 2, 0.25                           # an episode with this many contradicted steps, or this share of them, gives no reasoning at all
+MANY, MOST = 2, 0.25                           # an episode of up to LONG steps with this many contradicted ones, or this share of them, gives no reasoning at all
+LONG, SHARE = 20, 0.1                          # a longer one: with MANY of them that are also this share
 ONLY_OPEN_OR_SHUT = ("google_fractal", "franka_fmb")
 
 _G = r"\{?(?:gripper|fingers|jaws)\}?"
@@ -87,12 +88,13 @@ def calm(o: np.ndarray) -> np.ndarray:
 def offsets(o: np.ndarray, near: np.ndarray, told_open: np.ndarray) -> tuple[float, float, bool]:
     """How far free jaws stand wider than their command (some SO-100 arms are off by a constant): (told open, told shut, is that known).
     Learned where nothing can be held yet: from the open jaws that stand still before the first closing. Later rows do not count, since a thick
-    object held there looks the same. Too few such rows, or more than OFF: not known, and nothing is taken off. Told shut, the jaws are off by
+    object held there looks the same. Too few such rows, rows that differ by GAP, or an offset of GAP or more: not known, and nothing is taken off,
+    since an episode may start with a thing in the jaws (no arm of 1,200 episodes was off by that much). Told shut, the jaws are off by
     no more than that, nor by more than they are at their best when shut."""
     still, falls = calm(o) & calm(near), (np.maximum.accumulate(o) - o >= GAP) | (np.maximum.accumulate(near) - near >= GAP)
     first = int(np.argmax(falls)) if falls.any() else len(o)
     before = (o - near)[:first][(still & told_open)[:first]]
-    if len(before) < 2 or (free := max(0.0, float(np.percentile(before, 25)))) > OFF:
+    if len(before) < 2 or np.ptp(before) >= GAP or (free := max(0.0, float(np.percentile(before, 25)))) >= GAP:
         return 0.0, 0.0, False
     shut = (o - near)[calm(o) & ~told_open]
     return free, float(np.clip(shut.min(), 0.0, free)) if len(shut) else free, True
@@ -428,9 +430,16 @@ def too_many(listed: dict, steps: dict) -> str | None:
     return f"{whole} of {len(steps)} episodes would lose all their reasoning" if whole > ALARM * len(steps) else None
 
 
+def gone_whole(wrong: int, steps: int) -> bool:
+    """Does an episode with so many contradicted steps lose all its reasoning?"""
+    if steps > LONG:
+        return wrong >= MANY and wrong >= SHARE * steps
+    return wrong >= MANY or wrong > 0 and wrong >= MOST * steps
+
+
 def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
     """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}. steps (check's): with them, an episode whose texts go
-    against the sensors on MANY steps or on MOST of them is listed whole."""
+    against the sensors on too many steps (gone_whole) is listed whole."""
     out, hit = {}, collections.defaultdict(set)
     for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] == ODD)):
         kind = "open, jaws hold" if x["kind"] == "shut, said open" and x["jaws"].endswith("held") else x["kind"]
@@ -439,7 +448,7 @@ def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
             hit[x["episode"]].add(x["frame"])
     for e, frames in hit.items():
         thinks = (steps or {}).get(e) or {}
-        if len(frames) >= MANY or thinks and len(frames) >= MOST * len(thinks):
+        if gone_whole(len(frames), len(thinks)):
             for f, think in thinks.items():
                 out[str(e)].setdefault(str(f), {"kind": "episode with other wrong steps", "says": think})
             out[str(e)] = dict(sorted(out[str(e)].items(), key=lambda x: int(x[0])))
@@ -457,7 +466,7 @@ def main():
     ap.add_argument("--drops", action="store_true", help="write dropped_steps.json beside each label file")
     ap.add_argument("--allow-many", action="store_true", help=f"write the list even where more than {ALARM:.0%} of a source's episodes go whole")
     args = ap.parse_args()
-    found = []
+    found, refused = [], []
     for s in args.sources.split(","):
         count = collections.Counter()
         path = V.out_root(args.root) / s / f"label-{args.run}" / "reasoning.parquet"
@@ -467,13 +476,20 @@ def main():
         count["steps to drop"] = sum(map(len, listed.values()))
         count["steps to drop for themselves"] = sum(map(len, drop_list(flags).values()))
         count["episodes dropped whole"] = sum(len(fs) == len(steps[int(e)]) for e, fs in listed.items())
-        if args.drops and (why := too_many(listed, steps)) and not args.allow_many:
-            raise SystemExit(f"{s}: {why}; nothing written for it. Look at the flags (--out), or add --allow-many")
-        if args.drops:
-            V.atomic_write_json(path.with_name(ends.DROPPED), listed)
         print(json.dumps({"source": s, **dict(sorted(count.items()))}), flush=True)
+        if not args.drops:
+            continue
+        at = path.with_name(ends.DROPPED)
+        if (why := too_many(listed, steps)) and not args.allow_many:
+            if at.exists():                      # made by other rules: it must not pass for this one
+                at.replace(at.with_name(f"before-{ends.DROPPED}"))
+            refused.append(f"{s}: {why}; no list written, and an older one set aside")
+        else:
+            V.atomic_write_json(at, listed)
     if args.out:
         args.out.write_text(json.dumps(found))
+    if refused:
+        raise SystemExit("\n".join(refused) + "\nLook at the flags (--out), or add --allow-many")
 
 
 if __name__ == "__main__":

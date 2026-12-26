@@ -127,18 +127,25 @@ def content_words(text: str) -> set:
 
 
 # ---------- Validation ----------
+def digit(text: str, own=()) -> bool:
+    """Does a text hold a digit, beside the words `own`?"""
+    return any(re.search(r"\d", w) and w.lower() not in own for w in re.findall(r"\w+", text))
+
+
 def validate(reply: dict, expect: dict) -> list[str]:
     """Every problem with a parsed reply, as short sentences the model can act on (empty = valid).
     expect: {"task_ids": [...], "motion_ids": [...], "episodes": n, "names": [hint names]}, and optionally
     "grippers": the names a text may use for the grippers (default: "gripper"),
+    "digits": the words with a digit that a text may use, those of the instruction ("d4"; default: none),
     "plan_range": (lo, hi) for a plan of lo..hi steps instead of one per episode, and "ordered": True when
     the steps must be done in plan order (run v2's one-episode chains)."""
     err = []
+    own = expect.get("digits") or []
     names = [norm_name(n) for n in reply.get("objects", [])]
     grippers = set(expect.get("grippers") or ["gripper"])      # a two-arm robot: "left gripper" and "right gripper"
     known = set(names) | grippers
     for n in names:
-        if not n or over(words(n), "object_name") or re.search(r"\d", n):
+        if not n or over(words(n), "object_name") or digit(n, own):
             err.append(f"object name {n!r}: 1-{LIMITS['object_name']} words, no digits")
     if len(set(names)) != len(names):
         err.append("the objects list has a name twice")
@@ -153,7 +160,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
     elif len(plan) != expect["episodes"]:
         err.append(f"plan: need exactly one step per episode, {expect['episodes']} in all")
     for t in plan:
-        if not t.strip() or "{" in t or re.search(r"\d", t) or over(words(t), "plan_step"):
+        if not t.strip() or "{" in t or digit(t, own) or over(words(t), "plan_step"):
             err.append(f"plan step {t!r}: 1-{LIMITS['plan_step']} words, no braces, no digits")
     eps = sorted(e.get("episode") for e in reply.get("episodes", []))
     if eps != list(range(1, expect["episodes"] + 1)):
@@ -170,7 +177,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
         if not text or not text.strip():
             err.append(f"{where}: empty")
             return
-        if re.search(r"\d", _BRACE.sub("", text)):
+        if digit(_BRACE.sub("", text), own):
             err.append(f"{where}: contains a digit; never write numbers or coordinates")
         if words(text) > TWO_ARM_THINK_LOW if key == "think_low" and expect.get("grippers") else over(words(text), key):
             err.append(f"{where}: {words(text)} words, the limit is {limit}")
@@ -189,11 +196,11 @@ def validate(reply: dict, expect: dict) -> list[str]:
         sub = s.get("subtask", "")
         # A subtask copied from the plan (normalise does this) may be as long as a plan step.
         longest = "plan_step" if norm_step(sub) in [norm_step(t) for t in plan] else "subtask"
-        if "{" in sub or re.search(r"\d", sub) or not sub.strip() or over(words(sub), longest):
+        if "{" in sub or digit(sub, own) or not sub.strip() or over(words(sub), longest):
             err.append(f"{sid} subtask: 1-{LIMITS['subtask']} words, no braces, no digits")
         mem = s.get("memory", {})
         ev = mem.get("event", "")
-        if "{" in ev or re.search(r"\d", ev) or over(words(ev), "event"):
+        if "{" in ev or digit(ev, own) or over(words(ev), "event"):
             err.append(f"{sid} memory event: at most {LIMITS['event']} words, no braces, no digits")
         done = mem.get("done", [])
         if len(done) != len(plan) or not all(isinstance(d, bool) for d in done):
@@ -208,7 +215,7 @@ def validate(reply: dict, expect: dict) -> list[str]:
             if norm_name(o.get("name", "")) not in known - grippers:
                 err.append(f"{sid} memory object {o.get('name')!r} is not in the objects list")
             st = o.get("state", "")
-            if not st.strip() or "{" in st or re.search(r"\d", st) or over(words(st), "object_state"):
+            if not st.strip() or "{" in st or digit(st, own) or over(words(st), "object_state"):
                 err.append(f"{sid} memory state of {o.get('name')!r}: 1-{LIMITS['object_state']} words, no braces, no digits")
         # Done steps stay done.
         # A step finished at this or the previous task step may still get its last move (release, back away),

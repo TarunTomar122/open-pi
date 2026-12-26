@@ -152,27 +152,27 @@ def motion_bridge(write: bool = False, sure: bool = False):
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=65536, timeout=3600)
-def sensors_one(source: str, write: bool, allow_many: bool = False) -> str:
+def sensors_one(source: str, write: bool, allow_many: bool = False) -> tuple[bool, str]:
+    """(did it work, its counts and what went wrong)."""
     view()
     p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_sensors.py", "--root", ROOT, "--sources", source, *(["--drops"] if write else []), *(["--allow-many"] if allow_many else [])],
                        capture_output=True, text=True, cwd=REPO)
-    if p.returncode:
-        raise RuntimeError(p.stderr[-1500:])
     if write:
         vol.commit()
-    return p.stdout.strip().splitlines()[-1]
+    return p.returncode == 0, "\n".join(p.stdout.strip().splitlines()[-1:] + ([p.stderr.strip()[-1500:]] if p.returncode else []))
 
 
 @app.local_entrypoint()
 def sensors(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False, allow_many: bool = False):
     """The labels against the gripper's readings (reason_sensors.py): counts; with --write also dropped_steps.json beside each label file. A source that
-    would lose too many whole episodes is refused, unless --allow-many."""
-    names = sources.split(",")
-    got = list(sensors_one.starmap([(s, write, allow_many) for s in names], return_exceptions=True))
-    for s, x in zip(names, got):
-        print(x if isinstance(x, str) else f"FAILED {s}: {str(x)[:600]}", flush=True)
-    if any(not isinstance(x, str) for x in got):
-        raise SystemExit(1)
+    would lose too many whole episodes is refused, unless --allow-many; the others are still done."""
+    names, bad = sources.split(","), []
+    for s, x in zip(names, sensors_one.starmap([(s, write, allow_many) for s in names], return_exceptions=True)):
+        ok, text = x if isinstance(x, tuple) else (False, f"{type(x).__name__}: {str(x)[:600]}")
+        print(text if ok else f"FAILED {s}: {text}", flush=True)
+        bad += [] if ok else [s]
+    if bad:
+        raise SystemExit(f"FAILED: {', '.join(bad)}")
 
 
 def app_list() -> list[dict]:

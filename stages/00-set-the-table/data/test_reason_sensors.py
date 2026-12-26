@@ -78,6 +78,8 @@ def test_drop_list():
     steps = lambda n: {3: {8 * k: f"T{k}" for k in range(n)}}
     one, two = flags[:1], [flags[0], flags[4]]
     assert list(R.drop_list(one, steps(5))["3"]) == ["16"] and list(R.drop_list(one, steps(4))["3"]) == ["0", "8", "16", "24"]           # 1 of 5, 1 of 4
+    assert list(R.drop_list(two, steps(21))["3"]) == ["8", "16"] and len(R.drop_list([*two, flags[1]], steps(21))["3"]) == 21                   # long: a tenth
+    assert [R.gone_whole(*x) for x in ((1, 21), (2, 21), (3, 21), (3, 30), (3, 31), (1, 4), (1, 5), (0, 0))] == [False, False, True, True, False, True, False, False]
     whole = R.drop_list(two, steps(20))["3"]
     assert len(whole) == 20 and whole["8"]["says"] == "S8." and whole["0"] == {"kind": "episode with other wrong steps", "says": "T0"}
     odd = [x(R.ODD, "", 0, "subtask"), x(R.ODD, "", 8)]                 # words, not sensors: only their own steps
@@ -115,7 +117,7 @@ def test_a_thick_object_is_held():
     assert V.OPEN_NOTE not in V.grip_line(hint(9)) and hint(9) == V.CLOSING                 # the row before the jaws close
     for shut in (.1, 0):                                                                    # off by a tenth everywhere, or only while open
         off = so100([shut] * 4 + [.7] * 6 + [.4] * 6 + [shut] * 5, [0] * 4 + [.6] * 6 + [.3] * 6 + [0] * 5)
-        assert off[0].at(12) == off[0].at(6) == "open" and off[0].at(19) in ("shut", "empty") and hint(19, off) == "closed"
+        assert "held" not in map(off[0].at, range(21)) and hint(12, off) == hint(6, off) == V.PARTLY and hint(19, off) == "closed"
     hold = so100([.1] * 4 + [.7] * 6 + [.45] * 6 + [.7] * 4, [0] * 4 + [.6] * 6 + [0] * 6 + [.6] * 4)
     assert hold[0].at(12) == "held" and hold[0].at(2) != "held"
     pen = so100([1.0] * 9, [.97] * 9)
@@ -130,8 +132,11 @@ def test_a_hold_is_not_the_offset():
     # held from the first row on, so the offset cannot be learned: never "open", which the request calls empty
     j, cmd = so100([.42] * 10 + [.6] * 5, [.3] * 10 + [.6] * 5)
     assert "open" not in {Q.jaw_hint(V, j, cmd, r) for r in range(9)} and Q.jaw_hint(V, j, cmd, 4) == V.PARTLY and Q.jaw_hint(V, j, cmd, 13) == "open"
+    for after in ([.6] * 3, []):                                       # held for most of what comes before the first closing, or for all of it
+        j, cmd = so100([.42] * 14 + after, [.3] * 14 + after)
+        assert {Q.jaw_hint(V, j, cmd, r) for r in range(12)} == {V.PARTLY} and "open" not in map(j.at, range(14))
     o = np.array([.6] * 6 + [.35] * 6)
-    assert R.offsets(o, o - 0.1, np.ones(12, bool)) == (pytest.approx(0.1), pytest.approx(0.1), True) and not R.offsets(o, o - 0.2, np.ones(12, bool))[2]
+    assert R.offsets(o, o - 0.03, np.ones(12, bool)) == (pytest.approx(0.03), pytest.approx(0.03), True) and not R.offsets(o, o - 0.1, np.ones(12, bool))[2]
 
 
 def test_upside_down():
@@ -196,3 +201,22 @@ def test_gripper_list(tmp_path, monkeypatch, listed):
     if listed:
         monkeypatch.setattr(sources, "GRIPPER_LOW_OPEN_OWNERS", ("psg777",))
     assert np.ptp(want) > 0.5 and np.allclose(jaws(), 1 - want if listed else want, atol=1e-6)
+
+
+def test_a_refused_list(tmp_path, monkeypatch, capsys):
+    """The counts and the flags come first; the other sources get their list; a list by older rules does not stay in place."""
+    import sys
+    x = lambda s, e, f: dict(source=s, episode=e, frame=f, column="think", kind="shut, said open", jaws="shut", sentence="S.", task=True)
+    def check(V, s, root, path, count, steps):
+        steps.update({e: {0: "a", 8: "b"} for e in range(4)})
+        return [x(s, e, 0) for e in range(3 if s == "bad" else 1)]
+    monkeypatch.setattr(R, "check", check)
+    for s in ("bad", "good"):
+        (tmp_path / f"derived/reason-v2/{s}/label-off").mkdir(parents=True)
+        (tmp_path / f"derived/reason-v2/{s}/label-off/dropped_steps.json").write_text('{"9": {}}')
+    monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), "--sources", "bad,good", "--out", str(tmp_path / "flags.json"), "--drops"])
+    with pytest.raises(SystemExit, match="bad: 3 of 4 episodes"):
+        R.main()
+    at = lambda s, n="dropped_steps.json": tmp_path / f"derived/reason-v2/{s}/label-off" / n
+    assert len(capsys.readouterr().out.strip().splitlines()) == 2 and len(json.loads((tmp_path / "flags.json").read_text())) == 4
+    assert not at("bad").exists() and at("bad", "before-dropped_steps.json").exists() and list(json.loads(at("good").read_text())) == ["0"]

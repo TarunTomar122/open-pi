@@ -858,9 +858,20 @@ class Frames:
         return data
 
 
-def tries_for(expect: dict) -> int:
-    """Replies a chain may get: the first and its repairs."""
-    return LONG_TRIES if len(expect["motion_ids"]) >= LONG_KEYFRAMES or expect.get("grippers") else 2
+_TOO_LONG = re.compile(r"\b\d+ words, the limit is \d+|: (?:1-|at most )\d+ words\b")
+
+
+def tries_for(expect: dict, errors: list[str] | None = None) -> int:
+    """Replies a chain may get: the first and its repairs. errors: those of its latest reply; a short chain whose only fault is a text that is too
+    long gets one more."""
+    if len(expect["motion_ids"]) >= LONG_KEYFRAMES or expect.get("grippers"):
+        return LONG_TRIES
+    return 3 if errors and all(map(_TOO_LONG.search, errors)) else 2
+
+
+def own_digits(krs) -> list[str]:
+    """The words with a digit in the instruction and its other phrasings ("move the white pawn to d4"): the labels may use these."""
+    return sorted({w.lower() for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])] for w in re.findall(r"\w+", t or "") if re.search(r"\d", w)})
 
 
 def grip_changes(task) -> list[str]:
@@ -908,16 +919,28 @@ def note_errors(steps: list[dict], notes, slack: float) -> list[str]:
     return err
 
 
-def before_last_close(krs) -> list[str]:
-    """The task steps of a two-arm chain (rows in order) after which some gripper still closes: open at one keyframe, closed at a later one."""
+def arm_moves_of(moves, side: str) -> str:
+    """What one arm's part of a two-arm move hint says beside "stop" and its gripper's own move ("" where the arm rests)."""
+    said = re.findall(rf"\b{side} arm: ([^;]*)", "; ".join(moves or []))
+    return " ".join(w for x in said for w in re.split(r",\s*|\s+then\s+|\s+and\s+", x) if w.strip() not in ("", "stop", "end", "close gripper", "open gripper", "close gripper slightly", "open gripper slightly"))
+
+
+def before_last_close(krs) -> dict[str, list[str]]:
+    """{task step of a two-arm chain (rows in order) after which some gripper still closes on something: the arms that move at the step, or
+    whose jaws do}. A closing is open jaws at one keyframe and closed ones at a later one. Jaws that shut fully while their arm rests until
+    they open again take nothing: the arm is parked."""
     last, was = -1, {}
-    for r in krs:
+    for k, r in enumerate(krs):
         for side, g in arm_grippers(r["gripper"]).items():
-            if g.startswith("closed") and was.get(side, "closed") != "closed":
-                last = r["frame"]
-            if g.startswith("closed") or holds_nothing(g):
-                was[side] = "closed" if g.startswith("closed") else "open"
-    return [r["step_id"] for r in krs if r["is_task"] and r["frame"] < last]
+            shut = g.startswith("closed")
+            if shut and was.get(side) == "open":
+                during = krs[k:next((j for j in range(k + 1, len(krs)) if not arm_grippers(krs[j]["gripper"])[side].startswith("closed")), len(krs))]
+                if any(PART_WAY in arm_grippers(x["gripper"])[side] or arm_moves_of(x["moves"], side) for x in during):
+                    last = r["frame"]
+            if shut or holds_nothing(g):
+                was[side] = "closed" if shut else "open"
+    busy = lambda r: [side for side in SIDES if arm_moves_of(r["moves"], side) or re.search(rf"\b{side} arm: [^;]*\bgripper\b", "; ".join(r["moves"] or []))]
+    return {r["step_id"]: busy(r) for r in krs if r["is_task"] and r["frame"] < last}
 
 
 def expect_for(krs, ask: dict | None = None) -> dict:
@@ -931,7 +954,7 @@ def expect_for(krs, ask: dict | None = None) -> dict:
     if (notes := note_spans(krs)) and not HIDE_NOTES:
         more.update(notes=notes, note_slack=NOTE_SLACK_S * krs[0]["rate"])
     if ask is not None:
-        more.update(plain=" ".join([krs[0]["instruction"], *(krs[0].get("instructions") or [])]), obs=bool(ask.get("arm_obs")))
+        more.update(plain=" ".join([krs[0]["instruction"], *(krs[0].get("instructions") or [])]), obs=bool(ask.get("arm_obs")), digits=own_digits(krs))
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
@@ -978,13 +1001,13 @@ _PICK = re.compile(r"(?:pick(?:\s+up)?|grasp|grab|take|lift|get|reach(?:\s+for)?
 
 
 # The request's own words, and Chinese, Japanese or Korean characters: no label may have them (the audit of 26 December)
-_ODD = re.compile(r"[\u2e80-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|\b(?:the|this|these|move|gripper)\s+(?:\w+\s+)?hints?\b|\bkey ?frames?\b|\bframe \d+|\bsensors?\b|\btimelines?\b|\bprompts?\b", re.I)
+_ODD = re.compile(r"[\u2e80-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|\b(?:the|this|these|move|gripper|per|by)\s+(?:\w+\s+)?hints?\b|\bhints?\s+(?:\w+\s+)?(?:says?|said|shows?|reads?|gives?|tells?|means?)\b|\bkey ?frames?\b|\bframe \d+|\bsensors?\b|\btimelines?\b|\bprompts?\b", re.I)
 
 
 def odd_words(text: str | None, allowed: str = "") -> str | None:
     """The first sentence of a text with a word or character that no label may have, unless the instruction itself has it ("the motion sensor")."""
     for x in re.split(r"(?<=[.;!?])\s+", text or ""):
-        if any(m[0].isascii() is False or m[0].lower().rstrip("s").split()[-1] not in (allowed or "").lower() for m in _ODD.finditer(x)):
+        if any(m[0].isascii() is False or ("hint" if "hint" in m[0].lower() else m[0].lower().rstrip("s").split()[-1]) not in (allowed or "").lower() for m in _ODD.finditer(x)):
             return x
     return None
 
@@ -1010,7 +1033,9 @@ def word_errors(reply: dict, allowed: str) -> list[str]:
 _OBS_HOLDS = re.compile(r"\b(?:holds?|holding|held|grips?|gripping|grasps|grasping|carries|carrying|shut on|closed on|closed around|lifts|lifting)\b", re.I)
 
 
-_BY_OTHER = {a: re.compile(rf"\b(?:held|gripped|grasped|carried|lifted)\s+(?:\w+\s+){{0,2}}?(?:by|in|between)\s+(?:the\s+)?(?:other|{b})\b", re.I) for a, b in (SIDES, SIDES[::-1])}
+_BY_OTHER = {a: re.compile(rf"\b(?:held|gripped|grasped|carried|lifted)\s+(?:\w+\s+){{0,2}}?(?:by|in|between)\s+(?:the\s+)?(?:other|{b})\b|"
+                             rf"\b(?:other|{b})\s+(?:gripper|arm|hand)\s+(?:(?:still|now|already|firmly)\s+)*(?:holds?|holding|grips?|gripping|grasps|grasping|carries|carrying|lifts|lifting)\b", re.I)
+              for a, b in (SIDES, SIDES[::-1])}
 
 
 def obs_errors(reply: dict, expect: dict) -> list[str]:
@@ -1021,21 +1046,32 @@ def obs_errors(reply: dict, expect: dict) -> list[str]:
     for o in obs:
         for side in SIDES:
             x = o.get(side)
-            if not isinstance(x, str) or not x.strip() or rf.words(x) > 15 or re.search(r"[\d{}]", x):
+            if not isinstance(x, str) or not x.strip() or rf.words(x) > 15 or "{" in x or rf.digit(x, expect.get("digits") or []):
                 err.append(f"{o['id']} arm_obs {side}: 1-12 words, no digits, no braces")
             elif (g := ((expect.get("open_arms") or {}).get(o["id"]) or {}).get(side)) and _OBS_HOLDS.search(_BY_OTHER[side].sub(" ", x)) and not _NOT_HELD.search(x):
                 err.append(f"{o['id']} arm_obs {side}: the {side} gripper's hint here is {g.split(' (')[0]!r}, so it holds nothing: {x[:80]!r}")
     return err
 
 
-_FILLER = re.compile(r"^\W*(?:check|verify|inspect|confirm|adjust|re-?adjust|wait|observe|monitor)\b", re.I)
+_FILLER = re.compile(r"^\W*(check|verify|inspect|confirm|adjust|re-?adjust|wait|observe|monitor)\b(.*)", re.I | re.S)
 
 
 def filler_errors(reply: dict, expect: dict) -> list[str]:
-    """The subtasks that only fill a step while a gripper still has something to take (CYCLE_RULE)."""
-    ids = set(expect.get("unfinished") or [])
-    return [f"{s['id']} subtask: a gripper still closes later, so the task goes on: name what the arms do next, not {s['subtask'][:60]!r}"
-            for s in reply.get("task_steps") or [] if s.get("id") in ids and isinstance(s.get("subtask"), str) and _FILLER.search(s["subtask"])]
+    """The subtasks that only fill a step while a gripper still has something to take (CYCLE_RULE). A word of the instruction is work ("check the
+    scale"), and so is "adjust <object>" while that arm, or any where none is named, moves."""
+    err, left = [], expect.get("unfinished") or {}
+    for s in reply.get("task_steps") or []:
+        x = s.get("subtask")
+        if s.get("id") not in left or not isinstance(x, str) or not (m := _FILLER.match(x)):
+            continue
+        verb, rest, busy = m[1].lower(), m[2].strip(" ."), left[s["id"]]
+        if re.search(rf"\b{verb}", expect.get("plain") or "", re.I):
+            continue
+        named = [side for side in SIDES if re.search(rf"\b{side}\s+(?:gripper|arm|hand)\b", rest, re.I)]
+        if "adjust" in verb and rest and any(side in busy for side in named or SIDES):
+            continue
+        err.append(f"{s['id']} subtask: a gripper still closes later, so the task goes on: name what the arms do next, not {x[:60]!r}")
+    return err
 
 
 def v2_errors(reply: dict, expect: dict) -> list[str]:
@@ -1184,6 +1220,8 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
             f"Instruction: \"{r0['instruction']}\"."]
     if others:
         head.append("Other phrasings of the same instruction: " + "; ".join(f"\"{t}\"" for t in others) + ".")
+    if "timeline" in r0 and (own := own_digits(krs)):               # a request with the sensors' additions
+        head.append("Digits: these words of the instruction may be written as they are, " + ", ".join(f"\"{w}\"" for w in own) + "; no other digits.")
     if r0.get("timeline"):
         head.append(f"Gripper timeline (sensors): {r0['timeline']}")
     head.append("Known objects: none from the hints; name the task-relevant objects you see.")
@@ -1354,7 +1392,7 @@ class SourceRun:
             for c in [c for c in self.tried if c not in self.done]:
                 self.tried[c] = 0
         self.failed = {c for c in self.tried if c not in self.done and c in self.expects
-                       and self.tried[c] >= tries_for(self.expects[c])}
+                       and self.tried[c] >= tries_for(self.expects[c], best[c]["errors"])}
         self.tok_in = sum(usage_of(a)[0] for a in self.attempts)
         self.tok_out = sum(usage_of(a)[1] for a in self.attempts)
         self.f = open(self.dir / "attempts.jsonl", "a")
@@ -1461,8 +1499,8 @@ def cmd_label(args):
     def label(run: SourceRun, cid: str):
         messages = build_messages(cid, run.by_chain[cid], run.frames, run.system, run.wrist)
         expect = run.expects[cid]
-        base, tries = messages, tries_for(expect)
-        for tr in range(run.tried[cid], tries):
+        base, tr, tries = messages, run.tried[cid], LONG_TRIES
+        while tr < tries:
             got = one(run, cid, messages, tr)
             if got is None:
                 return None
@@ -1477,7 +1515,8 @@ def cmd_label(args):
                 errors = [f"not valid JSON: {type(e).__name__}: {str(e)[:120]}"]
             if ch.get("finish_reason") not in ("stop", None):
                 errors = [f"finish reason {ch.get('finish_reason')}"] + errors
-            if errors and tr == tries - 1 and all(EARLY in e for e in errors):      # the loader takes these out (reason_ends.clean_ends)
+            tries = tries_for(expect, errors)
+            if errors and tr >= tries - 1 and all(EARLY in e for e in errors):      # the loader takes these out (reason_ends.clean_ends)
                 fixes, errors = fixes + errors, []
             log(run, {"chain_id": cid, "try": tr, "type": "reply", "seconds": round(secs, 1),
                       "usage": res.get("usage") or {}, "finish_reason": ch.get("finish_reason"), "raw": text,
@@ -1490,6 +1529,7 @@ def cmd_label(args):
                                        {"role": "user", "content": "Your reply has these problems:\n"
                                         + "\n".join(f"- {e}" for e in errors[:40])
                                         + "\nWrite the whole JSON reply again with every problem fixed."}]
+            tr += 1
         return False
 
     # Interleave the sources in proportion, so that all of them end together.
