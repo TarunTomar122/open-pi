@@ -1933,6 +1933,11 @@ def train(a, dist):
         if a.flow_draws > 1 or a.tau_strata:
             print(f"flow loss: {a.flow_draws} noise draw{'s' if a.flow_draws > 1 else ''} a sample, times "
                   f"{'spread evenly over their distribution' if a.tau_strata else 'drawn independently'}", flush=True)
+        if was_args is not None:          # allowed on a resume, but never silent (a requeue that lost its flags)
+            was = (int(was_args.get("flow_draws", 1) or 1), int(was_args.get("tau_strata", 0) or 0))
+            if was != (a.flow_draws, int(a.tau_strata)):
+                print(f"WARNING flow loss changed on this resume: --flow-draws {was[0]} -> {a.flow_draws}, "
+                      f"--tau-strata {was[1]} -> {int(a.tau_strata)}", flush=True)
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.
