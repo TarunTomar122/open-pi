@@ -3,8 +3,8 @@
   end    SO-100: does the instruction fit what the video shows? Some recordings carry another task's (the audit of 26 December: 2 of 6 chains of
          so100_v2). SEEN: what was moved and where it ended, by the pictures and without the instruction; with it in the request the labeller "saw" the
          block on the paper that lies in the cup (so100_v2 3901). FITS: by that text alone, does something else in view fit the instruction better, or
-         did a person take the object? WHICH: if so, the pictures again, with both answers to choose from. All of it twice, with the same reason, and
-         the chain gets no labels; `build` lists it in mismatched.json, which the loaders read: its actions, video and value samples go too
+         did a person take the object? WHICH: if so, the pictures again, with both answers to choose from. All of it twice, about the same object in
+         the same place (agree), and the chain gets no labels; `build` lists it in mismatched.json, which the loaders read: its actions, video and value samples go too
          (reason_ends.mismatched). So a doubt keeps the episode.
          Chess is left out before any question (unread): asked which piece went from where to where, the labeller was sure of 16 answers on 8 episodes, gave
          other squares when it was not told the instruction, and passed so100_v3 947, a rook moved along the first row for "white pawn to d4". These episodes get no
@@ -34,25 +34,62 @@ Reply with one JSON object only: {"better_object": "<a thing that the watcher sa
 A strawberry is not a peach, and a cube is not a ball: such a thing is no better object. If several objects were moved, one of them that fits is enough."""
 WHICH = """You see pictures of one robot episode in time order. The robot is a small arm with a two-finger gripper. Look closely at them, above all at the last ones, and answer the question at the end.
 Reply with one JSON object only: {"look": "<at most 20 words on what the pictures show about it>", "answer": "<A | B | unclear>"}"""
+_AFTER = "in|into|on|onto|to|from|off|of|at|by|with|and|or|is|are|was|has|over|under|above|near|next|beside|behind|inside|between|toward|towards|aside|away|up|down|back|again|then|while|so|which|that|now|still|using|against|across|along|left|right|clear|upright"
 ALIKE = """You see the first picture of a robot episode, looking down on a table with two robot arms, and its instruction. Which things on the table are there more than once? Look only at things that the task may be about, and count each kind one by one.
 Reply with one JSON object only: {"kinds": [{"kind": "<singular noun>", "count": <n>, "names": ["<a name for each one>"]}]}
 Only kinds with two or more separate objects; an empty list if there are none. A cable with two ends or a coiled cable is one object. Never list the robot, its arms, grippers, cameras or cables. Every name has two to four words, no digits, ends in the kind's noun, and fits one object only: the colour where that is enough ("yellow plate"), the colour and the place in this picture where the colour is not ("left blue plate", "right blue plate"). For a kind with more than six, give an empty list of names."""
 
 
-def reason(seen: dict, y: dict) -> str | None:
+SHARE, FEW = 0.05, 100     # more of a source's episodes than this with another task's instruction, once so many were looked at: a person looks first
+_COLOURS = frozenset("red orange yellow green blue purple pink brown beige black white gray grey silver gold teal cyan dark light small large big little".split())
+_PERSON = re.compile(r"\b(?:person|hand|human|someone)", re.I)
+
+
+def reason(seen: dict, y: dict, instruction: str = "") -> str | None:
     """Why the instruction is about something else, by an answer to FITS: "person", "place" or "object"; None: it is not. A better thing that is the moved
-    object, or the place where one ended, is none, and nothing is said of an end that was not seen."""
+    object, or the place where one ended, is none, and nothing is said of an end that was not seen, nor where the goal seems reached. Of a task with several
+    parts perhaps only the first was done: there "object" and "place" count only where no moved object is one that the instruction names."""
     from reason_format import content_words
     named = lambda x: bare(x) not in ("", "none", "nothing", "no", "null", "unknown")
     moved = [m for m in seen["moved"] if named(m["object"])]
     used = lambda x, k: any(content_words(x) <= content_words(m[k]) for m in moved)
-    if not moved:
+    if not moved or y["reached"]:
         return None
-    if y["person"] and any(re.search(r"\b(?:person|hand|human|someone)", m["end"], re.I) for m in moved):
+    if y["person"] and any(_PERSON.search(m["end"]) for m in moved):
         return "person"
+    if several(instruction) and any((content_words(m["object"]) - _COLOURS) & content_words(instruction) for m in moved):
+        return None
     if named(y["better_place"]) and all(named(m["end"]) for m in moved) and not used(y["better_place"], "end"):
         return "place"
     return "object" if named(y["better_object"]) and not used(y["better_object"], "object") else None
+
+
+_SAME = frozenset("it them this that these those in into on onto to from at by with under over above near next beside inside through against toward towards closer back away off out up down again".split())
+
+
+def several(instruction: str) -> bool:
+    """Does the instruction name work on more than one object ("put the block in the cup, then put the marker on the paper")? "Grasp the block and put it in the box" is
+    work on one."""
+    from reason_format import content_words
+    parts = [x.split() for x in re.split(r"[,;.]|\b(?:and|then|after that|next|finally|repeat)\b", (instruction or "").lower()) if x.strip()]
+    if re.search(r"\brepeat\b|\b(?:all|each|every|both)\b", instruction or "", re.I):
+        return True
+    first = content_words(" ".join(parts[0])) if parts else set()
+    own = lambda p: next((k for k, w in enumerate(p[1:], 1) if w not in ("up", "down", "over")), None)
+    return any((k := own(p)) is not None and p[k] not in _SAME and not content_words(" ".join(p[k:k + 4])) & first for p in parts[1:])
+
+
+def agree(one: tuple, two: tuple) -> bool:
+    """Do two looks (seen, y, why) say the same: the same reason, the same object, which ended in the same place, and the same better one?"""
+    from reason_format import content_words
+    (sa, a, wa), (sb, b, wb) = one, two
+    ma, mb = sa["moved"][-1], sb["moved"][-1]
+    kind = lambda x: content_words(x) - _COLOURS or content_words(x)
+    if wa != wb or not content_words(ma["object"]) & content_words(mb["object"]):
+        return False
+    if not (kind(ma["end"]) & kind(mb["end"]) or _PERSON.search(ma["end"]) and _PERSON.search(mb["end"])):
+        return False
+    return wa == "person" or bool(kind(a[f"better_{wa}"]) & kind(b[f"better_{wa}"]))
 
 
 def question(seen: dict, y: dict, why: str) -> str:
@@ -130,20 +167,30 @@ def ask(V, look: str, krs: list[dict], frames, wrist: dict, kept: list[dict], se
         y = one("fits", FITS, f"{told}\nWhat the watcher saw: moved: {saw}. Also in view: {', '.join(map(str, seen['in_view'])) or 'nothing else'}.", k)
         if not y:
             return y
-        if (now := reason(seen, y)) is None:
+        if (now := reason(seen, y, krs[0]["instruction"])) is None:
             return end("same" if y["reached"] else "unfinished")
         got = one("which", WHICH, all_ + [{"type": "text", "text": question(seen, y, now)}], k)
         if not got:
             return got
         if got["answer"] != "A":
             return end("doubt")
-        why.append(now)
-    return end("other", why=why[0]) if why[0] == why[1] else end("doubt")
+        why.append((seen, y, now))
+    return end("other", why=now) if agree(*why) else end("doubt")
 
 
 def unread(instruction: str) -> bool:
     """Does the task need the labeller to tell chess pieces apart?"""
     return bool(_CHESS.search(instruction or ""))
+
+
+def looked(attempts: list[dict]) -> set[str]:
+    """The chains whose instruction was compared with their video."""
+    return {a["chain_id"] for a in attempts if a["type"] == "look" and a["step"] == "verdict"}
+
+
+def too_many(gone, seen) -> str | None:
+    """Why the list of such episodes, which takes their actions and video too, is not to be used unasked."""
+    return f"{len(gone)} of {len(seen)} episodes looked at carry another task's instruction, more than {SHARE:.0%}: look at their frames, then add --allow-many" if len(seen) >= FEW and len(gone) > SHARE * len(seen) else None
 
 
 def mismatched(attempts: list[dict], source: str = "") -> set[str]:
@@ -177,7 +224,8 @@ def alike_errors(reply: dict, kinds: list[dict]) -> list[str]:
         why = f"there are several like it at the first keyframe, so \"{kind}\" alone does not say which one: use its own name (colour, place at the start, letter)"
         if kind in {bare(str(n)) for n in reply.get("objects") or []}:
             err.append(f"objects: {kind!r}: {why}")
-        one = re.compile(rf"\b(?:the|a|an|this|that|another|one)\s+{re.escape(kind)}\b", re.I)
+        # "the plate rack" is another thing: after the kind comes the end, a mark or a small word
+        one = re.compile(rf"\b(?:the|a|an|this|that|another|one)\s+{re.escape(kind)}\b(?=\s*(?:$|[^\w\s]|(?:{_AFTER})\b))", re.I)
         for where, text in [("plan step", x) for x in reply.get("plan") or []] + [(f"{s.get('id')} subtask", s.get("subtask")) for s in reply.get("task_steps") or []]:
             if isinstance(text, str) and one.search(text):
                 err.append(f"{where} {text!r}: {why}")

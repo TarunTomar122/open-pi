@@ -1194,22 +1194,32 @@ def jaw_errors(reply: dict, expect: dict) -> list[str]:
     return [x[-1] for x in jaw_spots(reply, expect)]
 
 
-def unheld_errors(reply: dict, expect: dict) -> list[str]:
-    """Texts that say something is held or lifted where the sensors show that shut jaws hold nothing. A tool that sits in the jaws from the start is held as
-    long as they have not moved: then the first task step says so."""
+_PUSHES = re.compile(r"\b(?:push|slid|slide|knock|sweep|swept|nudg|shov|drag|wip|press|tip|brush)\w*\b", re.I)
+_OFF = re.compile(r"\boff the (?:\w+ )?(?:table|desk|counter|mat|surface|floor)\b", re.I)
+
+
+def unheld_spots(reply: dict, expect: dict) -> list[tuple[str, str, str, str]]:
+    """Texts that say something is held or lifted where the sensors show that shut jaws hold nothing: (step, field, text, what is wrong). A tool that sits in the jaws from
+    the start is held as long as they have not moved: then the first task step says so. A push may move a thing "off the mat", and where the jaws shut on
+    nothing after a release, the memory's event may tell of the grasp before. Like the jaw_spots they fail no chain."""
     why, steps = expect.get("unheld") or {}, reply.get("task_steps") or []
     if not why or not steps:
         return []
     import reason_sensors as sensors
-    says = lambda x: isinstance(x, str) and any((held_claims(y) and not sensors._STAYS.search(y)) or (sensors._RAISED.search(sensors._ITSELF.sub(" ", y)) and not sensors._NOT_YET.search(y))
+    lifts = lambda y: sensors._RAISED.search(sensors._ITSELF.sub(" ", _OFF.sub(" ", y) if _PUSHES.search(y) else y)) and not sensors._NOT_YET.search(y)
+    says = lambda x: isinstance(x, str) and any((held_claims(y) and not sensors._STAYS.search(y)) or lifts(y)
                                                 for y in sensors.sentences(x) if not sensors._MAYBE.search(y))
     texts = lambda s: [("think", s.get("think")), ("subtask", s.get("subtask")), ("memory event", (s.get("memory") or {}).get("event"))] + [
         ("memory objects", f"{o.get('name')}: {o.get('state')}") for o in (s.get("memory") or {}).get("objects") or [] if isinstance(o, dict)]
     tool, err = any(says(x) for _, x in texts(steps[0])), []
     for i, col, x in [(s.get("id"), *t) for s in steps for t in texts(s)] + [(s.get("id"), "motion", s.get("motion")) for s in reply.get("motion_steps") or []]:
-        if i in why and says(x) and not (tool and why[i] == "start"):
-            err.append(f"{i} {col}: {str(x)[:120]!r}, but the jaws {UNHELD[why[i]]}: if the object moves here, the closed gripper pushes, presses or turns it")
+        if i in why and says(x) and not (tool and why[i] == "start") and not (why[i] == "nothing" and col == "memory event"):
+            err.append((i, col, x, f"{i} {col}: {str(x)[:120]!r}, {JAWS} shut with nothing in it here: the jaws {UNHELD[why[i]]}. If the object moves here, the closed gripper pushes, presses or turns it"))
     return err
+
+
+def unheld_errors(reply: dict, expect: dict) -> list[str]:
+    return [x[-1] for x in unheld_spots(reply, expect)]
 
 
 def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
@@ -1472,6 +1482,7 @@ class SourceRun:
                 self.looks[a["chain_id"]].append(a)
                 if a["step"] == "alike" and a["reply"] and a["chain_id"] in self.expects:
                     self.expects[a["chain_id"]]["alike"] = a["reply"]["kinds"]
+        self.looked = lk.looked(self.attempts) & set(self.expects)
         self.mismatched = lk.mismatched(self.attempts) & set(self.expects)         # settled: no labels, and build lists them
         for a in self.attempts:                 # check stored replies again under the current rules
             if a["type"] == "reply" and a.get("reply") and a["chain_id"] in self.expects:
@@ -1602,14 +1613,20 @@ def cmd_label(args):
             used.update(dict(usage=got[0].get("usage") or {}, seconds=round(got[1], 1)) if got else {})
             return None if got is None else got[0]["choices"][0]["message"].get("content") or ""
         return lk.ask(sys.modules[__name__], which, sorted(run.by_chain[cid], key=lambda r: r["frame"]), run.frames, run.wrist, run.looks[cid], send,
-                      lambda rec: log(run, {"chain_id": cid, "type": "look", **rec, **used}))
+                      lambda rec: log(run, {"chain_id": cid, "type": "look", **rec, **({} if rec["step"] == "verdict" else used)}))
 
     def label(run: SourceRun, cid: str):
         expect = run.expects[cid]
         if (seen := look(run, cid)) is None:
             return None
+        if seen.get("verdict"):
+            with lock:
+                run.looked.add(cid)
+                if seen["verdict"] == "other":
+                    run.mismatched.add(cid)
+                if (why := lk.too_many(run.mismatched, run.looked)) and not getattr(args, "allow_many", False):
+                    state["stop"] = state["stop"] or f"{run.source}: {why}"
         if seen.get("verdict") == "other":
-            run.mismatched.add(cid)
             return True
         if seen.get("kinds"):
             expect["alike"] = seen["kinds"]
@@ -1617,6 +1634,7 @@ def cmd_label(args):
         base, tr, tries = messages, run.tried[cid], LONG_TRIES
         kept = told = twice = False     # a reply is accepted already; the jaws' readings were sent back; so were the texts where only that word changed
         before, spots = None, []        # the reply before, and its sentences that went back for the jaws
+        faults, odd = [], {}            # what was wrong with it; {step: its think} of the steps put back in part (rr.keep_ends)
         while tr < tries:
             got = one(run, cid, messages, tr)
             if got is None:
@@ -1624,11 +1642,14 @@ def cmd_label(args):
             res, secs = got
             ch = res["choices"][0]
             text = ch["message"].get("content") or ""
-            reply, errors, fixes, same, wrong = None, [], [], [], []
+            reply, errors, fixes, same, wrong, unheld = None, [], [], [], [], []
             try:
                 reply = parse_reply(text)
-                back = rr.keep_ends(reply, before, expect.get("freed") or ())
+                back, left = rr.keep_ends(reply, before, expect.get("freed") or (), rr.named(faults), lambda y: check(y, expect)[1])
                 fixes, errors = check(reply, expect)
+                thinks = {s.get("id"): s.get("think") for s in reply.get("task_steps") or []}
+                odd = {i: t for i, t in {**odd, **{i: thinks[i] for i in left}}.items() if thinks.get(i) == t}
+                unheld, faults = unheld_spots(reply, expect), errors
                 wrong = [x[:3] for x in jaw_spots(reply, expect)]
                 fixes, same = back + fixes, rr.flips(reply, spots, wrong)
             except (ValueError, json.JSONDecodeError, AttributeError, TypeError) as e:
@@ -1646,7 +1667,7 @@ def cmd_label(args):
                 again = again + rr.flip_errors(same)
             log(run, {"chain_id": cid, "try": tr, "type": "reply", "seconds": round(secs, 1),
                       "usage": res.get("usage") or {}, "finish_reason": ch.get("finish_reason"), "raw": text,
-                      "reply": reply, "errors": errors, "fixes": fixes, "left_out": rr.left_out(same, expect["task_ids"], expect["motion_ids"]),
+                      "reply": reply, "errors": errors, "fixes": fixes, "left_out": rr.left_out([*same, *(x[:3] for x in unheld), *((i, "think", t) for i, t in odd.items())], expect["task_ids"], expect["motion_ids"]),
                       "keyframes": len(expect["motion_ids"]), "task_steps": len(expect["task_ids"])})
             if not again and (kept or not errors):
                 return True
@@ -1878,21 +1899,26 @@ def quality(rows, replies, attempts) -> dict:
     return out
 
 
-def write_flips(d: Path, replies) -> int:
+def write_flips(d: Path, replies, merge: bool = False) -> int:
     """The steps that the replies name in left_out, for the drop list, into the file beside a label table."""
     out = {}
     for x in replies:
         for s in ((x.get("reply") or {}).get("task_steps") or []) if x.get("left_out") and not x["errors"] else []:
             if s["id"] in x["left_out"]:
-                out.setdefault(x["chain_id"].rsplit("-", 1)[1], {})[str(rf.parse_id(s["id"])[1])] = rf.fill(s["think"], {})[0]
+                out.setdefault(x["chain_id"].rsplit("-", 1)[1], {})[str(rf.parse_id(s["id"])[1])] = s["think"]
+    n = sum(map(len, out.values()))
+    if merge and (d / rr.FLIPPED).exists():
+        out = {**json.loads((d / rr.FLIPPED).read_text()), **out}
     if out or (d / rr.FLIPPED).exists():
         atomic_write_json(d / rr.FLIPPED, out)
-    return sum(map(len, out.values()))
+    return n
 
 
-def write_mismatched(root: Path | None, source: str, d: Path, attempts: list[dict]) -> dict[str, str]:
+def write_mismatched(root: Path | None, source: str, d: Path, attempts: list[dict], many: bool = False) -> dict[str, str]:
     """{episode: instruction} of the chains whose instruction is another task's by both looks (reason_look), into the file that the loaders read beside a label
-    table. An episode with labels is not in it."""
+    table. An episode with labels is not in it. Too many of them (lk.too_many): refused, unless `many`."""
+    if (why := lk.too_many(lk.mismatched(attempts), lk.looked(attempts))) and not many:
+        raise SystemExit(f"{source}: {why}")
     chains = lk.mismatched(attempts, source) - {c for c, a in best_replies(attempts).items() if not a["errors"]}
     kf = pq.read_table(out_root(root) / source / "keyframes.parquet", columns=["chain_id", "episode_index", "instruction"]).to_pylist() if chains else []
     gone = {str(e): t for e, t in sorted({(r["episode_index"], r["instruction"]) for r in kf if r["chain_id"] in chains})}
@@ -1909,8 +1935,8 @@ def cmd_build(args):
             write_parquet(pa.Table.from_pylist(rows), d / "reasoning.parquet")
         attempts = read_jsonl(d / "attempts.jsonl")
         if n := write_flips(d, replies.values()):
-            print(f"{s}: {n:,} steps where a repair changed only the word about the jaws -> {d / rr.FLIPPED}, for the drop list", flush=True)
-        if gone := write_mismatched(args.root, s, d, attempts):
+            print(f"{s}: {n:,} steps that a repair left wrong -> {d / rr.FLIPPED}, for the drop list", flush=True)
+        if gone := write_mismatched(args.root, s, d, attempts, getattr(args, "allow_many", False)):
             print(f"{s}: {len(gone):,} episodes whose instruction is another task's -> {d / ends.MISMATCHED}", flush=True)
         q = quality(rows, replies, attempts)
         atomic_write_json(d / "quality.json", q)
@@ -2046,6 +2072,7 @@ def main():
     ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")
     ap.add_argument("--ask", choices=("sensors", "plain"), default="sensors", help="label: the request with the sensors' additions, or as it was until 26 December")
     ap.add_argument("--no-cloth", action="store_true", help="label: leave out the cloth tasks of the two-arm sources (reason_cloth.py)")
+    ap.add_argument("--allow-many", action="store_true", help=f"label, build: go on where more than {lk.SHARE:.0%} of a source's episodes carry another task's instruction")
     ap.add_argument("--retry-failed", action="store_true", help="label: give failed chains a fresh set of tries")
     ap.add_argument("--workers", type=int, default=WORKERS)
     ap.add_argument("--min-workers", type=int, default=MIN_WORKERS, help="label: the count to drop to on rate limits")

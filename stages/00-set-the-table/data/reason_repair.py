@@ -2,56 +2,96 @@
 stayed wrong and 4 got wrong).
 
   freed      the task steps after the last release. There an end step ("move clear of the bin", "wait") always counts as a subtask (reason_format.END), and
-             where a repair makes one an earlier step again, keep_ends puts it back: so100_v3 21539 was told to "grasp the red cube" with the cube in the bin
+             where a repair makes one an earlier step again, keep_ends puts the whole step back: so100_v3 21539 was told to "grasp the red cube" with the cube in the bin
   flips      the texts sent back for their word about the jaws in which only that word changed: "The open gripper is near the cube" became "The closed gripper
              is near the cube", and the cube was at the other end of the table. They go back once more; where that changes nothing either, the reply names them
-             (left_out), `build` writes their steps beside the table (FLIPPED), and the drop list takes them (reason_sensors.check)
+             (left_out; with them the steps whose texts still hold something in empty jaws), `build` writes their steps beside the table (FLIPPED), and the drop list takes them (reason_sensors.check)
 """
 from __future__ import annotations
 
+import copy
 import re
 
 import reason_format as rf
 
-FLIPPED = "flipped.json"         # beside a reasoning.parquet: {episode: {frame of a task step: its think}}
+FLIPPED = "flipped.json"         # beside a reasoning.parquet: {episode: {frame of a task step: its think, as the labeller wrote it}}
 SAME = "only its word about the jaws has changed"
-_JAWS = re.compile(r"\b(?:open(?:ed|ing|s)?|clos(?:e|es|ed|ing)|shut(?:s|ting)?|empty|partly|partially|fully|half|part-way|slightly|still|now|already|wide)\b", re.I)
+_JAWS = re.compile(r"\b(?:open(?:ed|ing|s)?|clos(?:e|es|ed|ing)|shut(?:s|ting)?|empty|partly|partially|fully|half|part-way|slightly|still|now|already|wide|not|no|longer)\b", re.I)
 _LETS_GO = re.compile(r"\s*(?:release|let go|drop|open)\b", re.I)
 
 
-def freed(krs: list[dict], arms) -> list[str]:
-    """The task steps from the last release on: from the first keyframe with every pair of jaws open that was shut, and after the last one that holds something.
-    All of them where no jaws ever change (a push); none where they shut and never open. krs: in order; arms: a gripper hint -> {side: hint}."""
+def grasps(hints: list[str], empty: list[bool]) -> list[tuple[int, int]]:
+    """(first keyframe, the one after the last) of the stretches in which one pair of jaws is shut on something, as far as its hints tell: shut after it was
+    open, or stopped part-way. Not where the sensors say that they shut on nothing, nor where they are shut from the start."""
     from reason_v2 import PART_WAY
+    out, k = [], 0
+    while k < len(hints):
+        z = k
+        while z < len(hints) and hints[z].startswith(("closed", "closing")):
+            z += 1
+        if z > k and (any(PART_WAY in h for h in hints[k:z]) or k > 0 and not any(empty[k:z])):
+            out.append((k, z))
+        k = max(z, k + 1)
+    return out
+
+
+def freed(krs: list[dict], arms) -> list[str]:
+    """The task steps from the last release on: from the first keyframe at which every pair of jaws that took something is open again for good. None without such a
+    release: a push, jaws that never shut, and an object that is still held at the end. A bare "closed" after "open" counts as a grasp, since Fractal's hints
+    and thin objects say no more; only jaws that are surely empty (so100_v3 21539 shuts them on the way home) do not. krs: in order; arms: a hint -> {side: hint}."""
+    from reason_v2 import OPENING
     hints = [arms(r["gripper"]) or {"": r["gripper"]} for r in krs]
-    shut = {side: [h[side].startswith("closed") for h in hints] for side in hints[0]}
-    if all(len(set(x)) == 1 for x in shut.values()):
-        return [] if any(PART_WAY in g for h in hints for g in h.values()) else [r["step_id"] for r in krs if r["is_task"]]
-    opens = [k for x in shut.values() for k in range(1, len(x)) if x[k - 1] and not x[k]]
-    if not opens:
-        return []
-    start = max(opens + [k + 1 for k, h in enumerate(hints) if any(PART_WAY in g for g in h.values())])
-    return [r["step_id"] for r in krs[start:] if r["is_task"]]
+    empty, start = [r.get("jaws") == "empty" or bool(r.get("unheld")) for r in krs], []
+    for side in hints[0]:
+        mine = [h[side] for h in hints]
+        if took := grasps(mine, empty):
+            go = next((k for k in range(took[-1][1], len(mine)) if mine[k].startswith("open") or mine[k] == OPENING), None)
+            if go is None:
+                return []
+            start.append(go)
+    return [r["step_id"] for r in krs[max(start):] if r["is_task"]] if start else []
 
 
-def keep_ends(reply: dict, before: dict | None, ids) -> list[str]:
-    """Give the steps `ids` (freed) back the end step that they had in the reply before, where the repair names an earlier step of the plan (in place)."""
-    said = {s.get("id"): s.get("subtask") for s in (before or {}).get("task_steps") or []}
-    fixes = []
-    for s in reply.get("task_steps") or []:
-        old, new = said.get(s.get("id")), s.get("subtask")
-        if s.get("id") not in ids or not isinstance(old, str) or not isinstance(new, str) or not rf.END.match(old.strip()):
+def named(errors) -> set[str]:
+    """The steps that some errors name, but for a subtask that shares no word with the plan."""
+    return {i for e in errors if "shares no object or verb" not in e for i in re.findall(r"\be\d+f\d+\b", e)}
+
+
+def keep_ends(reply: dict, before: dict | None, ids, wrong=(), errors=lambda y: []) -> tuple[list[str], list[str]]:
+    """Give the steps `ids` (freed) back the end step that they had in the reply before, where the repair names a step of the plan again (in place). The whole step comes
+    back, its think, memory and motion texts too, since the repair wrote those for the other subtask. Where the step had another fault before (`wrong`: named()),
+    or the whole step does not fit the new reply (errors: a reply -> its problems), only the subtask does, and the step is left out of training.
+    Returns the fixes and the steps to leave out."""
+    old, fixes, left = {s.get("id"): s for s in (before or {}).get("task_steps") or []}, [], []
+    texts_, order = {m.get("id"): m for m in (before or {}).get("motion_steps") or []}, [m.get("id") for m in reply.get("motion_steps") or []]
+    steps = reply.get("task_steps") or []
+    for k, s in enumerate(steps):
+        i, was, new = s.get("id"), (old.get(s.get("id")) or {}).get("subtask"), s.get("subtask")
+        if i not in ids or not isinstance(was, str) or not isinstance(new, str) or not rf.END.match(rf.norm_step(was)):
             continue
         done = (s.get("memory") or {}).get("done")
-        if rf.END.match(new.strip()) or _LETS_GO.match(new) or rf.norm_step(new) == rf.DONE_SUBTASK or not isinstance(done, list) or all(done):
+        if rf.END.match(rf.norm_step(new)) or _LETS_GO.match(new) or rf.norm_step(new) == rf.DONE_SUBTASK or not isinstance(done, list) or all(done):
             continue
-        s["subtask"] = old
-        fixes.append(f"{s['id']} subtask: {new!r} -> {old!r}, as before the repair: the last release is behind it")
-    return fixes
+        if not any(rf.content_words(new) & rf.content_words(t) for t in reply.get("plan") or [] if isinstance(t, str)):
+            continue
+        nxt = steps[k + 1].get("id") if k + 1 < len(steps) else None
+        mine = order[order.index(i):order.index(nxt) if nxt in order else None] if i in order else [i]
+        s["subtask"] = was
+        whole = copy.deepcopy(reply)
+        whole["task_steps"][k] = copy.deepcopy(old[i])
+        whole["motion_steps"] = [copy.deepcopy(texts_[m["id"]]) if m.get("id") in mine and m.get("id") in texts_ else m for m in whole.get("motion_steps") or []]
+        fits = not {i, *mine} & set(wrong) and not set(errors(copy.deepcopy(whole))) - set(errors(copy.deepcopy(reply)))
+        if fits:
+            steps[k] = whole["task_steps"][k]
+            reply["motion_steps"] = whole["motion_steps"]
+        else:
+            left.append(i)
+        fixes.append(f"{i} subtask: {new!r} -> {was!r}, as before the repair: the last release is behind it" + ("" if fits else "; its other texts do not fit, so the step is left out"))
+    return fixes, left
 
 
 def bare(text: str) -> list[str]:
-    return re.findall(r"[a-z]+", _JAWS.sub(" ", text.lower()))
+    return [w.removesuffix("s") for w in re.findall(r"[a-z]+", _JAWS.sub(" ", text.lower()))]
 
 
 def texts(reply: dict) -> list[tuple[str, str, str]]:

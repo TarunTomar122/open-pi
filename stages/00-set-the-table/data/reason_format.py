@@ -122,9 +122,13 @@ STOP = set("a an the to of in on into onto from with and then it its at by for u
            "top bottom front back over under near next".split())
 
 
-# What the robot does once nothing is left to take: no step of the plan has these words. Allowed as a subtask after the last release (expect["freed"])
-END = re.compile(r"(?:(?:now|then)\s+)?(?:(?:wait|pause|stop|retreat|retract|return|withdraw|idle|rest|hold\s+(?:still|steady|position)|stay\s+(?:still|put))\b|"
-                 r"(?:move|back|pull|lift|raise|get|go|stay|keep|swing|step)\b.*\b(?:clear|away|back|home)\b)", re.I)
+# What the robot does once nothing is left to take: no step of the plan has these words. Allowed as a subtask after the last release (expect["freed"]).
+# Only the gripper or the arm goes clear, away or back, or nothing is named: "move the cup back to the shelf" and "lift the clear cup" are work.
+_ARM = r"(?:\s+(?:the|both|its|your))?(?:\s+(?:left|right|open|closed|empty|robot))*\s+(?:grippers?|arms?|hands?|fingers|jaws)"
+_REST = r"(?:home|start\w*|rest\w*|neutral|initial|original|ready|safe|idle|default|park\w*)"
+END = re.compile(rf"(?:(?:now|then)\s+)?(?:(?:wait|idle|hold\s+(?:still|steady|position)|stay\s+(?:still|put))\b.*|"
+                 rf"(?:stop|pause|rest|retreat|retract|withdraw|return)(?:{_ARM})?(?:\s+(?:from|away|above|upwards?|up|home|briefly)\b.*|\s+(?:back\s+)?to\s+(?:the\s+|its\s+|a\s+)?{_REST}\b.*)?|"
+                 rf"(?:move|back|pull|lift|raise|get|go|stay|keep|swing|step)(?:{_ARM})?(?:\s+(?:up|further|slightly|well|and))*\s+(?:clear|away|back|home)(?:\s+(?:of|from|to|and|above|over|up)\b.*)?)\s*$", re.I)
 
 
 def content_words(text: str) -> set:

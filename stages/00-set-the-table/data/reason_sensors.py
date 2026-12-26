@@ -373,10 +373,12 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         """A subtask is an order ("open the left gripper", "turn off the table lamp"): only what it says about a held thing counts."""
         return [x for x in found if col != "subtask" or x[0].startswith(("held", "empty"))][:1]
 
-    beside = path.with_name(repair.FLIPPED)              # the steps whose text a repair left as it was, but for the word about the jaws
+    beside = path.with_name(repair.FLIPPED)              # the steps whose text a repair left wrong (reason_repair)
     flipped = json.loads(beside.read_text()) if beside.exists() else {}
+    said_ = {(str(x["episode_index"]), str(x["frame"])): x["think_raw"] for x in pq.read_table(path, columns=["episode_index", "frame", "think_raw"]).to_pylist()} if flipped else {}
     for r in rows:
-        if r["is_task"] and r["think"] and flipped.get(str(r["episode_index"]), {}).get(str(r["frame"])) == r["think"]:
+        at = str(r["episode_index"]), str(r["frame"])
+        if r["is_task"] and r["think"] and said_.get(at) and flipped.get(at[0], {}).get(at[1]) == said_[at]:
             flag(r, "think", FLIPS, r["think"], "", 0)
     said = {e["episode"]: " ".join(e.get("instructions") or []) for e in pq.read_table(V.store(source, root) / "meta" / "episodes.parquet").to_pylist() if e["episode"] in by}
     sets = collections.defaultdict(lambda: [0, 0, 0])
@@ -454,7 +456,7 @@ CARRIED = "memory of a wrong step"
 SERIOUS = (CARRIED, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
-FLIPS = "only the jaw word repaired"
+FLIPS = "left wrong by a repair"
 
 
 def serious(x: dict) -> bool:

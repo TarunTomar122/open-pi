@@ -18,23 +18,29 @@ C = "so100_x-0"
 HELD = "closed" + V.PART_WAY
 
 
-def freed(*hints):
-    return rr.freed([dict(step_id=k, gripper=g, is_task=True) for k, g in enumerate(hints)], V.arm_grippers)
+def freed(*hints, empty=()):
+    return rr.freed([dict(step_id=k, gripper=g, is_task=True, jaws="empty" if k in empty else None) for k, g in enumerate(hints)], V.arm_grippers)
 
 
 def test_freed():
-    assert freed("closed", "open", HELD, HELD, "open", "closed", "closed") == [4, 5, 6]                       # 21539: shut again on the way home
+    assert freed("closed", "open", HELD, HELD, "open", "closed", "closed", empty=(0, 5, 6)) == [4, 5, 6]     # 21539: shut again on the way home, on nothing
     assert freed("open", "closed", "closed", V.OPENING, "open") == [3, 4] and freed("open", HELD, HELD) == [] == freed("open", "closed", "closed")
-    assert freed("closed", "closed") == [0, 1] and freed(HELD, HELD) == []                                    # a push; a tool in the jaws
-    assert freed("closed", "open", HELD) == []                                                                # it opened to take something, and still has it
+    assert freed("closed", "closed") == [] == freed("open", "open") and freed(HELD, HELD) == []               # a push, a hand that never shuts, a tool in the jaws: no release
+    assert freed("closed", "open", HELD) == [] == freed("closed", "open", "open", "closed", "closed")         # it opened to take something, and still has it
+    assert freed("open", HELD, "open", "open", "closed", "closed") == []                                      # a thin second object: "closed" says no more
+    assert freed("open", "closed", "open", "open", "closed", "open", "open") == [5, 6]                        # Fractal 70649: a short shut early on
+    assert freed("open", HELD, "open", V.SHUTTING, "closed", empty=(4,)) == [2, 3, 4] and freed("open", HELD, V.PARTLY, V.PARTLY) == []
     two = lambda a, b: f"left: {a} | right: {b}"
     assert freed(two(HELD, "open"), two("open", HELD), two("open", HELD), two("open", "open")) == [3] and freed(two(HELD, "open"), two("open", HELD)) == []
 
 
 def test_end_words():
-    for x in ("move clear of the bin", "move grippers clear", "wait above the bin", "wait", "return to the start", "retreat", "hold still", "move the gripper away from the cup", "back away"):
+    for x in ("move clear of the bin", "move grippers clear", "wait above the bin", "wait", "return to the start", "return home", "retreat", "retreat from the box", "hold still", "move the gripper away from the cup",
+              "back away", "move clear", "move the left gripper clear of the plate", "lift the gripper clear of the stack", "lift clear of the cup", "move the arm back", "move back to the start position", "stay clear"):
         assert rf.END.match(x), x
-    for x in ("grasp the red cube", "move the cup", "put the cup in the bin", "lift the red cube", "move to the bin", "verify the task"):
+    for x in ("grasp the red cube", "move the cup", "put the cup in the bin", "lift the red cube", "move to the bin", "verify the task", "lift the clear plastic cup", "move to the clear bowl", "move the cup back to the shelf",
+              "move the block away from the edge", "lift the clear ring", "move the clear cup from the back of the table to the front left", "move one white object from the back bowl to the front bowl",
+              "move the back left condiment bottle to the tray", "move clear cup to the shelf", "return the cup to the shelf", "return to the cup", "stop the timer", "rest the spoon on the plate", "pull back the curtain", "withdraw the key"):
         assert not rf.END.match(x), x
 
 
@@ -65,13 +71,32 @@ def test_end_steps(chain):
     first["subtask"], last["subtask"] = "wait above the bin", "wait above the bin"
     assert len(no_plan(y, e)) == 1 and "earlier step" not in no_plan(y, e)[0]                 # not before the last release
 
+    i, k = last["id"], len(y["task_steps"]) - 2
+    assert rf.END.match(last["subtask"])
+    last["think"], last["memory"]["event"] = "The {gripper} is clear of the {bowl}.", "Moved clear of the bowl."
     before, after = copy.deepcopy(y), copy.deepcopy(y)
-    after["task_steps"][0]["subtask"] = after["task_steps"][-2]["subtask"] = "grasp the block"
-    assert len(rr.keep_ends(after, before, e["freed"])) == 1
-    assert [s["subtask"] for s in after["task_steps"]][-2:] == ["wait above the bin", "done"] and after["task_steps"][0]["subtask"] == "grasp the block"
-    for new in ("release the block", "retreat", "done"):
-        after["task_steps"][-2]["subtask"] = new
-        assert rr.keep_ends(after, before, e["freed"]) == [] == rr.keep_ends(after, None, e["freed"])
+    after["task_steps"][0]["subtask"] = after["task_steps"][k]["subtask"] = "grasp the block"
+    false = "The {gripper} goes down to take the {block}."
+    after["task_steps"][k]["think"], after["task_steps"][k]["memory"]["event"] = false, "Reached for the block."
+    for m in after["motion_steps"]:
+        m["motion"] = "The {gripper} is above the {block}. Goal: take it. Move forward."
+    errors = lambda y: V.check(y, e)[1]
+    whole = copy.deepcopy(after)
+    fixes, left = rr.keep_ends(whole, before, e["freed"], (), errors)
+    assert len(fixes) == 1 and left == [] and whole["task_steps"][k] == before["task_steps"][k] and whole["task_steps"][0]["subtask"] == "grasp the block"
+    mine = lambda y: [m["motion"] for m in y["motion_steps"] if i <= m["id"] < y["task_steps"][k + 1]["id"]]
+    assert mine(whole) == mine(before) and sum(a != b for a, b in zip(whole["motion_steps"], after["motion_steps"])) == len(mine(before)) > 0
+    part = copy.deepcopy(after)                                                               # it had another fault too: the repair may have mended that one
+    assert rr.keep_ends(part, before, e["freed"], {i}, errors)[1] == [i] and part["task_steps"][k]["subtask"] == before["task_steps"][k]["subtask"] and part["task_steps"][k]["think"] == false
+    other = dict(copy.deepcopy(after), objects=["cube"])                                      # nor do its texts fit other objects
+    assert rr.keep_ends(copy.deepcopy(other), before, e["freed"], (), errors)[1] == [i]
+    assert rr.named([f"{i}: the subtask 'x' shares no object or verb with any open plan step", "e1f08 think: x", "memory done at e1f16, e1f24: y"]) == {"e1f08", "e1f16", "e1f24"}
+    none = ([], [])
+    for new in ("release the block", "retreat", "done", "fold the towel"):
+        after["task_steps"][k]["subtask"] = new
+        assert rr.keep_ends(copy.deepcopy(after), before, e["freed"]) == none == rr.keep_ends(copy.deepcopy(after), None, e["freed"])
+    after["task_steps"][k].update(subtask="grasp the block", memory=dict(after["task_steps"][k]["memory"], done=[True] * len(y["plan"])))
+    assert rr.keep_ends(after, before, e["freed"]) == none                                    # every step is done: "done" is its subtask
 
 
 def test_slow_closing():
@@ -114,9 +139,52 @@ def test_only_the_jaw_word_repaired(chain, monkeypatch):
         V.cmd_build(args(root, sources="so100_x", run=name))
         at = V.out_root(root) / f"so100_x/label-{name}" / rr.FLIPPED
         frame = str(rf.parse_id(i)[1])
-        assert (json.loads(at.read_text()) if at.exists() else {}) == ({"0": {frame: rf.fill(flip, {})[0]}} if left else {}), name
+        assert (json.loads(at.read_text()) if at.exists() else {}) == ({"0": {frame: flip}} if left else {}), name
         got = {f: x["kind"] for f, x in drops(name).get("0", {}).items()}
         assert (got.get(frame) == R.FLIPS) == bool(left) and len([k for k in got.values() if k == R.FLIPS]) == left, (name, got)
+
+
+def test_flip_words():
+    f = lambda was, now: rr.bare(was) == rr.bare(now)
+    assert f("The gripper is open.", "The gripper is not open.") and f("near the open fingers", "near the closed finger") and not f("The gripper is near the cube.", "The gripper is above the cube.")
+
+
+def test_flips_with_other_errors(chain, monkeypatch):
+    """A repair that flips a word and has a hard fault is told of both, once."""
+    root, e, y = chain
+    i = next(s["id"] for s in y["task_steps"] if e["jaws"].get(s["id"]) not in (None, "open"))
+    text = lambda x, **k: copy.deepcopy(dict(y, task_steps=[dict(s, think=x) if s["id"] == i else s for s in y["task_steps"]], **k))
+    wrong, flip = "The open {gripper} is near the {block}.", "The closed {gripper} is near the {block}."
+    monkeypatch.setattr(V, "tries_for", lambda *a: 3)
+    sent, run = label(root, monkeypatch, "so100_x", "h", [SEEN, FITS("same"), text(wrong, plan=[]), text(flip, plan=[]), text(flip)], C)
+    told = sent[-1][-1]["content"]
+    assert rr.SAME in told and "plan: need" in told and rr.SAME not in sent[-2][-1]["content"] and run.done == {C}
+    assert json.loads((V.out_root(root) / "so100_x/label-h/replies.jsonl").read_text())["left_out"] == [i]
+    monkeypatch.setattr(V, "tries_for", lambda *a: 2)                      # and such a flip buys no turn more
+    sent, run = label(root, monkeypatch, "so100_x", "i", [SEEN, FITS("same"), text(wrong, plan=[]), text(flip, plan=[])], C)
+    assert run.failed == {C} and not run.done
+
+
+def test_what_a_repair_left_wrong_drops_no_episode():
+    flag = lambda f, kind: dict(source="s", episode=1, frame=f, column="think", kind=kind, sentence="x", jaws="shut", opening=0.0, task=True)
+    steps = {1: {0: "a", 8: "b", 16: "c", 24: "d", 32: "e", 40: "f", 48: "g", 56: "h"}}
+    assert set(R.drop_list([flag(0, R.FLIPS), flag(8, R.FLIPS), flag(16, R.FLIPS)], steps)["1"]) == {"0", "8", "16"}
+    assert len(R.drop_list([flag(f, "shut, said open") for f in (0, 8, 16)], steps)["1"]) == 8
+
+
+def test_held_in_empty_jaws_is_left_out(chain, monkeypatch):
+    """The chain is kept after one repair turn; the step that still says it goes to the drop list, with its own words."""
+    root, e, y = chain
+    i = y["task_steps"][1]["id"]
+    real = V.expect_for
+    monkeypatch.setattr(V, "expect_for", lambda *a, **k: dict(real(*a, **k), unheld={i: "nothing"}, jaws={}))
+    y["task_steps"][1]["think"] = "The {gripper} holds the {block}."
+    if (real_open := e["open_rows"].get(i)):
+        monkeypatch.setattr(V, "held_claims", lambda t, g="closing", f=V.held_claims: [] if g == real_open else f(t, g))
+    sent, run = label(root, monkeypatch, "so100_x", "n", [SEEN, FITS("same"), y, y], C)
+    assert run.done == {C} and "shut with nothing in it here" in sent[-1][-1]["content"]
+    V.cmd_build(args(root, sources="so100_x", run="n"))
+    assert json.loads((V.out_root(root) / "so100_x/label-n" / rr.FLIPPED).read_text()) == {"0": {str(rf.parse_id(i)[1]): "The {gripper} holds the {block}."}}
 
 
 def test_a_repair_keeps_the_end_step(chain, monkeypatch):
@@ -125,6 +193,11 @@ def test_a_repair_keeps_the_end_step(chain, monkeypatch):
     monkeypatch.setattr(V, "expect_for", lambda *a, **k: dict(real(*a, **k), freed=e["task_ids"][-3:]))
     bad, worse = copy.deepcopy(y), copy.deepcopy(y)
     bad["task_steps"][-2]["subtask"], bad["plan"] = "move clear of the bin", [*y["plan"], "say {no}"]
+    worse["task_steps"][-2]["think"] = "The {gripper} goes down to take the {block}."
+    for s in worse["task_steps"][:-1]:
+        s["subtask"] = y["plan"][0]
     label(root, monkeypatch, "so100_x", "k", [SEEN, FITS("same"), bad, worse], C)
     got = json.loads((V.out_root(root) / "so100_x/label-k/replies.jsonl").read_text())
     assert got["reply"]["task_steps"][-2]["subtask"] == "move clear of the bin" and not got["errors"] and any("last release" in x for x in got["fixes"])
+    think = got["reply"]["task_steps"][-2]["think"]
+    assert "goes down" not in think or got["left_out"] == [e["task_ids"][-2]]

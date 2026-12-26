@@ -150,8 +150,12 @@ def cmd_publish(a):
     from reason_ends import MISMATCHED
     base = more_root(a.root)
     for s in a.sources.split(","):                      # before anything is written
-        if (base / "derived" / "reason-v2" / s / "label-off" / "replies.jsonl").exists():
+        run = base / "derived" / "reason-v2" / s / "label-off"
+        if (run / "replies.jsonl").exists():
             RM.need_rule(V, base, s)
+            tried = V.read_jsonl(run / "attempts.jsonl")
+            if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
+                raise SystemExit(f"{s}: {why}")
     for s in a.sources.split(","):
         run = base / "derived" / "reason-v2" / s / "label-off"
         if not (run / "replies.jsonl").exists():
@@ -179,8 +183,8 @@ def cmd_publish(a):
         finally:
             new.unlink(missing_ok=True)
         atomic_write_json(dst / "quality-more.json", q)
-        V.write_flips(dst, replies.values())
-        if gone := V.write_mismatched(base, s, run, V.read_jsonl(run / "attempts.jsonl")):          # the loader leaves these episodes out whole
+        V.write_flips(dst, replies.values(), merge=True)
+        if gone := V.write_mismatched(base, s, run, V.read_jsonl(run / "attempts.jsonl"), True):          # the loader leaves these episodes out whole
             old = json.loads((dst / MISMATCHED).read_text()) if (dst / MISMATCHED).exists() else {}
             atomic_write_json(dst / MISMATCHED, {**old, **gone})
             print(f"{s}: {len(gone):,} episodes whose instruction is another task's, listed for the loader", flush=True)
@@ -242,6 +246,7 @@ def main():
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--sources", default=",".join(TARGET_ROWS))
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--allow-many", action="store_true", help="publish: also where a source has many episodes with another task's instruction")
     a = ap.parse_args()
     a.root = Path(a.root or data_root())
     dict(plan=cmd_plan, publish=cmd_publish, export=cmd_export)[a.command](a)
