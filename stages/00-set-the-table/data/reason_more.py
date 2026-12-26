@@ -200,8 +200,10 @@ def cmd_export(a):
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
     kind of contradiction, without the sentence."""
-    from reason_ends import DROPPED, MISMATCHED, drop_steps, dropped, mismatched
+    from reason_ends import DROPPED, MISMATCHED, drop_steps, dropped, mismatched, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
+    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if (why := refused(p))]:
+        raise SystemExit("nothing exported, the sensors contradict too many labels: " + "; ".join(bad))
     shutil.rmtree(out, ignore_errors=True)
     for p in sorted(src.glob("*/label-off/reasoning.parquet")):
         s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name

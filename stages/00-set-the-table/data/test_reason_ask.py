@@ -195,9 +195,15 @@ def test_real_units(tmp_path):
 def test_wide_box():
     """DROID jaws stopped at 0.88 by a box have closed; where a closing cannot be read there is no timeline."""
     S, ids = np.zeros((30, 7)), [(4 * k, f"e1f{4 * k:02d}") for k in range(8)]
-    line = lambda stop: Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [stop] * 10 + [1.0] * 10), np.array([1.0] * 10 + [0.0] * 10 + [1.0] * 10), 1.0, "franka_droid"), True, ids)
+    line = lambda stop: Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [stop] * 10 + [1.0] * 10), np.array([1.0] * 10 + [0.0] * 10 + [1.0] * 10), 1.0, "franka_droid"), True, ids, 5.0)
     assert "shut from e1f12 to e1f" in line(.88) and "probably holding" in line(.88) and line(.95) is None
-    assert Q.one_arm_line(R.Jaws(V, S, np.ones(30), np.ones(30), 1.0, "franka_droid"), True, ids) == "the jaws never close in this episode."
+    dip = Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + [.8, .5] + [1.0] * 18), np.array([1.0] * 10 + [0.0] * 2 + [1.0] * 18), 1.0, "franka_droid"), True, ids, 5.0)
+    assert "only part of the way, for a moment)" in dip and "empty" not in dip
+    ramp = [1.0] * 10 + [.8, .5]
+    late = Q.one_arm_line(R.Jaws(V, S[:12], np.array(ramp), np.array([1.0] * 10 + [0.0] * 2), 1.0, "franka_droid"), True, ids[:3], 5.0)       # the episode ends as they close
+    slow = Q.one_arm_line(R.Jaws(V, S, np.array([1.0] * 10 + list(np.linspace(.9, .4, 12)) + [1.0] * 8), np.array([1.0] * 10 + [0.6 - 0.2] * 12 + [1.0] * 8), 1.0, "franka_droid"), True, ids, 5.0)
+    assert "(only part of the way)" in late and "for a moment" not in (slow or "")
+    assert Q.one_arm_line(R.Jaws(V, S, np.ones(30), np.ones(30), 1.0, "franka_droid"), True, ids, 5.0) == "the jaws never close in this episode."
 
 
 @pytest.mark.parametrize("robot", ["franka_droid", "google_fractal", "so100", "so101", "yam_bimanual", "franka_fmb"])
@@ -229,23 +235,35 @@ def test_arm_obs():
     fine = copy.deepcopy(y)
     fine["arm_obs"][1]["right"] = "open beside the marker held by the left gripper"
     assert V.check(fine, e)[1] == []
+    fine["arm_obs"][1]["right"] = "open while the left gripper is holding the marker"
+    assert V.check(fine, e)[1] == []
+    fine["arm_obs"][1]["right"] = "open while the left gripper holds the marker"
+    assert V.check(fine, e)[1] == []
     bad = {k: v for k, v in copy.deepcopy(y).items() if k != "arm_obs"}
     assert any(x.startswith("arm_obs") for x in V.check(bad, e)[1]) and V.check(bad, dict(e, obs=False))[1] == []
 
 
 def test_no_filler_before_the_last_cycle():
-    rows = [dict(step_id=f"e1f{8 * k:02d}", frame=8 * k, is_task=k % 2 == 0, gripper=f"left: {a} | right: {b}") for k, (a, b) in enumerate(
-        [("open", "closed"), ("closed", "closed"), ("open", "open"), ("open", V.PARTLY), ("open", "closed" + V.PART_WAY), ("open", "closed"), ("closed", "open"), ("open", "open")])]
-    assert V.before_last_close(rows) == ["e1f00", "e1f16", "e1f32"] and V.before_last_close(rows[:1]) == []
-    step = lambda i, x: dict(id=i, subtask=x)
-    got = lambda *s: V.filler_errors(dict(task_steps=list(s)), dict(unfinished=["e1f16"]))
-    assert len(got(step("e1f16", "check the box"), step("e1f48", "check the box"), step("e1f16", "pick up the check card"))) == 1 and V.filler_errors(dict(task_steps=[step("a", "adjust it")]), {}) == []
+    part, move, rest = "closed" + V.PART_WAY, "left arm: stop; right arm: left then up", "left arm: stop; right arm: stop"
+    row = lambda k, a, b, m=move: dict(step_id=f"e1f{8 * k:02d}", frame=8 * k, is_task=k % 2 == 0, gripper=f"left: {a} | right: {b}", moves=[m])
+    rows = [row(0, "open", "open"), row(1, "open", "closed"), row(2, "open", "open", rest), row(3, "open", V.PARTLY), row(4, "open", part, "left arm: stop; right arm: close gripper"), row(5, "open", "open")]
+    assert V.before_last_close(rows) == {"e1f00": ["right"], "e1f16": []} and V.before_last_close(rows[:1]) == {}
+    parked = [*rows, row(6, "open", "closed", rest), row(7, "open", "closed", "end")]                     # shut at rest: nothing is taken
+    assert V.before_last_close(parked) == V.before_last_close(rows)
+    assert list(V.before_last_close([*rows, row(6, "open", "closed"), row(7, "open", "closed", "end")])) == ["e1f00", "e1f16", "e1f32"]      # thin things read as shut too
+    bad = lambda i, x, plain="put the tops on the hanger": bool(V.filler_errors(dict(task_steps=[dict(id=i, subtask=x)]), dict(unfinished={"e1f00": ["right"], "e1f16": []}, plain=plain)))
+    assert bad("e1f00", "check the box") and not bad("e1f48", "check the box") and not bad("e1f00", "pick up the check card") and not bad("e1f00", "check scale reading", "weigh it and check the scale")
+    assert not bad("e1f00", "adjust grip on the tank top") and bad("e1f16", "adjust the white cable") and bad("e1f00", "adjust") and bad("e1f00", "adjust the left gripper")
+    assert V.filler_errors(dict(task_steps=[dict(id="a", subtask="wait")]), {}) == []
+    weigh = "weigh fifty grams on the scale"
+    assert not bad("e1f00", "check scale reading", weigh) and bad("e1f00", "check the lamp", weigh) and bad("e1f00", "check the box", "put the tops in the box")
+    assert bad("e1f00", "check the cloth", "fold the checkered cloth") and bad("e1f00", "wait", "give it to the waiter")
 
 
 def test_words_no_label_may_have():
-    for x in ("Must放回 it.", "The move hint says close.", "By the timeline it is shut.", "As in the last keyframe.", "Seen in frame 12.", "The sensor shows it.", "The prompt says so."):
+    for x in ("Must放回 it.", "The move hint says close.", "By the timeline it is shut.", "The hints say open.", "Hints say open.", "Per hint, close gripper.", "As in the last keyframe.", "Seen in frame 12.", "The sensor shows it.", "The hints suggest a grasp.", "Hints suggest it.", "According to hints it is shut.", "Close, following the move hint.", "The prompt says so."):
         assert V.odd_words("The {cup} stands there. " + x) == x
-    assert V.odd_words("A photo frame stands there. It\u2019s promptly done \u2013 fine. A hint of red shows.") is None and V.odd_words(None) is None
+    assert V.odd_words("A photo frame stands there. It\u2019s promptly done \u2013 fine. A hint of red shows. The hint of red is gone. It has a hint of shine.") is None and V.odd_words(None) is None
     assert V.odd_words("Pick up the sensor.", "put the motion sensors in the box") is None and V.odd_words("Pick up 放 the sensor.", "放 sensor")
     y = copy.deepcopy(V.EXAMPLE)
     e = dict(task_ids=[t["id"] for t in y["task_steps"]], motion_ids=[m["id"] for m in y["motion_steps"]], episodes=1, names=[], plan_range=[1, 5], ordered=True, parts=2)
@@ -262,3 +280,130 @@ def test_lines():
     line = Q.arm_line(R.ArmJaws(V, S, A), ids)
     assert line == "closes on something from e1f08 to e1f12; fully (empty or on something thin) only between e1f20 and e1f24; not closed at any other keyframe"
     assert Q.arm_line(R.ArmJaws(V, np.r_[S[:4]], np.r_[A[:4]]), ids) == "never closes" and Q.swings(S[:, 6])[0] == (7, 8, -1)
+
+
+def test_digits_of_the_instruction():
+    """"Move the white pawn to d4": the labels may write d4, and no other digit; the plain request stays as it was."""
+    krs = lambda **kw: [dict(step_id="e1f00", frame=0, is_task=True, gripper="open", instruction="Move white pawn to D4", instructions=["put the pawn on d4"], moves=["end"], length=1, rate=5.0, shard=0,
+                             image_offset=0, image_size=1, **kw)]
+    assert V.expect_for(krs(), {})["digits"] == ["d4"] and "digits" not in V.expect_for(krs())
+    y = copy.deepcopy(V.EXAMPLE)
+    e = dict(task_ids=[s["id"] for s in y["task_steps"]], motion_ids=[m["id"] for m in y["motion_steps"]], episodes=1, names=[], plan_range=[1, 5], ordered=True, parts=2)
+    y["task_steps"][1]["memory"]["event"] = "Near D4."
+    y["motion_steps"][0]["motion"] = "The open {gripper} is above d4. Goal: reach it. Move down."
+    assert V.check(copy.deepcopy(y), dict(e, digits=["d4"]))[1] == [] and len(V.check(copy.deepcopy(y), e)[1]) == 2
+    y["task_steps"][1]["memory"]["event"] = "Near d5, 4 left."
+    assert len(V.check(y, dict(e, digits=["d4"]))[1]) == 1
+
+    own = lambda *t: V.own_digits([dict(instruction=t[0], instructions=list(t[1:]))])
+    assert own("Put 4 blocks by the 7UP can", "move 4 cm to d4, 10cm up", "stack 2.5 times, item 3") == ["4 blocks", "7up", "d4"]
+    ok = lambda x: not V.rf.digit(x, ["4 blocks", "7up"])
+    assert ok("The 4 blocks and the 7up.") and ok("One of the 4 blocks, 4 block") and ok("no number")
+    for x in ("Moved 4 cm, frame 4.", "At frame 4 blocks lie there.", "Moved 4.", "14 blocks", "4 cups", "1.4 blocks", "4"):
+        assert not ok(x), x
+    y["task_steps"][1]["memory"]["event"] = "Near the bowl."
+    y["motion_steps"][0]["motion"] = "The open {gripper} is above 4 {%s}. Goal: reach it. Move down." % y["objects"][0]
+    pair = "4 " + y["objects"][0].split()[0]
+    assert V.check(copy.deepcopy(y), dict(e, digits=[pair]))[1] == [] and len(V.check(copy.deepcopy(y), dict(e, digits=[]))[1]) == 1
+
+    class Pics:
+        def jpeg(self, *a):
+            return b"x"
+    line = "Digits: these words"
+    assert line in words(V.build_messages("c", krs(timeline=None), Pics(), "s")) and line not in words(V.build_messages("c", krs(), Pics(), "s"))
+
+
+def reply_for(e):
+    """fake_reply, with no word about jaws that are shut."""
+    y = fake_reply(e["task_ids"], e["motion_ids"])
+    for m in y["motion_steps"]:
+        if e["jaws"].get(m["id"]) != "open":
+            m["motion"] = "The {gripper} is above the {block}. Goal: reach it. Move forward."
+    return y
+
+
+def test_a_long_sentence_gets_another_turn(tmp_path, monkeypatch):
+    """label: a chain whose only fault is a long sentence gets a third reply, any other fault two."""
+    make_store(tmp_path)
+    V.cmd_chains(args(tmp_path))
+    e = V.SourceRun(tmp_path, "droid", "x", None).expects["droid-0"]
+    good = reply_for(e)
+    wordy, wrong = copy.deepcopy(good), copy.deepcopy(good)
+    wordy["motion_steps"][0]["motion"] = "The open {gripper} is " + "very " * 60 + "near the {block}. Goal: reach it. Move forward."
+    wrong["motion_steps"][0]["motion"] = "The open {gripper} is near the {plate}. Goal: reach it. Move forward."
+
+    def go(name, replies):
+        left = list(replies)
+
+        class Fake:
+            def chat(self, body):
+                return 200, dict(choices=[dict(message=dict(content=json.dumps(left.pop(0))), finish_reason="stop")], usage={}), 0.1
+        monkeypatch.setattr(V, "Endpoint", Fake)
+        a = args(tmp_path, run=name, ids="droid-0", retry_failed=False, hours=1.0, status_name=name, give_up_hours=1.0, ask="sensors", backend="elm", workers=1, min_workers=1)
+        V.cmd_label(a)
+        return len(replies) - len(left), V.SourceRun(tmp_path, "droid", name, None, {"droid-0"})
+    n, run = go("a", [wordy, wordy, good, good])
+    assert n == 3 and run.done == {"droid-0"}
+    n, run = go("b", [wordy, wrong, good])
+    assert n == 2 and run.failed == {"droid-0"}
+    event, digit = copy.deepcopy(good), copy.deepcopy(good)
+    event["task_steps"][1]["memory"]["event"], digit["task_steps"][1]["memory"]["event"] = "very " * 60 + "near.", "very " * 60 + "near 4."
+    n, run = go("e", [event, event, good, good])
+    assert n == 3 and run.done == {"droid-0"}
+    n, run = go("d", [digit, digit, good])                              # a digit is no matter of length
+    assert n == 2 and run.failed == {"droid-0"}
+    n, run = go("c", [wordy] * 5)
+    assert n == 3 and run.failed == {"droid-0"}
+
+
+def test_against_the_jaws():
+    """The drop list's kinds "shut, said open" and "held, jaws open", in every text of a reply, by the arm it names; no other request has them."""
+    y = copy.deepcopy(V.EXAMPLE)
+    a, b = (s["id"] for s in y["task_steps"][:2])
+    m = y["motion_steps"]
+    for s in y["task_steps"]:
+        s["think"], s["memory"]["event"], s["memory"]["objects"] = "Go on.", "Nothing yet.", []
+    for s in m:
+        s["motion"] = "Goal: reach it. Move down."
+    got = lambda jaws: [x.split(": ")[0] for x in V.jaw_errors(y, dict(jaws=jaws))]
+    assert got({a: "held", b: "open"}) == [] and V.jaw_errors(y, {}) == []
+    y["task_steps"][0]["think"] = "The open {gripper} is above the {cup}. Grasp it now."
+    y["task_steps"][1]["memory"]["objects"] = [dict(name="cup", state="held by the {gripper}")]
+    y["task_steps"][1]["subtask"] = "open the gripper"
+    assert got({a: "held", b: "open"}) == [f"{a} think", f"{b} memory objects"] and got({a: "open", b: "held"}) == [] and got({}) == []
+    assert "shut on something here" in V.jaw_errors(y, dict(jaws={a: "held"}))[0] and "open, with nothing in it here" in V.jaw_errors(y, dict(jaws={b: "open"}))[0]
+    y["task_steps"][0]["think"] = "The open {right gripper} surrounds the {cup}."
+    y["task_steps"][1]["memory"]["objects"][0]["state"] = "held by the {left gripper}"
+    two = lambda l, r: f"left: {l} | right: {r}"
+    assert got({a: two("open", "held"), b: two("open", "held")}) == [f"{a} think", f"{b} memory objects"]
+    assert got({a: two("held", "open"), b: two("held", "open")}) == [] == got({a: two("open", Q.NOT_SURE), b: two(Q.NOT_SURE, "open")})
+
+
+def test_one_repair_turn_for_the_jaws(tmp_path, monkeypatch):
+    """label: what goes against the jaws goes back once, with the reading. The chain is never lost by it."""
+    make_store(tmp_path)
+    V.cmd_chains(args(tmp_path))
+    e = V.SourceRun(tmp_path, "droid", "x", None).expects["droid-0"]
+    shut = [i for i, j in e["jaws"].items() if j in ("held", "shut", "empty") and i in e["task_ids"]]
+    assert shut and set(e["jaws"].values()) & {"open"}
+    good = reply_for(e)
+    said, wrong = copy.deepcopy(good), copy.deepcopy(good)
+    next(s for s in said["task_steps"] if s["id"] == shut[0])["think"] = "The open {gripper} is above the {block}."
+    wrong["motion_steps"][0]["motion"] = "The open {gripper} is near the {plate}. Goal: reach it. Move forward."
+
+    def go(name, replies):
+        left, sent = list(replies), []
+
+        class Fake:
+            def chat(self, body):
+                sent.append(json.dumps(body["messages"][-1]["content"]))
+                return 200, dict(choices=[dict(message=dict(content=json.dumps(left.pop(0))), finish_reason="stop")], usage={}), 0.1
+        monkeypatch.setattr(V, "Endpoint", Fake)
+        V.cmd_label(args(tmp_path, run=name, ids="droid-0", retry_failed=False, hours=1.0, status_name=name, give_up_hours=1.0, ask="sensors", backend="elm", workers=1, min_workers=1))
+        run = V.SourceRun(tmp_path, "droid", name, None, {"droid-0"})
+        return sent, run, V.best_replies(run.attempts).get("droid-0")
+    for name, replies, n, best in (("a", [said, good, good], 2, 1), ("b", [said, said, good], 2, 1), ("c", [said, wrong, good], 2, 0), ("d", [wrong, said, good, good], 3, 2), ("f", [good], 1, 0)):
+        sent, run, a = go(name, replies)
+        assert (len(sent), run.done, a["try"], a["errors"]) == (n, {"droid-0"}, best, []), name
+        assert any(V.JAWS in x for x in sent) == (name != "f"), name
+    assert go("g", [wrong, wrong, good])[1].failed == {"droid-0"}

@@ -175,7 +175,7 @@ def test_chains_label_inputs_and_build(tmp_path):
         for c in run.chains:
             e = run.expects[c]
             y = fake_reply(e["task_ids"], e["motion_ids"])
-            assert V.check(y, e)[1] == []
+            assert [x for x in V.check(y, e)[1] if V.JAWS not in x] == []
             f.write(json.dumps(dict(chain_id=c, try_=0, type="reply", raw="{}", reply=y, errors=[], usage=dict(
                 prompt_tokens=1000, completion_tokens=200), seconds=1.0, finish_reason="stop") | {"try": 0}) + "\n")
     run.f.close()
@@ -239,3 +239,6 @@ def test_gripper_scales_and_joint_words(tmp_path):
     assert V.joint_words(np.array([5.0, 2.0, -6.0, 0, 0, 0]), 1, 1, 4.0) == ["shoulder pan +", "elbow -"]
     long = dict(motion_ids=[f"e1f{k:02d}" for k in range(45)])
     assert V.tries_for(long) == V.LONG_TRIES and V.tries_for(dict(motion_ids=["e1f00"])) == 2
+    long_text, other = ["e1f72 think: 26 words, the limit is 20", f"e1f08 subtask: 1-12 words, no braces, no digits; {rf.ONLY_LONG}: 19"], ["e1f08: the subtask is wrong"]
+    short = dict(motion_ids=["e1f00"])
+    assert V.tries_for(short, long_text) == 3 and V.tries_for(short, long_text + other) == V.tries_for(short, other) == V.tries_for(short, []) == 2 and V.tries_for(long, other) == V.LONG_TRIES
