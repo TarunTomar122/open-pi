@@ -80,6 +80,9 @@ Tests:
                   paraphrases too); train.py stops when a source's cache is missing, incomplete or dropped by
                   the loader; a source without instructions keeps the null vector; text_embed.py's files
   counts          parameter counts at full size (meta build) and the step-cost estimate
+  flow draws      (V2.md, section 5l) --flow-draws and --tau-strata: no draw reaches another or the video, every
+                  other loss and gradient stays, the mean gradient too, and its variance falls; each spread time
+                  keeps its distribution; with and without the experts' mask tensor
   speed options   (V2.md, section 6c) recomputation off, the advantages read later, pinned batches: the same
                   numbers bit for bit; the cost estimate of --balance-ranks against the samples themselves
 """
@@ -5812,6 +5815,235 @@ def test_fast_experts():
     return dict({k: [float(f"{x:.2g}") for x in v] for k, v in out.items()}, dropped={k: float(f"{v:.2g}") for k, v in spoiled.items()})
 
 
+# ---------- several noise draws of the actions in one pass (--flow-draws, --tau-strata; V2.md, section 5l) ----------
+def test_tau_strata():
+    """--tau-strata: each time, at every place of the micro-batch and of a sample's draws, has the distribution of S1.sample_tau
+    (tested against its exact CDF, also where the draws do not divide the samples); in every call one draw lies in each of the
+    n k equal bins of u, a sample's draws in different k-ths and the first draws evenly over the k-ths; the mean of a
+    function of tau over a micro-batch varies less than with independent times."""
+    from scipy.stats import kstest
+    S1 = V.S1
+    cdf = lambda t: np.clip((np.asarray(t, np.float64) - S1.TAU_MIN) / S1.TAU_SCALE, 0, 1) ** S1.BETA_A        # Beta(a, 1): x^a
+    tau = V.stratified_tau
+    lowest = 1.0
+    for n, k, calls in ((32, 4, 3000), (6, 4, 6000), (5, 3, 6000), (7, 1, 6000)):
+        g = torch.Generator().manual_seed(n)
+        x = torch.stack([tau(n, k, g) for _ in range(calls)]).numpy()                    # [calls, n, k]
+        assert x.shape == (calls, n, k) and x.dtype == np.float32 and x.min() >= S1.TAU_MIN and x.max() <= 1
+        u = cdf(x)
+        places = [kstest(u[:, i, j], "uniform").pvalue for i in range(min(n, 8)) for j in range(k)]
+        lowest = min(lowest, min(places) * len(places))                                  # Bonferroni
+        for c in u[:500]:
+            assert np.array_equal(np.sort((c * n * k).astype(int).ravel()), np.arange(n * k))
+            part = (c * k).astype(int)
+            assert (np.sort(part, 1) == np.arange(k)).all()
+            if n % k == 0:
+                assert (np.bincount(part[:, 0], minlength=k) == n // k).all()
+    assert lowest > 0.01, lowest
+    # about 10,000 draws of each sampler against the exact distribution
+    g, qs = torch.Generator().manual_seed(0), np.linspace(0.05, 0.95, 19)
+    old, new = S1.sample_tau(10_240, g).double().numpy(), torch.cat([tau(32, 4, g).flatten() for _ in range(80)]).double().numpy()
+    exact = np.r_[S1.TAU_SCALE * 0.6 + S1.TAU_MIN, S1.TAU_SCALE * (1.5 / (2.5 ** 2 * 3.5)) ** 0.5, S1.TAU_SCALE * qs ** (1 / 1.5) + S1.TAU_MIN]
+    off = lambda x: np.abs(np.r_[x.mean(), x.std(), np.quantile(x, qs)] - exact)
+    many = off(S1.sample_tau(4_000_000, g).double().numpy())
+    assert many.max() < 1e-3 and off(new).max() < 0.005, (many, off(new))
+    # the spread of a micro-batch's mean of tau and of tau^2, 32 samples
+    spread = {}
+    for k in (1, 4):
+        a = torch.stack([S1.sample_tau(32 * k, g) for _ in range(4000)])
+        b = torch.stack([tau(32, k, g).flatten() for _ in range(4000)])
+        spread[k] = [round(float(f(a).mean(1).var() / f(b).mean(1).var())) for f in (lambda t: t, lambda t: t ** 2)]
+        assert min(spread[k]) > 50, spread
+    return dict(lowest_p=round(lowest, 3), off_mean_std_worst_quantile=[[round(float(x), 5) for x in (o[0], o[1], o[2:].max())] for o in (off(old), off(new))],
+                ks=[round(float(kstest(cdf(x), "uniform").statistic), 5) for x in (old, new)], variance_of_the_mean_falls_by=spread)
+
+
+FLOW_TERMS = ("fast_sum", "reason_sum", "flow_sum", "vit_sum", "value_sum", "video_sum", "selfflow_sum")
+
+
+def _flow_step(b, draws=1, fast=False, how="plain", uniform=True, bf16=False, terms=FLOW_TERMS, strata=False, fixed=None, copy=(0.5, 0.5)):
+    """One robot loss of the launch's kind on b with fixed noise, and the gradients of the sum of `terms`. fixed: (tau, noise) of
+    the flow loss."""
+    import fast_lm as FL
+    m = clean_model(*copy)
+    m.uniform_video, m.flow_draws, m.tau_strata = uniform, draws, strata
+    tr, teacher = W.Trainer(m, dict(S_LAT, action_negatives=0.5), quality_start=0), V.EmaTeacher(m)
+    if fast:
+        assert V.fast_experts(m, teacher, tr.ema) == 4
+    if how == "compiled":
+        FL.turn_on_compile(stack=True)
+    if how != "plain":
+        m.train()
+        V.enable_checkpointing(m)
+        m.expert.checkpoint = True
+    if fixed is not None:
+        m.flow_terms = lambda *a, **k: type(m).flow_terms(m, *a, **k, tau=fixed[0], noise=fixed[1])
+    gen, vgen = torch.Generator().manual_seed(1), torch.Generator().manual_seed(2)
+    with torch.autocast("cpu", torch.bfloat16, enabled=bf16):
+        o = tr.robot_loss(dict(b, **V.host_parts(b)), gen, 5, video_gen=vgen, teacher=teacher, vit_text=True)
+    sum(o[k] for k in terms).backward()
+    return V.numbers(o), {k: q.grad.clone() for k, q in m.named_parameters() if q.grad is not None}, (gen.get_state(), vgen.get_state())
+
+
+def _whole(a, b):
+    """The difference of two gradients as one vector, relative to the first."""
+    return float((sum((a[k] - b[k]).double().pow(2).sum() for k in a) / sum(x.double().pow(2).sum() for x in a.values())).sqrt())
+
+
+def test_flow_draws():
+    """--flow-draws K, on the batch with every per-row case of the experts' mask:
+      1. one draw is today's loss: the same numbers, gradients and random streams with the flags' defaults written out;
+      2. isolation: other noise and another time in one draw move no other draw's velocity, no video row and no hidden layer of
+         one, by any bit (without the video's own copy of the actions the video reads the first draw, and only that one), for
+         every layout of the expert's rows, with and without the mask tensor; each draw's velocity is that of a pass alone;
+      3. K = 4 leaves every other loss and its gradients alone: the LM, the vision encoder, the FAST, ViT and value parts bit for
+         bit, the experts' video and self-flow gradients up to rounding;
+      4. the flow gradient of K draws is the mean of those of the K draws one by one, and flow_n stays;
+      5. --fast-experts gives the mask's losses and gradients at K = 4, and rules out exactly the mask's pairs;
+      6. validation keeps its one draw; train.py's checks."""
+    import fast_lm as FL
+    b, K, same = expert_batch(), 4, lambda x, y: x.keys() == y.keys() and all(torch.equal(x[k], y[k]) for k in x)
+    # 1.
+    g = torch.Generator().manual_seed(1)
+    noise, tau = torch.randn(b["actions"].shape, generator=g), V.S1.sample_tau(len(b["actions"]), g)
+    one, was = _flow_step(b), _flow_step(b, fixed=(tau, noise))
+    assert one[0] == was[0] and same(one[1], was[1]) and torch.equal(one[2][0], g.get_state()) and torch.equal(one[2][1], was[2][1])
+    # 2.
+    B, A, D = b["actions"].shape
+    g = torch.Generator().manual_seed(5)
+    noise, tau = torch.randn(B, K, A, D, generator=g), V.S1.sample_tau(B * K, g).view(B, K)
+    noise2, tau2 = noise + torch.randn(noise.shape, generator=g), V.S1.sample_tau(B * K, g).view(B, K)
+    layouts = {"copy and clean frame (the launch)": clean_model(0.5, 0.5), "clean frame, no copy": clean_model(0, 0),
+               "video, no clean frame for the actions": V.build(LM, "2b", weights="random", tiny=True, seed=0, video=V.video_settings(dict(video=True)), v2=S_ALL).eval()}
+    leak, alone = 0.0, 0.0
+    with torch.no_grad():
+        for name, m in layouts.items():
+            for m.expert.fast in (False, True):
+                ctx, _ = _ctx(m, b)
+                vd = m.video_draws(b, torch.Generator().manual_seed(2), dual=True)
+                if m.video.clean_p > 0:
+                    vd["copy"] = dict(x=V.mask_dims(b["actions"], b), tau=torch.zeros(B), blind=vd["blind"])
+
+                def go(z, t):
+                    x = V.mask_dims((t[..., None, None] * z + (1 - t[..., None, None]) * b["actions"][:, None]).flatten(1, 2), b)
+                    v, ex = m.expert(ctx, x, t, b["state"], b["act_pos"], m.lm.rope, video=m.video_inputs(b, vd, t[:, 0], keep=(1, 2)), act_keys=b["action_valid"])
+                    return v.unflatten(1, (t.shape[1], A)), [ex["video_h"], *ex["feats"].values()]
+                v0, h0 = go(noise, tau)
+                for j in range(K):
+                    put = lambda x, y: torch.cat([x[:, :j], y[:, j:j + 1], x[:, j + 1:]], 1)
+                    v, h = go(put(noise, noise2), put(tau, tau2))
+                    others = [i for i in range(K) if i != j]
+                    assert float((v[:, j] - v0[:, j]).abs().amax((1, 2)).min()) > 1e-4, (name, j)
+                    read = j == 0 and "copy" not in vd                     # the video rows read this draw
+                    leak = max([leak, float((v[:, others] - v0[:, others]).abs().max())] + [float((x - y).abs().max()) for x, y in zip(h, h0) if not read])
+                    assert not read or not torch.equal(h[0], h0[0]), name
+                    v1, h1 = go(noise[:, j:j + 1], tau[:, j:j + 1])
+                    alone = max([alone, float((v1[:, 0] - v0[:, j]).abs().max())] + [float((x - y).abs().max()) for x, y in zip(h1, h0) if j == 0])
+        assert leak == 0.0 and alone < 2e-6, (leak, alone)
+    # 3.
+    res, rest = {}, tuple(k for k in FLOW_TERMS if k != "flow_sum")
+    mine = lambda k: k.startswith(("expert.", "video."))
+    for uniform in (True, False):
+        for bf16 in (False, True):
+            (o1, g1, s1), (o4, g4, s4) = (_flow_step(b, k, uniform=uniform, bf16=bf16, terms=rest) for k in (1, K))
+            assert o1.keys() == o4.keys() and all(o1[k] == o4[k] for k in o1 if not k.startswith(("flow", "video", "selfflow", "rows"))), (o1, o4)
+            assert torch.equal(s1[1], s4[1]) and o1["flow_n"] == o4["flow_n"] and o1["flow_sum"] != o4["flow_sum"]
+            assert g1.keys() == g4.keys() and all(torch.equal(g1[k], g4[k]) for k in g1 if not mine(k))
+            assert sum(not mine(k) for k in g1) > 80 and sum(map(mine, g1)) > 40
+            (_, a1, _), (_, a4, _) = (_flow_step(b, k, uniform=uniform, bf16=bf16) for k in (1, K))       # with the flow loss: it reaches no other part
+            assert all(torch.equal(a1[k], a4[k]) and torch.equal(a1[k], g1[k]) for k in a1 if not mine(k)) and not same(a1, a4)
+            res[f"{'bf16' if bf16 else 'fp32'}, {'all' if uniform else 'some'} with video"] = (
+                max(float(np.max(np.abs(np.subtract(o1[k], o4[k])))) / abs(o1["video_sum"]) for k in ("video_sum", "selfflow_sum", "video_bin_sum")),
+                _whole(*({k: x for k, x in g.items() if mine(k)} for g in (g1, g4))))
+    assert all(x < (1e-6 if k.startswith("fp32") else 1e-2) for k, v in res.items() for x in v), res
+    # 4.
+    many = _flow_step(b, terms=("flow_sum",), fixed=(tau, noise))
+    each = [_flow_step(b, terms=("flow_sum",), fixed=(tau[:, k], noise[:, k])) for k in range(K)]
+    mean = {k: sum(e[1][k] for e in each) / K for k in many[1]}
+    flow = abs(many[0]["flow_sum"] / (sum(e[0]["flow_sum"] for e in each) / K) - 1), _whole(mean, many[1])
+    assert max(flow) < 1e-6 and all(e[0]["flow_n"] == many[0]["flow_n"] for e in each) and {k.split(".")[0] for k in many[1]} <= {"expert", "video"}, flow
+    # 5.
+    real, seen, fast = FL.unmask, set(), {}
+
+    def checked(mask, groups):
+        q, k = real(mask, groups)
+        assert torch.equal(torch.einsum("tc,bsc->bts", q.float(), k.float()) > 0, ~mask[:, 0]), groups
+        seen.add(tuple(groups))
+        return q, k
+    FL.unmask = checked
+    try:
+        for bf16 in (False, True):
+            for how, uniform in (("plain", True), ("plain", False), ("recomputed", True), ("compiled", True)):
+                (o0, g0, _), (o1, g1, _) = [(_flow_step(b, K, f, how, uniform, bf16, strata=True), FL.COMPILED.clear())[0] for f in (False, True)]
+                assert g0.keys() == g1.keys()
+                fast[f"{'bf16' if bf16 else 'fp32'}, {how}, {'all' if uniform else 'some'} with video"] = (
+                    max(abs(o1[k] / o0[k] - 1) for k in FLOW_TERMS), max(float((g1[k] - g0[k]).abs().max() / g0[k].abs().max().clamp(min=1e-12)) for k in g0))
+    finally:
+        FL.unmask = real
+        FL.COMPILED.clear()
+    assert (8,) * K + (8, 64, 128) in seen and (8,) * K + (64,) in seen and (8, 8, 64, 128) in seen, seen        # training, a sample without video, the teacher
+    assert all(max(v) < (1e-5 if k.startswith("fp32") else 2e-2) for k, v in fast.items()), fast
+    # 6.
+    m, val = clean_model(0.5, 0.5), []
+    ctx, _ = _ctx(m, b)
+    for m.flow_draws, m.tau_strata in ((1, False), (K, True)):
+        g = torch.Generator().manual_seed(3)
+        with torch.no_grad():
+            val.append((float(m.flow_terms(ctx, b, g)["flow_sum"]), g.get_state()))
+    assert val[0][0] == val[1][0] and torch.equal(val[0][1], val[1][1])
+    import train as T
+    v2 = ["--stage", "2b", "--init", "none", "--recipe", "v2"]
+    x, y = T.parse_args(v2), T.parse_args(v2 + ["--flow-draws", "4", "--tau-strata", "1", "--fast-experts", "1"])
+    assert (x.flow_draws, x.tau_strata) == (1, 0) and (y.flow_draws, y.tau_strata) == (4, 1)
+    T.check_resume_args(y, {k: v for k, v in vars(x).items() if k not in ("flow_draws", "tau_strata")})
+    T.check_resume_args(x, vars(y))
+    for bad in (["--flow-draws", "0"], ["--flow-draws", "6", "--fast-experts", "1"], ["--flow-draws", "2", "--action-adarms", "--action-latent", "0"]):
+        _refused(lambda: T.parse_args(v2 + bad), "--flow-draws")
+    _refused(lambda: T.parse_args(["--stage", "2a", "--tau-strata", "1"]), "--tau-strata")
+    r2 = lambda d: {k: [float(f"{x:.2g}") for x in v] for k, v in d.items()}
+    return dict(leak=leak, alone=alone, video_loss_and_gradient=r2(res), mean_of_draws=[float(f"{x:.2g}") for x in flow], fast=r2(fast))
+
+
+def test_flow_draws_variance():
+    """On one fixed micro-batch, over many seeds, with a new action expert and with one trained on it for 1,000 steps: the mean of
+    the flow loss's gradient is the same with 1 and 4 draws and with spread times (the means are as far apart as sampling error
+    puts them), and its variance falls by 4 with 4 independent draws. Spread times take away the part of the variance that comes from
+    tau: little in a new expert, whose error hardly depends on tau, and much in a trained one."""
+    b, m = expert_batch(), clean_model(0.5, 0.5)
+    ctx, _ = _ctx(m, b)
+    ps, n, out, count = list(m.expert.parameters()), 400, {}, 0
+
+    def loss(seed):
+        o = m.flow_terms(ctx, b, torch.Generator().manual_seed(seed))
+        return o["flow_sum"] / o["flow_n"]
+    for state in ("new", "trained"):
+        if state == "trained":
+            m.flow_draws, m.tau_strata, opt = 1, False, torch.optim.AdamW(ps, lr=1e-3, betas=(0.9, 0.95))
+            for step in range(1000):
+                opt.zero_grad()
+                loss(step).backward()
+                opt.step()
+        got = {}
+        for name, m.flow_draws, m.tau_strata in (("1", 1, False), ("1, spread", 1, True), ("4", 4, False), ("4, spread", 4, True)):
+            total, square, losses = torch.zeros(sum(q.numel() for q in ps), dtype=torch.float64), 0.0, []
+            count += 1
+            for seed in range(n):
+                x = loss(100_000 * count + seed)
+                g = torch.cat([y.flatten() for y in torch.autograd.grad(x, ps, allow_unused=True, materialize_grads=True)]).double()
+                total, square = total + g, square + float(g @ g)
+                losses.append(x.item())
+            mean = total / n
+            got[name] = mean, (square / n - float(mean @ mean)) * n / (n - 1), float(np.mean(losses)), float(np.var(losses, ddof=1))
+        (g1, v1, _, l1) = got["1"]
+        out[state] = {k: dict(gradient_variance_falls_by=round(v1 / v, 2), loss_variance_falls_by=round(l1 / lv, 2), loss=round(l, 4),
+                              means_apart_in_standard_errors=round(float((g - g1).norm()) / ((v1 + v) / n) ** 0.5, 2)) for k, (g, v, l, lv) in got.items()}
+        f = {k: x["gradient_variance_falls_by"] for k, x in out[state].items()}
+        assert max(x["means_apart_in_standard_errors"] for x in out[state].values()) < 1.7, out       # 1 on average when the true means agree
+        assert 3.2 < f["4"] < 5.2 and f["4, spread"] > 0.95 * f["4"] and f["1, spread"] > 0.9, out
+    assert f["4, spread"] > 1.25 * f["4"] and out["trained"]["4, spread"]["loss_variance_falls_by"] > 8, out
+    return out
+
+
 def test_source_losses():
     """--source-losses: the per-sample sums add up to the terms, padded or packed, with every sample or only some running
     the video tokens; asking for them changes no loss, draw or gradient; the means by source over several GPUs."""
@@ -6723,6 +6955,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_v2_old_behaviour, test_v1_keeps_its_gripper_points,
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
+         test_tau_strata, test_flow_draws, test_flow_draws_variance,
          test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration, test_serve_so100_record,
          test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
