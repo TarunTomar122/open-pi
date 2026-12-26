@@ -392,7 +392,7 @@ The text format, the cadence, the word limits and the coordinate rules are descr
   rewrote those steps.
 
 Points appear only in `think` and `motion`, as `name (x, y)` on a 0 to 1000 grid (x to the right, y
-down). `points` lists every filled point and where it came from, also those of text that was rewritten.
+down). `points` lists every point per field, also those of text that was rewritten; a name without a trusted point has null.
 
 | Column | Meaning |
 |---|---|
@@ -438,7 +438,9 @@ The code is in [`stages/00-set-the-table/data`](@@GH@@/tree/main/stages/00-set-t
 - The text is model-written. It can be wrong about what the frame shows: the checks test the form,
   not the truth.
 - Points come from detectors and trackers and can be off or missing; a name with no trusted point is
-  written bare.
+  written bare. The detector knows a name, not which of two spoons the task is about, so some points lie on another object of
+  the same name: about 6 of 100 random object points, judged from the pictures by an AI model, before `clear_points` in
+  `reason_ends.py` took out the ones that their own text contradicts.
 - The `instruction_matches_video` and `task_done_at_end` flags are the labeller's judgement.
 - Bridge runs at 5 Hz, so motion text is written every 0.8 s, coarser than π1.
 - All text is English, and all scenes are BridgeData V2 toy kitchens and tabletops with a WidowX arm.

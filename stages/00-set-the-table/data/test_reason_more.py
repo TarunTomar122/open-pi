@@ -326,6 +326,51 @@ def test_crop_points():
     assert crop_reason(r, aug, 2, 256, 256)["motion"] == "Goal: x (1000, 1000)." and r["motion"] == "Goal: x (500, 500)."
 
 
+def pointed(frame, spoon, gripper, motion, e=0, **more):
+    """A motion row with the points of a spoon, a tray and the gripper filled in, as p13_check.build writes it."""
+    p = dict(spoon=spoon, tray=(668, 660), gripper=gripper)
+    text = motion.format(**{k: f"{k} ({v[0]}, {v[1]})" for k, v in p.items() if v})
+    return dict(dict(episode_index=e, frame=frame, is_task=False, think=None, motion=text, gripper=list(gripper) if gripper else None,
+                     points=json.dumps(dict(think=[], motion=[[k, v] for k, v in p.items() if "{%s}" % k in motion]))), **more)
+
+
+def test_clear_points():
+    """Bridge episode 0: the spoon's points lie on another spoon, which stays in the tray while the arm carries the right one."""
+    import collections
+    from reason_ends import clear_points, wrong_points
+    rows = [pointed(0, (582, 582), (398, 266), "The {spoon} lies in the basket; the open {gripper} is above it, no contact. Goal: grasp."),
+            pointed(4, (578, 586), (457, 340), "The open {gripper} is just above the {spoon}, no contact yet. Goal: close around the spoon."),
+            pointed(12, (582, 586), (445, 336), "The held {spoon} is rising from the basket. Goal: move toward the {tray}. Move right."),
+            pointed(16, (578, 586), (570, 105), "The {spoon} is held above the {tray}. Goal: position for release. Move down."),
+            pointed(20, (578, 586), (641, 160), "The {spoon} is just above the {tray}. Goal: set it down."),
+            pointed(24, (300, 200), (566, 367), "The {spoon} rests on the {tray}; the open {gripper} no longer touches it. Goal: clear the scene.")]
+    kept, count = [dict(r) for r in rows], collections.Counter()
+    new = clear_points(rows, count)
+    assert rows == kept and "spoon (" not in "".join(r["motion"] for r in new[:5]) and new[5] == rows[5]             # it moved: another find
+    assert new[0]["motion"] == "The spoon lies in the basket; the open gripper (398, 266) is above it, no contact. Goal: grasp."
+    assert new[3]["motion"] == "The spoon is held above the tray (668, 660). Goal: position for release. Move down."
+    assert json.loads(new[3]["points"]) == dict(think=[], motion=[["spoon", None], ["tray", [668, 660]]])
+    assert count["points taken out: stayed"] == 4 and count["rows with a point taken out"] == 5 and clear_points(new) == new
+
+    # near the gripper, only wished for, a wide thing, another name that starts alike: they stay
+    near = pointed(0, (560, 150), (570, 105), "The {spoon} is held in the closed {gripper}.")
+    wish = pointed(0, (578, 586), (570, 105), "The {spoon} is not held yet. Goal: hold the spoon.")
+    lid = pointed(0, (578, 586), (570, 105), "The held spoon rest is over the {spoon}.")
+    cloth = json.loads(json.dumps(rows[3]).replace("spoon", "cloth"))
+    assert all(wrong_points([r]) == {} for r in (near, wish, lid, cloth))
+    # one keyframe alone: the numbers of both go there, and nothing is said of the others when the arm did not move
+    still = [pointed(0, (578, 586), (570, 105), "The {spoon} lies there."), pointed(4, (578, 586), (572, 105), "The {spoon} is held in the closed {gripper}.")]
+    assert wrong_points(still) == {1: {"spoon", "gripper"}}
+    # in a tray far away; a sink is too big to tell
+    inside = pointed(0, (100, 100), (90, 90), "The {spoon} rests in the {tray}.")
+    assert wrong_points([inside]) == {0: {"spoon"}} and wrong_points([json.loads(json.dumps(inside).replace("tray", "sink"))]) == {}
+    # a gripper track that never moves
+    frozen = [pointed(4 * k, None, (59 + k, 867), "The open {gripper} is high.", e=3) for k in range(5)]
+    assert all(r["motion"] == "The open gripper is high." for r in clear_points(frozen)) and wrong_points(frozen[:3]) == {}
+    # labels without points: the v2 sets' "[]", and files without the column
+    assert clear_points([dict(r, points="[]") for r in rows]) == [dict(r, points="[]") for r in rows] and wrong_points([{"episode_index": 0, "frame": 0}]) == {}
+
+
 def test_loaders_clean(tmp_path):
     """Both loaders give the cleaned rows, whatever the file."""
     sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "06-v2-data")]
@@ -338,6 +383,11 @@ def test_loaders_clean(tmp_path):
     rows = F.load_reasoning(p)
     assert {r["episode_index"] for r in rows} == {1} and set(rows[0]) == {*F.REASON_COLUMNS, "instruction"}
     assert "open the drawer" not in str(rows) and "episode" not in str(rows).replace("episode_index", "")
+    more = [pointed(8 * k, (578, 586), (570, 105 + 90 * (k % 2)), "The {spoon} is held above the {tray}.", latest_subtask="s", effort=None, subtask=None,
+                    memory_in=None, memory_out=None, instruction="x") for k in range(2)]
+    pq.write_table(pa.Table.from_pylist(more), p)
+    rows = F.load_reasoning(p)
+    assert [r["motion"] for r in rows] == ["The spoon is held above the tray (668, 660)."] * 2 and set(rows[0]) == {*F.REASON_COLUMNS, "instruction"}
 
 
 def test_prompt_end_rule():
