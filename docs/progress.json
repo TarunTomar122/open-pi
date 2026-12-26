@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-25T07:50:00Z",
+  "updated": "2026-12-26T15:50:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
@@ -841,16 +841,16 @@
             "to": 6,
             "cls": "side",
             "title": "Reasoning labels",
-            "sub": "~26k chains · open 397B model",
+            "sub": "Bridge done · more robots now · audited every 6 h",
             "detail": {
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
               "from": "Bridge episodes and the object boxes from our detector.",
-              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. The first batch is done, and the second has been running since the evening of 21 December.",
+              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. Bridge is done and public. For the other robots we label about 39,000 more sequences. Every 6 hours we read a sample of new ones against the video, step by step.",
               "specs": [
                 [
                   "chains",
-                  "15,024 multi-step sequences in this pass"
+                  "Bridge done; 7,400 of 39,400 more for DROID, Fractal, SO-100 and YAM"
                 ],
                 [
                   "speed",
@@ -862,14 +862,22 @@
                 ],
                 [
                   "checks",
-                  "format check and re-check of each reply"
+                  "format check, gripper sensors, arm motion, and a 6-hourly audit against the video"
+                ],
+                [
+                  "audit 1",
+                  "wrong steps: DROID 19%, Fractal 17%, SO-100 30 to 51%, YAM about 60%"
+                ],
+                [
+                  "next",
+                  "better hints and wrist cameras for SO-100 and YAM, small test runs, then relabel"
                 ]
               ],
               "pass": "labels done and checked before v2 starts on day 8",
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
-            "status": "done",
-            "status_note": "14,264 Bridge and 11,661 multi-robot chains labelled and public",
+            "status": "now",
+            "status_note": "Bridge done and public; DROID and Fractal labelling again, about 19% done. Our first frame-by-frame audit found too many wrong steps on SO-100 and the two-arm YAM robot, so those are paused for a fix",
             "name": "Reasoning dataset"
           },
           {
