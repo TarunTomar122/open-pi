@@ -229,6 +229,43 @@ def test_batches(a, v2: bool):
     print(f"batches {'v2' if v2 else 'v1'}: {len(reqs)} calls over {list(p.norms)} equal to one at a time")
 
 
+def test_thinkers():
+    """More episodes at once than the server keeps the written memory of: that of the one unused for longest goes, the others go
+    on, however long ago they started. The robot's rate sets how often it thinks."""
+    import types
+    import torch
+    import suite_server as S
+
+    class Reasoner:
+        def __init__(self, rate=5.0):
+            self.rate, self.steps = rate, []
+
+        def reason(self, step):
+            return dict(role="task")
+
+        def update(self, step, role, text):
+            self.steps.append(step)
+    p = S.SuitePolicy.__new__(S.SuitePolicy)
+    p.W = types.SimpleNamespace(Reasoner=Reasoner, act_plan=lambda *a, **k: dict(text="", actions=torch.zeros(8, 14)))
+    p.a, p.table, p.thinkers = types.SimpleNamespace(reasoning="on", flow_steps=1), C.robots(), {}
+    p.vla = p.p = p.s = None
+    ask = lambda e, step, robot="widowx": p.think(dict(episode=e, step=step, robot=robot), {}, None, 0.0)
+    ask("first", 0), ask("google", 0, "google_robot")
+    for k in range(S.MAX_THINKERS - 1):
+        ask(f"e{k}", 0)
+    assert len(p.thinkers) == S.MAX_THINKERS and "first" not in p.thinkers and p.thinkers["google"].rate == 3.0
+    ask("google", 4, "google_robot"), ask("e0", 4)
+    assert p.thinkers["google"].steps == p.thinkers["e0"].steps == [0, 4] and p.thinkers["e0"].rate == 5.0
+    ask("e0", 0)
+    assert p.thinkers["e0"].steps == [0]
+    # a long episode that started first and is still being asked outlives any number of later ones; one left alone goes
+    for k in range(3 * S.MAX_THINKERS):
+        ask(f"later{k}", 0), ask("google", 8 + k, "google_robot")
+    assert len(p.thinkers) == S.MAX_THINKERS and len(p.thinkers["google"].steps) == 2 + 3 * S.MAX_THINKERS
+    assert "e0" not in p.thinkers and "later0" not in p.thinkers and list(p.thinkers)[-1] == "google"
+    print("thinkers: the memory of the episode unused for longest goes, the rest stay")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", default=str(HERE.parent))
@@ -239,7 +276,7 @@ if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="opi-suite-"))
     if a.made_up:
         made_up(a, tmp)
-    test_past(), test_noise(), test_wrist()
+    test_past(), test_noise(), test_wrist(), test_thinkers()
     if a.stores:
         test_batches(a, (Path(a.model_dir) / "v2.py").exists())
         if (Path(a.model_dir) / "v2.py").exists():

@@ -52,6 +52,8 @@ sys.path.insert(0, str(HERE))
 import suite_common as C  # noqa: E402
 import serving  # noqa: E402
 
+MAX_THINKERS = 256          # episodes whose written memory is kept (--reasoning on)
+
 
 class SuitePolicy:
     def __init__(self, a):
@@ -66,6 +68,8 @@ class SuitePolicy:
         for k in v2_flags:
             setattr(one, k, None)
         self.check_scale(a)
+        if a.quality and "quality" in v2_flags:     # so sim_server refuses a level the run never switched on
+            one.quality = a.quality
         self.base = SS.Policy(one)                  # the model, its precision, the prompter, the Bridge statistics
         self.vla, self.p = self.base.vla, self.base.p
         self.v2 = getattr(self.vla, "v2", None)
@@ -107,6 +111,12 @@ class SuitePolicy:
             for k, v in self.clips.items():
                 if getattr(inner, k, None) != v:
                     raise SystemExit(f"{n}: its {k} is {getattr(inner, k, None)}, the checkpoint's is {v}")
+            src, key = getattr(norm, "source", None), getattr(norm, "key", None)
+            was, now = ((self.base.info.get("trained") or {}).get("stats") or {}).get(src), getattr(norm, "action_stats", None)
+            if key in (each := (self.base.info.get("key_stats") or {}).get(src) or {}):      # its own entry: the store may have gained sets since
+                was, now = each[key], norm.key_stats
+            if was is not None and was != now:
+                raise SystemExit(f"{n}: the action statistics of its store are not the ones the checkpoint was trained with")
             self.norms[n] = (norm, mask, hor)
             info[n] = dict(dim=dim, horizon=hor, act_steps=int(t["act_steps"]), hz=t["hz"], resize=t["resize"],
                            tag=t["split_tag"] if a.tags == "split" else t["tag"], stats_sha256=sha,
@@ -215,11 +225,13 @@ class SuitePolicy:
         W, key, step = self.W, r["episode"], int(r["step"])
         rs = role = None
         if self.a.reasoning == "on":
-            if step == 0 or key not in self.thinkers:
-                if len(self.thinkers) > 256:
-                    self.thinkers.clear()
-                self.thinkers[key] = W.Reasoner()
-            rs = self.thinkers[key]
+            rs = self.thinkers.pop(key, None)       # put back last below, so the first is always the one unused for longest
+            if step == 0 or rs is None:
+                while len(self.thinkers) >= MAX_THINKERS:       # that one only: the others may be in the middle of an episode
+                    self.thinkers.pop(next(iter(self.thinkers)))
+                hz = float(self.table[r["robot"]]["hz"])        # the labels' cadence follows the robot's rate
+                rs = W.Reasoner(hz) if "rate" in inspect.signature(W.Reasoner).parameters else W.Reasoner()
+            self.thinkers[key] = rs
             raw["reason"] = rs.reason(step)
             role = raw["reason"]["role"]
         out = W.act_plan(self.vla, self.p, raw, self.s, mode=self.a.reasoning, q=q, noise=x0, steps=self.a.flow_steps)
