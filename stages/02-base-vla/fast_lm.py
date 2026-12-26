@@ -8,6 +8,10 @@ layout [B, L]. There the plain causal mask is enough: padding stands after a seq
 ahead. A plain causal mask is what the FlashAttention kernel takes; with a padding mask, PyTorch uses a slower one.
 Parameters, their names, FSDP's units and gradient checkpointing stay transformers' own: attach() only gives the model
 and its layers a second way through forward, taken when a Flat is handed over. Every other call is as before.
+
+Two options on top (V2.md section 6e). --varlen-lm: the attention takes the list of tokens as it is, with each sequence's
+first place in it, so nothing goes back to [B, L] (varlen()). --sparse-last-lm: the last layer computes what comes after
+its attention, and the final norm, only where a loss reads them (Flat.reads).
 """
 from __future__ import annotations
 
@@ -33,6 +37,8 @@ class Flat:
                          torch.from_numpy(x)).to(device, non_blocking=True)
         self.at, self.pos = put(at), put(pos)            # each token's place in the padded batch, and in its sequence
         self.room = torch.empty((), device=device).expand(self.B, self.L)       # only its size matters
+        self.reads = None        # --sparse-last-lm: which of the T tokens the last layer's output is needed at
+        self.cu = put(np.concatenate([[0], np.cumsum(n)]).astype(np.int32)) if VARLEN else None      # --varlen-lm
 
     def take(self, x):
         """[B, L or more, ...] -> [T, ...]"""
@@ -87,23 +93,36 @@ def turn(x, cos, sin):
     return x * cos + torch.cat((-b, a), -1) * sin
 
 
-def lm_layer(x, cos, sin, at, room, w, shape):
+def lm_layer(x, cos, sin, at, room, w, shape, cu=None, reads=None):
     """One Qwen3 layer on T tokens [T, width]. room: any tensor [B, L], for the padded layout's size; w: the layer's eleven
     weights; shape: (eps, heads, kv heads, head size, the matrix products' dtype). Returns the residual stream and the
-    keys (after their norm, before the rotation) and values that the experts read, [T, kv heads, dim]."""
+    keys (after their norm, before the rotation) and values that the experts read, [T, kv heads, dim].
+    cu (--varlen-lm): each sequence's first place in the list, and T; room is then [1, L] and `at` is not read.
+    reads (--sparse-last-lm, the last layer only): the R places of the list at which the residual stream is needed; it comes
+    back as [R, width]. The keys and values are made before that, for all T tokens."""
     (B, L), (eps, heads, kv_heads, dim, dt) = room.shape, shape
     n1, wq, wk, wv, qn, kn, wo, n2, wg, wu, wd = w
     h = rms(x, n1, eps).to(dt)
     q = rms(F.linear(h, wq.to(dt)).unflatten(-1, (heads, dim)), qn, eps)
     k = rms(F.linear(h, wk.to(dt)).unflatten(-1, (kv_heads, dim)), kn, eps)
     v = F.linear(h, wv.to(dt)).unflatten(-1, (kv_heads, dim))
-    grid = lambda t: Put.apply(t.to(dt), at, B * L).unflatten(0, (B, L)).transpose(1, 2)
-    a = F.scaled_dot_product_attention(grid(turn(q, cos, sin)), grid(turn(k, cos, sin)), grid(v), is_causal=True,
-                                       enable_gqa=heads != kv_heads)
-    a = Take.apply(a.transpose(1, 2).flatten(2).flatten(0, 1), at)
+    if cu is None:
+        grid = lambda t: Put.apply(t.to(dt), at, B * L).unflatten(0, (B, L)).transpose(1, 2)
+        a = F.scaled_dot_product_attention(grid(turn(q, cos, sin)), grid(turn(k, cos, sin)), grid(v), is_causal=True,
+                                           enable_gqa=heads != kv_heads)
+        a = Take.apply(a.transpose(1, 2).flatten(2).flatten(0, 1), at)
+    else:
+        a = varlen(turn(q, cos, sin).to(dt), turn(k, cos, sin).to(dt), v.to(dt), cu, L).flatten(1)
+    if reads is not None:
+        a, x = Take.apply(a, reads), Take.apply(x, reads)
     x = x + F.linear(a, wo.to(dt))
     h = rms(x, n2, eps).to(dt)
     return x + F.linear(F.silu(F.linear(h, wg.to(dt))) * F.linear(h, wu.to(dt)), wd.to(dt)), k, v
+
+
+def lm_layer_more(x, cos, sin, at, room, cu, reads, w, shape):
+    """lm_layer with --varlen-lm or --sparse-last-lm: a function of its own, so that a run without them compiles what it did."""
+    return lm_layer(x, cos, sin, at, room, w, shape, cu, reads)
 
 
 def layer_weights(m):
@@ -115,6 +134,85 @@ def layer_weights(m):
 def mult_dtype(x):
     """The dtype matrix products run in: autocast's, or the input's own."""
     return torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+
+
+# ---------- attention on the list of tokens itself (train.py --varlen-lm) ----------
+VARLEN = []              # what varlen() runs: empty (the padded layout, as before), ["flash"] or ["reference"]
+
+
+def varlen(q, k, v, cu, longest):
+    """Causal attention inside each sequence of a list of T tokens: q [T, heads, dim], k and v [T, kv heads, dim]. cu: int32
+    [B + 1], each sequence's first place in the list, and T; longest: the longest one's length. Token t of a sequence that starts
+    at s reads the places s ... t, so no token reads another sequence. The same function as lm_layer's padded call, without its
+    padding. "flash": PyTorch's own FlashAttention entry point for such lists (torch.nn.attention.varlen; a GPU, bf16);
+    window (-1, 0) is its causal mask. "reference": the same thing in plain PyTorch, for tests (it reads cu on the CPU)."""
+    if VARLEN == ["reference"]:
+        return varlen_reference(q, k, v, cu)
+    from torch.nn.attention.varlen import varlen_attn
+    return varlen_attn(q, k, v, cu, cu, longest, longest, window_size=(-1, 0), enable_gqa=q.shape[1] != k.shape[1])
+
+
+def varlen_reference(q, k, v, cu):
+    """varlen() written out: one sequence after the other, every key head shared by its group of query heads."""
+    n, out = q.shape[1] // k.shape[1], []
+    for s, e in zip(cu[:-1].tolist(), cu[1:].tolist()):
+        a, b, c = q[s:e].transpose(0, 1), k[s:e].transpose(0, 1), v[s:e].transpose(0, 1)
+        score = a.float() @ b.float().repeat_interleave(n, 0).transpose(1, 2) / q.shape[2] ** 0.5
+        score = score.masked_fill(torch.ones(e - s, e - s, dtype=torch.bool, device=q.device).triu(1), float("-inf"))
+        out.append((score.softmax(-1) @ c.float().repeat_interleave(n, 0)).transpose(0, 1))
+    return torch.cat(out).to(q.dtype)
+
+
+def turn_on_varlen(device, compiled=False, reference=False):
+    """--varlen-lm: from here on the packed LM attends on the list of tokens. A run asks once at its start, and this machine
+    has to show that it can: check_varlen(). If it cannot (no GPU, a PyTorch without the kernel, numbers that are off), the
+    padded layout stays, which is the same function. Returns what the start-up line says: (on or not, why)."""
+    VARLEN.clear()
+    if reference:
+        VARLEN.append("reference")
+        return True, "the reference in plain PyTorch"
+    if torch.device(device).type != "cuda":
+        return False, "FlashAttention's kernel for lists of tokens needs an NVIDIA GPU"
+    VARLEN.append("flash")
+    try:
+        far, slope = check_varlen(device, compiled)
+        return True, f"{far:.1g} off the padded call on random numbers, {slope:.1g} in its gradients"
+    except Exception as e:              # whatever this PyTorch or this GPU lacks: the run goes on with the padded layout
+        VARLEN.clear()
+        return False, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else 'no message'}"
+
+
+def check_varlen(device, compiled=False, dt=torch.bfloat16):
+    """varlen() on this machine against the padded call, at the LM's head counts, on sequences of 1 to 700 tokens from its own
+    generator. The outputs and the gradients agree up to rounding, and a sequence's output stays the same bit for bit when all
+    the others' numbers change. compiled: through torch.compile, as the layers will call it. Raises if not. Returns the largest
+    differences (of the output, of a gradient over that gradient's largest number)."""
+    g, dev, lengths = torch.Generator().manual_seed(0), torch.device(device), [700, 1, 333, 2, 64]
+    f, heads, kv_heads, dim = Flat(lengths, dev), 32, 8, 128
+    q, k, v, back = (torch.randn(f.T, h, dim, generator=g).to(dev, dt) for h in (heads, kv_heads, kv_heads, heads))
+    fun = lambda q, k, v, cu, room: varlen(q, k, v, cu, room.shape[1])
+    if compiled:
+        fun = torch.compile(fun, fullgraph=True, dynamic=True)
+
+    def both(which):
+        xs = [t.detach().clone().requires_grad_(True) for t in (q, k, v)]
+        if which == "list":
+            y = fun(*xs, f.cu, f.room[:1])
+        else:
+            grid = lambda t: Put.apply(t, f.at, f.B * f.L).unflatten(0, (f.B, f.L)).transpose(1, 2)
+            y = Take.apply(F.scaled_dot_product_attention(*map(grid, xs), is_causal=True, enable_gqa=True).transpose(1, 2).flatten(0, 1), f.at)
+        return [y.detach().float()] + [t.float() for t in torch.autograd.grad(y, xs, back)]
+    a, b = both("list"), both("padded")
+    far = float((a[0] - b[0]).abs().max())
+    slope = max(float((x - y).abs().max() / y.abs().max()) for x, y in zip(a[1:], b[1:]))
+    if not (far < 0.05 and slope < 0.05):
+        raise RuntimeError(f"attention on the list of tokens is {far:.3g} off the padded call, {slope:.3g} in its gradients")
+    s, e = int(f.cu[2]), int(f.cu[3])               # the sequence of 333: every other token's numbers change
+    with torch.no_grad():
+        own = lambda t: torch.cat([-3 * t[:s], t[s:e], 5 * t[e:]])
+        if not torch.equal(fun(q, k, v, f.cu, f.room[:1])[s:e], fun(own(q), own(k), own(v), f.cu, f.room[:1])[s:e]):
+            raise RuntimeError("attention on the list of tokens lets one sequence read another")
+    return far, slope
 
 
 # ---------- a mask without a mask (train.py --fast-experts) ----------
@@ -230,18 +328,25 @@ def supported(hf) -> bool:
 
 def attach(hf):
     """Gives a transformers Qwen3 model the flat path: hf.model(inputs_embeds=[T, width], flat=Flat) returns the last
-    output after the final norm and every layer's (keys, values), each [T, ...]."""
+    output after the final norm and every layer's (keys, values), each [T, ...]. With flat.reads the output holds those places
+    alone, [R, width]."""
     c = hf.config
     heads, kv_heads = c.num_attention_heads, c.num_key_value_heads
     dim = getattr(c, "head_dim", None) or c.hidden_size // heads
 
-    def layer_forward(m, old, x, *a, flat=None, rope=None, recompute=False, **k):
+    def layer_forward(m, old, x, *a, flat=None, rope=None, recompute=False, reads=None, **k):
         if flat is None:
             return old(x, *a, **k)
         dt = mult_dtype(x)
         with torch.autocast(x.device.type, enabled=False):
-            return call(lm_layer, (x, *rope, flat.at, flat.room, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
-                        [(t, 0) for t in (x, *rope, flat.at)] + [(flat.room, 1)], recompute)
+            if flat.cu is None and reads is None:
+                return call(lm_layer, (x, *rope, flat.at, flat.room, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
+                            [(t, 0) for t in (x, *rope, flat.at)] + [(flat.room, 1)], recompute)
+            if lm_layer in COMPILED:
+                COMPILED.setdefault(lm_layer_more, {})
+            at, room = (flat.at, flat.room) if flat.cu is None else (None, flat.room[:1])
+            return call(lm_layer_more, (x, *rope, at, room, flat.cu, reads, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
+                        [(t, 0) for t in (x, *rope, at, flat.cu, reads) if t is not None] + [(room, 1)], recompute)
 
     def model_forward(m, old, *a, inputs_embeds=None, flat=None, **k):
         if flat is None:
@@ -249,12 +354,13 @@ def attach(hf):
         x = inputs_embeds
         cos, sin = m.rotary_emb(x, flat.pos[None])
         rope, kv = (cos[0][:, None], sin[0][:, None]), []
-        for layer in m.layers:
+        for i, layer in enumerate(m.layers):
             ck = bool(COMPILED) and layer.training and torch.is_grad_enabled() and getattr(layer, "gradient_checkpointing", False)
             if ck:           # transformers' own checkpoint around the layer steps aside for the one in call()
                 layer.gradient_checkpointing = False
             try:
-                x, key, val = layer(x, flat=flat, rope=rope, recompute=ck)
+                x, key, val = layer(x, flat=flat, rope=rope, recompute=ck, **(
+                    dict(reads=flat.reads) if flat.reads is not None and i == len(m.layers) - 1 else {}))
             finally:
                 if ck:
                     layer.gradient_checkpointing = True

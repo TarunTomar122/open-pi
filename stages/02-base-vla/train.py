@@ -171,7 +171,7 @@ import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 import multigpu as MG  # noqa: E402
-from batches import (DeviceFeed, ImageAug, Numbered, RankBalance, RankSlice, ResumableWeighted, RobotSamples, SortBuckets, TextSamples, collate,  # noqa: E402
+from batches import (DeviceFeed, ImageAug, Numbered, RankBalance, RankSlice, ResumableWeighted, RobotSamples, Share, SortBuckets, TextSamples, collate,  # noqa: E402
                      make_prompter, regroup_by_length, require_text_table, robot_example, to_device)
 from common import Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights, pool_sets  # noqa: E402
@@ -631,14 +631,18 @@ def count(bs, key, fn):
 
 # ---------- Validation ----------
 @torch.no_grad()
-def validate_text(vla, bs, device, amp):
+def validate_text(vla, bs, device, amp, share=None):
+    """bs: the batches; share (batches.Share, --parallel-val): this GPU's own ones, and the answer is over every GPU's."""
     s, n, c = 0.0, 0, 0
     vla.eval()
-    for b in bs:
+
+    def measure(_, b):
         b = to_device(b, device)
         with amp:
             o = vla.text_loss(b)
-        s, n, c = s + o["text_sum"].item(), n + o["text_n"], c + o["text_correct"]
+        return o["text_sum"].item(), o["text_n"], o["text_correct"]
+    for s_, n_, c_ in (share or Share()).map(measure, bs):
+        s, n, c = s + s_, n + n_, c + c_
     vla.train()
     return dict(text=s / max(n, 1), text_acc=c / max(n, 1), text_tokens=n)
 
@@ -853,6 +857,36 @@ def latent_stats(cache, n, seed):
 video_settings = V.video_settings      # the VideoParts settings of vla.build, or None for a plain run
 
 
+def auto_lm_skip(gib, layers, two_backward=False, sort_buckets=False, keep_expert=False, rows=32):
+    """--lm-checkpoint-skip auto: how many LM layers may keep their activations on a card of `gib` GiB. From the memory of the
+    launch's step: the 4B, 32 rows a GPU with two wrist views, on the heaviest batch 55.5 GiB with everything recomputed, 2.7 a
+    layer that is kept and 17 for the action expert (V2.md, sections 5e and 6e). Estimates, on the safe side; a smaller LM fits as
+    well, and with more rows than 32 a GPU nothing is kept. two_backward: the LM's activations are gone before the experts'
+    come; sort_buckets: no GPU gets the heaviest rows; keep_expert: --no-expert-checkpointing."""
+    if rows > 32 or gib < 75:
+        n = 0
+    elif gib < 130:                 # 80 GB
+        n = 10 if two_backward else 0 if keep_expert else 4
+    elif gib < 170:                 # 141 GB
+        n = layers if two_backward else 22 if keep_expert else 32 if sort_buckets else 28
+    else:                           # 180 GB and more
+        n = layers
+    return min(n, layers)
+
+
+def lm_skip(a, device, layers, dist):
+    """The number behind --lm-checkpoint-skip, the same on every GPU (the smallest card's). A test model or the CPU: 0."""
+    if a.lm_checkpoint_skip != "auto":
+        return a.lm_checkpoint_skip
+    gib = torch.cuda.get_device_properties(dist.local_rank if dist.on else 0).total_memory / 2**30 if device == "cuda" else 0.0
+    gib = -dist.max([-gib])[0]
+    n = 0 if a.tiny else auto_lm_skip(gib, layers, bool(a.two_backward), bool(a.sort_buckets), a.no_expert_checkpointing,
+                                      max(a.micro_batch, a.text_micro_batch))
+    print(f"--lm-checkpoint-skip auto: the last {n} of {layers} LM layers keep their activations ("
+          + (f"{gib:.0f} GiB a card" if gib else "no GPU") + f", two backward passes {'on' if a.two_backward else 'off'})", flush=True)
+    return n
+
+
 def v2_settings(a):
     """The v2 settings of vla.build, or None for a v1 run (every v2 flag off)."""
     import v2 as W
@@ -928,9 +962,19 @@ def parse_args(argv=None):
     ap.add_argument("--compile", action="store_true",
                     help="torch.compile each LM and action-expert layer (dynamic shapes); checkpoints are unchanged")
     ap.add_argument("--no-checkpointing", action="store_true", help="do not recompute activations")
-    ap.add_argument("--lm-checkpoint-skip", type=int, default=0,
+    ap.add_argument("--lm-checkpoint-skip", type=lambda x: x if x == "auto" else int(x), default=0,
                     help="the last n LM layers keep their activations instead of recomputing them: the same numbers, about 6 ms a step "
-                         "less and 1 to 1.7 GiB more a layer at the 4B's launch batch (V2.md, section 6c)")
+                         "less and 1 to 1.7 GiB more a layer at the 4B's launch batch (V2.md, section 6c). auto: n from the card's memory "
+                         "at the start (auto_lm_skip), so that one command serves whichever card the job lands on")
+    ap.add_argument("--two-backward", type=int, default=0, choices=[0, 1], help="1: a robot micro-batch's LM losses (FAST, reasoning, "
+                    "ViT head) have their backward pass before the value and action experts start, so that the two sides' activations "
+                    "are never in memory together (v2.Trainer.robot_loss, V2.md section 6e; the same gradients). It needs a v2 run "
+                    "with --pack 1 whose quality token stays off")
+    ap.add_argument("--sparse-last-lm", type=int, default=0, choices=[0, 1], help="1: in training, the last LM layer computes its "
+                    "output projection and its MLP only at the tokens whose output a loss reads (needs --pack 1; the same numbers)")
+    ap.add_argument("--varlen-lm", type=int, default=0, choices=[0, 1], help="1: the packed LM attends on its list of tokens without "
+                    "padding (torch.nn.attention.varlen; needs --pack 1 and a GPU). The start checks it against the padded call, "
+                    "and where it does not work the run says so and keeps the padded one")
     ap.add_argument("--no-length-groups", action="store_true",
                     help="keep the image-text micro-batches as drawn, not regrouped by length (same gradient, more padding)")
     ap.add_argument("--pack", type=int, default=None, choices=[0, 1], help="1: the sequences of a micro-batch run through "
@@ -945,8 +989,14 @@ def parse_args(argv=None):
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
+    ap.add_argument("--async-save", type=int, default=0, choices=[0, 1], help="1: checkpoints are copied to the CPU and written by a "
+                    "thread while training goes on (multigpu.BackgroundSave; the same files). The run waits for the last one, and a "
+                    "save that fails stops it at the next step's end. The copy needs the memory of one checkpoint until it is written")
     ap.add_argument("--device-prefetch", type=int, default=0, choices=[0, 1], help="1: a thread fetches the next step's batches and "
                     "copies them to the GPU while a step runs (batches.DeviceFeed; the same batches, bit for bit)")
+    ap.add_argument("--wan-prefetch", type=int, default=0, choices=[0, 1], help="1: that thread also runs the frozen video encoder "
+                    "on the next step's frames, on a GPU stream of its own (the same latents). Needs --device-prefetch 1; the encoder's "
+                    "working memory (about 0.4 GB a frame of --video-encode-chunk) then comes on top of the step's")
     ap.add_argument("--log-every", type=int, default=25)
     ap.add_argument("--source-losses", type=int, default=0,
                     help="2b with v2 parts: every n steps, print and log the training losses of each robot source (flow, fast, vit, "
@@ -1187,11 +1237,18 @@ def parse_args(argv=None):
                     help="1 (a v2 loader, one micro-batch a GPU): each step's draws are shared out by length, so that a GPU pads less, "
                          "with as many rows a GPU as make the shares cost the same (batches.SortBuckets, V2.md section 6d). The step's "
                          "samples, their weights, their action negatives and outcome weights are those of the same command without it")
+    mg.add_argument("--sort-buckets-cap", type=float, default=1.5,
+                    help="with --sort-buckets 1: no GPU gets more than this many times the rows of an even share (1.5: 48 at 32 a GPU), "
+                         "which bounds its memory. The step's samples and its gradient do not depend on it. OPI_TEST_FULL_BUCKET=1 gives "
+                         "one GPU that many of the longest rows in every step, to try the memory before a run")
     mg.add_argument("--prefetch-fsdp", type=int, default=0, choices=[0, 1],
                     help="1: the weights' gathers start ahead of the layers that need them: two units ahead in the forward pass, and "
                          "all of them right after the optimiser step (multigpu.Shards; the same numbers bit for bit)")
     mg.add_argument("--fused-adamw", action="store_true",
                     help="AdamW in one kernel a group on several GPUs too, as on one GPU (the same update up to rounding)")
+    mg.add_argument("--parallel-val", type=int, default=0, choices=[0, 1],
+                    help="1: every GPU measures its share of the validation batches and of the gate check's questions, where GPU 0 "
+                         "measures them all while the others wait (batches.Share, V2.md section 6e). The same numbers bit for bit")
     mg.add_argument("--reshard-after-forward", action="store_true",
                     help="free each layer's gathered weights after its forward pass (less memory, one more gather)")
     mg.add_argument("--dist-timeout-min", type=float, default=180,
@@ -1354,6 +1411,26 @@ def parse_args(argv=None):
         if a.value and (a.batch // a.world) % 2:
             ap.error("with --value each GPU's share of the batch must be even (TD pairs stay on one GPU)")
         a.grad_diag_every = 0      # the vision-gradient check runs on one GPU only
+    for k in ("two_backward", "sparse_last_lm", "varlen_lm"):
+        if getattr(a, k) and not a.pack:
+            ap.error(f"--{k.replace('_', '-')} needs the packed LM (--pack 1)")
+    if a.two_backward:
+        s = v2_settings(a) if a.stage == "2b" else None
+        if s is None:
+            ap.error("--two-backward belongs to a v2 run of stage 2b: only there do the experts read a finished LM pass")
+        if a.quality and (a.quality_start < (a.steps or 5000) or s.get("fail_policy", "bc") == "low_q"):
+            ap.error(f"--two-backward needs the quality token off all run (--quality-start at or past --steps, and no low_q failures): "
+                     f"from step {a.quality_start} on the LM's input depends on the advantages, so the value expert has to run before it")
+    if a.parallel_val and (a.world < 2 or a.stage == "2b" and v2_settings(a) is None):
+        ap.error("--parallel-val belongs to several GPUs (--gpus), in stage 2a or a v2 run of stage 2b")
+    if a.wan_prefetch and not (a.device_prefetch and a.stage == "2b" and v2_settings(a) is not None and a.video and a.video_all
+                               and a.v2_data != "bridge"):
+        ap.error("--wan-prefetch needs --device-prefetch 1 and a v2 run whose video targets come as frames (--video, any source "
+                 "but Bridge, --video-all 1): otherwise there is nothing to encode ahead")
+    if a.lm_checkpoint_skip != "auto" and a.lm_checkpoint_skip < 0:
+        ap.error("--lm-checkpoint-skip is 0 or more, or auto")
+    if not (math.isfinite(a.sort_buckets_cap) and a.sort_buckets_cap >= 1):
+        ap.error("--sort-buckets-cap is a number of even shares, 1 or more")
     if a.fast_experts and a.stage != "2b":
         ap.error("--fast-experts belongs to stage 2b (2a has no expert)")
     if a.sort_buckets:
@@ -1808,7 +1885,7 @@ def train(a, dist):
         V.check_markers(full if full is not None else vla)
     counts = V.count_parts(vla)
     if not a.no_checkpointing:
-        V.enable_checkpointing(vla, a.lm_checkpoint_skip)
+        V.enable_checkpointing(vla, lm_skip(a, device, len(vla.lm.hf.model.layers), dist))
     v2s = v2_settings(a) if a.stage == "2b" else None
     rs = MG.SEED_STEP * dist.rank          # each GPU's own random streams; GPU 0's are the one-GPU ones
     shards = None
@@ -1925,6 +2002,20 @@ def train(a, dist):
         fast_lm.turn_on_compile(vision=eyes, stack=bool(a.fast_experts))
         print(f"compiled: the LM's layer{', ' if eyes else ' and '}the experts' layer{' and SigLIP' + chr(39) + 's layer' if eyes else ''} "
               "(fast_lm.py)" + ("; the value expert's layers as one function" if a.fast_experts else ""), flush=True)
+    if a.two_backward:
+        if not vla.lm.flat:
+            raise SystemExit(f"--two-backward needs the packed LM (fast_lm.py), which {a.lm} does not have")
+        print("two backward passes a robot micro-batch: the LM's losses first, then the experts' (--two-backward)", flush=True)
+    if a.sparse_last_lm:
+        print("the last LM layer's output only where a loss reads it (--sparse-last-lm)", flush=True)
+    if a.varlen_lm:
+        got = dist.gather(V.FL.turn_on_varlen(device, compiled=bool(V.FL.COMPILED)))
+        if all(ok for ok, _ in got):
+            print(f"varlen LM: attention on the list of tokens, without padding (--varlen-lm; {got[0][1]})", flush=True)
+        else:                          # one layout on every GPU
+            V.FL.VARLEN.clear()
+            print(f"WARNING --varlen-lm: {next(why for ok, why in got if not ok)}; the packed LM keeps its padded attention, the same "
+                  "function", flush=True)
     if a.fast_experts:
         far, flash = V.FL.check_unmask(device)
         n = V.fast_experts(vla, teacher, v2t.ema if v2t is not None else None)
@@ -1974,6 +2065,9 @@ def train(a, dist):
     text_loader = loader(text_ds, RankSlice(Numbered(text_inner(tpos), tpos), a.text_batch, dist.rank, dist.world),
                          a.text_micro_batch, workers, device)
     text_it = iter(text_loader)
+    share = Share(dist if a.parallel_val else None)      # who measures which validation batch
+    if a.parallel_val:
+        print(f"validation: each GPU measures its share of the batches, 1 in {dist.world} (--parallel-val)", flush=True)
     cool_at, cooling = None, False          # run v2's cool-down phase: its first step, and whether it has begun
     robot_it, train_frames, val_loader, norm, mean_raw, example_idx = None, None, None, None, None, set()
     swap = None
@@ -2045,7 +2139,11 @@ def train(a, dist):
             per = dict(batch_size=a.micro_batch, drop_last=True)
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
                 mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(src, settings, a.seed, vla.n_image), src.partner,
-                                   balance=bool(a.balance_ranks))
+                                   balance=bool(a.balance_ranks), most=a.sort_buckets_cap, base=getattr(src, "base", None),
+                                   forced=os.environ.get("OPI_TEST_FULL_BUCKET") == "1")
+                if mine.forced:
+                    print(f"WARNING OPI_TEST_FULL_BUCKET=1: a memory test and not a run: GPU {dist.world - 1} gets {mine.most} rows in every "
+                          "step, the longest ones", flush=True)
                 print(check_buckets(sampler, mine, dist), flush=True)
                 per = {}
             elif a.balance_ranks and dist.on:      # the same draws, TD pairs together; which GPU takes which differs
@@ -2074,7 +2172,10 @@ def train(a, dist):
         src, robot_it = cooldown_stream(step) if cooling else robot_stream(src, step, v2s)
         val_idx = fixed_subset(len(vsrc), a.val_samples, a.seed + 2)
         val_batches = lambda idx: DataLoader(torch.utils.data.Subset(W.V2Samples(vsrc, prompter, v2s, train=False), idx),
-                                             batch_size=a.val_batch, collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
+                                             **(dict(batch_size=a.val_batch) if not a.parallel_val else dict(batch_sampler=share.mine(
+                                                 [list(range(k, min(k + a.val_batch, len(idx)))) for k in range(0, len(idx), a.val_batch)]))),
+                                             collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop)
+        fixed_idx = {}
         if a.val_fixed_every and hasattr(vsrc, "locate") and dist.main:      # GPU 0 validates and writes the checkpoint's arguments
             import fixed_val as FV
             fixed_doc, fixed_idx = FV.settle(vsrc, out / FV.FILE, FV.parse_sizes(a.val_fixed), 45.0, val_idx if a.val_samples > 0 else (),
@@ -2083,11 +2184,13 @@ def train(a, dist):
             print(FV.describe(fixed_doc), flush=True)
             drawn = fixed_idx.pop("mix")
             val_idx = drawn.tolist() if len(drawn) else val_idx
-            fixed_loaders = {k: val_batches(v.tolist()) for k, v in fixed_idx.items() if len(v)}
+        if a.parallel_val:             # every GPU validates, on GPU 0's frames
+            val_idx, fixed_idx = dist.broadcast((val_idx, fixed_idx))
+        fixed_loaders = {k: val_batches(v.tolist()) for k, v in fixed_idx.items() if len(v)}
         val_loader = val_batches(val_idx)
         if a.video:      # the video checks per source (v2.source_checks)
             v2_source_loader = DataLoader(W.V2Samples(vsrc, prompter, v2s, train=False), collate_fn=W.collate, num_workers=workers,
-                                          batch_sampler=W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4),
+                                          batch_sampler=share.mine(W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4)),
                                           worker_init_fn=stay_through_a_stop)
         v2_val_raws = [W.read_sample(vsrc, i, seed=a.seed)[1] for i in val_idx[:: max(1, len(val_idx) // 32)][:32]]
         if a.wrist:
@@ -2185,7 +2288,7 @@ def train(a, dist):
     heldout = ImageTextRecords("heldout", root=it_root, d7_glob=None)   # fixed for the whole run
     held_idx = fixed_subset(len(heldout), min(a.val_samples, len(heldout)), a.seed + 3)
     held_ds = TextSamples(heldout, prompter, a.text_max_len, shuffle_turns=False)
-    held_batches = lambda: (collate([held_ds[i] for i in held_idx[s:s + a.val_batch]]) for s in range(0, len(held_idx), a.val_batch))
+    held_batches = lambda: (collate([held_ds[i] for i in held_idx[s:s + a.val_batch]]) for s in share.mine(range(0, len(held_idx), a.val_batch)))
 
     # ---- run page
     run_dir = page_out / "runs" / a.run_id
@@ -2264,7 +2367,13 @@ def train(a, dist):
     for sig in (signal.SIGTERM, signal.SIGUSR1):
         signal.signal(sig, lambda s, f: stop.update(**{"sig" if dist.on else "why": f"signal {s}"}))
 
+    saver = MG.BackgroundSave(dist, a.dist_timeout_min) if a.async_save else None
+    if saver is not None:
+        print("checkpoints: written by a thread while training goes on (--async-save)", flush=True)
+
     def checkpoint(at):
+        if saver is not None:
+            saver.join()                  # one at a time: the save before this one, or what it failed of
         shadows = [m.state_dict() for m in (teacher, getattr(v2t, "ema", None)) if m is not None]
         ok = all_finite([vla.state_dict(), opt.state_dict()["state"], *shadows, ema.shadow if ema is not None else None])
         if dist.max([not ok])[0]:      # every GPU stops here together
@@ -2281,8 +2390,13 @@ def train(a, dist):
                 st["v2"] = MG.local_tree(v2t.state_dict())
             if ema is not None:
                 st["eval_ema"] = ema.state_dict()        # this GPU's share of the evaluation EMA
-            MG.save(shard_dir, dist, st, dict(step=at, args=vars(a), params=counts, starts_from=starts_from,
-                                              saved=datetime.now(timezone.utc).isoformat()), keep=a.keep_ckpts)
+            meta = dict(step=at, args=vars(a), params=counts, starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat())
+            if saver is None:
+                MG.save(shard_dir, dist, st, meta, keep=a.keep_ckpts)
+                return
+            if ema is not None:                          # the tensors above are copies; this one is the EMA itself
+                st["eval_ema"] = MG.snapshot(st["eval_ema"])
+            saver.start(f"the checkpoint of step {at}", MG.save_steps(shard_dir, dist, st, MG.snapshot(meta), keep=a.keep_ckpts))
             return
         extra = dict(vgen=vgen.get_state()) if a.video else {}
         if teacher is not None:
@@ -2291,9 +2405,14 @@ def train(a, dist):
             extra["v2"] = v2t.state_dict()
         if ema is not None:
             extra["eval_ema"] = ema.state_dict()
-        save_checkpoint(ckpt_path, dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
-                                        torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
-                                        starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra))
+        whole = dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
+                     torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
+                     starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra)
+        if saver is None:
+            save_checkpoint(ckpt_path, whole)
+            return
+        whole = MG.snapshot(whole)
+        saver.start(f"the checkpoint of step {at}", [lambda: save_checkpoint(ckpt_path, whole)])
 
     def keep_weights(at):
         """<out>/weights/step<at>.pt: final.pt's layout, the parameters in bfloat16 (buffers as they are). Every GPU calls it."""
@@ -2319,7 +2438,7 @@ def train(a, dist):
         log.status(at, "evaluating", message=f"validating at step {at}")
         t0 = time.time()
         row = {}
-        tv = validate_text(vla, held_batches(), device, amp)
+        tv = validate_text(vla, held_batches(), device, amp, share)
         row["val"] = {"text": round(tv["text"], 5)}
         detail = dict(text_acc=round(tv["text_acc"], 4), text_seconds=round(time.time() - t0, 1))
         t1 = time.time()
@@ -2327,7 +2446,7 @@ def train(a, dist):
             import v2 as W
             spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
-                             view_raws=v2_view_raws, source_loader=v2_source_loader, one_lm_pass=bool(a.pack))
+                             view_raws=v2_view_raws, source_loader=v2_source_loader, one_lm_pass=bool(a.pack), share=share)
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
@@ -2339,7 +2458,7 @@ def train(a, dist):
             if fixed_loaders and (at == a.steps or not a.val_every or (at % a.val_every == 0 and at // a.val_every % a.val_fixed_every == 0)):
                 import fixed_val as FV
                 t2 = time.time()
-                detail["fixed"] = FV.evaluate(vla, v2s, fixed_loaders, prompter, device, amp, a.sample_steps, one_lm_pass=bool(a.pack))
+                detail["fixed"] = FV.evaluate(vla, v2s, fixed_loaders, prompter, device, amp, a.sample_steps, one_lm_pass=bool(a.pack), share=share)
                 detail["fixed_seconds"] = round(time.time() - t2, 1)
                 for name, ps in detail["fixed"].items():
                     for sub, x in (ps.items() if name in ("source", "domain") else [("", ps)]):
@@ -2398,7 +2517,7 @@ def train(a, dist):
         run_validation.n = n_val + 1
         if a.gate_every and n_val % a.gate_every == 0 and not a.overfit:
             gr = G.run_gate(vla, prompter, it_root, device, amp, a.gate_vqa, a.gate_box, shuffled=False,
-                            batch=a.val_batch // 2 or 1)
+                            batch=a.val_batch // 2 or 1, share=share)
             row["gate"] = G.gate_metrics(gr)
             detail["gate_seconds"] = gr["seconds"]
         print(f"[val {at}] held-out answers: loss {tv['text']:.4f}, token accuracy {tv['text_acc']:.3f}"
@@ -2430,14 +2549,19 @@ def train(a, dist):
                 print(f"[baseline {at}] {G.summary(gr)} | wrote {baseline_json}", flush=True)
 
     def validate(at):
-        """run_validation; on several GPUs on GPU 0 alone (multigpu.Shards.rank0)."""
+        """run_validation; on several GPUs on GPU 0 alone (multigpu.Shards.rank0), or on each its share (--parallel-val)."""
         if feed is not None:      # validation reads samples and starts processes in this one: not beside the feed's thread
             feed.idle()
+        if saver is not None:     # nor beside the thread that writes a checkpoint
+            saver.join()
         if shards is None:
             return run_validation(at)
-        with shards.rank0() as go:
+        with shards.rank0(every=bool(a.parallel_val)) as go:
             if go:
+                rng = torch.get_rng_state()
                 run_validation(at)
+                if not dist.main:      # a DataLoader draws a seed from torch's own stream: this GPU's goes on as if it had waited
+                    torch.set_rng_state(rng)
 
     print(f"== stage {a.stage} | {a.lm} | run {a.run_id} | {device}, {precision}, batch {a.batch} "
           f"({a.batch // a.micro_batch} x {a.micro_batch}), text batch {a.text_batch} ({a.text_batch // a.text_micro_batch} x "
@@ -2480,20 +2604,32 @@ def train(a, dist):
         lost = sum(b.pop("substituted", 0) for b in bs)
         if group:
             bs = regroup_by_length(bs, a.text_micro_batch, prompter.pad_id)
-        gpu = [dict(b, **(V.host_parts(b) if a.pack else {})) for b in bs]
+        gpu = [dict(b, **(V.host_parts(b, bool(a.sparse_last_lm)) if a.pack else {})) for b in bs]
         if lost:
             bs[0]["substituted"] = lost
         return bs, gpu
 
+    encode_ahead = None
+    if a.wan_prefetch:      # W.encode_video without the profiler's clock, which is the step's
+        plain_encode = getattr(W.encode_video, "__wrapped__", W.encode_video)
+
+        def encode_ahead(b):
+            """The latents of a batch that is on the GPU already, on the feed's stream, and what they took (for the log)."""
+            work = []
+            b = plain_encode(b, lambda frames: venc.encode(frames, work), (vla.video.lat_mean, vla.video.lat_std))
+            return dict(b, encoder_work=work)
+        venc.warm()
+
     def feed_robot():
-        feed.line("robot", lambda it=robot_it: take(it, a.batch // dist.world // a.micro_batch), on_the_way)
+        feed.line("robot", lambda it=robot_it: take(it, a.batch // dist.world // a.micro_batch), on_the_way, encode_ahead)
 
     if feed is not None:
         if a.stage == "2b":
             feed_robot()
         feed.line("text", lambda: take(text_it, a.text_batch // dist.world // a.text_micro_batch),
                   lambda bs: on_the_way(bs, group=not a.no_length_groups))
-        print("device prefetch: a thread fetches and copies the next step's batches while a step runs", flush=True)
+        print("device prefetch: a thread fetches and copies the next step's batches while a step runs"
+              + (", and encodes their video targets" if a.wan_prefetch else ""), flush=True)
     last_ckpt, t_log = time.time(), time.time()
     agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
     sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
@@ -2534,6 +2670,8 @@ def train(a, dist):
                     if feed is not None:
                         feed.drop("robot")
                         feed.idle()                      # the text line's fetch: the new stream starts processes
+                    if saver is not None:
+                        saver.join()
                     end_workers(robot_it)                # the main mix's, before the cool-down's start
                     robot_it = None
                     gc.collect()
@@ -2569,12 +2707,22 @@ def train(a, dist):
                         rb = [v2t.ready(b) for b in rb]
                 for k_b, b in enumerate(rb):
                     n_fast_dropped = int(b["fast_dropped"].sum())
+                    back = {}
+                    if a.two_backward:       # the LM's losses, as they stand in `loss` below, which then holds them without a gradient
+
+                        def lm_back(o):
+                            with prof.span("backward, rest"):
+                                (o["fast_sum"] / max(n_fast, 1) + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1)
+                                 + a.reason_weight * o["reason_sum"] / max(n_reason, 1)).backward()
+                        back = dict(lm_back=lm_back)
                     if rb_gpu is not None:      # copied already; what the lines above added came later
                         b = {**{k: v for k, v in b.items() if k == "neg_ready"}, **rb_gpu[k_b]}
                     elif a.pack:      # what the step needs as numbers, taken before the batch leaves the CPU
-                        b = to_device(dict(b, **V.host_parts(b)), device)
+                        b = to_device(dict(b, **V.host_parts(b, bool(a.sparse_last_lm))), device)
                     else:
                         b = to_device(b, device)
+                    if a.wan_prefetch:       # encoded already; the work counts for the step that trains on it
+                        venc.count(b.pop("encoder_work"))
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if v2t is not None and a.source_losses:
@@ -2583,7 +2731,7 @@ def train(a, dist):
                         if v2t is not None:
                             o = v2t.robot_loss(b, gen, step, train_vision=vision_on, vit=use_vit,
                                                video_gen=vgen if a.video else None, teacher=teacher,
-                                               vit_text=a.vit_head_text)
+                                               vit_text=a.vit_head_text, **back)
                         else:
                             o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit,
                                                video_gen=vgen if a.video else None, teacher=teacher,
@@ -2676,7 +2824,7 @@ def train(a, dist):
                     if tb_gpu is not None:
                         b = tb_gpu[k_b]
                     elif a.pack:
-                        b = to_device(dict(b, **V.host_parts(b)), device)
+                        b = to_device(dict(b, **V.host_parts(b, bool(a.sparse_last_lm))), device)
                     else:
                         b = to_device(b, device)
                     with amp:
@@ -2871,10 +3019,14 @@ def train(a, dist):
                 t_log = time.time()
             due = time.time() - last_ckpt > a.ckpt_every_min * 60 or step == a.ckpt_at
             over = bool(a.max_hours and time.time() - t_start > a.max_hours * 3600)
+            lost = [saver.failed()] if saver is not None else []
             if dist.on:      # GPU 0's clock decides; a signal on any GPU stops them all
-                due, over, sig = dist.max([due and dist.main, over and dist.main, bool(stop.get("sig"))])
+                due, over, sig, *lost = dist.max([due and dist.main, over and dist.main, bool(stop.get("sig")), *lost])
                 if sig:
                     stop["why"] = stop.get("sig") or "a signal on another GPU"
+            if any(lost):      # a checkpoint could not be written: every GPU stops here, as when a save on the spot fails
+                saver.join()
+                raise RuntimeError("a checkpoint could not be written")
             if a.weights_every and step % a.weights_every == 0 and step < a.steps:      # before the checkpoint: a resume from it is past this step
                 keep_weights(step)
                 t_log = time.time()
@@ -2889,6 +3041,8 @@ def train(a, dist):
                 break
 
         checkpoint(step)
+        if saver is not None:
+            saver.join()                  # the run ends with its last checkpoint on the disk
         if stop["why"]:
             print(f"stopping at step {step} ({stop['why']}); run the same command to resume", flush=True)
             log.status(step, "training", message=f"paused at step {step}; resumes in the next job")
@@ -2921,6 +3075,11 @@ def train(a, dist):
         status = "failed"
         raise
     finally:
+        if saver is not None:     # after an error elsewhere: a save that is under way still ends (all GPUs' threads are at it)
+            try:
+                saver.join()
+            except RuntimeError as e:
+                print(f"WARNING {e}", file=sys.stderr, flush=True)
         if feed is not None:      # first the thread, then the loaders it reads from
             feed.close()
             for it in (robot_it, text_it):

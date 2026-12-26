@@ -23,18 +23,21 @@ A frozen group (rate 0) still gets gradients, which are dropped before the clip 
 v1's requires_grad switch would; every GPU therefore runs the same layers in the same order, which
 FSDP needs (a GPU that skips a unit's gather waits for ever). For the same reason every robot sample
 of a run with video runs the video tokens (VLA.uniform_video).
-Validation and the gate run on GPU 0 alone, with every unit gathered beforehand (rank0).
-Checkpoints: <out>/ckpt/sharded/ holds one file per GPU (its shards, its Adam moments, its random
+Validation and the gate run on GPU 0 alone, or with --parallel-val on every GPU, each on its share of the batches, with
+every unit gathered beforehand (rank0).
+Checkpoints (with --async-save written by a thread, BackgroundSave): <out>/ckpt/sharded/ holds one file per GPU (its shards, its Adam moments, its random
 streams, its share of the evaluation EMA) and meta.pt; a resume needs the same number of GPUs. final.pt
 is gathered whole, in the one-GPU format.
 """
 from __future__ import annotations
 
 import contextlib
+import copy
 import inspect
 import os
 import shutil
 import sys
+import threading
 import traceback
 from datetime import timedelta
 from pathlib import Path
@@ -387,19 +390,22 @@ class Shards:
             self.early = [m.unshard(async_op=True) for m in self.model_units]
 
     @contextlib.contextmanager
-    def rank0(self):
+    def rank0(self, every=False):
         """Rank 0 alone runs the model inside (validation, the gate check): every rank first gathers
         every unit of the model, so rank 0's passes make no collective call; at the end every rank
-        frees them again and rank 0 forgets the order of those passes (FSDP prefetches by it)."""
+        frees them again and rank 0 forgets the order of those passes (FSDP prefetches by it).
+        every (train.py --parallel-val): every rank runs the model inside, each on its own batches, as many as it likes,
+        since none of its passes waits for another rank. The slow copies (the teacher, the value copy) stay sharded: no
+        validation may run them."""
         for m in self.model_units:
             m.set_reshard_after_forward(False, recurse=False)
         for m in self.model_units:
             m.unshard()
         try:
-            yield self.dist.main
+            yield self.dist.main or every
         finally:
             self.dist.barrier()
-            if self.dist.main:
+            if self.dist.main or every:
                 for r in self.roots:
                     if r in self.model_units:
                         r.reset_iter_state()
@@ -530,14 +536,27 @@ def older(folder: Path):
 def save(folder: Path, dist, rank_state, meta, keep=1):
     """One file per rank and meta.pt (written last), into folder.tmp, which then replaces folder. keep > 1: the
     keep - 1 checkpoints before it stay beside it as <folder>-step<step>; to go back to one, rename it to folder."""
+    for step in save_steps(folder, dist, rank_state, meta, keep):
+        step()
+        dist.barrier()
+
+
+def save_steps(folder: Path, dist, rank_state, meta, keep=1):
+    """save()'s three steps on this rank. No rank may begin one before every rank has ended the one before it; until the last
+    has renamed the new copy, the checkpoint of before stands as it was."""
     tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
-    if dist.main:
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
-    dist.barrier()
-    torch.save(rank_state, tmp / f"rank{dist.rank:03d}.pt")
-    dist.barrier()
-    if dist.main:
+
+    def prepare():
+        if dist.main:
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir(parents=True)
+
+    def write():
+        torch.save(rank_state, tmp / f"rank{dist.rank:03d}.pt")
+
+    def commit():
+        if not dist.main:
+            return
         torch.save(dict(meta, world=dist.world), tmp / "meta.pt")
         shutil.rmtree(old, ignore_errors=True)
         if folder.exists():
@@ -552,7 +571,80 @@ def save(folder: Path, dist, rank_state, meta, keep=1):
         shutil.rmtree(old, ignore_errors=True)
         for p in older(folder)[: -(keep - 1) or None]:
             shutil.rmtree(p, ignore_errors=True)
-    dist.barrier()
+    return prepare, write, commit
+
+
+@torch.no_grad()
+def snapshot(tree):
+    """A nested state as it is now, on the CPU, for a thread to write while training goes on: no tensor, list or dict of it is
+    training's own any more. Tensors that share memory (the word table and the output head) still do, so the file is the one
+    that a save on the spot would write."""
+    memory, seen = {}, {}
+
+    def go(x):
+        if torch.is_tensor(x):
+            s = x.untyped_storage()
+            if s._cdata not in memory:           # torch.save tells memory apart by the same number
+                memory[s._cdata] = s.clone() if x.device.type == "cpu" else s.cpu()
+            return torch.empty(0, dtype=x.dtype).set_(memory[s._cdata], x.storage_offset(), x.size(), x.stride())
+        if isinstance(x, dict):
+            out = copy.copy(x)                   # a state dict stays one, with its version numbers
+            for k, v in x.items():
+                out[k] = go(v)
+            return out
+        if type(x) in (list, tuple):
+            return type(x)(go(v) for v in x)
+        return copy.deepcopy(x, seen)
+    return go(tree)
+
+
+class BackgroundSave:
+    """One checkpoint at a time, written by a thread while training goes on (train.py --async-save). The state it gets is a copy
+    already (local_tree, snapshot). On several GPUs every rank writes its own file, and the threads agree over a gloo group of
+    their own after each step of the save, so that the training's own messages are never mixed with theirs: the new
+    checkpoint replaces the old one only when every rank's file is whole, and a failure on one rank is a failure on all.
+    start() waits for the save before it, as join() does; both raise what that one failed of. failed() does not wait."""
+
+    def __init__(self, dist, timeout_min=180):
+        self.dist, self.thread, self.error, self.what = dist, None, None, ""
+        self.talk = tdist.new_group(backend="gloo", timeout=timedelta(minutes=timeout_min)) if dist.on else None
+
+    def start(self, what, steps):
+        """what: for the message of a failure; steps: the save as functions, on every rank the same number (save_steps)."""
+        self.join()
+        self.what = what
+        self.thread = threading.Thread(target=self._run, args=(list(steps),), name="checkpoint", daemon=True)
+        self.thread.start()
+
+    def _run(self, steps):
+        try:
+            while steps:
+                step, error = steps.pop(0), None          # popped, so that the state goes as soon as it is written
+                try:
+                    step()
+                except Exception as e:
+                    error = e
+                del step
+                if self.dist.on:
+                    bad = torch.tensor([float(error is not None)])
+                    tdist.all_reduce(bad, op=tdist.ReduceOp.MAX, group=self.talk)
+                    if error is None and bad.item():
+                        error = RuntimeError("another GPU's process could not write its part")
+                if error is not None:
+                    raise error
+        except BaseException as e:
+            self.error = e
+
+    def failed(self) -> bool:
+        return self.error is not None
+
+    def join(self):
+        if self.thread is not None:
+            self.thread.join()
+            self.thread = None
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise RuntimeError(f"{self.what} could not be written: {error}. The checkpoint before it stays as it is") from error
 
 
 def load(folder: Path, dist):

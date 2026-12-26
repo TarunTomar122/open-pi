@@ -67,7 +67,7 @@ import torch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import vla as V  # noqa: E402  (also puts the stage-0 data folder on the path)
-from batches import Prompter, make_prompter, to_device  # noqa: E402
+from batches import Prompter, Share, make_prompter, to_device  # noqa: E402
 from imagetext_loader import ImageTextRecords  # noqa: E402
 
 VQA_PASS, BOX_PASS = 0.60, 0.50          # the old absolute bars (--absolute); still reported
@@ -103,7 +103,7 @@ def iou(a, b) -> float:
 # ---------- Writing answers ----------
 @torch.no_grad()
 def generate(vla, p: Prompter, images, questions: list[str], device, amp, max_new=24, batch=32, cache=True,
-             return_ids=False) -> list[str]:
+             return_ids=False, share=None) -> list[str]:
     """Greedy answers, one per (image, question).
 
     cache=True (the default): one LM pass over the prompts, then one pass per new word over that
@@ -113,7 +113,8 @@ def generate(vla, p: Prompter, images, questions: list[str], device, amp, max_ne
     position its sequence has reached (prompt length + words so far), as without the cache.
     cache=False runs the LM over the whole sequence so far for every new word (the training code
     path, no cache); it is kept as the reference the cached path is tested against.
-    return_ids=True also returns the generated token ids."""
+    return_ids=True also returns the generated token ids.
+    share (batches.Share): with a group each GPU answers its own batches of questions, and all get every answer."""
     was_training = vla.training
     vla.eval()
     out, out_ids = [], []
@@ -125,11 +126,14 @@ def generate(vla, p: Prompter, images, questions: list[str], device, amp, max_ne
     except (AttributeError, TypeError):
         import contextlib
         stance = contextlib.nullcontext()
+    share = share or Share()
+
+    def answer(_, s):
+        qs, ims = questions[s:s + batch], images[s:s + batch]
+        heads = [p.image_head()[0] + p.question(q) for q in qs]
+        return step_fn(vla, p, heads, ims, device, amp, max_new)
     with stance:
-        for s in range(0, len(questions), batch):
-            qs, ims = questions[s:s + batch], images[s:s + batch]
-            heads = [p.image_head()[0] + p.question(q) for q in qs]
-            gen = step_fn(vla, p, heads, ims, device, amp, max_new)
+        for gen in share.map(answer, share.mine(range(0, len(questions), batch))):
             out_ids += gen
             out += [p.tok.decode(g).split("\n")[0].strip() for g in gen]
     vla.train(was_training)
@@ -254,16 +258,17 @@ def shuffled_rows(rows, seed=0):
     return [mapping[r] for r in rows]
 
 
-def score(vla, p, recs, qs, kind, device, amp, shuffle=False, max_new=24, batch=32, seed=0, keep=0):
+def score(vla, p, recs, qs, kind, device, amp, shuffle=False, max_new=24, batch=32, seed=0, keep=0, share=None):
     rows = [r for r, _, _ in qs]
     if shuffle:
         rows = shuffled_rows(rows, seed)
-    cache = {}
-    for r in rows:
-        if r not in cache:
+    cache, share = {}, share or Share()
+    own = {k for s in share.mine(range(0, len(rows), batch)) for k in range(s, s + batch)}      # the questions this GPU answers
+    for k, r in enumerate(rows):
+        if r not in cache and k in own:
             cache[r] = recs.image(r)
-    images = [cache[r] for r in rows]          # one array per distinct image; generate() stacks a batch at a time
-    preds = generate(vla, p, images, [q for _, q, _ in qs], device, amp, max_new=max_new, batch=batch)
+    images = [cache.get(r) for r in rows]          # one array per distinct image; generate() stacks a batch at a time
+    preds = generate(vla, p, images, [q for _, q, _ in qs], device, amp, max_new=max_new, batch=batch, share=share)
     if kind == "vqa":
         hits = [norm_answer(pr) == norm_answer(a) for pr, (_, _, a) in zip(preds, qs)]
         val, miou = (float(np.mean(hits)) if hits else float("nan")), None
@@ -276,15 +281,15 @@ def score(vla, p, recs, qs, kind, device, amp, shuffle=False, max_new=24, batch=
     return val, examples, miou
 
 
-def run_gate(vla, p, root, device, amp, max_vqa=0, max_box=0, shuffled=True, batch=32, max_new=24, seed=0):
-    """The gate's numbers. With shuffled=False only the two plain scores (used during training)."""
+def run_gate(vla, p, root, device, amp, max_vqa=0, max_box=0, shuffled=True, batch=32, max_new=24, seed=0, share=None):
+    """The gate's numbers. With shuffled=False only the two plain scores (used during training). share: as in generate()."""
     t0 = time.time()
     res = {}
     vrecs, vq = heldout_questions(root, ["vqav2"], limit=max_vqa, seed=seed)
     brecs, bq = heldout_questions(root, ["bridge"], tasks=["box"], limit=max_box, seed=seed)
-    res["vqa"], res["vqa_examples"], _ = score(vla, p, vrecs, vq, "vqa", device, amp, batch=batch, max_new=max_new, keep=8)
+    res["vqa"], res["vqa_examples"], _ = score(vla, p, vrecs, vq, "vqa", device, amp, batch=batch, max_new=max_new, keep=8, share=share)
     res["box_iou50"], res["box_examples"], res["box_miou"] = score(vla, p, brecs, bq, "box", device, amp, batch=batch,
-                                                                   max_new=max_new, keep=8)
+                                                                   max_new=max_new, keep=8, share=share)
     res.update(vqa_questions=len(vq), box_questions=len(bq))
     if shuffled:
         res["vqa_shuffled"], _, _ = score(vla, p, vrecs, vq, "vqa", device, amp, shuffle=True, batch=batch, max_new=max_new, seed=seed)

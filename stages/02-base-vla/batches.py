@@ -26,6 +26,7 @@ Every function here works on numpy and lists. collate() makes the tensors.
 """
 from __future__ import annotations
 
+import contextlib
 import itertools
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -199,13 +200,56 @@ def to_device(b, device):
     return {k: (v.to(device, non_blocking=True) if torch.is_tensor(v) else v) for k, v in b.items()}
 
 
+class Share:
+    """Who measures which batch of a validation. One process (the default): this one, every batch, in order. With a group
+    (multigpu.Dist, train.py --parallel-val): batch i belongs to GPU i % world. Each GPU reads and measures its own (mine), and
+    every GPU gets all the answers in the batches' order (map). The caller then adds them up as one GPU would have, one
+    batch after the other, so the sums, the lists behind an AUROC and the last digit are the same."""
+
+    def __init__(self, dist=None):
+        self.dist = dist if dist is not None and dist.on else None
+        self.rank, self.world = (dist.rank, dist.world) if self.dist else (0, 1)
+
+    def mine(self, batches) -> list:
+        """This GPU's part of a list with one entry a batch."""
+        return list(batches)[self.rank::self.world]
+
+    def map(self, f, own):
+        """f(i, batch) for every batch, in order. own: the batches of mine(), or what a loader makes of them. f's answers travel
+        between the GPUs, so they are plain numbers and lists."""
+        numbered = ((self.rank + k * self.world, b) for k, b in enumerate(own))
+        if self.dist is None:
+            for i, b in numbered:
+                yield f(i, b)
+            return
+        got = dict(x for part in self.dist.gather([(i, f(i, b)) for i, b in numbered]) for x in part)
+        if sorted(got) != list(range(len(got))):
+            raise RuntimeError(f"validation batches {sorted(got)}: the GPUs did not share out one list")
+        for i in range(len(got)):
+            yield got[i]
+
+    def each(self, fs) -> list:
+        """The answers of a few whole jobs, one after the other; with a group each on a GPU of its own, the last ones first (the
+        first ones have the odd batches of map)."""
+        if self.dist is None:
+            return [f() for f in fs]
+        got = {}
+        for part in self.dist.gather({i: f() for i, f in enumerate(fs) if self.world - 1 - i % self.world == self.rank}):
+            got.update(part)
+        return [got[i] for i in range(len(fs))]
+
+
 class DeviceFeed:
     """The step's next batches fetched, prepared and copied to the GPU by one thread while the step before them runs
     (train.py --device-prefetch 1). The batches, their order and their numbers are those of a plain next(): the thread only
     starts earlier what the loop would do anyway.
 
         feed.line("robot", fetch, prepare)     # fetch() -> CPU batches; prepare(batches) -> (CPU batches, those for the GPU)
+                                               # finish(batch), if given: more work on each batch once it is on the GPU
         cpu, gpu = feed.next("robot")          # and the fetch of the batches after these begins
+
+    finish runs on the feed's own stream, after the copy and before the event the step waits for, so its kernels run beside
+    the step's (--wan-prefetch: the frozen video encoder). Each of its results is an ordinary tensor of the batch.
 
     One thread serves every line, so nothing that is fetched in this process (0 workers: the tokenizer, the stores) runs twice
     at once. idle() waits for it: call it before anything else in this process reads samples or starts processes (a
@@ -221,10 +265,10 @@ class DeviceFeed:
             self.stream = torch.cuda.Stream(self.device)
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="device-feed")
 
-    def line(self, name, fetch, prepare=lambda bs: (bs, bs)):
+    def line(self, name, fetch, prepare=lambda bs: (bs, bs), finish=None):
         """A new line, or a new source for one (the cool-down's stream): what was fetched ahead from the old one is dropped."""
         self.drop(name)
-        self.lines[name] = [fetch, prepare, None]
+        self.lines[name] = [fetch, prepare, None, finish]
 
     def drop(self, name):
         old = self.lines.pop(name, None)
@@ -238,20 +282,23 @@ class DeviceFeed:
             return {k: ((v if v.is_pinned() else v.pin_memory()).to(self.device, non_blocking=True)
                         if torch.is_tensor(v) and v.device.type == "cpu" else v) for k, v in b.items()}
 
-    def _run(self, fetch, prepare):
+    def _run(self, fetch, prepare, finish):
         if self.cuda:
             torch.cuda.set_device(self.device)      # the current device is each thread's own
         cpu, gpu = prepare(fetch())
         gpu = [self._copy(b) for b in gpu]
+        if finish is not None:
+            with torch.cuda.stream(self.stream) if self.cuda else contextlib.nullcontext():
+                gpu = [finish(b) for b in gpu]
         return cpu, gpu, self.stream.record_event() if self.cuda else None
 
     def next(self, name):
         if self.closed:
             raise RuntimeError("the device feed is closed")
         line = self.lines[name]
-        fetch, prepare, ahead = line
-        cpu, gpu, copied = (ahead or self.pool.submit(self._run, fetch, prepare)).result()
-        line[2] = self.pool.submit(self._run, fetch, prepare)
+        fetch, prepare, ahead, finish = line
+        cpu, gpu, copied = (ahead or self.pool.submit(self._run, fetch, prepare, finish)).result()
+        line[2] = self.pool.submit(self._run, fetch, prepare, finish)
         if self.cuda:
             here = torch.cuda.current_stream(self.device)
             here.wait_event(copied)                 # the step's kernels start after the copies
@@ -599,14 +646,22 @@ class SortBuckets(RankSlice):
 
     cost.both(draws) -> (costs, lengths), one number a draw (v2.DrawCosts). A TD pair stays on one GPU, side by side; so do
     two pairs that lie side by side at home when the second starts where partner() says the first ends, since collate would
-    link them too."""
+    link them too. base(index) -> the index of the frame a draw shows (v2.Pruned.base: a pruned step's draws carry numbers of
+    a second range); without it an index is its own.
+
+    most: no GPU gets more than this many times the rows of an even share (train.py --sort-buckets-cap), which bounds its
+    memory. Where a step's linked pairs do not fit under it (a cap of nearly 1), that step takes the lowest cap that they
+    fit. forced: the last GPU gets that many rows in every step, the step's longest ones, whatever they cost: the worst case
+    for memory, to try before a run (OPI_TEST_FULL_BUCKET=1)."""
     GRID = 0.35        # the time of a padded place, real or not, over that of a real token (0.0189 and 0.0545 ms, V2.md 6c)
     ROW = 60.0         # what a row costs whatever its length: the experts' own rows, SigLIP's first picture
 
-    def __init__(self, inner, per_step, rank=0, world=1, cost=None, partner=None, balance=False, group=2, most=2.0):
+    def __init__(self, inner, per_step, rank=0, world=1, cost=None, partner=None, balance=False, group=2, most=1.5, base=None, forced=False):
         super().__init__(inner, per_step, rank, world)
         self.cost, self.partner, self.balance, self.group = cost, partner, bool(balance), int(group)
-        self.most = int(most * (self.per_step // self.world))
+        if most < 1:
+            raise ValueError(f"a cap of {most:g} times an even share leaves rows over")
+        self.most, self.base, self.forced = int(most * (self.per_step // self.world)), base or int, bool(forced)
 
     def homes(self, cost):
         """The step's micro-batches without the flag: places in the step, in each micro-batch's own order."""
@@ -622,14 +677,29 @@ class SortBuckets(RankSlice):
         for part in homes:
             for k in range(0, len(part), self.group):
                 pair = part[k:k + self.group]
-                if k and self.partner is not None and self.partner(int(step[part[k - 1]][0])) == int(step[pair[0]][0]):
+                if k and self.partner is not None and self.partner(int(step[part[k - 1]][0])) == self.base(step[pair[0]][0]):
                     units[-1] = units[-1] + pair
                 else:
                     units.append(pair)
         units.sort(key=lambda u: (max(length[j] for j in u), u[0]))
-        at = equal_runs([sum(cost[j] for j in u) for u in units], [max(length[j] for j in u) for u in units], [len(u) for u in units],
-                        self.world, self.GRID, self.ROW, self.most)
+        at = self.cut(units, cost, length)
         return [[j for u in sorted(units[lo:hi]) for j in u] for lo, hi in zip(at, at[1:])], home, cost, length
+
+    def cut(self, units, cost, length):
+        """The runs' limits in the sorted units."""
+        c, n, r = [sum(cost[j] for j in u) for u in units], [max(length[j] for j in u) for u in units], [len(u) for u in units]
+        world, end = self.world, []
+        if self.forced and world > 1:
+            k = len(units)
+            while k > world - 1 and sum(r[k - 1:]) <= self.most:
+                k -= 1
+            c, n, r, world, end = c[:k], n[:k], r[:k], world - 1, [len(units)]
+        for most in itertools.count(self.most):
+            try:
+                return equal_runs(c, n, r, world, self.GRID, self.ROW, most) + end
+            except ValueError:
+                if most >= sum(r):
+                    raise
 
     def load(self, places, cost, length):
         """(the estimated cost of a GPU with these places, its places in the padded table, those that hold a token)."""

@@ -1929,7 +1929,7 @@ def value_loss(b, vl, ql, ev, weight=None, neg=None):
 
 def policy_lm(vla, b, emb):
     """The policy's LM pass: the last layer's output and every layer's keys and values."""
-    return vla.lm(emb, b["attn"], b["pos"], capture=True, lengths=b.get("lengths"))
+    return vla.lm(emb, b["attn"], b["pos"], capture=True, lengths=b.get("lengths"), reads=V.lm_reads(b))
 
 
 def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teacher=None, insulate=True, vit_text=False,
@@ -1938,6 +1938,16 @@ def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teache
     vit_text: the ViT head reads the batch's instruction embeddings (null vector without them).
     lm: the LM's (last output, keys and values) on emb when the caller has run it already."""
     h, kv = lm if lm is not None else policy_lm(vla, b, emb)
+    out = word_terms(vla, b, h)
+    out.update(expert_terms(vla, b, kv, generator, video_gen, teacher, insulate))
+    out["vit_sum"] = vla.vit_terms(feats, b, vla.vit_text(b) if vit_text else None) if vit else h.sum() * 0
+    if "host" not in b:
+        out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()
+    return out
+
+
+def word_terms(vla, b, h):
+    """The FAST and the reasoning term, from the LM's last output h."""
     hs, tgt, n = V.chosen(h, b, "fast")
     out = dict(fast_n=n)
     logits = vla.fast_head(hs).float()
@@ -1954,15 +1964,16 @@ def policy_terms(vla, b, emb, feats, generator, vit=True, video_gen=None, teache
         out["reason_correct"] = V.number(ok, b)
     else:
         out["reason_sum"], out["reason_correct"] = h.sum() * 0, 0
+    return out
+
+
+def expert_terms(vla, b, kv, generator, video_gen=None, teacher=None, insulate=True):
+    """The flow term and, with video, its terms: the action expert on the LM's keys and values kv."""
     ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope, insulate=insulate)
     use_video = vla.use_video(b, video_gen)
     if use_video and "video_frames" in b:
         raise RuntimeError("this batch's video targets are still frames: run v2.encode_video on it first")
-    out.update(vla.flow_terms(ctx, b, generator, video_gen if use_video else None, teacher=teacher, kv=kv))
-    out["vit_sum"] = vla.vit_terms(feats, b, vla.vit_text(b) if vit_text else None) if vit else h.sum() * 0
-    if "host" not in b:
-        out["h_state"] = h[b["kind"] == V.KIND_STATE].detach()
-    return out
+    return vla.flow_terms(ctx, b, generator, video_gen if use_video else None, teacher=teacher, kv=kv)
 
 
 def draw_quality(r, has, gen, p_zero=0.25):
@@ -2042,11 +2053,21 @@ class Trainer:
         quality_start and without low_q failures (or no quality token at all). And the pass must be the packed one
         (fast_lm.py): causal by construction, no dropout, the same tokens and positions. The answer depends on the
         settings and the step, never on the samples: under FSDP every GPU must run the same passes in the same order."""
-        known = self.vla.v2.quality is None or (step < self.quality_start and self.s.get("fail_policy", "bc") != "low_q")
-        return self.vla.v2.value is not None and q is None and known and "lengths" in b and self.vla.lm.flat
+        return self.vla.v2.value is not None and q is None and self.level_known(step) and "lengths" in b and self.vla.lm.flat
+
+    def level_known(self, step) -> bool:
+        """Whether every sample's quality level is known before the value pass (one_lm_pass)."""
+        return self.vla.v2.quality is None or (step < self.quality_start and self.s.get("fail_policy", "bc") != "low_q")
 
     def robot_loss(self, b, generator, step, train_vision=True, vit=True, video_gen=None, teacher=None, q=None,
-                   vit_text=False):
+                   vit_text=False, lm_back=None):
+        """Every term of one micro-batch, as sums and counts.
+        lm_back (train.py --two-backward): a function that takes the terms whose gradient goes through the LM and the
+        vision encoder (fast_sum, reason_sum, vit_sum) and runs their backward pass. It is called as soon as they are
+        there, before the value and action experts start, so the LM's activations and gathered weights are gone by
+        then. The experts read the LM's keys and values without a gradient (knowledge insulation), and the two sides
+        share no trained weight, so the caller's second backward pass, over the other terms, adds what the one
+        pass over everything would have. Those three terms come back detached."""
         vla, c = self.vla, V.on_cpu(b)
         feats, img = image_tokens(vla, b, train_vision)
         emb = lm_inputs(vla, b, img)
@@ -2057,6 +2078,24 @@ class Trainer:
             q = torch.zeros(Bn)
             emb = with_quality(vla, emb, b["kind"], q)
             lm = policy_lm(vla, b, emb)
+        elif lm_back is not None and vla.v2.value is None and q is None and "lengths" in b and vla.lm.flat:
+            q = torch.zeros(Bn)            # no value expert: the LM runs once anyway, and here it does so first
+            emb = with_quality(vla, emb, b["kind"], q)
+            lm = policy_lm(vla, b, emb)
+        if lm_back is not None:
+            if lm is None:
+                raise RuntimeError(f"--two-backward: at step {step} the LM does not run first and once (the quality token is on, "
+                                   "or the batch is not packed), so its losses have no backward pass of their own")
+            h, kv = lm
+            first = word_terms(vla, b, h)
+            first["vit_sum"] = vla.vit_terms(feats, b, vla.vit_text(b) if vit_text else None) if vit else h.sum() * 0
+            lm = (None, [(k.detach(), v.detach()) for k, v in kv])
+            del h, kv
+            with torch.autocast(emb.device.type, enabled=False):       # a backward pass belongs outside of autocast
+                lm_back(first)
+            emb, feats, img = emb.detach(), None, None                 # their graph is spent: nothing below may use it
+            out.update({k: v.detach() if torch.is_tensor(v) else v for k, v in first.items()})
+            del first
         if vla.v2.value is not None:
             pert = None
             if self.s.get("action_negatives", 0.0) > 0:
@@ -2129,6 +2168,9 @@ class Trainer:
             if lm is None:
                 emb = with_quality(vla, emb, b["kind"], q)
             out["q_sum"] = float(q.sum())
+        if lm_back is not None:
+            out.update(expert_terms(vla, b, lm[1], generator, video_gen, teacher))
+            return out
         out.update(policy_terms(vla, b, emb, feats, generator, vit, video_gen, teacher, vit_text=vit_text, lm=lm))
         out.pop("h_state", None)
         return out
@@ -2899,28 +2941,31 @@ def source_checks(vla, b, gen, steps=10) -> dict:
     return out
 
 
-def source_report(vla, loader, device, amp, steps=10) -> tuple[dict, dict]:
+def source_report(vla, loader, device, amp, steps=10, share=None) -> tuple[dict, dict]:
     """source_checks over a loader of source_batches, with fixed draws: ({source: numbers}, {robot tag: numbers}),
-    each with check_samples, the samples it saw."""
+    each with check_samples, the samples it saw. share: as in validate."""
     per: tuple[dict, dict] = ({}, {})
-    for bi, b in enumerate(loader):
+
+    def check(bi, b):
         b = B.to_device(b, device)
         with amp:
             got = source_checks(vla, b, torch.Generator().manual_seed(30_000 + bi), steps)
-        for i, names in enumerate(zip(b["source"], b["embodiment"])):
+        return list(zip(b["source"], b["embodiment"])), {k: (x.tolist(), n.tolist()) for k, (x, n) in got.items()}
+    for rows, got in (share or B.Share()).map(check, loader):
+        for i, names in enumerate(rows):
             for tot, nm in zip(per, names):
                 t = tot.setdefault(nm, {"check_samples": 0})
                 t["check_samples"] += 1
                 for k, (x, n) in got.items():
                     a = t.setdefault(k, [0.0, 0.0])
-                    a[0], a[1] = a[0] + float(x[i]), a[1] + float(n[i])
+                    a[0], a[1] = a[0] + x[i], a[1] + n[i]
     return tuple({nm: {k: x if k == "check_samples" else round(x[0] / x[1], 5) if x[1] else None for k, x in t.items()}
                   for nm, t in sorted(tot.items())} for tot in per)
 
 
 @torch.no_grad()
 def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None,
-             source_loader=None, value_only=False, one_lm_pass=False):
+             source_loader=None, value_only=False, one_lm_pass=False, share=None):
     """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
     chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
     value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
@@ -2932,23 +2977,27 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     per_source and per_robot. value_only: the value terms alone, no policy pass
     (fixed_val.py's domains). The policy's terms, the sampled chunks and the split by source read one LM pass.
     one_lm_pass (train.py --pack): the value expert reads it too (value_pass, kv), the same numbers up to rounding;
-    without it, and with value_only, the value prefix runs on its own."""
+    without it, and with value_only, the value prefix runs on its own.
+    share (batches.Share, train.py --parallel-val): several GPUs measure, each the batches of its own loaders; the
+    draws follow the batch's number, the sums are added up in the batches' order, and every GPU returns the whole answer.
+    The value expert's slow copy is never read here."""
+    share = share or B.Share()
     vla.eval()
     acted = lambda rs: [r for r in rs if np.asarray(r["action_mask"]).any()]      # not human video: no action to compare
     raws, view_raws = acted(raws), None if view_raws is None else acted(view_raws)
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
                mse=0.0, base=0.0, n=0.0)
     per: dict[tuple, dict] = {}                     # (source, robot tag) -> sums
-    vs, fr, ln, ok, hz, dm, ky, ep = [], [], [], [], [], [], [], []
-    for bi, b in enumerate(loader):
+    vs, fr, ln, ok, hz, dm, ky, ep = lists = [], [], [], [], [], [], [], []
+
+    def measure(bi, b):
+        """One batch as plain numbers: its samples' names, what it adds to acc and to per, and to the value checks' lists."""
+        got = dict(acc={}, per=[], lists=[])
         b = B.to_device(b, device)
         b = b if value_only else clean_ready(vla, b)
         g = torch.Generator().manual_seed(10_000 + bi)
         Bn = b["ids"].shape[0]
-        names = list(zip(b.get("source") or b["embodiment"], b["embodiment"]))
-        for nm in names:
-            per.setdefault(nm, {k: 0.0 for k in ("samples", "flow", "flow_n", "fast", "fast_n", "mse", "base", "n",
-                                                 "value", "value_n")})
+        names = got["names"] = list(zip(b.get("source") or b["embodiment"], b["embodiment"]))
         with amp:
             feats, img = image_tokens(vla, b, False)
             emb = lm_inputs(vla, b, img, torch.zeros(Bn) if vla.v2.quality is not None else None)
@@ -2956,48 +3005,45 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
             if vla.v2.value is not None:
                 vl, ql, _, _ = value_pass(vla, b, emb, None, kv=kv if one_lm_pass and vla.lm.flat and not value_only else None)
                 o = value_loss(b, vl, ql, None)
-                acc["value"] += float(o["value_sum"])
-                acc["value_n"] += o["value_n"]
+                got["acc"].update(value=float(o["value_sum"]), value_n=o["value_n"])
                 for nm in set(names):
                     w = torch.tensor([x == nm for x in names], dtype=torch.float32)
                     o_s = value_loss(b, vl, ql, None, weight=w)
-                    per[nm]["value"] += float(o_s["value_sum"])
-                    per[nm]["value_n"] += o_s["value_n"]
+                    got["per"].append((nm, dict(value=float(o_s["value_sum"]), value_n=o_s["value_n"])))
                 has = b["v_has"].bool()
-                vs += expectation(vl)[has].cpu().tolist()
-                fr += b["v_frame"][has].cpu().tolist()
-                ln += b["v_len"][has].cpu().tolist()
-                ok += b["v_success"][has].cpu().tolist()
-                hz += b["v_fps"][has].cpu().tolist()
                 hl = has.cpu().tolist()
-                dm += [x for x, h_ in zip(b.get("v_domain", [""] * Bn), hl) if h_]
-                ky += [x for x, h_ in zip(b["v_key"], hl) if h_]
-                ep += b["v_epid"][has].cpu().tolist() if "v_epid" in b else [0] * int(sum(hl))
+                got["lists"] = [expectation(vl)[has].cpu().tolist(), *(b[k][has].cpu().tolist() for k in ("v_frame", "v_len", "v_success", "v_fps")),
+                                [x for x, h_ in zip(b.get("v_domain", [""] * Bn), hl) if h_], [x for x, h_ in zip(b["v_key"], hl) if h_],
+                                b["v_epid"][has].cpu().tolist() if "v_epid" in b else [0] * int(sum(hl))]
             if value_only:
-                continue
+                return got
             o = policy_terms(vla, b, emb, feats, g, vit=False, lm=lm)
             ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
             noise = torch.randn(b["actions"].shape, generator=g).to(device)
             pred = V.S1.sample_actions(V._Velocity(vla, b), ctx, noise, steps=sample_steps).float()
             ps = _per_source_terms(vla, b, h, ctx, 20_000 + bi)
-        acc["flow"] += float(o["flow_sum"])
-        acc["flow_n"] += o["flow_n"]
-        acc["fast"] += float(o["fast_sum"])
-        acc["fast_n"] += o["fast_n"]
-        acc["reason"] += float(o["reason_sum"])
-        acc["reason_n"] += o["reason_n"]
-        acc["reason_ok"] += o["reason_correct"]
         m = b["action_mask"].float()
         true = b["actions"].float()
-        acc["mse"] += float((V.dim_mean((pred - true) ** 2, b) * m).sum())
-        acc["base"] += float((V.dim_mean(true ** 2, b) * m).sum())
-        acc["n"] += float(m.sum())
+        got["acc"].update(flow=float(o["flow_sum"]), flow_n=o["flow_n"], fast=float(o["fast_sum"]), fast_n=o["fast_n"],
+                          reason=float(o["reason_sum"]), reason_n=o["reason_n"], reason_ok=o["reason_correct"],
+                          mse=float((V.dim_mean((pred - true) ** 2, b) * m).sum()), base=float((V.dim_mean(true ** 2, b) * m).sum()),
+                          n=float(m.sum()))
         rows = dict(mse=(V.dim_mean((pred - true) ** 2, b) * m).sum(1), base=(V.dim_mean(true ** 2, b) * m).sum(1),
                     n=m.sum(1), fast=ps[0], fast_n=ps[1], flow=ps[2], flow_n=ps[3])
-        for j, nm in enumerate(names):
-            per[nm]["samples"] += 1
-            for k, x in rows.items():
-                per[nm][k] += float(x[j])
+        rows = {k: x.tolist() for k, x in rows.items()}
+        got["per"] += [(nm, dict(samples=1, **{k: x[j] for k, x in rows.items()})) for j, nm in enumerate(names)]
+        return got
+    for got in share.map(measure, loader):
+        for nm in got["names"]:
+            per.setdefault(nm, {k: 0.0 for k in ("samples", "flow", "flow_n", "fast", "fast_n", "mse", "base", "n",
+                                                 "value", "value_n")})
+        for k, x in got["acc"].items():
+            acc[k] += x
+        for nm, d in got["per"]:
+            for k, x in d.items():
+                per[nm][k] += x
+        for whole, x in zip(lists, got["lists"]):
+            whole += x
     out = dict(flow=acc["flow"] / max(acc["flow_n"], 1), fast=acc["fast"] / max(acc["fast_n"], 1),
                chunk_mse=acc["mse"] / max(acc["n"], 1), zero_action_mse=acc["base"] / max(acc["n"], 1))
     r5 = lambda a, n: round(a / n, 5) if n else None
@@ -3013,7 +3059,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
                 for nm, p in sorted(tot.items())}
     out["per_source"], out["per_robot"] = split(0), split(1)
     if source_loader is not None:
-        for part, got in zip((out["per_source"], out["per_robot"]), source_report(vla, source_loader, device, amp, sample_steps)):
+        for part, got in zip((out["per_source"], out["per_robot"]), source_report(vla, source_loader, device, amp, sample_steps, share)):
             for nm, x in got.items():
                 part.setdefault(nm, dict(samples=0)).update(x)
     if acc["reason_n"]:
@@ -3025,16 +3071,21 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
             ac = anti_cheat_diagnostics(vs, fr, ln, ok, hz, dm, ky, ep)
             out.update({f"value_{k}": (round(v, 4) if isinstance(v, float) else v) for k, v in ac.items()
                         if not (isinstance(v, float) and v != v)})
+    vr = view_raws if view_raws is not None else raws
+    jobs = {}
     if copycat and s.get("history") and len(raws) >= 4:
-        with amp:      # several GPUs with bf16 weights: outside autocast the projector gets float32 features
-            cc = copycat_report(vla, prompter, s, raws, steps=sample_steps)
+        jobs["copycat"] = lambda: copycat_report(vla, prompter, s, raws, steps=sample_steps)
+    if s.get("wrist") and len(vr) >= 2:
+        jobs["views"] = lambda: view_report(vla, prompter, s, vr, steps=sample_steps)
+    with amp:      # several GPUs with bf16 weights: outside autocast the projector gets float32 features
+        done = dict(zip(jobs, share.each(list(jobs.values()))))
+    if "copycat" in done:
+        cc = done["copycat"]
         out["copycat"] = {k: (round(v, 5) if isinstance(v, float) else v) for k, v in
                           ((k2, v2) for k2, v2 in cc.items() if not isinstance(v2, dict))}
         for name in ("history", "none", "shuffled"):
             out["copycat"].update({f"{name}_{k}": round(v, 5) for k, v in cc[name].items()})
-    vr = view_raws if view_raws is not None else raws
-    if s.get("wrist") and len(vr) >= 2:
-        with amp:
-            out["views"] = view_report(vla, prompter, s, vr, steps=sample_steps)
+    if "views" in done:
+        out["views"] = done["views"]
     vla.train()
     return out
