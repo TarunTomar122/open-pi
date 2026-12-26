@@ -1345,7 +1345,8 @@ def test_demo_wrong_text_rate():
     parse = lambda *x: T.parse_args(["--stage", "2b", "--recipe", "v2", *x])
     assert parse().demo_wrong_text_rate == -1 == T.v2_settings(parse())["demo_wrong_text_rate"] == S_ALL["demo_wrong_text_rate"]
     assert T.v2_settings(parse("--demo-wrong-text-rate", "0.03"))["demo_wrong_text_rate"] == 0.03
-    for bad in (("--demo-wrong-text-rate", "3"), ("--demo-wrong-text-rate", "0"), ("--demo-wrong-text-rate", "0.03", "--wrong-instruction", "0")):
+    for bad in (("--demo-wrong-text-rate", "3"), ("--demo-wrong-text-rate", "0"), ("--demo-wrong-text-rate", "0.03", "--wrong-instruction", "0"),
+                ("--demo-wrong-text-rate", "0.3", "--wrong-instruction", "0.15")):
         try:
             with __import__("contextlib").redirect_stderr(__import__("io").StringIO()):
                 parse(*bad)

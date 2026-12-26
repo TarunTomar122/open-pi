@@ -158,8 +158,8 @@ def stage5_settings(a: dict) -> dict:
         if not 0.0 <= out[k] < 1.0:
             raise ValueError(f"{k} must be in [0, 1)")
     q = out["demo_wrong_text_rate"]
-    if q != -1 and not (0.0 < q < 1.0 and out["wrong_instruction"] > 0):
-        raise ValueError(f"demo_wrong_text_rate {q:g}: -1 (as wrong_instruction), or in (0, 1) with wrong_instruction above 0")
+    if q != -1 and not (0.0 < q <= out["wrong_instruction"] < 1.0):
+        raise ValueError(f"demo_wrong_text_rate {q:g}: -1 (as wrong_instruction), or above 0 and at most wrong_instruction")
     return out
 
 

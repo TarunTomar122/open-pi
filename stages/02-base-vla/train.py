@@ -1318,8 +1318,8 @@ def parse_args(argv=None):
                 setattr(a, k, v)
         if a.wrist_dropout is None:
             a.wrist_dropout = V2_WRIST_DROPOUT
-    if a.demo_wrong_text_rate != -1 and not (0 < a.demo_wrong_text_rate < 1 and a.stage == "2b" and a.value and (a.wrong_instruction or 0) > 0):
-        ap.error("--demo-wrong-text-rate is -1 (off) or in (0, 1), at stage 2b with --value 1 and --wrong-instruction above 0")
+    if a.demo_wrong_text_rate != -1 and not (0 < a.demo_wrong_text_rate <= (a.wrong_instruction or 0) and a.stage == "2b" and a.value):
+        ap.error("--demo-wrong-text-rate is -1 (off), or above 0 and at most --wrong-instruction, at stage 2b with --value 1")
     if a.reason_split is not None or a.reasoning:
         import v2 as W
         try:
