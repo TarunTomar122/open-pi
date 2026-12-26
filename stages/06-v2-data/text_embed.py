@@ -51,10 +51,11 @@ import v2_frames as F  # noqa: E402
 
 
 def store_texts(store: Path) -> list[str]:
-    """Every text the loader can show for this store."""
-    f = store / "meta" / "episodes.parquet"
-    t = pq.read_table(f, columns=[c for c in ("instructions", "subtasks") if c in pq.read_schema(f).names])
-    return F.shown_texts(t["instructions"].to_pylist(), F.load_paraphrases(store.name),
+    """Every text the loader can show for this store, the ones it puts right (episode_fixes.py) both as stored and as shown."""
+    import episode_fixes
+    t = pq.read_table(store / "meta" / "episodes.parquet")
+    fixed = episode_fixes.apply(store.name, t)[0]
+    return F.shown_texts(t["instructions"].to_pylist() + fixed["instructions"].to_pylist(), F.load_paraphrases(store.name),
                          t["subtasks"].to_pylist() if "subtasks" in t.column_names else ())
 
 

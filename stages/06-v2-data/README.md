@@ -41,6 +41,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `so100_manifest.csv` | every set in the three community aggregations, its robot, rate, size, main camera and its original repository's licence, and whether we keep it (`build_manifest.py` writes it) |
 | `so100_cameras.csv` | per kept community set, what the camera named `image` shows (scene, wrist or blank) and the camera we use instead; checked by eye, read by `build_manifest.py`; `fault` says what is wrong with the packed pictures of 10 sets, which the loader always leaves out (`sources.camera_faults`), as it does the 63 episodes of two Chojins sets recorded after their cameras were swapped (`sources.SWAPPED_EPISODES`) |
 | `junk_text.py`, `junk_text.csv` | the instructions of Bridge and DROID that are not a task (no pictures loaded, "no action", a keyboard mash, a link); the loader takes them off, and leaves the episode out when it has no other one |
+| `episode_fixes.py`, `episode_fixes.csv` | faults of single episodes in the two-arm sets, the YAM value pairs and Human-1M: which episodes leave, get their text put right or have rows skipped, and FineART's swapped wrist cameras ("Faults of single episodes") |
 | `fetch_v2.sh` | the box download, at the lowest CPU and disk priority, resumable, with disk-space checks; `--pack` packs each source when it is complete, `--delete-videos` then removes its raw videos |
 | `fetch_helper.py` | the include patterns, sizes and the check of a finished download against the Hub listing |
 | `lerobot_io.py` | reads LeRobot v2.0, v2.1 and v3.0 tables and videos without the lerobot package |
@@ -287,6 +288,29 @@ Human video is 15% of the mix. 12 points come with tracked hands (`human1m_real`
 
 `human_modal.py` holds the commands that made the three stores (plan, shards, finish, latents) and uploads `holoassist`.
 
+## Faults of single episodes
+
+On 26 December every episode of the two-arm sets and of the YAM value pairs was checked against its own numbers, and the ones that stood out were looked at. `episode_fixes.py` puts the faults right as the loader reads a store; the stores do not change. `episode_fixes.csv` names the episodes by their number in the source dataset and by their instruction, so it holds after a new packing.
+
+| Source | Fault | Episodes | What the loader does |
+|---|---|---|---|
+| `fineart` | the main video slides away from the arm, 0.6 to 3 s by the end | 52 (5.1 h) | leaves them out |
+| `fineart` | the same recording twice; three times one copy was in training and one in validation | 70 (2.8 h) | leaves them out and keeps one copy; none where the copies name different tasks |
+| `fineart` | left and right wrist camera swapped | 36 (1.6 h) | swaps the two views back |
+| `fineart`, `yam_abc`, `yam_molmoact` | the task names another job | 1, 1, 12 | leaves them out |
+| `yam_abc` | the arm does not follow its commands: more than 45 degrees off for 1.6 s or longer | 198 (0.4 h of rows) | does not draw those rows |
+| `yam_abc` | segments labelled "trim" (people reach in) | 29 | does not draw those rows |
+| `agibot` | "left arm" in task 508, where the right arm does the work | 477 | "left arm" becomes "right arm" |
+| `agibot` | another wrong arm | 30 | leaves them out |
+| `agibot` | "grasp the left arm with the red bag" | 540 | "grasp the red bag with the left arm" |
+| `agibot` | no object in the text: "grasp the left arm with the left hand", "pick up a var:g1qv..." | 249 | leaves them out |
+| `robocolosseum_yam` | a success in which nothing happens | 2 | leaves them out, each with its partner |
+| `human1m_real`, `human1m_studio` | no step text shares a word with the task | 310, 776 | serves the task without the steps |
+
+The packers keep the swapped cameras as the source has them, because a new wrist packing is held against the old pictures. Only the loader swaps them.
+
+The new AgiBot texts need their embeddings: run `text_embed.py` on `agibot` again, or `train.py` stops.
+
 ## Tracked human hands
 
 Role `human_pose`: `human1m_real`, `human1m_studio` and `egodex`. They give 21 keypoints per hand and the head camera's pose, so they train the action losses (flow, FAST, ViT head) as well as the video loss. No value entry, no TD pair, no FrameSkip. What the model sees is in [V2.md](../02-base-vla/V2.md), section 5c; the geometry is in `hand_pose.py`.
@@ -416,6 +440,7 @@ uv run stages/06-v2-data/test_v2_fixes.py                                     # 
 uv run stages/06-v2-data/test_human_video.py                                  # synthetic clips only
 uv run stages/06-v2-data/test_human1m.py                                      # made-up hands and clips only
 uv run stages/06-v2-data/test_bimanual.py                                     # FineART and AgiBot, made-up data
+uv run stages/06-v2-data/test_episode_fixes.py                                # episode_fixes.py, made-up stores
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer
 ```

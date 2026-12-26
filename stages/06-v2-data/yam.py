@@ -37,6 +37,7 @@ from sources import IMAGE_SIZE  # noqa: E402
 
 FPS, STEP = 30.0, 6
 MISTAKE = "mistake"
+SKIPPED = (MISTAKE, "trim")        # "trim": the annotators' "cut this out" (people reach into the scene)
 MAX_MISTAKE = 0.5                # an episode with a larger share of its time in mistakes is left out
 MAX_WORDS = 30                   # a longer per-episode instruction is not used (the prompt holds 32 tokens)
 TASK_POWER = 0.5
@@ -85,7 +86,7 @@ def instructions(source: str, raw_task: str, annotation: str = "") -> list[str]:
 def segments(starts, texts, length: int, fps: float = FPS, step: int = STEP) -> tuple[list[int], list[str], list[int]]:
     """(subtask_rows, subtasks, skip_rows) in 5 Hz rows from the labels' start times in seconds: label k holds
     from its start to the next label's (the last to the end). A row stands for `step` native frames; a row that
-    a mistake touches at all is skipped. Neighbouring mistakes are joined."""
+    a mistake (or a "trim", SKIPPED) touches at all is skipped. Neighbouring ones are joined."""
     n = -(-length // step)
     order = np.argsort(np.asarray(starts, np.float64), kind="stable")
     t = [float(starts[i]) * fps / step for i in order] + [float(n)]
@@ -93,7 +94,7 @@ def segments(starts, texts, length: int, fps: float = FPS, step: int = STEP) -> 
     for k, i in enumerate(order):
         text = " ".join(str(texts[i]).split())
         a, b = t[k], max(t[k], t[k + 1])
-        if text.lower().rstrip(".") == MISTAKE:
+        if text.lower().rstrip(".") in SKIPPED:
             lo, hi = max(0, int(np.floor(a + 1e-6))), min(n, int(np.ceil(b - 1e-6)))
             if hi > lo:
                 if skip and lo <= skip[-1]:

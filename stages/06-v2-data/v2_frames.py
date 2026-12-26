@@ -740,6 +740,7 @@ class V2Frames:
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         packed = dict(zip(et["episode"].to_pylist(), et["n_rows"].to_pylist()))
         et = self._drop_mismatched(et, mismatched, split)
+        et = self._episode_fixes(et, split)
         all_eps = et = self._listed_faults(self._drop_junk(et, split), packed, split)
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         et = self._deny_done(et, all_eps, split)
@@ -901,6 +902,7 @@ class V2Frames:
             self.hands = H.full_rows(self.hand_ok, self.row_start, self.row_start + self.row_len - 1, self.chunk_len)
             some = lambda c: {e: v or [] for e, v in col(c).items()} if c in et.column_names else {}
             self.step_rows, self.step_texts = some("subtask_rows"), some("subtasks")
+            self._drop_off_steps(split)
         self.fps = {e: float(fps[e]) / int(step[e]) for e in eps}
         self.past_seconds = np.array(sorted(past_seconds, reverse=True), np.float32)        # 5, 4, 3, 2, 1
         self.past_rows = {e: np.round(self.past_seconds * v).astype(np.int64) for e, v in self.fps.items()}
@@ -957,8 +959,8 @@ class V2Frames:
         if cut is not None:
             full = ~cut if full is None else full & ~cut
             self.sample_rows = np.flatnonzero(full)
-            print(f"{source} ({split}): {100 * cut.mean():.1f}% of rows start a chunk that touches a segment marked as a "
-                  "mistake and are not sampled", flush=True)
+            print(f"{source} ({split}): {100 * cut.mean():.1f}% of rows start a chunk that touches a segment marked as not "
+                  "to be trained on and are not sampled", flush=True)
         less = self._unlabelled(et)
         if less is not None:
             full = less if full is None else full & less
@@ -1047,6 +1049,43 @@ class V2Frames:
             print(f"{self.source} ({split}): WARNING {len(mismatched) - len(same)} episodes labelled as not matching their "
                   "instruction have another one in this store, or are not in it: not left out", flush=True)
         return et.filter(pc.invert(gone))
+
+    def _episode_fixes(self, et, split):
+        """The episode table (every split) with the faults of single episodes put right (episode_fixes.py): some leave, some get
+        their text back, some rows are marked as not to be trained on, and FineART's swapped wrist views are noted for wrist_images."""
+        import episode_fixes as EF
+        self.wrists_swapped = EF.swapped_wrists(self.source, et)
+        here = set(et.filter(pc.equal(et["split"], split))["episode"].to_pylist())
+        et, done, lost = EF.apply(self.source, et)
+        if self.wrists_swapped & here:
+            done["left and right wrist view swapped back"] = self.wrists_swapped
+        self.episode_fixes = {k: len(v & here) for k, v in sorted(done.items()) if v & here}
+        if self.episode_fixes:
+            print(f"{self.source} ({split}): episodes put right or left out (episode_fixes.py): "
+                  + ", ".join(f"{k} {v:,}" for k, v in self.episode_fixes.items()), flush=True)
+        if lost:
+            print(f"{self.source} ({split}): WARNING {lost:,} episodes of {EF.FILE.name} are not in this store with the "
+                  "instruction they were checked with (or left out before): nothing done to them", flush=True)
+        if lost and not done:                         # none matched: the store is numbered another way, every fix is lost
+            self.quality_problems.append(f"{self.source}: none of the {lost:,} episodes listed in {EF.FILE.name} matches this store "
+                                         "(numbered another way?): no fault would be put right")
+            print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
+        if self.source == "fineart" and len(self.wrists_swapped) < len(EF.FINEART_SWAPPED_WRISTS):
+            print(f"{self.source} ({split}): WARNING {len(self.wrists_swapped)} of the {len(EF.FINEART_SWAPPED_WRISTS)} episodes with "
+                  "swapped wrist views are in this store", flush=True)
+        return et
+
+    def _drop_off_steps(self, split):
+        """Human-1M's step texts that are about another thing than the episode's task (episode_fixes.steps_off_task) go: the
+        episode is served with its task alone."""
+        import episode_fixes as EF
+        off = [e for e, ts in self.step_texts.items() if EF.steps_off_task(self.instructions[e][0] if self.instructions[e] else "", ts)
+               ] if self.source.startswith("human1m") else []
+        for e in off:
+            self.step_rows[e], self.step_texts[e] = [], []
+        self.off_steps = len(off)
+        if off:
+            print(f"{self.source} ({split}): {len(off):,} episodes keep their task but lose their step texts, which name nothing of it", flush=True)
 
     def _drop_junk(self, et, split):
         """The episode table (every split) without the instructions that are not a task (junk_text.py: "no action", a keyboard mash);
@@ -1203,7 +1242,7 @@ class V2Frames:
     def _skipped_chunks(self, et):
         """bool per row, or None: the row's chunk (its horizon steps) touches a segment the store marks as not
         to be trained on (episodes.parquet skip_rows: packed rows a0, b0, a1, b1, ..., each [a, b); yam_abc's
-        "mistake" segments). Those rows are never drawn; they stay as past frames and in the episode's
+        "mistake" segments, and what episode_fixes.py adds). Those rows are never drawn; they stay as past frames and in the episode's
         length, so the value expert's time to go is the true one."""
         if "skip_rows" not in et.column_names:
             return None
@@ -1507,6 +1546,14 @@ class V2Frames:
             self.stitched_dead = np.array(list(pool.map(dead, range(len(first)))), bool).reshape(-1, 2)
 
     def wrist_images(self, i: int) -> dict[str, np.ndarray]:
+        """Row i's usable wrist views by sample key, in the model's order (_stored_wrists), left and right the other way round
+        where the source had the two cameras swapped (episode_fixes.py)."""
+        views = self._stored_wrists(i)
+        if int(self.ep[i]) in self.wrists_swapped:
+            views = {k: views[was] for k, was in zip(self.wrist_keys, self.wrist_keys[::-1]) if was in views}
+        return views
+
+    def _stored_wrists(self, i: int) -> dict[str, np.ndarray]:
         """Row i's usable wrist views as stored, by sample key (wrist_views), in the model's order; empty without any. A row
         of a stitched shard: the picture cut in two, each half stretched back, a near-blank half left out."""
         ok, shard = self.wrist_ok[i], int(self.shard[i])

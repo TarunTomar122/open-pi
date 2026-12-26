@@ -1,0 +1,875 @@
+source,source_task,src_episode,fix,why,first,last,instruction
+agibot,508,12,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,61,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,75,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,124,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,136,arm,right arm works,,,pick up the blue hand cream from the desktop with the left arm
+agibot,508,152,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,213,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,243,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,271,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,304,arm,right arm works,,,pick up the blue hand cream from the desktop with the left arm
+agibot,508,381,arm,right arm works,,,pick up the blue hand cream from the desktop with the left arm
+agibot,508,397,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,423,arm,right arm works,,,pick up the blue hand cream from the desktop with the left arm
+agibot,508,458,arm,right arm works,,,pick up the blue hand cream from the desktop with the left arm
+agibot,508,465,arm,right arm works,,,pick up the blue hand cream from the desktop with the left arm
+agibot,508,495,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,509,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,542,arm,right arm works,,,pick up the blue hand cream from the desktop with the left arm
+agibot,508,572,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,579,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,614,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,684,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,696,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,710,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,738,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,754,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,787,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,808,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,824,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,836,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,915,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,969,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,978,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,992,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,1020,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,1041,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,1069,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,1088,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,1102,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,1146,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,1244,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,1258,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,1265,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,1300,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,1326,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,1396,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,1398,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,1438,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,1452,arm,right arm works,,,pick up the green gum from the desktop with the left arm
+agibot,508,1536,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,1557,arm,right arm works,,,pick up the green gum from the desktop with the left arm
+agibot,508,1622,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,1657,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,1676,arm,right arm works,,,pick up the green gum from the desktop with the left arm
+agibot,508,1685,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,1697,arm,right arm works,,,pick up the green gum from the desktop with the left arm
+agibot,508,1804,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,1846,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,1872,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,1914,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,1949,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,1958,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,1972,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,1991,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,2056,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,2117,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,2124,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,2138,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,2152,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,2161,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,2175,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,2210,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,2243,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,2259,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,2280,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,2306,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,2327,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,2378,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,2411,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,2446,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,2488,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,2502,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,2579,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,2588,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,2672,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,2691,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,2712,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,2754,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,2896,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,2910,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,3027,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,3050,arm,right arm works,,,pick up children's nail clippers from the desktop with the left arm
+agibot,508,3069,arm,right arm works,,,pick up the children's moisturizing oil from the desktop with the left arm
+agibot,508,3104,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,3113,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,3162,arm,right arm works,,,pick up baby face cream from the desktop with the left arm
+agibot,508,3253,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,3260,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,3274,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,3281,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,3293,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,3314,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,3323,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,3426,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,3440,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,3442,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,3547,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,3582,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,3589,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,3596,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,3638,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,3687,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,3699,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,3743,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,3771,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,3881,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,3932,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,3986,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,4023,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,4030,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,4051,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,4084,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,4098,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,4161,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4219,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,4247,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,4268,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,4273,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4289,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,4301,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4317,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,4329,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4338,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,4364,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4448,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4462,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4485,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,4492,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,4546,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4602,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4616,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4618,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,4695,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,4777,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,4798,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,4814,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,4889,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,4898,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,4910,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,4931,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,4973,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,4996,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,5036,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,5043,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,5078,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,5087,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,5094,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,5157,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,5199,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,5220,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,5316,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,5360,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,5388,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,5421,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,5449,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,5456,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,5507,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,5568,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,5603,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,5619,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,5722,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,5785,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,5799,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,5829,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,5892,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,5941,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,5953,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,6009,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,6016,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,6095,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,6123,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,6149,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,6193,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,6207,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,6221,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,6228,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,6249,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,6275,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,6289,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,6310,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,6333,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,6457,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,6487,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,6606,arm,right arm works,,,pick up brown glasses case from the desktop with the left arm
+agibot,508,6625,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,6653,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,6690,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,6704,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,6737,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,6814,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,6912,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,6935,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,6947,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,7010,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,7026,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,7047,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,7066,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,7075,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,7094,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,7101,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,7150,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,7208,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,7229,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,7264,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,7278,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,7346,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,7353,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,7404,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,7507,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,7521,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,7556,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,7570,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,7614,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,7635,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,7649,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,7668,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,7675,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,7703,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,7724,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,7733,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,7761,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,7801,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,7831,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,7859,arm,right arm works,,,pick up brown glasses case from the desktop with the left arm
+agibot,508,7880,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,7913,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,7922,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,7936,arm,right arm works,,,pick up brown glasses case from the desktop with the left arm
+agibot,508,7950,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,7969,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,7978,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,8018,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,8025,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,8048,arm,right arm works,,,pick up brown glasses case from the desktop with the left arm
+agibot,508,8104,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,8116,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,8151,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,8193,arm,right arm works,,,pick up the fountain pen from the desktop with the left arm
+agibot,508,8216,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,8237,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8270,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,8300,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,8328,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8391,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,8454,arm,right arm works,,,pick up gummy candy from the desktop with the left arm
+agibot,508,8461,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8501,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,8571,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,8580,arm,right arm works,,,pick up brown glasses case from the desktop with the left arm
+agibot,508,8594,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,8601,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,8629,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8662,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,8678,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,8690,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,8741,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8762,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8781,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,8797,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8830,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,8839,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,8867,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,8879,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,8902,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8916,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,8928,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,8998,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,9035,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,9047,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,9061,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,9082,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,9096,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,9140,arm,right arm works,,,pick up brown glasses case from the desktop with the left arm
+agibot,508,9217,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,9222,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,9292,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,9467,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,9490,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,9497,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,9516,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,9523,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,9593,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,9600,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,9635,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,9775,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,9791,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,9840,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,9845,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,9880,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,9903,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,10006,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,10069,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,10106,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,10118,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,10132,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,10153,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,10230,arm,right arm works,,,pick up the moisturizing glycerin from the desktop with the left arm
+agibot,508,10253,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,10342,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,10379,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,10398,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,10414,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,10510,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,10526,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,10531,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,10540,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,10582,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,10608,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,10617,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,10652,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,10755,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,10764,arm,right arm works,,,pick up brown glasses case from the desktop with the left arm
+agibot,508,10804,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,10881,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,10902,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,10909,arm,right arm works,,,pick up the pack of chewing gum from the desktop with the left arm
+agibot,508,10960,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,10965,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,10986,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,11000,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,11016,arm,right arm works,,,pick up face cream from the desktop with the left arm
+agibot,508,11023,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,11119,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,11196,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,11205,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,11231,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,11259,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,11266,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,11294,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,11310,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,11336,arm,right arm works,,,pick up the small pack of black tissues from the desktop with the left arm
+agibot,508,11406,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,11485,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,11497,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,11532,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,11576,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,11590,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,11651,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,11700,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,11730,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,11770,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,11772,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,11793,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,11805,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,11884,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,11903,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,11940,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,12001,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,12015,arm,right arm works,,,pick up the baby face cream from the desktop with the left arm
+agibot,508,12059,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,12169,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,12199,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,12241,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,12253,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,12297,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,12304,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,12318,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,12337,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,12346,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,12351,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,12367,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,12407,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,12409,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,12430,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,12442,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,12458,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,12477,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,12486,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,12498,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,12633,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,12645,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,12673,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,12689,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,12715,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,12743,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,12764,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,12780,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,12792,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,12822,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,12848,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,12913,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,12920,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,12955,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,12962,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,12974,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,13018,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,13030,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,13053,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,13135,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,13151,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,13254,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,13368,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,13436,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,13534,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,13555,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,13592,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,13641,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,13648,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,13667,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,13723,arm,right arm works,,,pick up the lipstick from the desktop with the left arm
+agibot,508,13737,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,13739,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,13863,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,13879,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,13907,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,13919,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,13942,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,13968,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,13977,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14031,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,14068,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14082,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,14094,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,14117,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14131,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14166,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,14173,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14201,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,14234,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,14248,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,14292,arm,right arm works,,,pick up small pack of black tissues from the desktop with the left arm
+agibot,508,14306,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,14325,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,14360,arm,right arm works,,,pick up the face cream from the desktop with the left arm
+agibot,508,14369,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14376,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,14388,arm,right arm works,,,pick up the children's nail clippers from the desktop with the left arm
+agibot,508,14409,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,14481,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14495,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14500,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,14516,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14570,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,14584,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,14626,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,14661,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,14670,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14703,arm,right arm works,,,pick up the small bottle of milk from the desktop with the left arm
+agibot,508,14717,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,14747,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,14766,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,14775,arm,right arm works,,,pick up small bottle of milk from the desktop with the left arm
+agibot,508,14787,arm,right arm works,,,pick up the bottled chewing gum from the desktop with the left arm
+agibot,508,14817,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14831,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14838,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14943,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,14964,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,15027,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,15034,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,15046,arm,right arm works,,,pick up the vitamin e lotion from the desktop with the left arm
+agibot,508,15062,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,15090,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,15188,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,15202,arm,right arm works,,,pick up vitamin e lotion from the desktop with the left arm
+agibot,508,15216,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,15328,arm,right arm works,,,pick up small bottle mineral water from the desktop with the left arm
+agibot,508,15363,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,15424,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,15454,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,15475,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,15489,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,15508,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,15559,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,15592,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,508,15629,arm,right arm works,,,pick up green tissue pack from the desktop with the left arm
+agibot,508,15648,arm,right arm works,,,pick up the small bottle of orange soda from the desktop with the left arm
+agibot,440,1138,drop,wrong arm,,,press the left side of the garment with the steam iron held in the right hand
+agibot,440,7371,drop,wrong arm,,,release the garment held by the left arm
+agibot,445,4978,drop,wrong arm,,,place the held boxed bell peppers on the counter next to the fridge with the left arm
+agibot,445,11128,drop,wrong arm,,,place the held boxed chili peppers on the counter next to the fridge with the left arm
+agibot,453,595,drop,wrong arm,,,squeeze the ketchup bottle with the left arm to apply ketchup on the meat slice
+agibot,453,1351,drop,wrong arm,,,squeeze the ketchup bottle with the left arm to apply ketchup on the meat slice
+agibot,453,1785,drop,wrong arm,,,squeeze the ketchup bottle with the left arm to apply ketchup on the meat slice
+agibot,453,1827,drop,wrong arm,,,squeeze the ketchup bottle with the left arm to apply ketchup on the meat slice
+agibot,453,1897,drop,wrong arm,,,squeeze the ketchup bottle with the left arm to apply ketchup on the meat slice
+agibot,453,2093,drop,wrong arm,,,squeeze the ketchup bottle with the left arm to apply ketchup on the meat slice
+agibot,503,15244,drop,wrong arm,,,pick up the building blocks on the table with the left arm
+agibot,508,1170,drop,wrong arm,,,pick up vitamin e lotion from the desktop with the right arm
+agibot,508,7414,drop,wrong arm,,,pick up hand sanitizer gel from the desktop with the right arm
+agibot,515,3531,drop,wrong arm,,,push the misplaced plate into the black microwave on the desktop with the right arm
+agibot,533,249,drop,wrong arm,,,draw the curtains with left arm
+agibot,533,251,drop,wrong arm,,,open the curtains with right arm
+agibot,540,257,drop,wrong arm,,,aim the held remote at the tv with right arm
+agibot,543,2278,drop,wrong arm,,,pick up the blue bagged laundry detergent from the conveyor belt with left arm
+agibot,548,858,drop,wrong arm,,,pick up dark clothing with the left arm
+agibot,589,7838,drop,wrong arm,,,release the held vegetable cutter handle with the left arm
+agibot,589,8165,drop,wrong arm,,,move the held hand guard above the vegetable cutter with the right arm
+agibot,621,2726,drop,wrong arm,,,open the lid of vinegar with left arm
+agibot,621,3684,drop,wrong arm,,,open the lid of the held canned sugar can with left arm
+agibot,621,3695,drop,wrong arm,,,place the held vinegar back on the upper level of the double-layer shelf with right arm
+agibot,675,295,drop,wrong arm,,,grasp the milk tea cup on the table with left arm
+agibot,688,1010,drop,wrong arm,,,grab the pull cord with the left arm
+agibot,688,1330,drop,wrong arm,,,grab the pull cord with the right arm
+agibot,688,1332,drop,wrong arm,,,grab the pull cord with the left arm
+agibot,689,5599,drop,wrong arm,,,grab the pull cord with the right arm
+agibot,689,5607,drop,wrong arm,,,grab the pull cord with the left arm
+fineart,,11147,drop,drift,,,pick and place plate/cup/fork/spoon on tray
+fineart,,15265,drop,drift,,,sort the batteries
+fineart,,15270,drop,drift,,,sort the batteries
+fineart,,18200,drop,drift,,,tie the cables with zip ties
+fineart,,18229,drop,drift,,,tie the cables with zip ties
+fineart,,19726,drop,drift,,,coil the cords
+fineart,,19806,drop,drift,,,coil the cords
+fineart,,21412,drop,drift,,,screw in the light bulb
+fineart,,21477,drop,drift,,,screw in the light bulb
+fineart,,21684,drop,drift,,,screw in the light bulb
+fineart,,22909,drop,drift,,,fold the towel
+fineart,,22935,drop,drift,,,fold the towel
+fineart,,22949,drop,drift,,,fold the towel
+fineart,,22986,drop,drift,,,fold the towel
+fineart,,23006,drop,drift,,,fold the towel
+fineart,,25762,drop,drift,,,sort soda cans
+fineart,,25808,drop,drift,,,sort soda cans
+fineart,,27069,drop,drift,,,place the spices on the shelf
+fineart,,27088,drop,drift,,,place the spices on the shelf
+fineart,,27187,drop,drift,,,place the spices on the shelf
+fineart,,27273,drop,drift,,,place the spices on the shelf
+fineart,,27380,drop,drift,,,sort the blocks
+fineart,,28303,drop,drift,,,wrap the mug
+fineart,,28355,drop,drift,,,wrap the mug
+fineart,,28406,drop,drift,,,wrap the mug
+fineart,,28476,drop,drift,,,wrap the mug
+fineart,,28483,drop,drift,,,wrap the mug
+fineart,,28490,drop,drift,,,wrap the mug
+fineart,,29646,drop,drift,,,sort the dishes
+fineart,,32698,drop,drift,,,hang tools onto peg board
+fineart,,34532,drop,drift,,,plug in the charger
+fineart,,34559,drop,drift,,,plug in the charger
+fineart,,34587,drop,drift,,,insert the usb
+fineart,,34590,drop,drift,,,insert the usb
+fineart,,34629,drop,drift,,,insert the usb
+fineart,,35898,drop,drift,,,sort rubber bands
+fineart,,36672,drop,drift,,,nest bowls inside each other
+fineart,,36909,drop,drift,,,remove the trash bag and replace it
+fineart,,37386,drop,drift,,,unpack the boxes
+fineart,,37413,drop,drift,,,unpack the boxes
+fineart,,37418,drop,drift,,,unpack the boxes
+fineart,,38222,drop,drift,,,organize the paper
+fineart,,38808,drop,drift,,,prefit tool cases
+fineart,,38823,drop,drift,,,prefit tool cases
+fineart,,38828,drop,drift,,,prefit tool cases
+fineart,,38838,drop,drift,,,prefit tool cases
+fineart,,39096,drop,drift,,,sort towels by color in basket
+fineart,,39112,drop,drift,,,sort towels by color in basket
+fineart,,40256,drop,drift,,,coil the cords
+fineart,,40261,drop,drift,,,coil the cords
+fineart,,40262,drop,drift,,,coil the cords
+fineart,,40390,drop,drift,,,set a place at the table
+fineart,,9609,drop,twice,,,stack small to large cups/mugs on shelf
+fineart,,15133,drop,twice,,,sort the batteries
+fineart,,16723,drop,twice,,,sort spices by type
+fineart,,17011,drop,twice,,,sort spices by type
+fineart,,20486,drop,twice,,,sort the clothes
+fineart,,21642,drop,twice,,,screw in the light bulb
+fineart,,25315,drop,twice,,,sort the silverware
+fineart,,25365,drop,twice,,,sort the silverware
+fineart,,25769,drop,twice,,,sort soda cans
+fineart,,25798,drop,twice,,,sort soda cans
+fineart,,27261,drop,twice,,,place the spices on the shelf
+fineart,,27449,drop,twice,,,sort the blocks
+fineart,,29811,drop,twice,,,sort the dishes
+fineart,,29839,drop,twice,,,sort the dishes
+fineart,,30474,drop,twice,,,"roll microfiber towels into tight, uniform cylinder then place into a basket"
+fineart,,30489,drop,twice,,,"roll microfiber towels into tight, uniform cylinder then place into a basket"
+fineart,,32233,drop,twice,,,"pick and place medicine bottles into bin by pill shape (circle, oval)"
+fineart,,35880,drop,twice,,,sort rubber bands
+fineart,,35904,drop,twice,,,sort rubber bands
+fineart,,35910,drop,twice,,,sort rubber bands
+fineart,,36404,drop,twice,,,nest bowls inside each other
+fineart,,36450,drop,twice,,,nest bowls inside each other
+fineart,,36552,drop,twice,,,nest bowls inside each other
+fineart,,36574,drop,twice,,,nest bowls inside each other
+fineart,,36584,drop,twice,,,nest bowls inside each other
+fineart,,36606,drop,twice,,,nest bowls inside each other
+fineart,,36610,drop,twice,,,nest bowls inside each other
+fineart,,36618,drop,twice,,,nest bowls inside each other
+fineart,,36657,drop,twice,,,nest bowls inside each other
+fineart,,36665,drop,twice,,,nest bowls inside each other
+fineart,,36668,drop,twice,,,nest bowls inside each other
+fineart,,36670,drop,twice,,,nest bowls inside each other
+fineart,,36674,drop,twice,,,nest bowls inside each other
+fineart,,36677,drop,twice,,,nest bowls inside each other
+fineart,,36679,drop,twice,,,nest bowls inside each other
+fineart,,36680,drop,twice,,,nest bowls inside each other
+fineart,,36684,drop,twice,,,nest bowls inside each other
+fineart,,36946,drop,twice,,,remove the trash bag and replace it
+fineart,,37423,drop,twice,,,unpack the boxes
+fineart,,37628,drop,twice,,,pick and place utensil
+fineart,,37667,drop,twice,,,pick and place utensil
+fineart,,38245,drop,twice,,,organize the paper
+fineart,,38257,drop,twice,,,organize the paper
+fineart,,38265,drop,twice,,,organize the paper
+fineart,,38294,drop,twice,,,"sort candy by brand, put in halloween buckets"
+fineart,,38408,drop,twice,,,pick and place usb-c cables
+fineart,,38567,drop,twice,,,sort pens and pencils
+fineart,,38580,drop,twice,,,sort pens and pencils
+fineart,,38634,drop,twice,,,sort pens and pencils
+fineart,,38651,drop,twice,,,sort pens and pencils
+fineart,,38652,drop,twice,,,sort pens and pencils
+fineart,,38654,drop,twice,,,sort pens and pencils
+fineart,,38658,drop,twice,,,sort pens and pencils
+fineart,,38662,drop,twice,,,sort pens and pencils
+fineart,,38670,drop,twice,,,sort pens and pencils
+fineart,,38832,drop,twice,,,prefit tool cases
+fineart,,38993,drop,twice,,,sort microfiber towel by color and place in baskets
+fineart,,39011,drop,twice,,,sort towels by color in basket
+fineart,,39022,drop,twice,,,sort towels by color in basket
+fineart,,39035,drop,twice,,,sort microfiber towel by color and place in baskets
+fineart,,39044,drop,twice,,,sort towels by color in basket
+fineart,,39051,drop,twice,,,sort towels by color in basket
+fineart,,39053,drop,twice,,,sort towels by color in basket
+fineart,,39072,drop,twice,,,sort towels by color in basket
+fineart,,39076,drop,twice,,,sort towels by color in basket
+fineart,,39085,drop,twice,,,sort towels by color in basket
+fineart,,39091,drop,twice,,,sort towels by color in basket
+fineart,,39106,drop,twice,,,sort towels by color in basket
+fineart,,39107,drop,twice,,,sort towels by color in basket
+fineart,,39116,drop,twice,,,sort towels by color in basket
+fineart,,20529,drop,wrong task,,,sort the clothes
+robocolosseum_yam,,2174,drop,false win,,,remove the blue towel from the teapot and the building blocks
+robocolosseum_yam,,7939,drop,false win,,,lift the bottle off the tray and leave it on the table
+robocolosseum_yam,,2175,drop,pair of a false win,,,remove the blue towel from the teapot and the building blocks
+robocolosseum_yam,,8063,drop,pair of a false win,,,pick the ball up and drop it in the ring
+yam_abc,,1164,drop,wrong task,,,fold and stack the towels
+yam_abc,,535,skip,arm does not follow,99,111,insert the plug into the switch port
+yam_abc,,931,skip,arm does not follow,145,333,pack the cookies
+yam_abc,,1043,skip,arm does not follow,606,625,insert the plug into the switch port
+yam_abc,,1330,skip,arm does not follow,1669,1691,place the phone on the phone stand
+yam_abc,,2195,skip,arm does not follow,372,383,open the umbrella
+yam_abc,,3084,skip,arm does not follow,404,420,open the umbrella
+yam_abc,,3465,skip,arm does not follow,366,384,open the umbrella
+yam_abc,,3846,skip,arm does not follow,357,372,open the umbrella
+yam_abc,,4227,skip,arm does not follow,387,408,open the umbrella
+yam_abc,,4481,skip,arm does not follow,364,383,open the umbrella
+yam_abc,,4735,skip,arm does not follow,368,382,open the umbrella
+yam_abc,,5370,skip,arm does not follow,390,398,open the umbrella
+yam_abc,,5497,skip,arm does not follow,322,392,open the umbrella
+yam_abc,,5874,skip,arm does not follow,934,978,load the mixed dishes into the dish rack
+yam_abc,,6156,skip,arm does not follow,750,806,place the phone on the phone stand
+yam_abc,,6156,skip,arm does not follow,1427,1488,place the phone on the phone stand
+yam_abc,,6767,skip,arm does not follow,364,380,open the umbrella
+yam_abc,,7148,skip,arm does not follow,367,384,open the umbrella
+yam_abc,,7402,skip,arm does not follow,293,301,open the umbrella
+yam_abc,,7858,skip,arm does not follow,97,113,turn the large container upside down
+yam_abc,,7910,skip,arm does not follow,325,349,open the umbrella
+yam_abc,,8037,skip,arm does not follow,337,347,open the umbrella
+yam_abc,,8037,skip,arm does not follow,408,425,open the umbrella
+yam_abc,,8164,skip,arm does not follow,400,424,open the umbrella
+yam_abc,,8418,skip,arm does not follow,350,363,open the umbrella
+yam_abc,,8418,skip,arm does not follow,373,385,open the umbrella
+yam_abc,,8418,skip,arm does not follow,403,413,open the umbrella
+yam_abc,,8799,skip,arm does not follow,351,367,open the umbrella
+yam_abc,,8799,skip,arm does not follow,389,404,open the umbrella
+yam_abc,,9679,skip,arm does not follow,433,456,insert the plug into the switch port
+yam_abc,,10435,skip,arm does not follow,187,204,fold and stack the trousers
+yam_abc,,10949,skip,arm does not follow,313,329,insert the plug into the switch port
+yam_abc,,11209,skip,arm does not follow,928,978,load the plates into the dish rack
+yam_abc,,11262,skip,arm does not follow,222,242,remove the trousers from the hanger
+yam_abc,,12148,skip,arm does not follow,415,425,remove the pillowcase from the pillow
+yam_abc,,12920,skip,arm does not follow,1014,1036,set up the pet bed
+yam_abc,,13228,skip,arm does not follow,222,248,fold and stack the trousers
+yam_abc,,13643,skip,arm does not follow,590,604,place the food into the grocery bag and tie it
+yam_abc,,13738,skip,arm does not follow,196,215,insert the plug into the switch port
+yam_abc,,13738,skip,arm does not follow,284,312,insert the plug into the switch port
+yam_abc,,13823,skip,arm does not follow,1021,1037,unload the batteries from the remote control
+yam_abc,,17703,skip,arm does not follow,324,389,remove the underwear clipped to the hanger
+yam_abc,,18660,skip,arm does not follow,1533,1548,"open, take out, and arrange the luggage"
+yam_abc,,19532,skip,arm does not follow,282,299,insert the pens into the pen caps
+yam_abc,,20179,skip,arm does not follow,88,99,pack the luggage
+yam_abc,,21483,skip,arm does not follow,597,617,remove the underwear clipped to the hanger
+yam_abc,,21483,skip,arm does not follow,642,674,remove the underwear clipped to the hanger
+yam_abc,,21674,skip,arm does not follow,1028,1037,insert the pens into the pen caps
+yam_abc,,21826,skip,arm does not follow,356,370,place and organize the stuffed toys onto the shelf
+yam_abc,,22330,skip,arm does not follow,612,628,place and organize the stuffed toys onto the shelf
+yam_abc,,23464,skip,arm does not follow,270,283,place and organize the stuffed toys onto the shelf
+yam_abc,,24281,skip,arm does not follow,17,42,unload the bowls from the dish rack
+yam_abc,,24407,skip,arm does not follow,892,965,unload the bowls from the dish rack
+yam_abc,,25576,skip,arm does not follow,347,365,fold and stack the trousers
+yam_abc,,25589,skip,arm does not follow,51,62,lock with the key
+yam_abc,,26597,skip,arm does not follow,89,104,lock with the key
+yam_abc,,28495,skip,arm does not follow,279,287,pack the luggage
+yam_abc,,28999,skip,arm does not follow,521,531,pack the luggage
+yam_abc,,29058,skip,arm does not follow,96,108,sort the tools into containers
+yam_abc,,29105,skip,arm does not follow,215,224,"fold the napkin, place the utensils inside, and roll it up"
+yam_abc,,29486,skip,arm does not follow,346,356,insert the pens into the pen caps
+yam_abc,,29885,skip,arm does not follow,908,934,pack the tool kit
+yam_abc,,29887,skip,arm does not follow,63,82,place and organize the candy bags onto the shelf
+yam_abc,,29887,skip,arm does not follow,173,189,place and organize the candy bags onto the shelf
+yam_abc,,30049,skip,arm does not follow,564,599,remove the socks clipped to the hanger
+yam_abc,,30404,skip,arm does not follow,111,158,place the shorts on the hanger
+yam_abc,,30551,skip,arm does not follow,642,661,remove the phone from the phone stand
+yam_abc,,30620,skip,arm does not follow,683,696,insert the pens into the pen caps
+yam_abc,,30620,skip,arm does not follow,876,901,insert the pens into the pen caps
+yam_abc,,31007,skip,arm does not follow,268,278,lock with the key
+yam_abc,,32387,skip,arm does not follow,124,170,insert the wireless bluetooth earbuds into the charging case
+yam_abc,,33535,skip,arm does not follow,1067,1089,pack the luggage
+yam_abc,,33653,skip,arm does not follow,523,541,lock with the key
+yam_abc,,35808,skip,arm does not follow,543,578,pack up the instrument practice props
+yam_abc,,36602,skip,arm does not follow,195,203,remove the tank top from the hanger
+yam_abc,,36712,skip,arm does not follow,1469,1534,put the files into the folder
+yam_abc,,36795,skip,arm does not follow,478,498,insert the plug into the switch port
+yam_abc,,38724,skip,arm does not follow,64,87,pull the plug off the socket
+yam_abc,,39285,skip,arm does not follow,77,88,wrap the headphones
+yam_abc,,39449,skip,arm does not follow,200,213,lock with the key
+yam_abc,,39567,skip,arm does not follow,822,835,insert the plug into the switch port
+yam_abc,,42246,skip,arm does not follow,741,770,place the phone on the phone stand
+yam_abc,,42858,skip,arm does not follow,337,353,pack the cookies
+yam_abc,,43352,skip,arm does not follow,591,628,load the mixed dishes into the dish rack
+yam_abc,,43725,skip,arm does not follow,336,362,insert the plug into the switch port
+yam_abc,,43725,skip,arm does not follow,655,671,insert the plug into the switch port
+yam_abc,,44475,skip,arm does not follow,21,54,put the files into the folder
+yam_abc,,46642,skip,arm does not follow,435,461,insert the pens into the pen caps
+yam_abc,,47130,skip,arm does not follow,770,798,remove the underwear clipped to the hanger
+yam_abc,,48339,skip,arm does not follow,235,273,place and organize the beverage onto the shelf
+yam_abc,,48679,skip,arm does not follow,618,636,remove the phone from the phone stand
+yam_abc,,48679,skip,arm does not follow,693,705,remove the phone from the phone stand
+yam_abc,,49163,skip,arm does not follow,810,824,insert the pens into the pen caps
+yam_abc,,50271,skip,arm does not follow,112,366,insert the wireless bluetooth earbuds into the charging case
+yam_abc,,50335,skip,arm does not follow,396,421,open the umbrella
+yam_abc,,51448,skip,arm does not follow,382,406,insert the plug into the switch port
+yam_abc,,52373,skip,arm does not follow,147,157,place and organize the candy bags onto the shelf
+yam_abc,,52373,skip,arm does not follow,206,215,place and organize the candy bags onto the shelf
+yam_abc,,52577,skip,arm does not follow,1511,1521,put the pillow into the pillowcase
+yam_abc,,52577,skip,arm does not follow,1529,1537,put the pillow into the pillowcase
+yam_abc,,52577,skip,arm does not follow,1540,1549,put the pillow into the pillowcase
+yam_abc,,52828,skip,arm does not follow,386,400,pack the luggage
+yam_abc,,54607,skip,arm does not follow,74,88,place the skirt on the hanger
+yam_abc,,55415,skip,arm does not follow,263,271,open the umbrella
+yam_abc,,56576,skip,arm does not follow,75,251,load the plates into the dish rack
+yam_abc,,56858,skip,arm does not follow,343,371,pack the luggage
+yam_abc,,61943,skip,arm does not follow,917,937,serve the pet food
+yam_abc,,62733,skip,arm does not follow,626,663,remove the pillowcase from the pillow
+yam_abc,,63072,skip,arm does not follow,504,525,remove the pillowcase from the pillow
+yam_abc,,63244,skip,arm does not follow,577,1076,remove the skirt from the hanger
+yam_abc,,63543,skip,arm does not follow,327,348,open the umbrella
+yam_abc,,64688,skip,arm does not follow,872,905,load the bowls into the dish rack
+yam_abc,,64688,skip,arm does not follow,1081,1138,load the bowls into the dish rack
+yam_abc,,64771,skip,arm does not follow,316,337,roll out the dumpling wrappers from the dough
+yam_abc,,64862,skip,arm does not follow,366,387,lock with the key
+yam_abc,,65495,skip,arm does not follow,1676,1713,insert the plug
+yam_abc,,65575,skip,arm does not follow,384,400,open the umbrella
+yam_abc,,66152,skip,arm does not follow,230,243,roll the t-shirts
+yam_abc,,66301,skip,arm does not follow,1247,1262,insert the pens into the pen caps
+yam_abc,,67607,skip,arm does not follow,295,320,open the umbrella
+yam_abc,,67851,skip,arm does not follow,0,20,sort the eating utensils into containers
+yam_abc,,68317,skip,arm does not follow,1080,1090,insert the pens into the pen caps
+yam_abc,,68968,skip,arm does not follow,559,569,place the food into the grocery bag and tie it
+yam_abc,,69931,skip,arm does not follow,467,480,sort the tools into containers
+yam_abc,,70615,skip,arm does not follow,0,14,load the bowls into the dish rack
+yam_abc,,70655,skip,arm does not follow,323,359,open the umbrella
+yam_abc,,72850,skip,arm does not follow,1196,1206,insert the pens into the pen caps
+yam_abc,,72882,skip,arm does not follow,386,427,install the water faucets
+yam_abc,,74395,skip,arm does not follow,295,304,install the water faucets
+yam_abc,,74693,skip,arm does not follow,599,612,put away the umbrella
+yam_abc,,74719,skip,arm does not follow,334,349,open the umbrella
+yam_abc,,75735,skip,arm does not follow,328,349,open the umbrella
+yam_abc,,75735,skip,arm does not follow,394,407,open the umbrella
+yam_abc,,75735,skip,arm does not follow,416,441,open the umbrella
+yam_abc,,76312,skip,arm does not follow,19,40,roll the t-shirts
+yam_abc,,77148,skip,arm does not follow,25,172,place the glasses into the tray
+yam_abc,,77571,skip,arm does not follow,360,385,place and organize the beverage onto the shelf
+yam_abc,,77933,skip,arm does not follow,302,326,sort the eating utensils into containers
+yam_abc,,78094,skip,arm does not follow,276,314,place and organize the plastic toys onto the shelf
+yam_abc,,78356,skip,arm does not follow,102,111,remove the pillowcase from the pillow
+yam_abc,,78356,skip,arm does not follow,653,666,remove the pillowcase from the pillow
+yam_abc,,78392,skip,arm does not follow,14,25,set up the pet bed
+yam_abc,,78992,skip,arm does not follow,367,378,pack the candies
+yam_abc,,79726,skip,arm does not follow,526,538,insert the plug into the switch port
+yam_abc,,79909,skip,arm does not follow,144,158,insert the pens into the pen caps
+yam_abc,,80004,skip,arm does not follow,152,168,sort the stationery into containers
+yam_abc,,82500,skip,arm does not follow,341,364,lock with the key
+yam_abc,,82632,skip,arm does not follow,632,643,place and organize the stuffed toys onto the shelf
+yam_abc,,82941,skip,arm does not follow,327,354,insert the plug into the switch port
+yam_abc,,83438,skip,arm does not follow,574,584,tie the bouquet of fake flowers
+yam_abc,,83790,skip,arm does not follow,351,378,insert the plug into the switch port
+yam_abc,,83790,skip,arm does not follow,430,452,insert the plug into the switch port
+yam_abc,,83790,skip,arm does not follow,496,532,insert the plug into the switch port
+yam_abc,,83939,skip,arm does not follow,826,845,insert the pens into the pen caps
+yam_abc,,84878,skip,arm does not follow,372,390,open the umbrella
+yam_abc,,85021,skip,arm does not follow,75,115,lock with the key
+yam_abc,,85580,skip,arm does not follow,926,991,pack the chocolate
+yam_abc,,87405,skip,arm does not follow,135,144,put the trash bags into the trash bin
+yam_abc,,87615,skip,arm does not follow,204,216,take the phone out of the phone case
+yam_abc,,88060,skip,arm does not follow,414,426,sort the stationery into containers
+yam_abc,,88680,skip,arm does not follow,709,722,place and organize the stuffed toys onto the shelf
+yam_abc,,90562,skip,arm does not follow,382,398,lock with the key
+yam_abc,,91119,skip,arm does not follow,71,98,pack the candies
+yam_abc,,92073,skip,arm does not follow,294,329,lock with the key
+yam_abc,,92198,skip,arm does not follow,0,10,place the skirt on the hanger
+yam_abc,,92644,skip,arm does not follow,545,565,pack the luggage
+yam_abc,,92786,skip,arm does not follow,87,115,place the plates into the plastic bin on the countertop
+yam_abc,,93546,skip,arm does not follow,126,476,install the water faucets
+yam_abc,,93560,skip,arm does not follow,100,123,load the bowls into the dish rack
+yam_abc,,93588,skip,arm does not follow,116,130,lock with the key
+yam_abc,,93588,skip,arm does not follow,226,242,lock with the key
+yam_abc,,93996,skip,arm does not follow,35,47,remove the tank top from the hanger
+yam_abc,,94051,skip,arm does not follow,335,343,install the water faucets
+yam_abc,,95037,skip,arm does not follow,409,425,open the umbrella
+yam_abc,,95096,skip,arm does not follow,278,288,lock with the key
+yam_abc,,95682,skip,arm does not follow,60,70,take the phone out of the phone case
+yam_abc,,96052,skip,arm does not follow,327,344,open the umbrella
+yam_abc,,97067,skip,arm does not follow,354,370,open the umbrella
+yam_abc,,97086,skip,arm does not follow,4,14,load the bowls into the dish rack
+yam_abc,,97774,skip,arm does not follow,472,505,unlock with the key
+yam_abc,,97774,skip,arm does not follow,782,846,unlock with the key
+yam_abc,,97774,skip,arm does not follow,999,1036,unlock with the key
+yam_abc,,99041,skip,arm does not follow,96,110,fold the paper box
+yam_abc,,99827,skip,arm does not follow,662,672,place the mixed dishes into the plastic bin
+yam_abc,,101007,skip,arm does not follow,164,176,fold and stack the trousers
+yam_abc,,101072,skip,arm does not follow,101,114,insert the plug
+yam_abc,,101100,skip,arm does not follow,145,172,install the water faucets
+yam_abc,,101645,skip,arm does not follow,350,361,lock with the key
+yam_abc,,102681,skip,arm does not follow,481,489,sort the tools into containers
+yam_abc,,102681,skip,arm does not follow,689,699,sort the tools into containers
+yam_abc,,103094,skip,arm does not follow,376,411,insert the plug into the switch port
+yam_abc,,104078,skip,arm does not follow,643,655,roll the t-shirts
+yam_abc,,104132,skip,arm does not follow,202,234,load the bowls into the dish rack
+yam_abc,,104132,skip,arm does not follow,816,883,load the bowls into the dish rack
+yam_abc,,107183,skip,arm does not follow,142,165,lock with the key
+yam_abc,,107499,skip,arm does not follow,398,409,put the pillow into the pillowcase
+yam_abc,,107499,skip,arm does not follow,461,469,put the pillow into the pillowcase
+yam_abc,,107571,skip,arm does not follow,724,763,remove the pillowcase from the pillow
+yam_abc,,108416,skip,arm does not follow,395,479,place the t-shirt on the hanger
+yam_abc,,109257,skip,arm does not follow,473,491,pack the luggage
+yam_abc,,110147,skip,arm does not follow,95,125,insert the wireless bluetooth earbuds into the charging case
+yam_abc,,110147,skip,arm does not follow,519,555,insert the wireless bluetooth earbuds into the charging case
+yam_abc,,110147,skip,arm does not follow,607,648,insert the wireless bluetooth earbuds into the charging case
+yam_abc,,110597,skip,arm does not follow,222,386,remove the shirt from the hanger
+yam_abc,,111625,skip,arm does not follow,232,290,roll out the dumpling wrappers from the dough
+yam_abc,,112721,skip,arm does not follow,239,275,lock with the key
+yam_abc,,114737,skip,arm does not follow,904,920,lock with the key
+yam_abc,,115240,skip,arm does not follow,369,389,lock with the key
+yam_abc,,115520,skip,arm does not follow,793,902,put the files into the folder
+yam_abc,,115520,skip,arm does not follow,914,971,put the files into the folder
+yam_abc,,120566,skip,arm does not follow,0,232,fold and stack the shorts
+yam_abc,,120786,skip,arm does not follow,352,371,lock with the key
+yam_abc,,121169,skip,arm does not follow,655,692,remove the phone from the phone stand
+yam_abc,,122954,skip,arm does not follow,101,112,sort the stationery into containers
+yam_abc,,123050,skip,arm does not follow,820,834,turn the large container upside down
+yam_abc,,124389,skip,arm does not follow,182,190,take the phone out of the phone case
+yam_abc,,124521,skip,arm does not follow,32,62,pack the candies
+yam_abc,,125884,skip,arm does not follow,448,475,pack the luggage
+yam_abc,,126437,skip,arm does not follow,322,350,place and organize the candy bags onto the shelf
+yam_abc,,126455,skip,arm does not follow,1196,1228,place and organize the shaving razors onto the shelf
+yam_abc,,127275,skip,arm does not follow,118,146,insert the wireless bluetooth earbuds into the charging case
+yam_abc,,127588,skip,arm does not follow,55,70,put away the umbrella
+yam_abc,,128754,skip,arm does not follow,58,106,roll out the dumpling wrappers from the dough
+yam_abc,,128909,skip,arm does not follow,1253,1265,pack the luggage
+yam_abc,,128951,skip,arm does not follow,558,579,roll the t-shirts
+yam_abc,,128955,skip,arm does not follow,19,30,place and organize the beverage onto the shelf
+yam_abc,,129068,skip,arm does not follow,58,134,zip up the jacket
+yam_molmoact,,7126,drop,wrong task,,,pack the container
+yam_molmoact,,7127,drop,wrong task,,,pack the container
+yam_molmoact,,7128,drop,wrong task,,,pack the container
+yam_molmoact,,7132,drop,wrong task,,,pack the container
+yam_molmoact,,7133,drop,wrong task,,,pack the container
+yam_molmoact,,7326,drop,wrong task,,,pack the container
+yam_molmoact,,7327,drop,wrong task,,,pack the container
+yam_molmoact,,7446,drop,wrong task,,,pack the container
+yam_molmoact,,7447,drop,wrong task,,,pack the container
+yam_molmoact,,7448,drop,wrong task,,,pack the container
+yam_molmoact,,7451,drop,wrong task,,,pack the container
+yam_molmoact,,7452,drop,wrong task,,,pack the container

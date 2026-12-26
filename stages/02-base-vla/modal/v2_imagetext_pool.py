@@ -26,6 +26,7 @@ FILES = ("imagetext_loader.py", "common.py", "fd_lru.py", "grip_frozen.py", "gri
 image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("huggingface_hub==2.8.0", "numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0")
          .env({"HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONUNBUFFERED": "1"}))
+FILES += ("turn_fixes.py", "libero_boxes.csv")
 for f in FILES:
     image = image.add_local_file(LOCAL / f, f"{CODE}/{f}")
 

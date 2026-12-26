@@ -231,6 +231,16 @@ class ImageTextRecords:
         self.task = t["task"].to_numpy(zero_copy_only=False)
         self.split = split
         self.reader = TarReader(paths.root)
+        self.n_turn_fixes = {}
+        if split == "train" and frozen_grip and index is None:      # run v2 again: single questions and answers put right (turn_fixes.py), last of all rules
+            import turn_fixes
+            keep, self.turns, self.n_turn_fixes = turn_fixes.repair(self.ids, self.source, self.task, self.turns)
+            if not keep.all():
+                self.ids = self.ids.filter(pa.array(keep))
+                for name in ("tar_code", "offset", "size", "source", "group", "task"):
+                    setattr(self, name, getattr(self, name)[keep])
+            if self.n_turn_fixes:
+                print("image-text turns put right: " + ", ".join(f"{k} {v:,}" for k, v in self.n_turn_fixes.items()) + " (turn_fixes.py)", flush=True)
 
     def __len__(self):
         return len(self.offset)
