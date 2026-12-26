@@ -180,6 +180,7 @@ def test_settings(a):
 def test_so100(a):
     """An SO-100/101 that the run never saw, served with no statistics of its own (--so100-arm): a chunk of the checkpoint's one scale in
     degrees comes back as the joint targets to 1e-5 degrees, whichever way the arm counts its joints; 0 is hold still, exactly.
+    An arm in percent goes by the degrees a unit that the checkpoint saved, not the code's; without them it is refused.
     So does a set of a packed store. Another scale in the environment, a checkpoint without one, and model code that does not
     know it stop the server."""
     import json
@@ -198,6 +199,8 @@ def test_so100(a):
     import v2_frames as VF
     from load_options import SO100_SCALE
     deg = np.array([float(x) for x in SO100_SCALE.split(",")])
+    saved = hasattr(SS, "trained_degrees")                             # a model folder from before that has only its own numbers
+    percent = np.array([1.25, 0.9, 1.05, 1.0, 1.7]) if saved else VF.SO100_DEGREES
     lives = lambda lo, hi, g: dict(sets=9, state=[lo, hi], gripper_state=g, gripper_action=g)
     arm = dict(new=lives([-34.0, -99, -41, 18, -60], [37.0, 41, 96, 83, 85], [1.0, 42]), old=lives([-37.0, 45, 37, 28, -56], [41.0, 189, 177, 97, 31], [0.5, 40]))
 
@@ -210,7 +213,7 @@ def test_so100(a):
             raise AssertionError(f"not refused: {word}")
     m, i = SS.load_model(argparse.Namespace(random="qwen3", tiny=True, v2=True, ema=False))
     args = dict(SS.RANDOM_V2, lm=i["lm"], stage="2b", tiny=True, wrist=SS.RANDOM_V2.get("wrist", 0), wrist_layout=W.WRIST_LAYOUT, projector=None,
-                so100_relative=True, so100_scale=deg.tolist(), so100_scales=dict(so100_v1={"so100_v1/a/old": deg.tolist()}), so100_arm=arm,
+                so100_relative=True, so100_scale=deg.tolist(), so100_degrees=percent.tolist(), so100_scales=dict(so100_v1={"so100_v1/a/old": deg.tolist()}), so100_arm=arm,
                 so100_record=dict(sources=["so100_v1"], calib="made-up", turned={}, gripper_low_open=[]))
     worst, n = 0.0, 0
     with tempfile.TemporaryDirectory() as tmp, TF.clean_env():
@@ -226,7 +229,7 @@ def test_so100(a):
                 p = S.SuitePolicy(settings(a, ckpt=str(ck), random=None, **(dict(stores=str(Path(tmp) / "v2"), robots=["arm"]) if units == "packed" else dict(so100_arm=units))))
             names = ["arm"] if units == "packed" else ["so100", "so101"]
             assert set(p.norms) == (set(names) if units == "packed" else {*C.robots(), *names}) and all(p.info["robots"][x]["tag"] == ("so100" if x == "arm" else x) for x in names)
-            new, unit = units in ("degrees", "percent"), VF.SO100_DEGREES if units == "percent" else np.ones(5)
+            new, unit = units in ("degrees", "percent"), percent if units == "percent" else np.ones(5)
             sign = np.array([1, -1 if new else 1, 1, 1, 1])
             St, Ac = TF.arm_rows("new" if new else "old", 99, alike=0.6)              # its own motion, and its own zero
             St, Ac = (np.c_[(z[:, :5] * 0.8 + [7, -4, 3, 6, -9]) / unit, z[:, 5:]].astype(np.float32) for z in (St, Ac))
@@ -254,6 +257,10 @@ def test_so100(a):
         with mock.patch.object(SS.Policy, "robot_norm"):
             del SS.Policy.robot_norm                                                          # an older checkout's server
             refused("cannot scale an SO-100", **kw)
+        if saved:
+            save(so100_degrees=None)
+            refused("--so100-arm degrees", **dict(kw, so100_arm="percent"))
+            assert np.allclose(S.SuitePolicy(settings(a, random=None, **kw)).norms["so101"][0].n.rel_m, deg)
         save(so100_relative=False, so100_scale=None, so100_scales={})
         refused("one scale in degrees", **kw)
     print(f"SO-100: {n} chunks of arms without statistics come back to {worst:.1e} degrees")
