@@ -546,7 +546,7 @@ def test_labels_from_before_the_flip(tmp_path, monkeypatch, listed, stats_lists)
 
 
 @pytest.fixture
-def second_round(tmp_path):
+def second_round(tmp_path, monkeypatch):
     """A data root with a first table of droid (as the first run left it) and a second round that was labelled with every text at rest."""
     slow_store(tmp_path)
     more = tmp_path / "derived/reason-v2-more"
@@ -565,6 +565,7 @@ def second_round(tmp_path):
         out.append(dict(chain_id=cid, round=1, raw="{}", reply=y, errors=[], fixes=[], model="m", mode="off"))
     (d / "label-off/replies.jsonl").write_text("".join(json.dumps(x) + "\n" for x in out))
     (d / "label-off/attempts.jsonl").write_text("")
+    monkeypatch.setattr("reason_ends.NEW_ONLY", ())                      # as for a source that keeps both rounds
     now = tmp_path / "derived/reason-v2/droid/label-off/reasoning.parquet"
     now.parent.mkdir(parents=True)
     rows, _ = V.build_rows(more, "droid", "off")

@@ -3110,7 +3110,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             if not len(sources[name]):                # a store whose every chunk is near still
                 del sources[name]
                 continue
-            if use_reason and lab.exists():
+            if use_reason and lab.exists() and (why := _reason_ends().old_request(name, lab)):
+                print(f"v2 reasoning ({split}): WARNING no labels for {name}: {lab} has {why}", flush=True)
+            elif use_reason and lab.exists():
                 labels[name] = load_reasoning(lab)
                 label_files[name] = _reason_ends().file_hash(lab)
                 if (drops := lab.with_name(_reason_ends().DROPPED)).exists():

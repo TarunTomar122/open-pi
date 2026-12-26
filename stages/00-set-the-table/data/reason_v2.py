@@ -1785,7 +1785,7 @@ def build_rows(root: Path, source: str, run: str):
     by_chain = collections.defaultdict(list)
     for r in kf:
         by_chain[r["chain_id"]].append(r)
-    rows, grips = [], None
+    rows, grips, tried, put_back = [], None, None, 0
     if kf and held_out(base / f"label-{run}", kf[0]["embodiment"]):
         by_chain = {c: rs for c, rs in by_chain.items() if not cloth.task(rs[0]["instruction"])}
     for cid in sorted(by_chain, key=lambda c: by_chain[c][0]["order"]):
@@ -1794,13 +1794,20 @@ def build_rows(root: Path, source: str, run: str):
             continue
         if rep.get("ask"):                       # the hints this reply was asked with
             import reason_ask
-            if rep["ask"] != reason_ask.RULE:
+            if rep["ask"] not in (reason_ask.RULE, *reason_ask.BUILDS):
                 raise SystemExit(f"{source} {cid}: asked by the rule {rep['ask']}, and this code reads {reason_ask.RULE}: build it with the code that asked it")
-            grips = reason_ask.grippers(sys.modules[__name__], source, root, base / f"label-{run}") if grips is None else grips
+            grips = reason_ask.asked(sys.modules[__name__], source, root, base / f"label-{run}") if grips is None else grips
             for r in by_chain[cid]:
                 if (key := (r["episode_index"], r["frame"])) not in grips:
                     raise SystemExit(f"{source} {cid}: {reason_ask.FILE} has no frame {r['frame']}")
-                r["gripper"] = grips[key]
+                r.update({k: grips[key][k] for k in ("gripper", "jaws")})
+            if rep["ask"] != reason_ask.RULE:    # its repairs could turn "move clear of the bin" back into the step before
+                if tried is None:
+                    tried = collections.defaultdict(list)
+                    for a in read_jsonl(base / f"label-{run}" / "attempts.jsonl"):
+                        tried[a["chain_id"]].append(a)
+                expect = expect_for(by_chain[cid], ask_for(kf[0]["embodiment"], "sensors", source))
+                put_back += len(rr.restore(rep, tried[cid], expect["freed"], lambda y: check(y, expect)[1]))
         y = rep["reply"]
         task = {s["id"]: s for s in y["task_steps"]}
         motion = {s["id"]: s["motion"] for s in y["motion_steps"]}
@@ -1835,6 +1842,8 @@ def build_rows(root: Path, source: str, run: str):
                 said = rm.repair(said, r["moves"], sub_prev)       # its turns: repair_table, which has the poses
             row.update(latest_subtask=sub_prev, motion=said, motion_raw=m, points="[]")
             rows.append(row)
+    if put_back:
+        print(f"{source}: {put_back:,} end steps that a repair had turned into an earlier step, put back", flush=True)
     return rows, replies
 
 

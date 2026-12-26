@@ -35,6 +35,7 @@ import reason_sensors as R
 from common import write_parquet
 
 RULE = "sensors-9"             # one more whenever what is added can change
+BUILDS = ("sensors-6",)         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
 FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
@@ -239,13 +240,13 @@ def fingerprint(V, source: str, root) -> str:
     return h.hexdigest()
 
 
-def read(V, source: str, root, run_dir: Path) -> list[dict]:
+def read(V, source: str, root, run_dir: Path, older: tuple = ()) -> list[dict]:
     """The run's FIELDS, [] where it has none yet. Another rule, other keyframes or another store: refused, since its replies were asked with these."""
     p = Path(run_dir) / FILE
     if not p.exists():
         return []
     m = pq.read_schema(p).metadata or {}
-    if (got := m.get(b"open-pi ask", b"").decode()) != RULE:
+    if (got := m.get(b"open-pi ask", b"").decode()) not in (RULE, *older):
         raise SystemExit(f"{p} was made by the rule {got or 'unknown'}, not {RULE}: take a new run name")
     if m.get(b"open-pi made from", b"").decode() != fingerprint(V, source, root):
         raise SystemExit(f"{p} was made from other keyframes or another packing of {source}: take a new run name")
@@ -281,9 +282,9 @@ def wrist_share(source: str, by_chain: dict[str, list[dict]], ask: dict) -> str 
     return f"{source}: {got:,} of {len(tasks):,} task keyframes ({got / max(1, len(tasks)):.0%}) have a wrist picture" + (f", {pairs:,} from the pair" if pairs else "")
 
 
-def grippers(V, source: str, root, run_dir: Path) -> dict[tuple[int, int], str]:
-    """{(episode, frame): the gripper hint} the replies of a run were asked with."""
-    got = {(x["episode_index"], x["frame"]): x["gripper"] for x in read(V, source, root, run_dir)}
+def asked(V, source: str, root, run_dir: Path) -> dict[tuple[int, int], dict]:
+    """{(episode, frame): the FIELDS} the replies of a run were asked with, also of an older rule in BUILDS."""
+    got = {(x["episode_index"], x["frame"]): x for x in read(V, source, root, run_dir, BUILDS)}
     if not got:
         raise SystemExit(f"{run_dir}: replies to requests with the sensors' additions, but no {FILE}")
     return got

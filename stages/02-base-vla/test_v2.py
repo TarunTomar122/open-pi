@@ -2078,7 +2078,7 @@ def test_cooldown_run():
     lab = tmp / "droid" / "label-off"
     lab.mkdir(parents=True)
     texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
-    pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]),
+    pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]).replace_schema_metadata({b"open-pi request": b"test"}),
                    lab / "reasoning.parquet")
     run_ = lambda extra, rid: _v2_loader_run(extra, rid, OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
                                               OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
@@ -2399,7 +2399,7 @@ def test_label_files_refused():
         lab.parent.mkdir(parents=True)
         texts = ["Pick up the red block.", "Put the cup on the plate."]                   # smoke_data.make_v2_root's
         rows = [r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]
-        pq.write_table(pa.Table.from_pylist(rows), lab)
+        pq.write_table(pa.Table.from_pylist(rows).replace_schema_metadata({b"open-pi request": b"test"}), lab)
         env = dict(OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
                    OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
         _fresh("v2lab")
@@ -4100,11 +4100,11 @@ def test_mismatched_everywhere():
         files = dict(bridge=tmp / "bridge.parquet", droid=tmp / "droid" / "label-off" / "reasoning.parquet")
         files["droid"].parent.mkdir(parents=True)
 
-        def label(bad_bridge, bad_droid):
+        def label(bad_bridge, bad_droid, marked=True):
             for name, eps, bad in (("bridge", [(r["episode_index"], r["length"], r["instruction"]) for r in ep], bad_bridge),
                                    ("droid", [(r["episode"], r["n_rows"], r["instruction"]) for r in droid], bad_droid)):
                 rows = [dict(r, instruction_matches_video=e not in bad) for e, n, text in eps for r in TF.reason_rows({e: n}, 1, 2, text)]
-                pq.write_table(pa.Table.from_pylist(rows), files[name])
+                pq.write_table(pa.Table.from_pylist(rows).replace_schema_metadata({b"open-pi request": b"test"} if marked else None), files[name])
 
         def mix(reasoning, split="train"):
             a = types.SimpleNamespace(data_root=str(DATA), video_all=1, reasoning=reasoning, reasoning_parquet=str(files["bridge"]))
@@ -4131,6 +4131,12 @@ def test_mismatched_everywhere():
             for n, (e, rows) in gone.items():
                 assert f"{n} (train): 1 episodes ({rows:,} frames) left out, their instruction does not match" in said, said
         assert "bridge (val): 0 episodes (0 frames) left out" in mix(0, "val")[1]
+        # DROID's labels of an older request give no reasoning, and the episode whose instruction does not fit stays out
+        label((b["episode_index"],), (d["episode"],), marked=False)
+        m, said, _ = mix(1)
+        assert "droid+reason" not in m.names and "bridge+reason" in m.names and "WARNING no labels for droid" in said and "older request" in said, m.names
+        assert d["episode"] not in np.asarray(m.sets[m.names.index("droid")].f.ep)
+        label((b["episode_index"],), (d["episode"],))
         # an episode that ends before its task is done keeps its rows and its policy targets, and gives no value data
         t = pq.read_table(files["bridge"]).to_pylist()
         pq.write_table(pa.Table.from_pylist([dict(r, task_done_at_end=r["episode_index"] != ep[2]["episode_index"]) for r in t]), files["bridge"])
@@ -8069,7 +8075,7 @@ def test_turn_boost_run():
     lab = tmp / "droid" / "label-off"
     lab.mkdir(parents=True)
     texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
-    pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]),
+    pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]).replace_schema_metadata({b"open-pi request": b"test"}),
                    lab / "reasoning.parquet")
     run_ = lambda extra, rid: _v2_loader_run(extra, rid, OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
                                               OPI_V2_MIX="droid=0.4,bridge=0.1,fractal=0.1,so100_v1=0.4")

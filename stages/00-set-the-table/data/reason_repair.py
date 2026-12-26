@@ -90,6 +90,28 @@ def keep_ends(reply: dict, before: dict | None, ids, wrong=(), errors=lambda y: 
     return fixes, left
 
 
+def restore(rep: dict, tried: list[dict], ids, errors) -> list[str]:
+    """keep_ends for a saved reply (a line of replies.jsonl; changed in place) of a run whose code did not have it: along its chain's attempts, in order."""
+    before, wrong, odd = None, set(), {}
+    for a in tried:
+        if a["type"] != "reply":
+            continue
+        y = copy.deepcopy(a.get("reply"))
+        if a["try"] == 0:                                    # a fresh start: nothing was repaired
+            before, wrong, odd = None, set(), {}
+        if not y:
+            continue
+        fixes, left = keep_ends(y, before, ids, wrong, errors)
+        thinks = {s.get("id"): s.get("think") for s in y.get("task_steps") or []}
+        odd = {i: t for i, t in {**odd, **{i: thinks[i] for i in left}}.items() if thinks.get(i) == t}
+        before, wrong = y, named([*(a.get("errors") or []), *(a.get("fixes") or [])])
+        if a.get("raw") == rep.get("raw"):
+            if fixes or odd:
+                rep.update(reply=y, fixes=[*(rep.get("fixes") or []), *fixes], left_out=sorted({*(rep.get("left_out") or []), *odd}))
+            return fixes
+    return []
+
+
 def bare(text: str) -> list[str]:
     return [w.removesuffix("s") for w in re.findall(r"[a-z]+", _JAWS.sub(" ", text.lower()))]
 

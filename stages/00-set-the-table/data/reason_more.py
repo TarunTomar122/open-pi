@@ -10,7 +10,7 @@ same balance with fewer rows (at 60% of the way it is about 12 passes).
            apply. Episodes that have labels are left out. Writes derived/reason-v2-more/plans/<source>.json for
            reason_v2.py chains --plan. About VAL_SHARE of the rows come from the validation split.
   publish  build reasoning.parquet of the new chains and join it to the first labels (kept as
-           label-off/reasoning-first.parquet) in derived/reason-v2/<source>/label-off/, where the loader looks.
+           label-off/reasoning-first.parquet; droid and fractal: the labels of new requests alone, from NEW_RUNS) in derived/reason-v2/<source>/label-off/, where the loader looks.
 
 The new chains live under derived/reason-v2-more/, a data root of its own for reason_v2.py ($OPI_DATA/derived/
 reason-v2-more/derived/reason-v2/<source>/), so the first run's files stay as they are.
@@ -103,6 +103,27 @@ def loader_episodes(source: str, split: str, root: Path) -> tuple[list[dict], se
     return out, {x["stats_key"] for x in out if gripper_low_open(x["stats_key"])}
 
 
+NEW_RUNS = ("sensors9", "sensors6")           # of the sources that take new requests alone (reason_ends.NEW_ONLY), the newest first: an episode goes by the first that has it
+
+
+def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
+    """build_rows, the replies and the attempts of all NEW_RUNS of a source together."""
+    rows, replies, attempts = [], {}, []
+    for name in NEW_RUNS:
+        run = base / "derived" / "reason-v2" / source / f"label-{name}"
+        if not (run / "replies.jsonl").exists():
+            continue
+        got, said = V.build_rows(base, source, name)
+        have = {r["episode_index"] for r in rows}
+        rows += [r for r in got if r["episode_index"] not in have]
+        good = {r["chain_id"] for r in got}
+        if bad := {c for c, x in said.items() if c in good and not x.get("ask")}:
+            raise SystemExit(f"{source}: {len(bad)} replies of the run {name} are to the old request")
+        replies.update({c: x for c, x in said.items() if c not in replies or replies[c]["errors"] and not x["errors"]})
+        attempts += V.read_jsonl(run / "attempts.jsonl")
+    return rows, replies, attempts
+
+
 KEY, JOINED = b"open-pi reasoning", b"with the labels of 25 December"      # marks a table publish wrote
 
 
@@ -147,47 +168,67 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 
 def cmd_publish(a):
-    from reason_ends import MISMATCHED
+    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, mismatched, old_request
     base = more_root(a.root)
     for s in a.sources.split(","):                      # before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
-        if (run / "replies.jsonl").exists():
+        if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in NEW_RUNS):
+            RM.need_rule(V, base, s)
+        elif s not in NEW_ONLY and (run / "replies.jsonl").exists():
             RM.need_rule(V, base, s)
             tried = V.read_jsonl(run / "attempts.jsonl")
             if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
                 raise SystemExit(f"{s}: {why}")
     for s in a.sources.split(","):
+        dst, new_only = Path(a.root) / "derived" / "reason-v2" / s / "label-off", s in NEW_ONLY
         run = base / "derived" / "reason-v2" / s / "label-off"
-        if not (run / "replies.jsonl").exists():
+        if new_only:
+            rows, replies, attempts = new_rows(base, s)
+        elif (run / "replies.jsonl").exists():
+            (rows, replies), attempts = V.build_rows(base, s, "off"), V.read_jsonl(run / "attempts.jsonl")
+        else:
             continue
-        rows, replies = V.build_rows(base, s, "off")
         if not rows:
+            if new_only and (dst / "reasoning.parquet").exists() and old_request(s, dst / "reasoning.parquet"):
+                print(f"{s}: no labels of a new request yet. The table there is of an old one, and the loader takes none of it", flush=True)
             continue
-        q = V.quality(rows, replies, V.read_jsonl(run / "attempts.jsonl"))
-        atomic_write_json(run / "quality.json", q)
-        dst = Path(a.root) / "derived" / "reason-v2" / s / "label-off"
+        q = V.quality(rows, replies, attempts)
+        if not new_only:
+            atomic_write_json(run / "quality.json", q)
         dst.mkdir(parents=True, exist_ok=True)
         keep, now, first = dst / "reasoning-first.parquet", dst / "reasoning.parquet", first_labels(s, a.root)
         if first == now:                                 # the first publish: keep the first run's table as it is
             tmp = keep.with_suffix(".tmp")
             tmp.write_bytes(now.read_bytes())
             os.replace(tmp, keep)
-        t = join(pq.read_table(keep) if first else None, pa.Table.from_pylist(rows))
+        # an instruction that does not fit its video is no label: such episodes of the old table stay out of the mix
+        gone = {str(e): x for p in dict.fromkeys((keep, now)) if new_only and p.exists() for e, x in mismatched(p).items()}
+        t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
+        if s.startswith("so100"):                        # the first round's rows too: chess, which the labeller cannot read, and what a person found
+            keep_ = [not V.lk.unread(i) and f"{s}-{e}" not in V.lk.FOUND for e, i in zip(t["episode_index"].to_pylist(), t["instruction"].to_pylist())]
+            if not all(keep_):
+                print(f"{s}: {len(keep_) - sum(keep_):,} keyframes of chess tasks left out", flush=True)
+                t = t.filter(pa.array(keep_))
+            have = set(pq.read_table(base / "derived" / "reason-v2" / s / "keyframes.parquet", columns=["chain_id"])["chain_id"].to_pylist())
+            if lost := [c for c in V.lk.FOUND if c.rsplit("-", 1)[0] == s and c not in have]:
+                print(f"{s}: WARNING {', '.join(lost)} carries another task's instruction, but is not in these keyframes, so it is not listed for the loader", flush=True)
+        marks = {KEY: JOINED, **({ASKED: ",".join(sorted({x["ask"] for x in replies.values() if x.get("ask")})).encode()} if new_only else {})}
         new = dst / "reasoning.new"                     # the loader's file changes only once its motion texts, the first round's too, are right
         try:
-            write_parquet(t.replace_schema_metadata({KEY: JOINED}), new)
+            write_parquet(t.replace_schema_metadata(marks), new)
             count = RM.repair_table(V, new, s, a.root, keep=False)
             if now.exists() and not RM.by_rule(now):
                 RM.before(now, "reasoning-before-motion.parquet")
+            gone.update(V.write_mismatched(base, s, run, attempts, True) if not new_only else {})
+            if gone:                                       # the loader leaves these episodes out whole; listed before the old table goes
+                old = json.loads((dst / MISMATCHED).read_text()) if (dst / MISMATCHED).exists() else {}
+                atomic_write_json(dst / MISMATCHED, {**old, **gone})
+                print(f"{s}: {len(gone):,} episodes whose instruction is another task's, listed for the loader", flush=True)
             os.replace(new, now)
         finally:
             new.unlink(missing_ok=True)
         atomic_write_json(dst / "quality-more.json", q)
         V.write_flips(dst, replies.values(), merge=True)
-        if gone := V.write_mismatched(base, s, run, V.read_jsonl(run / "attempts.jsonl"), True):          # the loader leaves these episodes out whole
-            old = json.loads((dst / MISMATCHED).read_text()) if (dst / MISMATCHED).exists() else {}
-            atomic_write_json(dst / MISMATCHED, {**old, **gone})
-            print(f"{s}: {len(gone):,} episodes whose instruction is another task's, listed for the loader", flush=True)
         print(f"{s}: motion texts against the hints of 26 December: {dict(count)}", flush=True)
         print(f"{s}: {q['valid']:,} new chains valid of {q['chains_tried']:,} ({q['fail_rate']:.1%} failed), {q['rows']:,} new keyframes; "
               f"{len(t):,} keyframes of {len(set(t['episode_index'].to_pylist())):,} chains -> {now}", flush=True)
@@ -210,8 +251,10 @@ def cmd_export(a):
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
     kind of contradiction, without the sentence."""
-    from reason_ends import DROPPED, MISMATCHED, drop_steps, dropped, mismatched, refused
+    from reason_ends import ASKED, DROPPED, MISMATCHED, drop_steps, dropped, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
+    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if (why := old_request(p.parents[1].name, p))]:
+        raise SystemExit("nothing exported: " + "; ".join(bad) + ". Publish the new ones first")
     if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if (why := refused(p))]:
         raise SystemExit("nothing exported, the sensors contradict too many labels: " + "; ".join(bad))
     shutil.rmtree(out, ignore_errors=True)
@@ -224,6 +267,8 @@ def cmd_export(a):
         had, rows = {key(r) for r in rows}, drop_steps(rows, drops, count)
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
         t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
+        if mark := (pq.read_schema(p).metadata or {}).get(ASKED):
+            t = t.replace_schema_metadata({ASKED: mark})
         write_parquet(t, dst / "label-off" / "reasoning.parquet")
         gone = mismatched(p)
         atomic_write_json(dst / "label-off" / MISMATCHED, {str(e): gone[e] for e in sorted(gone)})

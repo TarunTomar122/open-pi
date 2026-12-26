@@ -626,6 +626,18 @@ def mismatched(path) -> dict[int, str]:
     return out
 
 
+NEW_ONLY = ("droid", "fractal")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
+ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
+
+
+def old_request(source: str, path) -> str | None:
+    """Why a source's table gives no reasoning: labels of an older request, where only new ones count. Its `mismatched` episodes still leave the mix."""
+    import pyarrow.parquet as pq
+    if source not in NEW_ONLY or (pq.read_schema(path).metadata or {}).get(ASKED):
+        return None
+    return "labels of an older request, or not written by reason_more.py publish"
+
+
 DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
 
 
