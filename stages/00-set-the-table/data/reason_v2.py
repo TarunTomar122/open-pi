@@ -51,6 +51,9 @@ Commands (outputs under derived/reason-v2/<source>/ of the data root):
           derived/reason-v2/<out>/.
   status  print every source's status.json for a run.
 
+The request (26 December 2026, after the first audit of the labels): `--ask sensors`, the default, adds what reason_ask.py reads from the
+sensors and the wrist cameras (ASKS says what each robot gets); `--ask plain` is the request until then. Each reply says which it answered.
+
 More labels (25 December 2026): reason_more.py picks episodes through the training loader and writes a plan;
 `chains --plan <json>` takes exactly those, and reason_modal.py runs it all on Modal. Two YAM arms: hints per arm,
 the moves from yam_fk.py's gripper poses, "{left gripper}" and "{right gripper}" in the text (TWO_ARMS).
@@ -184,6 +187,23 @@ PROFILES = {
         moves="two_arms", jaws=True, still=dict(pos=0.008, rot=0.08, jaw=0.1)),
 }
 SIDES = ("left", "right")
+# What the request adds with --ask sensors (reason_ask.py makes it), by the robot's embodiment. temperature: 0.7 without it. grip: the gripper hint
+# from the sensors' whole-episode reading (reason_sensors.Jaws), not from the command alone. timeline: when the jaws closed and opened, in the
+# header. lift_note: a line after the jaws closed, until the arm has risen. wrist: the wrist view at task keyframes, where there is one. between: the
+# main view halfway to the next keyframe. arm_obs: the reply first says what each arm does at every task keyframe.
+ASKS = {
+    "so100": dict(grip=True, wrist=True),
+    "franka_droid": dict(temperature=0.25, timeline=True, lift_note=True),
+    "google_fractal": dict(temperature=0.25, timeline=True, lift_note=True),
+    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True),
+}
+
+
+def ask_for(embodiment: str, ask: str = "sensors") -> dict | None:
+    """The additions for a robot, {} for one that has none of its own (the push rule only); None: the plain request."""
+    if ask == "plain":
+        return None
+    return ASKS.get("so100" if embodiment.startswith("so10") else embodiment, {})
 
 
 def profile_for(embodiment: str) -> dict:
@@ -745,7 +765,46 @@ def two_arm_example() -> dict:
     return y
 
 
-def system_prompt(embodiment: str) -> str:
+PUSH_RULE = (" For push, slide and press tasks nothing is grasped: say that the gripper pushes, slides or presses with closed or open fingers, never "
+             "that it holds the object.")
+TIMELINE_RULE = ("The request begins with a gripper timeline, measured by the robot's sensors over the whole episode: when the jaws close, whether something "
+                 "stopped them, and when they open. It is exact. Nothing is grasped, lifted or carried before the jaws have closed on it, and nothing is "
+                 "released, dropped or placed before they open again: at each keyframe say only what is true by then.")
+LIFT_RULE = "Where a keyframe says that the arm has not lifted yet, the object still rests where it was: say it is grasped, never that it is lifted, raised or carried."
+WRIST_RULE = ("After the main picture, a task keyframe can have a second picture from the camera on the wrist{two}. Use it to see what is between or under the "
+              "fingers; places (left, right, near the camera) are those of the main picture.")
+BETWEEN_RULE = ("Between two keyframes there is a picture of the main camera halfway, with no id: use it to follow which object is taken, moved and let go, and "
+                "write nothing for it.")
+OBS_RULE = ("\"arm_obs\" comes first in the reply, one entry per task-step id: in at most 12 words each, what the left and the right gripper visibly do in that "
+            "frame (\"open above the red cup\", \"shut on the shirt's collar\", \"open and idle\"), from the pictures and that keyframe's gripper hint, with no guess "
+            "about the task. Tell objects of the same kind apart (\"the marker nearest the box\"). Then write the plan and every step so that they agree with these "
+            "entries: a plan step is done only when they show its last move, and each of several like objects gets its own move.")
+WORDS_RULE = "Never write about the request itself: no \"hint\", \"keyframe\", \"sensor\", \"timeline\" or \"prompt\" in any field, no frame numbers, and no Chinese."
+
+
+def ask_rules(ask: dict, two: bool) -> str:
+    """The rules that go with a request's additions, one line each, numbered after rule 9 (two arms: rule 10)."""
+    got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note"))
+    got += [WRIST_RULE.format(two="s: its left half is the left arm's view, its right half the right arm's, both squeezed in width" if two else "")] * bool(ask.get("wrist"))
+    got += [BETWEEN_RULE] * bool(ask.get("between")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [WORDS_RULE]
+    return "".join(f"\n{k}. {x}" for k, x in enumerate(got, 11 if two else 10))
+
+
+def reply_schema(ask: dict | None) -> dict:
+    """The reply's schema: reason_format's, with arm_obs first where the request asks for it."""
+    if not (ask or {}).get("arm_obs"):
+        return rf.REPLY_SCHEMA
+    one = {"type": "object", "properties": {k: {"type": "string"} for k in ("id", *SIDES)}, "required": ["id", *SIDES], "additionalProperties": False}
+    return dict(rf.REPLY_SCHEMA, properties={"arm_obs": {"type": "array", "items": one}, **rf.REPLY_SCHEMA["properties"]},
+                required=["arm_obs", *rf.REPLY_SCHEMA["required"]])
+
+
+EXAMPLE_OBS = ("open, high above the marker", "open, fingers around the marker", "shut on the marker, off the table", "shut on the marker, near the cup",
+               "open above the cup, marker inside it")
+
+
+def system_prompt(embodiment: str, ask: dict | None = None) -> str:
+    """ask: the additions of the request (ask_for); None: the plain request."""
     p = profile_for(embodiment)
     rules, example, two = RULES, EXAMPLE, p["moves"] == "two_arms"
     if two:
@@ -754,13 +813,19 @@ def system_prompt(embodiment: str) -> str:
             assert rules.count(a) == 1, a
             rules = rules.replace(a, b)
         rules = rules.replace("\n\nTASK STEPS", NOTE_RULE + "\n\nTASK STEPS", 1)
+    if ask is not None:
+        push = "(drawers, doors, buttons, switches, lids)."
+        assert rules.count(push) == 1
+        rules = rules.replace(push, push + PUSH_RULE).replace("\n\nTASK STEPS", ask_rules(ask, two).replace("{", "{{").replace("}", "}}") + "\n\nTASK STEPS", 1)
+        if ask.get("arm_obs"):
+            example = dict(arm_obs=[dict(id=s["id"], left="open and idle", right=x) for s, x in zip(example["task_steps"], EXAMPLE_OBS)], **example)
     frame = (" (for each arm on its own: forward is away from that arm's base, left is that arm's left, up is away from the table)" if two
              else " (forward is away from the robot's base, left is the robot's left, up is away from the table)"
              if p["moves"] == "eef" else " (joint names with + or - for the direction of each joint)")
     jaws = (", and whether the jaws stopped part-way on something" if p["jaws"] else "")
     text = rules.format(robot=p["robot"][0].upper() + p["robot"][1:], scene=p["scene"], camera=p["camera"],
                         frame=frame, jaws=jaws, example=json.dumps(example, separators=(",", ":")))
-    return text + json.dumps(rf.REPLY_SCHEMA, separators=(",", ":"))
+    return text + json.dumps(reply_schema(ask), separators=(",", ":"))
 
 
 class Frames:
@@ -836,7 +901,7 @@ def note_errors(steps: list[dict], notes, slack: float) -> list[str]:
     return err
 
 
-def expect_for(krs) -> dict:
+def expect_for(krs, ask: dict | None = None) -> dict:
     """What a reply must have (reason_format.validate), and what check() needs: the instruction's parts and
     the task steps whose gripper hint says the jaws are open."""
     krs = sorted(krs, key=lambda r: r["frame"])
@@ -846,6 +911,8 @@ def expect_for(krs) -> dict:
     more = dict(grippers=[f"{s} gripper" for s in SIDES], open_arms={k: v for k, v in arms.items() if v}, busy=busy) if two else {}
     if (notes := note_spans(krs)) and not HIDE_NOTES:
         more.update(notes=notes, note_slack=NOTE_SLACK_S * krs[0]["rate"])
+    if ask is not None:
+        more.update(plain=" ".join([krs[0]["instruction"], *(krs[0].get("instructions") or [])]), obs=bool(ask.get("arm_obs")))
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
                 episodes=1, names=[], plan_range=[1, 5], ordered=True,
                 parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
@@ -887,6 +954,54 @@ def arm_claims(text: str, side: str) -> list[str]:
 
 
 _PICK = re.compile(r"(?:pick(?:\s+up)?|grasp|grab|take|lift|get|reach(?:\s+for)?)\b", re.I)
+
+
+# The request's own words, and Chinese, Japanese or Korean characters: no label may have them (the audit of 26 December)
+_ODD = re.compile(r"[\u2e80-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]|\bhints?\b|\bkey ?frames?\b|\bframe \d+|\bsensors?\b|\bprompts?\b", re.I)
+
+
+def odd_words(text: str | None, allowed: str = "") -> str | None:
+    """The first sentence of a text with a word or character that no label may have, unless the instruction itself has it ("the motion sensor")."""
+    for x in re.split(r"(?<=[.;!?])\s+", text or ""):
+        if any(m[0].isascii() is False or m[0].lower().rstrip("s") not in (allowed or "").lower() for m in _ODD.finditer(x)):
+            return x
+    return None
+
+
+def word_errors(reply: dict, allowed: str) -> list[str]:
+    """Every text field of a reply that odd_words finds something in."""
+    err = []
+
+    def walk(at, x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k not in ("id", "effort"):
+                    walk(f"{x['id']} {k}" if "id" in x else f"{at} {k}".strip(), v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(at, v)
+        elif isinstance(x, str) and (bad := odd_words(x, allowed)):
+            err.append(f"{at}: plain English about the scene only, no Chinese and no \"hint\", \"keyframe\", \"sensor\" or \"prompt\": {bad[:120]!r}")
+    walk("", reply)
+    return err
+
+
+_OBS_HOLDS = re.compile(r"\b(?:holds?|holding|held|grips?|gripping|grasps|grasping|carries|carrying|shut on|closed on|closed around|lifts|lifting)\b", re.I)
+
+
+def obs_errors(reply: dict, expect: dict) -> list[str]:
+    """What is wrong with arm_obs: its ids, its lengths, or an open gripper that it says holds something."""
+    err, obs = [], reply.get("arm_obs")
+    if not isinstance(obs, list) or [o.get("id") for o in obs if isinstance(o, dict)] != expect["task_ids"]:
+        return [f"arm_obs: need exactly these ids in this order: {', '.join(expect['task_ids'])}"]
+    for o in obs:
+        for side in SIDES:
+            x = o.get(side)
+            if not isinstance(x, str) or not x.strip() or rf.words(x) > 15 or re.search(r"[\d{}]", x):
+                err.append(f"{o['id']} arm_obs {side}: 1-12 words, no digits, no braces")
+            elif (g := ((expect.get("open_arms") or {}).get(o["id"]) or {}).get(side)) and _OBS_HOLDS.search(x) and not _NOT_HELD.search(x):
+                err.append(f"{o['id']} arm_obs {side}: the {side} gripper's hint here is {g.split(' (')[0]!r}, so it holds nothing: {x[:80]!r}")
+    return err
 
 
 def v2_errors(reply: dict, expect: dict) -> list[str]:
@@ -966,7 +1081,8 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
             if s.get("id") != last and isinstance(s.get(key), str) and (to := ends.still(s[key])) != s[key]:
                 s[key] = to
                 fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
-    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply)
+    more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else [])
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more
 
 
 def stored_check(a: dict, expect: dict) -> tuple[list[str], list[str]]:
@@ -987,6 +1103,9 @@ def grip_line(gripper: str) -> str:
     return gripper + OPEN_NOTE if gripper == "open" else gripper
 
 
+NOT_LIFTED = "it has not lifted yet since the jaws closed"
+
+
 def end_line(ids: list[str]) -> str:
     """Rule 9 with this chain's own ids, at the end of the request: with the rule alone, 34 of 48 first replies broke it."""
     if len(ids) < 2:
@@ -996,7 +1115,13 @@ def end_line(ids: list[str]) -> str:
             f"last open plan step, also when the object is already in place (\"let go of the cup\", \"move the gripper clear of the cup\").")
 
 
-def build_messages(cid: str, krs, frames: Frames, system: str):
+def picture(frames: Frames, shard: int, offset: int, size: int) -> dict:
+    data = base64.standard_b64encode(frames.jpeg(shard, offset, size)).decode()
+    return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
+
+
+def build_messages(cid: str, krs, frames: Frames, system: str, wrist: Frames | None = None):
+    """The request of a chain. Rows that went through reason_ask.add carry what the sensors and the wrist cameras add; the others make the plain one."""
     krs = sorted(krs, key=lambda r: r["frame"])
     r0 = krs[0]
     rate, L = r0["rate"], r0["length"]
@@ -1006,6 +1131,8 @@ def build_messages(cid: str, krs, frames: Frames, system: str):
             f"Instruction: \"{r0['instruction']}\"."]
     if others:
         head.append("Other phrasings of the same instruction: " + "; ".join(f"\"{t}\"" for t in others) + ".")
+    if r0.get("timeline"):
+        head.append(f"Gripper timeline (sensors): {r0['timeline']}")
     head.append("Known objects: none from the hints; name the task-relevant objects you see.")
     content = [{"type": "text", "text": "\n".join(head)}]
     for r in krs:
@@ -1014,18 +1141,25 @@ def build_messages(cid: str, krs, frames: Frames, system: str):
         move = " / then ".join(mv) if mv else "end"
         text = (f"{r['step_id']} | frame {r['frame']}, {r['frame'] / rate:.1f} s | {kind}\n"
                 f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}"
+                + (f"\n- arm: {NOT_LIFTED}" if r.get("not_lifted") else "")
                 + (f"\n- annotated step: {r['note']}" if r.get("note") and not HIDE_NOTES else ""))
         content.append({"type": "text", "text": text})
-        data = base64.standard_b64encode(frames.jpeg(r["shard"], r["image_offset"], r["image_size"])).decode()
-        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
+        content.append(picture(frames, r["shard"], r["image_offset"], r["image_size"]))
+        if r.get("wrist_size"):
+            two = bool(arm_grippers(r["gripper"]))
+            content.append({"type": "text", "text": f"{r['step_id']}, wrist view" + (" (left half: left arm; right half: right arm)" if two else "")})
+            content.append(picture(wrist, r["shard"], r["wrist_offset"], r["wrist_size"]))
+        if r.get("mid_size"):
+            content.append({"type": "text", "text": f"halfway to the next one, {r['mid_row'] / rate:.1f} s (no id)"})
+            content.append(picture(frames, r["shard"], r["mid_offset"], r["mid_size"]))
     e = expect_for(krs)
     content.append({"type": "text", "text": "Task-step ids, in order: " + ", ".join(e["task_ids"])
                     + "\nMotion-step ids, in order: " + ", ".join(e["motion_ids"]) + end_line(e["task_ids"]) + "\nWrite the JSON reply."})
     return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
-def body_for(messages) -> dict:
-    return dict(model=MODEL, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7, top_p=0.8,
+def body_for(messages, temperature: float = 0.7) -> dict:
+    return dict(model=MODEL, messages=messages, max_tokens=MAX_TOKENS, temperature=temperature, top_p=0.8,
                 chat_template_kwargs={"enable_thinking": False})
 
 
@@ -1111,7 +1245,7 @@ def write_replies(d: Path, attempts: list[dict]) -> dict:
         for cid in sorted(best):
             a = best[cid]
             f.write(json.dumps(dict(chain_id=cid, round=a["try"], raw=a["raw"], reply=a["reply"], errors=a["errors"],
-                                    fixes=a.get("fixes", []), model=a.get("model") or MODEL, mode="off", hints=HINTS)) + "\n")
+                                    fixes=a.get("fixes", []), model=a.get("model") or MODEL, mode="off", hints=HINTS, **({"ask": a["ask"]} if a.get("ask") else {}))) + "\n")
     os.replace(d / "replies.jsonl.tmp", d / "replies.jsonl")
     return best
 
@@ -1125,7 +1259,7 @@ class SourceRun:
     """One source's run folder: its chains, the attempts so far and its counters."""
 
     def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None,
-                 retry_failed: bool = False):
+                 retry_failed: bool = False, ask: str = "sensors"):
         rm.need_rule(sys.modules[__name__], root, source)
         self.source, self.dir = source, out_root(root) / source / f"label-{run}"
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -1139,10 +1273,16 @@ class SourceRun:
         if max_chains:
             self.chains = self.chains[:max_chains]
         self.embodiment = kf[0]["embodiment"]
-        self.system = system_prompt(self.embodiment)
-        self.frames = Frames(store(source, root) / "frames")
+        self.ask, self.asked = ask_for(self.embodiment, ask), None
+        self.temperature = (self.ask or {}).get("temperature", 0.7)
+        if self.ask is not None:
+            import reason_ask
+            reason_ask.add(sys.modules[__name__], source, root, self.dir, {c: self.by_chain[c] for c in self.chains}, self.ask)
+            self.asked = reason_ask.RULE
+        self.system = system_prompt(self.embodiment, self.ask)
+        self.frames, self.wrist = Frames(store(source, root) / "frames"), Frames(store(source, root) / "wrist")
         self.attempts = read_jsonl(self.dir / "attempts.jsonl")
-        self.expects = {c: expect_for(self.by_chain[c]) for c in self.chains}
+        self.expects = {c: expect_for(self.by_chain[c], self.ask) for c in self.chains}
         atomic_write_json(self.dir / "expect.json", self.expects)
         for a in self.attempts:                 # check stored replies again under the current rules
             if a["type"] == "reply" and a.get("reply") and a["chain_id"] in self.expects:
@@ -1194,7 +1334,7 @@ def pause_for(pauses: int, failing_s: float, give_up_hours: float) -> float | No
 def cmd_label(args):
     sources = [s for s in args.sources.split(",") if s]
     ids = {c for c in (args.ids or "").split(",") if c} or None
-    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids, args.retry_failed) for s in sources}
+    runs = {s: SourceRun(args.root, s, args.run, args.max_chains, ids, args.retry_failed, getattr(args, "ask", "sensors")) for s in sources}
     top = out_root(args.root)
     if (top / f"STOP-{args.run}").exists():
         print(f"{top / f'STOP-{args.run}'} exists: not labelling.")
@@ -1222,7 +1362,7 @@ def cmd_label(args):
             job_hours=round((time.time() - t_job) / 3600, 2), stopped=state["stop"], final=final, sources=per))
 
     def log(run: SourceRun, rec: dict):
-        rec.update(t=round(time.time(), 1), workers=state["workers"], model=model)
+        rec.update(t=round(time.time(), 1), workers=state["workers"], model=model, **({"ask": run.asked} if run.asked else {}))
         with lock:
             run.attempts.append(rec)
             run.f.write(json.dumps(rec) + "\n")
@@ -1236,7 +1376,7 @@ def cmd_label(args):
         while spent < TRIES:
             if state["stop"]:
                 return None
-            status, res, secs = ep.chat(body_for(messages))
+            status, res, secs = ep.chat(body_for(messages, run.temperature))
             if status == 200:
                 return res, secs
             log(run, {"chain_id": cid, "try": tr, "type": "http_error", "status": status, "error": res,
@@ -1263,7 +1403,7 @@ def cmd_label(args):
         return None
 
     def label(run: SourceRun, cid: str):
-        messages = build_messages(cid, run.by_chain[cid], run.frames, run.system)
+        messages = build_messages(cid, run.by_chain[cid], run.frames, run.system, run.wrist)
         expect = run.expects[cid]
         base, tries = messages, tries_for(expect)
         for tr in range(run.tried[cid], tries):
@@ -1395,11 +1535,16 @@ def build_rows(root: Path, source: str, run: str):
     by_chain = collections.defaultdict(list)
     for r in kf:
         by_chain[r["chain_id"]].append(r)
-    rows = []
+    rows, grips = [], None
     for cid in sorted(by_chain, key=lambda c: by_chain[c][0]["order"]):
         rep = replies.get(cid)
         if rep is None or rep["errors"] or rep["reply"] is None:
             continue
+        if rep.get("ask"):                       # the hints this reply was asked with
+            import reason_ask
+            grips = reason_ask.grippers(base / f"label-{run}") if grips is None else grips
+            for r in by_chain[cid]:
+                r["gripper"] = grips.get((r["episode_index"], r["frame"]), r["gripper"])
         y = rep["reply"]
         task = {s["id"]: s for s in y["task_steps"]}
         motion = {s["id"]: s["motion"] for s in y["motion_steps"]}
@@ -1636,6 +1781,7 @@ def main():
     ap.add_argument("--run", default="off", help="the run folder label-<run>")
     ap.add_argument("--max-chains", type=int, default=None, help="label: only the first N chains of each source")
     ap.add_argument("--ids", default=None, help="label: only these chain ids (comma-separated)")
+    ap.add_argument("--ask", choices=("sensors", "plain"), default="sensors", help="label: the request with the sensors' additions, or as it was until 26 December")
     ap.add_argument("--retry-failed", action="store_true", help="label: give failed chains a fresh set of tries")
     ap.add_argument("--workers", type=int, default=WORKERS)
     ap.add_argument("--min-workers", type=int, default=MIN_WORKERS, help="label: the count to drop to on rate limits")

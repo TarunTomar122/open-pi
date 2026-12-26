@@ -10,6 +10,7 @@
   modal run stages/00-set-the-table/data/reason_modal.py::sensors [--write]            # reason_sensors.py: count; then write dropped_steps.json
   modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
 
+label --ask plain sends the request as it was until 26 December, without the sensors' additions (reason_ask.py).
 label --ivy-project <id> --workers 160 uses the second labeller (ivy_backend.py). Otherwise it talks to the first labeller's endpoint with the key and address in the open-pi folder of the user's config, sent as a secret of this run
 and never printed. It stops feeding after 22 hours and starts again where it was (a Modal call lasts at most 24). A run
 publishes nothing by itself. To stop it by hand, stop the app.
@@ -163,8 +164,8 @@ def sensors_one(source: str, write: bool) -> str:
 
 
 @app.local_entrypoint()
-def sensors(sources: str = "so100_v1,so100_v2,so100_v3,droid,fractal," + FIRST_ONLY, write: bool = False):
-    """The one-arm labels against the gripper's readings (reason_sensors.py): counts; with --write also dropped_steps.json beside each label file."""
+def sensors(sources: str = f"{SOURCES},{FIRST_ONLY}", write: bool = False):
+    """The labels against the gripper's readings (reason_sensors.py): counts; with --write also dropped_steps.json beside each label file."""
     for x in sensors_one.starmap([(s, write) for s in sources.split(",")]):
         print(x, flush=True)
 
@@ -191,10 +192,10 @@ def finished(st: dict) -> bool:
 @app.function(image=image, volumes={DATA: vol}, cpu=3.0, memory=32768, timeout=24 * 3600, max_containers=1, secrets=endpoint,
               retries=modal.Retries(max_retries=5, initial_delay=60.0, backoff_coefficient=1.0))
 def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min_workers: int, chains: int, name: str,
-                 hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5) -> tuple[str, bytes]:
+                 hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors") -> tuple[str, bytes]:
     top = view()
     os.environ["OPI_HIDE_NOTES"] = str(int(hide_notes))
-    more = ["--max-chains", str(max_chains)] if max_chains else []
+    more = ["--ask", ask] + (["--max-chains", str(max_chains)] if max_chains else [])
     if ivy_project:                          # the second labeller (ivy_backend.py); its relay must be running
         more += ["--backend", "ivy", "--ivy-project", ivy_project, "--ivy-floor", str(ivy_floor)]
     t0, again = time.time(), False
@@ -222,8 +223,8 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
 
 @app.local_entrypoint()
 def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
-          name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5):
-    args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor)
+          name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors"):
+    args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask)
     if run == "off" and not (max_chains or chains or sheet):
         # spawned: Modal cancels a .remote call when the process that made it goes away, even in a detached app
         print("started", label_remote.spawn(*args).object_id, "(see `status`)")

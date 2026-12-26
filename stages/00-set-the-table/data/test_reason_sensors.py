@@ -59,13 +59,83 @@ def test_sentences(text, jaws, moved, open_s, want):
 
 
 def test_drop_list():
-    """Only the thinks of the four serious kinds are listed: "open" on shut jaws counts where they hold something."""
-    x = lambda kind, jaws, f, column="think": dict(episode=3, frame=f, column=column, kind=kind, jaws=jaws, sentence=f"S{f}.")
-    got = R.drop_list([x("shut, said open", "held", 16), x("shut, said open", "shut", 24), x("shut, said open", "empty", 32), x("open, said shut", "open", 40), x("held, jaws open", "open", 48),
-                       x("lifted too early", "held", 8), x("held, jaws empty", "empty", 56), x("empty, jaws hold", "held", 64), x("empty, jaws hold", "held", 72, "motion"),
-                       x("let go too late, cleaner's words", "open", 80)])
-    assert {f: v["kind"] for f, v in got["3"].items()} == {"8": "lifted too early", "16": "open, jaws hold", "56": "held, jaws empty", "64": "empty, jaws hold"}
+    """The thinks of the serious kinds are listed; an episode with two such steps, or a quarter of its steps, is listed whole."""
+    x = lambda kind, jaws, f, column="think", e=3: dict(episode=e, frame=f, column=column, kind=kind, jaws=jaws, sentence=f"S{f}.", task=True)
+    flags = [x("shut, said open", "held", 16), x("shut, said open", "shut", 24), x("open, said shut", "open", 40), x("held, jaws open", "open", 48), x("lifted too early", "held", 8),
+             x("held, jaws empty", "empty", 56), x("empty, jaws hold", "held", 64), x("empty, jaws hold", "held", 72, "motion"), x("let go too late, cleaner's words", "open", 80)]
+    got = R.drop_list(flags)
+    assert {f: v["kind"] for f, v in got["3"].items()} == {"8": "lifted too early", "16": "open, jaws hold", "24": "shut, said open", "40": "open, said shut", "56": "held, jaws empty",
+                                                           "64": "empty, jaws hold"}
     assert list(got) == ["3"] and got["3"]["16"]["says"] == "S16."
+    steps = lambda n: {3: {8 * k: f"T{k}" for k in range(n)}}
+    one, two = flags[:1], [flags[0], flags[4]]
+    assert list(R.drop_list(one, steps(5))["3"]) == ["16"] and list(R.drop_list(one, steps(4))["3"]) == ["0", "8", "16", "24"]           # 1 of 5, 1 of 4
+    whole = R.drop_list(two, steps(20))["3"]
+    assert len(whole) == 20 and whole["8"]["says"] == "S8." and whole["0"] == {"kind": "episode with other wrong steps", "says": "T0"}
+    odd = [x(R.ODD, "", 0, "subtask"), x(R.ODD, "", 8)]                 # words, not sensors: only their own steps
+    assert list(R.drop_list(odd, steps(4))["3"]) == ["0", "8"] and R.drop_list([dict(odd[0], task=False)]) == {}
+    assert R.drop_list([x("held, jaws open", "left: open", 8)])
+
+
+def test_a_whole_episode_goes():
+    from reason_ends import drop_steps
+    rows = [dict(episode_index=e, frame=8 * k, is_task=k % 2 == 0, think=f"T{e}{k}", subtask="放", memory_in="m", memory_out="n", motion="x") for e in (3, 4) for k in range(4)]
+    listed = {3: {0: dict(kind="a", says="T30"), 16: dict(kind="a", says="T32")}}
+    assert {r["episode_index"] for r in drop_steps(rows, listed)} == {4}
+    assert len(drop_steps(rows, {3: {0: dict(kind="a", says="放")}})) == 6                 # found in another text of the step than its think
+
+
+def so100(o, near):
+    """Jaws of a SO-100 episode; near: the command in the opening's units."""
+    S = np.zeros((len(o), 7))
+    S[:, 6] = o
+    wide = 0.5 / V.PROFILES["so100"]["open_at"]
+    cmd = np.array(near, float) * wide
+    return R.Jaws(V, S, np.array(o, float), cmd, wide, "so100"), cmd
+
+
+THICK = ([0] * 4 + [.72] * 6 + [.5] * 8 + [.78] * 5 + [0] * 4, [0] * 4 + [.72] * 6 + [.34] * 8 + [.78] * 5 + [0] * 4)       # so100_v3 24386
+
+
+def test_a_thick_object_is_held():
+    """so100_v3 24386: the command (0.34) counts as open, and the jaws stand on a cube at 0.5."""
+    import reason_ask as Q
+    j, cmd = so100(*THICK)
+    assert (cmd[10:18] >= 0.5).all() and j.at(13) == "held" and j.at(6) == j.at(20) == "open" and j.at(25) == "empty"
+    hint = lambda r, x=(j, cmd): Q.jaw_hint(V, *x, r)
+    assert hint(13) == "closed" + V.PART_WAY and hint(6) == "open" and V.grip_line(hint(6)).endswith(V.OPEN_NOTE) and hint(25) == "closed"
+    assert V.OPEN_NOTE not in V.grip_line(hint(9)) and hint(9) == V.CLOSING                 # the row before the jaws close
+    off = so100([0] * 4 + [.7] * 6 + [.4] * 6 + [0] * 4, [0] * 4 + [.6] * 6 + [.3] * 6 + [0] * 4)[0]
+    assert off.at(12) == off.at(6) == "open"                                               # an arm that is always off by a tenth holds nothing
+    pen = so100([1.0] * 9, [.97] * 9)
+    assert pen[0].at(4) is None and hint(4, pen) == V.PARTLY                               # jaws that never move may have a tool fixed in them (16611)
+
+
+def test_lifted_without_rising():
+    """Fractal's jaws do not say whether they hold something, but a gripper that has not risen has lifted nothing."""
+    S = np.zeros((12, 7))
+    S[7:, 2] = 0.05
+    c = dict(a=3, z=12)
+    assert R.risen(S, c, 6) == 0 and R.risen(S, c, 8) == 0.05 and R.risen(S, dict(c, a=0), 6) is None and R.risen(S, None, 6) is None
+    got = lambda x, rise, jaws="shut": [k for k, _ in R.against(x, jaws, None, None, "eef", V.held_claims, rise)]
+    # droid 23273@32 and 56435@24: the jaws are still closing, so whether they hold something is not known, but the lift is wrong
+    text = "The closed gripper holds the {glasses} lifted off the table."
+    assert got(text, 0.003, "closing") == ["lifted too early"] and got(text, 0.05, "closing") == [] == got("The gripper holds the {glasses}.", 0.0, "closing")
+    assert got("The held {can} is lifted off the counter.", 0.0) == ["lifted too early"] and got("The held {can} is lifted off the counter.", 0.05) == []
+    assert got("The held {can} is carried left.", 0.0) == [] == got("The {can} is not lifted yet.", 0.0)      # it may slide
+
+
+def test_yam_arms():
+    n = 30
+    S, A = np.zeros((n, 7)), np.zeros((n, 7))
+    S[:, 6], A[:, 6] = [1] * 8 + [.4] * 12 + [1] * 10, [1] * 7 + [0] * 12 + [1] * 11
+    arm = R.ArmJaws(V, S, A)
+    assert arm.at(4) == "open" and arm.at(14) == "held" and arm.at(8) is None and arm.opened(14, 22) and not arm.opened(9, 18)
+    got = lambda x, jaws, opened=False: [k for k, _ in R.against_arm(x, "left", jaws, opened, V.arm_claims)]
+    assert got("The {left gripper} holds the {marker}.", "open") == ["held, jaws open"] and got("The {right gripper} holds the {marker}.", "open") == []
+    assert got("The {left gripper} is open.", "held") == ["shut, said open"] and got("The {left gripper} is partly open.", "held") == [] == got("The {right gripper} is open.", "held")
+    assert got("The {left gripper} released the {marker}.", "held") == ["released, not opened"] and got("The {left gripper} released the {marker}.", "held", True) == []
+    assert got("The {left gripper} has not released the {marker}.", "held") == [] == got("The {left gripper} holds the {marker}.", None)
 
 
 @pytest.mark.parametrize("listed", [True, False])
