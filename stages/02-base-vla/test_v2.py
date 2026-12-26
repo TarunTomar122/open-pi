@@ -4647,11 +4647,12 @@ def test_video_motion_weight():
 
 
 def test_reason_split():
-    """--reason-split: the default and an older checkpoint's settings give 50/25/25; other shares reach the draws; bad ones are
-    refused, and so is a resume that changes them."""
+    """--reason-split: the default and an older checkpoint's settings give 50/25/25, --recipe v2 at 2b 65/30/5; other shares reach
+    the draws; bad ones are refused, and so is a resume that changes them (an older v2 checkpoint resumes with 0.5 0.25 0.25 given)."""
     import train as T
     parse = lambda *x: T.parse_args(["--stage", "2b", "--recipe", "v2", *x])
-    assert parse().reason_split == W.REASON_SPLIT == (0.5, 0.25, 0.25) == S_ALL["reason_split"]
+    assert W.REASON_SPLIT == (0.5, 0.25, 0.25) == S_ALL["reason_split"] == T.parse_args(["--stage", "2b", "--reasoning", "1"]).reason_split
+    assert parse().reason_split == (0.65, 0.3, 0.05)
     a = parse("--reason-split", "0.65", "0.30", "0.05")
     s = W.settings_from_args(a)
     assert s["reason_split"] == (0.65, 0.3, 0.05)
@@ -4665,9 +4666,11 @@ def test_reason_split():
     assert [mode(old, d) for d in range(50)] == [mode(S_ALL, d) for d in range(50)]
     for bad in (("0.5", "0.25", "0.2"), ("1.2", "-0.1", "-0.1")):
         _refused(lambda: parse("--reason-split", *bad), "add up to 1")
-    was = {k: v for k, v in vars(parse()).items() if k != "reason_split"}
-    T.check_resume_args(parse(), was)
+    was = {k: v for k, v in vars(parse()).items() if k != "reason_split"}      # a v2 checkpoint from before the setting
+    T.check_resume_args(parse("--reason-split", "0.5", "0.25", "0.25"), was)
     _refused(lambda: T.check_resume_args(a, was), "reason_split=(0.5, 0.25, 0.25)")
+    _refused(lambda: T.check_resume_args(parse(), was), "reason_split=(0.5, 0.25, 0.25)")
+    T.check_resume_args(parse(), vars(parse()))
     return share
 
 
@@ -5190,7 +5193,8 @@ def test_image_text_ratio():
     passes = {k: round(750_000 / 8 * 256 * m[k] / n, 1) for k, n in records.items()}
     assert passes == dict(bridge_grounding=5.3, robot_grounding=18.3, spatial_large=8.9, vqa=21.3, captions=14.4), passes
     weight = lambda *x: T.parse_args([*x]).text_weight
-    assert weight(*v2) == 0.3 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
+    assert weight(*v2) == 0.6 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
+    assert weight(*v2, "--high-text-weight") == 0.6 and weight("--stage", "2b", "--high-text-weight") == 0.3
     assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
     assert got(*v2, "--text-every", "3")[0] == 3 and got(*v2, "--text-batch", "128", "--text-ratio", "0.25")[0] == 2
     assert got("--stage", "2b") == (1, "2b") and got("--stage", "2a", "--recipe", "v2") == (1, "2a")

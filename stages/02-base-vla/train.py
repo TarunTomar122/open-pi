@@ -236,12 +236,15 @@ DEFAULTS = {
 # One image-text example for every 8 robot samples (--text-ratio 0.125: a batch on every 8th step; 0.25 until
 # 25 Dec, halved for the 750,000-step run so the image-text sets repeat about half as often) from the mix
 # with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
-# Its loss weighs 0.3 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/8 of v1's.
+# Its loss weighs 0.6 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/4 of v1's (0.3 until 26 Dec;
+# the paired check of part3/RESULTS.md: 0.6 forgets less image-text, with no cost to the action losses). A labelled robot sample
+# trains with the full text, the subtask only or no text at 0.65 / 0.30 / 0.05 (0.5 / 0.25 / 0.25 until 26 Dec; the same check:
+# about 2% lower reasoning loss).
 # The quality token stays at q = 0 for the whole 750,000-step run (25 Dec; it was on from step 3,000): Q learns to spot the
 # made-up negatives, so the ranks of Q - V are not to steer the policy. Failures train the value
 # expert only (--fail-policy none). Switching to an advantage of V alone, by a resume: V2.md, section 5.
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
-                  "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.3, text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
+                  "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.6, reason_split=(0.65, 0.30, 0.05), text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
                              history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
                              val_fixed_every=5, weights_every=50_000,
                              weight_decay=0.01, new_warmup=300)}      # the new parts (and the value expert) warm up from 0
@@ -1065,7 +1068,7 @@ def parse_args(argv=None):
     ap.add_argument("--fetch", action="store_true", help="download the pinned weights and tokenizer (and the FAST code), "
                     "then stop; for a login node with internet before jobs on nodes without it")
     ap.add_argument("--high-text-weight", action="store_true",
-                    help="2b: image-text loss weight 0.3 instead of 0.1 (--recipe v2 has 0.3 already), for when the gate scores drop by more than 5 points")
+                    help="2b: image-text loss weight at least 0.3 instead of 0.1 (--recipe v2 has 0.6 already), for when the gate scores drop by more than 5 points")
     ap.add_argument("--seed", type=int, default=0)
     vg = ap.add_argument_group("video prediction (stage 2b with --video; stage 3 of the plan)")
     vg.add_argument("--video", action="store_true", help="2b: also predict future Wan 2.1 latents in the action expert")
@@ -1133,7 +1136,7 @@ def parse_args(argv=None):
     wg.add_argument("--reasoning", type=int, default=None, help="1: reasoning text in the robot sequences (P13 format)")
     wg.add_argument("--reason-weight", type=float, default=0.8, help="weight of the reasoning text loss")
     wg.add_argument("--reason-split", type=float, nargs=3, default=None, metavar=("FULL", "SUBTASK", "NONE"),
-                    help="how a labelled robot sample trains: shares with the full text, the subtask only and no text (default 0.5 0.25 0.25)")
+                    help="how a labelled robot sample trains: shares with the full text, the subtask only and no text (default 0.5 0.25 0.25; 0.65 0.30 0.05 with --recipe v2 at stage 2b)")
     wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
     wg.add_argument("--reasoning-parquet", default=None, help="P13's reasoning.parquet (with --v2-data bridge)")
     wg.add_argument("--value", type=int, default=None, help="1: the value expert (V and Q, distributional TD)")
@@ -1400,7 +1403,7 @@ def parse_args(argv=None):
     if a.flow_draws > 5 and a.fast_experts:
         ap.error(f"--fast-experts tells 8 groups of tokens apart, and 3 are the video's: --flow-draws 5 at most, not {a.flow_draws}")
     if a.high_text_weight:
-        a.text_weight = 0.3
+        a.text_weight = max(a.text_weight, 0.3)
     a.text_batch = a.text_batch or a.batch
     if a.text_ratio is not None:
         every = a.text_batch / (a.batch * a.text_ratio) if a.text_ratio > 0 else 0
