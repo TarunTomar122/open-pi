@@ -2982,6 +2982,13 @@ def test_armnetbench_by_hand():
         doms = doc["sets"]["domain"]
         assert set(doms) == {"armnetbench_paired"} and {e for e, _ in doms["armnetbench_paired"]["armnetbench"]} == {1, 3}, doms
         assert all(mix.get(int(i))["value"] for i in FV.resolve(mix, doc)["domain armnetbench_paired"])
+        # A failure a person drove is never unrated (it would train the policy): a problem train.py stops on.
+        fail = pq.read_table(table["armnetbench_fail"])
+        pq.write_table(fail.set_column(fail.column_names.index("policy_type"), "policy_type", pa.array(["teleoperated", "act", "pi05"])), table["armnetbench_fail"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            bad = load("armnetbench_fail")
+        assert not bad.f.unrated and any("failed episodes driven by a person" in x for x in bad.f.quality_problems), bad.f.quality_problems
+        assert all(not W.policy_role(bad.get(i)["value"], dict(fail_policy="none"))[0] for i in range(0, len(bad), 10))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

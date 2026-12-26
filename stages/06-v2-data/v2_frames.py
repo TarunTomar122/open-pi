@@ -158,7 +158,8 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # roboarena_fail, which roboarena_paired replaces, and sim_practice, left out on merit: the real paired failure
 # sets now cover the value expert, and simulator pictures are a different domain.
 # Trimmed on 25 Dec for 750,000 steps of 256 (V2.md, section 5f): no demonstration source above about 10 passes over its
-# rows, no value-only one above about 12, the large two-arm sets above 1.3. One group-level move, the rest inside groups:
+# rows, no value-only one above about 12 (since 26 Dec the one-outcome rule leaves out whole tasks, so roboarena_paired comes
+# round about 16 times and robocolosseum_yam about 14: kept, trimmed only if the pilot overfits them), the large two-arm sets above 1.3. One group-level move, the rest inside groups:
 # WidowX 9.62 -> 6.46 (its 1.27M rows would have come round 15 times), Bimanual 19.23 -> 22.39.
 # taco_play is out since 26 December: the main picture runs about a row late and not by the same amount everywhere, half of its clips
 # repeat rows of another clip, and "switch on" and "switch off" name the same motion. Its 0.33% went to the rest of Franka.
@@ -835,7 +836,17 @@ class V2Frames:
         # rollouts of policies and 400 of a person's own demonstrations, its failures all policies: a person's motion alone
         # would say "win" (AUROC 0.99 from 5 s of it), so a person's wins say nothing to the value expert. build_mix adds the
         # wins of a task nobody failed at (one_sided).
-        self.unrated = {e for e, p in zip(eps, et["policy_type"].to_pylist()) if p == BY_HAND} if self.has_by_hand(all_eps, split) else set()
+        # Only a person's wins: a failure a person drove would count as a demonstration once unrated, so it is a problem train.py
+        # stops on (none in today's stores).
+        self.unrated = set()
+        if self.has_by_hand(all_eps, split):
+            by_hand = {e for e, p in zip(eps, et["policy_type"].to_pylist()) if p == BY_HAND}
+            failed = sorted(e for e in by_hand if not self.success.get(e, True))
+            if failed:
+                self.quality_problems.append(f"{self.source}: {len(failed):,} failed episodes driven by a person (policy_type "
+                                             f"\"{BY_HAND}\", e.g. {failed[:3]}) would train the policy as demonstrations")
+                print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
+            self.unrated = by_hand - set(failed)
         # The robot and scene an episode is compared within (soar, the paired sets), and the pair it belongs to; every group
         # and every pair holds both outcomes.
         self.match_group = col("match_group") if "match_group" in et.column_names else {}
@@ -2227,6 +2238,9 @@ class V2Mix:
             f = getattr(s, "f", None)
             for x in (getattr(s, "rows", None), getattr(f, "ep", None), getattr(f, "frame", None), getattr(f, "stored_row", None)):
                 h.update(b"-" if x is None else np.ascontiguousarray(np.asarray(x)).astype(np.int64, copy=False).data)
+            # which episodes give no value data (one_sided, a person's wins): a change there is another mix
+            u = getattr(f, "unrated", None) if getattr(f, "unrated", None) is not None else getattr(s, "unrated", None)
+            h.update(b"u-" if u is None else ("u" + ",".join(map(str, sorted(int(e) for e in u)))).encode())
         h.update(np.asarray(self.n, np.int64).tobytes())
         cool = self.cooldown()
         h.update(json.dumps(cool.names).encode() + np.asarray(cool.n, np.int64).tobytes())
