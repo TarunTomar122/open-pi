@@ -1,5 +1,7 @@
 """One worker of a suite run: takes the episodes of its share that are not done yet, and appends a line per
 episode to <out>/episodes.jsonl. run.py starts several, each in its simulator's own environment.
+Every line says which model played it (identity.stamp). If the server's model is not run.json's, or changes while an episode
+runs, that episode is not kept and the worker ends with code CHANGED.
 
   $PY worker.py --robot google_robot --server http://localhost:8800 --out DIR --share 0/5
 """
@@ -15,8 +17,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import identity  # noqa: E402
 import suite_common as C  # noqa: E402
 
+CHANGED = 3
 MODULES = {"google_robot": "sim_google", "widowx": "sim_widowx", "franka": "sim_franka", "yam": "sim_yam"}
 
 
@@ -50,6 +54,12 @@ def main():
     k, n = (int(x) for x in a.share.split("/"))
     todo = [e for e in some[k::n] if e["id"] not in done]
     policy = C.Policy(a.server)
+    mine, f = identity.stamp(policy.info, a.robot), a.out / "run.json"
+    kept = json.loads(f.read_text()) if f.exists() else {}
+    if kept.get("identity") and identity.stamp({**kept["info"], "robots": kept["robots"]}, a.robot) != mine:
+        print(f"the server at {a.server} does not serve the model of {f}", flush=True)
+        sys.exit(CHANGED)
+    served = {k: policy.info.get(k) for k in ("run_id", "step", "weights", "weights_digest")}
     act = int(policy.info["robots"][a.robot]["act_steps"])
     sim = importlib.import_module(MODULES[a.robot]).Sim()
     configure(sim, policy)
@@ -57,6 +67,7 @@ def main():
     for e in todo:
         try:
             rec, frames, traj = C.run_episode(sim, policy, e, act, e["id"] in clip)
+            now = policy.look()
         except Exception:            # noqa: BLE001 - reported, and run.py refuses a report with a hole in it
             traceback.print_exc()
             failures += 1
@@ -65,6 +76,10 @@ def main():
             sim = importlib.import_module(MODULES[a.robot]).Sim()
             configure(sim, policy)
             continue
+        if identity.stamp(now, a.robot) != mine:
+            print(f"{e['id']}: not kept. The server at {a.server} serves another model now (step {now.get('step')} of {now.get('run_id')})", flush=True)
+            sys.exit(CHANGED)
+        rec["served"], rec["stamp"] = served, mine
         name = e["id"].replace("/", "_")
         notes = rec.pop("notes")
         if frames and "cleared" in rec:      # the long tasks: a film with the count on it, to put checkpoints side by side

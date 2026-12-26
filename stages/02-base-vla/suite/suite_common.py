@@ -119,6 +119,10 @@ class Policy:
                     raise SystemExit(f"no policy server at {url} after {wait:.0f} s")
                 time.sleep(3)
 
+    def look(self) -> dict:
+        """/info as it is now: another server may have taken the address since."""
+        return json.loads(self._ask("GET", "/info"))
+
     def _ask(self, method, path, body=None):
         if self.conn is None:
             self.conn = http.client.HTTPConnection(self.host, self.port, timeout=900)
@@ -146,7 +150,7 @@ def run_episode(sim, policy: Policy, ep: dict, act_steps: int, keep_frames: bool
     obs = sim.reset(ep)
     past = PastFrames(sim.HZ, side)
     text = normalise_instruction(sim.instruction())
-    frames, notes, states, rows, chunks, texts = [], [], [], [], [], [text]
+    frames, notes, states, rows, chunks, texts, written, cut = [], [], [], [], [], [text], [], []
     step = call = bad = 0
     ever, first, done, best, info = False, None, False, 0.0, {}
     t_policy = t_model = 0.0
@@ -172,6 +176,9 @@ def run_episode(sim, policy: Policy, ep: dict, act_steps: int, keep_frames: bool
         t_policy += time.time() - t1
         t_model += float(out["seconds"])
         bad += int(out["nonfinite"]) > 0
+        if "text" in out:                            # --reasoning: what the model wrote before this chunk
+            written.append(str(out["text"]))
+            cut.append(bool(out.get("cut", False)))
         chunk = out["chunk_raw"]
         states.append(np.asarray(obs["state"], np.float32))
         chunks.append(chunk)
@@ -199,8 +206,12 @@ def run_episode(sim, policy: Policy, ep: dict, act_steps: int, keep_frames: bool
                policy_seconds=round(t_policy, 2), model_seconds=round(t_model, 2), seconds=round(time.time() - t0, 2))
     if count(flags):
         rec["cleared"], rec["objects"] = count(flags)
+    traj = dict(states=np.stack(states), chunks=np.stack(chunks), actions=np.stack(rows))
+    if written:
+        rec["texts_written"], rec["texts_cut"] = len(written), sum(cut)
+        traj.update(texts=np.array(written), texts_cut=np.array(cut))
     rec["notes"] = notes
-    return rec, frames, dict(states=np.stack(states), chunks=np.stack(chunks), actions=np.stack(rows))
+    return rec, frames, traj
 
 
 def count(flags: dict):

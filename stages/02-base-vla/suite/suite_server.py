@@ -61,6 +61,17 @@ import serving  # noqa: E402
 MAX_THINKERS = 256          # episodes whose written memory is kept (--reasoning on)
 
 
+def some(t, dtype, most=4096):
+    """Up to `most` numbers of a tensor, evenly spread, as `dtype` on the CPU."""
+    x = t.detach().reshape(-1)
+    at = torch.linspace(0, max(len(x) - 1, 0), min(most, len(x)), dtype=torch.float64).long()
+    return x[at.to(x.device)].to(dtype).cpu()
+
+
+def cut_text(text) -> bool:
+    return bool(text) and not text.rstrip().endswith(("</motion>", "</subtask>"))
+
+
 class SuitePolicy:
     def __init__(self, a):
         sys.path.insert(0, str(Path(a.model_dir).resolve()))
@@ -74,6 +85,7 @@ class SuitePolicy:
         for k in v2_flags:
             setattr(one, k, None)
         self.check_scale(a)
+        self.check_ema(a)
         if a.quality and "quality" in v2_flags:     # so sim_server refuses a level the run never switched on
             one.quality = a.quality
         self.base = SS.Policy(one)                  # the model, its precision, the prompter, the Bridge statistics
@@ -130,6 +142,10 @@ class SuitePolicy:
                            tag=t["split_tag"] if a.tags == "split" else t["tag"], stats_sha256=sha,
                            wrist=bool(self.v2 is not None and self.wrist))
         self.latents = {n: self.latent_stats(n) for n in names} if self.v2 is not None else {}
+        self.check_served(a)
+        file = Path(a.ckpt).stat() if a.ckpt else None
+        self.base.info.update(weights_digest=self.digest(), ckpt_bytes=file and file.st_size, ckpt_mtime=file and int(file.st_mtime),
+                              not_trained=self.not_trained())
         self.info = dict(self.base.info, served_tags=a.tags, robots=info, policy="open-pi", reasoning=a.reasoning if self.v2 is not None else None,
                          quality=a.quality if self.v2 is not None else None)
 
@@ -153,6 +169,60 @@ class SuitePolicy:
         if how != "range":
             raise SystemExit(f"the checkpoint was trained with action scale {how}, which the code in {a.model_dir} does not know: "
                              "give the checkout it was trained from")
+
+    def check_ema(self, a):
+        """--ema is the evaluation EMA of train.py --eval-ema or nothing. final.pt and weights/step<N>.pt hold it as "ema" beside
+        "ema_info", ckpt/latest.pt as "eval_ema"; an "ema" alone is the self-flow teacher that training resumes with."""
+        if a.ckpt is None or not a.ema:
+            return
+        p = Path(a.ckpt)
+        if p.is_dir() or p.parent.name.startswith("sharded"):
+            raise SystemExit(f"{p} is a sharded checkpoint, which only a resume can read: give a weights/step<N>.pt or the final.pt of that run")
+        if self.eval_ema(torch.load(p, map_location="cpu", weights_only=False, mmap=True)) is None:
+            raise SystemExit(f"{p} holds no evaluation EMA, which train.py --eval-ema writes (an \"ema\" without \"ema_info\" is the "
+                             "self-flow teacher, not weights to score)")
+
+    @staticmethod
+    def eval_ema(ck) -> dict | None:
+        kept = ck.get("eval_ema")
+        return kept["shadow"] if isinstance(kept, dict) and kept.get("shadow") else ck["ema"] if ck.get("ema") and ck.get("ema_info") else None
+
+    def check_served(self, a):
+        """Stop unless the model holds the weights that were asked for, whatever the code of --model-dir made of --ema: until 26
+        December it took the self-flow teacher out of a ckpt/latest.pt and called it the EMA. Read back from the model."""
+        if a.ckpt is None:
+            return
+        ck = torch.load(a.ckpt, map_location="cpu", weights_only=False, mmap=True)
+        want = self.eval_ema(ck) if a.ema else ck["model"]
+        table = getattr(getattr(self.vla, "lm", None), "word_table", None)
+        wrong = []
+        for n, p in self.vla.named_parameters():
+            if n in want:
+                if not torch.equal(some(want[n], p.dtype), some(p, p.dtype)):
+                    wrong.append(n)
+            elif n in ck["model"] and p is not table:         # it trains, and the EMA lacks it (the word table never trains)
+                wrong.append(n)
+        if wrong:
+            raise SystemExit(f"the model does not hold {'the evaluation EMA' if a.ema else 'the raw weights'} of {a.ckpt}: {len(wrong)} tensors "
+                             f"differ, {wrong[0]} first. The code in {a.model_dir} loads this file another way: give a checkout from 26 December on")
+
+    def digest(self) -> str:
+        """The weights being served, in one word: every tensor's name, shape and up to 4,096 of its numbers, evenly spread."""
+        h = hashlib.sha256()
+        for n, t in sorted(self.vla.state_dict().items()):
+            h.update(f"{n}{tuple(t.shape)}".encode() + some(t, torch.float32).numpy().tobytes())
+        return h.hexdigest()[:16]
+
+    def not_trained(self) -> list[str]:
+        """The robots that the run did not train on, by its record of its sources, each with a warning: their scaling, their tag
+        and the robot itself are new to the checkpoint, and a low score there says little about it."""
+        stats, out = (self.base.info.get("trained") or {}).get("stats") or {}, []
+        for n, (norm, _, _) in self.norms.items():
+            src = getattr(norm, "source", None) or "bridge"
+            if stats and src not in stats:
+                print(f"WARNING {n}: {src} is not a policy source of this run: the robot, its scaling and its tag are new to the checkpoint", flush=True)
+                out.append(n)
+        return out
 
     def latent_stats(self, robot):
         """The robot's own latent statistics, for a run whose actions read the clean latent of the current frame
@@ -245,17 +315,20 @@ class SuitePolicy:
         rs = role = None
         if self.a.reasoning == "on":
             rs = self.thinkers.pop(key, None)       # put back last below, so the first is always the one unused for longest
-            if step == 0 or rs is None:
+            told = C.normalise_instruction(r.get("instruction", ""))
+            if step == 0 or rs is None or rs.told != told:         # a new instruction halfway: the memory and the plan were for the old one
                 while len(self.thinkers) >= MAX_THINKERS:       # that one only: the others may be in the middle of an episode
                     self.thinkers.pop(next(iter(self.thinkers)))
                 hz = float(self.table[r["robot"]]["hz"])        # the labels' cadence follows the robot's rate
                 rs = W.Reasoner(hz) if "rate" in inspect.signature(W.Reasoner).parameters else W.Reasoner()
+                rs.told = told
             self.thinkers[key] = rs
             raw["reason"] = rs.reason(step)
             role = raw["reason"]["role"]
         out = W.act_plan(self.vla, self.p, raw, self.s, mode=self.a.reasoning, q=q, noise=x0, steps=self.a.flow_steps)
         if rs is not None:
             rs.update(step, role, out["text"])
+        r["written"] = out["text"]
         return out["actions"][None]
 
     def act(self, reqs):
@@ -271,6 +344,8 @@ class SuitePolicy:
             raw = (norm.action_inverse(c, np.asarray(r["state"], np.float32)) if rn is not None and isinstance(norm, rn)
                    else norm.action_inverse(c))
             outs.append(dict(chunk_raw=np.asarray(raw, np.float32), chunk_norm=c, nonfinite=np.int32(bad)))
+            if "written" in r:                       # --reasoning. cut: it ran into the token cap before its last tag
+                outs[-1].update(text=np.array(r["written"]), cut=np.bool_(cut_text(r["written"])))
         return outs
 
     def example(self, robot, seed=0):
@@ -327,7 +402,7 @@ def main():
                 p.act([p.example(n, k * 10 + j) for j in range(size)])
             times[f"{n} x{size}"] = round((time.time() - t0) * 1000)
     p.info["warm_ms"] = times
-    print(f"== suite server | {p.info['ckpt']} step {p.info['step']} ({p.info['weights']}) | {p.info['params'] / 1e9:.2f}B | "
+    print(f"== suite server | {p.info.get('run_id')} {p.info['ckpt']} step {p.info['step']} ({p.info['weights']}, digest {p.info['weights_digest']}) | {p.info['params'] / 1e9:.2f}B | "
           f"{p.info['precision']} | ms per batch {times}", flush=True)
     if str(p.base.device).startswith("cuda"):
         print(f"memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GB peak", flush=True)

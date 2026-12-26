@@ -14,6 +14,9 @@ One of our checkpoints runs closed loop on four simulated robots, always on the 
 
 - **Success** is the task's own condition at the last step of the step limit, with no early stop. Published numbers often count success at any moment. We log that too (`success_ever`), but it is never the score.
 - **A robot's score** is the plain mean of its tasks. A robot whose list is incomplete gets no score.
+- **One folder, one model.** `run.json` names the run, the step, raw or EMA, the server's settings and a digest of the weights in memory, and every episode carries a stamp of them (`identity.py`). `go` refuses a folder that holds another model's episodes and says what differs. `--force` moves those episodes into `old-<time>/` and starts again. If the server changes model halfway, the run stops and that episode is not kept.
+- **Every number has a 95% range.** Per task it is Wilson's. The WidowX's three seeds of one layout count as three draws only as far as they differ. `compare` gives each run's difference from the first one with its own range, from redrawing whole layouts, the same ones for both runs. Both runs met the same layouts with the same noise, so that range is usually narrower than the two scores' ranges suggest.
+- **Broken calls are never silent.** A call with an infinite or missing number is printed as a WARNING and makes the exit code 2. A robot with more than 1 broken call in 1,000 gets no score.
 - **Defaults:** reasoning off, quality 0 (behaviour cloning; run v2 never switches its quality token on), one chunk per call, no guidance.
 - **Long tasks** (the desk, and the YAM's bottles) also report how many objects were cleared on average and how often all of them were. Their first episodes are saved as MP4 with the clock and the count written on the picture, so two checkpoints can be put side by side.
 
@@ -23,8 +26,10 @@ One of our checkpoints runs closed loop on four simulated robots, always on the 
 uv run suite_server.py --ckpt <final.pt> --ema --model-dir <checkout it was trained from>/stages/02-base-vla --stores <v2 stores>
 python run.py go --server http://localhost:8800 --out runs/<name> --envs envs.json
 python run.py report --out runs/<name>
-python run.py compare runs/<a> runs/<b>
+python run.py compare runs/<a> runs/<b>          # each against the first, episode by episode
 ```
+
+Leave `--ema` out for the raw weights. It takes the evaluation EMA of `train.py --eval-ema`, from a `final.pt`, a `weights/step<N>.pt` or a `ckpt/latest.pt`, and nothing else: the self-flow teacher that a `latest.pt` also holds is refused, whatever the code in `--model-dir` does with it.
 
 The server takes each robot's state clip, action clip and action scale from the checkpoint, and `--tags split` is the default. The action scale (`OPI_V2_ACTION_SCALE`, 26 December) says how a chunk goes back to metres and degrees: `symmetric` around no movement, or `range`, the 1st to 99th percentile, which is also what a checkpoint without the setting gets. The server stops at start if the checkpoint was trained with other robot tags, if a robot's clips or scale are not the checkpoint's, or if the code in `--model-dir` does not know its scale.
 
@@ -58,13 +63,16 @@ We ran one released policy per new simulator (25 Dec 2026), to check the simulat
 
 - **The Franka's published numbers fit the any-time rule.** The paper does not say which rule it used. MolmoSpaces' own PI config stops at the first success, and pi0.5 often lifts an object and then lets go. On 16 pick episodes MolmoSpaces' own loop, with the same checkpoint, succeeded on 2.
 - **Few episodes per task.** The error range of one task is about ± 13 points at 50 episodes and ± 18 at 27, so compare robots' scores, not single tasks.
-- **Our own code against the old client:** the v1 checkpoint at step 5,000 (EMA) scores 8.7 ± 3.4 on the WidowX's 288 episodes; `sim_client.py` gave 8.3 on 96.
+- **Our own code against the old client:** the v1 checkpoint at step 5,000 (EMA) scores 8.7 ± 3.4 on the WidowX's 288 episodes; `sim_client.py` gave 8.3 on 96. That ± counted the three seeds of a layout as three layouts, so it may be too narrow; `run.py report` gives the new one.
+- **The reference servers** have no weights digest. `go` tells them apart by name and settings only.
 
 ## Files
 
 | File | What it is |
 |---|---|
 | `suite_server.py`, `serving.py` | our checkpoint behind HTTP: any mix of robots in one batch, 7 or 14 numbers, a left and a right wrist picture for two arms |
+| `run.py` | the driver, the report and the comparison |
+| `identity.py` | which model an episode belongs to |
 | `worker.py`, `suite_common.py` | the episode loop and the client |
 | `sim_*.py`, `franka_desk.py` | one simulator each, in our data's units |
 | `freeze.py`, `episodes.json`, `robots.json` | the frozen list and each robot's conventions |

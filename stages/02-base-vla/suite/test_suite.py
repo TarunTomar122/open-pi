@@ -3,7 +3,7 @@
 # dependencies = ["torch==2.14.1", "torchvision==0.29.1", "transformers==4.57.6", "numpy==2.5.5", "pyarrow==26.0.1",
 #                 "pillow==13.0.0", "scipy==1.18.1"]
 # ///
-"""Laptop tests of the suite (about a minute; no simulator, random tiny weights):
+"""Laptop tests of the suite (about two minutes; no simulator, random tiny weights):
 
   uv run stages/02-base-vla/suite/test_suite.py --model-dir <v2 checkout>/stages/02-base-vla \\
       --stores <folder with fractal/, droid/ and yam_abc/ meta> --stats <Bridge's stats.json>
@@ -12,6 +12,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import shutil
 import sys
 import tempfile
@@ -355,6 +358,362 @@ def test_thinkers():
     print("thinkers: the memory of the episode unused for longest goes, the rest stay")
 
 
+# ---------- the report: whose score, how sure, and how broken ----------
+INFO = dict(policy="open-pi", run_id="arm-a", step=4000, weights="raw", ckpt="final.pt", ckpt_bytes=1000, weights_digest="aaaa", flow_steps=4,
+            precision="bf16", action_scale="symmetric", state_clip=5.0, action_clip=2.0, served_tags="split", reasoning="off", quality=0.0)
+
+
+def quiet(fn, *a, **k):
+    """(what fn returned or the SystemExit it ended with, what it printed)"""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            r = fn(*a, **k)
+        except SystemExit as e:
+            r = e
+    return r, out.getvalue()
+
+
+def command(*argv):
+    """run.py with these arguments: its exit code (or message) and what it printed."""
+    import run as R
+    was, sys.argv = sys.argv, ["run.py", *map(str, argv)]
+    try:
+        e, out = quiet(R.main)
+    finally:
+        sys.argv = was
+    return e.code, out
+
+
+def folder(path: Path, won, info=None, robots=("widowx", "google_robot", "franka", "yam"), **line) -> Path:
+    """A finished run without a simulator: won(episode) says which episodes succeed; line: more fields, each a value or fn(episode)."""
+    import identity
+    import run as R
+    info = dict(INFO, robots=C.robots(), **(info or {}))
+    R.claim(path, info)
+    stamp = {r: identity.stamp(info, r) for r in robots}
+    with (path / "episodes.jsonl").open("w") as f:
+        for e in R.frozen():
+            if e["robot"] in robots:
+                ok = bool(won(e))
+                d = dict(id=e["id"], robot=e["robot"], task=e["task"], layout=e["layout"], seed=e["seed"], success=ok, success_ever=ok, progress=float(ok),
+                         progress_best=float(ok), calls=20, nonfinite_calls=0, stamp=stamp[e["robot"]], served=dict(run_id=info["run_id"], step=info["step"]))
+                f.write(json.dumps({**d, **{k: v(e) if callable(v) else v for k, v in line.items()}}) + "\n")
+    return path
+
+
+def test_ranges(tmp: Path):
+    """Wilson's range by hand; three seeds of a layout count as three draws only as far as they differ; and the range of the WidowX's
+    score holds the truth about 19 times in 20 when the layout decides, where the old one, which counted every seed, held it far less."""
+    import run as R
+    lo, hi = R.wilson(0.5, 50)
+    assert abs(lo - 0.3664) < 1e-3 and abs(hi - 0.6336) < 1e-3 and R.wilson(0.0, 50)[0] == 0 and abs(R.wilson(0.0, 50)[1] - 0.0713) < 1e-3
+    rows = lambda x: [dict(layout=str(i), success=bool(v)) for i, l in enumerate(x) for v in l]
+    assert R.spread(rows([[1], [0], [1], [1]])) == 4
+    assert abs(R.spread(rows([[1, 1, 1], [0, 0, 0]] * 12)) - 24) < 1.5 and R.spread(rows([[1, 1, 1]] * 24)) == 24
+    assert R.spread(rows([[1, 1, 0], [0, 1, 1], [1, 0, 1]] * 8)) == 72                   # the layouts are all alike
+    g, eps = np.random.default_rng(0), [e for e in R.frozen() if e["robot"] == "widowx"]
+    held, old, n = 0, 0, 200
+    tasks = sorted({e["task"] for e in eps})
+    for _ in range(n):
+        s = var = var_old = 0.0
+        for _t in tasks:
+            hard = g.beta(0.5, 0.5, 24)                                                  # how likely each layout is to work; mean 0.5
+            rs = rows((g.random((24, 3)) < hard[:, None]).tolist())
+            p, k = R.mean(r["success"] for r in rs), R.spread(rs)
+            s += p / 4
+            q = (p * k + 1) / (k + 2)
+            var += q * (1 - q) / k
+            q = (p * 72 + 1) / 74
+            var_old += q * (1 - q) / 72
+        held += abs(s - 0.5) < 1.96 * var ** 0.5 / 4
+        old += abs(s - 0.5) < 1.96 * var_old ** 0.5 / 4
+    assert held / n >= 0.9 > 0.88 > old / n, (held / n, old / n)
+    rep = R.report(folder(tmp / "r", lambda e: sum(e["layout"].encode()) % 2 == 0))
+    t = rep["robots"]["widowx"]["tasks"]["stack_cube"]
+    assert t["low"] < t["success"] < t["high"] and t["high"] - t["low"] > 0.35 and rep["score"] is not None       # 24 layouts, not 72 episodes
+    print(f"ranges: the WidowX's holds the truth in {100 * held / n:.0f}% of made-up runs, counting every seed {100 * old / n:.0f}%")
+
+
+def test_compare(tmp: Path):
+    """Two runs on the same list are compared episode by episode: a gain that is inside both scores' own ranges is told apart, equal
+    runs say so, a run without a score gives no difference, and success at any time stands beside the last step."""
+    import run as R
+    eps = {e["id"]: i for i, e in enumerate(R.frozen())}
+    base = lambda e: eps[e["id"]] % 2 == 0
+    a, same = folder(tmp / "a", base), folder(tmp / "same", base, dict(run_id="arm-b"))
+    better = folder(tmp / "better", lambda e: base(e) or (e["robot"] == "yam" and eps[e["id"]] % 10 == 1), dict(run_id="arm-c"))
+    noisy = folder(tmp / "noisy", lambda e: (eps[e["id"]] * 7919) % 101 < 50, dict(run_id="arm-d"))
+    part = folder(tmp / "part", base, dict(run_id="arm-e"), robots=("yam",), success_ever=True)
+    (d_same, d_better, d_noisy, d_part), bad = quiet(R.compare, [a, same, better, noisy, part])[0]
+    assert bad == 0 and all(d_same[r] == dict(diff=0, changed=0, low=0, high=0) for r in R.ROBOTS) and d_same["average"]["diff"] == 0
+    y = d_better["yam"]
+    ra, rb = (R.report(x)["robots"]["yam"] for x in (a, better))
+    assert abs(y["diff"] - 0.10) < 0.011 and y["changed"] == 20 and 0 < y["low"] < y["diff"] < y["high"], y
+    assert rb["score"] - ra["score"] < ra["plus_minus"] + rb["plus_minus"]                   # by the two scores alone it is not a difference
+    assert d_better["average"]["low"] > 0 and d_better["widowx"]["changed"] == 0
+    assert all(d_noisy[r]["low"] < 0 < d_noisy[r]["high"] for r in R.ROBOTS), d_noisy
+    assert set(d_part) == {"run", "against", "yam"}
+    code, out = command("compare", a, better, part)
+    assert code == 0 and "better minus a" in out and "95% range" in out and "no difference: one of the two has no score" in out, out
+    assert "+-" in out and "at any time" in out and "yam 100.0" in out.split("part  ")[1], out
+    # the redrawn range against the one by formula, for one seed a layout
+    v = [int(rb_ok) - int(ra_ok) for ra_ok, rb_ok in zip(*([r["success"] for r in R.results(x).values() if r["robot"] == "yam"] for x in (a, better)))]
+    by_hand = 1.96 * np.sqrt(sum(np.var(v[i:i + 50]) / 50 for i in range(0, 200, 50))) / 4
+    assert abs((y["high"] - y["low"]) / 2 - by_hand) < 0.2 * by_hand, (y, by_hand)
+    print("compare: paired differences with their ranges")
+
+
+def test_broken(tmp: Path):
+    """A broken call used to be a number in report.json that nobody printed. One is a warning at the top, in its task's line and at the
+    end, and exit code 2; more than one call in a thousand and the robot has no score, nor has the suite."""
+    import run as R
+    first = next(e["id"] for e in R.frozen() if e["robot"] == "yam")
+    one = folder(tmp / "one", lambda e: True, nonfinite_calls=lambda e: int(e["id"] == first))
+    many = folder(tmp / "many", lambda e: True, dict(run_id="arm-b"), nonfinite_calls=lambda e: 2 * (e["robot"] == "yam"))
+    desk = folder(tmp / "desk", lambda e: True, dict(run_id="arm-c"), nonfinite_calls=lambda e: int(e["task"] == "desk"))
+    clean = folder(tmp / "clean", lambda e: True, dict(run_id="arm-d"))
+    code, out = command("report", "--out", one)
+    assert code == 2 and out.count("1 BROKEN CALLS") == 2 and "yam/handover 1 of 1,000 in 1 episodes" in out and "BROKEN CALLS 1 of 1,000" in out, out
+    assert R.report(one)["robots"]["yam"]["score"] == 1.0
+    code, out = command("report", "--out", many)
+    rep = R.report(many)
+    assert code == 2 and "yam: NO SCORE, 400 of 4,000 calls broken" in out and "four-robot average: not yet" in out, out
+    assert rep["score"] is None and rep["robots"]["yam"]["score"] is None and rep["robots"]["franka"]["score"] == 1.0 and rep["nonfinite"] == 400
+    assert command("report", "--out", desk)[0] == 2 and "franka/desk" in command("report", "--out", desk)[1]        # beside the score, not silent
+    code, out = command("compare", clean, many)
+    assert code == 2 and "WARNING many: 400 BROKEN CALLS" in out and "400 of 4,000 calls broken" in out, out
+    code, out = command("report", "--out", clean)
+    assert code == 0 and "BROKEN" not in out and "WARNING" not in out, out
+    # cut reasoning texts and robots the run never saw are said too
+    cut = folder(tmp / "cut", lambda e: True, dict(run_id="arm-e", not_trained=["franka"]), texts_written=20, texts_cut=3)
+    code, out = command("report", "--out", cut)
+    assert code == 0 and "2,802 of 18,680 reasoning texts" in out and "did not train on franka" in out, out
+    print("broken calls: said at the top, in the line and at the end; no score above one in a thousand")
+
+
+STAND_IN = """import sys, types
+sys.path.insert(0, {here!r})
+import numpy as np
+import worker
+class Sim:
+    ROBOT, HZ, limit = "yam", 5.0, 8
+    def reset(self, ep):
+        self.last = 0.0
+        return dict(image=np.zeros((8, 8, 3), np.uint8), wrist=[np.zeros((8, 8, 3), np.uint8)] * 2, state=np.zeros(14, np.float32))
+    def instruction(self): return "put the mug on the rack"
+    def apply(self, row, first):
+        self.last = float(row[0])
+        return dict(image=np.zeros((8, 8, 3), np.uint8), wrist=[np.zeros((8, 8, 3), np.uint8)] * 2, state=np.zeros(14, np.float32)), False, {{}}
+    def success(self): return self.last > 0
+    def progress(self): return float(self.last > 0), {{}}
+sys.modules["stand_in_sim"] = types.SimpleNamespace(Sim=Sim)
+worker.MODULES["yam"] = "stand_in_sim"
+worker.main()
+"""
+
+
+def test_one_folder_one_model(tmp: Path):
+    """The two arms of an A/B test: the same step, both raw, both a file called final.pt. run.py compared no more than that, so arm B
+    pointed at arm A's folder found every episode done and printed A's score as B's. Run through run.py, worker.py and HTTP with a
+    simulator that always succeeds for arm A and never for arm B."""
+    import socket
+    import threading
+    import identity
+    import run as R
+    import serving
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    served, state = {}, dict(good=1.0, after=None, calls=0)
+
+    def become(good, **kw):
+        served.clear()
+        served.update(dict(INFO, robots={r: dict(t, act_steps=8) for r, t in C.robots().items() if r == "yam"}), **kw)
+        state.update(good=good)
+
+    def act(reqs):
+        state["calls"] += len(reqs)
+        if state["after"] is not None and state["calls"] >= state["after"][0]:       # another server takes the address halfway
+            (_, good, kw), state["after"] = state["after"], None
+            become(good, **kw)
+        return [dict(chunk_raw=np.full((8, 14), state["good"], np.float32), chunk_norm=np.zeros((8, 14), np.float32), nonfinite=np.int32(0)) for _ in reqs]
+    become(1.0)
+    threading.Thread(target=serving.serve, args=(act, served, "127.0.0.1", port), kwargs=dict(wait_ms=0.0), daemon=True).start()
+    (tmp / "stand_in.py").write_text(STAND_IN.format(here=str(HERE)))
+    python = tmp / "python"
+    python.write_text(f'#!/bin/sh\nshift\nexec "{sys.executable}" "{tmp / "stand_in.py"}" "$@"\n')
+    python.chmod(0o755)
+    (tmp / "envs.json").write_text(json.dumps(dict(yam=dict(python=str(python), workers=2))))
+    C.Policy(f"http://127.0.0.1:{port}")
+    out = tmp / "run"
+    go = lambda *more, to=out: command("go", "--server", f"http://127.0.0.1:{port}", "--out", to, "--envs", tmp / "envs.json", *more)
+    score = lambda x: R.report(x)["robots"]["yam"]["score"]
+
+    code, said = go("--tasks", "handover")                                           # arm A, first a part
+    assert code == 0 and "NO SCORE, incomplete: 50 episodes" in said, said
+    code, said = go()                                                                # the same model goes on where it stopped
+    assert code == 0 and "150 episodes to do" in said and score(out) == 1.0, said
+    keep = (out / "episodes.jsonl").read_bytes()
+    line = json.loads(keep.splitlines()[0])
+    assert len(keep.splitlines()) == 200 and line["stamp"] == identity.stamp(served, "yam") and line["served"]["run_id"] == "arm-a"
+    assert json.loads((out / "report.json").read_text())["policy"]["weights_digest"] == "aaaa"
+
+    other = dict(run_id="arm-b", weights_digest="bbbb")
+    become(0.0, **other)
+    before = ("policy", "step", "weights", "ckpt", "reasoning", "quality")           # all that was compared until this fix
+    assert {k: served[k] for k in before} == {k: json.loads((out / "run.json").read_text())["info"][k] for k in before}
+    code, said = go()
+    assert "run_id: arm-a there, arm-b here" in str(code) and "weights_digest" in str(code) and "--force" in str(code) and "100.0" not in said, (code, said)
+    assert (out / "episodes.jsonl").read_bytes() == keep
+    for kw, word in ((dict(flow_steps=10), "flow_steps: 4 there, 10 here"), (dict(weights="EMA (0.999)"), "weights: raw there"), (dict(weights_digest="cccc"), "weights_digest"),
+                     (dict(robots={"yam": dict(C.robots()["yam"], act_steps=4)}), "yam act_steps: 8 there, 4 here")):
+        become(0.0)
+        served.update(kw)                                                            # one thing at a time: other flow steps, the EMA, a retrained file, a shorter chunk
+        code, said = go()
+        assert word in str(code) and "100.0" not in said, (kw, code)
+    become(0.0, **other)
+    code, said = go("--force")                                                       # A's episodes are set aside, not deleted and not counted
+    aside = [d for d in out.iterdir() if d.name.startswith("old-")]
+    assert code == 0 and "200 episodes to do" in said and score(out) == 0.0 and len(aside) == 1 and score(aside[0]) == 1.0, said
+    assert (aside[0] / "episodes.jsonl").read_bytes() == keep
+
+    # another model takes the server's address in the middle of a run: the episode is not kept, and the run stops
+    become(1.0)
+    state.update(calls=0, after=(31, 0.0, other))
+    code, said = go(to=tmp / "swap")
+    lines = [json.loads(x) for x in (tmp / "swap" / "episodes.jsonl").read_text().splitlines()]
+    assert "no longer serves the model" in str(code) and "robots" not in str(code) and 0 < len(lines) <= 30 and all(x["success"] for x in lines), (code, len(lines))
+    assert {x["stamp"] for x in lines} == {identity.stamp(dict(INFO, robots=dict(yam=dict(C.robots()["yam"], act_steps=8))), "yam")}
+    # lines of two models in one folder (copied by hand): no report
+    mixed = tmp / "mixed"
+    shutil.copytree(out, mixed, ignore=shutil.ignore_patterns("old-*", "traj", "clips"))
+    rows = R.results(out)
+    rows.update(list(R.results(aside[0]).items())[:3])
+    (mixed / "episodes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rows.values()))
+    code, said = command("report", "--out", mixed)
+    assert "3 of 200 episodes were not played by the model in run.json" in str(code) and "arm-a" in str(code), code
+    # a folder from before: it can be read, with a warning, and not be continued
+    old = tmp / "old"
+    old.mkdir()
+    (old / "episodes.jsonl").write_bytes(keep)
+    (old / "run.json").write_text(json.dumps(dict(info={k: INFO[k] for k in before}, episodes_sha256=freeze.digest(), robots=served["robots"], started="x")))
+    code, said = command("report", "--out", old)
+    assert code == 0 and "does not say which run" in said, said
+    become(1.0)
+    assert "does not name the run" in str(go(to=old)[0])
+    (old / "run.json").unlink()
+    assert "nobody knows whose" in str(go(to=old)[0])
+    # a folder whose only run never finished an episode holds nothing to protect
+    empty = tmp / "empty"
+    quiet(R.claim, empty, dict(served, run_id="crashed"))
+    R.claim(empty, dict(served))
+    assert json.loads((empty / "run.json").read_text())["info"]["run_id"] == "arm-a"
+    # two servers with other robots, the same model: one folder
+    R.claim(empty, dict(served, robots={"franka": C.robots()["franka"]}))
+    assert "franka" in json.loads((empty / "run.json").read_text())["robots"]
+    print("one folder, one model: arm B is refused in arm A's folder; --force sets A aside; a swapped server stops the run")
+
+
+def test_served_weights(a):
+    """--ema on a ckpt/latest.pt whose "ema" is the self-flow teacher: refused, whatever the code of --model-dir does with it. With
+    an evaluation EMA the model holds that one, and its digest is another than the raw weights'."""
+    import torch
+    import suite_server as S
+    sys.path.insert(0, a.model_dir)
+    import sim_server as SS
+    import v2 as W
+    m, i = SS.load_model(argparse.Namespace(random="qwen3", tiny=True, v2=True, ema=False))
+    args = dict(SS.RANDOM_V2, lm=i["lm"], stage="2b", tiny=True, projector=None, wrist_layout=W.WRIST_LAYOUT)
+    weights = {n: p.detach().clone() for n, p in m.named_parameters() if p is not getattr(m.lm, "word_table", None)}
+    shadow = {n: p * 0.5 + 0.01 for n, p in weights.items()}
+    teacher = {n: p * 0.9 - 0.02 for n, p in list(weights.items())[::2]}
+    serve = lambda path, ema: S.SuitePolicy(settings(a, ckpt=str(path), random=None, ema=ema))
+
+    def refused(*words, path, ema=True):
+        try:
+            serve(path, ema)
+        except SystemExit as e:
+            assert all(w in str(e) for w in words), e
+        else:
+            raise AssertionError(f"not refused: {words}")
+    with tempfile.TemporaryDirectory() as tmp:
+        latest = Path(tmp) / "ckpt" / "latest.pt"
+        latest.parent.mkdir()
+        file = lambda **kw: torch.save(dict(model=m.state_dict(), args=args, step=7, **kw), latest)
+        file(ema=teacher)
+        refused("no evaluation EMA", "teacher", path=latest)
+        raw = serve(latest, False)
+        assert raw.info["weights"] == "raw" and raw.info["run_id"] == Path(tmp).resolve().name and raw.info["weights_digest"] == serve(latest, False).info["weights_digest"]
+        file(ema=teacher, eval_ema=dict(shadow=shadow, decay=0.999, every=1, updates=7))
+        load = SS.load_model
+
+        def before(b):                                       # the loader as it was: "ema", whatever it is
+            ck = torch.load(b.ckpt, weights_only=False)
+            v, info = load(argparse.Namespace(**{**vars(b), "ema": False}))
+            if b.ema:
+                v.load_state_dict({**v.state_dict(), **ck["ema"]}, strict=True)
+                info["weights"] = f"EMA ({(ck.get('ema_info') or {}).get('decay', '?')})"
+            return v, info
+        SS.load_model = before
+        try:
+            refused("does not hold the evaluation EMA", path=latest)
+            assert serve(latest, False).info["weights_digest"] == raw.info["weights_digest"]
+        finally:
+            SS.load_model = load
+        try:
+            p = serve(latest, True)
+        except SystemExit as e:                              # a --model-dir from before 26 December
+            assert "does not hold the evaluation EMA" in str(e), e
+            p = None
+        if p is not None:
+            assert p.info["weights"].startswith("EMA") and p.info["weights_digest"] != raw.info["weights_digest"]
+            assert all(torch.equal(q, shadow[n].to(q.dtype)) for n, q in p.vla.named_parameters() if n in shadow)
+        torch.save(dict(model=m.state_dict(), args=args, step=7, ema=shadow, ema_info=dict(decay=0.999)), latest.with_name("final.pt"))
+        q = serve(latest.with_name("final.pt"), True)
+        assert p is None or q.info["weights_digest"] == p.info["weights_digest"]
+        rank = Path(tmp) / "ckpt" / "sharded" / "rank0.pt"
+        rank.parent.mkdir()
+        torch.save(dict(step=7), rank)
+        refused("sharded", path=rank)
+        # the robots that the run did not train on
+        import fast_record
+        stats = {getattr(n, "source", "bridge"): getattr(n, "action_stats", None) or fast_record.bridge_hash(n) for r, (n, _, _) in raw.norms.items() if r != "google_robot"}
+        torch.save(dict(model=m.state_dict(), args=dict(args, fast_settings=dict(stats=stats, tags="split")), step=7), latest)
+        said = quiet(serve, latest, False)
+        assert said[0].info["not_trained"] == ["google_robot"] and "WARNING google_robot" in said[1], said
+    print(f"served weights: the teacher is refused as an EMA{'' if p is not None else ' (this --model-dir cannot serve the EMA of a latest.pt)'}")
+
+
+def test_new_instruction():
+    """The YAM's rack task changes its instruction halfway: the written plan and memory of the old one are dropped, and the
+    client is told what was written and whether the token cap cut it."""
+    import types
+    import torch
+    import suite_server as S
+
+    class Reasoner:
+        def __init__(self, rate=5.0):
+            self.steps, self.texts = [], []
+
+        def reason(self, step):
+            return dict(role="task" if not self.steps else "low")
+
+        def update(self, step, role, text):
+            self.steps.append(step), self.texts.append(text)
+    said = iter(["<subtask> lift </subtask>", "<subtask> lift", "", "<subtask> hang </subtask>", "x </motion>"])
+    p = S.SuitePolicy.__new__(S.SuitePolicy)
+    p.W = types.SimpleNamespace(Reasoner=Reasoner, act_plan=lambda *a, **k: dict(text=next(said), actions=torch.zeros(8, 14)))
+    p.a, p.table, p.thinkers, p.vla, p.p, p.s = types.SimpleNamespace(reasoning="on", flow_steps=1), C.robots(), {}, None, None, None
+    cut = []
+    for step, text in ((0, "pick up the mug"), (8, "Pick up the mug."), (16, "pick up the mug"), (24, "hang the mug on the rack"), (32, "hang the mug on the rack")):
+        r = dict(episode="e", step=step, robot="yam", instruction=text)
+        p.think(r, {}, None, 0.0)
+        cut.append(S.cut_text(r["written"]))
+    assert cut == [False, True, False, False, False] and p.thinkers[next(iter(p.thinkers))].steps == [24, 32], (cut, p.thinkers)
+    print("a new instruction starts a new plan; a cut text is counted")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", default=str(HERE.parent))
@@ -365,7 +724,12 @@ if __name__ == "__main__":
     tmp = Path(tempfile.mkdtemp(prefix="opi-suite-"))
     if a.made_up:
         made_up(a, tmp)
-    test_past(), test_noise(), test_wrist(), test_thinkers()
+    test_past(), test_noise(), test_wrist(), test_thinkers(), test_new_instruction()
+    for t in (test_ranges, test_compare, test_broken, test_one_folder_one_model):
+        (tmp / t.__name__).mkdir()
+        t(tmp / t.__name__)
+    if a.stores and (Path(a.model_dir) / "v2.py").exists():
+        test_served_weights(a)
     if a.stores:
         test_batches(a, (Path(a.model_dir) / "v2.py").exists())
         if (Path(a.model_dir) / "v2.py").exists():
