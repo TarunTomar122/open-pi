@@ -858,7 +858,8 @@ MISMATCHED = "mismatched.json"       # beside a cleaned reasoning.parquet: {epis
 def mismatched(path) -> dict[int, str]:
     """{episode: its instruction} of the episodes `matching` leaves out, for the loaders: their plain action, video and value
     samples go too (v2_frames.build_mix). A cleaned table (reason_more.py export) has no rows of them, so they are also read
-    from the MISMATCHED file beside it; an episode that has rows in the table goes by its rows. Those of reason_look.FOUND always leave; the loader
+    from the MISMATCHED file beside it; an episode that has rows in the table goes by its rows, unless the table gives no
+    reasoning (old_request): then what a later run found counts. Those of reason_look.FOUND always leave; the loader
     asks only for a source that has a label table on the disk."""
     import json
     from pathlib import Path
@@ -868,7 +869,7 @@ def mismatched(path) -> dict[int, str]:
     rows = t.read(columns=["episode_index", "instruction", *flag]).to_pylist() if flag or beside.exists() else []
     out = {int(r["episode_index"]): r["instruction"] or "" for r in rows if flag and r[flag[0]] is False}
     if beside.exists():
-        have = {int(r["episode_index"]) for r in rows}
+        have = set() if old_request(Path(path).absolute().parents[1].name, path) else {int(r["episode_index"]) for r in rows}
         out.update({int(e): text or "" for e, text in json.loads(beside.read_text()).items() if int(e) not in have})
     from reason_look import FOUND                      # what a person found, whatever the table and the file say
     source = Path(path).absolute().parents[1].name

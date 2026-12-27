@@ -8,6 +8,7 @@
   modal run stages/00-set-the-table/data/reason_modal.py::motion_bridge [--write]      # the same for Bridge's own labels (reason_motion_bridge.py);
                                                                                        # refused while another open-pi app is at work
   modal run stages/00-set-the-table/data/reason_modal.py::sensors [--write]            # reason_sensors.py: count; then write dropped_steps.json
+  modal run stages/00-set-the-table/data/reason_modal.py::finds --sources fractal,droid [--write]     # wrong instructions that any run found, for sources without reasoning
   modal run stages/00-set-the-table/data/reason_modal.py::publish --sources so100_v1 --cleaner <commit>      # to the loader's folder and the Hub
 
 label, publish --allow-many: go on where more than 5% of a source's episodes carry another task's instruction, once somebody has looked at them.
@@ -290,11 +291,12 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many:
     out = []
     if "v2" in sets.split(","):
         sync("reasoning-v2-runs", ROOT)
-        run("reason_more.py", "export", "--root", ROOT)
+        run("reason_more.py", "export", "--root", ROOT, "--sources", sources)
         vol.commit()
         clean = f"{ROOT}/derived/reason-v2-clean"
         sync("reasoning-v2", clean)
-        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=tuple(json.loads(Path(f"{clean}-skipped.json").read_text()))))
+        skipped = tuple(json.loads(Path(f"{clean}-skipped.json").read_text()))
+        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=skipped) + (f"; NOT in this copy, as before in the public set: {', '.join(skipped)}" if skipped else ""))
     if "bridge" in sets.split(","):
         raw, clean = bridge_raw(), "/opi/bridge"
         run("reason_public.py", "--clean-from", raw, "--out", f"{clean}/derived/reason_public", OPI_DATA=clean)
@@ -365,6 +367,23 @@ def publish(cleaner: str = "", sources: str = "", hub: bool = True, sets: str = 
         if agreed != (LOCAL_REPO / path).read_bytes():
             raise SystemExit(f"{path} here is not the one of {cleaner}: merge it first")
     print(publish_remote.remote(sources, hub, sets, allow_many))
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=24576, timeout=3600, max_containers=1)
+def finds_remote(sources: str, write: bool) -> str:
+    view()
+    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_more.py", "finds", "--root", ROOT, "--sources", sources, *(["--write"] if write else [])], capture_output=True, text=True, cwd=REPO)
+    if p.returncode:
+        raise RuntimeError(p.stderr.strip()[-1500:])
+    if write:
+        vol.commit()
+    return p.stdout.strip()
+
+
+@app.local_entrypoint()
+def finds(sources: str, write: bool = False):
+    """The sources that give no reasoning: the episodes that any of their runs found to carry another task's instruction, counted; --write also lists them for the loader."""
+    print(finds_remote.remote(sources, write))
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=0.5, memory=1024, timeout=300)

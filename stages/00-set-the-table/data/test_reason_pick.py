@@ -103,7 +103,8 @@ def test_publish_and_export(droid, monkeypatch, pick):  # noqa: F811
     root, more, now, (a, b, c), reply, bad, _ = droid
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(a, "six")], a)
-    publish(root)
+    with pytest.raises(SystemExit, match="no labels that count yet for droid .it takes sensors16."):
+        publish(root)
     assert E.old_request("droid", now)                                           # no label that counts yet: the old table stays, unread
     build = V.build_rows
     label(more, monkeypatch, "droid", "sensors16", [reply(b, "nine")], b)

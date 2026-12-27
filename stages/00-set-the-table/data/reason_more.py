@@ -116,10 +116,33 @@ def runs_of(source: str) -> tuple[str, ...]:
     return tuple(x for x in NEW_RUNS if Q.ASKED_BY.get(x, Q.RULE) in asks_of(source))
 
 
-def other_verdicts(base: Path, source: str) -> list[dict]:
-    """What the looks of its other runs found (the second round's label-off, refused runs, pilots): their labels do not count, an instruction of another task does."""
-    d, mine = base / "derived" / "reason-v2" / source, {f"label-{x}" for x in runs_of(source)}
-    return [a for p in sorted(d.glob("label-*/attempts.jsonl")) if p.parent.name not in mine for a in V.read_jsonl(p) if a.get("type") == "look" and a.get("step") == "verdict"]
+def finds(base: Path, source: str, but: tuple = ()) -> set[str]:
+    """The chains whose instruction is another task's, as any run of the source found, refused ones and pilots too: by its looks, or by the flag of its valid reply (Fractal has no looks). Without the runs in `but`."""
+    out, skip = set(), {f"label-{x}" for x in but}
+    for p in sorted((base / "derived" / "reason-v2" / source).glob("label-*/attempts.jsonl")):
+        if p.parent.name not in skip:
+            a = V.read_jsonl(p)
+            out |= V.lk.mismatched(a) | {c for c, x in V.best_replies(a).items() if not x["errors"] and x["reply"] and any(e.get("instruction_matches_video") is False for e in x["reply"]["episodes"])}
+    return out
+
+
+def cmd_finds(a):
+    """For the sources whose labels do not count (reason_ends.old_request), which `publish` does not take: what their runs found goes into the MISMATCHED file beside their table, so that the loader leaves these
+    episodes out whole. Without --write it only counts. Nothing is ever taken off that list."""
+    from reason_ends import MISMATCHED, mismatched, old_request
+    todo = []
+    for s in a.sources.split(","):
+        p = Path(a.root) / "derived" / "reason-v2" / s / "label-off" / "reasoning.parquet"
+        if not p.exists() or not old_request(s, p):
+            raise SystemExit(f"nothing listed: {s} has " + ("no table, and the loader reads the list only beside one" if not p.exists() else "a table that gives reasoning: `publish` lists its episodes"))
+        todo.append((s, p, {int(e): x for e, x in V.told_of(more_root(a.root), s, finds(more_root(a.root), s)).items()}))
+    for s, p, found in todo:
+        now, at = mismatched(p), p.with_name(MISMATCHED)
+        print(f"{s}: {len(found):,} episodes whose instruction is another task's in all runs, {len(new := set(found) - set(now)):,} of them not left out yet" + ("" if a.write else " (nothing written)"), flush=True)
+        if a.write and new:
+            old = json.loads(at.read_text()) if at.exists() else {}
+            atomic_write_json(at, {**old, **{str(e): found[e] for e in sorted(found)}})
+            assert set(found) <= set(mismatched(p)), s
 
 
 def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
@@ -201,7 +224,7 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 
 def cmd_publish(a):
-    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, NO_REASONING, old_request
+    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, NO_REASONING
     if bad := [f"{s}: {NO_REASONING[s]}" for s in a.sources.split(",") if s in NO_REASONING]:
         raise SystemExit("nothing published. " + "; ".join(bad))
     base, built, others = more_root(a.root), {}, {}
@@ -209,8 +232,8 @@ def cmd_publish(a):
         run = base / "derived" / "reason-v2" / s / "label-off"
         if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in runs_of(s)):
             RM.need_rule(V, base, s)
-            built[s], others[s] = new_rows(base, s), other_verdicts(base, s)
-            tried = built[s][2] + others[s]
+            built[s], others[s] = new_rows(base, s), finds(base, s, runs_of(s))
+            tried = built[s][2]                      # the alarm below is for these labels: old finds are listed, but do not ring it
         elif s not in NEW_ONLY and (run / "replies.jsonl").exists():
             RM.need_rule(V, base, s)
             tried = V.read_jsonl(run / "attempts.jsonl")
@@ -219,14 +242,12 @@ def cmd_publish(a):
             continue
         if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
             raise SystemExit(f"{s}: {why}")
+    if none := [s for s in a.sources.split(",") if not built.get(s, ((),))[0]]:
+        raise SystemExit("nothing published: no labels that count yet for " + ", ".join(f"{s} (it takes {' or '.join(runs_of(s)) or 'none of its runs'})" if s in NEW_ONLY else s for s in none))
     for s in a.sources.split(","):
         dst, new_only = Path(a.root) / "derived" / "reason-v2" / s / "label-off", s in NEW_ONLY
         run = base / "derived" / "reason-v2" / s / "label-off"
-        rows, replies, attempts = built.pop(s, ([], {}, []))
-        if not rows:
-            if new_only and (dst / "reasoning.parquet").exists() and old_request(s, dst / "reasoning.parquet"):
-                print(f"{s}: no labels of a new request yet. The table there is of an old one, and the loader takes none of it", flush=True)
-            continue
+        rows, replies, attempts = built.pop(s)
         q = V.quality(rows, replies, attempts)
         if not new_only:
             atomic_write_json(run / "quality.json", q)
@@ -241,7 +262,7 @@ def cmd_publish(a):
         t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
         gone.update({str(r["episode_index"]): r["instruction"] or "" for r in t.select(["episode_index", "instruction", "instruction_matches_video"]).to_pylist() if r["instruction_matches_video"] is False})
         if new_only:                                     # also what the two looks of any of its runs found (so100_v1), which has no rows. Once found, an episode stays out: one "fits" of a later reply does not bring it back
-            gone.update(V.told_of(base, s, V.lk.mismatched(attempts + others[s], s)))
+            gone.update(V.told_of(base, s, V.lk.mismatched(attempts, s) | others[s]))
             t = t.filter(pa.array([str(e) not in gone for e in t["episode_index"].to_pylist()], pa.bool_()))
         if pick_only(s):                                 # after the flags above: an instruction that does not fit keeps its episode out, whatever the task
             count = collections.Counter()
@@ -301,6 +322,8 @@ def cmd_export(a):
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     tables = sorted(src.glob("*/label-off/reasoning.parquet"))
     old = {p.parents[1].name: why for p in tables if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))}
+    if lost := [s for s in (getattr(a, "sources", "") or "").split(",") if s and (s in old or not (src / s / "label-off" / "reasoning.parquet").exists())]:
+        raise SystemExit("nothing exported: " + "; ".join(f"{s}: {old.get(s, 'no table')}" for s in lost) + ". Publish the new labels first")
     if old and all(p.parents[1].name in old or p.parents[1].name in NO_REASONING for p in tables):
         raise SystemExit("nothing exported: " + "; ".join(f"{s}: {why}" for s, why in old.items()) + ". Publish the new ones first")
     for s, why in old.items():
@@ -346,16 +369,17 @@ def cmd_export(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("plan", "publish", "export"))
+    ap.add_argument("command", choices=("plan", "publish", "finds", "export"))
     ap.add_argument("--root", type=Path, default=None)
-    ap.add_argument("--sources", default="", help="plan, publish: always by name")
+    ap.add_argument("--sources", default="", help="plan, publish, finds: always by name; export: stop unless these are in the copy")
+    ap.add_argument("--write", action="store_true", help="finds: write the lists")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--allow-many", action="store_true", help="publish: also where a source has many episodes with another task's instruction")
     a = ap.parse_args()
     if a.command != "export" and not a.sources:
         ap.error(f"{a.command} needs --sources")
     a.root = Path(a.root or data_root())
-    dict(plan=cmd_plan, publish=cmd_publish, export=cmd_export)[a.command](a)
+    dict(plan=cmd_plan, publish=cmd_publish, finds=cmd_finds, export=cmd_export)[a.command](a)
 
 
 if __name__ == "__main__":

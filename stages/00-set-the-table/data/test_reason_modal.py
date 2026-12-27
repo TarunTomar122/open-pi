@@ -2,6 +2,7 @@
 import ast
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,3 +153,17 @@ def test_a_skipped_source_keeps_its_public_files(tmp_path, monkeypatch):
     gone.clear()
     scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/")
     assert gone == [files[0], files[2]]
+
+
+def test_publish_names_what_it_skipped(app, tmp_path, monkeypatch):
+    """The sources go on to the export, and those that it skipped to `retire`, which would delete their public tables, and into the last line."""
+    scope, ran, _ = app
+    got = []
+    clean = tmp_path / "derived/reason-v2-clean"
+    clean.parent.mkdir(parents=True)
+    Path(f"{clean}-skipped.json").write_text('["so100_v2"]')
+    monkeypatch.setenv("OPI_PRIVATE_PATTERNS_TEXT", "x")
+    scope.update(ROOT=str(tmp_path), REPO="/r", sys=sys, subprocess=SimpleNamespace(run=lambda *a, **k: SimpleNamespace(stdout="in sync", stderr="", returncode=0)), retire=lambda *a, **k: got.append((a, k)) or "done")
+    said = scope["publish_remote"]("so100_v1", True, "v2")
+    assert [x[1] for x in ran] == ["publish", "export"] and all(x[x.index("--sources") + 1] == "so100_v1" for x in ran)
+    assert got[0][1] == dict(skipped=("so100_v2",)) and said == "done; NOT in this copy, as before in the public set: so100_v2"

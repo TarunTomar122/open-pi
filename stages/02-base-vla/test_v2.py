@@ -4092,8 +4092,8 @@ def test_mismatched_everywhere():
     tmp = Path(tempfile.mkdtemp(prefix="opi-mismatch-"))
     env = {"OPI_V2_LABELS": "off", "OPI_V2_FAILURES": "off", **NO_FILTERS, "OPI_V2_REASON_DIR": str(tmp)}
     old = {k: os.environ.get(k) for k in env}
-    asks = F._reason_ends().ASKS
-    was, asks["fractal"] = asks["fractal"], ("test",)            # none of Fractal's own labels count for now
+    asks, left = F._reason_ends().ASKS, F._reason_ends().NO_REASONING
+    was, asks["fractal"], why = asks["fractal"], ("test",), left.pop("fractal", None)            # as if Fractal were switched on, with labels that count
     os.environ.update(env)
     try:
         ep = pq.read_table(DATA / "datasets" / "bridge_jpeg" / "meta" / "episode_table.parquet").to_pylist()
@@ -4172,6 +4172,7 @@ def test_mismatched_everywhere():
         assert mix(1)[2] != name and d["episode"] in np.asarray(mix(0)[0].sets[mix(0)[0].names.index("fractal")].f.ep)
     finally:
         asks["fractal"] = was
+        left.update(dict(fractal=why) if why else {})
         for k, v in old.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         shutil.rmtree(tmp, ignore_errors=True)
