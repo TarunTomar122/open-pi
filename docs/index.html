@@ -308,7 +308,7 @@
     <h1 class="title">Building an open version of π1 all by myself <span class="tsub">(with crowdfunded compute <span class="emo">🙏</span>)</span></h1>
     <dl class="meta">
       <dt>Started</dt><dd>19 December 2026</dd>
-      <dt>Status</dt><dd>pilot run training now: stage 4 finished on 25 December, stage 2b is on <a href="run.html">the run page</a>, and a short fixed rerun of stage 4 is training now; main run starting soon</dd>
+      <dt>Status</dt><dd>pilot run finished on 26 December, with its results on <a href="run.html">the run page</a>; the main run is being prepared: its data is checked and its reasoning labels are being audited</dd>
       <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
       <dt>Data</dt><dd><a href="dataset.html">what is in the v2 dataset</a> · <a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
       <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> · <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></dd>
@@ -604,7 +604,8 @@
   var MAIN = [["dt", "Prepare the data"], ["v2", "Train full π1 on many robots"], ["ev", "Final tests and release"]];
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   var by = {};
-  function frac(k) { var b = by[k]; if (!b) return 0; return b.status === "done" ? 1 : (b.status === "now" ? (b.progress || 0) : 0); }
+  var now = {};
+  function frac(k) { var b = by[k]; if (k === now.block && now.status === "done") return 1; if (!b) return 0; return b.status === "done" ? 1 : (b.status === "now" ? (b.progress || 0) : 0); }
   function line(list, olId, boxId) {
     var ol = document.getElementById(olId), box = document.getElementById(boxId); ol.textContent = "";
     ol.style.setProperty("--n", list.length);
@@ -631,6 +632,7 @@
   function pct(id, v) { var e = document.getElementById("pct-" + id), b = document.getElementById("bar-" + id); if (e) e.textContent = Math.round(v * 100) + "%"; if (b) b.style.width = (v * 100).toFixed(1) + "%"; }
   fetch("progress.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
     (d.plan.lanes || []).forEach(function (ln) { ln.blocks.forEach(function (b) { by[b.k] = b; }); });
+    now = (d.run_page || {}).now || {};
     var items = (d.v2_prep || {}).items || [];
     if (items.length && by.dt) {
       var LBL = { done: "done", now: "now", next: "next", todo: "to do" }, rows = document.getElementById("prep-rows"), left = [];

@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T06:45:00Z",
-  "current": 4,
-  "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
+  "updated": "2026-12-27T07:15:00Z",
+  "current": 6,
+  "next": "The main run comes next. Its data is packed and checked, and its reasoning labels are being audited source by source. Six more datasets were approved on 27 December and are being checked before we pack them. It starts once the training machine is ready.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
