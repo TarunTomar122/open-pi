@@ -602,6 +602,7 @@ def test_reason_passes():
     times; the views above it come down by one factor in both phases, their own source's plain samples take the draws,
     and nothing else moves. With the counts of the full stores, and through build_mix's V2Mix."""
     import v2_frames as F
+    assert F.REASON_PASSES == F.reason_limit() == 16                    # decided on 27 December; 12 is given by hand below
     one, two = fractal_on()
     with one, two:
         rows = dict(bridge=806_211, fractal=151_614, molmoact_household=15_313, molmoact_tabletop=4_942, fmb=99_939,

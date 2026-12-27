@@ -215,8 +215,8 @@ def _reason_ends():
 # 25 Dec, with the second round of labels (stages/00-set-the-table/data/reason_more.py): the community SO-100 sets and
 # YAM joined. WidowX, Franka and Google keep their ratio to each other (35 : 35 : 20), and SO-100/101 and YAM get as much
 # as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
-# draws. Since DROID, YAM, so100_v3 and Fractal left (below) that part is 34% for WidowX, 3% for SO-100/101 and Franka and none for Google and YAM: 3.2% of all draws, 3.9% in the cool-down
-# (train.py's start-up table on the full stores). Most views are at the limit of passes, so $OPI_V2_REASON_PASSES moves it and $OPI_V2_REASON_SHARE hardly does (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+# draws. Since DROID, YAM, so100_v3 and Fractal left (below) that part is 68% for WidowX (its cap), 6% for SO-100/101, 4% for Franka and none for Google and YAM: 6.0% of all draws, 7.4% in the cool-down
+# (train.py's start-up table on the full stores). The community SO-100 sets, FMB and MolmoAct are at the limit of passes, so $OPI_V2_REASON_PASSES moves theirs and $OPI_V2_REASON_SHARE hardly does (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
 # 27 Dec: DROID, Fractal, yam_abc, yam_molmoact and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other, but Fractal's share goes to those other than Bridge; the rest of the
 # Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3, $OPI_V2_FRACTAL_REASONING=1 Fractal (once labels of its count, reason_ends.ASKS),
 # $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone.
@@ -258,7 +258,7 @@ REASON_SUFFIX = "+reason"
 # both phases, and its source's plain samples take the draws, so every source keeps its share (reason_keep). The
 # run is written here and not read from --steps: a short test, a resume and the launch then draw from one mix.
 # $OPI_V2_REASON_PASSES sets another limit; 0 is none (the made-up test stores have a few hundred rows).
-REASON_PASSES = 12.0
+REASON_PASSES = 16.0                 # 12 until 27 Dec: with DROID, Fractal, YAM and so100_v3 out it left reasoning on 3.2% of the draws
 REASON_RUN = dict(steps=750_000, batch=256, cooldown=0.12)
 # The launch guard (V2Mix.drift, train.py): a run does not start when a source gets more than DRIFT_SOURCE times
 # its share of DEFAULT_MIX, or a group more than DRIFT_GROUP times, unless --allow-mix-drift says so.
