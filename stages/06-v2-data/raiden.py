@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
+import hashlib
 import io
 import itertools
 import json
@@ -107,9 +108,13 @@ def joints(path, episode: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 # ---------- the pairs, and what they give away ----------
-def pairs(path: Path = PAIRS) -> list[dict]:
-    with open(path, newline="") as f:
+def pairs(path: Path | None = None) -> list[dict]:
+    with open(path or PAIRS, newline="") as f:
         return [{k: v if k in ("split", "task") or k.endswith("_policy") else int(v) for k, v in r.items()} for r in csv.DictReader(f)]
+
+
+def pairs_sha256() -> str:
+    return hashlib.sha256(Path(PAIRS).read_bytes()).hexdigest()
 
 
 def sides(rows: list[dict]) -> list[dict]:
@@ -242,7 +247,7 @@ def make_plan(source: str, rows: list[dict], tails: dict[int, int] | None = None
             cur = []
     report["hours"] = round(sum(u["length"] for u in units) / FPS / 3600, 2)
     return dict(format=pack_v2.FORMAT, source=source, repo=src.repo, revision=src.revision, max_episodes=None, pilot=pilot, whole=whole and not pilot,
-                episodes=len(units), report=report, shards=shards)
+                episodes=len(units), report=report, shards=shards, **(dict(pairs_sha256=pairs_sha256()) if source == PAIRED else {}))
 
 
 def write_plan(store: Path, plan: dict) -> dict:
@@ -255,9 +260,14 @@ def write_plan(store: Path, plan: dict) -> dict:
 
 
 def read_plan(store: Path) -> dict:
+    """The store's plan. RuntimeError when raiden_pairs.csv is another file than the one it was made from: what is packed holds the old pairs."""
     if not (store / "meta" / "plan.json").exists():
         raise SystemExit(f"{store} has no plan yet")
-    return json.loads((store / "meta" / "plan.json").read_text())
+    plan = json.loads((store / "meta" / "plan.json").read_text())
+    if plan["source"] == PAIRED and plan.get("pairs_sha256") != (now := pairs_sha256()):
+        raise RuntimeError(f"{store}: its plan was made from another list of pairs (sha256 {str(plan.get('pairs_sha256'))[:12]}) than {Path(PAIRS).name} is now "
+                           f"({now[:12]}). Remove the store and plan it again, or put the old list back")
+    return plan
 
 
 # ---------- packing ----------
@@ -433,6 +443,7 @@ def tails_of(rows: list[dict], table: list[dict], path) -> dict[int, int]:
 
 
 def main():
+    global PAIRS
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("job", choices=["pairs", "plan", "pack", "finish", "sheet", "all"])
     ap.add_argument("--source", choices=[TELEOP, PAIRED])
@@ -443,14 +454,15 @@ def main():
     ap.add_argument("--part", action="store_true", help="for tests: files that hold a part of the source")
     ap.add_argument("--workers", type=int, default=2)
     a = ap.parse_args()
+    PAIRS = a.pairs                                   # what the plan is made from, and checked against
     if a.job == "pairs":
-        print(json.dumps(check_shortcuts(sides(pairs(a.pairs))), indent=1))
+        print(json.dumps(check_shortcuts(sides(pairs())), indent=1))
         return
     if a.root is None or a.source is None or (a.raw is None and a.job in ("plan", "pack", "all")):
         ap.error("--source, --root and, for plan and pack, --raw are needed")
     store = outside_repo(a.root, "--root") / a.source
     if a.job in ("plan", "all"):
-        rows, table = read_episodes(sorted((a.raw / "meta" / "episodes").rglob("*.parquet")), a.source), pairs(a.pairs) if a.source == PAIRED else []
+        rows, table = read_episodes(sorted((a.raw / "meta" / "episodes").rglob("*.parquet")), a.source), pairs() if a.source == PAIRED else []
         if a.pilot:
             rows, table = pilot_part(a.source, rows, table)
         print(json.dumps(write_plan(store, make_plan(a.source, rows, tails_of(rows, table, lambda f: a.raw / f), table, a.pilot,

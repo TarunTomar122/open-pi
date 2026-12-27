@@ -368,15 +368,19 @@ def reference_times(seconds: dict, task: dict, success: dict, min_eps: int = T_R
     return {e: max(med.get(task.get(e, ""), base), 0.2) for e in seconds}
 
 
+class UnevenMatch(RuntimeError):
+    """A store or view says its wins and failures are matched one for one, and they are not."""
+
+
 def check_even(name: str, cells, lost, say=str):
-    """RuntimeError unless every cell holds as many failures as wins. cells: a label per episode or row, lost: whether it is a failure."""
+    """UnevenMatch unless every cell holds as many failures as wins. cells: a label per episode or row, lost: whether it is a failure."""
     cells, code = np.unique(np.asarray(cells), return_inverse=True)
     n = np.stack([np.bincount(code[np.asarray(lost, bool) == x], minlength=len(cells)) for x in (False, True)], 1)
     bad = np.flatnonzero(n[:, 0] != n[:, 1])
     if len(bad):
-        raise RuntimeError(f"{name}: wins and failures are matched one for one, and {len(bad)} of {len(cells)} cells do not hold as many of each ("
-                           + "; ".join(f"{say(cells[k])}: {n[k, 0]:,} wins, {n[k, 1]:,} failures" for k in bad[:3]) + "). What was matched would tell "
-                           "the outcome. Match them again without what is gone")
+        raise UnevenMatch(f"{name}: wins and failures are matched one for one, and {len(bad)} of {len(cells)} cells do not hold as many of each ("
+                          + "; ".join(f"{say(cells[k])}: {n[k, 0]:,} wins, {n[k, 1]:,} failures" for k in bad[:3]) + "). What was matched would tell "
+                          "the outcome. Match them again without what is gone")
 
 
 def read_wrist(folder: Path, shard: int):
@@ -948,7 +952,8 @@ class V2Frames:
         self.match_group = col("match_group") if "match_group" in et.column_names else {}
         self.pair = col("pair") if "pair" in et.column_names else {}
         # What a store's wins and failures were matched on, one for one, beside the task (raiden_paired: the length). One episode less, from a
-        # filter list say, and the length begins to tell the outcome again, so that is an error and not a warning.
+        # filter list say, and the length begins to tell the outcome again, so that is an error and not a warning (build_mix: unless the mix does not
+        # ask for the store).
         self.matched: tuple = ()
         if "length_bin" in et.column_names:
             self.matched = ("length",)
@@ -3533,11 +3538,14 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             continue
         if src.role == VIDEO_ONLY and not video_on:   # it would train nothing in a run without video targets
             continue
+        # a store that is not whole, or whose matched outcomes are uneven, is never left out of a run that asks for it (itself or a view of it, in
+        # the mix or in $OPI_V2_SOURCES), and is no bar to one that does not
+        asked = only is not None or name in seen_by or any(v > 0 and n.removesuffix(REASON_SUFFIX) == name for n, v in table.items())
         if name in MANIFEST_LAST and (root / name).is_dir():
             try:
                 store_manifest.check(root / name)
-            except RuntimeError as e:                 # never left out of a run that asks for it, and no bar to one that does not
-                if (name in only) if only is not None else table.get(name, 0) > 0:
+            except RuntimeError as e:
+                if asked:
                     raise
                 print(f"v2 robot mix ({split}): WARNING {name}, which this mix does not name, is left out: {e}", flush=True)
                 continue
@@ -3548,6 +3556,11 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                               mismatched=_reason_ends().mismatched(lab) if known and lab.exists() else None)
             except EmptySplit as e:                   # drift() refuses it in the training mix
                 print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
+                continue
+            except UnevenMatch as e:
+                if asked:
+                    raise
+                print(f"v2 robot mix ({split}): WARNING {name}, which this mix does not name, is left out: {e}", flush=True)
                 continue
             text = require_text_rows(fr, getattr(args, "smoke", False)) if getattr(args, "vit_head_text", False) else None
             sources[name] = V2Source(fr, augment=augment if split == "train" else None, latents=latents, fast=fast,

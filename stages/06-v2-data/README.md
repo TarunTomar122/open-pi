@@ -58,7 +58,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
 | `droid_text_check.py` | Whether the instruction alone tells DROID's failures from its wins (D2 below); exits with 1 above an AUROC of 0.6 |
-| `shortcut_probe.py` | Whether the value prefix without its pictures (text, length, past frames, wrist view, real steps) tells a failure from a win or a wrong-instruction negative from a true draw, on training's own draws; and whether the place in the episode or the episode's length, alone or beside the task, tells a failure from a win; exits with 1 above an AUROC of 0.6 (0.55 for the place and the length alone, 0.05 for what they add to the task) (V2.md, section 5b) |
+| `shortcut_probe.py` | Whether the value prefix without its pictures (text, length, past frames, wrist view, real steps) tells a failure from a win or a wrong-instruction negative from a true draw, on training's own draws; and whether the place in the episode or the episode's length, alone or beside the task, tells a failure from a win; exits with 1 above an AUROC of 0.6 (0.55 for the place and the length alone, 0.05 for what they add to the task; the length is judged only where outcomes are matched by it, and told elsewhere) (V2.md, section 5b) |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters, the symmetric action scale and the relative SO-100 targets are on by default, the rest off (below) |
@@ -273,16 +273,22 @@ Two stores from one lab with two YAM arms at 30 fps, both private (`raiden.py`).
 - **Numbers.** `observation.state` and `action` are 20 end-effector numbers in this source and are never read. The 14 joints are `joint_state` and `joint_action`. Grippers are clipped to 0 ... 1.
 - **Tail.** The last 1 to 3 s of every rollout repeat one row of joints exactly while the pictures show the arms driving home. The episode ends where the joints freeze. Demonstrations have no such tail and are packed whole.
 - **Wrists.** The wrist pictures are upright in the source. Nothing is rotated.
-- **Pairs.** Failures run longer than wins. In the first list of 208 pairs the length alone told the outcome (AUROC 0.61). `raiden_pairs.csv` is a new choice of 135 pairs from 128 starts (121 in the training split, 14 in the validation split). Within each split, each task has as many wins as failures in every length bin, and as many of each policy. In the training split the episode's length now gives 0.51, and the policy, the task and the start give 0.50. Over the rows, policy and task together still give about 0.6, because wins and failures of one policy and task differ a little in length.
-- **A lost rollout.** The loader counts the length bins and stops when one is uneven. So a filter list may not remove a single rollout, and a rollout that cannot be packed means choosing the pairs again. `finish` accepts no losses.
+- **Pairs.** Failures run longer than wins. In the first list of 208 pairs the length alone told the outcome (AUROC 0.61). `raiden_pairs.csv` is a new choice of 135 pairs from 128 starts (121 in the training split, 14 in the validation split). Within each split, each task has as many wins as failures in every length bin, and as many of each policy. In the training split the episode's length now gives 0.51, and the policy, the task and the start give 0.50. Policy and task together give about 0.6 over the rows they are counted on, which is no leak: outcomes swapped at random within the pairs give about 0.7 there, and fitted on the training split they give 0.52 on the validation split.
+- **A lost rollout.** The loader counts the length bins. When one is uneven, a run whose mix or `OPI_V2_SOURCES` names `raiden_paired` stops, and any other run leaves the store out with a warning. So a filter list may not remove a single rollout, and a rollout that cannot be packed means choosing the pairs again. `finish` accepts no losses.
+- **Other pairs.** The plan keeps the sha256 of the `raiden_pairs.csv` it was made from. When the file changes, every step on that store stops: remove the store and plan it again, or put the old list back.
 - **Personal fields.** The source's tables name stations, runs, checkpoints and dates and hold notes. Only the columns in `EPISODE_COLUMNS` and `ROLLOUT_COLUMNS` are read, and `finish` refuses a store with a column that is not in `STORE_COLUMNS`.
 
 ```
 modal run stages/06-v2-data/raiden_modal.py::pilot --source raiden_teleop --out <folder>     # two data files; sheets and stats.json
 modal run stages/06-v2-data/raiden_modal.py::pilot --source raiden_paired --out <folder>
+mkdir -p <folder>/stores                                                                     # outside every git repository, like --out
+modal volume get opi-data open-pi-data/derived/raiden/pilot/stage/datasets/v2/raiden_paired <folder>/stores/
+uv run stages/06-v2-data/filter_v2.py --data <folder>/stores --out <folder>/lists --sources raiden_paired
 modal run --detach stages/06-v2-data/raiden_modal.py::pack --source raiden_teleop            # refused before its pilot is finished
 modal run --detach stages/06-v2-data/raiden_modal.py::pack --source raiden_paired            # refused before raiden_teleop is finished
 ```
+
+**Run `filter_v2.py` on the `raiden_paired` pilot before the full pack** (the three lines after the pilots). `raiden_paired.csv` must say `keep` = `yes` on all 8 rows. A `no` (`blank_frames`, `frozen_video` or `short`) shows a rule that takes real rollouts away, and one lost rollout is enough to make the full store useless: look at the pictures and settle it first. The pilot holds only 4 of the 135 pairs, so run the filter again on the full store right after its `finish`, before it goes into `IN_VOLUME`.
 
 At most two containers download at once. Never start two runs, and none beside another packer that downloads from the Hub. `--out` must be outside every git repository.
 

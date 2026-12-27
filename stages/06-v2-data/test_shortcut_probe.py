@@ -24,6 +24,7 @@
   position   failures drawn late in their episodes, wins early: the position columns are flagged and nothing else; a place that goes
              with the outcome one way in one task and the other way in another is seen beside the task only
   length     the same for the episode's length: longer failures, and failures longer in one task and shorter in another
+  natural_length   failures twice as long where nothing is matched by length: told with a "~" and not flagged; a note where too few pairs are scored
   priors     tasks that fail 40% and 60% of the time, each with episodes of its own length, and places that say nothing: no flag, although
              the task and the place together reach 0.60
   matched    wins and failures matched one for one by task and place: held-out folds miss a leak of 0.59, the validation split does not,
@@ -132,8 +133,8 @@ def test_planted():
     got, bad = run(wrist=lambda ok, k: ok or k % 10 == 1)
     assert got[wins]["wrist"] > 0.8 and only(bad, wins, "wrist", "vlen"), (got, bad)
     got, bad = run(rows=lambda ok, k: 14 if ok else 60)
-    assert got[wins]["past frames"] > 0.7 and only(bad, wins, "past frames", "vlen", "valid steps", "episode length", "task + length", "task + both"), (got, bad)
-    assert got[wins]["episode length"] == 1.0 and any("task + length" in x for x in bad), (got, bad)
+    assert got[wins]["past frames"] > 0.7 and only(bad, wins, "past frames", "vlen", "valid steps"), (got, bad)
+    assert got[wins]["episode length"] == 1.0 and got[wins]["task + length"] > 0.3, "told, and not judged: SOAR is not matched by length"
     # the wrong instructions as before 26 December
     new = F.V2Frames.other_instruction
 
@@ -179,6 +180,30 @@ def test_position():
     assert not P.off("task + length", P.Unsure(0.3)) and P.shown("task + length", 0.06) == "+0.060"
     row = dict(question="win or failure", where="x", n=9, y=0.5, auroc={"text": 0.5, "task + length": P.Unsure(0.09), "task + both": P.Unsure(0.01)})
     assert "+0.090 ?" in P.line(row) and "+0.010 |" in P.line(row) and "!" not in P.line(row)
+    assert [n[0] for n in P.notes([row])] == ["?"]
+
+
+def test_natural_length():
+    """ArmnetBench's numbers of episodes, made up: 515 wins and 1,532 failures that run twice as long. Told with a "~", no flag; matched by length they would be
+    flagged. And the note about too few pairs: with 14 validation pairs, not with 2,047 episodes."""
+    import shortcut_probe as P
+    g = np.random.default_rng(3)
+    n, rows = 515 + 1532, 20
+    lost = np.arange(n) >= 515
+    ep, task = np.repeat(np.arange(n), rows), g.integers(4, size=n)
+    x = np.c_[g.random(len(ep)), (g.normal(30, 4, n) * (1 + lost))[ep]]
+    noise = {}
+    got = P.by_place(lost[ep], x, np.array(TASKS, object)[task[ep]], np.array([f"e{e}" for e in ep], object), noise=noise)
+    row = dict(question="win or failure", where="armnetbench_paired", n=len(ep), y=0.75, noise=noise, scored=(2047, "pairs or episodes"))
+    judged = dict(row, auroc=dict(text=0.5, **got))
+    told_ = dict(row, auroc=dict(text=0.5, **{k: P.NotJudged(v) if k in P.LENGTHS else v for k, v in got.items()}))
+    assert len(P.flagged([judged])) == 3 and P.notes([judged]) == [] and got["episode length"] > 0.8 and got["task + length"] > 0.2, (got, noise)
+    assert P.flagged([told_]) == [] and P.line(told_).count(" ~ |") == 3 and "armnetbench_paired" in P.notes([told_])[0] and len(P.notes([told_])) == 1
+    few = dict(judged, where="m", noise={"task + position": 0.01, "task + length": 0.07, "task + both": 0.06}, scored=(14, "validation pairs"))
+    note = [n for n in P.notes([few]) if n.startswith("TOO FEW")]
+    assert len(note) == 1 and "14 validation pairs" in note[0] and "0.14 for task + length" in note[0], note
+    assert P.notes([dict(few, noise={"task + length": 0.001})]) and not P.notes([dict(few, noise={"task + length": 0.001}, scored=(50, "validation pairs"))])
+    print({k: round(float(v), 3) for k, v in told_["auroc"].items()})
 
 
 def test_length():
@@ -273,7 +298,7 @@ def test_two_arm_wrists():
 
 
 if __name__ == "__main__":
-    for f in (test_clean, test_demo_rate, test_planted, test_position, test_length, test_priors, test_matched, test_two_arm_wrists):
+    for f in (test_clean, test_demo_rate, test_planted, test_position, test_natural_length, test_length, test_priors, test_matched, test_two_arm_wrists):
         t = time.time()
         f()
         print(f"PASS  {f.__name__}  ({time.time() - t:.1f} s)", flush=True)

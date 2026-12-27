@@ -80,7 +80,7 @@ def fetch(job: str, source: str, pilot: bool, k: int = 0) -> dict:
         return Path(root) / name
     try:
         if job == "plan":
-            if (store / "meta" / "plan.json").exists():
+            if (store / "meta" / "plan.json").exists():          # todo reads it, and stops when raiden_pairs.csv is not the list it was made from
                 return dict(source=source, planned=True, todo=R.todo(store))
             tables = [e.path for e in HfApi().list_repo_tree(src.repo, path_in_repo="meta/episodes", recursive=True, repo_type="dataset",
                                                              revision=src.revision) if hasattr(e, "size") and e.path.endswith(".parquet")]

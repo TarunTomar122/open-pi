@@ -31,7 +31,10 @@ and per question the area under the ROC curve (AUROC; 0.5: nothing to learn) of 
             finished scene from a first look, so an outcome that goes with them is one V can read off without judging anything. From the tables
             alone, over PLACES draws: with a few thousand it does not show
               position         alone, as the numbers above
-              episode length   ranked within each task, so tasks of other lengths and other shares of failures do not count, and nothing is fitted
+              episode length   ranked within each task, so tasks of other lengths and other shares of failures do not count, and nothing is fitted.
+                               This and the two columns below with the length in them are judged only where wins and failures are matched by length
+                               (raiden_paired). Elsewhere a failure that runs to a time limit is longer than a win by nature (ArmnetBench: about
+                               twice), and the value's target counts the time to go anyway: the numbers are given with a "~"
               task + ...       what they ADD to the task: the AUROC of boosted trees on the task and the number, less that of the task alone. The
                                task's own share is the text's business; were it counted here, tasks that fail 40% and 60% of the time would give
                                0.60 with positions that say nothing. With few episodes the length numbers them one by one, and task + both
@@ -42,10 +45,11 @@ too much of the others hold too little of, so held-out folds push a clean set fa
 split and scored on the validation split, which is matched by itself. The loader counts the matched cells and stops when they are not even.
 
 An AUROC above LIMIT is flagged, a position or a length above POSITION_LIMIT, an addition above ADDS, and the exit code is 1; so is a text below 1 -
-LIMIT (then the folds split what belongs together, and the score says nothing) and a paired domain with one outcome only. A length or an addition
-counts only when it holds with the pairs or episodes drawn anew (the lowest 2.5% of REDRAWS), as a validation split may have few of them; one over its
-limit that does not hold has a "?" in the table. A fold's score is of draws the fit has not seen, so chance gives about 0.5; with few episodes it
-strays by 0.02 or so. vlen adds the text's tokens, the past frames and the wrist view up, so for negatives it can sit a little above 0.5 where each
+LIMIT (then the folds split what belongs together, and the score says nothing) and a paired domain with one outcome only. A length (where it is
+judged) or an addition counts only when it holds with the pairs or episodes drawn anew (the lowest 2.5% of REDRAWS), as a validation split may have
+few of them; one over its limit that does not hold has a "?" in the table. Where under FEW are scored, or so few that the error alone passes ADDS, a
+note under the table says so: no flag there is no proof. A fold's score is of draws the fit has not seen, so chance gives about 0.5; with few episodes
+it strays by 0.02 or so. vlen adds the text's tokens, the past frames and the wrist view up, so for negatives it can sit a little above 0.5 where each
 part is at 0.5: a text of a set with a wrist view on a frame of one without is a mismatch V is meant to find. Run it after any change to the mix, the
 stores, their texts or the prompt:
 
@@ -67,9 +71,11 @@ sys.path[:0] = [str(HERE.parent / "02-base-vla"), str(HERE)]
 LIMIT = 0.60
 POSITION_LIMIT, PLACES = 0.55, 100_000
 ADDS, REDRAWS = 0.05, 200
+FEW = 50                                          # pairs or episodes: under it nothing is said to be judged, however well the redraws agree
 NUMBERS = ("vlen", "past frames", "wrist", "valid steps")
 ADDITIONS = {"task + position": (0,), "task + length": (1,), "task + both": (0, 1)}        # the columns of places()'s numbers beside the task
 POSITIONS = ("position", "episode length", *ADDITIONS)
+LENGTHS = ("episode length", "task + length", "task + both")
 FLAGS = ["--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--v2-data", "v2_frames:source", "--wrist", "1"]
 
 
@@ -203,9 +209,9 @@ def ranked(y, x, job):
     return got
 
 
-def by_place(fail, number, job, group, val=None) -> dict:
+def by_place(fail, number, job, group, val=None, noise: dict | None = None) -> dict:
     """{POSITIONS: AUROC, or for ADDITIONS what is added to the task's}, 0 where redrawing the groups does not bear it out. val: the same four of the
-    validation split, to score the trees on (sources whose outcomes are matched)."""
+    validation split, to score the trees on (sources whose outcomes are matched). noise is given {addition: its standard deviation over the redraws}."""
     from sklearn.ensemble import HistGradientBoostingClassifier
     from sklearn.model_selection import StratifiedGroupKFold
     from sklearn.tree import DecisionTreeClassifier
@@ -242,6 +248,8 @@ def by_place(fail, number, job, group, val=None) -> dict:
         again = [redrawn(lambda w: m(w) - t(w), s[4]) for m, t, s in zip(more, alone, splits)]
         out[name] = float(np.mean(adds))
         sure[name] = float(np.quantile(np.mean(again, 0), 0.025)) > 0
+        if noise is not None:
+            noise[name] = float(np.std(np.mean(again, 0)))
     return out | {k: Unsure(out[k]) for k, ok in sure.items() if not ok}
 
 
@@ -249,9 +257,13 @@ class Unsure(float):
     """A number that does not hold when the groups are drawn anew: shown, never flagged."""
 
 
-def matched(mix) -> set[str]:
-    """The domains whose wins and failures are matched one for one."""
-    return {s.f.domain for s in mix.sets if getattr(s.f, "matched", ())}
+class NotJudged(float):
+    """A length's number in a domain that is not matched by length: shown, never flagged."""
+
+
+def matched(mix, by: str = "") -> set[str]:
+    """The domains whose wins and failures are matched one for one; by: on this ("place", "length")."""
+    return {s.f.domain for s in mix.sets if (m := getattr(s.f, "matched", ())) and (not by or by in m)}
 
 
 def rated(s) -> bool:
@@ -276,7 +288,7 @@ def probe(mix, prompter, settings, draws: int = 8000, wrong: float = 0.5, seed: 
     other = {d: [k for k, s in enumerate(val.sets) if getattr(s.f, "domain", "") == d] if val is not None else [] for d in matched(mix) & set(paired)}
     if gone := sorted(d for d, sets in other.items() if not sets):
         raise ValueError(f"{', '.join(gone)}: wins and failures are matched, so the place and the length are scored on the validation split, and none was given")
-    out = []
+    out, by_length = [], matched(mix, "length")
 
     def add(question, where, rows, y, group, sets=()):
         y = [bool(v) for v in y]
@@ -284,7 +296,10 @@ def probe(mix, prompter, settings, draws: int = 8000, wrong: float = 0.5, seed: 
         out.append(dict(question=question, where=where, n=len(rows), y=float(np.mean(y)) if y else float("nan"),
                         auroc=None if few else judge(rows, y, group)))
         if sets and not few:
-            out[-1]["auroc"].update(by_place(*places(mix, sets, PLACES, seed), val=places(val, other[where], PLACES, seed) if other.get(where) else None))
+            a, b, noise = places(mix, sets, PLACES, seed), places(val, other[where], PLACES, seed) if other.get(where) else None, {}
+            got = by_place(*a, val=b, noise=noise)
+            out[-1]["auroc"].update({k: NotJudged(v) if k in LENGTHS and where not in by_length else v for k, v in got.items()})
+            out[-1].update(noise=noise, scored=(len(set((b or a)[3])), "validation pairs" if b else "pairs or episodes, on held-out folds"))
         print(line(out[-1]), flush=True)
     for d, sets in paired.items():
         rows = draw(mix, prompter, settings, sets, draws, 0.0, seed)
@@ -296,11 +311,28 @@ def probe(mix, prompter, settings, draws: int = 8000, wrong: float = 0.5, seed: 
 
 
 def off(name: str, v: float) -> bool:
-    return over(name, v) and not isinstance(v, Unsure)
+    return over(name, v) and not isinstance(v, (Unsure, NotJudged))
 
 
 def over(name: str, v: float) -> bool:
     return not v <= (ADDS if name in ADDITIONS else POSITION_LIMIT) if name in POSITIONS else not 1 - LIMIT <= v <= LIMIT
+
+
+def notes(rows: list[dict]) -> list[str]:
+    """What the table's marks mean, and where it can say little."""
+    out, cells = [], [v for r in rows for v in (r["auroc"] or {}).values()]
+    if any(isinstance(v, NotJudged) for v in cells):
+        where = ", ".join(r["where"] for r in rows if any(isinstance(v, NotJudged) for v in (r["auroc"] or {}).values()))
+        out.append(f"~ not judged: wins and failures are not matched by length in {where}, so failures may be longer or shorter by nature")
+    if any(isinstance(v, Unsure) and over(k, v) for r in rows for k, v in (r["auroc"] or {}).items()):
+        out.append("? over its limit, and not flagged because it does not hold when the pairs or episodes are drawn anew")
+    for r in rows:
+        error = {k: 2 * v for k, v in (r.get("noise") or {}).items() if not isinstance(r["auroc"][k], NotJudged)}
+        if error and (r["scored"][0] < FEW or max(error.values()) > ADDS):
+            out.append(f"TOO FEW to judge what is added to the task in {r['where']}: scored on {r['scored'][0]:,} {r['scored'][1]}, with an error (2 standard deviations, "
+                       "from drawing them anew) of " + ", ".join(f"{v:.2f} for {k}" for k, v in error.items()) + f", against a limit of {ADDS:.2f}. No flag "
+                       "there is no proof")
+    return out
 
 
 def shown(name: str, v: float) -> str:
@@ -308,7 +340,8 @@ def shown(name: str, v: float) -> str:
 
 
 def line(r: dict) -> str:
-    cell = lambda k, v: "" if v is None else f"**{shown(k, v)}** !" if off(k, v) else shown(k, v) + " ?" * over(k, v)
+    cell = lambda k, v: ("" if v is None else f"**{shown(k, v)}** !" if off(k, v) else f"{shown(k, v)} ~" if isinstance(v, NotJudged)
+                         else shown(k, v) + " ?" * over(k, v))
     names = ("text", *NUMBERS, *POSITIONS)
     share = "failures" if r["question"].startswith("win") else "negatives"
     cells = ["too few of one kind"] + [""] * (len(names) - 1) if r["auroc"] is None else [cell(k, r["auroc"].get(k)) for k in names]
@@ -343,7 +376,7 @@ def main():
     mix = F.build_mix("train", t, weights=F.DEFAULT_MIX)
     val = F.build_mix("val", t, weights=F.DEFAULT_MIX) if matched(mix) else None
     rows = probe(mix, make_prompter(t.lm), T.v2_settings(t), a.draws, seed=a.seed, val=val)
-    text, bad = table(rows), flagged(rows)
+    text, bad = "\n".join([table(rows), "", *(f"- {n}" for n in notes(rows))]).rstrip(), flagged(rows)
     end = f"{len(bad)} flagged (limit {LIMIT:.2f}, position and length {POSITION_LIMIT:.2f}, added to the task {ADDS:+.2f})" + "".join(f"\n- {x}" for x in bad)
     print(f"\n{text}\n\n{end}", flush=True)
     if a.out:

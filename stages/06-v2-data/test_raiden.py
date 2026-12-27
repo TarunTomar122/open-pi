@@ -22,7 +22,9 @@
   numbers     joints in degrees and grippers 0 ... 100 from joint_state and joint_action; the 20 end-effector numbers are poison and never read
   wrists      a mark at the top left of each camera's picture is at the top left in the store
   pairs       raiden_pairs.csv: every AUROC near 0.5, even length bins, no start in both splits; the first list and a changed one are refused
-  probe       shortcut_probe.py: nothing on an even store with its place and length columns; longer failures are flagged; an uneven bin is an error
+  probe       shortcut_probe.py: nothing on an even store with its place and length columns; longer failures are flagged in a store matched by length, and
+              only told in one that is not; a note where the validation pairs are too few
+  uneven      a rollout lost to a filter list: an error when the mix, $OPI_V2_SOURCES or a view asks for the store, else a warning
   insulation  demonstrations give no value data, rollouts nothing else: no gradient outside the value expert
   manifest    written last; a store without it, or a copy that stopped partway, is refused, and left out with a warning when the mix does not name it
   unchanged   existing stores, mixes, hashes and draws are those of the commit before (BEFORE; skipped without git history), and Raiden stores beside
@@ -32,7 +34,8 @@
   backup      hf_backup.py sync refuses both stores, in a public and in a private repository
   decoy       the packer in processes of its own with a decoy OPI_DATA: nothing in it is opened, listed or written
   outside     no store and no sheet inside a git repository or worktree
-  pilot       two data files, a few episodes of each, no claim about lengths
+  pilot       two data files, a few episodes of each, no claim about lengths; filter_v2.py runs on it
+  stale       a list of pairs that changed after the plan was made stops every step
   modal       raiden_modal.py with a stand-in for modal: no GPU, one downloader, at most two of it, the volume read anew by every function, the pilots end to end;
               and finish in a process that has nothing but the files the image ships
 """
@@ -41,6 +44,7 @@ from __future__ import annotations
 import ast
 import collections
 import csv
+import hashlib
 import io
 import json
 import os
@@ -50,7 +54,8 @@ import sys
 import tempfile
 import types
 from contextlib import redirect_stdout
-from functools import lru_cache
+from dataclasses import replace
+from functools import lru_cache, wraps
 from pathlib import Path
 from unittest import mock
 
@@ -204,6 +209,15 @@ def packed():
         assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-3000:]
         said += p.stdout + p.stderr
     return root, said, (log.read_text() if log.exists() else "", before, tree(decoy))
+
+
+def made_up_pairs(f):
+    """The test with the made-up list of pairs as the list, as the packer had it."""
+    @wraps(f)
+    def g():
+        with mock.patch.object(R, "PAIRS", raw() / "pairs.csv"):
+            f()
+    return g
 
 
 def fresh() -> Path:
@@ -367,8 +381,10 @@ def test_pairs():
     assert "in two pairs" in stops(plan, meta, [*table, table[0]])
 
 
-def paired_store(root: Path, longer: float = 1.0, bins: bool = True, tasks=9, pairs=(16, 6)) -> Path:
-    """raiden_teleop and raiden_paired under root, made up. In a task and split the failures have the wins' lengths, dealt anew, times `longer`."""
+def paired_store(root: Path, longer: float = 1.0, bins: bool | None = True, tasks=9, pairs=(16, 6), least=24) -> Path:
+    """raiden_teleop and raiden_paired under root, made up. In a task and split the failures have the wins' lengths, dealt anew, times `longer`.
+    least: rows of the shortest win (at 24, twice the length also shows in how many past frames a draw has: a leak of the prefix, flagged as such).
+    bins: length bins; False: none, a store that is not matched; None: all in one bin."""
     import stats_v2
     pic, g = [jpeg(100, 20, 1, size=8)], np.random.default_rng(5)
     one = lambda n, k, **kw: T.yam_episode(*T.walk(n, k), frames=pic * n, fps=30.0, step=6, robot="yam_bimanual", **kw)
@@ -376,19 +392,19 @@ def paired_store(root: Path, longer: float = 1.0, bins: bool = True, tasks=9, pa
     eps, more = [], collections.defaultdict(list)
     for t in range(tasks):
         for split, m in zip(("train", "val"), pairs):
-            long = g.integers(24, 60, m)
+            long = g.integers(least, least + 36, m)
             for i in range(m):
                 p = len(eps) // 2
                 for ok, n in ((True, int(long[i])), (False, int(round(longer * long[i - 1])))):
                     eps.append(one(n, len(eps), text=f"Task number {t}.", split=split, success=ok))
-                    b = int(np.searchsorted([33, 42, 51], n))
-                    for k, v in dict(match_group=f"{PAIRED}/{p}", pair=p, pair_by="start", policy=POLICIES[0], length_bin=b).items():
+                    b = int(np.searchsorted([least + 9, least + 18, least + 27], n))
+                    for k, v in dict(match_group=f"{PAIRED}/{p}", pair=p, pair_by="start", policy=POLICIES[0], length_bin=0 if bins is None else b).items():
                         more[k].append(v)
     make_store(root, PAIRED, eps, stats=False)
     d = root / PAIRED
     t = pq.read_table(d / "meta" / "episodes.parquet")
     for k, v in more.items():
-        if k != "length_bin" or bins:
+        if k != "length_bin" or bins is not False:
             t = t.append_column(k, pa.array(v))
     pq.write_table(t, d / "meta" / "episodes.parquet")
     info = json.loads((d / "meta" / "info.json").read_text())
@@ -410,42 +426,96 @@ def build(root, split="train", weights=None, args=None):
 
 
 def test_probe():
+    """main() on four stores, with its exit code: even; failures twice as long in a store that does not say it is matched by length, as ArmnetBench's are;
+    longer failures in one that says so with bins too coarse to see it; and an even one with few validation pairs."""
     import shortcut_probe as P
-    import train as TR
     import v2_frames as F
-    from batches import make_prompter
-    settings = TR.v2_settings(TR.parse_args(["--stage", "2b", "--recipe", "v2", "--wrist", "1"]))
-    args = types.SimpleNamespace(data_root=None, wrist=1)
-    kept, said = (F.ShardStore.image, SM.TARS), {}
-    where = f"win or failure, {PAIRED}: "
+    args, said = types.SimpleNamespace(data_root=None, wrist=1), {}
+    kept = F.ShardStore.image, SM.TARS, F.WP.ready, F.WP.split_stitched
+    lengths = {"episode length", "task + length", "task + both"}
     try:
         P.no_pictures()
-        for name, kw in (("even", {}), ("longer failures", dict(longer=1.5, bins=False))):
+        for name, code, kw in (("even", 0, {}), ("natural", 0, dict(longer=2.0, bins=False, least=110)), ("coarse bins", 1, dict(longer=1.5, bins=None, least=110)), ("few", 0, dict(pairs=(16, 1)))):
             root = T.quiet(paired_store, Path(tempfile.mkdtemp(prefix="opi-raiden-probe-")), **kw)
-            train, val = build(root, args=args)[0], build(root, "val", args=args)[0]
-            assert P.matched(train) == ({PAIRED} if name == "even" else set())
-            with redirect_stdout(io.StringIO()):
-                rows = P.probe(train, make_prompter("qwen3"), settings, draws=4000, val=val)
-            row = next(r for r in rows if r["question"].startswith("win"))
-            assert {r["where"] for r in rows if r["question"].startswith("win")} == {PAIRED} and set(P.POSITIONS) <= set(row["auroc"])
-            said[name] = {k: round(float(v), 3) for k, v in row["auroc"].items()}
-            bad = {x.removeprefix(where).rsplit(" ", 1)[0] for x in P.flagged(rows) if x.startswith("win")}
-            if name == "even":
-                assert not P.flagged(rows) and row["auroc"]["episode length"] < 0.55 and row["auroc"]["position"] < 0.55, (P.flagged(rows), said)
+            mixes = {split: build(root, split, args=args)[0] for split in ("train", "val")}
+            assert P.matched(mixes["train"]) == P.matched(mixes["train"], "length") == (set() if name == "natural" else {PAIRED}) and not P.matched(mixes["train"], "place")
+            rows, probe = [], P.probe
+            with (mock.patch.object(F, "build_mix", lambda split, *a, **k: mixes[split]), redirect_stdout(io.StringIO()),
+                  mock.patch.object(P, "probe", lambda *a, **k: rows.extend(probe(*a, **k)) or rows),
+                  mock.patch.object(sys, "argv", ["shortcut_probe.py", "--draws", "4000", "--out", str(root / "probe.md"), "--", "--lm", "qwen3"])):
+                try:
+                    P.main()
+                except SystemExit as e:
+                    got = e.code
+            text, won = (root / "probe.md").read_text(), [r for r in rows if r["question"].startswith("win")]
+            assert got == code and [r["where"] for r in won] == [PAIRED] and set(P.POSITIONS) <= set(won[0]["auroc"]), (name, got, text)
+            said[name] = {k: round(float(v), 3) for k, v in won[0]["auroc"].items()}
+            bad = {x.split(": ")[1].rsplit(" ", 1)[0] for x in P.flagged(rows)}
+            assert ("0 flagged" in text) == (code == 0), text
+            assert ("not judged" in text) == (name == "natural") and (text.count(" ~ |") == 3) == (name == "natural"), text
+            if name == "natural":                      # said, and no alarm
+                assert not bad and said[name]["episode length"] > 0.8 and said[name]["task + length"] > 0.2 and f"{said[name]['episode length']:.3f} ~" in text, (said, text)
+            elif name == "coarse bins":
+                assert {"episode length", "task + length"} <= bad <= {*lengths, "past frames", "vlen", "valid steps"}, (bad, said)
             else:
-                assert {"episode length", "task + length"} <= bad and "position" not in bad, (bad, said)
+                assert not bad and won[0]["auroc"]["episode length"] < 0.55 and won[0]["auroc"]["position"] < 0.55, (bad, said)
+            if name == "few":
+                assert "TOO FEW" in text and "scored on 9 validation pairs" in text and "No flag there is no proof" in text and " for task + length" in text, text
+            if name == "natural":                      # nothing about columns that are not judged
+                assert " for task + length" not in text and " for task + both" not in text, text
     finally:
-        F.ShardStore.image, SM.TARS = kept
-    # failures that run longer in a store that says it is matched: the loader's own count stops it, and so does one episode that a filter takes away
-    root = T.quiet(paired_store, Path(tempfile.mkdtemp(prefix="opi-raiden-probe-")), longer=1.5, tasks=2, pairs=(6, 2))
-    for split in ("train", "val"):
-        try:
-            build(root, split)
-        except RuntimeError as e:
-            assert "matched one for one" in str(e) and "length bin" in str(e), e
-        else:
-            raise AssertionError("an uneven store was drawn from")
+        F.ShardStore.image, SM.TARS, F.WP.ready, F.WP.split_stitched = kept
     print("  " + json.dumps(said), flush=True)
+
+
+def test_uneven():
+    """One rollout that a filter list takes away: a run that asks for the store stops, any other goes on without it."""
+    import v2_frames as F
+    root = Path(tempfile.mkdtemp(prefix="opi-raiden-uneven-"))
+    T.quiet(paired_store, root / "v2", tasks=2, pairs=(6, 2))
+    p = subprocess.run([sys.executable, str(HERE / "filter_v2.py"), "--data", str(root / "v2"), "--out", str(root / "lists"), "--sources", f"{TELEOP},{PAIRED}"],
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr[-3000:]
+    # the lists are filter_v2.py's; only `keep` is written by hand: everything stays but one training win of the pairs
+    for s in (TELEOP, PAIRED):
+        with open(root / "lists" / f"{s}.csv", newline="") as f:
+            rows = list(csv.DictReader(f))
+        for r in rows:
+            gone = s == PAIRED and r["episode"] == "0"
+            r.update(keep="no" if gone else "yes", reasons="frozen_video" if gone else "")
+        write_pairs(root / "lists" / f"{s}.csv", rows)
+
+    def mix(split="train", weights=None, bridge=False, **env):
+        out = io.StringIO()
+        with clean_env(OPI_V2_FILTER=str(root / "lists"), OPI_V2_TRIM="off", **env), redirect_stdout(out):
+            return F.build_mix(split, types.SimpleNamespace(data_root=None, wrist=0), root=root / "v2", bridge=bridge, weights=weights), out.getvalue()
+    for kw in (dict(OPI_V2_MIX=f"{TELEOP}=1"), dict(weights={TELEOP: 1.0}), dict(weights={TELEOP: 1.0, PAIRED: 0.0}), dict(OPI_V2_SOURCES=TELEOP, weights={TELEOP: 1.0})):
+        got, said = mix(**kw)
+        assert got.names == [TELEOP] and len(got), (kw, said)
+        assert (f"WARNING {PAIRED}, which this mix does not name, is left out" in said and "matched one for one" in said) == ("OPI_V2_SOURCES" not in kw), (kw, said)
+    both = {TELEOP: 0.5, PAIRED: 0.5}
+    for kw in (dict(OPI_V2_MIX=f"{TELEOP}=0.5,{PAIRED}=0.5"), dict(weights=both), dict(OPI_V2_SOURCES=f"{TELEOP},{PAIRED}", weights=both),
+               dict(OPI_V2_SOURCES=f"{TELEOP},{PAIRED}", weights={TELEOP: 1.0})):
+        try:
+            mix(**kw)
+        except F.UnevenMatch as e:
+            assert isinstance(e, RuntimeError) and f"{PAIRED} (train)" in str(e) and "1 of" in str(e) and "length bin" in str(e), e
+        else:
+            raise AssertionError((kw, "an uneven store was drawn from"))
+    # a view that reads the store asks for it too
+    view = replace(SOURCES["yam_abc_mistake"], name="raiden_view", view_of=PAIRED)
+    with mock.patch.dict(F.SOURCES, raiden_view=view):
+        for kw in (dict(weights={TELEOP: 0.5, "raiden_view": 0.5}), dict(weights={TELEOP: 1.0}, OPI_V2_SOURCES=f"{TELEOP},raiden_view")):
+            try:
+                mix(**kw)
+            except F.UnevenMatch:
+                continue
+            raise AssertionError((kw, "a view was made of an uneven store"))
+    assert mix("val", weights=both)[0].names == [TELEOP, PAIRED], "the validation split lost nothing"
+    # failures that run longer in a store that says it is matched
+    root = T.quiet(paired_store, Path(tempfile.mkdtemp(prefix="opi-raiden-uneven-")), longer=1.5, tasks=2, pairs=(6, 2))
+    for split in ("train", "val"):
+        refused(build, "matched one for one", "length bin", root=root, split=split)
 
 
 def test_insulation():
@@ -500,6 +570,7 @@ def refused(f, *words, **kw):
     raise AssertionError(f"not refused: {words}")
 
 
+@made_up_pairs
 def test_manifest():
     import pack_v2
     import stats_v2
@@ -688,6 +759,7 @@ def test_outside():
         assert p.returncode != 0 and "inside the repository" in p.stderr and not where.exists(), (where, p.stderr)
 
 
+@made_up_pairs
 def test_pilot():
     root = Path(tempfile.mkdtemp(prefix="opi-raiden-pilot-")).resolve()
     for source, n in ((TELEOP, 8), (PAIRED, 8)):
@@ -696,9 +768,37 @@ def test_pilot():
         plan, t = R.read_plan(root / source), pq.read_table(root / source / "meta" / "episodes.parquet")
         assert plan["pilot"] and not plan["whole"] and len(t) == n and len({u["data"] for s in plan["shards"] for u in s}) == R.PILOT_FILES == 2
         assert json.loads((root / source / SM.NAME).read_text())["pilot"] is True and "length_bin" not in t.column_names
+    p = subprocess.run([sys.executable, str(HERE / "filter_v2.py"), "--data", str(root), "--out", str(root / "lists"), "--sources", PAIRED], capture_output=True, text=True)
+    assert p.returncode == 0 and len((root / "lists" / f"{PAIRED}.csv").read_text().splitlines()) == 1 + 8, p.stderr[-3000:]
     many = [dict(r, episode_index=e, **{"data/file_index": e // 100}) for e, r in enumerate([R.read_episodes((raw() / TELEOP / "meta").rglob("*.parquet"), TELEOP)[0]] * 1800)]
     rows, _ = R.pilot_part(TELEOP, many, [])
     assert len(rows) == R.PILOT_FILES * R.PILOT_EACH and len({R.data_file(r) for r in rows}) == 2
+
+
+def test_stale():
+    top = Path(tempfile.mkdtemp(prefix="opi-raiden-stale-"))
+    listed, rows = write_pairs(top / "pairs.csv", pair_rows()), R.read_episodes((raw() / PAIRED / "meta").rglob("*.parquet"), PAIRED)
+    store = top / "root" / PAIRED
+    with mock.patch.object(R, "PAIRS", listed):
+        plan = R.make_plan(PAIRED, rows, {e: ROLLOUTS[e][1] for e in range(8)}, pair_rows(), whole=False)
+        assert plan["pairs_sha256"] == hashlib.sha256(listed.read_bytes()).hexdigest() and "pairs_sha256" not in R.read_plan(packed()[0] / TELEOP)
+        R.write_plan(store, plan)
+        assert R.read_plan(store)["pairs_sha256"] == plan["pairs_sha256"] and R.todo(store) == [0]
+        write_pairs(listed, pair_rows()[::-1])
+        for f, kw in ((R.read_plan, {}), (R.todo, {}), (R.finish, {}), (R.pack, dict(raw=raw() / PAIRED, k=0, workers=1))):
+            refused(f, "another list of pairs", "pairs.csv", "Remove the store and plan it again", store=store, **kw)
+        old = json.loads((store / "meta" / "plan.json").read_text())
+        old.pop("pairs_sha256")
+        (store / "meta" / "plan.json").write_text(json.dumps(old))                    # a plan from before the hash
+        refused(R.read_plan, "another list of pairs", store=store)
+    # the command line, on a store that is packed and finished
+    copy_ = fresh()
+    other = write_pairs(top / "other.csv", pair_rows()[:3])
+    for job in ("pack", "finish", "sheet"):
+        p = subprocess.run([sys.executable, str(HERE / "raiden.py"), job, "--source", PAIRED, "--raw", str(raw() / PAIRED), "--root", str(copy_), "--pairs", str(other)],
+                           capture_output=True, text=True)
+        assert p.returncode != 0 and "another list of pairs" in p.stderr, (job, p.stderr[-2000:])
+    assert SM.check(copy_ / PAIRED), "a refused job changed the store"
 
 
 def ship(box: Path) -> set[str]:
@@ -777,6 +877,7 @@ def test_modal():
         assert {"02-base-vla/fast_record.py", "02-base-vla/wrong_text.py", *(f"00-set-the-table/data/{f}.py" for f in ("common", "fd_lru", "loader", "latents"))} == set(M.OTHERS)
         (tmp / "box.py").write_text("import sys\nfor m in ('torch', 'transformers', 'sklearn', 'scipy'):\n sys.modules[m] = None\n"
                                     f"sys.path.insert(0, {str(box) + M.CODE!r})\nfrom pathlib import Path\nimport raiden as R\n"
+                                    f"R.PAIRS = Path({str(raw() / 'pairs.csv')!r})\n"
                                     "for s in (R.TELEOP, R.PAIRED):\n R.finish(Path(sys.argv[1]) / s), R.sheet(Path(sys.argv[1]) / s, 0)\n"
                                     "assert not [m.__file__ for m in list(sys.modules.values()) if '/stages/' in str(getattr(m, '__file__', '')) and '/box/opt/opi/' not in m.__file__]\n")
         p = subprocess.run([sys.executable, str(tmp / "box.py"), str(fresh())], capture_output=True, text=True, cwd=tmp)
@@ -801,8 +902,9 @@ def test_modal():
             (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(raw() / source / name, Path(root) / name)
             busy.clear()
+        listed = write_pairs(tmp / "pairs.csv", pair_rows())
         with (mock.patch.object(BM, "_save", save), mock.patch.object(M, "WORK", str(tmp / "vol")), mock.patch.object(M, "RAW", str(tmp / "raw")),
-              mock.patch.object(M, "WORKERS", 1), mock.patch.object(R, "PAIRS", raw() / "pairs.csv"), mock.patch.object(R, "pairs", lambda path=None: pair_rows())):
+              mock.patch.object(M, "WORKERS", 1), mock.patch.object(R, "PAIRS", listed)):
             inside = REPO / "outputs" / "sheets"
             for job in (lambda: M.pilot(TELEOP, str(inside)), lambda: M.sheets(TELEOP, str(inside))):
                 assert "inside the repository" in stops(job)
@@ -821,6 +923,12 @@ def test_modal():
             T.quiet(M.pack, TELEOP)                                                   # everything is there: nothing is read again
             assert order == []
             T.quiet(M.sheets, PAIRED, str(tmp / "out2"))
+            # other pairs in the list, and everything of the old ones is packed: said, and not taken for done
+            write_pairs(listed, pair_rows()[::-1])
+            for job in (lambda: M.pack(PAIRED), lambda: M.pilot(PAIRED, str(tmp / "out3")), lambda: M.sheets(PAIRED, str(tmp / "out3"))):
+                refused(job, "another list of pairs")
+            T.quiet(M.pack, TELEOP)
+            assert order == []
     for name in ("bimanual_modal", "raiden_modal"):
         sys.modules.pop(name, None)
     pilot, full = (tmp / "vol" / k / "stage" / "datasets" / "v2" for k in ("pilot", "full"))
