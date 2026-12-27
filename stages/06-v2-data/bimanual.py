@@ -14,7 +14,7 @@ action, the left arm first, and a sidecar per wrist camera (wrist_pair.py).
             (the action has no base), clips with a jump of the pose, and clips under two seconds.
             Hand poses in centimetres and degrees (convert.agibot). Main camera: head.
 
-An episode of galaxea (galaxea.py) is packed by the same code.
+An episode of galaxea (galaxea.py) or habit (habit.py) is packed by the same code.
 """
 from __future__ import annotations
 
@@ -44,11 +44,13 @@ MAX_STEP_CM, MAX_STEP_DEG = 8.0, 30.0     # between two frames (1/15 s): a large
 MIN_SECONDS = 2.0
 WRIST_KEYS = {"fineart": ("observation.images.cam_left_wrist", "observation.images.cam_right_wrist"),
               "agibot": ("observation.images.hand_left", "observation.images.hand_right"),
-              "galaxea": ("observation.images.left_wrist_rgb", "observation.images.right_wrist_rgb")}
+              "galaxea": ("observation.images.left_wrist_rgb", "observation.images.right_wrist_rgb"),
+              "habit": ("observation.images.left_wrist_view", "observation.images.right_wrist_view")}
 yam.WRIST_KEYS.update(WRIST_KEYS)
 COLUMNS = {"fineart": ["observation.state", "action"],
            "agibot": ["observation.state.ee_base", "action.ee_base", "observation.state.gripper"],
-           "galaxea": [f"{x}.{side}_{part}" for x in ("observation.state", "action") for side in ("left", "right") for part in ("arm", "gripper")]}
+           "galaxea": [f"{x}.{side}_{part}" for x in ("observation.state", "action") for side in ("left", "right") for part in ("arm", "gripper")],
+           "habit": ["observation.state", "robot0.action.target_gripper_position", "robot1.action.target_gripper_position"]}
 
 # FineART's task names, repaired: typing errors, and names that say the same thing made one (or a "wrong" instruction
 # drawn for the value expert could be a right one). A name of two words gets "the" (task_text): the loader drops
@@ -246,7 +248,7 @@ def pick_agibot(rows: list[dict], hours: float = AGIBOT_HOURS, seed: int = 0) ->
 
 def make_units(name: str, eps: list[dict]) -> list[dict]:
     """pack_v2's units, episodes numbered in this order. eps: src_episode, length, fps (if not the source's), instructions, data, video, t0,
-    wrist [(left video, t0), (right video, t0)], extra (agibot and galaxea: source_task, the task or set)."""
+    wrist [(left video, t0), (right video, t0)], extra (agibot, galaxea and habit: source_task, the task, set or scenario)."""
     import pack_v2
     src = SOURCES[name]
     units = [dict(set="", robot=src.embodiment, camera=src.camera, src_episode=e["src_episode"], length=e["length"],
@@ -262,7 +264,7 @@ def make_units(name: str, eps: list[dict]) -> list[dict]:
 
 def make_shards(units: list[dict], size: int) -> list[list[dict]]:
     """Units in order, cut into shards of about `size` rows; an agibot shard never holds two tasks, since a task is
-    one archive, and a galaxea shard never two sets, since a set is one download."""
+    one archive, a galaxea shard never two sets, since a set is one download, and a habit shard never two scenarios."""
     shards, cur, n = [], [], 0
     for u in units:
         if cur and (n >= size or u["extra"].get("source_task") != cur[-1]["extra"].get("source_task")):
@@ -282,7 +284,7 @@ def _table(path: str, columns: tuple):
 def numbers(name: str, t, step: int):
     """(state, action) of an episode's table on the 5 Hz grid."""
     x = [column(t, c) for c in COLUMNS[name]]
-    return {"fineart": convert.aloha, "agibot": convert.agibot, "galaxea": convert.r1lite}[name](*x, step)
+    return {"fineart": convert.aloha, "agibot": convert.agibot, "galaxea": convert.r1lite, "habit": convert.fr3}[name](*x, step)
 
 
 def shown(name: str, frames, fps: float = 30.0) -> list[int]:

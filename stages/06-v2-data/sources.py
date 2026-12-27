@@ -439,10 +439,22 @@ SOURCES["galaxea"] = Source(                   # galaxea.py holds the rules, gal
 TAGS["galaxea"] = SPLIT_TAGS["galaxea"] = "r1lite"
 
 
+# HABIT: two Franka FR3 arms on a table, a person working opposite (convert.fr3: hand poses in centimetres and degrees, each in its own arm's base
+# frame, grippers 0 ... 100). "joint_abs" as for AgiBot: absolute targets, served relative to the state. The licence allows a copy; it is
+# redistribute=False all the same, because some faces in the wrist views are not blurred. Private until someone decides otherwise.
+EMBODIMENTS["fr3_bimanual"] = 13
+HABIT_ATTRIBUTION = ("HABIT (configinc/HABIT; Song et al., 2026, arXiv 2606.31682), CC BY 4.0. Changes: a selection of episodes, 5 Hz, resized "
+                     "frames, new units, task and step texts rewritten. Private: some faces are in view.")
+SOURCES["habit"] = Source(                     # habit.py holds the rules, habit_modal.py packs it
+    "habit", "bimanual", "configinc/HABIT", "bae97d251907743f8fb6db7e70c61d361df4dc1e", "CC BY 4.0", "fr3_bimanual",
+    "observation.images.front_view", 10, 2, 8, "joint_abs", 0.0, redistribute=False, attribution=HABIT_ATTRIBUTION)
+TAGS["habit"] = SPLIT_TAGS["habit"] = "fr3_two_arms"
+
+
 # The stores with two wrist cameras (two arms, or a person's two hands): the loader reads wrist_left/ and wrist_right/
 # (wrist_pair.py) and gives wrist_left_image and wrist_right_image. Their old wrist/ folder holds both views stitched into
 # one picture; it is only read, cut in two, for a shard without a pair. Every other store has one wrist camera at most.
-TWO_WRISTS = ("yam_abc", "yam_molmoact", "fineart", "agibot", "robocolosseum_yam", "human1m_studio", "galaxea")
+TWO_WRISTS = ("yam_abc", "yam_molmoact", "fineart", "agibot", "robocolosseum_yam", "human1m_studio", "galaxea", "habit")
 
 
 def value_only(name: str, info: dict) -> bool:

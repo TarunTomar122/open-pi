@@ -58,6 +58,7 @@ EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka":
                    "franka_taco": "franka taco play", "franka_droid": "franka droid",
                    "yam_abc": "yam two arms abc", "yam_molmoact": "yam two arms molmoact",
                    "aloha": "aloha two arms", "agibot": "agibot two arms", "r1lite": "r1 lite two arms",
+                   "fr3_two_arms": "fr3 two arms",
                    # tracked human hands (sources.HAND_TAGS): the hands the chunk has
                    "human_hands": "human two hands", "human_left_hand": "human left hand", "human_right_hand": "human right hand"}
 TAG_CAP = 16                # tokens of "Robot: <tag>\n"; every tag above fits (8 cut the longer split tags)

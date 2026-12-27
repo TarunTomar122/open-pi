@@ -17,6 +17,7 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `fineart` | two ALOHA arms (`aloha`) | `lerobot/FineART`, camera from above, at most 4 h of each task | CC BY 4.0 | about 470 GB (on Modal) | 180.0 GB, wrist 189.6 GB |
 | `agibot` | two AgiBot G1 arms (`agibot`) | `OpenWAM/AgiBotWorld-Beta`, head camera, about 350 h over 192 tasks | CC BY-NC-SA 4.0: non-commercial, private, never redistributed | about 3.9 TB, read as a stream (on Modal) | 127.9 GB, wrist 147.2 GB |
 | `galaxea` (not packed yet, no share in the mix) | two Galaxea R1 Lite arms (`r1lite`) | `griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0`, the 76 arms-only sets, head camera, 129 h | CC BY-NC-SA 4.0: non-commercial, private, never redistributed; faces are in view | 535 GB (on Modal) | about 135 GB with the wrists [est] |
+| `habit` (not packed yet, no share in the mix) | two Franka FR3 arms and a person (`fr3_two_arms`) | `configinc/HABIT`, 49 of 66 scenarios, front camera, 124 h | CC BY 4.0, but private and never uploaded: some faces in the wrist views are not blurred | 119 GB in about 33,000 files (on Modal) | about 145 GB with the wrists [est] |
 | `droid_fail` (at 0 in the mix, D2) | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 | `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
@@ -83,6 +84,8 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `yam_mistakes.py` | which rows of `yam_abc` the value-only view `yam_abc_mistake` draws |
 | `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
 | `galaxea.py`, `galaxea_modal.py` | the Galaxea source: which episodes and rows, the texts, the packing of a set, a review of each shard; and the Modal CPU jobs ("Galaxea R1 Lite") |
+| `habit.py`, `habit_modal.py` | the HABIT source: which scenarios, the task and step texts, the pose check, the packing of a shard, a sheet per scenario; and the Modal CPU jobs ("HABIT") |
+| `habit_scenarios.csv` | the audit of the pinned revision: per scenario its episodes, rows, source texts and steps, whether it is kept, and whether a person has held our text against its video (`checked`). The plan stops when it differs |
 | `private_out.py` | stops a job that would write pictures of people into a git repository |
 | `galaxea_sets.csv`, `galaxea_left_out.csv` | the audit of the pinned revision: per set its task, episodes and how many are kept; each left-out episode and why. The plan stops when it differs |
 | `hours.py` | the hours of every source by group of the mix, packed and as the loader serves them |
@@ -189,7 +192,7 @@ With `train.py --reasoning`, a robot store can have the policy write its annotat
 - A draw of the source's reasoning view has its label, not the step.
 - The mix's hash holds the steps, so a run does not resume on a store whose steps changed.
 
-`galaxea` declares its steps.
+`galaxea` and `habit` declare their steps.
 
 ## Galaxea R1 Lite
 
@@ -227,6 +230,35 @@ modal run stages/06-v2-data/galaxea_modal.py::finish
 2. Run `filter_v2.py`, `text_embed.py` and `frame_importance.py` on it.
 3. Refit FAST, with every new store there.
 4. Give it a share in `MIX_GROUPS` (or `OPI_V2_MIX`), and build the mix cache again.
+
+## HABIT
+
+`habit` is `configinc/HABIT` (`full/`): two Franka FR3 arms at a table with a person opposite, 10 fps, one upright front camera and two wrist cameras. The robot is `fr3_bimanual`, id 13, tag `fr3_two_arms`. The layout is the two-arm one, with hand poses as AgiBot has them.
+
+- **Poses** are measured, in centimetres and degrees, each in its own arm's base frame (AgiBot's two hands share one). `robot0` is the left arm.
+- **The hand frame is tilted by 45 degrees** about its own y axis (`convert.FR3_TILT`). In the source's frame a jaw that points sideways has a pitch near 90 degrees, and roll and yaw jump: 962 jumps over 45 degrees in the 1,554 audited episodes, 4 in the tilted frame. To drive the robot, turn a predicted rotation back with the transpose of `FR3_TILT`.
+- **Grippers** are 0 = open and 1 = shut in the source, and turned over: 100 = open in the store. On most frames where the command changes, the measured column holds the new command. `convert.clean_grip` reads those frames between their neighbours.
+- **Targets.** The arm's is the measured pose at the next row, the gripper's the last command in the window. The recorded action is small scaled steps, and the recorded target poses are wrong by up to 7 m, so nothing reads either.
+- **Gestures.** A scenario leaves when a robot step depends on what the person points at or asks for, and our text does not say it: 17 of 66 scenarios, 2,323 episodes. The step texts decide, because the task texts rarely mention it. 8,240 episodes stay.
+- **Pose check.** The audit read 1,554 tables; `check` reads every one before its videos are fetched. A hand that moves over 20 cm or turns over 45 degrees between two frames leaves the episode out. `info.json` names each (`dropped`), and `finish` stops above 1%.
+- **"Recovered" episodes** (595 of those that stay) are finished demonstrations. They train like all others and are no failures.
+- **Texts.** Many task texts name the person's part ("pour a drink"), so each scenario has a sentence about the robot's (`TASKS`). The operator's steps are in `subtask_rows` and `subtasks`, reworded (`STEPS`). An episode in which a pedal press is missing has none (`no_step_labels`).
+
+```
+modal run stages/06-v2-data/habit_modal.py::pilot --out <folder>          # two small scenarios into a store of their own; sheets and stats.json
+modal run stages/06-v2-data/habit_modal.py::plan                          # stops unless 8,240 episodes and 2,238,408 rows
+modal run --detach stages/06-v2-data/habit_modal.py::shards               # 82 shards; a done shard is skipped; --sets S5780,S6754 for some
+modal run stages/06-v2-data/habit_modal.py::finish
+modal run stages/06-v2-data/habit_modal.py::sheets --out <folder>         # 49 sheets and index.csv
+```
+
+**Look at all 49 sheets before HABIT gets a share.** Only 11 of our task texts were held against video. Each sheet has our text and the source's above six episodes, and says when the text is unchecked. To repair one, change `TASKS` or `STEPS` and run `finish` again: the store keeps the steps' numbers, so nothing is packed again. Then set `checked` in `habit_scenarios.csv` to 1. `info.json` lists the rest (`texts_not_checked`).
+
+**The limit is the number of requests.** One function reads the Hub, in at most four containers that each read one file at a time (`OPI_HABIT_DOWNLOADS` makes it fewer). Never start two runs, and none beside another packer that downloads from the Hub.
+
+Losses, `--accept-missing` and the ban on `--out` inside a repository are Galaxea's. `finish` makes the lists and statistics in a temporary folder and puts them into `meta/` when all of them are right, `info.json` last: a store without it is not finished.
+
+**After `finish`,** do as for Galaxea: `"habit": "derived/bimanual/habit/stage/datasets/v2/habit"` in `IN_VOLUME` (not before), then the filters, the text embeddings, FAST, a share, and the mix cache.
 
 ## Training with it
 
@@ -477,7 +509,7 @@ modal run stages/06-v2-data/human1m_modal.py::overlays --source <store> --out <p
 
 ## Two wrist cameras
 
-The two-arm stores (`sources.TWO_WRISTS`: `yam_abc`, `yam_molmoact`, `fineart`, `agibot`, `galaxea`, `robocolosseum_yam`, and the Human-1M studio) have one sidecar per camera, in the format of the section above (`wrist_pair.py`):
+The two-arm stores (`sources.TWO_WRISTS`: `yam_abc`, `yam_molmoact`, `fineart`, `agibot`, `galaxea`, `habit`, `robocolosseum_yam`, and the Human-1M studio) have one sidecar per camera, in the format of the section above (`wrist_pair.py`):
 
 ```
 wrist_left/shard-XXXX.{parquet,tar}     the left arm's camera, 256 x 256, quality 90, 4:4:4
@@ -556,6 +588,7 @@ uv run stages/06-v2-data/test_human1m.py                                      # 
 uv run stages/06-v2-data/test_bimanual.py                                     # FineART and AgiBot, made-up data
 uv run stages/06-v2-data/test_step_texts.py                                   # steps that people wrote, made-up stores
 uv run stages/06-v2-data/test_galaxea.py                                      # Galaxea and the R1 Lite, made-up data
+uv run stages/06-v2-data/test_habit.py                                        # HABIT and the two FR3 arms, made-up data
 uv run stages/06-v2-data/test_episode_fixes.py                                # episode_fixes.py, made-up stores
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer

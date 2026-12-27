@@ -520,7 +520,9 @@ NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v
                  # agibot: non-commercial, share alike, and larger than the private quota; bimanual_modal.py makes it again
                  "datasets/v2/agibot/*",
                  # galaxea: non-commercial, share alike, and people's faces are in view; galaxea_modal.py makes it again
-                 "datasets/v2/galaxea/*"]
+                 "datasets/v2/galaxea/*",
+                 # habit: some faces in the wrist views are not blurred, so no copy leaves the volume; habit_modal.py makes it again
+                 "datasets/v2/habit/*"]
 
 
 # ---------------------------------------------------------------- helpers
