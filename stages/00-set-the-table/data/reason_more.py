@@ -269,6 +269,7 @@ def cmd_publish(a):
               f"{len(t):,} keyframes of {len(set(t['episode_index'].to_pylist())):,} chains -> {now}", flush=True)
 
 
+SKIPPED = "reason-v2-clean-skipped.json"      # the sources that the last export left out, since their new labels are not published yet
 RAW_COLUMNS = ("raw_reply", "think_raw", "motion_raw", "memory_json")      # the model's own words, with the early ends
 
 
@@ -289,12 +290,19 @@ def cmd_export(a):
     kind of contradiction, without the sentence."""
     from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, clear_clear, drop_steps, dropped, file_hash, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
-    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))]:
-        raise SystemExit("nothing exported: " + "; ".join(bad) + ". Publish the new ones first")
-    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if p.parents[1].name not in NO_REASONING and (why := refused(p))]:
+    tables = sorted(src.glob("*/label-off/reasoning.parquet"))
+    old = {p.parents[1].name: why for p in tables if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))}
+    if old and all(p.parents[1].name in old or p.parents[1].name in NO_REASONING for p in tables):
+        raise SystemExit("nothing exported: " + "; ".join(f"{s}: {why}" for s, why in old.items()) + ". Publish the new ones first")
+    for s, why in old.items():
+        print(f"{s}: WARNING not in this copy: {why}. What the public set has of it stays as it is until its new labels are published", flush=True)
+    tables = [p for p in tables if p.parents[1].name not in old]
+    if bad := [f"{p.parents[1].name}: {why}" for p in tables if p.parents[1].name not in NO_REASONING and (why := refused(p))]:
         raise SystemExit("nothing exported, the sensors contradict too many labels: " + "; ".join(bad))
     shutil.rmtree(out, ignore_errors=True)
-    for p in sorted(src.glob("*/label-off/reasoning.parquet")):
+    out.mkdir(parents=True)
+    atomic_write_json(out.with_name(SKIPPED), sorted(old))          # beside the copy, not in it: reason_modal.retire deletes nothing of these
+    for p in tables:
         s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name
         (dst / "label-off").mkdir(parents=True)
         t, count = pq.read_table(p), collections.Counter()

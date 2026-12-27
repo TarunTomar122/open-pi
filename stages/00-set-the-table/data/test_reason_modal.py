@@ -121,3 +121,23 @@ def test_allow_many_everywhere(app):
     scope["label_remote"] = SimpleNamespace(remote=lambda *a: got.append(a) or ("{}", b""))
     scope["label"](run="p", no_cloth=True, allow_many=True)
     assert got[0][-3:] == ("sensors", True, True)
+
+
+def test_a_skipped_source_keeps_its_public_files(tmp_path, monkeypatch):
+    """The export leaves out a source whose new labels are not published yet; its cleaned table in the public set is not a raw one to delete."""
+    import huggingface_hub
+    import hf_backup as H
+    src = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
+    scope = dict(Path=Path)
+    exec(ast.unparse(ast.Module([n for n in src.body if isinstance(n, ast.FunctionDef) and n.name == "retire"], [])), scope)
+    files, gone = [f"derived/reason-v2/{s}/label-off/reasoning.parquet" for s in ("so100_v1", "hydra", "gone")], []
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **k: SimpleNamespace(list_repo_files=lambda *a, **k: files, delete_files=lambda repo, old, **k: gone.extend(old)))
+    monkeypatch.setattr(H, "token", lambda: None)
+    p = tmp_path / files[1]
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"")
+    scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=("so100_v1",))
+    assert gone == [files[2]]
+    gone.clear()
+    scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/")
+    assert gone == [files[0], files[2]]

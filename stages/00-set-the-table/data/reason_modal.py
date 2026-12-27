@@ -293,7 +293,7 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many:
         vol.commit()
         clean = f"{ROOT}/derived/reason-v2-clean"
         sync("reasoning-v2", clean)
-        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/"))
+        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=tuple(json.loads(Path(f"{clean}-skipped.json").read_text()))))
     if "bridge" in sets.split(","):
         raw, clean = bridge_raw(), "/opi/bridge"
         run("reason_public.py", "--clean-from", raw, "--out", f"{clean}/derived/reason_public", OPI_DATA=clean)
@@ -331,10 +331,10 @@ def bridge_raw() -> str:
     return f"{to}/{BRIDGE_RAW.rstrip('/')}"
 
 
-def retire(clean: str, public: str, private: str, under: str, kept_at: str = "") -> str:
+def retire(clean: str, public: str, private: str, under: str, kept_at: str = "", skipped: tuple = ()) -> str:
     """Delete the files of the public set (in the folder `under`) that are neither in the cleaned export nor of a kind the set
     publishes, once the private set has every one of them (in the folder kept_at). The first round's chains and keyframes are not
-    on the volume, so not in the export: they stay (on 26 December they were deleted with the raw files, and put back)."""
+    on the volume, so not in the export: they stay (on 26 December they were deleted with the raw files, and put back). So does all of a source in `skipped`, which the export left out."""
     from huggingface_hub import HfApi
     import hf_backup as H
     api, sets = HfApi(token=H.token()), {s.name: s for s in H.SETS}
@@ -342,7 +342,7 @@ def retire(clean: str, public: str, private: str, under: str, kept_at: str = "")
     have = {p.relative_to(clean).as_posix() for p in Path(clean).rglob("*") if p.is_file()}
     kept = set(api.list_repo_files(private, repo_type="dataset"))
     old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith(under) and f not in have
-           and not H.published_kind(part, f)]
+           and not H.published_kind(part, f) and not any(f"/{s}/" in f for s in skipped)]
     lost = [f for f in old if kept_at + f not in kept]
     if lost:
         raise RuntimeError(f"not in the private set, so nothing was deleted: {lost[:5]}")

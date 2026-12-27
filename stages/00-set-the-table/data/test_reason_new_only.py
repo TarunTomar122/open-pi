@@ -63,8 +63,24 @@ def test_no_new_label_yet(droid, capsys):
     publish(root)
     assert now.read_bytes() == was and "no labels of a new request yet" in capsys.readouterr().out
     assert E.old_request("droid", now) and E.old_request("fractal", now) and E.old_request("so100_v1", now) and E.old_request("so100_v2", now) and E.old_request("hydra", now) is None
-    with pytest.raises(SystemExit, match="droid: labels of an older request"):
+    with pytest.raises(SystemExit, match="nothing exported: droid: labels of an older request"):
         M.cmd_export(SimpleNamespace(root=root))
+
+
+def test_export_goes_on_without_a_source_that_waits(droid, capsys, monkeypatch):
+    """Fractal's new labels can go out while so100_v1's are still being made: that source is named, and not in the copy."""
+    root, _, now, *_ = droid
+    other = root / "derived/reason-v2/hydra/label-off/reasoning.parquet"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(now.read_bytes())
+    M.cmd_export(SimpleNamespace(root=root))
+    clean = root / "derived/reason-v2-clean"
+    assert "droid: WARNING not in this copy: labels of an older request" in capsys.readouterr().out
+    assert [p.name for p in (clean / "derived/reason-v2").iterdir()] == ["hydra"] and json.loads(clean.with_name(M.SKIPPED).read_text()) == ["droid"]
+    assert not list(clean.rglob("*skipped*"))
+    monkeypatch.setattr(E, "NEW_ONLY", ())
+    M.cmd_export(SimpleNamespace(root=root))
+    assert json.loads(clean.with_name(M.SKIPPED).read_text()) == []
 
 
 def test_only_new_labels(droid, monkeypatch, capsys):
