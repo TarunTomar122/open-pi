@@ -63,6 +63,7 @@ def _get(repo: str, revision: str, name: str, start: int = 0):
     """One streaming GET of a dataset file from byte `start`. The account's request quota is shared with other
     jobs: a 429 waits until the quota's window ends, and so does a window that is nearly used up."""
     import requests
+    from urllib.parse import urljoin, urlparse
     tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     url = f"https://huggingface.co/datasets/{repo}/resolve/{revision}/{name}"
     for attempt in range(40):
@@ -77,7 +78,10 @@ def _get(repo: str, revision: str, name: str, start: int = 0):
                 time.sleep(min(300, int(quota.get("t", 0))) / 4)
             if r.is_redirect:
                 h = {"Range": f"bytes={start}-"} if start else {}
-                r = requests.get(r.headers["location"], headers=h, stream=True, timeout=120)
+                loc = urljoin(url, r.headers["location"])      # small files redirect to a path on the Hub itself
+                if urlparse(loc).netloc == urlparse(url).netloc:
+                    h["Authorization"] = f"Bearer {tok}"
+                r = requests.get(loc, headers=h, stream=True, timeout=120)
                 r.raise_for_status()
                 if start and r.status_code != 206:
                     raise OSError("no byte ranges")
