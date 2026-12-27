@@ -2638,9 +2638,9 @@ def test_agibot_static_arm():
 
 
 def test_arm_use():
-    """When an arm counts as used: its hand goes somewhere, however slowly, its jaw really opens or closes, or it holds something and moves a
-    little or closed on it here; not for a twitch, a sway, a small move and back, a bad reading, a sensor that wavers or a jaw that is just
-    closed on a still arm, and the episode's length does not matter.
+    """When an arm counts as used: its hand goes somewhere, however slowly, its jaw really opens or closes, or it holds something, moving or
+    not; not for a drift, a sway, a move under 12 cm or 60 degrees with an open jaw, a jaw change under 1.2 s, a bad reading or a sensor that
+    wavers, and the episode's length does not matter.
     The left arm always works here; what the right one does, for either arm."""
     import v2_frames as F
 
@@ -2658,7 +2658,7 @@ def test_arm_use():
         s[n // 2: n // 2 + rows, 4] += deg
         return s
 
-    def work(n, seconds, start, cm=2.0):               # cm a row (0.2 s), there and back
+    def work(n, seconds, start, cm=5.0):               # cm a row (0.2 s), there and back
         k = np.arange(int(5 * seconds))
         x = np.zeros(n)
         x[start: start + len(k)] = cm * np.minimum(k, k[::-1])
@@ -2672,7 +2672,7 @@ def test_arm_use():
     N = (10, 20, 40, 75, 300, 500)
     t = lambda n: np.arange(n) / 5
     noise = lambda n, a: np.random.default_rng(n).uniform(-a, a, n)
-    no = [(f"0.6 cm twitch, {n} rows", bump(n, 0.6, 1)) for n in N] + [(f"3 cm and 10 degrees for half a second, {n} rows", bump(n, 3, 3, 10)) for n in N]
+    no = [(f"0.6 cm twitch, {n} rows", bump(n, 0.6, 1)) for n in N] + [(f"10 cm and 50 degrees for half a second, {n} rows", bump(n, 10, 3, 50)) for n in N]
     no += [(f"1.2 cm out, back after {k / 5:g} s, {n} rows", bump(n, 1.2, k)) for n in N[1:] for k in (4, 5, 10)]          # the review's case
     no += [("1.2 cm and it stays", path(1.2 * (t(n) > 1))) for n in (10, 75)] + [("two shifts of 1.2 cm", path(1.2 * (t(75) > 3) + 1.2 * (t(75) > 9)))]
     no += [(f"sways 0.6 cm each way in {p} s", path(0.6 * np.sin(2 * np.pi * t(75) / p))) for p in (2, 3)]
@@ -2680,23 +2680,28 @@ def test_arm_use():
     no += [("a pose reading jumps", bump(75, 30, 1, 60)), ("the first reading jumps", path(30.0 * (np.arange(75) == 0))), ("the last reading jumps", path(30.0 * (np.arange(75) == 74)))]
     no += [(f"{k} bad jaw readings apart, {n} rows", jaw(n, *((5 + 9 * i, 1, -40) for i in range(k)))) for n in (40, 75, 300) for k in (1, 2, 3)]
     no += [("two bad jaw readings in a row", jaw(75, (30, 2, -90))), ("the open jaw gives a little", jaw(75, (20, 30, -15)))]
+    no += [("lifts at 0.3 cm/s for 20 s", path(0.3 * t(100))), ("turns at 1.5 degrees/s for 20 s", path(1.5 * t(100), 3)), ("5 cm each way in 4 s", path(5 * np.sin(2 * np.pi * t(75) / 4)))]
+    no += [("goes 11.9 cm", path(11.9 * (t(75) > 5))), ("turns 59 degrees", path(59.0 * (t(75) > 5), 3)), ("the jaw closes for 1 s", jaw(75, (30, 5, -40)))]
+    no += [("a thick thing for just under half of it", jaw(75, (0, 37, -22))), ("rests, jaw at 80", rest(75, 80.0))]
     pole = rest(300)                                   # pitch 90 degrees: roll and yaw run together, the hand itself is at rest
     pole[:, 4], pole[:, 3], pole[:, 5] = 90, 3.0 * np.arange(300), 3.0 * np.arange(300)
     no += [("at rest, pitch 90", pole), ("rests, jaw open", rest(75))]
-    no += [(f"parked, jaw at {g}, {n} rows", rest(n, g)) for g in (0, 5, 40, 60, 79) for n in N] + [("parked closed, two readings open", rest(75, 5.0) + np.c_[np.zeros((75, 6)), 95.0 * np.isin(np.arange(75), (40, 41))])]
-    no += [("parked closed, wavers by 3 mm", path(noise(500, 0.3), jaw=5.0)), ("parked closed, sways 0.6 cm each way", path(0.6 * np.sin(2 * np.pi * t(75) / 3), jaw=5.0))]
-    no += [("parked closed, the first jaw reading is off", rest(75, 5.0) + np.c_[np.zeros((75, 6)), 95.0 * (np.arange(75) == 0)])]
-    no += [("moves 2.5 cm, jaw open", path(np.clip(t(75), 0, 2.5))), ("moves 2.5 cm, jaw at 85", path(np.clip(t(75), 0, 2.5), jaw=85.0))]
-    no += [(f"{'first second third'.split()[i]} angle {d} degrees off", path(1.0 * d * (np.arange(75) == i), slot)) for i in range(3) for d in (25, 60) for slot in (3, 4, 5)]
-    yes = [(f"lifts at {v} cm/s for 20 s", path(v * t(100))) for v in (0.3, 0.95, 1.05)] + [(f"turns at {v} degrees/s for 20 s", path(v * t(100), 3)) for v in (1.5, 3.9)]
-    yes += [("10 cm in 0.6 s, and it stays", path(np.clip(np.arange(75) - 30, 0, 3) * 10 / 3)), ("5 cm each way in 4 s", path(5 * np.sin(2 * np.pi * t(75) / 4)))]
+    no += [("moves 10 cm, jaw open", path(np.clip(t(75), 0, 10))), ("moves 10 cm, jaw at 85", path(np.clip(t(75), 0, 10), jaw=85.0))]
+    no += [(f"{'first second third'.split()[i]} angle {d} degrees off", path(1.0 * d * (np.arange(75) == i), slot)) for i in range(3) for d in (25, 75) for slot in (3, 4, 5)]
+    yes = [(f"lifts at {v} cm/s for 20 s", path(v * t(100))) for v in (0.95, 1.05)] + [("turns at 3.9 degrees/s for 20 s", path(3.9 * t(100), 3))]
+    yes += [("14 cm in 0.6 s, and it stays", path(np.clip(np.arange(75) - 30, 0, 3) * 14 / 3)), ("7 cm each way in 4 s", path(7 * np.sin(2 * np.pi * t(75) / 4)))]
+    yes += [("goes 12.1 cm", path(12.1 * (t(75) > 5))), ("turns 61 degrees", path(61.0 * (t(75) > 5), 3))]
     yes += [("4 s of 60, late", work(300, 4, 270)), ("8 s of 100, late", work(500, 8, 450)), ("3 s of 8", work(40, 3, 10)), ("3 s of 15", work(75, 3, 50))]
     yes += [(f"works all along, {n} rows", work(n, n / 5, 0)) for n in (10, 20, 75, 500)]
-    yes += [("the jaw closes for 1 s", jaw(75, (30, 5, -40))), ("the jaw closes for 0.6 s", jaw(300, (30, 3, -40))), ("the jaw closes at the end", jaw(75, (70, 5, -95)))]
+    yes += [(f"the jaw closes for 1.2 s, {n} rows", jaw(n, (30, 6, -40))) for n in (75, 300)] + [("the jaw closes at the end", jaw(75, (69, 6, -95)))]
     slow = lambda n, by: by * np.arange(n) / (n - 1) * 1.3                                  # the first and last rows count less
     yes += [(f"holds and shifts 2.5 cm, jaw at {g}, {n} rows", path(slow(n, 2.5), jaw=g)) for g in (0.0, 3.0, 40.0, 70.0) for n in N]
     yes += [("holds and turns 12 degrees, jaw at 3", path(slow(75, 12), 4, jaw=3.0)), ("closes in 0.4 s, then holds", jaw(75, (2, 73, -95)))]
-    yes += [("closes on a thick thing and holds", jaw(75, (20, 55, -23)))]
+    yes += [("closes on a thick thing and holds", jaw(75, (20, 55, -23))), ("holds a thick thing for just over half of it", jaw(75, (0, 38, -22)))]
+    # still hands with a jaw that is not open: on the real store all 45 looked at held something
+    yes += [(f"holds still, jaw at {g}, {n} rows", rest(n, g)) for g in (0, 5, 40, 60, 79) for n in N]
+    yes += [("holds still, jaw at 5, two readings open", rest(75, 5.0) + np.c_[np.zeros((75, 6)), 95.0 * np.isin(np.arange(75), (40, 41))])]
+    yes += [("holds still, jaw at 5, wavers by 3 mm", path(noise(500, 0.3), jaw=5.0)), ("holds still, jaw at 5, the first reading off", rest(75, 5.0) + np.c_[np.zeros((75, 6)), 95.0 * (np.arange(75) == 0)])]
     cases, eps = [(name, right, on) for part, on in ((no, False), (yes, True)) for name, right in part], []
     for k, (_, right, _) in enumerate(cases):
         left = work(len(right), len(right) / 5, 0)
@@ -2714,7 +2719,7 @@ def test_arm_use():
     for e, (name, _, _) in enumerate(cases):
         p = parts[e][e % 2]
         assert (p[2] >= 1 and p[:2].max() < 1) == ("hold" in name), (name, p)
-        assert (p[3] < F.ARM_SHUT) == ("jaw at 0" in name or "jaw at 3" in name or "jaw at 5" in name or "then holds" in name or "parked closed" in name), (name, p)
+        assert (p[3] < F.ARM_SHUT) == ("jaw at 0" in name or "jaw at 3" in name or "jaw at 5" in name or "then holds" in name), (name, p)
         assert p[4] == 80, p
     # a robot whose open jaws read 79 (left) and 110 (right): the line goes with them
     by = np.array([0.79, 1.1])
@@ -2733,15 +2738,15 @@ def test_arm_use():
 
 def test_arm_use_log():
     """The start-up line names the episodes to look at on video, with the arm that decides, its rule, score and jaw: nearest the line (many
-    with one score do not fill it, equal ones in no order, the same each time), any one-arm ones, and those a jaw that is not open decides or
-    could. It counts the still arms' jaws in tens."""
+    with one score do not fill it, equal ones in no order, the same each time), any one-arm ones, and those that a jaw that is not open alone
+    makes two-arm. It counts the still arms' jaws in tens."""
     import v2_frames as F
     eps = [two_arm_episode(24, m) for m in [(True, True)] * 3 + [(True, False)] * 6]
-    eps[0]["state"][:, 0:7] = [30, 10, 40, 20, 5, -10, 100]                                 # its left arm goes 4.4 cm: less than the right one's held jaw
-    eps[0]["state"][:, 0] += np.arange(24) / 5
+    eps[0]["state"][:, 0:7] = [30, 10, 40, 20, 5, -10, 100]                                 # its left arm goes 14.7 cm: less than the right one's held jaw
+    eps[0]["state"][:, 0] += 0.7 * np.arange(24)
     eps[0]["state"][:, 7:13], eps[0]["state"][:, 13] = eps[0]["state"][:1, 7:13], 45
     eps[0]["state"][:, 7] += np.arange(24) / 8
-    for jaw, by in ((0.0, 3.0), (45.0, 3.0), (45.0, 0.0), (5.0, 0.0), (79.0, 0.0)):         # the last three do nothing but have the jaw there
+    for jaw, by in ((0.0, 3.0), (45.0, 3.0), (45.0, 0.0), (5.0, 0.0), (79.0, 0.0)):         # the last three hold still
         e = two_arm_episode(24, (True, False), text=f"job {jaw} {by}")
         e["state"][:, 13] = jaw
         e["state"][:, 7] += by * np.arange(24) / 23
@@ -2750,27 +2755,25 @@ def test_arm_use_log():
     make_store(root, "yam_abc", [two_arm_episode(24, source="yam_abc")])
     make_store(root, "agibot", eps)
     m, said = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")
-    assert "episodes that use both arms are 35.7% of the episodes" in said, said
-    assert "both only by a jaw that is not open: 21.4% of the episodes (7.1% closed all the way)" in said, said
-    assert "one arm, the still one's jaw not open: 21.4% of the episodes (7.1% closed all the way)" in said, said
+    assert "episodes that use both arms are 57.1% of the episodes" in said, said
+    assert "both only by a jaw that is not open: 42.9% of the episodes (14.3% closed all the way)" in said, said
     assert "a jaw is open from 70 up (left) and 80 up (right)" in said, said      # the left one opens to 90
     assert "counted in tens from 0 (closed) to 100: left 0 0 0 0 0 0 0 0 0 0, right 2 0 0 0 3 0 0 1 0 6;" in said, said
 
     def named(text, kind):
         return {int(e): (a, r, float(x), int(g)) for e, a, r, x, g in re.findall(r"(\d+) \((\w) (\w+) ([\d.]+), (\d+)\)", text.split(f"; {kind}: ")[-1].split(";")[0])}
-    assert set(named(said, "one arm, any")) == {*range(3, 9), 11, 12, 13}, said
-    assert named(said, "both only by a jaw that is not open") == {0: ("R", "hold", 2.0, 45), 9: ("R", "hold", 2.0, 0), 10: ("R", "hold", 2.0, 45)}, said
+    assert set(named(said, "one arm, any")) == set(range(3, 9)), said
+    assert named(said, "both only by a jaw that is not open") == {e: ("R", "hold", 2.0, g) for e, g in ((0, 45), (9, 0), (10, 45), (11, 45), (12, 5), (13, 79))}, said
     assert named(said, "both, nearest the line")[0][:2] == ("L", "reach"), said
-    assert named(said, "one arm, the still one's jaw not open") == {11: ("R", "reach", 0.0, 45), 12: ("R", "reach", 0.0, 5), 13: ("R", "reach", 0.0, 79)}, said
     w = m.row_weights["agibot"][::24]
-    assert np.allclose(w / w[0], [1] * 3 + [0.25] * 6 + [1] * 2 + [0.25] * 3)
-    # 60 episodes with a jaw change of exactly 0.6 s (score 1), then 40 that go 3 to 6 cm, all of one task
+    assert np.allclose(w / w[0], [1] * 3 + [0.25] * 6 + [1] * 5)
+    # 60 episodes with a jaw change of exactly 1.2 s (score 1), then 40 that go 9 to 18 cm, all of one task
     eps = [two_arm_episode(24, (True, False)) for _ in range(100)]
     for k, e in enumerate(eps):
         if k < 60:
-            e["state"][10: 13, 13] = 40
+            e["state"][10: 16, 13] = 40
         else:
-            e["state"][:, 7] += (3 + 3 * (k - 60) / 39) * np.arange(24) / 21
+            e["state"][:, 7] += (9 + 9 * (k - 60) / 39) * np.arange(24) / 21
     root = Path(tempfile.mkdtemp(prefix="opi-arms-"))
     make_store(root, "yam_abc", [two_arm_episode(24, source="yam_abc")])
     make_store(root, "agibot", eps)
@@ -2786,6 +2789,23 @@ def test_arm_use_log():
     make_store(root, "agibot", eps)
     both = named(weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")[1], "both, nearest the line")
     assert len(both) == 10 and sorted(r for _, r, _, _ in both.values()) == ["jaw"] + ["reach"] * 9, both
+
+
+def test_agibot_weight_warning():
+    """An OPI_V2_AGIBOT_STATIC_WEIGHT under 0.5 gets a warning with the real store's numbers; 0.5, 1 and unset do not, nor does the validation
+    split. The numbers fit the weights, and the default is off."""
+    import v2_frames as F
+    root = weight_store()
+    for w, low in (("0.25", True), ("0.49", True), ("0.5", False), ("1", False), (None, False)):
+        env = dict(OPI_V2_ROW_PASSES="0") | ({"OPI_V2_AGIBOT_STATIC_WEIGHT": w} if w else {})
+        said = weight_mix(root, **env)[1]
+        assert ("WARNING OPI_V2_AGIBOT_STATIC_WEIGHT" in said) == low, (w, said)
+        assert not low or all(x in said for x in (f"STATIC_WEIGHT={w} is low", "36.2% of the episodes use both arms", "1 gives 41.3%, 0.5 gives 58.5%, 0.25 gives 73.8%")), said
+        assert "WARNING OPI_V2_AGIBOT_STATIC_WEIGHT" not in weight_mix(root, "val", **env)[1]
+    for w, p in F.AGIBOT_BOTH.items():
+        assert abs(100 * 41.3 / (41.3 + 58.7 * w) - p) < 0.06, (w, p)
+    with clean_env():
+        assert LoadOptions.from_env().agibot_static_weight == LoadOptions().agibot_static_weight == 1
 
 
 def test_task_balance():

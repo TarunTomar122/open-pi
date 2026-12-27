@@ -233,8 +233,12 @@ PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 TASK_SOURCES = ("yam_abc", "fineart", "fractal", "bc_z")
 # When an arm counts as used in an episode (V2Frames.arm_parts): centimetres and degrees that its hand covers, the change of its jaw in
 # points (0 = closed ... 100 = open) and the seconds that it has to last. A jaw ARM_LESS points under this robot's own open reading is not
-# open, and under ARM_SHUT it is closed all the way.
-ARM_CM, ARM_DEG, ARM_GRIP, ARM_HELD, ARM_LESS, ARM_SHUT = 4.0, 20.0, 25.0, 0.6, 20.0, 10.0
+# open, and under ARM_SHUT it is closed all the way. Set on pictures of the real AgiBot store (27 December, README.md, "Draw weights"): 37 of
+# 39 open hands that went 4 to 12 cm or turned 20 to 60 degrees only drifted, and 45 of 45 still hands with a jaw that is not open held something.
+ARM_CM, ARM_DEG, ARM_GRIP, ARM_HELD, ARM_LESS, ARM_SHUT = 12.0, 60.0, 25.0, 1.2, 20.0, 10.0
+# AgiBot's draws by OPI_V2_AGIBOT_STATIC_WEIGHT, counted on that store with this rule: weight -> % of them from episodes that use both arms
+# (36.2% of the episodes). Under AGIBOT_LOW build_mix warns.
+AGIBOT_BOTH, AGIBOT_EPISODES, AGIBOT_LOW = {1.0: 41.3, 0.5: 58.5, 0.25: 73.8}, 36.2, 0.5
 T_REF_MIN_EPISODES = 5
 # A person drove these episodes of a paired domain (policy_type), so they give no value data; the stores that must say so.
 BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench",)
@@ -1619,10 +1623,9 @@ class V2Frames:
           0  reach: the box around the hand's places, corner to corner, against ARM_CM, or its largest turn away from the
              first pose (the middle one of the first three) against ARM_DEG. However slow; a single bad reading does not count
           1  jaw: the longest time without a break that the jaw is over ARM_GRIP away from where it mostly is, against ARM_HELD
-          2  hold: twice the share of the episode with the jaw not open (number 4), if the jaw closed in the episode (it is mostly
-             ARM_GRIP / 2 or more under its start) or the hand goes at least half as far as reach asks; else 0. The grasp is often in the
-             episode before, since AgiBot's are single steps of a longer one. A jaw that is not open on an arm that does nothing at
-             all counts for nothing: parked or holding still, the numbers cannot tell
+          2  hold: twice the share of the episode with the jaw not open (number 4), so at least half of it, whether the hand moves or
+             not. The grasp is often in the episode before, since AgiBot's are single steps of a longer one: one hand holds the jar still
+             while the other fills it. AgiBot parks its idle hands open (45 of 45 still hands with such a jaw held something)
         The last two are for the log: 3, where the jaw mostly is, and 4, the reading under which it is not open: ARM_LESS under the open one
         of this robot's arm, the middle of its episodes' largest readings (of those above 50; 100 without any).
         Measured poses only, from the tables in memory."""
@@ -1657,11 +1660,9 @@ class V2Frames:
             mostly = g[np.lexsort((g, at))][first + n // 2]
             stop = np.maximum.accumulate(np.where(np.abs(g - mostly[at]) > ARM_GRIP, -1, here))
             out[:, a, 1] = np.maximum.reduceat(here - np.maximum(stop, first[at] - 1), first) / k
-            steady = calm(g)
-            top = np.maximum.reduceat(steady, first)
+            top = np.maximum.reduceat(calm(g), first)
             line = (np.median(top[top > 50]) if (top > 50).any() else 100.0) - ARM_LESS
-            held = (steady[first] - mostly >= ARM_GRIP / 2) | (out[:, a, 0] >= 0.5)
-            out[:, a, 2] = np.where(held, 2 * np.add.reduceat(g < line, first, dtype=np.int64) / n, 0.0)
+            out[:, a, 2] = 2 * np.add.reduceat(g < line, first, dtype=np.int64) / n
             out[:, a, 3], out[:, a, 4] = mostly, line
         return out
 
@@ -2358,22 +2359,18 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
         # the rule must not follow the length: the same share in every third, unless the tasks differ
         thirds = [x for x in np.array_split(np.argsort(n, kind="stable"), 3) if len(x)]
         line += "; by length, " + ", ".join(f"{n[x].min()} to {n[x].max()} rows {100 * both[x].mean():.1f}%" for x in thirds)
-        # what only pictures can settle. held: both arms, one of them for a jaw that is not open alone. parked: one arm, and the other's jaw is
-        # not open while it does nothing: right if it is parked, wrong if it holds a thing without moving
+        # held: both arms, one of them for a jaw that is not open alone: right if it holds a thing, wrong for a robot that parks its jaw closed
         every, jaw = np.arange(len(eps)), parts[:, :, 3]
         idle = parts[:, :, :2].max(2) < 1 - 1e-9
         held = both & idle.any(1)
-        parked = still & idle[every, arm] & (jaw[every, arm] < parts[every, arm, 4])
         grip = np.where(idle[every, arm], arm, 1 - arm)               # of the held ones, the arm to look at: the one with the held jaw
-        kinds = {"both only by a jaw that is not open": (held, grip), "one arm, the still one's jaw not open": (parked, arm)}
-        for what, (x, side) in kinds.items():
-            line += f"; {what}: {100 * x.mean():.1f}% of the episodes ({100 * (x & (jaw[every, side] < ARM_SHUT)).mean():.1f}% closed all the way)"
+        line += (f"; both only by a jaw that is not open: {100 * held.mean():.1f}% of the episodes "
+                 f"({100 * (held & (jaw[every, grip] < ARM_SHUT)).mean():.1f}% closed all the way)")
         line += (f"; a jaw is open from {parts[0, 0, 4]:.0f} up (left) and {parts[0, 1, 4]:.0f} up (right); the jaws of the arms that neither go anywhere nor "
                  "move their jaw, counted in tens from 0 (closed) to 100: " + ", ".join(
                      f"{side} {' '.join(map(str, np.bincount(np.clip(jaw[idle[:, a], a] // 10, 0, 9).astype(int), minlength=10)))}" for a, side in enumerate(("left", "right"))))
         some = np.random.default_rng(0).permutation(len(eps))         # equal ones in no order, the same in every start
         near = some[np.argsort(np.abs(np.log(np.maximum(use[some], 1e-9))), kind="stable")]
-
         rule = parts[every, arm, :3].argmax(1)
 
         def pick(x, scores=False):                    # ten: one per task first (with scores also one per rule and score), then the next ones
@@ -2393,10 +2390,19 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
             p = parts[e, a]
             return f"{eps[e]} ({'LR'[a]} {('reach', 'jaw', 'hold')[p[:3].argmax()]} {np.floor(100 * p[:3].max() + 1e-6) / 100:.2f}, {p[3]:.0f})"
         lists = {"one arm, nearest the line": (pick(near[still[near]], True), arm), "both, nearest the line": (pick(near[both[near]], True), arm),
-                 "one arm, any": (pick(some[still[some]]), arm), **{what: (pick(some[x[some]]), side) for what, (x, side) in kinds.items()}}
+                 "one arm, any": (pick(some[still[some]]), arm), "both only by a jaw that is not open": (pick(some[held[some]]), grip)}
         line += "; to look at, with the arm that decides, its best rule and score (used from 1) and its jaw" + "".join(
             f"; {what}: " + ", ".join(show(e, side[e]) for e in x) for what, (x, side) in lists.items() if x)
     return w[at].astype(np.float32), line
+
+
+def agibot_warning(weight: float) -> str:
+    """What to know before an OPI_V2_AGIBOT_STATIC_WEIGHT under AGIBOT_LOW."""
+    bar, was = "!" * 100, AGIBOT_BOTH[1.0]
+    return (f"{bar}\nWARNING OPI_V2_AGIBOT_STATIC_WEIGHT={weight:g} is low. In the real AgiBot store {AGIBOT_EPISODES}% of the episodes use both arms, and "
+            f"without a weight (1.0) they are {was}% of its draws already.\n  By weight: "
+            + ", ".join(f"{x:g} gives {p}%" for x, p in AGIBOT_BOTH.items()) + " of the draws to them, so one-arm work becomes rare.\n"
+            f"  No weight has been tested in training. The launch leaves it unset; to try one, use {AGIBOT_LOW:g}.\n{bar}")
 
 
 def weight_problem(opts) -> str:
@@ -3447,6 +3453,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         draws[n], line = draw_weights(n, sources[n], view_passes(mix.share[n], cool.get(n, 0.0), len(sources[n]), **REASON_RUN), seen)
         if line:
             print(f"v2 draw weights ({split}): {line}", flush=True)
+        if n == "agibot" and opts.agibot_static_weight < AGIBOT_LOW:
+            print(agibot_warning(opts.agibot_static_weight), flush=True)
     if on:
         mix = ready(draws)
         mix.draw_options, mix.row_passes = opts.draw_options(), opts.row_passes

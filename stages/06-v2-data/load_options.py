@@ -58,8 +58,9 @@ LoadOptions() itself, without from_env, has everything off.
                                 false (yam_abc: nobody marked their mistakes); 0 leaves them out, the
                                 default 1 uses them all
   OPI_V2_AGIBOT_STATIC_WEIGHT=x (default 1, off; 0.05 ... 1) how often a row of an AgiBot episode in which one arm is not used
-                                (V2Frames.arm_parts; 77% of them by the data report, whose rule was another) is drawn, against
-                                a row of an episode that uses both. 0.25: from 23% of its draws the ones with both arms would go to 54%
+                                (V2Frames.arm_parts; 63.8% of them in the real store) is drawn, against a row of an episode that
+                                uses both. The ones with both arms have 41.3% of its draws at 1, 58.5% at 0.5 and 73.8% at 0.25.
+                                Unset for the launch and never tested in training; under 0.5 the loader warns
   OPI_V2_TASK_TEMP=t            (default 1, off; 0 ... 1) a task's share of its source's draws goes with its rows to the
                                 power t instead of 1 (0.7: common tasks less, rare ones more). A task is the episode's
                                 top-level instruction. One number is for v2_frames.TASK_SOURCES; "fractal=0.7,bc_z=0.5"
