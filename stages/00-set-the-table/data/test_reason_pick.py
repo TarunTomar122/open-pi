@@ -99,6 +99,7 @@ def test_not_asked_about(droid, monkeypatch, pick):  # noqa: F811
 
 def test_publish_and_export(droid, monkeypatch, pick):  # noqa: F811
     """No label of sensors6; a reply whose plan names a lid is out; an instruction that did not fit still keeps its episode out."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(a, "six")], a)

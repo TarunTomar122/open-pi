@@ -18,6 +18,7 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
   held, jaws still closing  something is held or grasped, or the jaws are closed, and they are still on their way shut (DROID; Jaws.closes)
   progress, arm at its start  a plan step is ticked, or an act is told as done, before the arm has moved at all (progress_early): every later memory has it
   above or reached, arm at rest  (SO-100) the gripper is above something or has reached it, and the arm is folded up at the pose it began in (back_at_rest), or still far from the first thing it takes (far_off)
+  in its place, hand still high above; at the object, hand still far off; door shut, view not as at the end  (Fractal) by_hand_pose in check()
   held, after the last release  (SO-100) something is held, and the jaws have shut on nothing for the last time (done_holding)
   waits, but the arm moves  the subtask is to wait or stay, and the gripper goes more than 5 cm during the step (end-effector robots)
   read by a person     steps that a person found wrong in the frames (READ_WRONG)
@@ -51,9 +52,12 @@ SLOW = 0.01                                    # as good as the end of a closing
 THICK, WIDEST = 0.12, 0.9                      # a thing this wide cannot sit in shut jaws; jaws this wide have not shut at all
 OFF = 0.15                                     # where an arm's offset is not known, only jaws this much wider than their command (and GAP) are held
 AT, NEAR = dict(joint=12.0, eef=0.015), dict(joint=30.0, eef=0.05)       # how far the arm is from a spot: degrees of the joint that differs most, metres
+HALF_OPEN = 0.45                                 # Fractal jaws narrower than this, on their way shut, may be on the thing already
 LATE_S = 0.8                                   # let go this long ago is over
 RESTS, AWAY, SIDEWAYS = dict(joint=5.0, eef=0.015), dict(joint=30.0, eef=0.1), dict(joint=12.0, eef=0.25)    # an arm at its starting pose: moved less than this; this far, and this far sideways (a joint robot: its base), from where its jaws first close
 DRIVES = ("google_fractal",)                    # their base drives too, and the arm's pose does not show it: the arm itself must have SIDEWAYS to go
+HIGH = 0.1                                       # metres: a thing held this far above where it is let go is not in its place yet
+VIEW, SAME_VIEW = 10.0, 20.0                     # view_change: the robot drives, where its arm is still; a door as it is in the last picture
 RISE = 0.02                                    # metres: a gripper that rose less than this since it closed has lifted nothing
 ALARM = 0.3                                    # a list that drops more of a source's episodes than this is not written unasked
 MANY, MOST = 2, 0.25                           # an episode of up to LONG steps with this many contradicted ones, or this share of them, gives no reasoning at all
@@ -205,6 +209,7 @@ class Jaws:
         self.fixed = False
         self.closing = closing(o) if self.kind == "joint" else np.zeros(len(o), bool)
         self.widths = embodiment not in ONLY_OPEN_OR_SHUT
+        self.slow = embodiment in DRIVES              # its jaws take over a second to shut, and read open all the way (FMB gives a command only)
         self.wide = 2 * EMPTY if self.kind == "joint" else V.OPEN_JAWS                # SO-100 arms open only as far as the task needs
         if self.kind == "joint" and self.known:
             free, shut, sure_of_it = offsets(o, self.near, told_open)
@@ -225,7 +230,7 @@ class Jaws:
         STILL_OPEN: they are as good as open; HALF_WAY. at() says nothing there, since the rows beside r differ. Only while at least FAR_TO_GO is still to come
         and they move now: jaws that stand still around something thick, and close further when it is let go, hold it (droid 49821, 49969)."""
         o, c = self.o, next((c for c in self.cs if c["z"] > r), None)
-        if self.kind != "eef" or not self.widths or not self.known or c is None or c["a"] > r + 2 or self.at(r) in ("held", "empty", "shut"):
+        if self.kind != "eef" or not (self.widths or self.slow) or not self.known or c is None or c["a"] > r + (0 if self.slow else 2) or self.at(r) in ("held", "empty", "shut"):
             return None
         fell, z = (o[r - 1] - o[r] if r else 0.0), min(c["z"], r + 1 + int(np.ceil(rate)))
         soon = z > r + 1 and o[r] - o[r:z].min() >= FAR_TO_GO and (r <= c["a"] or fell >= STEADY)
@@ -370,6 +375,70 @@ def far_off(j, S: np.ndarray, r: int) -> bool:
     return (left := far(S[r], at, "joint")) > NEAR["joint"] and left > 2 * far(S[r], S[0], "joint")
 
 
+def early_place(j, S: np.ndarray, r: int) -> bool:
+    """Is what the jaws of an end-effector robot hold on its way, and 10 cm or more above the place where they let go of it?"""
+    c = j.now(r) if j.known else None
+    if c is None or c["a"] == 0 or c["z"] >= len(S) or r < (shut := min(c["settle"], c["z"] - 1)):
+        return False
+    return S[r, 2] - S[c["z"], 2] >= HIGH and far(S[r], S[shut], "eef") >= HIGH
+
+
+_AIR = r"(?!\s+(?:the\s+|its\s+)?(?:\w+\s+)?(?:gripper|fingers|jaws|hand|air|way|mid\w*|transit|motion|place|position|contact|route|grasp|grip|left|right|side)\b)"       # "held in mid-air", "on the left"
+_THERE_NOW = r"(?:(?:is|are|now|still|already|held|fully|completely|rests?|sits?|stands?|lies|placed|stationary|resting|upright)\s+)+(?:in|inside|on)\b" + _AIR
+_ON_ITS_WAY = re.compile(r"\b(?:being|toward|towards|above|over|near|lower\w*|mov\w+)\b", re.I)
+
+
+def placed_early(text: str | None, held, state: bool = False) -> str | None:
+    """The first sentence that has a thing in the gripper (held: their names) in or on its place already, for a gripper high above it (early_place): "The held can is inside the drawer.";
+    state: the text is an object's own line, "can: in the drawer, held"."""
+    for x in sentences(text):
+        if _MAYBE.search(x) or _ON_ITS_WAY.search(x):
+            continue
+        for n in held:
+            if state and re.match(rf"{re.escape(n)}:\s*(?:is\s+)?(?:{_THERE_NOW}|(?:in|inside|on)\b{_AIR})", x, re.I):
+                return x
+            if not state and re.search(rf"(?:\b{re.escape(n.split()[-1])}|\bit)\s+{_THERE_NOW}", x, re.I):
+                return x
+    return None
+
+
+_OBJECT_PART = re.compile(r"\babove\s+(?:the\s+)?(?:\w+\s+){0,2}(?:drawer|fridge|shelf|cabinet)\b", re.I)
+
+
+def at_it_early(text: str | None, away: float, aside: float) -> str | None:
+    """The first sentence that has the gripper of an end-effector robot at the thing it is to take, too early: the thing between the fingers or reached with the hand `away` metres from
+    where the jaws begin to shut, "just above" it with the hand `aside` metres to the side, or "above" it. The limits are from the audit of 27 December."""
+    for x in sentences(text):
+        if _MAYBE.search(x) or _NOT_THERE.search(x) or _NONE_REACHED.search(x) or _NONE_THERE.search(x) or re.search(r"\balign\b|\babove\s+and\b", x, re.I):
+            continue                                                      # "Align the fingers around it." is an order
+        if away >= 0.12 and (_THERE.search(x) or re.search(r"\breach worked\b", x, re.I)) and not _OWN_PLACE.search(x):
+            return x
+        if (above := _ABOVE.search(x)) and not _OBJECT_PART.search(x) and aside >= (0.12 if above["just"] else 0.2):
+            return x
+    return None
+
+
+_DOOR_SHUT = re.compile(r"\b(?:door|fridge)\b[^.;,]*?(?:\b(?:is|are|now|stays?|remains?)\s+)+(?:\w+\s+)?(?:closed|shut)\b|\b(?:door|fridge):\s+(?:(?:now|fully|nearly|almost)\s+)*(?:closed|shut)\b", re.I)
+
+
+def door_shut(text: str | None) -> str | None:
+    """The first sentence that has a door shut, or nearly so."""
+    return next((x for x in sentences(text) if _DOOR_SHUT.search(x) and not _MAYBE.search(x) and not re.search(r"\b(?:not|being|closing)\b", x, re.I)), None)
+
+
+def arm_still(S: np.ndarray, o: np.ndarray, a: int, b: int) -> bool:
+    """Do the arm and the jaws of an end-effector robot stay where they are from row a to row b?"""
+    return max(far(S[k], S[a], "eef") for k in range(a, b + 1)) < 0.01 and np.ptp(o[a:b + 1]) < STEADY
+
+
+def view_change(a: bytes, b: bytes) -> float:
+    """How much two camera pictures differ: the mean step in brightness (0 ... 255) of small grey copies, without what both have in common. An arm that moves makes 2 to 9, a robot that drives 10 to 50."""
+    import io
+    from PIL import Image
+    x, y = (np.asarray(Image.open(io.BytesIO(k)).convert("L").resize((64, 48), Image.BOX), float) for k in (a, b))
+    return float(np.abs((x - x.mean()) - (y - y.mean())).mean())
+
+
 def done_holding(j, S: np.ndarray, back: int | None) -> int | None:
     """The row from which SO-100 jaws hold nothing for good: they shut for the last time, fully, on nothing. That is so where the arm is at the pose it began in and stays there (so100_v2
     9357), and where it let go of something and sweeps home while they shut (10297). Else from when it is home (back: reason_ask.way_back), since it may carry a pen there. None: not known."""
@@ -387,6 +456,13 @@ def done_holding(j, S: np.ndarray, back: int | None) -> int | None:
 _UNDER = re.compile(r"\b(?:under|beneath|below|between)\s+(?:the\s+|its\s+)?(?:(?:open|partly|two|wide|raised)\s+)*\{?(?:gripper|fingers|jaws)\b", re.I)
 
 
+def _thing_reached(text: str) -> bool:
+    """"The green cube reached the sticker.": a thing that was pushed there, not the gripper."""
+    who = re.split(r"\breached\b", text, maxsplit=1, flags=re.I)[0]
+    who = re.sub(r"\b(?:the|a|an|it|has|have|had|now|just|already|finally|successfully|and|then)\b", " ", who, flags=re.I)
+    return bool(re.search(r"[a-z]", who, re.I)) and not re.search(r"\b(?:gripper|fingers?|jaws|hand|arm|robot|is|was|been|are|were)\b", who, re.I)
+
+
 def at_object(text: str | None) -> str | None:
     """The first sentence that says the gripper is above something or has reached it, or has it under or between its fingers, for an arm at rest or far off (back_at_rest, far_off).
     "The goal is reached", "rest position reached" say no such thing."""
@@ -394,7 +470,7 @@ def at_object(text: str | None) -> str | None:
         if _MAYBE.search(x) or _NOT_THERE.search(x) or _NONE_REACHED.search(x) or re.search(r"\bfar\s+from\b", x, re.I):
             continue
         above = _ABOVE.search(x)
-        if above and not re.search(r"\b(?:nothing|none|no\s+\w+)\b", x[:above.end()], re.I) or re.search(r"\breached\b(?!\s+(?:closer|nearer|near|down|out|over)\b)", x, re.I) and not _OWN_PLACE.search(x) or _UNDER.search(x) and not _NONE_THERE.search(x):
+        if above and not re.search(r"\b(?:nothing|none|no\s+\w+)\b", x[:above.end()], re.I) or re.search(r"\breached\b(?!\s+(?:closer|nearer|near|down|out|over)\b)", x, re.I) and not _OWN_PLACE.search(x) and not _thing_reached(x) or _UNDER.search(x) and not _NONE_THERE.search(x):
             return x
     return None
 
@@ -437,7 +513,13 @@ _OPENS = re.compile(r"^\W*(?:fully\s+)?open\s+(?P<what>.+)$", re.I)
 
 # "Moved closer to the counter.", "move to the counter": the robot itself, and not a thing
 _ITSELF_GOES = re.compile(r"^\W*(?:(?:the\s+)?(?:robot|gripper|arm)\s+)?(?:(?:has|have|just|now)\s+)*(?:mov(?:e|ed)|dr(?:ive|ove|iven)|go|went|turn(?:ed)?|navigated?|approach(?:ed)?|walk(?:ed)?|roll(?:ed)?|come|came|reposition(?:ed)?)"
-                          r"(?:\s+(?:(?:the\s+)?(?:robot|gripper|arm)|up|down|back|closer|nearer|forwards?|backwards?|away|around|left|right|over|to|toward|towards|near|in\s+front|past|along|slightly)\b|\s*[.;,]|\s*$|(?<=approach)\s|(?<=approached)\s)", re.I)
+                          r"(?:\s+(?:(?:the\s+)?(?:robot|gripper|arm)|(?:up|down|back|closer|nearer|forwards?|backwards?|away|around|left|right|over)\b(?!\s+(?:the|a|an|this|that|its|his|one|both|all)\b)|to|toward|towards|near|in\s+front|past|along|slightly)\b|\s*[.;,]|\s*$|(?<=approach)\s|(?<=approached)\s)", re.I)
+
+
+def itself_goes(text: str, order: bool = False) -> bool:
+    """Is all that a sentence (order: a plan step) tells of the robot going somewhere? "Moved to the counter and picked up the can." is not."""
+    first, *more = re.split(r"[,;]|\b(?:and|then)\b", text)
+    return bool(_ITSELF_GOES.search(first)) and not any(x.strip(" .") and not _ITSELF_GOES.search(x) and (order or _DID.search(x)) for x in more)
 
 
 def progress_early(plan, done, event: str | None, states: dict[str, str], drives: bool = False) -> str | None:
@@ -445,9 +527,9 @@ def progress_early(plan, done, event: str | None, states: dict[str, str], drives
     step is to open (droid 38111: "open the cabinet" ticked in the first frame, with the cabinet shut, and in the 20 steps after it). "Close the drawer" with the drawer shut is no sign: the
     video may open it first. drives: its base may have moved, which the arm's pose does not show."""
     for t, d in zip(plan, done):
-        if d and not (drives and _ITSELF_GOES.search(t)):
+        if d and not (drives and itself_goes(t, True)):
             return f"[x] {t}"
-    if x := next((x for x in sentences(event) if _DID.search(x) and not (drives and _ITSELF_GOES.search(x))), None):
+    if x := next((x for x in sentences(event) if _DID.search(x) and not (drives and itself_goes(x))), None):
         return x
     words = lambda t: set(re.findall(r"[a-z]+", t.lower())) - {"the", "a", "an", "of", "and"}
     for t in plan:
@@ -566,9 +648,11 @@ def released_early(r: dict, slim: bool, unsure: bool, there: bool, held_claims, 
         if not (said_ := _LET.search(own)):
             return False
         end = _CLAUSE_ENDS.search(own, said_.end())
-        thing, *place = re.split(_ONTO, own[said_.end():end.start() if end else len(own)], maxsplit=1, flags=re.I)       # "placed the other cup | on the second shelf"
+        thing = re.split(_ONTO, own[said_.end():end.start() if end else len(own)], maxsplit=1, flags=re.I)[0]       # "placed the other cup | on the second shelf"
         own = own[:said_.start()] + " " + thing
-        there_ = _place(" ".join(place))
+        whole = _LET.search(x)                                        # the place as it was written: the motion may name it beside the held thing (droid 22396, "the held wrench is on the black stand")
+        end = _CLAUSE_ENDS.search(x, whole.end())
+        there_ = _place(" ".join(re.split(_ONTO, x[whole.end():end.start() if end else len(x)], maxsplit=1, flags=re.I)[1:]))
         if _RECAP.search(own) or _EARLIER.search(x) or not line and any(n in (a, "") and (not at or not there_ or at & there_) for a, at in away):
             return False
         return (n in held or n == "" and of_held(x, held)) and not (slim and re.search(r"\bdropped\b", x, re.I)) and not (there and not re.search(r"\b(?:released|dropped|let\s+go)\b", x, re.I))
@@ -763,6 +847,26 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 flag(r, col, RESTED, x, "", 0)
                 break
 
+    def by_hand_pose(r, j, S, f, last):
+        """Fractal: what a task step says of the place of a held thing, of the gripper at the thing it goes for, and of a door, against where the hand is and what the camera sees (the audit of
+        27 December). At most one flag of a kind."""
+        said = [(col, re.split(r"\bGoal\s*:", t or "", flags=re.I)[0] if col == "motion" else t) for col, t in texts(r) if col != "subtask"]
+        first = next((c["a"] for c in j.cs if c["a"] > 0), None)
+        found = []
+        if early_place(j, S, f):
+            held = [n for m in (r["memory_in"], r["memory_out"]) for n, x in _states(m).items() if re.search(r"\b(?:held|gripped|grasped)\b", x, re.I) and not re.search(r"\b(?:not|never|no\s+longer)\b", x, re.I)]
+            found.append((PLACED, lambda col, t: placed_early(t, held, col == "memory state") if col != "memory_out" else None))
+        if first is not None and f < first:
+            away, aside = float(np.linalg.norm(S[f, :3] - S[first, :3])), float(np.linalg.norm(S[f, :2] - S[first, :2]))
+            found.append((THERE, lambda col, t: at_it_early(t, away, aside)))
+        if r is not last and re.search(r"\b(?:close|shut)\b", r["instruction"] or "", re.I) and any(door_shut(t) for _, t in said):
+            if view_change(*(frames.jpeg(x["image_shard"], x["image_offset"], x["image_size"]) for x in (r, last))) > SAME_VIEW:
+                found.append((DOOR, lambda col, t: door_shut(t)))
+        for what, reads in found:
+            if hit := next(((col, x) for col, t in said if (x := reads(col, t))), None):
+                flag(r, hit[0], what, hit[1], "", 0)
+
+    frames = V.Frames(V.store(source, root) / "frames")
     beside = path.with_name(repair.FLIPPED)              # the steps whose text a repair left wrong (reason_repair)
     flipped = json.loads(beside.read_text()) if beside.exists() else {}
     said_ = {(str(x["episode_index"]), str(x["frame"])): x["think_raw"] for x in pq.read_table(path, columns=["episode_index", "frame", "think_raw"]).to_pylist()} if flipped else {}
@@ -845,7 +949,9 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                     if col != "memory_out" and (x := next((x for x in sentences(text) if V.held_claims(x) and not not_the_hand(x, col == "memory state") and not _MAYBE.search(x)), None)):
                         flag(r, col, AFTER, x, j.at(f) or "closing", o[f])
             jaws, now = j.at(f), j.now(f)
-            if way := j.closes(f, rate):
+            if robot in DRIVES and r["is_task"]:
+                by_hand_pose(r, j, S, f, rs[-1])
+            if (way := j.closes(f, rate)) and not (j.slow and o[f] < HALF_OPEN):
                 for col, text in texts(r):
                     if col != "subtask" and (x := held_early(text, way, V.held_claims)):
                         flag(r, col, CLOSES, x, way, o[f])
@@ -867,7 +973,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
                     flag(r, col, what, x, jaws, o[f])
     # A wrong sentence of the memory is read by every step that still has it, also where the jaws no longer speak against it
-    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY, RESTED, RELEASED, CARRIED, BY_HAND, CLOSES, UNDONE) and serious(x)]:
+    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY, RESTED, PLACED, THERE, DOOR, RELEASED, CARRIED, BY_HAND, CLOSES, UNDONE) and serious(x)]:
         for r in sorted((r for r in by[x["episode"]] if r["is_task"] and r["frame"] > x["frame"]), key=lambda r: r["frame"]):
             if x["sentence"] not in (r["memory_out"] or ""):
                 break
@@ -887,13 +993,16 @@ FLIPS = "left wrong by a repair"
 EARLY = "reached, arm at its start"             # the arm may be there a moment later, so the memories after it are not wrong, and it says nothing of the episode's other steps
 RESTED = "above or reached, arm at rest"        # or still far from it (far_off)
 AFTER = "held, after the last release"
+PLACED = "in its place, hand still high above"
+THERE = "at the object, hand still far off"
+DOOR = "door shut, view not as at the end"
 RELEASED = "released, jaws still shut"
 WAITS = "waits, but the arm moves"              # like EARLY, it says nothing of the other steps
 BY_HAND = "read by a person"
 CLOSES = "held, jaws still closing"             # a moment later it is true, so it says nothing of the other steps
 UNDONE = "progress, arm at its start"
-ALONE = (CLOSES, ODD, CARRIED, FLIPS, EARLY, RESTED, WAITS, BY_HAND)              # kinds that do not count toward dropping an episode whole
-SERIOUS = (CLOSES, UNDONE, CARRIED, EARLY, RESTED, AFTER, RELEASED, WAITS, BY_HAND, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
+ALONE = (CLOSES, ODD, CARRIED, FLIPS, EARLY, RESTED, WAITS, BY_HAND, PLACED, THERE, DOOR)              # kinds that do not count toward dropping an episode whole
+SERIOUS = (CLOSES, UNDONE, CARRIED, EARLY, RESTED, AFTER, PLACED, THERE, DOOR, RELEASED, WAITS, BY_HAND, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
 def serious(x: dict) -> bool:

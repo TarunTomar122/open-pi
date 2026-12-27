@@ -196,11 +196,11 @@ SIDES = ("left", "right")
 # from the sensors' whole-episode reading (reason_sensors.Jaws), not from the command alone. timeline: when the jaws closed and opened, in the
 # header. lift_note: a line after the jaws closed, until the arm has risen. wrist: the wrist view at task keyframes, where there is one. between: the
 # main view halfway to the next keyframe. cycles: match the closings of the timeline to the objects, and no filler steps before the last one. arm_obs: the reply first says what each arm does at every task keyframe.
-# push: a line where shut jaws hold nothing, so they can only push. start: a line where the arm is still at its starting pose. look: a short question before the labels (reason_look.py).
+# drives: a line where the arm is still and the camera view changes, so that the base moves, and what goes with a robot that drives. push: a line where shut jaws hold nothing, so they can only push. start: a line where the arm is still at its starting pose. look: a short question before the labels (reason_look.py).
 ASKS = {
     "so100": dict(grip=True, wrist=True, push=True, start=True, look="end"),
     "franka_droid": dict(temperature=0.25, timeline=True, lift_note=True),
-    "google_fractal": dict(temperature=0.25, timeline=True, lift_note=True),
+    "google_fractal": dict(temperature=0.25, timeline=True, lift_note=True, drives=True),
     "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True, start=True),
 }
 SOURCE_ASKS = {"yam_molmoact": dict(look="alike")}           # its scenes have several plates, bowls or blocks
@@ -803,6 +803,11 @@ UNHELD_RULE = ("Where a keyframe has a \"jaws\" line, the sensors show that the 
                "already shows in the jaws is held.")
 WRIST_RULE = ("After the main picture, a task keyframe can have {two}. Use it to see what is between or under the "
               "fingers; places (left, right, near the camera) are those of the main picture.")
+DRIVES_RULE = ("This robot also drives. Where a keyframe has a \"base\" line, the arm stands still and the robot itself moves: say that it drives, or that it backs away, not that the arm moves. "
+               "A door that the robot pushes is closed only where the picture shows it shut in its frame: while a gap or the inside of an open door is in view, it is still open, however long the push has gone on. "
+               "A held object is \"in\", \"inside\" or \"on\" its place only from the keyframe where it is down there; before that it is held above it. "
+               "After a release, do not say that the gripper is clear while its fingers still surround the object: say that it is open and holds nothing.")
+BASE = "the arm is still and the camera view changes until the next keyframe: the robot drives"
 BETWEEN_RULE = ("Between two keyframes there is a picture of the main camera halfway, with no id: use it to follow which object is taken, moved and let go, and "
                 "write nothing for it.")
 OBS_RULE = ("\"arm_obs\" comes first in the reply, one entry per task-step id: in at most 12 words each, what the left and the right gripper visibly do in that "
@@ -838,7 +843,7 @@ WHOLE_RULE = ("Watch what the robot really does, also where the instruction does
 
 def ask_rules(ask: dict, two: bool) -> str:
     """The rules that go with a request's additions, one line each, numbered after rule 9 (two arms: rule 10)."""
-    got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note")) + [UNHELD_RULE] * bool(ask.get("push"))
+    got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note")) + [DRIVES_RULE] * bool(ask.get("drives")) + [UNHELD_RULE] * bool(ask.get("push"))
     got += [WRIST_RULE.format(two="two more, \"Left wrist\" from the camera on the left arm's wrist and \"Right wrist\" from the right arm's" if two else
                               "a second picture from the camera on the wrist")] * bool(ask.get("wrist"))
     got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [START_RULE] * bool(ask.get("start")) + [PLAN_RULE, WHOLE_RULE, EMPTY_RULE, MISHAP_RULE, WORDS_RULE]
@@ -1529,6 +1534,7 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
         text = (f"{r['step_id']} | frame {r['frame']}, {r['frame'] / rate:.1f} s | {kind}\n"
                 f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}"
                 + (f"\n- arm: {NOT_LIFTED}" if r.get("not_lifted") else "")
+                + (f"\n- base: {BASE}" if r.get("base") else "")
                 + (f"\n- jaws: they {UNHELD[r['unheld']]}" if r.get("unheld") else "")
                 + (f"\n- arm: {start_line(r['at_start'])}" if r.get("at_start") else "")
                 + (f"\n- annotated step: {r['note']}" if r.get("note") and not HIDE_NOTES else ""))

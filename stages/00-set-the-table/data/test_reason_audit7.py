@@ -353,6 +353,7 @@ def test_an_older_run_is_built_as_it_was(tmp_path, monkeypatch):
 def test_requests_are_counted():
     """What a request says or how a reply is judged by the sensors has changed since RULE was last looked at: one more in RULE where replies to it are no longer the same, and in any case the new hash here."""
     said = "\n".join(V.system_prompt(e, V.ask_for(e, "sensors", s)) for e, s in (("franka_droid", "droid"), ("google_fractal", "fractal"), ("so100", "so100_v1"), ("yam_bimanual", "yam_abc")))
-    names = ("expect_for", "build_messages", "grip_line", "start_line", "end_line", "wrist_views")
-    code = shape(Q.__file__, ("RULE", "BUILDS", "MENDS", "ASKED_BY")) + "".join(shape(V.__file__, only=(n,)) for n in names)
-    assert (Q.RULE, hashlib.sha256((said + code).encode()).hexdigest()[:12]) == ("sensors-15", "9086e4834b68")
+    names = ("expect_for", "build_messages", "grip_line", "start_line", "end_line", "wrist_views", "jaw_errors", "unheld_spots", "home_errors", "pickup_spots")
+    sees = ("done_holding", "last_hold", "lifted_since", "first_close", "full_until", "at_start", "not_begun", "risen", "arm_still", "view_change", "itself_goes", "progress_early", "Jaws")
+    code = shape(Q.__file__, ("RULE", "BUILDS", "MENDS", "ASKED_BY")) + "".join(shape(V.__file__, only=(n,)) for n in names) + shape(R.__file__, only=sees)
+    assert (Q.RULE, hashlib.sha256((said + code).encode()).hexdigest()[:12]) == ("sensors-15", "d7bf540cde59")

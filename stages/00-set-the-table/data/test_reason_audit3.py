@@ -308,8 +308,9 @@ def test_cables():
 
 
 @pytest.mark.parametrize("s", ("yam_molmoact", "yam_abc", "droid"))
-def test_sources_without_reasoning(tmp_path, s):
+def test_sources_without_reasoning(tmp_path, s, monkeypatch):
     """Whatever is on the disk, a marked table of new requests too: no publish, no plan, an empty export, and nothing for the loader."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     import v2_frames as F
     from common import write_parquet
     assert s in E.NO_REASONING and s not in M.TARGET_ROWS and s not in reason_modal.SOURCES.split(",") and set(reason_modal.NO_REASONING.split(",")) == set(E.NO_REASONING)

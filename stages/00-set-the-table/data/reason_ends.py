@@ -666,6 +666,64 @@ def clear_empty(rows: list[dict], count: collections.Counter | None = None) -> l
     return out
 
 
+# "The open gripper is clear of the can.", "the gripper is open and clear": what a step says of the gripper itself, not the order "move the gripper clear of the can"
+_NEXT = r"(?=\s*(?:[.,;:]|$)|\s+(?:and|while|as|but)\s+(?:(?:the|it|its|this)\s+)?(?:[\w-]+\s+){0,4}(?:is|are|was|has|stands?|lies|rests?|stays?|remains?|sits?)\b)"
+_CLEAR = re.compile(rf"\b(?P<who>(?P<open>open(?:ing)?\s+)?(?:gripper|fingers|jaws))\s+(?P<is>is|are|stays?|remains?)\s+(?:(?:now|still|already|fully|completely|well|high)\s+)*(?:(?:open|high|up|above|empty)\s*(?:,|\s+and)\s+)?"
+                    rf"(?:(?:now|fully|completely|well)\s+)*clear(?:\s+and\s+(?:(?P<too>still|stationary|steady|open|idle|at\s+rest|motionless|resting)|holds?\s+nothing)\b|\s+above(?=\s*(?:[.,;:]|$))|"
+                    rf"(?:\s+(?:of|from|above|over)\s+(?P<of>[^.,;:]*?))?{_NEXT})(?P<which>,\s+(?:which|now)\b)?", re.I)
+_FURNITURE = re.compile(r"^(?:the\s+)?(?:[\w-]+\s+){0,2}(?:drawers?|counter|table|shelf|fridge|door|cabinet|surface|edge|handle)\b", re.I)
+_STAY_CLEAR = re.compile(r"\bGoal:\s*(?:stay|remain|keep|be)\s+clear\b[^.;]*", re.I)
+_AND_CLEAR = re.compile(r",?\s+and\s+(?:then\s+)?(?:moved\s+)?(?:(?:the\s+)?gripper\s+)?clear\b(?:\s+(?:of|from)\s+(?P<of>[^.,;:]*?))?" + _NEXT, re.I)
+_MOVED_CLEAR = re.compile(r"\b(?P<m>m)oved\s+(?:(?:the\s+)?(?:open\s+)?gripper\s+)?clear\b(?:\s+(?:of|from)\s+(?P<of>[^.,;:]*?))?" + _NEXT, re.I)
+_BARE_CLEAR = re.compile(r"(?<![\w] )\b(?P<who>gripper)\s+clear(?=\s*(?:[.;,]|$))", re.I)                    # "Released the can; gripper clear."
+
+
+def not_clear(text: str | None, event: bool = False) -> str | None:
+    """A text of a step after the last release without "the gripper is clear": the fingers may still be around the object there. That the open gripper holds nothing is true of it anyway.
+    event: the text is a memory's event, "Moved the gripper clear of the can."."""
+    def said(m):
+        if m["of"] and _FURNITURE.match(m["of"]):
+            return m[0]
+        s = "" if m["is"].lower() in ("are", "stay", "remain") else "s"
+        if m["which"]:
+            return f"{m['who']} no longer hold{s} {m['of'] or 'anything'}{m['which']}"
+        return f"{m['who']} " + ("" if m["open"] else f"{m['is']} open and ") + f"hold{s} nothing" + (f" and is {m['too']}" if m["too"] and s and m["too"].lower() != "open" else "")
+
+    def moved(m):
+        if m["of"] and _FURNITURE.match(m["of"]):
+            return m[0]
+        x = f"let go of {m['of']}" if m["of"] and not re.match(r"(?:it|both|them|all)\b", m["of"], re.I) else "opened the gripper"
+        return x.capitalize() if m["m"] == "M" else x
+    if not text or not re.search(r"\bclear\b", text, re.I):
+        return text
+    out = _STAY_CLEAR.sub("Goal: keep the gripper open", _CLEAR.sub(said, text))
+    if event:
+        out = _AND_CLEAR.sub(lambda m: m[0] if m["of"] and _FURNITURE.match(m["of"]) else "", out)
+        out = _BARE_CLEAR.sub(lambda m: f"{m['who']} open", _MOVED_CLEAR.sub(moved, out))
+    return out
+
+
+def clear_clear(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
+    """Fractal's rows (the ones given are not changed) after not_clear, from the row where the jaws are open for good. A memory read by a later step changes with the one that wrote it.
+    Doing it twice changes nothing."""
+    count, out, last = collections.Counter() if count is None else count, list(rows), {}
+    for r in rows:
+        if r["source"] == "fractal" and not (r["gripper"] or "").startswith("open"):
+            last[r["chain_id"], r["episode_index"]] = max(r["frame"], last.get((r["chain_id"], r["episode_index"]), -1))
+    for i, r in enumerate(rows):
+        if r["source"] != "fractal" or r["frame"] <= last.get((r["chain_id"], r["episode_index"]), -1):
+            continue
+        new = {k: not_clear(r[k]) for k in ("think", "motion") if r.get(k)}
+        for k in ("memory_in", "memory_out"):
+            if r.get(k):                                              # the plan's steps are orders, and stay
+                event, plan, rest = r[k].partition("<plan>")
+                new[k] = not_clear(event, True) + plan + rest
+        if any(x != r[k] for k, x in new.items()):
+            out[i] = dict(r, **new)
+            count["rows with a clear taken out"] += 1
+    return out
+
+
 NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end", "instruction_matches_video", "points", "gripper", "rate", "instruction")       # what the cleaning reads beside the texts
 
 
@@ -735,7 +793,7 @@ MISMATCHED = "mismatched.json"       # beside a cleaned reasoning.parquet: {epis
 def mismatched(path) -> dict[int, str]:
     """{episode: its instruction} of the episodes `matching` leaves out, for the loaders: their plain action, video and value
     samples go too (v2_frames.build_mix). A cleaned table (reason_more.py export) has no rows of them, so they are also read
-    from the MISMATCHED file beside it; an episode that has rows in the table goes by its rows."""
+    from the MISMATCHED file beside it; an episode that has rows in the table goes by its rows. Those of reason_look.FOUND always leave."""
     import json
     from pathlib import Path
     import pyarrow.parquet as pq
@@ -746,7 +804,9 @@ def mismatched(path) -> dict[int, str]:
     if beside.exists():
         have = {int(r["episode_index"]) for r in rows}
         out.update({int(e): text or "" for e, text in json.loads(beside.read_text()).items() if int(e) not in have})
-    return out
+    from reason_look import FOUND                      # what a person found, whatever the table and the file say
+    source = Path(path).absolute().parents[1].name
+    return out | {int(c.rsplit("-", 1)[1]): text for c, text in FOUND.items() if c.rsplit("-", 1)[0] == source}
 
 
 NEW_ONLY = ("droid", "fractal")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
@@ -978,13 +1038,14 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
         return []
     have, count = pq.read_schema(path).names, collections.Counter() if count is None else count
     keep = [*columns, *(c for c in optional if c in have)]
-    needs = (*NEEDS, *(("source", "plan", "objects") if drops and "source" in have and any(map(pick_only, PICKS)) else ()))
+    needs = (*NEEDS, "source", "episode_index", "frame", *(("source", "plan", "objects") if drops and "source" in have and any(map(pick_only, PICKS)) else ()))
     rows = pq.read_table(path, columns=[*keep, *(c for c in needs if c in have and c not in keep)]).to_pylist()
     rows = pick_rows(rows, count) if drops else rows
     if n := count["episodes of articulated tasks"]:
         print(f"reasoning labels: {path}: {n:,} episodes that open, close, press or turn something give no reasoning; their actions and video stay", flush=True)
     rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(have) if grip else None)
     rows = clear_empty(rows, count) if "source" in have else rows                # not Bridge's own labels
+    rows = clear_clear(rows, count) if {"source", "gripper", "episode_index", "frame"} <= set(have) else rows
     if count["episodes dropped"] or count["episodes cut from a chain"]:
         print(f"reasoning labels: {path}: {count['episodes dropped']:,} episodes left out, their instruction does not match their video; "
               f"{count['episodes cut from a chain']:,} episodes of longer chains cut to their own plan step", flush=True)
@@ -993,6 +1054,8 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
               f"episodes ({count['rows with an early end']:,} of {count['rows']:,} rows): rewritten", flush=True)
     if count["rows with an empty taken out"]:
         print(f"reasoning labels: {path}: \"empty\" taken out of what {count['rows with an empty taken out']:,} rows say of an object", flush=True)
+    if count["rows with a clear taken out"]:
+        print(f"reasoning labels: {path}: \"the gripper is clear\" put as \"holds nothing\" in {count['rows with a clear taken out']:,} rows after the last release", flush=True)
     if count["rows with a point taken out"]:
         print(f"reasoning labels: {path}: points that their own text contradicts, or of a gripper track that follows something else, taken out of "
               f"{count['rows with a point taken out']:,} rows", flush=True)

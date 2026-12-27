@@ -20,8 +20,12 @@ import re
 
 TRIES = 3                  # for an answer that is no answer
 MOST = 6                   # so many of a kind get a name each
-FOUND = ("so100_v3-947", "so100_v3-7512", "droid-7371")  # the instruction is another task's, by the frames (the audits of 26 and 27 December: 7512 says "lift it out of the box" and the cube is
-# put in; 7371 has two instructions, "put the lid on the pot" and "remove the glass lid", and the lid comes off)
+# Episodes that a person found to be no showing of their instruction, by the frames, with that instruction (the audits of 26 and 27 December): their reasoning, actions, video and value samples stay out
+# of the mix, whatever is published (reason_ends.mismatched). so100_v3 7512: the cube is put in; droid 7371: its other instruction is "remove the glass lid", and the lid comes off;
+# fractal 30995: the bottle falls beside the counter.
+FOUND = {"so100_v3-947": "move white pawn to d4", "so100_v3-7512": "move the robotic arm towards the blue cube, grasp it securely, and lift it out of the box",
+         "droid-7371": "put the lid on the pot", "droid-29396": "pick the cup on the right, place it inside the one in the middle then place them both in the cup on the left", "droid-71947": "hang the shirt",
+         "fractal-30995": "place blue plastic bottle into bottom drawer"}
 _CHESS = re.compile(r"\b(?:chess\w*|pawns?|rooks?|knights?|bishops?|queens?|kings?)\b", re.I)
 LAST_WRIST = 3             # the last keyframes, which show where the object ends, also from the gripper's camera
 

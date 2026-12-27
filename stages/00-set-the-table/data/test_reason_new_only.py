@@ -69,6 +69,7 @@ def test_no_new_label_yet(droid, capsys):
 
 def test_only_new_labels(droid, monkeypatch):
     """Two new runs: an episode goes by the newer, none by label-off or by the first table, and the first table's bad instruction still counts."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(x, "six") for x in V.SourceRun(more, "droid", "y", None, {a, b}).chains], f"{a},{b}")
@@ -93,6 +94,7 @@ def test_only_new_labels(droid, monkeypatch):
 
 def test_only_a_label_that_stays_out(droid, monkeypatch):
     """Every new label is of an episode that the first round flagged: an empty table, and the episode still listed."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
     label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(c, "nine")], c)
     publish(root)
@@ -101,6 +103,7 @@ def test_only_a_label_that_stays_out(droid, monkeypatch):
 
 def test_flag_of_a_new_reply_stays(droid, monkeypatch):
     """The same goes for one that a new reply flags, also after a newer run says otherwise."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
     y = reply(a, "six")
     y["episodes"][0]["instruction_matches_video"] = False
@@ -347,8 +350,8 @@ def test_first_round_chess_leaves(tmp_path, monkeypatch, capsys):
     now = V.out_root(tmp_path) / "so100_x/label-off/reasoning.parquet"
     now.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pylist([dict(r, episode_index=e, instruction=i, instruction_matches_video=e != 4) for e, i in ((1, "move white pawn to d4"), (4, "move black rook to a1"), (2, "put the block in the bowl"), (3, "put the block in the bowl")) for r in rows]), now)
-    monkeypatch.setattr(V.lk, "FOUND", ("so100_x-2", "so100_x-77"))
+    monkeypatch.setattr(V.lk, "FOUND", {"so100_x-2": "put the block 2 in the bowl", "so100_x-77": "wave"})
     M.cmd_publish(SimpleNamespace(root=tmp_path, sources="so100_x"))
     said = capsys.readouterr().out
     assert set(pq.read_table(now)["episode_index"].to_pylist()) == {0, 3} and "so100_x-77" in said and "so100_x-2 carries" not in said
-    assert E.mismatched(now) == {2: "put the block 2 in the bowl", 4: "move black rook to a1"}      # its rows are gone, and its actions and video stay out
+    assert E.mismatched(now) == {2: "put the block 2 in the bowl", 4: "move black rook to a1", 77: "wave"}      # its rows are gone, and its actions and video stay out

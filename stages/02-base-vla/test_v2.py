@@ -4114,7 +4114,8 @@ def test_mismatched_everywhere():
             return m, out.getvalue(), MC.fingerprint(split, a, F.store_root(a))
         label((), ())
         whole = {k: mix(k) for k in (0, 1)}
-        assert "does not match" not in whole[1][1]
+        said = [x for x in whole[1][1].splitlines() if "does not match" in x]            # Fractal is looked through for reason_look.FOUND, which this store does not have
+        assert all(": 0 episodes (0 frames)" in x for x in said), said
         b, d = ep[1], fractal[0]
         label((b["episode_index"],), (d["episode"],))
         gone = dict(bridge=(b["episode_index"], b["length"]), fractal=(d["episode"], d["n_rows"]))

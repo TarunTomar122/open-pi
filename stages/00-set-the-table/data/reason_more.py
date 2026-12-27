@@ -270,10 +270,10 @@ RAW_COLUMNS = ("raw_reply", "think_raw", "motion_raw", "memory_json")      # the
 
 def clean_rows(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
     """Whole rows as run v2's loader cleans them (reason_ends.load_clean(grip=True) does the same to the columns it reads from a file)."""
-    from reason_ends import clean_ends, clear_empty, clear_points, listed_grip, matching, own_episodes
+    from reason_ends import clean_ends, clear_clear, clear_empty, clear_points, listed_grip, matching, own_episodes
     count = collections.Counter() if count is None else count
     rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(rows[0]) if rows else None)
-    return clear_empty(rows, count) if rows and "source" in rows[0] else rows
+    return clear_clear(clear_empty(rows, count), count) if rows and "source" in rows[0] else rows
 
 
 def cmd_export(a):
@@ -306,7 +306,7 @@ def cmd_export(a):
         write_parquet(t, dst / "label-off" / "reasoning.parquet")
         gone = mismatched(p)
         atomic_write_json(dst / "label-off" / MISMATCHED, {str(e): gone[e] for e in sorted(gone)})
-        if drops:
+        if not out_ and p.with_name(DROPPED).exists():       # also one with nothing in it: its steps were checked
             gone = had - {key(r) for r in rows}                             # a step that kept its reasoning is not named
             names = {str(e): {str(f): {"kind": x["kind"]} for f, x in sorted(fs.items()) if (e, f) in gone or "says" not in x} for e, fs in sorted(drops.items())}
             atomic_write_json(dst / "label-off" / DROPPED, {"rules": DROP_RULES, "labels": file_hash(dst / "label-off" / "reasoning.parquet")} | {e: fs for e, fs in names.items() if fs})

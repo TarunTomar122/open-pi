@@ -98,7 +98,7 @@ def test_chess_is_left_out(tmp_path, monkeypatch):
     assert L.unread("move white pawn to d4") and L.unread("put the piece on the chessboard") and not L.unread("pick up token, place on a1") and not L.unread("parking the car")
     so100(tmp_path)
     monkeypatch.setattr(L, "_CHESS", L.re.compile("block 1"))
-    monkeypatch.setattr(L, "FOUND", ("so100_x-1", "so100_y-0"))
+    monkeypatch.setattr(L, "FOUND", {"so100_x-1": "put the block 1 in the bowl", "so100_y-0": ""})
     run = V.SourceRun(tmp_path, "so100_x", "x", None)
     assert len(run.chains) == 4 and "so100_x-1" not in run.chains and "so100_x-1" in V.SourceRun(tmp_path, "so100_x", "p", None, ask="plain").chains
     assert V.write_mismatched(tmp_path, "so100_x", run.dir, []) == {"1": "put the block 1 in the bowl"} == json.loads((run.dir / E.MISMATCHED).read_text())

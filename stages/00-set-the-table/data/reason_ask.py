@@ -52,10 +52,10 @@ FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
-FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, home=False, back=False, took=None, lifted=None, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
+FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, home=False, back=False, base=False, took=None, lifted=None, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 NOT_SURE = "not sure"
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
-SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("home", pa.bool_()), ("back", pa.bool_()), ("took", pa.int64()), ("lifted", pa.int64()),
+SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("home", pa.bool_()), ("back", pa.bool_()), ("base", pa.bool_()), ("took", pa.int64()), ("lifted", pa.int64()),
                     ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
 
@@ -214,6 +214,7 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
     for e, krs in by_episode.items():
         shards[krs[0]["shard"]].append(e)
     sets = collections.defaultdict(lambda: [0, 0, 0])
+    view = V.Frames(src / "frames") if ask.get("drives") else None
     for shard, eps in sorted(shards.items()):
         want = {(e, r["frame"]) for e in eps for r in by_episode[e] if r["is_task"]}
         at = {k: src / k / f"shard-{shard:04d}.parquet" for k in ("wrist", "wrist_left", "wrist_right")}
@@ -261,6 +262,8 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                 elif pair and any((e, f) in t for t in seen.values()):
                     (x["wrist_offset"], x["wrist_size"]), (x["right_offset"], x["right_size"]) = (t.get((e, f), (-1, 0)) for t in seen.values())
                 nxt = krs[k + 1]["frame"] if k + 1 < len(krs) else f
+                if view and nxt > f and R.arm_still(S, j.o, f, nxt):
+                    x["base"] = R.view_change(*(view.jpeg(shard, int(pics["jpeg_offset"][i]), int(pics["jpeg_size"][i])) for i in (f, nxt))) > R.VIEW
                 if ask.get("between") and nxt - f >= 2:
                     m = (f + nxt) // 2
                     x.update(mid_row=m, mid_offset=int(pics["jpeg_offset"][m]), mid_size=int(pics["jpeg_size"][m]))
