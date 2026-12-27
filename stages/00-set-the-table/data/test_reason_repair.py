@@ -39,12 +39,12 @@ def test_freed():
 
 def test_end_words():
     for x in ("move clear of the bin", "move grippers clear", "wait above the bin", "wait", "return to the start", "return home", "retreat", "retreat from the box", "hold still", "move the gripper away from the cup",
-              "back away", "move clear", "move the left gripper clear of the plate", "lift the gripper clear of the stack", "lift clear of the cup", "move the arm back", "move back to the start position", "stay clear", "move back to its initial position", "go back to the home position", "move away and wait"):
+              "back away", "move clear", "move the left gripper clear of the plate", "lift the gripper clear of the stack", "lift clear of the cup", "move the arm back", "move back to the start position", "stay clear", "move back to its initial position", "go back to the home position", "move away and wait", "move away and hold still", "move clear and hold position", "move back to the center"):
         assert rf.END.match(x), x
     for x in ("grasp the red cube", "move the cup", "put the cup in the bin", "lift the red cube", "move to the bin", "verify the task", "lift the clear plastic cup", "move to the clear bowl", "move the cup back to the shelf",
               "move the block away from the edge", "lift the clear ring", "move the clear cup from the back of the table to the front left", "move one white object from the back bowl to the front bowl",
               "move the back left condiment bottle to the tray", "move clear cup to the shelf", "return the cup to the shelf", "return to the cup", "stop the timer", "rest the spoon on the plate", "pull back the curtain", "withdraw the key",
-              "move back to the red cube", "move the gripper back to the cube", "go back to the drawer", "move away and pick up the cup", "wait for the cup and grasp it", "move clear, then grasp the lid", "retreat back to the cup"):
+              "move back to the red cube", "move the gripper back to the cube", "go back to the drawer", "move away and pick up the cup", "wait for the cup and grasp it", "move clear, then grasp the lid", "retreat back to the cup", "move away and hold the cup"):
         assert not rf.END.match(x), x
 
 

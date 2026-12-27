@@ -138,20 +138,27 @@ def first_labels(source: str, root: Path) -> Path | None:
     return p if p.exists() and (pq.read_schema(p).metadata or {}).get(KEY) != JOINED else None
 
 
+def flagged(source: str, root: Path) -> dict[int, str]:
+    """{episode: instruction} of those that the labels so far, the first round's and the published ones, found to have another task's instruction."""
+    from reason_ends import mismatched
+    d = Path(root) / "derived" / "reason-v2" / source / "label-off"
+    return {e: x for p in (d / "reasoning-first.parquet", d / "reasoning.parquet") if p.exists() for e, x in mismatched(p).items()}
+
+
 def cmd_plan(a):
     from reason_ends import NEW_ONLY
     for s in a.sources.split(","):
         want, out = TARGET_ROWS[s], more_root(a.root) / "plans" / f"{s}.json"
         p = first_labels(s, a.root)
         old = set(pq.read_table(p, columns=["episode_index"])["episode_index"].to_pylist()) if p else set()
-        # These need new labels for the first round's episodes too. The chains of the plan that is there stay, since runs have labels of them (reason_v2.py chains keeps their keyframes)
+        # These need new labels for the first round's episodes too, but for those whose instruction did not fit: they stay out (cmd_publish). The chains of the plan that is there stay, since runs have labels of them (reason_v2.py chains keeps their keyframes)
         was = json.loads(out.read_text()) if s in NEW_ONLY and out.exists() else None
         planned = {e["episode"] for e in was["episodes"]} if was else set()
-        eps, low, info = [], set(), {}
+        eps, low, info, bad = [], set(), {}, flagged(s, a.root) if s in NEW_ONLY else {}
         for split, share in (("train", 1.0), ("val", VAL_SHARE)):
             have, lo = loader_episodes(s, split, a.root)
             free = (lambda e: e in old and e not in planned) if was else (lambda e: s in NEW_ONLY or e not in old)
-            ok = [e for e in have if free(e["episode"]) and want["min_s"] <= e["seconds"] <= want["max_s"]]
+            ok = [e for e in have if free(e["episode"]) and e["episode"] not in bad and want["min_s"] <= e["seconds"] <= want["max_s"]]
             got = pick(ok, sum(e["rows"] for e in ok) if was else int(want["rows"] * share), want["by"], a.seed)
             info[split] = dict(loader_episodes=len(have), loader_rows=sum(e["rows"] for e in have), available=len(ok),
                                available_rows=sum(e["rows"] for e in ok), picked=len(got), picked_rows=sum(e["rows"] for e in got),
@@ -175,7 +182,7 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 
 def cmd_publish(a):
-    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, mismatched, old_request
+    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, old_request
     base, built = more_root(a.root), {}
     for s in a.sources.split(","):                      # every refusal comes before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
@@ -206,8 +213,11 @@ def cmd_publish(a):
             tmp.write_bytes(now.read_bytes())
             os.replace(tmp, keep)
         # an instruction that does not fit its video is no label: such episodes stay out of the mix, also where their rows leave the table below
-        gone = {str(e): x for p in dict.fromkeys((keep, now)) if p.exists() for e, x in mismatched(p).items()}
+        gone = {str(e): x for e, x in flagged(s, a.root).items()}
         t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
+        gone.update({str(r["episode_index"]): r["instruction"] or "" for r in t.select(["episode_index", "instruction", "instruction_matches_video"]).to_pylist() if r["instruction_matches_video"] is False})
+        if new_only:                                     # once found, an episode stays out: one "fits" of a later reply does not bring it back
+            t = t.filter(pa.array([str(e) not in gone for e in t["episode_index"].to_pylist()], pa.bool_()))
         if s.startswith("so100"):                        # the first round's rows too: chess, which the labeller cannot read, and what a person found
             keep_ = [not V.lk.unread(i) and f"{s}-{e}" not in V.lk.FOUND for e, i in zip(t["episode_index"].to_pylist(), t["instruction"].to_pylist())]
             if not all(keep_):

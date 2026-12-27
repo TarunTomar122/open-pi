@@ -1,6 +1,6 @@
 """The second round of reasoning labels (reason_more.py) on Modal, CPU containers only:
 
-  modal run stages/00-set-the-table/data/reason_modal.py::plan                         # pick the episodes, make the keyframes
+  modal run stages/00-set-the-table/data/reason_modal.py::plan [--sources yam_abc]     # pick the episodes, make the keyframes (droid and fractal; others by name)
   modal run stages/00-set-the-table/data/reason_modal.py::label --run pilot --max-chains 6 --sheet pilot.jpg
   modal run --detach stages/00-set-the-table/data/reason_modal.py::label               # the full run; returns at once, ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
@@ -36,6 +36,7 @@ IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
 SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc,yam_molmoact"
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
+NEW_ONLY = "droid,fractal"                    # reason_ends.NEW_ONLY: the sources that `publish` takes from sensors9, and the ones to plan again
 LONG = ("off", "sensors9")                    # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 CFG = Path.home() / ".config" / "open-pi"
 
@@ -91,7 +92,8 @@ def plan_one(source: str) -> dict:
 
 
 @app.local_entrypoint()
-def plan(sources: str = SOURCES):
+def plan(sources: str = NEW_ONLY):
+    """The other sources only by name: their episodes are picked anew, and runs asked with the keyframes that are there cannot go on."""
     for r in plan_one.map(sources.split(","), return_exceptions=True):
         print(json.dumps(r) if isinstance(r, dict) else f"FAILED {type(r).__name__}: {str(r)[:300]}", flush=True)
 
@@ -231,16 +233,22 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
 
 
 @app.local_entrypoint()
-def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
+def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
           name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False, allow_many: bool = False):
+    new = run in LONG[1:]
+    sources = sources or (NEW_ONLY if new else SOURCES)
+    if new and (other := set(sources.split(",")) - set(NEW_ONLY.split(","))):
+        raise SystemExit(f"nothing labelled: `publish` takes the run {run} for {NEW_ONLY} alone, not for {', '.join(sorted(other))}")
     args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth, allow_many)
     if run in LONG and not (max_chains or chains or sheet):
         # spawned: Modal cancels a .remote call when the process that made it goes away, even in a detached app
         print("started", label_remote.spawn(*args).object_id, "(see `status`)")
         return
     st, jpg = label_remote.remote(*args)
-    if sheet:
-        Path(sheet).write_bytes(jpg)
+    if jpg:
+        Path(sheet).write_bytes(jpg) if sheet else None
+    elif sheet:
+        print(f"no pictures: {sheet} is left as it is")
     print(st)
 
 

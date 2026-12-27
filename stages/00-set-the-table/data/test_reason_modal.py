@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import reason_ends as E
 import reason_more as M
 
 
@@ -16,7 +17,7 @@ def app(tmp_path):
     """Its functions without their decorators; the commands that they start are collected in `ran`, and `states` holds the status after each label pass."""
     names, ran, states = {"finished", "label_remote", "label", "publish_remote"}, [], []
     tree = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
-    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "LONG"]
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY")]
     for n in body:
         if isinstance(n, ast.FunctionDef):
             n.decorator_list = []
@@ -31,7 +32,7 @@ def app(tmp_path):
             at = tmp_path / "derived/reason-v2" / args[args.index("--out") + 1]
             at.mkdir(exist_ok=True)
             (at / "contact_sheet.jpg").write_bytes(b"jpg")
-    scope = dict(json=json, os=os, time=time, Path=Path, run=run, view=lambda: str(tmp_path), vol=SimpleNamespace(commit=lambda: None), SOURCES="droid", ROOT="/r")
+    scope = dict(json=json, os=os, time=time, Path=Path, run=run, view=lambda: str(tmp_path), vol=SimpleNamespace(commit=lambda: None), SOURCES="droid,so100_v1", ROOT="/r")
     exec(ast.unparse(ast.Module(body, [])), scope)
     return scope, ran, states
 
@@ -59,6 +60,33 @@ def test_long_runs_are_detached(app):
         scope["label"](run=name)
     scope["label"](run="sensors9", max_chains=5)
     assert calls == ["spawn", "spawn", "remote", "remote"]
+
+
+def test_sources_of_the_new_run(app):
+    """`publish` takes it for DROID and Fractal alone, so nothing else is labelled under its name."""
+    scope, *_ = app
+    got = []
+    scope["label_remote"] = SimpleNamespace(spawn=lambda *a: got.append(a[0]) or SimpleNamespace(object_id="x"), remote=lambda *a: got.append(a[0]) or ("{}", b""))
+    assert tuple(scope["NEW_ONLY"].split(",")) == E.NEW_ONLY
+    for k in (dict(run="sensors9"), dict(run="sensors9", sources="droid"), dict(run="off"), dict(run="d27", sources="yam_abc")):
+        scope["label"](**k)
+    assert got == ["droid,fractal", "droid", "droid,so100_v1", "yam_abc"]
+    for k in ({}, dict(max_chains=3)):
+        with pytest.raises(SystemExit, match="not for so100_v1"):
+            scope["label"](run="sensors9", sources="droid,so100_v1", **k)
+    assert len(got) == 4
+
+
+def test_no_pictures_no_file(app, tmp_path, capsys):
+    scope, *_ = app
+    at, jpg = tmp_path / "p.jpg", b""
+    at.write_bytes(b"old")
+    scope["label_remote"] = SimpleNamespace(remote=lambda *a: ("{}", jpg))
+    scope["label"](run="p", sheet=str(at))
+    assert at.read_bytes() == b"old" and "is left as it is" in capsys.readouterr().out
+    jpg = b"new"
+    scope["label"](run="p", sheet=str(at))
+    assert at.read_bytes() == b"new"
 
 
 def test_allow_many_everywhere(app):

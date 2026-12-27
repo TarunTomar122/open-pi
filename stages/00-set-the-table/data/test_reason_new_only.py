@@ -74,16 +74,42 @@ def test_only_new_labels(droid, monkeypatch):
     publish(root)
     t = pq.read_table(now)
     said = {(r["chain_id"], r["think"].split()[3]) for r in t.to_pylist() if r["is_task"]}
-    assert said == {(a, "six"), (b, "nine"), (c, "nine")}
+    assert said == {(a, "six"), (b, "nine")}
     assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-10,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
-    have = {r["episode_index"] for r in t.to_pylist()}
-    assert E.mismatched(now) == ({} if bad in have else {bad: E.mismatched(now.with_name("reasoning-first.parquet"))[bad]}) and str(bad) in json.loads(now.with_name(E.MISMATCHED).read_text())
+    first = now.with_name("reasoning-first.parquet")
+    assert c.endswith(f"-{bad}") and E.mismatched(now) == {bad: E.mismatched(first)[bad]}                  # a later reply that says "fits" does not bring it back
     again = now.read_bytes()
     publish(root)
     assert now.read_bytes() == again
+    now.with_name(E.MISMATCHED).unlink()                                     # the first round's table names it too
+    publish(root)
+    assert now.read_bytes() == again and list(E.mismatched(now)) == [bad]
     M.cmd_export(SimpleNamespace(root=root))
     out = root / "derived/reason-v2-clean/derived/reason-v2/droid/label-off/reasoning.parquet"
     assert E.old_request("droid", out) is None and set(pq.read_schema(out).metadata or {}) - {b"ARROW:schema"} == {E.ASKED}
+
+
+def test_only_a_label_that_stays_out(droid, monkeypatch):
+    """Every new label is of an episode that the first round flagged: an empty table, and the episode still listed."""
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    label(more, monkeypatch, "droid", "sensors9", [reply(c, "nine")], c)
+    publish(root)
+    assert len(pq.read_table(now)) == 0 and list(E.mismatched(now)) == [bad] and E.old_request("droid", now) is None
+
+
+def test_flag_of_a_new_reply_stays(droid, monkeypatch):
+    """The same goes for one that a new reply flags, also after a newer run says otherwise."""
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    y = reply(a, "six")
+    y["episodes"][0]["instruction_matches_video"] = False
+    with old_code(monkeypatch):
+        label(more, monkeypatch, "droid", "sensors6", [y if x == a else reply(x, "six") for x in V.SourceRun(more, "droid", "y", None, {a, b}).chains], f"{a},{b}")
+    publish(root)
+    both = {bad, int(a.rsplit("-", 1)[1])}
+    assert set(E.mismatched(now)) == both and set(pq.read_table(now)["chain_id"].to_pylist()) == {b}
+    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    publish(root)
+    assert set(E.mismatched(now)) == both and set(pq.read_table(now)["chain_id"].to_pylist()) == {b}
 
 
 def test_old_replies_are_refused(droid):
@@ -219,6 +245,12 @@ def test_plan_takes_the_first_round_again(droid, monkeypatch, capsys):
     long, plans = None, more / "plans/droid.json"
     plan = lambda: (M.cmd_plan(SimpleNamespace(root=root, sources="droid", seed=0)), V.cmd_chains(args(more, plan=str(plans))))
     go = lambda: [x["episode"] for x in json.loads(plans.read_text())["episodes"]]
+    clean, was = now.read_bytes(), pq.read_table(now).to_pylist()
+    flag = lambda e: pq.write_table(pa.Table.from_pylist([dict(r, instruction_matches_video=r["episode_index"] != e) for r in was]), now)
+    flag(first[0])
+    plan()
+    assert sorted(go()) == sorted(set(texts) - {first[0]})                   # an instruction that did not fit: not asked about again
+    now.write_bytes(clean)
     plan()
     assert sorted(go()) == sorted(texts)                                     # no plan yet: all of them, also those of the first round
     old = [e for e in go() if e not in first]
@@ -228,6 +260,10 @@ def test_plan_takes_the_first_round_again(droid, monkeypatch, capsys):
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(a, "six")], a)
     was = pq.read_table(d / "keyframes.parquet").to_pylist()
+    flag(first[1])
+    plan()
+    assert go() == old
+    now.write_bytes(clean)
     serves["train"], texts[99] = [*serves["train"], 99], ["x"]               # an episode without any label: the target was reached without it
     long = first[0]                                                          # too long now: not taken
     plan()
@@ -261,6 +297,28 @@ def test_plan_of_other_sources_leaves_labelled_ones_out(droid, monkeypatch):
     monkeypatch.setattr(M, "first_labels", lambda s, r: now)
     M.cmd_plan(SimpleNamespace(root=root, sources="yam_abc", seed=0))
     assert [x["episode"] for x in json.loads((more / "plans/yam_abc.json").read_text())["episodes"]] == [77]
+
+
+def test_flag_of_a_new_chess_row(tmp_path, monkeypatch):
+    """Only a plain request asks about chess. Its row leaves the table; what it says of the instruction does not."""
+    from test_reason_look import so100
+    so100(tmp_path)
+    more = M.more_root(tmp_path)
+    more.mkdir(parents=True)
+    (more / "datasets").symlink_to(tmp_path / "datasets")
+    V.cmd_chains(args(more, source="so100_x"))
+    kf = V.out_root(more) / "so100_x/keyframes.parquet"
+    pq.write_table(pa.Table.from_pylist([dict(r, instruction="move white pawn to d4") if r["episode_index"] == 0 else r for r in pq.read_table(kf).to_pylist()]), kf)
+    run = V.SourceRun(more, "so100_x", "x", None, None, ask="plain")
+    ids, off = sorted(run.chains)[:2], V.out_root(more) / "so100_x/label-off"
+    off.mkdir()
+    (off / "attempts.jsonl").write_text("")
+    lines = [dict(chain_id=c, round=0, raw="{}", reply=plain_reply(run.expects[c]), errors=[], fixes=[], model="m", mode="off") for c in ids]
+    lines[0]["reply"]["episodes"][0]["instruction_matches_video"] = False
+    (off / "replies.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    M.cmd_publish(SimpleNamespace(root=tmp_path, sources="so100_x"))
+    now = V.out_root(tmp_path) / "so100_x/label-off/reasoning.parquet"
+    assert ids[0] == "so100_x-0" and set(pq.read_table(now)["chain_id"].to_pylist()) == {ids[1]} and E.mismatched(now) == {0: "move white pawn to d4"}
 
 
 def test_first_round_chess_leaves(tmp_path, monkeypatch, capsys):
