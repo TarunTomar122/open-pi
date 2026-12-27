@@ -216,5 +216,5 @@ def test_empty_touches_the_named_sources(tmp_path, monkeypatch):
     again = scope["empty_remote"]("fractal,droid", True)                      # after a lost connection, say
     assert "changed nothing" in again and "Already as they should be" in again and len(hub) == len(before)
     card = H.card(S)                                                          # what it says of the tables is what this leaves there
-    assert "We no longer train on their reasoning. The `droid` and `fractal` tables are now empty (the 26 December versions remain in this repo's history); `yam_abc`, `yam_molmoact`, `so100_v2` and `so100_v3` are left as they were on 26 December." in card
+    assert "We no longer train on their reasoning. The `droid` and `fractal` tables are now empty (the 26 December versions remain in this repo's history); `yam_abc`, `yam_molmoact` and `so100_v3` are left as they were on 26 December." in card
     assert all(hub[f] == before[f] for f in before if any(f"/{s}/" in f for s in ("yam_abc", "so100_v3")))
