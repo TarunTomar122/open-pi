@@ -261,20 +261,23 @@ def at_start(S: np.ndarray, kind: str, close: int | None, r: int, drives: bool =
 
 
 _ME = r"\{?(?:left |right )?(?:gripper|fingers|jaws|arm|hand)\}?"
-_THERE = re.compile(rf"\breached\b|\bbetween\s+(?:the\s+|its\s+)?(?:(?:open|partly|two|wide|{_ME})\s+)*\{{?(?:left |right )?(?:fingers|jaws)", re.I)
+_THERE = re.compile(rf"\breached\b|\bbetween\s+(?:the\s+|its\s+)?(?:(?:open|partly|two|wide|{_ME})\s+)*\{{?(?:left |right )?(?:fingers|jaws)|{_ME}\s+(?:(?:is|are|now|already|positioned)\s+)*(?:around|surrounds?)\b", re.I)
+_ABOVE = re.compile(rf"{_ME}[^.;,]*?\b(?P<just>(?:just|directly|right|straight|now)\s+)?above\s+(?!(?:the\s+)?(?:table|counter|desk|surface|floor|mat|scene|workspace|robot)\b)", re.I)
 _NOT_THERE = re.compile(r"\b(?:toward|towards|to\s+reach|not|never|yet|nearly|almost|approach\w*|near(?:s|ing)|start\w*|high\s+above|far\s+above|image|picture|view|camera)\b|n't", re.I)
 
 
-def reached_early(text: str | None, rests: dict[str, str | None]) -> str | None:
+def reached_early(text: str | None, rests: dict[str, str | None], first: bool) -> str | None:
     """The first sentence that says the gripper is at the object while the arm has not left its starting pose (at_start of each arm, by the side's name; one arm: ""). A sentence is
-    about the arms it names, else about all of them. "Above the cup" does not count: DROID often starts above it (true in 5 of the 12 that the frames settled, 27 December)."""
+    about the arms it names, else about all of them. "Above" alone may only say that the gripper is higher up: it counts from the second keyframe on (first: this is the
+    first), and only where the object lies to the side."""
     for x in sentences(text):
         if _MAYBE.search(x) or _NOT_THERE.search(x):
             continue
         mine = [w for side, w in rests.items() if not side or re.search(rf"\b{side}\b", x, re.I)] or list(rests.values())
         if None in mine or not {"far", "aside"} & set(mine):
             continue
-        if _THERE.search(x):
+        above = _ABOVE.search(x)
+        if _THERE.search(x) or above and "aside" in mine and "far" not in mine and (above["just"] or not first):
             return x
     return None
 
@@ -516,7 +519,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
     def early(r, rests):
         """What a task step says too early of the gripper at the object (reached_early). A motion's goal and move are of what comes."""
         for col, text in texts(r) if r["is_task"] else ():
-            if x := reached_early(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0] if col == "motion" else text, rests):
+            if x := reached_early(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0] if col == "motion" else text, rests, r["frame"] == 0):
                 flag(r, col, EARLY, x, "", 0)
                 break
 

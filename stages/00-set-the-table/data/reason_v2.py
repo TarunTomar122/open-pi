@@ -817,7 +817,7 @@ CYCLE_RULE = ("Before you write the task steps, go through the gripper timeline 
 WORDS_RULE = "Never write about the request itself: no \"hint\", \"keyframe\", \"sensor\", \"timeline\" or \"prompt\" in any field, no frame numbers, and no Chinese."
 
 
-START_RULE = ("Do not say reached, around or between the fingers while the arm is still at its starting pose. Where a keyframe says that an arm is still there, it has not come nearer to "
+START_RULE = ("Do not say reached, above, around or between the fingers while the arm is still at its starting pose. Where a keyframe says that an arm is still there, it has not come nearer to "
               "anything: say that it rests at its start or is about to move, and in the memory leave each object where it lies.")
 PLAN_RULE = ("The plan has one object or one container per step, up to the number of steps that the request gives for this episode. Only where an episode has more objects than that may a step name two "
              "of them, and it becomes true only when both are in their place, never when the first one is picked up or placed. The same goes for every step that puts something somewhere: it is "

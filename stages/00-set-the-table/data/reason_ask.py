@@ -38,8 +38,8 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-12"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
-BUILDS = ("sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
+RULE = "sensors-13"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
+BUILDS = ("sensors-12", "sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
 MENDS = ("sensors-6",)          # of these, the ones whose repairs could undo an end step: build puts it back (reason_repair.restore)
 FILE = "asks.parquet"
 JUST_S = 2.5
