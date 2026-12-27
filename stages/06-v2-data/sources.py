@@ -403,6 +403,20 @@ SOURCES["yam_abc_mistake"] = replace(
     SOURCES["yam_abc"], name="yam_abc_mistake", kind="view", role="value", raw_from="yam_abc", stats_from="yam_abc",
     domain="yam_abc_mistake_paired", view_of="yam_abc")
 TAGS["yam_abc_mistake"], SPLIT_TAGS["yam_abc_mistake"] = TAGS["yam_abc"], SPLIT_TAGS["yam_abc"]
+# TRI Raiden, two YAM arms (raiden.py holds the rules, raiden_modal.py packs both): demonstrations for the policy alone, and rollouts of policies in
+# pairs of a win and a failure for the value expert alone, scaled by the demonstrations' statistics. In no mix yet: name them in $OPI_V2_MIX.
+RAIDEN_ATTRIBUTION = ("Raiden multitask teleoperation and evaluation rollouts (Toyota Research Institute, TRI-ML on Hugging Face), CC BY-NC 4.0. "
+                      "Non-commercial: private, never redistributed.")
+SOURCES["raiden_teleop"] = Source(
+    "raiden_teleop", "yam", "TRI-ML/raiden-multitask-teleop", "92ab1495bfb0aec9e811ff53fbbed2f623b6432d", "CC BY-NC 4.0", "yam_bimanual",
+    "observation.images.top", 30, 6, 8, "joint_abs", 0.0, redistribute=False, attribution=RAIDEN_ATTRIBUTION)
+SOURCES["raiden_paired"] = replace(
+    SOURCES["raiden_teleop"], name="raiden_paired", kind="paired", repo="TRI-ML/raiden-multitask-eval-rollouts",
+    revision="d1956db048b4a47777594766251b799007a3bb5f", role="value", stats_from="raiden_teleop", domain="raiden_paired")
+for _n in ("raiden_teleop", "raiden_paired"):
+    TAGS[_n], SPLIT_TAGS[_n] = "yam", "yam_raiden"
+# Stores that carry meta/manifest.json, written last (store_manifest.py): the loader refuses one that is not whole.
+MANIFEST_LAST = ("raiden_teleop", "raiden_paired")
 
 
 # Two more two-arm robots (bimanual_modal.py packs both, bimanual.py holds the rules), the YAM layout: the left arm in
@@ -454,7 +468,8 @@ TAGS["habit"] = SPLIT_TAGS["habit"] = "fr3_two_arms"
 # The stores with two wrist cameras (two arms, or a person's two hands): the loader reads wrist_left/ and wrist_right/
 # (wrist_pair.py) and gives wrist_left_image and wrist_right_image. Their old wrist/ folder holds both views stitched into
 # one picture; it is only read, cut in two, for a shard without a pair. Every other store has one wrist camera at most.
-TWO_WRISTS = ("yam_abc", "yam_molmoact", "fineart", "agibot", "robocolosseum_yam", "human1m_studio", "galaxea", "habit")
+TWO_WRISTS = ("yam_abc", "yam_molmoact", "fineart", "agibot", "robocolosseum_yam", "human1m_studio", "galaxea", "habit",
+              "raiden_teleop", "raiden_paired")
 
 
 def value_only(name: str, info: dict) -> bool:

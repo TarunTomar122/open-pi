@@ -368,6 +368,38 @@ class Halted(Exception):
     """The user asked for a stop before the training had begun."""
 
 
+def pack_files(folder: Path) -> list[Path]:
+    return [p for p in sorted(Path(folder).glob("part-*/*")) if p.is_file()]
+
+
+def pack_bytes(folder: Path) -> int:
+    return sum(p.stat().st_size for p in pack_files(folder))
+
+
+def copy_pack(src: Path, dst: Path, threads: int = 96, block: int = 1 << 25):
+    """The read packs of v2_stage_reads.py (part-*/), a few big files, copied in blocks by many threads."""
+    jobs = []
+    for p in pack_files(src):
+        q, size = Path(dst) / p.relative_to(src), p.stat().st_size
+        q.parent.mkdir(parents=True, exist_ok=True)
+        with open(q, "wb") as g:
+            g.truncate(size)
+        jobs += [(p, q, at, min(block, size - at)) for at in range(0, size, block)]
+
+    def one(j):
+        p, q, at, n = j
+        a, b = os.open(p, os.O_RDONLY), os.open(q, os.O_WRONLY)
+        try:
+            data = os.pread(a, n, at)
+            if len(data) != n or os.pwrite(b, data, at) != n:
+                raise RuntimeError(f"{p}: a short read or write at byte {at:,}")
+        finally:
+            os.close(a)
+            os.close(b)
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(one, jobs))
+
+
 def copy_local(links: list[Path], root: Path, disk: Path, threads=64, halt=lambda: False) -> int:
     """The folders behind these links (all under root) copied to `disk`, and the links turned to the copies. The files keep their times,
     which are part of the mix cache's name. A size that differs, or a full disk, is an error. halt() is asked every BEAT seconds: after a yes, as

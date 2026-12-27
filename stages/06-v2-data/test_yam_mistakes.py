@@ -28,8 +28,9 @@ a "trim" label and episodes nobody labelled. What is checked is what the built m
   opt_in     the default mix is that of a loader that does not know the view; the ways in; $OPI_V2_FAILURES=off
   unchanged  yam_abc's rows, samples, partners and share of the other sources beside the view
   insulation the value loss alone, for mistakes and clean rows; every parameter outside the value expert has no gradient
-  probe      shortcut_probe.py finds nothing; it finds the task and the place in the episode in the same store with no matching, and the place
-             with matching by task alone
+  even       a view with one row too few in one task and tenth stops the run, in both splits
+  probe      shortcut_probe.py, scored on the validation split, finds nothing; it finds the task and the place in the episode in the same store with
+             no matching, and the place with matching by task alone
   decoy      with $OPI_DATA at another folder nothing there is read or written
   cache      the mix as mix_cache.py writes and reads it, --turn-boost, and the wrist views
   fixed_val  the fixed validation frames of the view's domain
@@ -52,6 +53,7 @@ import traceback
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pyarrow as pa
@@ -511,8 +513,8 @@ def test_insulation():
 @contextlib.contextmanager
 def unmatched(by_task: bool = False):
     """The view without its matching: every mistake row and every clean row of the kept tasks; by_task: as many clean rows as mistakes of each task,
-    wherever they lie in the episode."""
-    match, samples, all_ = M.match, M.samples, {}
+    wherever they lie in the episode. The loader's own count of the cells, which would stop such a view, is off."""
+    match, samples, even, all_ = M.match, M.samples, F.check_even, {}
 
     def keep(bad, bad_ep, good, good_ep, start, length, task, step):
         if by_task:
@@ -533,11 +535,31 @@ def unmatched(by_task: bool = False):
         c = np.concatenate([all_["bad"], all_["good"]])
         x = [(r + step * j, i < len(all_["bad"]), j + 1 < n) for i, (r, n) in enumerate(c.tolist()) for j in range(n)]
         return tuple(np.array(v) for v in zip(*sorted(x)))
-    M.match, M.samples = keep, every
+    M.match, M.samples, F.check_even = keep, every, lambda *a, **kw: None
     try:
         yield
     finally:
-        M.match, M.samples = match, samples
+        M.match, M.samples, F.check_even = match, samples, even
+
+
+def test_even():
+    root, _ = shared()
+    samples = M.samples
+    for lost in (False, True):
+        def short(matches, step):
+            rows, wrong, on = samples(matches, step)
+            keep = np.arange(len(rows)) != np.flatnonzero(wrong == lost)[0]
+            return rows[keep], wrong[keep], on[keep]
+        for split in ("train", "val"):
+            with mock.patch.object(M, "samples", short):
+                try:
+                    build(root, split=split)
+                except RuntimeError as e:
+                    assert "matched one for one, and 1 of" in str(e) and ", tenth " in str(e), e
+                else:
+                    raise AssertionError((lost, split, "an uneven view was drawn from"))
+    mix, _ = build(root)
+    assert mix.sources[VIEW].f.matched == ("place",)
 
 
 def test_probe():
@@ -545,21 +567,22 @@ def test_probe():
     from batches import make_prompter
     with tempfile.TemporaryDirectory(prefix="opi-abc-mistake-") as tmp:
         # as many episodes as a probe needs for its folds: each fold holds out whole pairs (here: whole episodes of yam_abc)
-        root = write(Path(tmp), plan(1) + plan(2))
+        # and more of the validation split, on which matched outcomes are scored
+        root = write(Path(tmp), plan(1) + plan(2) + [e for k in range(3, 9) for e in plan(k) if e["split"] == "val"])
         (root / BASE / "frames" / "shard-0000.tar").unlink()                    # the tables are enough
         kept = F.ShardStore.image
         try:
             P.no_pictures()
             settings = T.v2_settings(T.parse_args(["--stage", "2b", "--recipe", "v2", "--wrist", "1"]))
-            mix, _ = build(root, args=SimpleNamespace(data_root=None, wrist=1))
+            both = lambda: [build(root, split=split, args=SimpleNamespace(data_root=None, wrist=1))[0] for split in ("train", "val")]
+            mixes = [both()]
             with redirect_stdout(io.StringIO()), unmatched():
-                plain, _ = build(root, args=SimpleNamespace(data_root=None, wrist=1))
+                mixes.append(both())
             with unmatched(by_task=True):
-                task_only, _ = build(root, args=SimpleNamespace(data_root=None, wrist=1))
+                mixes.append(both())
+            assert all(P.matched(m) == {"yam_abc_mistake_paired"} for m, _ in mixes)
             with redirect_stdout(io.StringIO()):
-                rows = P.probe(mix, make_prompter("qwen3"), settings, draws=4000)
-                control = P.probe(plain, make_prompter("qwen3"), settings, draws=4000)
-                control2 = P.probe(task_only, make_prompter("qwen3"), settings, draws=4000)
+                rows, control, control2 = (P.probe(m, make_prompter("qwen3"), settings, draws=4000, val=v) for m, v in mixes)
         finally:
             F.ShardStore.image = kept
     got, bad = {(r["question"], r["where"]): r["auroc"] for r in rows}, P.flagged(rows)
@@ -570,7 +593,7 @@ def test_probe():
     where = "win or failure, yam_abc_mistake_paired: "
     named = lambda rows: {x.removeprefix(where).rsplit(" ", 1)[0] for x in P.flagged(rows) if x.startswith(where)}
     told, told2 = (next(r["auroc"] for r in x if r["question"].startswith("win")) for x in (control, control2))
-    assert told["text"] > 0.65 and {"text", *P.POSITIONS} <= named(control), P.flagged(control)
+    assert told["text"] > 0.65 and {"text", "position", "task + position"} <= named(control), P.flagged(control)       # all episodes here have one length
     # with the tasks even and the places not, only the place tells
     assert {"task + position"} <= named(control2) <= set(P.POSITIONS), P.flagged(control2)
     short = lambda x: {k: round(v, 3) for k, v in x.items()}
@@ -681,7 +704,7 @@ def test_run():
 
 
 def main():
-    tests = [test_balance, test_chains, test_tasks, test_trims, test_opt_in, test_unchanged, test_insulation, test_probe, test_decoy, test_cache, test_fixed_val, test_run]
+    tests = [test_balance, test_chains, test_tasks, test_trims, test_opt_in, test_unchanged, test_insulation, test_even, test_probe, test_decoy, test_cache, test_fixed_val, test_run]
     word = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [t for t in tests if word in t.__name__]
     if not tests:

@@ -645,6 +645,50 @@ def test_copy_local():
         assert (links[0] / "more" / "i.parquet").read_bytes() == b"i" * 10 and not (links[0] / "more").is_symlink()
 
 
+def test_copy_pack():
+    """The read packs come over whole, in blocks by many threads; a file that ends early is an error."""
+    with folder() as tmp:
+        src = tmp / "reads"
+        for k in range(2):
+            (src / f"part-{k:03d}").mkdir(parents=True)
+            (src / f"part-{k:03d}" / "data.bin").write_bytes(os.urandom(1000 + k))
+            (src / f"part-{k:03d}" / "files.json").write_text("[]")
+        (src / "list-000.npz").write_bytes(b"not a pack")
+        assert K.pack_bytes(src) == 2001 + 4 and K.pack_bytes(tmp / "none") == 0
+        K.copy_pack(src, tmp / "to", threads=8, block=64)
+        got = sorted(p.relative_to(tmp / "to") for p in (tmp / "to").rglob("*") if p.is_file())
+        assert len(got) == 4 and all((tmp / "to" / p).read_bytes() == (src / p).read_bytes() for p in got), got
+        with mock.patch.object(K.os, "pread", lambda *a: b""):
+            try:
+                K.copy_pack(src, tmp / "to2", threads=2)
+                raise AssertionError("a short read was taken")
+            except RuntimeError as e:
+                assert "a short read" in str(e), e
+
+
+def test_plant_times():
+    """v2_stage_reads.py plant: the listed bytes at their places, zeros elsewhere, and the store file's own time, which the mix cache's name holds."""
+    import numpy as np
+    import v2_stage_reads as R
+    with folder() as tmp:
+        vol, root, pack = tmp / "vol", tmp / "root", tmp / "pack"
+        (vol / "droid").mkdir(parents=True)
+        whole = os.urandom(500)
+        (vol / "droid" / "wrist.tar").write_bytes(whole)
+        os.utime(vol / "droid" / "wrist.tar", ns=(5, 1_700_000_000_123_456_789))
+        root.mkdir()
+        (root / "droid").symlink_to(vol / "droid")
+        pack.mkdir()
+        (pack / "files.json").write_text(json.dumps([["droid/wrist.tar", 500]]))
+        (pack / "data.bin").write_bytes(whole[10:30] + whole[400:450])
+        np.savez(pack / "index.npz", f=np.zeros(2, np.int32), off=np.array([10, 400]), size=np.array([20, 50]))
+        for job in R.plant_jobs(pack, root, tmp / "disk"):
+            assert R._plant(job) == 70
+        f = root / "droid" / "wrist.tar"
+        assert f.read_bytes() == bytes(10) + whole[10:30] + bytes(370) + whole[400:450] + bytes(50) and f.resolve() == (tmp / "disk" / "droid" / "wrist.tar").resolve()
+        assert f.stat().st_mtime_ns == 1_700_000_000_123_456_789 and (vol / "droid" / "wrist.tar").read_bytes() == whole
+
+
 # ---------- the launcher ----------
 class Chain:
     """A stand-in for modal.Image: every call is written down."""
@@ -875,6 +919,53 @@ def test_attempt():
                     r = L.app.functions["train_remote"]("r", "none", 5, 8, 23.0, "local", "")
                 assert r["exit"] is None and r["why"] == f"asked to stop {when}" and L.K.Lock(L.table, "r", None).holder() is None, (when, r)
             assert len(seen) == began
+
+
+def test_read_packs():
+    """--data <name>/reads: the packs and the files made of them go to memory with room to spare, else to the local disk; a failed plant and an
+    empty folder are errors before train.py starts; launch takes such a folder and no other word."""
+    with folder() as tmp:
+        src = tmp / "vol" / "x" / "reads" / "part-000"
+        src.mkdir(parents=True)
+        (src / "data.bin").write_bytes(b"d" * 1000)
+        for free, where in ((10_000, "shm"), (2_000, "work")):
+            with launcher() as (L, _):
+                base = tmp / f"m{free}"
+                L.SHM, L.SHM_LEFT, L.Pf.WORK, L.Pf.RUNS = str(base / "shm"), 5_000, str(base / "work"), str(tmp / "vol")
+                (base / "shm").mkdir(parents=True)
+                seen = []
+
+                def plant(e, log, pack, workers):
+                    seen.append(pack)
+                    assert (Path(pack) / "part-000" / "data.bin").read_bytes() == b"d" * 1000
+                    (Path(L.Pf.WORK) / "disk").mkdir(exist_ok=True)
+                    (Path(L.Pf.WORK) / "disk" / "a.tar").write_text("planted")
+                    return 0, ""
+                with quiet(), mock.patch.object(L.Pf, "plant", plant), mock.patch.object(L.shutil, "disk_usage", lambda p: types.SimpleNamespace(free=free)):
+                    L.plant_pack({}, tmp / "vol" / "x" / "reads", threads=2)
+                    assert seen == [str(base / where / "pack")] and not Path(seen[0]).exists(), seen
+                    assert (base / where / "disk" / "a.tar").read_text() == "planted"
+                    for f, plant_, want in (("none", plant, "no read packs"), ("reads", lambda *a: (1, "no room"), "no room")):
+                        shutil.rmtree(base)
+                        (base / "shm").mkdir(parents=True)
+                        try:
+                            with mock.patch.object(L.Pf, "plant", plant_):
+                                L.plant_pack({}, tmp / "vol" / "x" / f, threads=2)
+                            raise AssertionError(want)
+                        except RuntimeError as e:
+                            assert want in str(e), e
+                got = []
+                L.HOME, L.Pf.LAUNCH_CACHE, L.Gt.view = str(tmp / f"runs{free}"), str(tmp / "cache"), lambda: {}
+                run = lambda cmd, *a, **kw: got.append(cmd) or dict(exit=0, why="", step=1)
+                with quiet(), mock.patch.object(L.K, "run", run), mock.patch.object(L, "plant_pack", lambda e, f: got.append(f)):
+                    L.app.functions["train_remote"]("r", "none", 5, 8, 1.0, "x/reads", "")
+                assert got[0] == tmp / "vol" / "x" / "reads" and len(got) == 2, got
+                for bad in ("x", "disk"):
+                    try:
+                        L.launch(init="a.pt", data=bad)
+                        raise AssertionError(bad)
+                    except SystemExit as e:
+                        assert "a folder of read packs" in str(e), e
 
 
 def test_keeper():
@@ -1194,7 +1285,7 @@ def test_failure_after_the_last_step():
 
 
 TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_signals_forwarded, test_run, test_saved,
-         test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_launcher_settings,
+         test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_copy_pack, test_plant_times, test_read_packs, test_launcher_settings,
          test_launch_command, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_whole_run]
 
 

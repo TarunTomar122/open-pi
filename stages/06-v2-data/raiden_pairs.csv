@@ -1,0 +1,136 @@
+split,start,task,win,failure,win_policy,failure_policy,win_frames,failure_frames,win_tail,failure_tail,win_bin,failure_bin
+train,43,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",71,1965,flexpi,pi05,1585,1407,68,61,0,0
+train,22,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",107,1865,cosmos3,flexpi,3369,1033,66,58,4,2
+train,46,place the slice of bread in the toaster then place it on the plate when it is done,128,567,cosmos3,vla_foundry,1008,1436,64,60,0,1
+train,63,place the slice of bread in the toaster then place it on the plate when it is done,129,1008,cosmos3,pi05,2957,3140,64,58,3,3
+train,31,"move the mug to the side, wipe up the spill with the towel, then put the towel back to the side",192,2225,flexpi,pi05,3392,4335,57,60,2,2
+train,90,place the teabag into the teapot,231,1548,pi05,flexpi,718,738,58,55,1,1
+train,93,place the teabag into the teapot,233,956,flexpi,cosmos3,1023,638,56,64,3,0
+train,87,place the teabag into the teapot,234,1696,vla_foundry,pi05,1234,963,59,58,3,2
+train,108,place the teabag into the teapot,237,676,cosmos3,vla_foundry,630,3608,65,60,0,4
+train,104,place the teabag into the teapot,242,1699,pi05,cosmos3,843,601,60,62,2,0
+train,16,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",246,1568,cosmos3,flexpi,374,668,60,59,0,1
+train,116,sweep up the beans using the hand broom and dustpan then return the tools back to the table,269,2016,flexpi,pi05,3162,1878,67,58,2,1
+train,76,place the slice of bread in the toaster then place it on the plate when it is done,286,1599,vla_foundry,cosmos3,1608,1903,59,63,2,2
+train,74,place the slice of bread in the toaster then place it on the plate when it is done,288,1012,pi05,cosmos3,1794,1967,59,62,2,2
+train,80,place the slice of bread in the toaster then place it on the plate when it is done,291,575,flexpi,cosmos3,5027,9020,56,62,4,4
+train,1,assemble the sprinkler and place it back on the table,310,1632,cosmos3,flexpi,2850,3624,62,79,0,2
+train,33,"move the mug to the side, wipe up the spill with the towel, then put the towel back to the side",338,1500,flexpi,cosmos3,2851,5281,58,65,2,3
+train,107,place the teabag into the teapot,391,2135,flexpi,pi05,1443,967,58,60,3,2
+train,7,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",400,2285,flexpi,pi05,996,924,58,59,2,1
+val,37,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",506,945,pi05,flexpi,2055,1946,59,68,1,1
+train,26,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",551,2293,flexpi,pi05,1149,1383,69,60,2,2
+train,123,sweep up the beans using the hand broom and dustpan then return the tools back to the table,560,1285,flexpi,cosmos3,1744,2923,56,62,1,2
+train,117,sweep up the beans using the hand broom and dustpan then return the tools back to the table,561,2303,flexpi,pi05,3489,7700,57,59,3,4
+train,50,place the slice of bread in the toaster then place it on the plate when it is done,571,2025,pi05,cosmos3,1208,871,57,64,1,0
+val,38,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",654,215,flexpi,pi05,2490,4094,58,59,2,3
+train,83,place the teabag into the teapot,671,1257,vla_foundry,flexpi,485,1390,57,56,0,3
+train,19,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",688,2139,pi05,cosmos3,1452,780,60,67,3,1
+train,69,place the slice of bread in the toaster then place it on the plate when it is done,723,1165,pi05,flexpi,1516,5432,58,66,2,4
+train,29,"move the mug to the side, wipe up the spill with the towel, then put the towel back to the side",771,1066,pi05,flexpi,2536,1891,60,67,1,1
+train,34,"place the mug tree in the middle of the table, then hang the three mugs on its branches",779,1800,pi05,cosmos3,774,565,61,62,1,0
+train,96,place the teabag into the teapot,811,1106,vla_foundry,flexpi,731,726,61,56,1,1
+val,125,sweep up the beans using the hand broom and dustpan then return the tools back to the table,848,1439,pi05,flexpi,1889,1740,61,58,1,1
+train,48,place the slice of bread in the toaster then place it on the plate when it is done,860,1303,pi05,flexpi,2210,1001,60,58,3,0
+train,75,place the slice of bread in the toaster then place it on the plate when it is done,865,580,cosmos3,flexpi,897,5590,57,56,0,4
+train,70,place the slice of bread in the toaster then place it on the plate when it is done,868,1459,pi05,flexpi,8190,1029,58,64,4,1
+train,3,assemble the sprinkler and place it back on the table,908,1343,flexpi,cosmos3,3562,2383,56,61,2,0
+val,88,place the teabag into the teapot,958,2267,pi05,flexpi,831,925,60,56,2,2
+train,100,place the teabag into the teapot,960,1980,flexpi,pi05,737,699,59,58,1,1
+train,84,place the teabag into the teapot,962,1839,vla_foundry,cosmos3,502,544,60,61,0,0
+train,115,place the teabag into the teapot,971,1842,flexpi,cosmos3,1054,779,56,58,3,1
+train,103,place the teabag into the teapot,972,2275,flexpi,vla_foundry,855,473,58,61,2,0
+train,18,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",974,2287,cosmos3,flexpi,527,585,58,67,0,0
+train,17,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",978,99,pi05,cosmos3,620,4528,59,60,1,4
+train,14,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",981,541,flexpi,pi05,650,462,57,59,1,0
+train,20,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",987,1722,pi05,flexpi,4189,1594,60,58,4,3
+train,21,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",989,258,flexpi,pi05,1061,978,68,62,2,2
+train,23,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",990,1716,flexpi,cosmos3,764,509,57,63,1,0
+train,119,sweep up the beans using the hand broom and dustpan then return the tools back to the table,995,1584,pi05,flexpi,1079,1623,61,57,0,1
+train,78,place the slice of bread in the toaster then place it on the plate when it is done,1013,726,cosmos3,flexpi,1123,2486,58,57,1,3
+val,68,place the slice of bread in the toaster then place it on the plate when it is done,1019,578,flexpi,pi05,1914,1690,58,60,2,2
+train,2,assemble the sprinkler and place it back on the table,1045,2057,flexpi,cosmos3,3167,2330,66,65,1,0
+val,41,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",1084,364,cosmos3,flexpi,3860,4767,61,58,3,3
+train,113,place the teabag into the teapot,1118,93,flexpi,vla_foundry,2892,1107,58,60,4,3
+train,6,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1125,247,pi05,cosmos3,397,475,60,62,0,0
+train,53,place the slice of bread in the toaster then place it on the plate when it is done,1149,135,cosmos3,flexpi,2092,742,60,79,3,0
+train,61,place the slice of bread in the toaster then place it on the plate when it is done,1153,274,pi05,cosmos3,1214,788,57,59,1,0
+val,79,place the slice of bread in the toaster then place it on the plate when it is done,1162,1751,pi05,flexpi,781,788,40,68,0,0
+train,9,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1271,392,pi05,cosmos3,422,516,60,63,0,0
+train,49,place the slice of bread in the toaster then place it on the plate when it is done,1302,1743,pi05,flexpi,6445,1782,60,55,4,2
+train,64,place the slice of bread in the toaster then place it on the plate when it is done,1305,2311,flexpi,cosmos3,1148,590,57,64,1,0
+train,28,"move the mug to the side, wipe up the spill with the towel, then put the towel back to the side",1358,1652,pi05,flexpi,6158,3735,59,57,3,2
+train,36,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",1384,1822,pi05,flexpi,1382,1388,60,58,0,0
+train,89,place the teabag into the teapot,1398,670,cosmos3,flexpi,527,740,57,57,0,1
+train,98,place the teabag into the teapot,1399,81,vla_foundry,cosmos3,760,695,59,64,1,1
+train,101,place the teabag into the teapot,1401,83,pi05,vla_foundry,524,747,61,59,0,1
+train,106,place the teabag into the teapot,1412,968,flexpi,pi05,4900,1056,32,58,4,3
+train,110,place the teabag into the teapot,1414,2273,flexpi,cosmos3,861,779,57,58,2,1
+train,12,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1421,977,flexpi,pi05,1517,2617,57,59,3,4
+train,59,place the slice of bread in the toaster then place it on the plate when it is done,1450,566,pi05,cosmos3,6398,1122,59,64,4,1
+train,39,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",1531,503,pi05,cosmos3,2314,2844,58,65,2,2
+train,95,place the teabag into the teapot,1546,229,pi05,vla_foundry,739,603,58,58,1,0
+train,84,place the teabag into the teapot,1551,88,flexpi,pi05,835,627,58,58,2,0
+train,112,place the teabag into the teapot,1553,681,cosmos3,flexpi,1046,1712,65,58,3,4
+train,102,place the teabag into the teapot,1557,2137,pi05,flexpi,991,863,58,57,2,2
+train,15,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1562,104,cosmos3,pi05,529,708,63,60,0,1
+train,62,place the slice of bread in the toaster then place it on the plate when it is done,1594,2030,pi05,flexpi,1319,2347,58,67,1,3
+train,51,place the slice of bread in the toaster then place it on the plate when it is done,1597,1154,flexpi,pi05,1004,1799,57,60,0,2
+train,80,place the slice of bread in the toaster then place it on the plate when it is done,1602,2181,vla_foundry,pi05,1511,1313,59,61,2,1
+train,71,place the slice of bread in the toaster then place it on the plate when it is done,1605,1888,flexpi,cosmos3,1216,691,54,48,1,0
+val,40,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",1679,1237,flexpi,pi05,1601,3236,59,61,0,2
+train,45,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",1681,224,cosmos3,pi05,5831,6230,66,61,3,3
+train,100,place the teabag into the teapot,1689,666,cosmos3,vla_foundry,695,558,63,58,1,0
+train,98,place the teabag into the teapot,1694,378,flexpi,pi05,1060,956,57,58,3,2
+train,11,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1711,828,pi05,cosmos3,662,741,58,58,1,1
+train,60,place the slice of bread in the toaster then place it on the plate when it is done,1737,718,cosmos3,flexpi,1025,1457,60,57,0,1
+train,47,place the slice of bread in the toaster then place it on the plate when it is done,1742,1301,flexpi,pi05,980,1948,57,60,0,2
+train,66,place the slice of bread in the toaster then place it on the plate when it is done,1752,2033,flexpi,cosmos3,1270,843,56,59,1,0
+train,0,assemble the sprinkler and place it back on the table,1772,753,cosmos3,flexpi,2737,3375,65,78,0,1
+train,32,"move the mug to the side, wipe up the spill with the towel, then put the towel back to the side",1794,2226,pi05,flexpi,4822,2612,59,56,2,1
+train,30,"move the mug to the side, wipe up the spill with the towel, then put the towel back to the side",1797,1504,flexpi,pi05,1808,4554,67,58,1,2
+val,92,place the teabag into the teapot,1834,517,vla_foundry,cosmos3,1580,979,60,60,3,2
+train,94,place the teabag into the teapot,1835,813,vla_foundry,pi05,1044,1084,60,59,3,3
+train,105,place the teabag into the teapot,1846,964,pi05,cosmos3,1831,1206,57,59,4,3
+val,111,place the teabag into the teapot,1848,1262,flexpi,pi05,865,1323,65,60,2,3
+train,13,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1850,834,cosmos3,flexpi,505,328,64,75,0,0
+train,5,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1851,398,cosmos3,pi05,593,1465,59,61,0,3
+train,4,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",1854,2286,pi05,flexpi,798,1249,61,60,1,2
+train,121,sweep up the beans using the hand broom and dustpan then return the tools back to the table,1872,123,pi05,flexpi,1162,2498,59,55,0,2
+train,54,place the slice of bread in the toaster then place it on the plate when it is done,1884,1447,pi05,vla_foundry,3825,1013,58,61,3,0
+train,81,place the slice of bread in the toaster then place it on the plate when it is done,1889,576,cosmos3,vla_foundry,875,1802,64,57,0,2
+train,27,"move the mug to the side, wipe up the spill with the towel, then put the towel back to the side",1930,183,cosmos3,pi05,12112,11832,63,59,4,4
+val,99,place the teabag into the teapot,1977,957,cosmos3,vla_foundry,547,523,62,61,0,0
+train,82,place the teabag into the teapot,1983,1697,cosmos3,flexpi,563,739,63,57,0,1
+train,86,place the teabag into the teapot,1985,1404,flexpi,vla_foundry,882,975,56,61,2,2
+train,109,place the teabag into the teapot,1991,1111,pi05,cosmos3,1160,630,59,62,3,0
+train,10,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",2001,683,flexpi,cosmos3,835,379,67,62,1,0
+train,24,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",2004,1284,cosmos3,flexpi,1255,1203,59,58,2,2
+train,120,sweep up the beans using the hand broom and dustpan then return the tools back to the table,2012,1292,cosmos3,flexpi,1663,1505,64,56,1,1
+train,126,sweep up the beans using the hand broom and dustpan then return the tools back to the table,2018,1437,flexpi,pi05,2454,64,56,70,2,0
+train,57,place the slice of bread in the toaster then place it on the plate when it is done,2024,570,cosmos3,pi05,2780,3206,65,60,3,3
+train,52,place the slice of bread in the toaster then place it on the plate when it is done,2026,1590,vla_foundry,cosmos3,3531,1298,61,63,3,1
+train,73,place the slice of bread in the toaster then place it on the plate when it is done,2040,1604,flexpi,pi05,1641,2191,57,58,2,3
+val,44,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",2116,225,pi05,flexpi,6013,1527,59,59,3,0
+train,97,place the teabag into the teapot,2121,1402,cosmos3,flexpi,516,1371,61,56,0,3
+train,91,place the teabag into the teapot,2123,86,vla_foundry,flexpi,702,1969,61,56,1,4
+train,114,place the teabag into the teapot,2132,825,vla_foundry,flexpi,814,865,60,66,1,2
+train,8,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",2143,253,pi05,flexpi,1226,1210,59,67,2,2
+train,118,sweep up the beans using the hand broom and dustpan then return the tools back to the table,2162,554,flexpi,cosmos3,1109,5876,66,59,0,3
+train,58,place the slice of bread in the toaster then place it on the plate when it is done,2166,1155,cosmos3,flexpi,1534,166,57,78,2,0
+train,60,place the slice of bread in the toaster then place it on the plate when it is done,2170,280,vla_foundry,pi05,1755,7181,60,59,2,4
+train,56,place the slice of bread in the toaster then place it on the plate when it is done,2172,1298,pi05,cosmos3,2593,3298,57,63,3,3
+train,55,place the slice of bread in the toaster then place it on the plate when it is done,2173,1740,flexpi,pi05,1028,2999,66,59,0,3
+train,67,place the slice of bread in the toaster then place it on the plate when it is done,2176,1458,cosmos3,pi05,3825,2743,63,33,3,3
+train,35,"place the mug tree in the middle of the table, then hang the three mugs on its branches",2231,1073,cosmos3,pi05,542,681,61,58,0,1
+val,42,"place the cup into the coffee maker, close the lid and place the mug underneath the spout",2253,793,flexpi,cosmos3,1682,1984,58,65,1,1
+train,90,place the teabag into the teapot,2263,1251,cosmos3,vla_foundry,483,652,62,59,0,0
+train,86,place the teabag into the teapot,2269,525,cosmos3,pi05,640,1198,64,61,0,3
+train,85,place the teabag into the teapot,2270,1405,pi05,flexpi,686,1509,57,56,1,3
+train,25,"place every utensil into the tray, grouped by type: forks, knives and spoons apart",2295,1719,flexpi,pi05,1133,696,58,57,2,1
+train,124,sweep up the beans using the hand broom and dustpan then return the tools back to the table,2298,1585,cosmos3,flexpi,1783,617,59,78,1,0
+val,122,sweep up the beans using the hand broom and dustpan then return the tools back to the table,2305,1729,flexpi,pi05,3884,5810,56,60,3,3
+train,127,sweep up the beans using the hand broom and dustpan then return the tools back to the table,2308,1879,pi05,flexpi,7281,211,58,77,4,0
+train,65,place the slice of bread in the toaster then place it on the plate when it is done,2310,424,cosmos3,vla_foundry,775,1992,60,59,0,2
+train,72,place the slice of bread in the toaster then place it on the plate when it is done,2325,1893,flexpi,pi05,803,1211,56,59,0,1
+train,77,place the slice of bread in the toaster then place it on the plate when it is done,2326,1894,flexpi,pi05,2398,3016,56,59,3,3

@@ -1139,8 +1139,8 @@ def test_paired_domains_balance():
     sys.path.insert(0, str(HERE.parent / "06-v2-data"))
     from sources import SOURCES
     assert {s.domain for s in SOURCES.values()} == {"real", "sim", *W.PAIRED_DOMAINS, *W.VIEW_DOMAINS}
-    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)       # of the draws
-    p = dict(demo=78, droid_fail=4, soar=3.5, roboarena_paired=1.5, robocolosseum_franka=1, robocolosseum_yam=1, armnetbench=0.5, armnetbench_fail=1)
+    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62, raiden_paired=0.44)       # of the draws
+    p = dict(demo=78, droid_fail=4, soar=3.5, roboarena_paired=1.5, robocolosseum_franka=1, robocolosseum_yam=1, armnetbench=0.5, armnetbench_fail=1, raiden_paired=1)
     n = sum(p.values())
     rng, bal = np.random.default_rng(1), W.OutcomeBalance(0.4, 0.5)
     tot = {}
@@ -1255,7 +1255,8 @@ def test_real_without_failures():
     bal, now, fails = run(DEFAULT_MIX)
     was, plain, cool, cool_was = run(old)[1], run(DEFAULT_MIX, 1 - 1e-9)[1], run(COOLDOWN_MIX)[1], run(_cooldown(old))[1]
     assert plain > 0.8 and abs(now - 0.25) < 0.02 and abs(now - was) < 0.02 and abs(cool - cool_was) < 0.03, (plain, now, was, cool, cool_was)
-    assert all(abs(fails[d] - 0.5) < 0.03 for d in W.PAIRED_DOMAINS), fails
+    # raiden_paired is in no mix yet: its half is test_paired_domains_balance's
+    assert set(W.PAIRED_DOMAINS) - set(fails) == {"raiden_paired"} and all(abs(f - 0.5) < 0.03 for d, f in fails.items() if d != "real"), fails
     b2 = W.OutcomeBalance(0.4, 0.5)
     b2.load_state_dict(bal.state_dict())
     assert b2.alone() == bal.alone() and 0 < bal.alone() < 0.1
@@ -3202,10 +3203,11 @@ def test_paired_outcomes():
     sys.path.insert(0, str(smoke_data.V2_DATA))
     import fixed_val as FV
     import stats_v2
+    import store_manifest
     import test_paired as TP
     import test_v2_fixes as TF
     import v2_frames as F
-    from sources import SOURCES
+    from sources import MANIFEST_LAST, SOURCES
     tmp = Path(tempfile.mkdtemp(prefix="opi-outcomes-"))
     paired = [n for n, s_ in SOURCES.items() if s_.domain.endswith("_paired") and not s_.disabled and not s_.view_of]        # a view has no store
     assert {SOURCES[n].domain for n in paired} == set(W.PAIRED_DOMAINS), paired
@@ -3214,6 +3216,7 @@ def test_paired_outcomes():
     lone = {8, 9, 10, 11}
     try:
         with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "raiden_teleop", [TP.arms("raiden_teleop")(TF.eef_episode(20), k) for k in range(4)])        # raiden_paired has its statistics
             for name in paired:
                 arm = name.startswith("armnetbench")
                 two = TP.arms(name)
@@ -3224,7 +3227,7 @@ def test_paired_outcomes():
                     kw = dict(success=ok, split="val" if k >= 12 else "train", text=text)
                     eps.append(TF.episode(20, robot="so101", fps=20.0, step=4, **kw) if arm else two(TF.eef_episode(20, **kw), k))
                 d = TF.make_store(tmp, name, eps) / name
-                if name.endswith("_fail"):
+                if name.endswith("_fail") or name == "raiden_paired":
                     (d / "meta" / "stats.json").write_text(json.dumps(stats_v2.borrowed(d, tmp)))
                 t = pq.read_table(d / "meta" / "episodes.parquet")
                 add = dict(policy_type=["teleoperated" if name == "armnetbench" and k % 12 == 3 else "act" for k in range(24)]) if arm else dict(
@@ -3235,6 +3238,8 @@ def test_paired_outcomes():
                 if not arm:
                     info = json.loads((d / "meta" / "info.json").read_text())
                     (d / "meta" / "info.json").write_text(json.dumps(dict(info, value_only=True, domain=SOURCES[name].domain)))
+                if name in MANIFEST_LAST:
+                    store_manifest.write(d)
         with TF.clean_env():
             for split in ("train", "val"):
                 log = io.StringIO()
