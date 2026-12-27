@@ -105,6 +105,40 @@ def test_early_ticks_go_back(plan, start, then):
     assert len(V.tick_errors(chain([plan], ([False], start), ([True], then)))) == 1
 
 
+# The ten "move X near Y" plans of the fourth audit's Fractal chains: the first memory, and the one that ticks them. With "place", the first check rejected eight.
+NEAR_PLANS = (
+    ("move rxbar blueberry near 7up can", {"rxbar blueberry": "on the counter", "7up can": "upright on the counter"},
+     {"rxbar blueberry": "on the counter near the 7up can", "7up can": "upright on the counter"}),
+    ("move pepsi can near brown chip bag", {"pepsi can": "upright on the counter", "brown chip bag": "lying on the counter"},
+     {"pepsi can": "on counter near brown chip bag", "brown chip bag": "lying on the counter"}),
+    ("move the green jalapeno chip bag near the pepsi can", {"green jalapeno chip bag": "on the counter, far", "pepsi can": "on the counter, left"},
+     {"green jalapeno chip bag": "on the counter near pepsi can", "pepsi can": "on the counter, left"}),
+    ("move the apple near the 7up can", {"apple": "on the counter", "7up can": "upright on the counter"},
+     {"apple": "next to the 7up can", "7up can": "upright on the counter"}),
+    ("move the green rice chip bag near the brown chip bag", {"green rice chip bag": "on the far side of the counter", "brown chip bag": "on the near side of the counter"},
+     {"green rice chip bag": "on the counter near the brown chip bag", "brown chip bag": "on the near side of the counter"}),
+    ("move green can near rxbar blueberry", {"green can": "on the counter", "rxbar blueberry": "on the counter, left of the can", "white bowl": "on the counter, behind the can", "drawer": "open"},
+     {"green can": "on the counter, next to the rxbar blueberry", "rxbar blueberry": "on the counter", "white bowl": "on the counter", "drawer": "open"}),
+    ("move green rice chip bag near blue chip bag", {"green rice chip bag": "on the counter", "blue chip bag": "on the counter, to the right"},
+     {"green rice chip bag": "on the counter, next to blue bag", "blue chip bag": "on the counter"}),
+    ("move coke can near green jalapeno chip bag", {"coke can": "upright on the counter", "green jalapeno chip bag": "flat on the counter"},
+     {"coke can": "upright next to the bag", "green jalapeno chip bag": "flat on the counter"}),
+    ("move the blue chip bag near the redbull can", {"blue chip bag": "on the counter", "redbull can": "standing far back", "sponge": "on the counter"},
+     {"blue chip bag": "on the counter near redbull can", "redbull can": "standing far back", "sponge": "on the counter"}),
+    ("move pepsi can near green jalapeno chip bag", {"pepsi can": "upright at back right", "green jalapeno chip bag": "flat in front center"},
+     {"pepsi can": "beside the bag", "green jalapeno chip bag": "flat in front center"}),
+)
+
+
+@pytest.mark.parametrize("plan, start, then", NEAR_PLANS)
+@pytest.mark.parametrize("verb", ("move", "place"))
+def test_real_plans_near_a_thing(verb, plan, start, then):
+    plan = plan.replace("move", verb, 1)
+    assert V.tick_errors(chain([plan], ([False], start), ([True], then))) == []
+    thing = max((n for n in start if n in plan.split(" near ")[0]), key=len)
+    assert len(V.tick_errors(chain([plan], ([False], start), ([True], dict(then, **{thing: "held above the counter"}))))) == 1
+
+
 def reach(eef=False):
     """An arm that rests for 20 rows, goes to a thing 60 degrees (or 0.6 m) aside by row 30 and shuts there at row 32."""
     S = np.zeros((40, 7))
