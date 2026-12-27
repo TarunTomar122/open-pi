@@ -26,6 +26,8 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
   a plan step again, after the last release  (SO-100) that is what comes next once more, whatever the step is ("solder the board"; plan_again)
   jaws that never move  (SO-100) every step of such an episode: the readings tell nothing there
   to move clear, and the arm stays still  (SO-100) the subtask orders a move, and the hints of the step are all "stop"
+  put down, jaws have not opened  (SO-100) a thing that the memory before had in the gripper lies somewhere, and the jaws have not opened since that step (put_down, opened_by)
+  called over, and the jaws take more  (SO-100) every step of an episode whose labels say "move clear" or "wait" to the end while the arm goes on and takes something (goes_on)
   drawer shut, and a thing goes in  (SO-100) the memory has a drawer or door shut that the jaws put something into, and nothing in the task opens it (called_shut)
   in its place, jaws still at its width  (SO-100) a thing is "in the cup" while the jaws are as wide as when they held it (holds_on, put_in)
   waits, but the arm moves  the subtask is to wait or stay, and the gripper goes more than 5 cm during the step (end-effector robots)
@@ -76,6 +78,7 @@ LONG, SHARE = 20, 0.1                          # a longer one: with MANY of them
 FAR_TO_GO = 0.2                                # jaws that have this much still to close hold nothing yet
 STILL_OPEN, HALF_WAY = "open, closing", "part-way, closing"
 TURNS, JAW = 0.15, 0.1                         # radians, jaw opening: an arm that did not even turn, nor move its jaws, by this much since the start has done nothing
+OPENED, LONG_OPEN, NO_WAY = 0.1, 2.0, 2.0       # SO-100: jaws that opened by no more than this let go of nothing; seconds after which a release is over; degrees: an arm that turns less than this until the next step goes nowhere
 NO_MOVE = 0.1                                  # jaw opening: SO-100 jaws that change by less than this in a whole episode never move
 ONLY_OPEN_OR_SHUT = ("google_fractal", "franka_fmb")
 
@@ -446,6 +449,41 @@ def called_shut(rs: list[dict], let: int | None) -> dict[int, str]:
     into = {m[0].lower() for r in rs if r["frame"] >= let for n, x in _states(r["memory_out"]).items() if not _DRAWER.search(n) and re.match(r"\W*(?:(?:now|rests?|sits?|lies|placed|is)\s+)*(?:in|inside|into)\b", x, re.I) and (m := _DRAWER.search(x))}
     ends = re.search(r"\b(?:close|shut|push)(?:s|ing)?\b", task, re.I)
     return {r["frame"]: f"{n}: {x}" for r in rs if r["frame"] < let or not ends for n, x in _states(r["memory_out"]).items() if (m := _DRAWER.search(n)) and m[0].lower() in into and _SHUT_NOW.match(x)}
+
+
+_HELD_NOW = re.compile(r"\b(?:held|holds?|gripped|grasped|carried|carrying|gripper|fingers|jaws)\b", re.I)
+_PUT_DOWN = re.compile(r"\b(?:on|onto|in|inside|into|at|near|under|beside|next\s+to|against|over|released|placed|dropped)\b", re.I)
+
+
+def put_down(was: str | None, now: str | None) -> str | None:
+    """The first object line of a memory that has a thing put down or let go of which the memory before had in the gripper ("cube: held above the box", then "cube: in the box")."""
+    old = _states(was)
+    return next((f"{n}: {x}" for n, x in _states(now).items() if _HELD_NOW.search(old.get(n, "")) and not re.search(r"\b(?:not|no\s+longer|never|released)\b", old.get(n, ""), re.I)
+                 and _PUT_DOWN.search(x) and not _HELD_NOW.search(x) and not _BY_HAND.search(re.sub(r"\b(?:above|over|near|toward|towards)\b", "", x, flags=re.I)) and not re.search(r"\bheld\b|\bmoving\b", x, re.I)), None)
+
+
+_TAKES = re.compile(r"\b(?:reach|grasp|grab|pick|re-?grasp|re-?grip|retry|adjust|search|find|retrieve|push|position)\b", re.I)          # it slipped or was never held, and the step says so
+
+
+def opened_by(j, before: int, f: int) -> float:
+    """How far the jaws have opened at most from row `before` to row f, above the narrowest they were in between."""
+    o = j.o[before:f + 1]
+    return float(max(o[k] - o[:k + 1].min() for k in range(len(o))))
+
+
+_OVER = re.compile(r"\b(?:clear|away|wait\w*|done|hold\s+still|stay\w*|rest|home|start)\b", re.I)
+
+
+def goes_on(j, rs: list[dict], rate: float) -> dict | None:
+    """The task step from which the labels of a SO-100 episode call the work over to the end, where the jaws surely take and hold something for a second or more after it: another block, or a thing that
+    was never seen (so100_v2 4255: two drawers). Its plan does not fit the video."""
+    k = len(rs)
+    while k and _OVER.search(rs[k - 1]["subtask"] or ""):
+        k -= 1
+    if k == len(rs):
+        return None
+    a = rs[k]["frame"] + rate
+    return rs[k] if any(c["held"] is True and c["a"] >= a and c["z"] - c["a"] >= rate for c in j.cs) else None
 
 
 def holds_on(j, f: int) -> dict | None:
@@ -999,10 +1037,10 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 flag(r, col, RESTED, x, "", 0)
                 break
 
-    def after_release(r, S, j, f, z):
+    def after_release(r, S, j, f, z, rate):
         """SO-100, from the row z where the jaws let go for the last time: that they have, while the fingers are still around the thing; and to take, place or let go of it as what comes next."""
         moved = far(S[f], S[z], "joint") >= OFF_IT
-        off = f > z and (moved or j.o[f] < EMPTY)
+        off = f > z and (moved or j.o[f] < EMPTY or f - z > LONG_OPEN * rate or j.o[z:f + 1].max() - j.o[f] > OPENED)          # also an arm that stays, long after, or whose jaws close again
         plan = r.get("plan") or [] if off else []
         for what, reads in ((STILL_THERE, clear_early if not moved else None), (AGAIN, lambda t: done_already(t, off)), (REPEATS, lambda t: plan_again(t, plan))):
             for col, text in texts(r) if reads else ():
@@ -1094,6 +1132,8 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         tasks = [r["frame"] for r in mine]
         for f, x in called_shut(mine, let).items() if kind == "joint" else ():
             flag(mine[tasks.index(f)], "memory state", SHUT_IN, x, "", o[f])
+        if kind == "joint" and (over_at := goes_on(j, mine, rate)):
+            flag(over_at, "subtask", GOES_ON, over_at["subtask"], "held later", o[over_at["frame"]])
         for waiting, k in itertools.groupby(range(len(mine)), key=lambda k: kind == "eef" and bool(_WAITS.search(mine[k]["subtask"] or ""))):
             k = list(k)
             for a in waits(S, [(tasks[i], tasks[i + 1] if i + 1 < len(tasks) else len(S) - 1) for i in k]) if waiting else ():
@@ -1121,8 +1161,12 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
             if kind == "joint" and r["is_task"]:
                 if np.ptp(o) < NO_MOVE:
                     flag(r, "think", STILL_JAWS, r["think"], "", o[f])
-                if _MOVE_CLEAR.search(r["subtask"] or "") and r.get("moves") and all(x in ("stop", "end") for x in r["moves"]):
+                then_ = next((x for x in tasks if x > f), len(S) - 1)
+                if _MOVE_CLEAR.search(r["subtask"] or "") and r.get("moves") and (all(x in ("stop", "end") for x in r["moves"]) or max(far(S[k], S[f], "joint") for k in range(f, then_ + 1)) < NO_WAY):
                     flag(r, "subtask", CLEAR_STILL, r["subtask"], "", o[f])
+                before = max((x for x in tasks if x < f), default=None)
+                if before is not None and opened_by(j, before, f) <= OPENED < o[f:].max() - o[f] and not _TAKES.search(r["subtask"] or "") and (x := put_down(r["memory_in"], r["memory_out"])):
+                    flag(r, "memory state", UNOPENED, x, "", o[f])
                 if c := holds_on(j, f):
                     was = next((x for x in reversed(mine) if x["frame"] < c["a"]), None)
                     then = put_in(was["memory_out"]) if was else {}
@@ -1130,7 +1174,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                     if not apart and (new := [x for n, x in put_in(r["memory_out"]).items() if n not in then]):
                         flag(r, "memory state", IN_HELD, new[0], "held", o[f])
             if let is not None and f >= let and r["is_task"]:
-                after_release(r, S, j, f, let)
+                after_release(r, S, j, f, let, rate)
             if over is not None and f >= over and j.at(f) not in ("open", "empty"):            # those are read below
                 for col, text in texts(r):
                     if col != "memory_out" and (x := next((x for x in sentences(text) if V.held_claims(x) and not not_the_hand(x, col == "memory state") and not _MAYBE.search(x)), None)):
@@ -1160,7 +1204,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
                     flag(r, col, what, x, jaws, o[f])
     # A wrong sentence of the memory is read by every step that still has it, also where the jaws no longer speak against it
-    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY, RESTED, PLACED, THERE, DOOR, RELEASED, CARRIED, BY_HAND, CLOSES, UNDONE, STILL_THERE, AGAIN, OPENS, IN_HELD, SHUT_IN) and serious(x)]:
+    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY, RESTED, PLACED, THERE, DOOR, RELEASED, CARRIED, BY_HAND, CLOSES, UNDONE, STILL_THERE, AGAIN, OPENS, IN_HELD, SHUT_IN, UNOPENED) and serious(x)]:
         for r in sorted((r for r in by[x["episode"]] if r["is_task"] and r["frame"] > x["frame"]), key=lambda r: r["frame"]):
             if x["sentence"] not in (r["memory_out"] or ""):
                 break
@@ -1191,13 +1235,15 @@ AGAIN = "to take, place or let go, after the last release"
 REPEATS = "a plan step again, after the last release"
 STILL_JAWS = "jaws that never move"             # the readings say nothing in the whole episode
 CLEAR_STILL = "to move clear, and the arm stays still"
+UNOPENED = "put down, jaws have not opened"
+GOES_ON = "called over, and the jaws take more"
 SHUT_IN = "drawer shut, and a thing goes in"
 IN_HELD = "in its place, jaws still at its width"
 CLOSES = "held, jaws still closing"             # a moment later it is true, so it says nothing of the other steps
 OPENS = "released, jaws still opening"           # nor this
 UNDONE = "progress, arm at its start"
-ALONE = (CLOSES, ODD, CARRIED, FLIPS, EARLY, RESTED, WAITS, BY_HAND, PLACED, THERE, DOOR, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD, SHUT_IN)              # kinds that do not count toward dropping an episode whole
-SERIOUS = (CLOSES, UNDONE, CARRIED, EARLY, RESTED, AFTER, PLACED, THERE, DOOR, RELEASED, WAITS, BY_HAND, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD, SHUT_IN, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
+ALONE = (CLOSES, ODD, CARRIED, FLIPS, EARLY, RESTED, WAITS, BY_HAND, PLACED, THERE, DOOR, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD, SHUT_IN, UNOPENED)              # kinds that do not count toward dropping an episode whole
+SERIOUS = (CLOSES, UNDONE, CARRIED, EARLY, RESTED, AFTER, PLACED, THERE, DOOR, RELEASED, WAITS, BY_HAND, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD, SHUT_IN, UNOPENED, GOES_ON, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
 def serious(x: dict) -> bool:
@@ -1222,7 +1268,7 @@ def gone_whole(wrong: int, steps: int) -> bool:
 def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
     """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}. steps (check's): with them, an episode whose texts go
     against the sensors on too many steps (gone_whole) is listed whole."""
-    out, hit, never = {}, collections.defaultdict(set), {x["episode"] for x in flags if x["kind"] == UNDONE}
+    out, hit, never = {}, collections.defaultdict(set), {x["episode"] for x in flags if x["kind"] in (UNDONE, GOES_ON)}
     for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in ALONE)):
         kind = "open, jaws hold" if x["kind"] == "shut, said open" and x["jaws"].endswith("held") else x["kind"]
         out.setdefault(str(x["episode"]), {}).setdefault(str(x["frame"]), {"kind": kind, "says": x["sentence"]})

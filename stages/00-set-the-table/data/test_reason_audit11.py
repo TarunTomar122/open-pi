@@ -67,7 +67,9 @@ def test_jaws_that_never_move(tmp_path, monkeypatch):
     ("wait clear of the cup", ["stop", "stop"], False), ("keep gripper clear of the bin", ["stop", "stop"], False), ("stay clear", ["stop"], False),                                 # v2-1123@72, right
     ("move the gripper clear of the mug", ["shoulder lift +, elbow +", "stop"], False), ("move the gripper clear of the mug", [], False), ("move the cube to the clear box", ["stop"], True)))
 def test_move_clear_and_still(tmp_path, monkeypatch, subtask, moves, hit):
-    flags, drops = look(tmp_path, monkeypatch, *so_arm(), {0: {}, 8: {}, 16: {}, 24: {}, 56: dict(subtask=subtask, moves=moves)} | {f: dict(moves=["elbow +"]) for f in (0, 8, 16, 24)}, **SO)
+    S, A = so_arm()
+    S[57:, 1] += 20 * ("elbow +" in " ".join(moves))                       # where the hint moves, the arm does
+    flags, drops = look(tmp_path, monkeypatch, S, A, {0: {}, 8: {}, 16: {}, 24: {}, 56: dict(subtask=subtask, moves=moves)} | {f: dict(moves=["elbow +"]) for f in (0, 8, 16, 24)}, **SO)
     assert [f for f, *_ in kinds(flags, R.CLEAR_STILL)] == [56] * hit and ("56" in drops) == hit and (not hit or drops["56"]["says"] == subtask)                  # dropped, never rewritten
     assert len(drops) <= 1                                                                                                                                       # that step alone
 
@@ -117,7 +119,7 @@ def test_something_let_go_between_two_steps(tmp_path, monkeypatch):
 
 
 def test_the_rules_take_single_steps():
-    assert {R.REPEATS, R.STILL_JAWS, R.CLEAR_STILL, R.IN_HELD, R.SHUT_IN} <= set(R.ALONE) & set(R.SERIOUS) and E.DROP_RULES == "drops-7"
+    assert {R.REPEATS, R.STILL_JAWS, R.CLEAR_STILL, R.IN_HELD, R.SHUT_IN, R.UNOPENED} <= set(R.ALONE) & set(R.SERIOUS) and E.DROP_RULES == "drops-8"
 
 
 # ---------- 5. A drawer called shut that a thing goes into ----------
@@ -137,3 +139,54 @@ def test_a_shut_drawer_that_takes_a_cap(tmp_path, monkeypatch):
     steps = {f: {**cap("in the top drawer", "closed"), **task} for f in (0, 48)}
     assert after(tmp_path, monkeypatch, steps, R.SHUT_IN, S, A) == []                                          # the jaws never let go of it
     assert after(tmp_path, monkeypatch, steps, R.SHUT_IN, source="droid", robot="franka_droid") == []
+
+
+# ---------- 6. The read of 27 December, 20:03: put down before the jaws open, late plan steps, and an arm that goes on ----------
+
+def test_put_down_before_the_jaws_open(tmp_path, monkeypatch):
+    """v1-4708@96, 7922@48, v2-4022@32, 5733@56 and @88, 6891@48, 10090@56: "in the box", and the thing is still in the jaws. They hold from row 20 to 40."""
+    box = lambda at, **k: dict(memory_out=mem("X.", f"red cube: {at}", "box: upright"), **k)
+    go = lambda *steps, S=None, A=None, **k: after(tmp_path, monkeypatch, dict(steps), R.UNOPENED, S, A, **k)
+    held = (24, box("held above the box"))
+    for at in ("in the box", "on the table", "released into the box", "resting on the paper with numbers", "inside the box, upright"):
+        assert go(held, (32, box(at))) == [(32, "memory state")], at
+    assert go(held, (38, box("in the box")), (48, box("in the box"))) == [(38, "memory state")]                          # let go at row 40: true from then on
+    assert go(held, (48, box("in the box"))) == [] == go((24, box("on the table")), (32, box("on the table, near the box")))
+    for at in ("held in the box", "above the box", "moving toward the box", "in the gripper", "being lowered into the box"):
+        assert go(held, (32, box(at))) == [], at
+    assert go(held, (32, box("on the table", subtask="reach for the red cube"))) == []                                   # v1-242: it was never held, and the step says so
+    S, A = so_arm()
+    S[20:, 6], A[19:, 6] = 0.0, 0.0
+    assert go(held, (32, box("in the box")), S=S, A=A) == []                                                             # v1-7868: the jaws never open again, the step before was the wrong one
+    assert go(held, (32, box("in the box")), source="droid", robot="franka_droid") == []
+
+
+def test_long_after_the_last_release(tmp_path, monkeypatch):
+    """v2-7389@64 to @96: the open jaws stay where they let go, and the next step is still "place the marker on the table"; v2-5733@120: they close again."""
+    plan = ["pick up the marker", "place the marker on the table"]
+    S, A = so_arm()
+    S[40:, :6], S[40:, 6], A[39:, 6] = S[40, :6], .9, 1.0
+    late = lambda what, S, A: [f for f, _ in after(tmp_path, monkeypatch, {f: dict(subtask="place the marker on the table", plan=plan) for f in (32, 44, 48, 56)}, what, S, A)]
+    assert late(R.REPEATS, S, A) == late(R.AGAIN, S, A) == [56]                                                           # 2 s at 5 rows a second
+    S[46:, 6] = .5
+    assert late(R.AGAIN, S, A) == [48, 56]
+
+
+def test_an_arm_that_goes_on(tmp_path, monkeypatch):
+    """v2-4255: "move the gripper clear of the box" from half way on, and the arm takes two more things. Every step goes."""
+    say = lambda last, *more: {0: dict(subtask="reach for the tape"), 8: dict(subtask="grasp the tape"), **{f: dict(subtask=x) for f, x in ((16, last), *more)}}
+    go = lambda steps, **k: look(tmp_path, monkeypatch, *so_arm(take=30, z=44), steps, **{**SO, **k})
+    flags, drops = go(say("move the gripper clear of the box", (32, "wait"), (48, "hold still"), (56, "done")))
+    assert [f for f, *_ in kinds(flags, R.GOES_ON)] == [16] and sorted(map(int, drops)) == [0, 8, 16, 32, 48, 56]
+    assert not kinds(go(say("move the gripper clear of the box", (32, "grasp the battery"), (48, "wait")))[0], R.GOES_ON)       # it knows of the second one
+    assert not kinds(go(say("lift the tape", (32, "put the tape in the box"), (48, "move clear"), (56, "done")))[0], R.GOES_ON)
+    assert not kinds(go(say("move the gripper clear of the box", (32, "wait")), source="droid", robot="franka_droid")[0], R.GOES_ON)
+
+
+def test_move_clear_and_hardly_moving(tmp_path, monkeypatch):
+    """v2-1693@56: the hint has one small move, and the arm turns less than 2 degrees."""
+    for turn, hit in ((1.0, True), (6.0, False)):
+        S, A = so_arm()
+        S[56:, :6] = S[55, :6]
+        S[57:, 2] += turn
+        assert after(tmp_path, monkeypatch, {56: dict(subtask="move the gripper clear of the bin", moves=["elbow +", "stop"])}, R.CLEAR_STILL, S, A) == [(56, "subtask")] * hit
