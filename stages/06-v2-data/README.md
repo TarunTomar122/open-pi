@@ -55,7 +55,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
 | `droid_text_check.py` | Whether the instruction alone tells DROID's failures from its wins (D2 below); exits with 1 above an AUROC of 0.6 |
-| `shortcut_probe.py` | Whether the value prefix without its pictures (text, length, past frames, wrist view, real steps) tells a failure from a win or a wrong-instruction negative from a true draw, on training's own draws; exits with 1 above an AUROC of 0.6 (V2.md, section 5b) |
+| `shortcut_probe.py` | Whether the value prefix without its pictures (text, length, past frames, wrist view, real steps) tells a failure from a win or a wrong-instruction negative from a true draw, on training's own draws; and whether the place in the episode, alone or beside the task, tells a failure from a win; exits with 1 above an AUROC of 0.6 (0.55 for the place) (V2.md, section 5b) |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters, the symmetric action scale and the relative SO-100 targets are on by default, the rest off (below) |
@@ -130,11 +130,12 @@ wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the 
 
 - **Episodes.** Only those with `has_subtasks` = true, and none with a "trim" label (29, where people reach in; 19 of them hold a mistake too).
 - **Tasks.** Only those with at least 5 episodes with a mistake and 5 without: 124 of 176. `OPI_V2_MISTAKE_MIN_EPS` sets another number for a small store.
-- **Balance.** Over all rows, the task alone tells a mistake with an AUROC of 0.73. So each mistake is matched with a clean stretch of the same task and length, 97% of the time from the same episode, and every task is half mistakes, in its rows and in its draws. A mistake that finds no match is left out.
-- **Value.** A mistake counts as a failure and a clean row as a win, in a balance domain of their own (`yam_abc_mistake_paired`). A TD partner lies in the same segment, so no pair goes from a mistake to a clean row.
-- **Size.** 25.6 hours of mistakes in the training split, before the near-still rows leave, and as many clean ones.
+- **Balance.** Over all rows, the task alone tells a mistake with an AUROC of 0.73. The place in the episode tells it too: mistakes are common in the first second and rare in the last ones. So each mistake is matched with a clean stretch of the same length, from the same task and the same tenth of an episode, as near its own place as can be. Every task is half mistakes in each tenth, in its rows and in its draws. The clean stretches come mostly from other episodes, chosen so that each episode gives about as many clean rows as mistakes. A mistake that finds no match is left out (1.5% of the rows).
+- **Clean rows.** None within 5 s after a mistake, where a past picture would show it.
+- **Value.** A mistake counts as a failure and a clean row as a win, in a balance domain of their own (`yam_abc_mistake_paired`). A TD partner lies in the same segment and the same tenth, so no pair goes from a mistake to a clean row.
+- **Size.** 25.2 hours of mistakes in the training split, before the near-still rows leave, and as many clean ones.
 
-It is in no mix yet. To try it, name it in `OPI_V2_MIX`; to put it in for good, give it a share in the value pool of `v2_frames.MIX_GROUPS`. `OPI_V2_FAILURES=off` takes it out with the others.
+It is in no mix yet. To try it, name it in `OPI_V2_MIX`; to put it in for good, give it a share in the value pool of `v2_frames.MIX_GROUPS`. `OPI_V2_FAILURES=off` takes it out with the others. When `yam_abc` is there and the view cannot be made (no labels, no task with enough episodes, trims packed among the mistakes), `build_mix` stops.
 
 The spike rule of `filter_v2.py` differs on two arms: a jump of the command counts only when the measured arm does not follow it. With the one-arm rule, 30% of the first `yam_abc` episodes and 16% of `yam_molmoact`'s would leave for one fast motion, and the arm really made 95% and 99% of those motions. Now 0.8% of the full `yam_abc` leaves for it (264 of 33,133 episodes). The rule is off on every store that trains the value expert alone (`sources.value_only`: `soar` and the paired sets), one arm or two, since real failures hold collisions and jerks.
 

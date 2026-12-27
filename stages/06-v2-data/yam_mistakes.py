@@ -9,12 +9,13 @@ yam_abc never draws them. Here they are the failures, and as many clean rows are
             are read from the table as packed, and the whole episode stays out
   tasks     only those with at least MIN_EPISODES episodes with a mistake and as many without one, in the whole store (train and val hold
             the same tasks): 124 of 176. $OPI_V2_MISTAKE_MIN_EPS sets another number, for a small store; train.py --smoke takes 1
-  balance   hard tasks hold far more mistakes than easy ones: over all rows the task alone tells a mistake with an AUROC of 0.73. So every
-            mistake is matched with clean rows of the same task, from the same episode if it has room (then the scene says nothing either),
-            else from another one. A mistake that finds no match is left out
+  balance   hard tasks hold far more mistakes than easy ones: over all rows the task alone tells a mistake with an AUROC of 0.73. Mistakes are also
+            many in the first second and rare in the last ones. So every mistake is matched with clean rows of the same task from the same
+            tenth of an episode, as near its own place as can be, and the episodes are kept even too (match). A mistake without a match is left out
+  clean     not within PAST_ROWS after a mistake: the pictures of the last 5 s would show it
 
-What is matched are chains, not rows. A chain is a run of samples each one TD step (0.8 s) after the one before, inside one segment: training draws a
-sample and then its TD partner, so a row with a partner brings a second draw of the same outcome. A clean chain of the same length has as many
+What is matched are chains, not rows. A chain is a run of samples each one TD step (0.8 s) after the one before, inside one segment and one tenth of
+the episode: training draws a sample and then its TD partner, so a row with a partner brings a second draw of the same outcome. A clean chain of the same length has as many
 rows and as many partners, and the draws of a task, not only its rows, are half mistakes. No TD pair crosses from a mistake to a clean row: its
 target would be the value of the other outcome.
 """
@@ -31,9 +32,15 @@ import episode_fixes as EF
 MIN_EPISODES = 5
 MIN_ENV = "OPI_V2_MISTAKE_MIN_EPS"
 SEED = 20261227
+TENTHS = 10                      # parts of an episode; a mistake and its match lie in the same one
+NEAR = 0.01                      # of an episode: how far apart their middles may be before nearness goes before even episodes
 # A store with this many labelled episodes and no "trim" label at all was packed by a yam.segments that joins trims to the mistakes (26 December
 # 2026), where nothing tells the two apart: refused. The store of today has 13,634, 29 of them with a trim.
 TRIMS_EXPECTED = 5000
+# The src_episode of those 29. One of them that is labelled and has no "trim" was packed again that way, if only in some shards: refused as well.
+TRIMMED = frozenset((
+    2401, 12396, 24516, 28703, 38627, 44078, 46198, 46936, 52008, 60135, 63244, 66055, 74113, 75887, 75947, 76994, 81532, 86860, 87521, 89075,
+    93539, 94337, 103588, 104754, 108188, 110553, 112570, 125936, 126727))
 
 
 def min_episodes(smoke: bool = False) -> int:
@@ -54,15 +61,21 @@ def marks(et: pa.Table) -> dict[int, dict]:
     if not {"has_subtasks", "skip_rows", "subtasks", "src_episode"} <= set(et.column_names):
         return {}
     get = lambda t, *cols: zip(*(t[c].to_pylist() for c in cols))
-    packed, trims, labelled = {}, 0, 0
-    for e, has, skip, names in get(et, "episode", "has_subtasks", "skip_rows", "subtasks"):
+    packed, trims, labelled, merged = {}, 0, 0, []
+    for e, src, has, skip, names in get(et, "episode", "src_episode", "has_subtasks", "skip_rows", "subtasks"):
         if has is not True:
             continue
         labelled += 1
         if any(EF.plain(t) == EF.TRIM for t in names or ()):
             trims += 1
             continue
+        if src in TRIMMED:
+            merged.append(src)
         packed[e] = list(skip or ())
+    if merged:
+        raise RuntimeError(f"yam_abc: source episodes {merged[:5]} have a \"trim\" in the annotators' labels and none in this store ({len(merged)} of "
+                           f"{len(TRIMMED)}): at least a part of it was packed with the trims among its skip_rows, so they cannot be told from "
+                           "mistakes (yam_mistakes.TRIMMED)")
     if labelled >= TRIMS_EXPECTED and not trims:
         raise RuntimeError(f"yam_abc: {labelled:,} labelled episodes and not one \"trim\" label: this store was packed with the trims among its "
                            "skip_rows, so they cannot be told from mistakes (yam_mistakes.TRIMS_EXPECTED)")
@@ -94,50 +107,57 @@ def chains(rows, segment, step: int) -> np.ndarray:
     return np.c_[r[first], np.diff(np.r_[first, len(r)])]
 
 
-def _place(free: list, length: int, step: int, g):
-    """The first row of a random stretch of `length` out of the free chains ([first row, length] each), every place equally likely; what is
-    left of its chain on either side stays free. None if it fits nowhere."""
-    room = np.maximum(np.array([n for _, n in free], np.int64) - length + 1, 0)
-    if not room.sum():
-        return None
-    at = int(g.integers(int(room.sum())))
-    j = int(np.searchsorted(np.cumsum(room), at, side="right"))
-    off = at - int(room[:j].sum())
-    first, n = free.pop(j)
-    free += [x for x in ([first, off], [first + step * (off + length), n - off - length]) if x[1] > 0]
-    return first + step * off
+def tenths(n: int) -> np.ndarray:
+    """The tenth of its episode, 0 to 9, that each of n rows lies in."""
+    return np.arange(n) * TENTHS // max(n, 1)
 
 
-def match(bad, bad_ep, good, good_ep, task: dict, step: int, seed: int = SEED) -> tuple[np.ndarray, dict]:
-    """([matches, 3]: the first row of a mistake chain, that of its clean chain, their length; what was done). bad, good: chains();
-    bad_ep, good_ep: the episode of each; task: {episode: task}."""
+def match(bad, bad_ep, good, good_ep, start: dict, length: dict, task: dict, step: int, seed: int = SEED) -> tuple[np.ndarray, dict]:
+    """([matches, 3]: the first row of a mistake chain, that of its clean chain, their length; what was done). bad, good: chains(), each within one
+    tenth of its episode; bad_ep, good_ep: the episode of each; start, length, task: {episode: first row, rows, task}.
+
+    A clean chain comes from the same task and the same tenth. Of the places there whose middle is at most NEAR of an episode away from the mistake's,
+    the one whose episode is owed most: an episode is owed the clean rows that match its own mistakes, less those taken from it. So episodes come out
+    even as well, though a mistake and its match are seldom of one episode (at the same place in the same episode there is the mistake itself). With
+    no place that near, the nearest in the tenth."""
     g = np.random.default_rng(seed)
-    free = collections.defaultdict(list)
-    for (r, n), e in zip(np.asarray(good).tolist(), np.asarray(good_ep).tolist()):
-        free[e].append([r, n])
-    out, left = [], collections.defaultdict(list)
-    order = np.lexsort((g.random(len(bad)), -np.asarray(bad)[:, 1])) if len(bad) else []        # the long ones first: they fit in fewer places
-    for i in order:
-        (r, n), e = bad[i].tolist(), int(bad_ep[i])
-        at = _place(free[e], n, step, g)
-        if at is None:
-            left[task[e]].append((r, n))
-        else:
-            out.append((r, at, n))
-    own, lost = len(out), 0
-    by = collections.defaultdict(list)
-    for e, f in free.items():
-        if task[e] in left:
-            by[task[e]] += f
-    for t, some in sorted(left.items()):
-        for r, n in some:
-            at = _place(by[t], n, step, g)
-            if at is None:
-                lost += n
-            else:
-                out.append((r, at, n))
+    bad, good = np.asarray(bad, np.int64).reshape(-1, 2), np.asarray(good, np.int64).reshape(-1, 2)
+    bad_ep, good_ep = np.asarray(bad_ep, np.int64), np.asarray(good_ep, np.int64)
+    eps = np.unique(np.r_[bad_ep, good_ep])
+    first, rows = (np.array([d[e] for e in eps.tolist()], np.int64) for d in (start, length))
+    number = {t: k for k, t in enumerate(sorted({task[e] for e in eps.tolist()}))}
+    job = np.array([number[task[e]] for e in eps.tolist()], np.int64)
+    bad_ep, good_ep = np.searchsorted(eps, bad_ep), np.searchsorted(eps, good_ep)          # from here on, places in eps
+    cell = lambda c, ep: job[ep] * TENTHS + (c[:, 0] - first[ep]) * TENTHS // rows[ep]
+    of = cell(good, good_ep)
+    order = np.argsort(of, kind="stable")
+    keys, at = np.unique(of[order], return_index=True)
+    free = {int(k): (good[o, 0], good[o, 1], good_ep[o]) for k, o in zip(keys, np.split(order, at[1:]))}
+    owed = np.bincount(bad_ep, bad[:, 1], len(eps))
+    where, out, same, lost = cell(bad, bad_ep), [], 0, 0
+    for i in np.lexsort((g.random(len(bad)), -bad[:, 1])).tolist():                # the long ones first: they fit in fewer places
+        (r, n), e, half = bad[i].tolist(), int(bad_ep[i]), step * (int(bad[i, 1]) - 1) / 2
+        f, long, ep = free.get(int(where[i]), (np.zeros(0, np.int64),) * 3)
+        fits = np.flatnonzero(long >= n)
+        if not len(fits):
+            lost += n
+            continue
+        f_, ep_ = f[fits], ep[fits]
+        mid = (r + half - first[e]) / rows[e]
+        k = np.clip(np.round((mid * rows[ep_] + first[ep_] - half - f_) / step), 0, long[fits] - n).astype(np.int64)
+        away = np.abs((f_ + step * k + half - first[ep_]) / rows[ep_] - mid)
+        near = np.flatnonzero(away <= NEAR)
+        x = int(near[np.argmax(owed[ep_[near]] + g.random(len(near)))]) if len(near) else int(np.argmin(away))
+        j, k, e2 = int(fits[x]), int(k[x]), int(ep_[x])
+        place, rest = int(f[j]) + step * k, int(long[j]) - k - n
+        out.append((r, place, n))
+        owed[e2] -= n
+        same += n * (e2 == e)
+        long[j] = k                                   # what is left of the chain on either side stays free
+        if rest:
+            free[int(where[i])] = np.append(f, place + step * n), np.append(long, rest), np.append(ep, e2)
     out = np.array(out, np.int64).reshape(-1, 3)
-    return out, dict(rows=int(out[:, 2].sum()), same_episode=int(out[:own, 2].sum()), lost=lost)
+    return out, dict(rows=int(out[:, 2].sum()), same_episode=same, lost=lost)
 
 
 def samples(matches: np.ndarray, step: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

@@ -26,10 +26,15 @@ and per question the area under the ROC curve (AUROC; 0.5: nothing to learn) of 
   vlen, past frames, wrist, valid steps
             the prefix's length in tokens, the past frames in it, whether it has a wrist view, and the real steps of the
             chunk Q reads: the better of "more means one of the two" and a small decision tree on held-out folds
+  position, task + position      (win or failure only)
+            how far into its episode a draw is, alone (as the numbers above) and beside the task (boosted trees on held-out folds). The prefix
+            does not hold it, but the pictures tell a tidy finished scene from a first look, so an outcome that goes with the place is one V can
+            read off without judging anything. From the tables alone, over PLACES draws: with a few thousand it does not show
 
-An AUROC above LIMIT is flagged and the exit code is 1; so is a text below 1 - LIMIT (then the folds split what belongs together, and
+An AUROC above LIMIT is flagged, one of a position above POSITION_LIMIT, and the exit code is 1; so is a text below 1 - LIMIT (then the folds split what belongs together, and
 the score says nothing) and a paired domain with one outcome only. A fold's score is of draws the fit has not seen, so chance
-gives about 0.5; with few episodes it strays by 0.02 or so. vlen adds the text's tokens, the past frames and the wrist view up, so for
+gives about 0.5; with few episodes it strays by 0.02 or so. task + position can lie far below 0.5 and is not flagged for it: where wins and failures
+are matched by task and place over different episodes (yam_abc_mistake), what one fold holds too much of the others hold too little of. vlen adds the text's tokens, the past frames and the wrist view up, so for
 negatives it can sit a little above 0.5 where each part is at 0.5: a text of a set with a wrist view on a frame of one without is
 a mismatch V is meant to find. Run it after any change to the mix, the stores, their texts or the prompt:
 
@@ -49,7 +54,9 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "02-base-vla"), str(HERE)]
 LIMIT = 0.60
+POSITION_LIMIT, PLACES = 0.55, 100_000
 NUMBERS = ("vlen", "past frames", "wrist", "valid steps")
+POSITIONS = ("position", "task + position")
 FLAGS = ["--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--v2-data", "v2_frames:source", "--wrist", "1"]
 
 
@@ -138,6 +145,43 @@ def judge(rows: list[dict], y, group) -> dict:
     return out
 
 
+def places(mix, sets, n: int, seed: int = 0):
+    """(failure, place in the episode from 0 to 1, task, group) of n draws with an outcome out of the mix's sources number `sets`, from the tables."""
+    from v2_frames import frame_rows_of
+    g = np.random.default_rng((seed, 7, *sets))
+    p = np.array([mix.n[k] for k in sets], float)
+    fail, place, job, group = [], [], [], []
+    for k, m in zip(sets, g.multinomial(n, p / p.sum())):
+        s, f = mix.sets[k], mix.sets[k].f
+        at = np.array([mix.pick(k, g) for _ in range(m)]) if k in mix.first else g.integers(int(mix.L[k]), size=m)
+        row = np.asarray(frame_rows_of(s, at), np.int64)
+        ep, i = np.unique(np.asarray(f.ep)[row], return_inverse=True)
+        pair, rated = getattr(f, "pair", None) or {}, np.array([e not in f.unrated for e in ep.tolist()], bool)[i]
+        name = mix.names[k].removesuffix("+reason")
+        fail.append(np.array([not f.success[e] for e in ep.tolist()], bool)[i][rated])
+        # anywhere within its row: row 3 of 14 is a fraction that no episode of 60 rows has, and would tell the length instead of the place
+        place.append(((np.asarray(f.frame)[row] + g.random(m)) / np.asarray(f.row_len)[row])[rated])
+        job.append(np.array([str(f.task.get(e, "")) for e in ep.tolist()], object)[i][rated])
+        group.append(np.array([f"{name}/pair {pair[e]}" if e in pair else f"{name}/{e}" for e in ep.tolist()], object)[i][rated])
+    return tuple(np.concatenate(x) for x in (fail, place, job, group))
+
+
+def by_place(fail, place, job, group) -> dict:
+    """{POSITIONS: AUROC}"""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    from sklearn.tree import DecisionTreeClassifier
+    y, group, place = np.asarray(fail, int), np.unique(np.asarray(group, str), return_inverse=True)[1], np.asarray(place, float)
+    leaf = max(20, len(y) // 1000)
+    a = auroc(y, place)
+    alone = held_out(y, place[:, None], group, lambda: DecisionTreeClassifier(min_samples_leaf=max(20, len(y) // 100), random_state=0))
+    _, code, n = np.unique(np.asarray(job, str), return_inverse=True, return_counts=True)
+    rank = np.argsort(np.argsort(-n, kind="stable"), kind="stable")
+    code = np.minimum(rank[code], 249)                # the trees take up to 255 categories: the rarest tasks share one
+    both = held_out(y, np.c_[code, place], group, lambda: HistGradientBoostingClassifier(
+        min_samples_leaf=leaf, categorical_features=[0], early_stopping=False, random_state=0))
+    return dict(zip(POSITIONS, (max(a, 1 - a, alone), both)))
+
+
 def probe(mix, prompter, settings, draws: int = 8000, wrong: float = 0.5, seed: int = 0) -> list[dict]:
     """The two questions on a V2Mix: [dict(question, where, n, y, auroc={feature: AUROC})], y the share of failures or negatives."""
     base = lambda k: mix.names[k].removesuffix("+reason")
@@ -151,39 +195,42 @@ def probe(mix, prompter, settings, draws: int = 8000, wrong: float = 0.5, seed: 
             paired.setdefault(f.domain, []).append(k)
     out = []
 
-    def add(question, where, rows, y, group):
+    def add(question, where, rows, y, group, sets=()):
         y = [bool(v) for v in y]
         few = min(sum(y), len(y) - sum(y)) < 50
         out.append(dict(question=question, where=where, n=len(rows), y=float(np.mean(y)) if y else float("nan"),
                         auroc=None if few else judge(rows, y, group)))
+        if sets and not few:
+            out[-1]["auroc"].update(by_place(*places(mix, sets, PLACES, seed)))
         print(line(out[-1]), flush=True)
     for d, sets in paired.items():
         rows = draw(mix, prompter, settings, sets, draws, 0.0, seed)
-        add("win or failure", d, rows, [not r["win"] for r in rows], [r["group"] for r in rows])
+        add("win or failure", d, rows, [not r["win"] for r in rows], [r["group"] for r in rows], sets)
     for name, sets in [*by.items(), ("all, as the mix draws them", [k for ks in by.values() for k in ks])]:
         rows = draw(mix, prompter, settings, sets, draws, wrong, seed + 1)
         add("negative or true", name, rows, [r["neg"] for r in rows], range(len(rows)))
     return out
 
 
-def off(v: float) -> bool:
-    return not 1 - LIMIT <= v <= LIMIT
+def off(name: str, v: float) -> bool:
+    return not v <= POSITION_LIMIT if name in POSITIONS else not 1 - LIMIT <= v <= LIMIT
 
 
 def line(r: dict) -> str:
-    cell = lambda v: f"**{v:.3f}** !" if off(v) else f"{v:.3f}"
+    cell = lambda k, v: "" if v is None else f"**{v:.3f}** !" if off(k, v) else f"{v:.3f}"
+    names = ("text", *NUMBERS, *POSITIONS)
     share = "failures" if r["question"].startswith("win") else "negatives"
-    cells = ["too few of one kind"] + [""] * len(NUMBERS) if r["auroc"] is None else [cell(v) for v in r["auroc"].values()]
+    cells = ["too few of one kind"] + [""] * (len(names) - 1) if r["auroc"] is None else [cell(k, r["auroc"].get(k)) for k in names]
     return f"| {r['question']} | {r['where']} | {r['n']:,} ({100 * r['y']:.0f}% {share}) | " + " | ".join(cells) + " |"
 
 
 def table(rows: list[dict]) -> str:
-    head = ["question", "where", "draws", "text", *NUMBERS]
+    head = ["question", "where", "draws", "text", *NUMBERS, *POSITIONS]
     return "\n".join(["| " + " | ".join(head) + " |", "|" + "---|" * len(head), *map(line, rows)])
 
 
 def flagged(rows: list[dict]) -> list[str]:
-    return ([f"{r['question']}, {r['where']}: {k} {v:.3f}" for r in rows for k, v in (r["auroc"] or {}).items() if off(v)]
+    return ([f"{r['question']}, {r['where']}: {k} {v:.3f}" for r in rows for k, v in (r["auroc"] or {}).items() if off(k, v)]
             + [f"{r['question']}, {r['where']}: hardly any of one kind" for r in rows if r["auroc"] is None])
 
 
@@ -205,7 +252,7 @@ def main():
     mix = F.build_mix("train", t, weights=F.DEFAULT_MIX)
     rows = probe(mix, make_prompter(t.lm), T.v2_settings(t), a.draws, seed=a.seed)
     text, bad = table(rows), flagged(rows)
-    end = f"{len(bad)} flagged (limit {LIMIT:.2f})" + "".join(f"\n- {x}" for x in bad)
+    end = f"{len(bad)} flagged (limit {LIMIT:.2f}, positions {POSITION_LIMIT:.2f})" + "".join(f"\n- {x}" for x in bad)
     print(f"\n{text}\n\n{end}", flush=True)
     if a.out:
         a.out.write_text(f"{text}\n\n{end}\n")

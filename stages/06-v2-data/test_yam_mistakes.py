@@ -24,11 +24,12 @@ a "trim" label and episodes nobody labelled. What is checked is what the built m
              unlabelled one; the same rows with no matching tell the task
   chains     a partner is one TD step on, in the same segment and of the same outcome; no mistake is matched twice; a mistake without room is lost
   tasks      5 and 5 episodes count, 4 do not; another number through $OPI_V2_MISTAKE_MIN_EPS, and 1 with --smoke
-  trims      a big store without one "trim" label is refused; missing labels leave the view out with a warning
+  trims      a big store without one "trim" label is refused, and one packed again in part; so is a mix whose view cannot be made
   opt_in     the default mix is that of a loader that does not know the view; the ways in; $OPI_V2_FAILURES=off
   unchanged  yam_abc's rows, samples, partners and share of the other sources beside the view
   insulation the value loss alone, for mistakes and clean rows; every parameter outside the value expert has no gradient
-  probe      shortcut_probe.py finds nothing
+  probe      shortcut_probe.py finds nothing; it finds the task and the place in the episode in the same store with no matching, and the place
+             with matching by task alone
   decoy      with $OPI_DATA at another folder nothing there is read or written
   cache      the mix as mix_cache.py writes and reads it, --turn-boost, and the wrist views
   fixed_val  the fixed validation frames of the view's domain
@@ -71,7 +72,7 @@ HARD, EASY, NONE, FEW = "Fold the towel.", "Put the cup on the plate.", "Open th
 MORE = ["Hang the mug on the hook.", "Close the box.", "Sort the forks and spoons."]
 KEPT = {HARD, EASY, *MORE}
 WEIGHTS = {BASE: 0.7, VIEW: 0.3}
-ROWS = 100
+ROWS = 300
 
 
 def plan(seed=0):
@@ -80,29 +81,30 @@ def plan(seed=0):
     eps = []
 
     def add(task, n, bad=0, length=0, **kw):
-        """n episodes, the first `bad` of them with `length` rows of mistakes, in two stretches if they are long"""
+        """n episodes, the first `bad` of them with `length` rows of mistakes, in two stretches if they are long; as in the real
+        store many lie early and none in the last tenth"""
         for k in range(n):
             at = []
-            if k < bad and length > 20:
+            if k < bad and length > 60:
                 a, b = length // 2, length - length // 2
                 x = int(g.integers(0, ROWS // 2 - a + 1))
-                y = int(g.integers(ROWS // 2, ROWS - b + 1))
+                y = int(g.integers(ROWS // 2, ROWS * 9 // 10 - b + 1))
                 at = [(x, x + a), (y, y + b)]
             elif k < bad:
-                x = int(g.integers(0, ROWS - length + 1))
+                x = int(g.integers(0, ROWS * 6 // 10 - length + 1))
                 at = [(x, x + length)]
             eps.append(dict(dict(task=task, split="train", mistakes=at, trim=None, labelled=True), **kw))
-    add(HARD, 16, 10, 56)                             # 560 of 1,600 rows
-    add(EASY, 50, 8, 12)                              # 96 of 5,000
+    add(HARD, 16, 10, 168)                            # 1,680 of 4,800 rows
+    add(EASY, 50, 8, 36)                              # 288 of 15,000
     add(NONE, 12)
     for k, task in enumerate(MORE):                   # so that no task is half of anything: then a wrong instruction can be drawn as often as a true one
-        add(task, 15, 8, 25 + 5 * k)
-    add(FEW, 14, 4, 20)
+        add(task, 15, 8, 75 + 15 * k)
+    add(FEW, 14, 4, 60)
     for task in (HARD, EASY, *MORE):
-        add(task, 2, 2, 12, trim=(5, 15))             # a mistake and a trim in one episode
+        add(task, 2, 2, 36, trim=(5, 15))             # a mistake and a trim in one episode
         add(task, 2, trim=(40, 60))
         add(task, 6, labelled=False)
-        add(task, 4, 3, 16, split="val")
+        add(task, 4, 3, 48, split="val")
     return [eps[i] for i in g.permutation(len(eps))]
 
 
@@ -149,6 +151,16 @@ def build(root, split="train", weights=WEIGHTS, args=None, **env):
     with TF.clean_env(**env), redirect_stdout(out):
         mix = F.build_mix(split, args or SimpleNamespace(data_root=None), root=root, bridge=False, weights=weights)
     return mix, out.getvalue()
+
+
+def refused(root, **kw):
+    """build_mix stops and names the view and what to do."""
+    try:
+        build(root, **kw)
+    except RuntimeError as e:
+        assert f"{VIEW} cannot be made" in str(e) and "OPI_V2_MISTAKE_MIN_EPS" in str(e), e
+        return
+    raise AssertionError("a view that cannot be made was left out")
 
 
 def truth(mix, eps, index):
@@ -201,6 +213,11 @@ def test_balance():
             count = collections.Counter((t, b) for t, b, _ in got)
             assert {t for t, _ in count} == KEPT, count
             assert all(count[t, True] == count[t, False] > 0 for t in KEPT), count
+            # and in every tenth of the episodes of every task
+            tenth = [int(s.f.frame[r]) * 10 // int(s.f.row_len[r]) for r in map(s.row, range(len(s)))]
+            cells = collections.Counter((t, x, b) for (t, b, _), x in zip(got, tenth))
+            assert all(cells[t, x, True] == cells[t, x, False] for t, x, _ in cells), cells
+            assert split == "val" or len({x for _, x, _ in cells}) >= 8, cells
             used = {e for _, _, e in got}
             assert all(eps[e]["labelled"] and not eps[e]["trim"] and eps[e]["split"] == split for e in used)
             assert prior([t for t, _, _ in got], [b for _, b, _ in got]) == 0.5
@@ -217,7 +234,7 @@ def test_balance():
             drawn = [truth(mix, eps, x) for x in view]
             half = {t: np.mean([b for x, b, _ in drawn if x == t]) for t in sorted(KEPT)}
             # a sample without a partner gives its second draw to the whole mix, so the view, with its short chains, gets a little under its 30%
-            assert 0.27 < len(view) / 200_000 < 0.305, len(view)
+            assert 0.26 < len(view) / 200_000 < 0.305, len(view)
             assert all(abs(v - 0.5) < 0.03 for v in half.values()) and abs(prior([d[0] for d in drawn], [d[1] for d in drawn]) - 0.5) < 0.015, half
             # exactly: every sample and every partner once is even to the last draw, and so are the pool's slots but for their rounding
             each = collections.Counter(got[x][:2] for i in range(len(s)) for x in (i, s.partner(i)) if x >= 0)
@@ -240,6 +257,7 @@ def test_chains():
         e, row = int(s.f.ep[r]), int(s.f.stored_row[r])
         seg = [k for k, (x, y) in enumerate(eps[e // 2]["mistakes"]) if x <= row < y]
         assert bool(seg) == bool(e % 2) and (seg or r in clean)                 # a clean row is one that yam_abc itself draws
+        assert seg or not any(y <= row < y + 25 for _, y in eps[e // 2]["mistakes"])       # and no past picture of it (5 s) shows a mistake
         if j < 0:
             continue
         n += 1
@@ -257,23 +275,32 @@ def test_chains():
     rows = {s.row(i): i for i in range(len(s))}
     edge = [(i, rows[r + F.VALUE_N]) for r, i in rows.items() if r + F.VALUE_N in rows and s.f.ep[r] // 2 == s.f.ep[r + F.VALUE_N] // 2 != 0
             and s.f.ep[r] != s.f.ep[r + F.VALUE_N]]
-    assert edge
-    c = W.collate([W.v2_example(p, s.get(x), s5, None) for x in edge[0]])
-    assert c["v_next"].tolist() == [-1, -1], c["v_next"]
+    assert not edge                                   # no clean row comes 8 rows before a mistake or 25 after one
+    two = [next(i for i in range(len(s)) if s.f.ep[s.row(i)] % 2 == k) for k in (0, 1)]
+    assert W.collate([W.v2_example(p, s.get(x), s5, None) for x in two])["v_next"].tolist() == [-1, -1]
     # the return: the true time to go, and the penalty of a failure
-    for i in (edge[0][0], edge[0][1]):
+    for i in two:
         v = s.get(i)["value"]
         ex = W.v2_example(p, s.get(i), s5, None)
         want = -0.4 * (v["ep_len"] - 1 - v["frame"]) / v["fps"] / v["t_ref"] - (0 if v["success"] else W.STAGE5_V2.get("fail_penalty", 0.4))
         assert v["ep_len"] == ROWS and abs(ex["v_return"] - max(-1, want)) < 1e-6, (ex["v_return"], want)
     # the matching itself: chains by step and segment, the long ones first, nothing twice, no room is a loss
     assert M.chains([0, 1, 4, 5, 8, 20, 24], [0, 0, 0, 0, 1, 1, 1], 4).tolist() == [[0, 2], [1, 2], [8, 1], [20, 2]]
-    got, info = M.match(np.array([[0, 3], [100, 2]]), [0, 1], np.array([[40, 4], [200, 1]]), [0, 1], {0: "a", 1: "a"}, 4)
-    assert info == dict(rows=3, same_episode=3, lost=2) and got[0, 0] == 0 and got[0, 1] in (40, 44) and got[0, 2] == 3
-    got, info = M.match(np.array([[0, 2]]), [0], np.array([[40, 4]]), [1], {0: "a", 1: "b"}, 4)
-    assert not len(got) and info["lost"] == 2                                   # never from another task
-    got, info = M.match(np.array([[0, 2]]), [0], np.array([[40, 4]]), [1], {0: "a", 1: "a"}, 4)
-    assert len(got) == 1 and info == dict(rows=2, same_episode=0, lost=0)
+    # three episodes of 1,000 rows (100 to a tenth), the third of another task
+    start, length, task = {0: 0, 1: 1000, 2: 2000}, dict.fromkeys(range(3), 1000), {0: "a", 1: "a", 2: "b"}
+    match = lambda bad, ep, good, ep2: [x if k else x.tolist() for k, x in enumerate(M.match(np.array(bad), ep, np.array(good), ep2, start, length, task, 4))]
+    assert match([[10, 3]], [0], [[1000, 25]], [1]) == [[[10, 1008, 3]], dict(rows=3, same_episode=0, lost=0)]          # as near its own place as steps of 4 go
+    assert match([[10, 3], [20, 2]], [0, 0], [[1000, 25]], [1])[0] == [[10, 1008, 3], [20, 1020, 2]]
+    assert match([[10, 3], [310, 2]], [0, 0], [[1000, 4], [1300, 1]], [1, 1])[1] == dict(rows=3, same_episode=0, lost=2)       # no room
+    assert match([[10, 2]], [0], [[1100, 25]], [1])[1]["lost"] == 2             # never from another tenth
+    assert match([[10, 2]], [0], [[2000, 25]], [2])[1]["lost"] == 2             # nor from another task
+    assert match([[10, 2]], [0], [[40, 4]], [0])[1] == dict(rows=2, same_episode=2, lost=0)
+    # of two places as near, the one in the episode that is owed clean rows: episode 1 has a mistake too, though in another tenth
+    start[3], length[3], task[3] = 3000, 1000, "a"
+    for other, taken in ((1, 1012), (3, 3012)):
+        got = match([[12, 2], [1000 * other + 500, 6]], [0, other], [[1012, 2], [3012, 2]], [1, 3])[0]
+        assert [12, taken, 2] in got, got
+    assert M.tenths(25).tolist() == [k * 10 // 25 for k in range(25)]
     return dict(samples=len(s), with_partner=n)
 
 
@@ -284,8 +311,7 @@ def test_tasks():
     assert seen(build(root)[0]) == KEPT                                 # FEW has 4 episodes with a mistake
     assert seen(build(root, OPI_V2_MISTAKE_MIN_EPS="4")[0]) == {*KEPT, FEW}
     assert seen(build(root, args=SimpleNamespace(data_root=None, smoke=True))[0]) == {*KEPT, FEW}
-    mix, said = build(root, OPI_V2_MISTAKE_MIN_EPS="60")
-    assert VIEW not in mix.sources and f"WARNING {VIEW} is left out" in said, said
+    refused(root, OPI_V2_MISTAKE_MIN_EPS="60")
     # the rule at its edge, on both counts
     e = lambda task, bad, good: [dict(task=task, mistakes=[(0, 4)] if k < bad else []) for k in range(bad + good)]
     some = dict(enumerate(e("a", 5, 5) + e("b", 4, 50) + e("c", 50, 4) + e("d", 1, 1) + e("e", 9, 0)))
@@ -316,9 +342,25 @@ def test_trims():
             assert "trim" in str(e)
     finally:
         M.TRIMS_EXPECTED = was
+    # a store of which a part was packed again: one of the 29 has lost its label, another still has it; the size does not matter
+    assert len(M.TRIMMED) == 29
+    old, new = sorted(M.TRIMMED)[:2]
+    src, names = et["src_episode"].to_pylist(), et["subtasks"].to_pylist()
+    i, j = [k for k, e in enumerate(eps) if e["trim"]][:2]
+    src[i], src[j] = old, new
+    put = lambda t, c, v: t.set_column(t.column_names.index(c), t.schema.field(c), pa.array(v, t.schema.field(c).type))
+    part = put(et, "src_episode", src)
+    assert set(M.marks(part)) == set(got)
+    names[j] = [t for t in names[j] if t != "trim"]
+    try:
+        M.marks(put(part, "subtasks", names))
+        raise AssertionError("a store that was packed again in part was taken")
+    except RuntimeError as e:
+        assert str(new) in str(e) and "1 of 29" in str(e), e
     with store(plan()[:40], labels=False) as bare:
-        mix, said = build(bare)
-        assert VIEW not in mix.sources and f"WARNING {VIEW} is left out" in said and mix.names == [BASE]
+        refused(bare)
+        refused(bare, weights=None, OPI_V2_MIX=f"{BASE}=0.9,{VIEW}=0.1")
+        assert build(bare, weights=None)[0].names == [BASE]                     # nobody asked for the view
     # rows that episode_fixes.py marks are not mistakes, and no sample's chunk touches them
     import episode_fixes as EF
     listed, real = EF.listed(), EF.listed
@@ -467,13 +509,25 @@ def test_insulation():
 
 
 @contextlib.contextmanager
-def unmatched():
-    """The view without its matching: every mistake row and every clean row of the kept tasks."""
+def unmatched(by_task: bool = False):
+    """The view without its matching: every mistake row and every clean row of the kept tasks; by_task: as many clean rows as mistakes of each task,
+    wherever they lie in the episode."""
     match, samples, all_ = M.match, M.samples, {}
 
-    def keep(bad, bad_ep, good, good_ep, task, step, seed=0):
-        all_.update(bad=bad, good=good)
-        return match(bad, bad_ep, good, good_ep, task, step)
+    def keep(bad, bad_ep, good, good_ep, start, length, task, step):
+        if by_task:
+            left = collections.Counter()
+            for (_, n), e in zip(bad.tolist(), bad_ep):
+                left[task[e]] += n
+            some = []
+            for i in np.random.default_rng(0).permutation(len(good)).tolist():
+                if left[task[good_ep[i]]] > 0:
+                    left[task[good_ep[i]]] -= int(good[i, 1])
+                    some.append(i)
+            all_.update(bad=bad, good=good[some])
+        else:
+            all_.update(bad=bad, good=good)
+        return match(bad, bad_ep, good, good_ep, start, length, task, step)
 
     def every(matches, step):
         c = np.concatenate([all_["bad"], all_["good"]])
@@ -500,9 +554,12 @@ def test_probe():
             mix, _ = build(root, args=SimpleNamespace(data_root=None, wrist=1))
             with redirect_stdout(io.StringIO()), unmatched():
                 plain, _ = build(root, args=SimpleNamespace(data_root=None, wrist=1))
+            with unmatched(by_task=True):
+                task_only, _ = build(root, args=SimpleNamespace(data_root=None, wrist=1))
             with redirect_stdout(io.StringIO()):
                 rows = P.probe(mix, make_prompter("qwen3"), settings, draws=4000)
                 control = P.probe(plain, make_prompter("qwen3"), settings, draws=4000)
+                control2 = P.probe(task_only, make_prompter("qwen3"), settings, draws=4000)
         finally:
             F.ShardStore.image = kept
     got, bad = {(r["question"], r["where"]): r["auroc"] for r in rows}, P.flagged(rows)
@@ -510,9 +567,14 @@ def test_probe():
     assert not bad, (bad, got)
     assert abs(next(r["y"] for r in rows if r["question"].startswith("win")) - 0.5) < 0.03
     # the probe does see it when the mistakes stand beside every clean row of their tasks
-    told = next(r["auroc"]["text"] for r in control if r["question"].startswith("win"))
-    assert told > 0.65 and any(x.startswith("win or failure, yam_abc_mistake_paired: text") for x in P.flagged(control)), P.flagged(control)
-    return dict({k: round(v, 3) for k, v in wins.items()}, flags=len(bad), text_unmatched=round(told, 3))
+    where = "win or failure, yam_abc_mistake_paired: "
+    named = lambda rows: {x.removeprefix(where).rsplit(" ", 1)[0] for x in P.flagged(rows) if x.startswith(where)}
+    told, told2 = (next(r["auroc"] for r in x if r["question"].startswith("win")) for x in (control, control2))
+    assert told["text"] > 0.65 and {"text", *P.POSITIONS} <= named(control), P.flagged(control)
+    # with the tasks even and the places not, only the place tells
+    assert {"task + position"} <= named(control2) <= set(P.POSITIONS), P.flagged(control2)
+    short = lambda x: {k: round(v, 3) for k, v in x.items()}
+    return dict(short(wins), flags=len(bad), unmatched=short(told), matched_by_task_alone=short(told2))
 
 
 def test_decoy():
@@ -551,8 +613,8 @@ def test_decoy():
 def test_cache():
     import mix_cache as MC
     root, eps = shared()
-    TF.make_wrist(root / BASE, {(e, r): TF.jpeg(60 + r, 40, r) for e in range(len(eps)) for r in range(ROWS)}, folder="wrist_left")
-    TF.make_wrist(root / BASE, {(e, r): None if e % 3 == 0 else TF.jpeg(90 + r, 40, r) for e in range(len(eps)) for r in range(ROWS)}, folder="wrist_right")
+    TF.make_wrist(root / BASE, {(e, r): TF.jpeg(60 + r % 120, 40, r) for e in range(len(eps)) for r in range(ROWS)}, folder="wrist_left")
+    TF.make_wrist(root / BASE, {(e, r): None if e % 3 == 0 else TF.jpeg(90 + r % 120, 40, r) for e in range(len(eps)) for r in range(ROWS)}, folder="wrist_right")
     try:
         mix, _ = build(root, args=SimpleNamespace(data_root=None, wrist=1))
         s, b = mix.sources[VIEW], mix.sources[BASE]

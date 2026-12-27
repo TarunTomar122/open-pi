@@ -615,6 +615,8 @@ def test_sources():
     for n in SOURCES:                                      # the model knows every key a loader gives, in the same order
         assert all(f'"{k}"' in text for k in wrist_views(n))
     assert text.index(f'"{LEFT}"') < text.index(f'"{RIGHT}"')
+    # a source without a store (view_of) has the cameras of the one it reads
+    assert {n for n, s in SOURCES.items() if s.view_of} == {"yam_abc_mistake"} and wrist_views("yam_abc_mistake") == wrist_views("yam_abc") == (LEFT, RIGHT)
 
 
 def test_mix():

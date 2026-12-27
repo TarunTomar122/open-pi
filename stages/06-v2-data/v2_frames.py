@@ -401,7 +401,8 @@ def join_wrist(t: pa.Table, w: pa.Table | None, suffix: str = "") -> tuple[pa.Ta
 
 def wrist_views(source: str) -> tuple[str, ...]:
     """The sample keys of a source's wrist cameras, in the order the model reads them (v2.WRIST_VIEWS)."""
-    return ("wrist_left_image", "wrist_right_image") if source in TWO_WRISTS else ("wrist_image",)
+    of = SOURCES[source].view_of if source in SOURCES else ""
+    return ("wrist_left_image", "wrist_right_image") if (of or source) in TWO_WRISTS else ("wrist_image",)
 
 
 def wrist_aug(augment, camera: int = 0):
@@ -2320,9 +2321,9 @@ class V2Source:
 
 
 class MistakeView(V2Source):
-    """The source yam_abc_mistake: the "mistake" segments of yam_abc as failures, matched task by task with as many clean rows as wins
-    (yam_mistakes.py). It is made from yam_abc's V2Source and shares its tables, pictures and settings; that source, its samples
-    and its draws stay as they are. Value expert only: no action, FAST, video or reasoning loss (sources.value_only).
+    """The source yam_abc_mistake: the "mistake" segments of yam_abc as failures, matched with as many clean rows of the same task and the
+    same tenth of an episode as wins (yam_mistakes.py). It is made from yam_abc's V2Source and shares its tables, pictures and settings; that
+    source, its samples and its draws stay as they are. Value expert only: no action, FAST, video or reasoning loss (sources.value_only).
 
     One episode holds both outcomes, and everything about value goes by episode. So the view numbers its episodes anew: 2 e are the clean rows of
     yam_abc's episode e and 2 e + 1 its mistakes, with one `pair` number. That keeps a mistake and a clean row from ever being a TD pair (v2.collate
@@ -2342,6 +2343,7 @@ class MistakeView(V2Source):
         tasks = M.both_kinds(marked, least)
         here = {e: marked[e] for e in b.ep_start if e in marked and marked[e]["task"] in tasks}
         bad, good, bad_ep, good_ep, segment = [], [], [], [], 0
+        past = int(max(max(v) for v in b.past_rows.values()))                    # how far back a sample's pictures go
         usable = np.ones(len(b), bool) if base.rows is None else np.zeros(len(b), bool)
         if base.rows is not None:
             usable[base.rows] = True                  # what yam_abc draws: no chunk that touches a mistake, no near-still one
@@ -2351,23 +2353,26 @@ class MistakeView(V2Source):
             row = b.stored_row[s: s + b.ep_len[e]]
             # a mistake row's own chunk may run on into the retry; it may not touch rows that episode_fixes.py marks
             off = still.get(e, np.zeros(len(row), bool)).copy()
-            wrong = np.zeros(len(row), bool)
+            wrong, after = np.zeros(len(row), bool), np.zeros(len(row), bool)
+            tenth = M.tenths(len(row))                # of the episode as the loader serves it
             for x, y in m["avoid"]:
                 off |= (row > x - b.horizon) & (row < y)
             for x, y in m["mistakes"]:
                 inside = (row >= x) & (row < y)
                 wrong |= inside
+                after |= (row >= y) & (row < y + past)
                 segment += 1
-                c = M.chains(s + np.flatnonzero(inside & ~off), np.full(int((inside & ~off).sum()), segment), step)
+                k = np.flatnonzero(inside & ~off)
+                c = M.chains(s + k, segment * M.TENTHS + tenth[k], step)
                 bad.append(c)
                 bad_ep += [e] * len(c)
-            ok = s + np.flatnonzero(usable[s: s + len(row)] & ~wrong)
-            c = M.chains(ok, np.zeros(len(ok)), step)
+            k = np.flatnonzero(usable[s: s + len(row)] & ~wrong & ~after)
+            c = M.chains(s + k, tenth[k], step)
             good.append(c)
             good_ep += [e] * len(c)
         join = lambda x: np.concatenate(x) if x else np.zeros((0, 2), np.int64)
         task = {e: m["task"] for e, m in here.items()}
-        got, info = M.match(join(bad), bad_ep, join(good), good_ep, task, step)
+        got, info = M.match(join(bad), bad_ep, join(good), good_ep, b.ep_start, b.ep_len, task, step)
         if not len(got):
             raise EmptySplit(f"{b.dir}: no task with labelled mistakes and clean episodes to set against them (at least {least} of each)")
         rows, wrong, self_on = M.samples(got, step)
@@ -2377,8 +2382,8 @@ class MistakeView(V2Source):
                          episodes=len(np.unique(b.ep[rows[wrong]])))
         i = self.matched
         print(f"{name}: {i['rows']:,} mistake rows of {i['episodes']:,} episodes and as many clean ones, in {i['tasks']} tasks with at least {least} "
-              f"labelled episodes of each kind; {100 * i['same_episode'] / i['rows']:.1f}% matched within the episode, the others within the task; "
-              f"{i['lost']:,} mistake rows left out for want of a clean stretch as long", flush=True)
+              f"labelled episodes of each kind; matched by task and tenth of the episode, "
+              f"{i['lost']:,} mistake rows left out for want of a clean stretch there", flush=True)
 
     @staticmethod
     def _still(b, episodes) -> dict:
@@ -3535,8 +3540,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             from yam_mistakes import min_episodes
             try:
                 sources[name] = MistakeView(base, name, min_episodes(bool(getattr(args, "smoke", False))))
-            except EmptySplit as e:
-                print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
+            except EmptySplit as e:                   # asked for by name: its share would go to other sources, and no later check would say so
+                raise RuntimeError(f"v2 robot mix ({split}): {name} cannot be made: {e}. Take it out of the mix (OPI_V2_MIX, OPI_V2_SOURCES), or "
+                                   "for a small store set OPI_V2_MISTAKE_MIN_EPS") from e
     for name in seen_by if only is not None else ():
         if name not in only:                          # read for its view alone
             sources.pop(name, None)
