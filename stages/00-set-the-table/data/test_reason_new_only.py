@@ -62,7 +62,7 @@ def test_no_new_label_yet(droid, capsys):
     was = now.read_bytes()
     publish(root)
     assert now.read_bytes() == was and "no labels of a new request yet" in capsys.readouterr().out
-    assert E.old_request("droid", now) and E.old_request("fractal", now) and E.old_request("so100_v1", now) and E.old_request("so100_v2", now) is None
+    assert E.old_request("droid", now) and E.old_request("fractal", now) and E.old_request("so100_v1", now) and E.old_request("so100_v2", now) and E.old_request("hydra", now) is None
     with pytest.raises(SystemExit, match="droid: labels of an older request"):
         M.cmd_export(SimpleNamespace(root=root))
 
@@ -320,6 +320,7 @@ def test_plan_of_other_sources_leaves_labelled_ones_out(droid, monkeypatch):
     have = sorted(set(pq.read_table(now)["episode_index"].to_pylist()))
     monkeypatch.setattr(M, "loader_episodes", lambda s, split, r: ([dict(episode=e, rows=10, seconds=10.0, instructions=["x"], group="g") for e in (*have, 77)] if split == "train" else [], set()))
     monkeypatch.setattr(M, "first_labels", lambda s, r: now)
+    monkeypatch.setattr(E, "NEW_ONLY", ("droid", "fractal"))
     M.cmd_plan(SimpleNamespace(root=root, sources="so100_v2", seed=0))
     assert [x["episode"] for x in json.loads((more / "plans/so100_v2.json").read_text())["episodes"]] == [77]
 

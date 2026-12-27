@@ -136,7 +136,7 @@ def test_one_long_step(instruction, plan, out, tmp_path):
 
 
 def test_so100_v1_is_published_from_the_new_run():
-    assert "so100_v1" in E.NEW_ONLY and "so100_v2" not in E.NEW_ONLY and "sensors15" in M.runs_of("so100_v1") and Q.ASKED_BY["sensors15"] == "sensors-15" in Q.BUILDS          # asked by 1d5f0c6; its requests are as today's
+    assert "so100_v1" in E.NEW_ONLY and "so100_v2" in E.NEW_ONLY and "sensors15" in M.runs_of("so100_v1") and Q.ASKED_BY["sensors15"] == "sensors-15" in Q.BUILDS          # asked by 1d5f0c6; its requests are as today's
 
 
 @pytest.mark.parametrize("text, reads", (("Place is done.", None), ("Drop succeeded.", None), ("Pick is done", None), ("Reach for the start pose.", None), ("Reach for the cube.", R.AGAIN), ("Place the cube.", R.AGAIN),

@@ -875,7 +875,7 @@ def mismatched(path) -> dict[int, str]:
     return out | {int(c.rsplit("-", 1)[1]): text for c, text in FOUND.items() if c.rsplit("-", 1)[0] == source}
 
 
-NEW_ONLY = ("droid", "fractal", "so100_v1")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
+NEW_ONLY = ("droid", "fractal", "so100_v1", "so100_v2")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
 ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
 
 
