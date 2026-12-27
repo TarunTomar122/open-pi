@@ -55,6 +55,9 @@ if modal.is_local():
     image = (image.add_local_dir(HERE, CODE, ignore=_skip)
              .add_local_file(HERE.parent / "00-set-the-table" / "data" / "common.py",
                              "/opt/opi/stages/00-set-the-table/data/common.py"))
+    for f in ("02-base-vla/fast_record.py", "02-base-vla/wrong_text.py", "00-set-the-table/data/fd_lru.py",   # what v2_frames
+              "00-set-the-table/data/loader.py", "00-set-the-table/data/latents.py"):                    # imports, for finish
+        image = image.add_local_file(HERE.parent / f, f"/opt/opi/stages/{f}")
 
 
 def _code():
