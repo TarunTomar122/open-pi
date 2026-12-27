@@ -8059,6 +8059,84 @@ def test_turn_boost():
                 plain=round(float(np.mean([big[mix.names[k]][r] for k, r in a])), 3))
 
 
+def test_draw_weights():
+    """The loader's draw weights (OPI_V2_AGIBOT_STATIC_WEIGHT, OPI_V2_TASK_TEMP; test_v2_fixes.py) through the samplers: over the
+    pairs of PairedNumbered the first draws come in the weighted shares and a partner is the true one, in the main mix and
+    in the cool-down's; a resumed sampler draws the same; --sort-buckets gives the GPUs the same draws, each pair on one GPU."""
+    from batches import SortBuckets
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    root = TF.weight_store()
+
+    class Cost:
+        def both(self, draws):
+            x = np.array([20.0 + i * 37 % 50 for i, _ in draws])
+            return x, x
+    try:
+        plain, _ = TF.weight_mix(root)
+        mix, _ = TF.weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_TASK_TEMP="0.5", OPI_V2_ROW_PASSES="0")
+        out = {}
+        for name, m in (("main", mix), ("cool", mix.cooldown())):
+            take = lambda start, k, m=m: list(itertools.islice(iter(W.PairedNumbered(range(len(m)), 0, m.partner, start)), k))
+            draws = take(0, 40 * len(m) // 2 * 2)          # whole passes over the pool
+            assert take(8, 50) == draws[8:58] and take(7, 50) == draws[7:57]
+            rows = [m.locate(i) for i, _ in draws]
+            for (k, r), (kp, rp) in zip(rows[::2], rows[1::2]):
+                f = m.sets[k].f
+                assert f.frame[r] + 4 >= f.row_len[r] or (kp, rp) == (k, r + 4)
+            for k, n in enumerate(m.names):
+                got = np.bincount([r for kk, r in rows[::2] if kk == k], minlength=len(m.sets[k]))
+                w = m.row_weights[n]
+                assert np.abs(got / got.sum() - w / w.sum()).max() < 0.1 / len(w) + 1 / m.n[k], n
+                assert abs(got.sum() / len(rows[::2]) - plain.share[n]) < 0.005
+            out[name] = round(float(m.row_weights["yam_abc"].max()), 2)
+            its = [iter(SortBuckets(iter(W.PairedNumbered(range(len(m)), 0, m.partner)), 32, r, 2, Cost(), m.partner)) for r in range(2)]
+            for step in range(20):
+                parts = [[key[:2] for key in next(it)] for it in its]
+                assert sorted(sum(parts, []), key=lambda x: x[1]) == draws[32 * step:32 * (step + 1)]
+                assert all({d ^ 1 for _, d in part} == {d for _, d in part} for part in parts)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return out
+
+
+def test_draw_weights_run():
+    """train.py with OPI_V2_TASK_TEMP: it logs the weights, trains and resumes; a resume without the option, or with another
+    value of it, stops on another robot mix, and so does a run that had none and is resumed with it."""
+    root = smoke_data.make_two_arm_root(TWO_ARMS)
+    ids = ("v2wt-on", "v2wt-off")
+    _fresh(*ids)
+    args = ["--steps", "4", "--val-every", "2", "--data-root", root]
+    on = dict(OPI_V2_MIX="yam_abc=0.5,droid=0.4,fractal=0.1", OPI_V2_TASK_TEMP="yam_abc=0.5,droid=0.5", OPI_V2_ROW_PASSES="0")
+    off = {k: v for k, v in on.items() if k == "OPI_V2_MIX"}
+    # one of yam_abc's four training episodes alone in its task, or the tasks are even and nothing is weighted
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    tmp = Path(tempfile.mkdtemp(prefix="opi-wt-"))
+    try:
+        shutil.copytree(root, tmp / "data", symlinks=True)
+        p = tmp / "data" / "datasets" / "v2" / "yam_abc" / "meta" / "episodes.parquet"
+        t = pq.read_table(p)
+        text = ["Fold the towel." if e != 3 else "Put the cup on the plate." for e in t["episode"].to_pylist()]
+        t = t.set_column(t.column_names.index("instruction"), "instruction", pa.array(text))
+        t = t.set_column(t.column_names.index("instructions"), "instructions", pa.array([[x] for x in text]))
+        p.unlink()
+        pq.write_table(t, p)
+        args[-1] = tmp / "data"
+        said = _v2_loader_run(args + ["--stop-at", "2"], ids[0], **on)
+        line = next(x for x in said.splitlines() if x.startswith("v2 draw weights (train): yam_abc"))
+        assert "tasks to the power 0.5: the largest 75.0% -> 63.4%" in line and "v2 draw weights (val)" not in said, line
+        assert "draw weights" not in _v2_loader_run(args + ["--stop-at", "2"], ids[1], **off)
+        for rid, env in ((ids[0], off), (ids[0], dict(on, OPI_V2_TASK_TEMP="yam_abc=0.7,droid=0.5")), (ids[1], on)):
+            err = _smoke_fail(args, rid, **env)
+            assert "another robot mix (the same row counts, other rows or shares)" in err, err[-2000:]
+        _v2_loader_run(args, ids[0], **on)
+        assert (OUT / ids[0] / "final.pt").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(line=line[25:])
+
+
 def test_turn_boost_run():
     """train.py --turn-boost on the v2 loader, with reasoning views and a cool-down: the start-up log gives each source's
     share before and after, validation gives its numbers per source and per robot, and a stopped run resumes bit for bit.
@@ -8260,7 +8338,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_device_feed, test_turn_boost, test_turn_boost_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_device_feed, test_turn_boost, test_turn_boost_run, test_draw_weights, test_draw_weights_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_whole_range, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

@@ -51,6 +51,8 @@ Run from the repo root:
                  with a written instruction; the rows equal BridgeFrames'; Bridge's tag, value key and
                  statistics; no val split; packing again with more labels; its share of the mixes and
                  how to switch it off
+  draw weights   OPI_V2_AGIBOT_STATIC_WEIGHT and OPI_V2_TASK_TEMP: off, the mix of f843010; on, the exact shares, the limits
+                 on how often a row comes round, true TD partners, and another hash and cache file
 """
 from __future__ import annotations
 
@@ -2514,6 +2516,248 @@ def test_every_row_has_a_slot():
     old = F.V2Mix(src, F.DEFAULT_MIX, max_pool=64_000_000)
     lost = {n: 1 - a / b for n, a, b in zip(old.names, old.n, old.L)}
     assert all(lost[n] > 0.5 for n in ("yam_abc", "fineart", "agibot")), lost
+
+
+# ---------- the draw weights: AgiBot's one-arm episodes, common tasks (OPI_V2_AGIBOT_STATIC_WEIGHT, OPI_V2_TASK_TEMP) ----------
+def two_arm_episode(n, moving=(True, True), text=TEXT, source="agibot", **kw):
+    """n rows of a two-arm robot; an arm that does not move holds its pose and its gripper."""
+    s, t = np.zeros((n, 14)), np.arange(n)
+    for a, on in enumerate(moving):
+        s[:, 7 * a: 7 * a + 7] = [30, 10, 40, 20, 5, -10, 50]
+        if on:
+            s[:, 7 * a: 7 * a + 3] += np.outer(t, [1.0, -0.8, 0.5])
+            s[:, 7 * a + 6] = np.where(t < n // 2, 90, 10)
+    src = SOURCES[source]
+    return episode(n, s, np.r_[s[1:], s[-1:]], text=text, robot=src.embodiment, fps=float(src.fps), step=src.step, **kw)
+
+
+# yam_abc: 30 episodes of one task, 6 of another, 2 of a third and 1 of a fourth; agibot: 3 of 13 episodes use both arms
+YAM_TASKS = ["put the screwdriver in the bin"] * 30 + ["fold the towel"] * 6 + ["water the plant"] * 2 + ["tie the ribbon"]
+AGIBOT_ARMS = [(True, True)] * 3 + [(True, False)] * 4 + [(False, True)] * 6
+
+
+def weight_store() -> Path:
+    root = Path(tempfile.mkdtemp(prefix="opi-weights-"))
+    make_store(root, "yam_abc", [two_arm_episode(24, text=t, source="yam_abc") for t in YAM_TASKS])
+    make_store(root, "agibot", [two_arm_episode(24 + 2 * k, m, text=f"move thing {k}") for k, m in enumerate(AGIBOT_ARMS)]
+               + [two_arm_episode(30, (True, False), split="val"), two_arm_episode(30, split="val")])
+    return root
+
+
+def weight_mix(root, split="train", args=None, **env):
+    """(build_mix over the two stores, what it printed)."""
+    import v2_frames as F
+    out = io.StringIO()
+    with clean_env(OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="off", OPI_V2_SOURCES="agibot,yam_abc", OPI_V2_MIX="yam_abc=0.6,agibot=0.4", **env), redirect_stdout(out):
+        return F.build_mix(split, args, root=root, bridge=False), out.getvalue()
+
+
+def drawn(mix, name) -> np.ndarray:
+    """How many slots each row of a source has."""
+    k = mix.names.index(name)
+    return np.bincount([mix.locate(i)[1] for i in range(int(mix.offsets[k]), int(mix.offsets[k + 1]))], minlength=len(mix.sets[k]))
+
+
+def test_draw_weights_off():
+    """Without the options, and with them at 1, the mix is f843010's: the hash a checkpoint keeps, every slot's row and
+    partner; its negatives' texts and its cool-down too."""
+    import hashlib
+    root = weight_store()
+    a, said = weight_mix(root)
+    b, _ = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="1", OPI_V2_TASK_TEMP="1.0", OPI_V2_TASK_MAX_RATIO="2")
+    assert "draw weights" not in said and not a.row_weights and not a.first
+    for m in (a, b):
+        h = hashlib.sha256()
+        for x in (m, m.cooldown()):
+            h.update(np.array([(*x.locate(i), x.partner(i)) for i in range(len(x))], np.int64).tobytes())
+            h.update(repr([x.other_instruction(i, i) for i in range(0, len(x), 7)]).encode())
+        assert (m.contents()["hash"], h.hexdigest()[:16]) == GOLDEN, (m.contents()["hash"], h.hexdigest()[:16])
+    for name, value in (("AGIBOT_STATIC_WEIGHT", "0"), ("AGIBOT_STATIC_WEIGHT", "2"), ("TASK_TEMP", "1.5"), ("TASK_TEMP", "fractal=-1"),
+                        ("TASK_MAX_RATIO", "0.5"), ("ROW_PASSES", "-1")):
+        try:
+            with clean_env(**{f"OPI_V2_{name}": value}):
+                LoadOptions.from_env()
+        except ValueError as e:
+            assert name in str(e)
+        else:
+            raise AssertionError((name, value))
+    try:                                              # a root without stores stops as it did, with an option on too
+        weight_mix(Path(tempfile.mkdtemp(prefix="opi-weights-")), OPI_V2_TASK_TEMP="0.5")
+    except ValueError as e:
+        assert "no weight on any of" in str(e)
+    else:
+        raise AssertionError("no error")
+    for bad, why in (("soar=0.5", "only demonstrations"), ("armnetbench=0.5", "only demonstrations"), ("bridge=0.5", "no packed source"), ("yam_abd=0.5", "no packed source")):
+        try:
+            weight_mix(root, OPI_V2_TASK_TEMP=bad)
+        except ValueError as e:
+            assert why in str(e), (bad, e)
+        else:
+            raise AssertionError(bad)
+
+
+GOLDEN = ("9a73efa5886ad708", "74607363773fa90f")          # test_draw_weights_off on f843010's code
+
+
+def test_agibot_static_arm():
+    """OPI_V2_AGIBOT_STATIC_WEIGHT: the episodes that use both arms are found from the arms' motion and get exactly the share
+    of AgiBot's draws the weight gives; every row of the others is still drawn, at the reduced weight; TD partners are the
+    true ones; the sources' shares, yam_abc and the validation split stay as they were."""
+    root = weight_store()
+    a, _ = weight_mix(root)
+    for x in (0.25, 1 / 3):
+        m, said = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT=str(x), OPI_V2_ROW_PASSES="0")
+        s = m.sets[m.names.index("agibot")]
+        both = np.array([AGIBOT_ARMS[e] == (True, True) for e in s.f.ep])
+        assert s.f.static_arm() == {e: v != (True, True) for e, v in enumerate(AGIBOT_ARMS)}
+        got, was = drawn(m.cooldown(), "agibot"), both.mean()
+        assert abs(got[both].sum() / got.sum() - was / (was + x * (1 - was))) < 0.01, (x, got[both].sum() / got.sum())
+        got = drawn(m, "agibot")
+        assert abs(got[both].sum() / got.sum() - was / (was + x * (1 - was))) < 0.01, (x, got[both].sum() / got.sum())
+        assert got.min() >= 1 and abs(got[~both].mean() / got[both].mean() - x) < 0.02 and not m.subsampled
+        assert all(abs(m.share[n] - a.share[n]) < 0.002 for n in a.names) and "yam_abc" not in m.row_weights
+        assert "agibot: a row counts" in said and "episodes that use both arms are 23.1% of the episodes" in said, said
+        n = 0
+        for mix in (m, m.cooldown()):
+            for i in range(0, mix.span, 3):           # past the pool too: rows by their own number
+                (k, r), p = mix.locate(i), mix.partner(i)
+                f = mix.sets[k].f
+                assert (p >= 0) == (f.frame[r] + 4 < f.row_len[r])
+                if p >= 0:
+                    assert mix.locate(p) == (k, r + 4) and f.ep[r] == f.ep[r + 4]
+                    n += 1
+        assert n > 500
+    v, _ = weight_mix(root, "val", OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")
+    assert not v.row_weights and v.contents() == weight_mix(root, "val")[0].contents()
+    small, said = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25")       # a few hundred rows: far above 10 passes as it is
+    assert not small.row_weights and small.contents() == a.contents() and "agibot: every row alike" in said
+
+
+def test_task_balance():
+    """OPI_V2_TASK_TEMP: the common task's share falls and the rare ones' rises, by the rows to the power; no row above
+    OPI_V2_TASK_MAX_RATIO times the average nor above OPI_V2_ROW_PASSES; every episode is still drawn; a labelled episode is not
+    raised; the negatives' texts come as often as the true draws'."""
+    import types
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    from collections import Counter
+    root = weight_store()
+    tasks = list(dict.fromkeys(YAM_TASKS))
+    rows = np.array([YAM_TASKS.count(t) * 24 for t in tasks], float)
+
+    def share(m):
+        s = m.sets[m.names.index("yam_abc")]
+        n = drawn(m, "yam_abc")
+        assert n.min() >= 1
+        by = Counter()
+        for r, k in enumerate(n):
+            by[s.f.task[int(s.f.ep[r])]] += int(k)
+        return np.array([by[t] for t in tasks]) / n.sum()
+    m, said = weight_mix(root, OPI_V2_TASK_TEMP="0.7", OPI_V2_ROW_PASSES="0")
+    assert np.allclose(share(m), rows ** 0.7 / (rows ** 0.7).sum(), atol=0.005) and list(m.row_weights) == ["yam_abc"] and "yam_abc: a row counts" in said
+    even, _ = weight_mix(root, OPI_V2_TASK_TEMP="yam_abc=0", OPI_V2_ROW_PASSES="0")       # each task a quarter, but for the limit of 3
+    x = share(even) / (rows / rows.sum())
+    assert np.allclose(x[2:], 3, atol=0.03) and x.max() < 3.03, x
+    assert abs(share(even)[0] - share(even)[1]) < 0.005            # what the rare ones could not take, the others share
+    s = m.sets[m.names.index("yam_abc")]
+    passes = F.view_passes(0.6, 0.6, len(s), **F.REASON_RUN)
+    near, _ = weight_mix(root, OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES=str(1.5 * passes))
+    assert abs(near.row_weights["yam_abc"].max() - 1.5) < 1e-3
+    # a wrong instruction's text is as likely as a true draw's (wrong_text.py): here for a row of the rarest task
+    k = even.names.index("yam_abc")
+    i, true = int(even.offsets[k]) + int(even.first[k][-2]), share(even)[:3]
+    assert even.sets[k].f.task[38] == tasks[3] and even.locate(i) == (k, len(s) - 1)
+    said = Counter(even.other_instruction(i, d) for d in range(6000))
+    assert np.allclose([said[t] / 6000 for t in tasks[:3]], true / true.sum(), atol=0.025), said
+    # reasoning labels on the rarest task's episode: its view repeats it, so its plain rows stay at the average
+    lab = root / "labels" / "yam_abc" / "label-off"
+    lab.mkdir(parents=True)
+    row = dict(episode_index=38, frame=0, is_task=True, memory_in=None, effort="low", think="x", subtask="x", memory_out="m", motion="stay",
+               latest_subtask="x", instruction=tasks[3])
+    pq.write_table(pa.Table.from_pylist([row]), lab / "reasoning.parquet")
+    r, _ = weight_mix(root, args=types.SimpleNamespace(reasoning=1), OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES="0", OPI_V2_REASON_PASSES="0",
+                      OPI_V2_REASON_DIR=str(root / "labels"))
+    w = r.row_weights["yam_abc"]
+    assert "yam_abc+reason" in r.names and "yam_abc+reason" not in r.row_weights and w[-1] <= 1 and w[-30] > 2.9, w[-30:]
+    one = r.names.index("yam_abc+reason")
+    assert r.locate(int(r.offsets[one])) == (one, 0) and r.sets[one].partner(0) == 4
+
+
+def test_draw_weights_math():
+    """levelled(): mean 1 and no group above its cap, on random groups, against a search for the factor. A pool too small for
+    every row keeps true partners; FrameSkip's kept rows and --turn-boost's keep the weights."""
+    import v2_frames as F
+    g = np.random.default_rng(0)
+    for _ in range(300):
+        k = int(g.integers(1, 40))
+        raw, cap, n = g.lognormal(0, 2, k), 1 + g.exponential(1, k) * (g.random(k) < 0.8), g.integers(1, 500, k)
+        if g.random() < 0.3:
+            cap[g.random(k) < 0.5] = np.inf
+        w = F.levelled(raw, cap, n)
+        assert (w <= cap * (1 + 1e-9)).all() and (w > 0).all() and abs((w * n).sum() / n.sum() - 1) < 1e-9, (raw, cap, n)
+        lo, hi = 0.0, 1e12
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if (np.minimum(raw * mid, cap) * n).sum() < n.sum() else (lo, mid)
+        assert np.allclose(w, np.minimum(raw * hi, cap), rtol=1e-6)
+    root = weight_store()
+    m, _ = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES="0")
+    assert list(m.row_weights) == ["agibot", "yam_abc"] or list(m.row_weights) == ["yam_abc", "agibot"]
+    small = F.V2Mix(m.sources, m.table, max_pool=700, row_weights=m.row_weights)
+    assert set(small.subsampled) == {"agibot", "yam_abc"}
+    for i in range(small.span):
+        (k, r), p = small.locate(i), small.partner(i)
+        assert p < 0 or small.locate(p) == (k, r + 4)
+    for mix in (m, small):
+        for s in mix.sets:
+            s.importance_map = lambda ratio, mode, n=len(s): (np.minimum(np.arange(n) // 5 * 5 + 5, n - 1), dict(pruned=True))
+        snap, _ = mix.frame_importance(0.2)
+        for i in range(len(mix)):
+            k, r = mix.locate(i)
+            assert mix.locate(int(snap[i])) == (k, min(r // 5 * 5 + 5, len(mix.sets[k]) - 1))
+    # --turn-boost picks among the turning rows by their weight
+    k = m.names.index("agibot")
+    turn = F.TurnDraws(m, 3.0, 45.0, 0)
+    assert all(len(t) == 0 for t in turn.turning)
+    was, F.large_turns = F.large_turns, lambda f, rows, deg=45.0, block=0: np.asarray(rows) % 6 == 0
+    try:
+        turn = F.TurnDraws(m, 3.0, 45.0, 0)
+    finally:
+        F.large_turns = was
+    w = m.row_weights["agibot"]
+    s = w[::6].sum() / w.sum()
+    assert abs(turn.p[k] - 2 * s / (1 + 2 * s)) < 1e-6
+    i = int(m.offsets[k]) + 1
+    got = np.array([m.locate(turn(i, d))[1] for d in range(20_000) if turn(i, d) != i])
+    seen = np.bincount(got, minlength=len(w)) / len(got)
+    assert (seen[np.arange(len(w)) % 6 != 0] == 0).all() and np.abs(seen[::6] - w[::6] / w[::6].sum()).max() < 0.01
+
+
+def test_draw_weights_cache():
+    """Either option gives another mix: another cache file, and another mix_used hash, on which a resume stops. The
+    weights come back from the cache file as they were made."""
+    import types
+    import mix_cache as MC
+    import v2_frames as F
+    root = weight_store()
+    a = types.SimpleNamespace(data_root=str(root))
+    hashes, names = {}, {}
+    for key, env in dict(off={}, arm=dict(OPI_V2_AGIBOT_STATIC_WEIGHT="0.25"), arm2=dict(OPI_V2_AGIBOT_STATIC_WEIGHT="0.33"), task=dict(OPI_V2_TASK_TEMP="0.7"),
+                         task2=dict(OPI_V2_TASK_TEMP="0.5"), ratio=dict(OPI_V2_TASK_TEMP="0.7", OPI_V2_TASK_MAX_RATIO="1.2")).items():
+        m, _ = weight_mix(root, OPI_V2_ROW_PASSES="0", **env)
+        hashes[key] = m.contents()["hash"]
+        with clean_env(**env):
+            names[key] = MC.fingerprint("train", a, root)
+    assert len(set(hashes.values())) == len(set(names.values())) == 6, (hashes, names)
+    turned = F.V2Mix(m.sources, m.table, row_weights={n: w[::-1].copy() for n, w in m.row_weights.items()})       # as many slots, other rows
+    assert turned.n.tolist() == m.n.tolist() and turned.contents()["hash"] != m.contents()["hash"]
+    p = root / "one.mix"
+    MC.save(p, m, {})
+    got, _ = MC.load(p, {})
+    assert got.contents() == m.contents() and [got.locate(i) for i in range(0, got.span, 5)] == [m.locate(i) for i in range(0, m.span, 5)]
+    assert [got.partner(i) for i in range(0, got.span, 5)] == [m.partner(i) for i in range(0, m.span, 5)]
+
 
 
 def main():

@@ -57,6 +57,18 @@ LoadOptions() itself, without from_env, has everything off.
   OPI_V2_UNLABELLED=<0 ... 1>   the share of the rows drawn from episodes the store marks has_subtasks =
                                 false (yam_abc: nobody marked their mistakes); 0 leaves them out, the
                                 default 1 uses them all
+  OPI_V2_AGIBOT_STATIC_WEIGHT=x (default 1, off; 0.05 ... 1) how often a row of an AgiBot episode in which one arm barely
+                                moves (V2Frames.static_arm; 77% of them by the data report) is drawn, against a row of an
+                                episode that uses both. 0.25: the ones with both arms go from 23% to about 54% of its draws
+  OPI_V2_TASK_TEMP=t            (default 1, off; 0 ... 1) a task's share of its source's draws goes with its rows to the
+                                power t instead of 1 (0.7: common tasks less, rare ones more). A task is the episode's
+                                top-level instruction. One number is for v2_frames.TASK_SOURCES; "fractal=0.7,bc_z=0.5"
+                                names the sources. No episode leaves
+  OPI_V2_TASK_MAX_RATIO=r       (default 3) with OPI_V2_TASK_TEMP: no row is drawn more than r times as often as its
+                                source's average row
+  OPI_V2_ROW_PASSES=n           (default 10; 0: no limit) with either of the two: neither takes a row above n passes over
+                                the launch run (v2_frames.REASON_RUN); the training split only, the shares of the
+                                sources stay as they are
 """
 from __future__ import annotations
 
@@ -150,6 +162,10 @@ class LoadOptions:
     future_images: bool = False
     so100_sets: str = ""                  # so100_sets.py rules: "ivy" (the file in this folder) or a path
     unlabelled: float = 1.0               # share of rows drawn of episodes without subtask labels (has_subtasks)
+    agibot_static_weight: float = 1.0     # draws of an AgiBot episode with one arm barely moving, against one with both
+    task_temp: dict = field(default_factory=dict)     # {source or "*": power of a task's rows}; {} = every row alike
+    task_max_ratio: float = 3.0           # with task_temp: the most a row is drawn, against its source's average
+    row_passes: float = 10.0              # what those two may take a row to over the launch run; 0 = no limit
 
     @classmethod
     def from_env(cls) -> "LoadOptions":
@@ -166,6 +182,17 @@ class LoadOptions:
         unlabelled = float(e("OPI_V2_UNLABELLED") or 1)
         if not 0 <= unlabelled <= 1:
             raise ValueError(f"OPI_V2_UNLABELLED={unlabelled}: use a number from 0 to 1")
+        static = float(e("OPI_V2_AGIBOT_STATIC_WEIGHT") or 1)
+        if not 0.05 <= static <= 1:
+            raise ValueError(f"OPI_V2_AGIBOT_STATIC_WEIGHT={static}: use a number from 0.05 to 1")
+        temp = per_source(e("OPI_V2_TASK_TEMP"))
+        if not all(0 <= t <= 1 for t in temp.values()):
+            raise ValueError(f"OPI_V2_TASK_TEMP={e('OPI_V2_TASK_TEMP')!r}: use numbers from 0 to 1")
+        ratio, passes = float(e("OPI_V2_TASK_MAX_RATIO") or 3), float(e("OPI_V2_ROW_PASSES") or 10)
+        if not ratio >= 1:
+            raise ValueError(f"OPI_V2_TASK_MAX_RATIO={ratio}: use a number of at least 1")
+        if not passes >= 0:
+            raise ValueError(f"OPI_V2_ROW_PASSES={passes}: use a positive number, or 0 for no limit")
         unsure = (e("OPI_V2_SO100_UNSURE") or "").strip().lower()
         if unsure and unsure not in ("drop", "keep"):
             raise ValueError(f"OPI_V2_SO100_UNSURE={unsure!r}: use drop or keep")
@@ -187,7 +214,7 @@ class LoadOptions:
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
-                   unlabelled=unlabelled)
+                   unlabelled=unlabelled, agibot_static_weight=static, task_temp=temp, task_max_ratio=ratio, row_passes=passes)
 
     def resolved(self, store_root) -> "LoadOptions":
         """The same options with "auto" paths replaced by the default places under the data root of

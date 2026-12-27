@@ -101,6 +101,7 @@ without a repack.
 from __future__ import annotations
 
 import contextlib
+import copy
 import csv
 import functools
 import hashlib
@@ -228,6 +229,10 @@ DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
 # value expert would see failures mostly at idle and transit rows and successes at the busy ones, and could
 # tell them apart by that. SOAR holds both outcomes and is left whole; so are the practice runs.
 PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
+# The sources one number in OPI_V2_TASK_TEMP balances by task: many hours, few instructions (yam_abc 196 in 871 h, fineart 142,
+# fractal 577, bc_z 104). ARM_MOVES: an arm "barely moves" in an episode when it moves in fewer than this share of its rows.
+TASK_SOURCES = ("yam_abc", "fineart", "fractal", "bc_z")
+ARM_MOVES = 0.1
 T_REF_MIN_EPISODES = 5
 # A person drove these episodes of a paired domain (policy_type), so they give no value data; the stores that must say so.
 BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench",)
@@ -1606,6 +1611,17 @@ class V2Frames:
             still = (move < IDLE_POS * scale) & (rot < IDLE_ROT * scale) & (cmd < IDLE_POS * scale)
         return still & (grip < IDLE_GRIP)
 
+    def static_arm(self) -> dict[int, bool]:
+        """{episode: one of the two arms barely moves in it (or neither moves)}, for OPI_V2_AGIBOT_STATIC_WEIGHT: the arm and its
+        gripper move, by the rule of still_chunks, in fewer than ARM_MOVES of the rows. From the tables in memory."""
+        starts = np.fromiter(self.ep_start.values(), np.int64)
+        share = []
+        for a in (0, 1):                              # the same rule with the other arm held at 0
+            one, mine = copy.copy(self), np.arange(self.state.shape[1]) // 7 == a
+            one.state, one.action = np.where(mine, self.state, 0), np.where(mine, self.action, 0)
+            share.append(np.add.reduceat(~one.still_chunks(), starts, dtype=np.int64) / self.row_len[starts])
+        return dict(zip(self.ep_start, (np.minimum(*share) < ARM_MOVES).tolist()))
+
     def still_hands(self, scale: float = 1.0) -> np.ndarray:
         """still_chunks for tracked hands: bool per row, no hand of the chunk that starts there leaves IDLE_HAND_CM
         and IDLE_HAND_DEG times scale (in the world, so a turning head is no motion)."""
@@ -1924,7 +1940,10 @@ class TurnDraws:
     def __init__(self, mix, boost: float, deg: float, seed: int):
         self.mix, self.seed = mix, int(seed)
         self.turning = [np.flatnonzero(large_turns(s.f, frame_rows_of(s, np.arange(len(s))), deg)) for s in mix.sets]
-        x = np.array([len(t) / max(len(s), 1) for t, s in zip(self.turning, mix.sets)]) * (float(boost) - 1)
+        w = [mix.row_weights.get(n) for n in mix.names]              # draw weights: the turning samples keep theirs
+        self.cum = [None if v is None else np.cumsum(v[t], dtype=np.float64) for v, t in zip(w, self.turning)]
+        x = np.array([len(t) / max(len(s), 1) if v is None else v[t].sum(dtype=np.float64) / v.sum(dtype=np.float64)
+                      for t, s, v in zip(self.turning, mix.sets, w)]) * (float(boost) - 1)
         self.p = x / (1 + x)
 
     def __call__(self, i: int, draw: int) -> int:
@@ -1932,7 +1951,9 @@ class TurnDraws:
         g = np.random.default_rng((self.seed, 83, int(draw)))
         if g.random() >= self.p[k]:
             return int(i)
-        return len(self.mix) + int(self.mix.raw[k]) + int(self.turning[k][g.integers(len(self.turning[k]))])
+        t, c = self.turning[k], self.cum[k]
+        at = g.integers(len(t)) if c is None else min(int(np.searchsorted(c, g.random() * c[-1], side="right")), len(t) - 1)
+        return len(self.mix) + int(self.mix.raw[k]) + int(t[at])
 
 
 class ThinnedBridge:
@@ -2219,6 +2240,78 @@ def _share(weights: dict[str, float], names) -> dict[str, float]:
     return {n: v / tot for n, v in w.items()}
 
 
+def levelled(raw, cap, n) -> np.ndarray:
+    """raw (> 0, one weight per group of n rows) times one factor and cut at cap (>= 1, per group), so that the rows' mean is
+    exactly 1: what the cut groups give up goes to the others."""
+    raw, cap, n = (np.asarray(x, np.float64) for x in (raw, cap, n))
+    order = np.argsort(cap / raw, kind="stable")
+    r, c, m = raw[order], cap[order], n[order]
+    cut = np.r_[0.0, np.cumsum(m * c)[:-1]]                       # the rows' weight in the groups before this one, all cut
+    free = np.cumsum((m * r)[::-1])[::-1]
+    factor = (m.sum() - cut) / free
+    ok = np.flatnonzero(factor * r <= c * (1 + 1e-12))
+    return np.minimum(raw * factor[ok[0]], cap) if len(ok) else cap
+
+
+def spread(share) -> float:
+    """How many equally common tasks give the same entropy as these shares."""
+    p = np.asarray(share, np.float64)
+    p = p[p > 0] / p.sum()
+    return float(np.exp(-(p * np.log(p)).sum()))
+
+
+def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray | None, str]:
+    """(one weight per sample of src, their mean 1, or None when every sample counts alike; the log line, "" with both options
+    off): OPI_V2_AGIBOT_STATIC_WEIGHT and OPI_V2_TASK_TEMP (load_options.py). All rows of an episode have one weight, so its
+    TD pairs stay whole. passes: how often the source's average sample is drawn over the launch run. labelled: the episodes of
+    its reasoning view; none of them is drawn more often than the average, since the view repeats them already
+    (REASON_PASSES then holds as it did)."""
+    f, o = src.f, src.f.opts
+    temp = o.task_temp.get(name, o.task_temp.get("*", 1.0) if name in TASK_SOURCES else 1.0)
+    static = o.agibot_static_weight if name == "agibot" else 1.0
+    if temp >= 1 and static >= 1:
+        return None, ""
+    ep = f.ep if src.rows is None else f.ep[src.rows]
+    eps, at, n = np.unique(ep, return_inverse=True, return_counts=True)
+    raw = np.ones(len(eps))
+    cap = np.full(len(eps), max(1.0, o.row_passes / passes) if o.row_passes > 0 else np.inf)
+    tasks, still = None, None
+    if temp < 1:
+        tasks = np.unique([f.task[e] for e in eps.tolist()], return_inverse=True)[1]
+        raw *= np.bincount(tasks, n)[tasks] ** (temp - 1)
+        cap = np.minimum(cap, o.task_max_ratio)
+    if static < 1:
+        arm = f.static_arm()
+        still = np.array([arm[e] for e in eps.tolist()])
+        raw *= np.where(still, static, 1.0)
+    cap[np.isin(eps, np.asarray(sorted(labelled), eps.dtype))] = 1.0
+    w = levelled(raw, cap, n)
+    if np.ptp(w) < 1e-9:
+        return None, f"{name}: every row alike" + (f", its average row is already at {passes:.1f} passes" if o.row_passes and passes >= o.row_passes else "")
+    line = f"{name}: a row counts {w.min():.2f} to {w.max():.2f} times the average, {passes * w.min():.1f} to {passes * w.max():.1f} passes"
+    if tasks is not None:
+        was, now = (np.bincount(tasks, x) / n.sum() for x in (n, n * w))
+        top = lambda p: 100 * np.sort(p)[::-1][:10].sum()
+        line += (f"; tasks to the power {temp:g}: the largest {100 * was.max():.1f}% -> {100 * now.max():.1f}% of its draws, the top 10 "
+                 f"{top(was):.1f}% -> {top(now):.1f}%, as varied as {spread(was):.0f} -> {spread(now):.0f} equal tasks (of {len(was)})")
+    if still is not None:
+        both = ~still
+        line += (f"; episodes that use both arms are {100 * both.mean():.1f}% of the episodes, {100 * n[both].sum() / n.sum():.1f}% -> "
+                 f"{100 * (n * w)[both].sum() / n.sum():.1f}% of its draws")
+    return w[at].astype(np.float32), line
+
+
+def weight_problem(opts) -> str:
+    """What is wrong with the sources OPI_V2_TASK_TEMP names, or ""."""
+    for n in opts.task_temp:
+        if n != "*" and (n not in SOURCES or SOURCES[n].kind == "bridge"):
+            return f"OPI_V2_TASK_TEMP names {n}, which is no packed source"
+        if n != "*" and (SOURCES[n].role != "bc" or SOURCES[n].domain.endswith("_paired")):
+            return (f"OPI_V2_TASK_TEMP names {n}: only demonstrations are balanced by task (one outcome of a pair drawn more often than "
+                    "the other would tell the value expert the outcome)")
+    return ""
+
+
 class V2Mix:
     """Several sources as one pool of indices for v2.PairedNumbered, which permutes range(len(mix))
     and pairs each draw with partner(). Source k gets n_k = share_k * N slots, and slot j of it is
@@ -2228,19 +2321,34 @@ class V2Mix:
     would still need more is subsampled at a fixed stride (describe() says so). The rows its stride skips are drawn only as
     TD partners, in no epoch as a draw of their own, so MAX_POOL is far above what the launch mix needs. They have no slot, so an
     index past the pool names a row directly (len(self) + raw[k] + row, up to span): the TD partner and
-    FrameSkip's kept row of a subsampled source are given that way, and are always the true ones."""
+    FrameSkip's kept row of a subsampled source are given that way, and are always the true ones.
+    row_weights: {source: one weight per sample, their mean 1} (draw_weights): that source's slots go to its rows in
+    proportion, row j holding the slots first[k][j] ... first[k][j + 1] - 1; the pool grows until its lightest row has one."""
 
-    def __init__(self, sources: dict, weights: dict[str, float], max_pool: int = MAX_POOL):
+    def __init__(self, sources: dict, weights: dict[str, float], max_pool: int = MAX_POOL, row_weights: dict | None = None):
         self.names = [n for n in sources if weights.get(n, 0) > 0]
         self.sets = [sources[n] for n in self.names]
         share = _share(weights, self.names)
         self.L = np.array([len(s) for s in self.sets], np.int64)
         p = np.array([share[n] for n in self.names])
-        N = int(min(max_pool, np.ceil((self.L / p).max())))
+        self.row_weights = {n: w for n, w in (row_weights or {}).items() if w is not None and n in self.names}
+        need = self.L / p
+        for n, w in self.row_weights.items():         # a little more than enough: the slots are rounded
+            k = self.names.index(n)
+            if len(w) != self.L[k] or not w.min() > 0:
+                raise ValueError(f"{n}: {len(w)} draw weights for {self.L[k]} samples, the smallest {w.min()}")
+            need[k] *= 1.001 * w.mean(dtype=np.float64) / w.min()
+        N = int(min(max_pool, np.ceil(need.max())))
         self.n = np.maximum(1, np.round(p * N)).astype(np.int64)
         self.offsets = np.r_[0, np.cumsum(self.n)]
         self.share = dict(zip(self.names, (self.n / self.n.sum()).tolist()))
-        self.subsampled = [n for n, a, b in zip(self.names, self.n, self.L) if a < b]
+        self.first: dict[int, np.ndarray] = {}         # int64: locate() searches it, and another type is converted whole
+        for n, w in self.row_weights.items():
+            k = self.names.index(n)
+            c = np.r_[0.0, np.cumsum(w, dtype=np.float64)]
+            self.first[k] = np.minimum(np.ceil(c / c[-1] * self.n[k]), self.n[k]).astype(np.int64)
+        self.subsampled = [n for k, (n, a, b) in enumerate(zip(self.names, self.n, self.L))
+                           if (a < b if k not in self.first else (np.diff(self.first[k]) == 0).any())]
         self.quality_problems: list[str] = []          # build_mix: quality filters off or missing (check_quality)
         self.raw = np.r_[0, np.cumsum(self.L)]
         self.span = int(self.offsets[-1] + self.raw[-1])             # one past the last index get() takes
@@ -2260,7 +2368,7 @@ class V2Mix:
         w = cooldown_weights(self.table)
         if not any(k.endswith(REASON_SUFFIX) for k in self.table):
             w = scale_reasoning(with_reasoning(w, labelled_in(self.sources), reason_share(cooldown=True)), self.reason_keep)
-        m = V2Mix(self.sources, w)
+        m = V2Mix(self.sources, w, row_weights=self.row_weights)
         m.reason_keep = dict(self.reason_keep)
         m.table, m.quality_problems = dict(self.table), list(self.quality_problems)
         m.target = cooldown_weights(self.target)
@@ -2271,14 +2379,21 @@ class V2Mix:
         """Another sample of i's source (its reasoning view for a reasoning draw), by the generator g, as an index
         that names the row directly: for a sample whose pictures cannot be read (v2.read_sample)."""
         k, _ = self.locate(int(i))
-        return len(self) + int(self.raw[k]) + int(g.integers(int(self.L[k])))
+        return len(self) + int(self.raw[k]) + self.pick(k, g)
+
+    def pick(self, k: int, g) -> int:
+        """A random sample number of source k, as often as training draws it."""
+        if k in self.first:
+            return self.locate(int(self.offsets[k]) + int(g.integers(int(self.n[k]))))[1]
+        return int(g.integers(int(self.L[k])))
 
     def turn_shares(self, deg: float = 45.0, n: int = 20_000) -> dict[str, float]:
         """source -> the share of its samples whose chunk holds a large wrist turn (large_turns), on up to n of them."""
         out = {}
         for name, s in zip(self.names, self.sets):
             k = np.arange(len(s)) if len(s) <= n else np.sort(np.random.default_rng(83).choice(len(s), n, replace=False))
-            out[name] = float(large_turns(s.f, frame_rows_of(s, k), deg).mean())
+            w = self.row_weights.get(name)
+            out[name] = float(np.average(large_turns(s.f, frame_rows_of(s, k), deg), weights=None if w is None else w[k]))
         return out
 
     def turn_report(self, deg: float = 45.0, boost: float = 1.0) -> str:
@@ -2309,6 +2424,8 @@ class V2Mix:
             u = getattr(f, "unrated", None) if getattr(f, "unrated", None) is not None else getattr(s, "unrated", None)
             h.update(b"u-" if u is None else ("u" + ",".join(map(str, sorted(int(e) for e in u)))).encode())
         h.update(np.asarray(self.n, np.int64).tobytes())
+        for name, w in self.row_weights.items():      # nothing without draw weights: the hash is then the one from before them
+            h.update(f"w {name} ".encode() + np.ascontiguousarray(w).data)
         cool = self.cooldown()
         h.update(json.dumps(cool.names).encode() + np.asarray(cool.n, np.int64).tobytes())
         scales = self.so100_scales()
@@ -2392,6 +2509,8 @@ class V2Mix:
             return k, int(r - self.raw[k])
         k = int(np.searchsorted(self.offsets, i, side="right") - 1)
         j = i - int(self.offsets[k])
+        if k in self.first:
+            return k, int(np.searchsorted(self.first[k], j, side="right") - 1)
         return k, int(j * int(self.L[k]) // int(self.n[k]))
 
     def get(self, i: int, draw=None) -> dict:
@@ -2412,6 +2531,8 @@ class V2Mix:
     def other_instruction(self, i: int, draw: int = 0):
         k, row = self.locate(int(i))
         fn = getattr(self.sets[k], "other_instruction", None)
+        if fn is not None and k in self.first:        # as often as the true draws show it (wrong_text.py)
+            return fn(row, draw, lambda g: self.pick(k, g))
         return fn(row, draw) if fn is not None else None
 
     def fast_settings(self) -> dict:
@@ -2530,10 +2651,14 @@ class V2Mix:
             if m is None:
                 continue
             a, n, L = int(self.offsets[k]), int(self.n[k]), int(self.L[k])
-            rows = (np.arange(n, dtype=np.int64) * L) // n
+            f = self.first.get(k)
+            rows = (np.arange(n, dtype=np.int64) * L) // n if f is None else np.repeat(np.arange(L), np.diff(f))
             to = np.asarray(m, np.int64)[rows]
             stay = to == rows
-            to = a + np.minimum(-(-to * n // L), n - 1) if n >= L else len(self) + self.raw[k] + to
+            if f is None:
+                to = a + np.minimum(-(-to * n // L), n - 1) if n >= L else len(self) + self.raw[k] + to
+            else:
+                to = np.where(f[to + 1] > f[to], a + f[to], len(self) + self.raw[k] + to)
             out[a:a + n] = np.where(stay, out[a:a + n], to)       # else the first slot of the new row
         return out, info
 
@@ -2542,7 +2667,10 @@ class V2Mix:
         p = self.sets[k].partner(row)
         if p < 0:
             return -1
-        if self.n[k] < self.L[k]:                                # subsampled: the row itself
+        f = self.first.get(k)
+        if f is not None and f[p + 1] > f[p]:
+            return int(self.offsets[k]) + int(f[p])
+        if f is not None or self.n[k] < self.L[k]:               # subsampled: the row itself
             return len(self) + int(self.raw[k]) + int(p)
         slot = -(-p * int(self.n[k]) // int(self.L[k]))          # the first slot of row p
         return int(self.offsets[k]) + slot
@@ -3166,7 +3294,19 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                       f"{reason_limit():g} times or more", flush=True)
     for line in mix_warnings(sources, {**named, **w}):
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
-    mix = V2Mix(sources, w)
+    if why := weight_problem(opts):
+        raise ValueError(why)
+    draws, on = {}, split == "train" and (opts.task_temp or opts.agibot_static_weight < 1)
+    for n in sources if on else ():                   # validation: every row alike, so runs with and without compare
+        v = n + REASON_SUFFIX
+        if n.endswith(REASON_SUFFIX) or not isinstance(sources[n], V2Source) or w.get(n, 0) <= 0:
+            continue
+        cool, tot = cooldown_weights(w), sum(w.values())
+        seen = np.unique(sources[n].f.ep[sources[v].frame_rows]).tolist() if w.get(v, 0) > 0 else ()
+        draws[n], line = draw_weights(n, sources[n], view_passes((w[n] + w.get(v, 0)) / tot, cool[n] + cool.get(v, 0), len(sources[n]), **REASON_RUN), seen)
+        if line:
+            print(f"v2 draw weights ({split}): {line}", flush=True)
+    mix = V2Mix(sources, w, row_weights=draws)
     mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
     mix.reason_keep, mix.label_files = keep, label_files
     if use_reason:                                    # a source that is not here at all is reported as missing instead
