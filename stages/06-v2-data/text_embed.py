@@ -6,6 +6,7 @@
 #   "sentencepiece",
 #   "numpy==2.5.5",
 #   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
 # ]
 #
 # [[tool.uv.index]]
