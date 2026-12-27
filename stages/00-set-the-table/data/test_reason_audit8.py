@@ -225,6 +225,13 @@ def test_found_leaves_the_mix(tmp_path, monkeypatch):
     assert set(E.mismatched("reasoning.parquet")) == {7371, 29396, 71947}
 
 
+def test_the_drawer_episodes_that_failed(tmp_path):
+    p = tmp_path / "fractal/label-off/reasoning.parquet"
+    p.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([dict(episode_index=46961, instruction="place blue chip bag into bottom drawer", instruction_matches_video=True)]), p)
+    assert set(E.mismatched(p)) == {30995, 46961, 75948, 81825, 84412} and all(x.endswith("into bottom drawer") for x in E.mismatched(p).values())
+
+
 def test_the_export_cleans_as_the_loader():
     import reason_more as M
     row = dict(source="fractal", chain_id="a", chain_len=1, position=0, episode_index=1, frame=0, is_task=True, gripper="open", think="The open gripper is clear.", subtask="s", memory_in="", memory_out="", motion="",
