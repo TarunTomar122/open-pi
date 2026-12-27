@@ -543,7 +543,98 @@ def clear_points(rows: list[dict], count: collections.Counter | None = None, gri
     return out
 
 
-NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end", "instruction_matches_video", "points", "gripper", "rate")       # what the cleaning reads beside the texts
+# ---------- "Empty" ----------
+# The labeller called full boxes and counters "empty", and the memory repeated it on nearly every step (the audit of 27 December: 3 of 32 chains, a quarter of the wrong
+# steps). The word is taken out of what a text says of an object. It stays where it is said of the gripper, where it is an act ("empty the cup"), and in the episodes whose
+# instruction empties, pours or scoops something: there it tells how far the task is.
+_EMPT = re.compile(r"\bempty\b", re.I)
+_POURS = re.compile(r"\b(?:empt\w*|pour\w*|dump\w*|drain\w*|fill\w*|refill\w*|scoop\w*|spoon\w*|water)\b", re.I)
+_GRIP = re.compile(r"\b(?:gripper|fingers|jaws|hand|arm)s?\b", re.I)
+_HOLLOW = (r"(?:box|bowl|plate|dish|basket|bin|container|tray|cup|mug|glass|jar|pot|pan|saucepan|sink|drawer|shelf|counter|countertop|table|desk|cupboard|cabinet|fridge|microwave|oven|toaster|"
+           r"bag|bucket|case|crate|caddy|rack|holder|stand|chair|sofa|couch|bed|bench|stove|burner|surface|carton|pouch|lunchbox|toolbox|organizer|colander|strainer|can|trash)")
+_AT = r"(?=(?:on|in|at|to|near|nearby|above|below|under|beside|behind|inside|ahead|over|by|next|front|left|right|between|upright|open|held|within)\b)"
+_WHILE = r"(?:(?:now|still|also|currently|completely|mostly|already)\s+)*"
+
+
+def _no_empty_state(state: str) -> str:
+    """An object's state in the memory without "empty": "upright, empty" -> "upright", "empty, on the table" -> "on the table", "empty" -> "". What says that a place was
+    just left ("empty where the can was", "now empty of grapes") or how far a pouring is ("nearly empty") stays."""
+    out = []
+    for x in state.split(", "):
+        if not _EMPT.search(x) or _GRIP.search(x) or re.search(r"\bempty\s+(?:of|where)\b|\bempty\s+\w+\s+where\b|\b(?:partly|partially|nearly|almost|half)\s+empty\b", x, re.I):
+            out.append(x)
+            continue
+        y = re.sub(rf"\s*\b(?:and|but)\s+{_WHILE}empty$|^{_WHILE}empty\s+(?:and|but)\s+", "", x, flags=re.I)
+        y = re.sub(rf"\b{_WHILE}empty\s+{_AT}", "", y, flags=re.I)                                           # "empty on the counter"
+        y = re.sub(r"\bempty\s+((?:\w+\s+){0,2}\w+\s+(?:visible|available)|(?:top\s+)?(?:surface|space|area)\s+(?!visible|available)\w)", r"\1", y, flags=re.I)       # "empty surface above"
+        if not _EMPT.search(y) and y.strip():
+            out.append(y.strip())
+    return ", ".join(out)
+
+
+def _no_empty_text(text: str | None) -> str | None:
+    """The same for a think, a motion or an event: "the bowl is empty and within reach" -> "the bowl is within reach", "the empty box" -> "the box". A sentence that said nothing
+    else goes. A part of a sentence is left alone once it speaks of the gripper before the word."""
+    if not text or not _EMPT.search(text):
+        return text
+    out = []
+    for s in re.split(r"(?<=[.!?])\s+", text):
+        parts = re.split(r"(;\s+)", s)
+        for k, p in enumerate(parts):
+            m = _EMPT.search(p)
+            if not m or _GRIP.search(p[:m.start()]) or re.match(rf"empty\s+(?:\w+\s+)?{_GRIP.pattern}", p[m.start():], re.I) or not re.search(rf"\b{_HOLLOW}(?:e?s)?\b", p, re.I):
+                continue
+            y = re.sub(rf"\b(the|an?|its|their)\s+empty\s+(?=(?:[\w{{}}-]+\s+){{0,2}}\{{?(?:[\w-]+\s+)*{_HOLLOW}(?:e?s)?\b)", lambda m: ("a" if m[1].lower() == "an" else m[1]) + " ", p, flags=re.I)
+            y = re.sub(rf"\b(is|are|stands?|sits?|remains?|stays?|lies|lie)\s+{_WHILE}empty\s+(?:and|but)\s+", r"\1 ", y, flags=re.I)
+            y = re.sub(rf",?\s+(?:and|but)\s+{_WHILE}empty\b(?=\s*(?:[.,;]|$))", "", y, flags=re.I)
+            y = re.sub(rf"\b(is|are|stands?|sits?|remains?|stays?|lies|lie)\s+({_WHILE})empty\s+{_AT}", r"\1 \2", y, flags=re.I)
+            y = re.sub(rf",\s+{_WHILE}empty\b(?=\s*(?:[.,;]|$))", "", y, flags=re.I)
+            if re.fullmatch(rf"\W*(?:the\s+|a\s+)?[\w{{}} -]*?\b{_HOLLOW}(?:e?s)?\}}?\s+(?:is|are|stands?|sits?|remains?|stays?|looks?)\s+{_WHILE}empty\W*", y, re.I):
+                y = ""
+            parts[k] = re.sub(r"\s+([.,;])", r"\1", re.sub(r"\s{2,}", " ", y))
+        kept = [p for p in parts[::2] if re.search("[A-Za-z]", p)]
+        if kept:
+            x = "; ".join(p.rstrip("; ") for p in kept)
+            out.append(x if x[-1] in ".!?" or s[-1] not in ".!?" else x + s[-1])
+    return " ".join(x[:1].upper() + x[1:] for x in out)
+
+
+def clear_empty(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
+    """The rows (the ones given are not changed) without "empty" in what they say of objects: the memories' object lines, think, motion and event. A line of the memory that
+    said nothing else goes, a text that would have nothing left stays. Doing it twice changes nothing."""
+    count, out = collections.Counter() if count is None else count, list(rows)
+
+    def memory(text):
+        if not text or not _EMPT.search(text):
+            return text
+        body, end, states = text.partition("</plan>")
+        head, event, rest = _event(body)
+        lines = []
+        for x in states.split("\n"):
+            name, colon, state = x.partition(": ")
+            if colon and _EMPT.search(state):
+                last = "</memory>" if state.endswith("</memory>") else ""
+                state = _no_empty_state(state.removesuffix("</memory>"))
+                if not state:
+                    if last:
+                        lines.append(last)
+                    continue
+                state += last
+            lines.append(name + colon + state)
+        event = (_no_empty_text(event) or event) if rest else event
+        return (head + (event + "\n" if event else "") + rest if rest else body) + end + "\n".join(lines)
+    for i, r in enumerate(rows):
+        if _POURS.search(r.get("instruction") or ""):
+            continue
+        new = {k: (memory(r[k]) if k.startswith("memory") else _no_empty_text(r[k]) or r[k]) for k in ("think", "motion", "memory_in", "memory_out") if r.get(k)}
+        if diff := [k for k, x in new.items() if x != r[k]]:
+            out[i] = dict(r, **new)
+            count["rows with an empty taken out"] += 1
+            count.update(f"{k} without empty" for k in diff)
+    return out
+
+
+NEEDS = ("chain_id", "chain_len", "position", "task_done_at_end", "instruction_matches_video", "points", "gripper", "rate", "instruction")       # what the cleaning reads beside the texts
 
 
 # ---------- Episodes that stand for themselves ----------
@@ -793,12 +884,15 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
     keep = [*columns, *(c for c in optional if c in have)]
     rows = pq.read_table(path, columns=[*keep, *(c for c in NEEDS if c in have and c not in keep)]).to_pylist()
     rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(have) if grip else None)
+    rows = clear_empty(rows, count) if "source" in have else rows                # not Bridge's own labels
     if count["episodes dropped"] or count["episodes cut from a chain"]:
         print(f"reasoning labels: {path}: {count['episodes dropped']:,} episodes left out, their instruction does not match their video; "
               f"{count['episodes cut from a chain']:,} episodes of longer chains cut to their own plan step", flush=True)
     if count["rows with an early end"]:
         print(f"reasoning labels: {path}: the task was called over too early in {count['episodes with an early end']:,} of {count['episodes']:,} "
               f"episodes ({count['rows with an early end']:,} of {count['rows']:,} rows): rewritten", flush=True)
+    if count["rows with an empty taken out"]:
+        print(f"reasoning labels: {path}: \"empty\" taken out of what {count['rows with an empty taken out']:,} rows say of an object", flush=True)
     if count["rows with a point taken out"]:
         print(f"reasoning labels: {path}: points that their own text contradicts, or of a gripper track that follows something else, taken out of "
               f"{count['rows with a point taken out']:,} rows", flush=True)

@@ -14,6 +14,9 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
                        not risen RISE since they were told to close (end-effector robots, also while the jaws still close, and where shut
                        jaws do not say whether they hold something)
   released, not opened (two arms) let go already, and the jaws that hold something have not opened since the step before
+  released, jaws still shut  (one arm) the same for the object that the memory has in the gripper, or a plan step that puts it somewhere is ticked (released_early)
+  waits, but the arm moves  the subtask is to wait or stay, and the gripper goes more than 5 cm during the step (end-effector robots)
+  read by a person     steps that a person found wrong in the frames (READ_WRONG)
   memory of a wrong step  a later step whose memory still has the wrong sentence of one of the kinds above
   not plain words      Chinese characters, or words of the request ("the hint says ...")
   let go too late      let go now, and the jaws let go a while ago (in the thinks; counted apart where the words are the cleaner's own)
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import itertools
 import json
 import re
 from pathlib import Path
@@ -257,25 +261,109 @@ def at_start(S: np.ndarray, kind: str, close: int | None, r: int, drives: bool =
 
 
 _ME = r"\{?(?:left |right )?(?:gripper|fingers|jaws|arm|hand)\}?"
-_THERE = re.compile(rf"\breached\b|\bbetween\s+(?:the\s+|its\s+)?(?:(?:open|partly|two|wide|{_ME})\s+)*\{{?(?:left |right )?(?:fingers|jaws)|{_ME}\s+(?:(?:is|are|now|already|positioned)\s+)*(?:around|surrounds?)\b", re.I)
-_ABOVE = re.compile(rf"{_ME}[^.;,]*?\b(?P<just>(?:just|directly|right|straight|now)\s+)?above\s+(?!(?:the\s+)?(?:table|counter|desk|surface|floor|mat|scene|workspace|robot)\b)", re.I)
+_THERE = re.compile(rf"\breached\b|\bbetween\s+(?:the\s+|its\s+)?(?:(?:open|partly|two|wide|{_ME})\s+)*\{{?(?:left |right )?(?:fingers|jaws)", re.I)
 _NOT_THERE = re.compile(r"\b(?:toward|towards|to\s+reach|not|never|yet|nearly|almost|approach\w*|near(?:s|ing)|start\w*|high\s+above|far\s+above|image|picture|view|camera)\b|n't", re.I)
 
 
-def reached_early(text: str | None, rests: dict[str, str | None], first: bool) -> str | None:
+def reached_early(text: str | None, rests: dict[str, str | None]) -> str | None:
     """The first sentence that says the gripper is at the object while the arm has not left its starting pose (at_start of each arm, by the side's name; one arm: ""). A sentence is
-    about the arms it names, else about all of them. "Above" alone may only say that the gripper is higher up: it counts from the second keyframe on (first: this is the
-    first), and only where the object lies to the side."""
+    about the arms it names, else about all of them. "Above the cup" does not count: DROID often starts above it (true in 5 of the 12 that the frames settled, 27 December)."""
     for x in sentences(text):
         if _MAYBE.search(x) or _NOT_THERE.search(x):
             continue
         mine = [w for side, w in rests.items() if not side or re.search(rf"\b{side}\b", x, re.I)] or list(rests.values())
         if None in mine or not {"far", "aside"} & set(mine):
             continue
-        above = _ABOVE.search(x)
-        if _THERE.search(x) or above and "aside" in mine and "far" not in mine and (above["just"] or not first):
+        if _THERE.search(x):
             return x
     return None
+
+
+_LET = re.compile(r"\b(?:released|dropped|(?:has|have|is|was)\s+let\s+go|placed)\b", re.I)
+# no claim of now, or the gripper itself is what is "placed"
+_LET_NOT = re.compile(rf"\b(?:being|not|never|yet|will|before|until|unless|ready|prepare\w*|about\s+to|to\s+(?:be\s+)?(?:release|place|drop|let)\w*|must|should|when|once|if|almost|nearly|partly)\b|n't|"
+                      rf"{_ME}\s+(?:(?:is|are|now|still)\s+)*placed\b|\bplaced\s+(?:around|between|over|above)\b|\b(?:still|while)\s+(?:(?:is|in|inside|held|between)\s+)*(?:the\s+)?(?:closed\s+)?(?:held|{_ME})", re.I)
+_HAND = re.compile(rf"\b(?:held|grasped|gripped|carried|lifted|clamped)\b(?!\s+(?:by|in|inside)\s+(?!(?:the\s+)?(?:\w+\s+)?{_ME}))|\bin(?:side)?\s+(?:the\s+)?(?:closed\s+)?{_ME}", re.I)
+_LETS = re.compile(r"\b(?:release|let\s+go|drop|open\s+the\s+(?:gripper|fingers|jaws))\b", re.I)
+_PUT = re.compile(r"^\W*(?:put|place|drop|return|set|insert|stack|throw|hang)\b", re.I)                 # "move the cup off the plate", "pour": done while it is held
+
+
+def _states(memory: str | None) -> dict[str, str]:
+    return dict(x.split(": ", 1) for x in (memory or "").removesuffix("</memory>").partition("</plan>")[2].strip().split("\n") if ": " in x)
+
+
+def _in_hand(r: dict, names, held_claims) -> tuple[list[str], bool]:
+    """(the objects that a step has in the gripper, by their state in the memory it reads or writes, or by its motion; does the motion say that something is held?)"""
+    got = [n for m in (r.get("memory_in"), r.get("memory_out")) for n, x in _states(m).items() if _HAND.search(x) and not re.search(r"\b(?:not|never|no\s+longer|released)\b", x, re.I)]
+    said = held_claims(re.split(r"\bGoal\s*:", r.get("motion") or "", flags=re.I)[0])
+    return got + [n for n in names for x in said if re.search(rf"\b{re.escape(n)}\b", x, re.I)], bool(said)
+
+
+# {source: {episode: (first frame, last frame, a text of its memory)}}: steps read against the frames and found wrong (27 December). A plan step that names two objects, ticked at the first:
+# droid 42323: "pink and peach shirt" is two shirts, the peach one is called "green towel" after it; 70937: several rings; 43432: the toy moose is still in the basket. A wait
+# that is none: 69678, a moving arm in an episode told as "wait in place" to the end; 7000: it holds and tilts the cup
+READ_WRONG = {"droid": {42323: (0, 1 << 30, "move the pink and peach shirt to the top of the box"), 70937: (0, 1 << 30, "pick up the yellow and orange rings"),
+                        43432: (112, 136, "[x] remove the duster and toy moose from the white basket"), 69678: (0, 1 << 30, "wait in place"),
+                        7000: (88, 88, "Staying near the upside-down cup")}}
+
+
+def let_go_of(x: str, names) -> str | None:
+    """The object (of names) that a sentence says was let go: the first one after "released ...", or the one before "... is placed"; "" where it names none; None where
+    it says no such thing."""
+    if not (m := _LET.search(x)) or _LET_NOT.search(x):
+        return None
+    at = sorted((k.start(), -len(n), n) for n in set(names) for k in re.finditer(rf"\b{re.escape(n)}\b", x, re.I))
+    before, after = [n for i, _, n in reversed(at) if i < m.start()], [n for i, _, n in at if i > m.start()]
+    passive = re.search(r"\b(?:is|are|was|were|been|be|now|and|still)\s+(?:\w+ly\s+)?$", x[:m.start()], re.I) and before
+    if passive:                                                     # "the red cup" and not the "cup" in it, the nearest to the verb
+        i = max(i for i, _, n in at if i < m.start())
+        return next(n for j, _, n in at if j <= i < j + len(n))
+    return after[0] if after else ""
+
+
+def shut_since(j, before: int, f: int, soon: float) -> bool:
+    """Are one arm's jaws shut on something (or shut at all) at row f and for `soon` rows more, and have they let go of nothing since the task step before? They may have closed in between."""
+    now = j.now(f)
+    return bool(now and f > now["a"] and (now["z"] - f > soon or now["z"] == len(j.o)) and now["held"] is not False and j.o[f] < WIDEST and not any(before - 2 < c["z"] <= f for c in j.cs))
+
+
+def released_early(r: dict, slim: bool, unsure: bool, there: bool, held_claims) -> list[tuple[str, str]]:
+    """[(column, sentence)] of a task step whose jaws let go of nothing since the step before (shut_since), where it says that the thing in them was let go: in its think, the
+    memory's event, an object's line that is new, or a plan step ticked now. An object let go earlier, while another is held, is not meant. slim: the jaws are as good as shut, so it may have slipped: "dropped" says nothing. unsure: nothing shows that they hold something (a hand that pushes, or
+    has slid off a door or a strap: DROID 7539, 46818), so the step's own motion must say it. there: the gripper is near where it
+    opens next (AT_REST), so the object may stand in its place already: "placed" and the tick can be true, "released" not. The same where the step goes on to let go of it."""
+    was, now = r.get("memory_in"), r.get("memory_out")
+    names, out = [*_states(was), *_states(now)], []
+    held, said = _in_hand(r, names, held_claims)
+    if not said and (unsure or not held):
+        return out
+    there = there or bool(_LETS.search(r.get("subtask") or ""))
+
+    def wrong(x):
+        n = let_go_of(x, names)
+        return n is not None and (n == "" or n in held) and not (slim and re.search(r"\bdropped\b", x, re.I)) and not (there and not re.search(r"\b(?:released|dropped|let\s+go)\b", x, re.I))
+    body, _, _ = (now or "").removeprefix("<memory>").partition("<plan>")
+    out += [("think", x) for x in sentences(r.get("think")) if wrong(x)][:1] + [("memory_out", x) for x in sentences(body.strip()) if wrong(x)][:1]
+    old = _states(was)
+    out += [("memory state", f"{n}: {x}") for n, x in _states(now).items() if n in held and x != old.get(n) and wrong(f"{n} is {x}")]
+    ticked = {m[1] for m in re.finditer(r"^\[x\] (.*)$", was or "", re.M)}
+    for m in re.finditer(r"^\[x\] (.*)$", now or "", re.M) if not there else ():
+        if m[1] not in ticked and _PUT.search(m[1]) and any(re.search(rf"\b{re.escape(n)}\b", re.split(r"\b(?:in|into|on|onto|to|under|near|next)\b", m[1])[0], re.I) for n in held):
+            out.append(("memory_out", m[0]))
+    return out
+
+
+_WAITS = re.compile(r"^\W*(?:wait|stay|remain|pause|(?:hold|keep|stand)\s+(?:still|position|steady(?=\W*$)))\b", re.I)
+WAITED, CREEPS = 0.05, 0.01                    # metres: an arm that goes farther than this in a step does not wait; nor one that goes so far over several steps of waiting, in those where it moves this much
+SOON_S = 0.5                                   # jaws that open within this are letting go already
+AT_REST = dict(joint=12.0, eef=0.05)            # "placed" this near to where the jaws open was called right by the reader of the fourth audit (3 of 3)
+
+
+def waits(S: np.ndarray, spans: list[tuple[int, int]]) -> list[int]:
+    """The first rows of those steps of one wait (its (first, last) rows, one step after the other) in which the gripper goes somewhere (droid 69678: 29 cm in 21 steps of "wait in place")."""
+    way = lambda a, z: float(np.linalg.norm(S[a:z + 1, :3] - S[a, :3], axis=1).max())
+    whole = way(spans[0][0], spans[-1][1]) > WAITED
+    return [a for a, z in spans if way(a, z) > (CREEPS if whole else WAITED)]
 
 
 class ArmJaws:
@@ -389,7 +477,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
     import reason_ends as ends
     import reason_repair as repair
     keep = ["episode_index", "frame", "image_shard", "image_offset", "image_size", "is_task", "instruction", "subtask", "think", "memory_out", "motion"]
-    rows, by, steps = ends.load_clean(path, keep), collections.defaultdict(list), {} if steps is None else steps
+    rows, by, steps = ends.load_clean(path, keep, ("memory_in",)), collections.defaultdict(list), {} if steps is None else steps
     for r in rows:
         by[r["episode_index"]].append(r)
         if r["is_task"]:
@@ -418,10 +506,17 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         """A subtask is an order ("open the left gripper", "turn off the table lamp"): only what it says about a held thing counts."""
         return [x for x in found if col != "subtask" or x[0].startswith(("held", "empty"))][:1]
 
+    def by_hand(rs):
+        """The steps of READ_WRONG whose memory still has that text."""
+        for r in rs:
+            a, z, step = READ_WRONG.get(source, {}).get(r["episode_index"], (0, -1, ""))
+            if r["is_task"] and a <= r["frame"] <= z and step in (r["memory_out"] or ""):
+                flag(r, "memory_out", BY_HAND, step, "", 0)
+
     def early(r, rests):
         """What a task step says too early of the gripper at the object (reached_early). A motion's goal and move are of what comes."""
         for col, text in texts(r) if r["is_task"] else ():
-            if x := reached_early(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0] if col == "motion" else text, rests, r["frame"] == 0):
+            if x := reached_early(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0] if col == "motion" else text, rests):
                 flag(r, col, EARLY, x, "", 0)
                 break
 
@@ -439,6 +534,8 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         for col in ("think", "motion", "memory_out", "subtask") if r["is_task"] else ("motion",):
             if x := V.odd_words(r[col], allowed):
                 flag(r, col, "not plain words", x, "", 0)
+    for rs in by.values():
+        by_hand(rs)
     for e, m, rate, S, A, wide, _ in loaded(V, source, root, by, {r["image_shard"] for r in rows}):
         rs = sorted((r for r in by[e] if r["frame"] < len(S)), key=lambda r: r["frame"])
         if two:
@@ -470,9 +567,28 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         if kind == "joint":
             for k, x in enumerate((*j.gaps(), len(o))):
                 sets[m.get("stats_key") or source][k] += x
-        close = first_close(j)
+        close, mine, stays = first_close(j), [r for r in rs if r["is_task"]], []
+        tasks = [r["frame"] for r in mine]
+        for waiting, k in itertools.groupby(range(len(mine)), key=lambda k: kind == "eef" and bool(_WAITS.search(mine[k]["subtask"] or ""))):
+            k = list(k)
+            for a in waits(S, [(tasks[i], tasks[i + 1] if i + 1 < len(tasks) else len(S) - 1) for i in k]) if waiting else ():
+                r = mine[tasks.index(a)]
+                flag(r, "subtask", WAITS, r["subtask"], "", 0)
         for r in rs:
             f = r["frame"]
+            if r["is_task"]:
+                before = max((x for x in tasks if x < f), default=None)
+                still = before is not None and shut_since(j, before, f, SOON_S * rate)
+                opens, slim = j.now(f)["z"] if still else 0, bool(o[f] < EMPTY)
+                near = j.at(f) != "held" if opens == len(S) else far(S[opens], S[f], kind) < AT_REST[kind]     # they never open: only sure where they hold
+                new = released_early(r, slim, slim and robot not in ONLY_OPEN_OR_SHUT, near, V.held_claims) if still else []
+                stays = [x for x in stays if still and x[1] in (r["memory_out"] or "")]         # wrong for as long as the jaws stay shut
+                for x in new:
+                    flag(r, x[0], RELEASED, x[1], j.at(f) or "closed", o[f])
+                for x in stays:
+                    if x not in new:
+                        flag(r, x[0], CARRIED, x[1], j.at(f) or "closed", o[f])
+                stays += [x for x in new if x[0] != "think" and x not in stays]
             early(r, {"": at_start(S, kind, close, f, robot in DRIVES)})
             jaws, now = j.at(f), j.now(f)
             if jaws is None and kind == "eef" and now and now["a"] and f <= now["settle"] + 1 and o[now["a"] - 1] >= j.wide:
@@ -493,7 +609,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
                     flag(r, col, what, x, jaws, o[f])
     # A wrong sentence of the memory is read by every step that still has it, also where the jaws no longer speak against it
-    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY) and serious(x)]:
+    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY, RELEASED, CARRIED, BY_HAND) and serious(x)]:
         for r in sorted((r for r in by[x["episode"]] if r["is_task"] and r["frame"] > x["frame"]), key=lambda r: r["frame"]):
             if x["sentence"] not in (r["memory_out"] or ""):
                 break
@@ -509,11 +625,13 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
 
 ODD = "not plain words"
 CARRIED = "memory of a wrong step"
-EARLY = "reached, arm at its start"             # the arm may be there a moment later, so the memories after it are not wrong, and it says nothing of the episode's other steps
-SERIOUS = (CARRIED, EARLY, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
-
-
 FLIPS = "left wrong by a repair"
+EARLY = "reached, arm at its start"             # the arm may be there a moment later, so the memories after it are not wrong, and it says nothing of the episode's other steps
+RELEASED = "released, jaws still shut"
+WAITS = "waits, but the arm moves"              # like EARLY, it says nothing of the other steps
+BY_HAND = "read by a person"
+ALONE = (ODD, CARRIED, FLIPS, EARLY, WAITS, BY_HAND)              # kinds that do not count toward dropping an episode whole
+SERIOUS = (CARRIED, EARLY, RELEASED, WAITS, BY_HAND, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
 def serious(x: dict) -> bool:
@@ -539,10 +657,10 @@ def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
     """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}. steps (check's): with them, an episode whose texts go
     against the sensors on too many steps (gone_whole) is listed whole."""
     out, hit = {}, collections.defaultdict(set)
-    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in (ODD, CARRIED, FLIPS, EARLY))):
+    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in ALONE)):
         kind = "open, jaws hold" if x["kind"] == "shut, said open" and x["jaws"].endswith("held") else x["kind"]
         out.setdefault(str(x["episode"]), {}).setdefault(str(x["frame"]), {"kind": kind, "says": x["sentence"]})
-        if x["kind"] not in (ODD, CARRIED, FLIPS, EARLY):
+        if x["kind"] not in ALONE:
             hit[x["episode"]].add(x["frame"])
     for e, frames in hit.items():
         thinks = (steps or {}).get(e) or {}

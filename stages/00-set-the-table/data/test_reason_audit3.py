@@ -83,17 +83,15 @@ def test_at_start(eef):
 
 
 def test_reached_early():
-    says = lambda x, first=False, **arms: R.reached_early(x, arms or {"": "aside"}, first) is not None
-    for x in ("Reached the blue marker.", "lego block: on the table, between the open fingers", "The open {gripper} surrounds the {cup}.", "The closed {gripper} is above the {tape}, so the reach worked.",
-              "The open gripper hovers above the lid;"):
+    says = lambda x, **arms: R.reached_early(x, arms or {"": "aside"}) is not None
+    for x in ("Reached the blue marker.", "lego block: on the table, between the open fingers", "Reached the cup; the gripper is above it."):
         assert says(x), x
-    for x in ("The open {gripper} moves toward the {cup}.", "The {gripper} has not reached the {cup} yet.", "The gripper is high above the cup.", "The gripper is above the table.", "Reach the cup.",
+    for x in ("The open {gripper} moves toward the {cup}.", "The {gripper} has not reached the {cup} yet.", "The gripper is high above the cup.", "The open gripper is just above the cup.", "Reach the cup.",
               "The gripper is near the cup.", "Close the gripper once the cup is reached.", "The {cup} stands above the {plate}."):
         assert not says(x), x
-    assert not says("The open gripper is above the cup.", True) and says("The open gripper is just above the cup.", True) and says("Reached the cup.", True)        # "above" at the start is only higher up
-    assert not R.reached_early("The gripper is above the cup.", {"": "far"}, False) and R.reached_early("Reached the cup.", {"": "far"}, False)
+    assert R.reached_early("Reached the cup.", {"": "far"}) and not R.reached_early("Reached the cup.", {"": "still"})
     assert not says("Reached the cup.", left="aside", right=None) and says("Reached the cup.", left="aside", right="still")           # molmoact 2058: the other arm did
-    assert says("The {left gripper} is above the cup.", left="aside", right=None) and not says("The {right gripper} is above the cup.", left="aside", right=None)
+    assert says("The {left gripper} reached the cup.", left="aside", right=None) and not says("The {right gripper} reached the cup.", left="aside", right=None)
 
 
 def test_early_reach_drops_one_step():
@@ -151,7 +149,7 @@ def test_check_flags_it(tmp_path):
     for s in y["task_steps"]:
         s["think"] = "The {block} lies on the table."
     for m in y["motion_steps"]:
-        m["motion"] = "The {block} lies on the table. Goal: the gripper is just above the {block}. Move down."
+        m["motion"] = "The {block} lies on the table. Goal: the {block} between the fingers. Move down."
     V.write_replies(run.dir, [{"chain_id": "so100_x-0", "type": "reply", "raw": "{}", "reply": y, "errors": [], "ask": Q.RULE, "try": 0}])
     got, _ = V.build_rows(tmp_path, "so100_x", "s")
     p = run.dir / "reasoning.parquet"
@@ -226,7 +224,7 @@ def test_molmoact_gives_no_reasoning(tmp_path):
 
 def test_replies_of_the_rule_before(tmp_path, monkeypatch):
     """sensors9 was asked by sensors-10: it is built as it is, with no end step put back a second time; and never gone on with."""
-    assert Q.RULE == "sensors-11" and Q.BUILDS == ("sensors-10", "sensors-6") and Q.MENDS == ("sensors-6",)
+    assert Q.RULE == "sensors-12" and Q.BUILDS == ("sensors-10", "sensors-6") and Q.MENDS == ("sensors-6",)
     make_store(tmp_path)
     V.cmd_chains(args(tmp_path))
     mended = []

@@ -817,11 +817,18 @@ CYCLE_RULE = ("Before you write the task steps, go through the gripper timeline 
 WORDS_RULE = "Never write about the request itself: no \"hint\", \"keyframe\", \"sensor\", \"timeline\" or \"prompt\" in any field, no frame numbers, and no Chinese."
 
 
-START_RULE = ("Do not say reached, above, around or between the fingers while the arm is still at its starting pose. Where a keyframe says that an arm is still there, it has not come nearer to "
+START_RULE = ("Do not say reached, around or between the fingers while the arm is still at its starting pose. Where a keyframe says that an arm is still there, it has not come nearer to "
               "anything: say that it rests at its start or is about to move, and in the memory leave each object where it lies.")
 PLAN_RULE = ("The plan has one object or one container per step, up to the number of steps that the request gives for this episode. Only where an episode has more objects than that may a step name two "
              "of them, and it becomes true only when both are in their place, never when the first one is picked up or placed. The same goes for every step that puts something somewhere: it is "
              "true once the object is let go there, not while it is held. Where the steps are many, sum up like ones in \"chain_task\" to keep to its words.")
+EMPTY_RULE = ("Never call an object or a surface \"empty\": a box, bowl, plate, bin, drawer, shelf, counter or table often has other things in or on it that are hard to see. Say where it is and whether it is "
+              "open or upright, and what you do see in it. \"empty\" is only for the gripper, or for what the robot itself has just emptied or poured out.")
+MISHAP_RULE = ("When an object falls over, slips, is knocked away or is dropped, or when a grasp misses and is tried again, say so at the first keyframe that shows it, in \"think\" and in the memory's event, and "
+               "write the object's state as it is from then on (\"on its side on the table\"). Say released, placed or dropped only at a keyframe whose gripper hint has the jaws open, or no longer on "
+               "the object: while the jaws are shut on it, it is held, also where it already touches its place.")
+# the example's own "empty" was copied into the labels
+EXAMPLE_EMPTY = (('"state": "upright, empty"', '"state": "upright"'), ("is still upright and empty.", "is still upright."), ("The fingers are empty and on both sides of it.", "The fingers are on both sides of it."))
 WHOLE_RULE = ("Watch what the robot really does, also where the instruction does not say it. Every tool and container it touches or opens (tongs, a spoon, a drawer, a bin, a lid) belongs in "
               "\"objects\" and is named where it is used (\"take the tongs\", \"open the drawer\"). Every repeat of the task is a plan step of its own: a second piece of bread or a next block "
               "after the first gets its own step (\"put the second piece of bread on the plate\"), and the task goes on until the last one is done.")
@@ -832,7 +839,7 @@ def ask_rules(ask: dict, two: bool) -> str:
     got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note")) + [UNHELD_RULE] * bool(ask.get("push"))
     got += [WRIST_RULE.format(two="two more, \"Left wrist\" from the camera on the left arm's wrist and \"Right wrist\" from the right arm's" if two else
                               "a second picture from the camera on the wrist")] * bool(ask.get("wrist"))
-    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [START_RULE] * bool(ask.get("start")) + [PLAN_RULE, WHOLE_RULE, WORDS_RULE]
+    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [START_RULE] * bool(ask.get("start")) + [PLAN_RULE, WHOLE_RULE, EMPTY_RULE, MISHAP_RULE, WORDS_RULE]
     return "".join(f"\n{k}. {x}" for k, x in enumerate(got, 11 if two else 10))
 
 
@@ -861,6 +868,11 @@ def system_prompt(embodiment: str, ask: dict | None = None) -> str:
             rules = rules.replace(a, b)
         rules = rules.replace("\n\nTASK STEPS", NOTE_RULE + "\n\nTASK STEPS", 1)
     if ask is not None:
+        text = json.dumps(example)
+        for a, b in EXAMPLE_EMPTY:
+            assert a in text, a
+            text = text.replace(a, b)
+        example = json.loads(text)
         for a, b in SENSOR_PLAN[:2 if two else 1]:
             assert rules.count(a) == 1, a
             rules = rules.replace(a, b)
