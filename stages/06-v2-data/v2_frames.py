@@ -211,7 +211,7 @@ def _reason_ends():
 # as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
 # draws. Since DROID, YAM, so100_v3 and Fractal left (below) that part is 68% for WidowX (its cap), 19% for SO-100/101, 5% for Franka and none for Google and YAM: 7.6% of all draws, 9.3% in the
 # cool-down. Most views are at their cap or at the limit of passes, so $OPI_V2_REASON_SHARE changes little (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
-# 27 Dec: DROID, Fractal, yam_abc, yam_molmoact and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other; the rest of the
+# 27 Dec: DROID, Fractal, yam_abc, yam_molmoact and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other, but Fractal's share goes to those other than Bridge; the rest of the
 # Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3, $OPI_V2_FRACTAL_REASONING=1 Fractal (once labels of its count, reason_ends.ASKS),
 # $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone.
 REASON_MIX = {"bridge": 0.27,
@@ -219,7 +219,11 @@ REASON_MIX = {"bridge": 0.27,
               "fractal": 0.154,
               "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
               "yam_abc": 0.153}
+_FRACTAL = REASON_MIX["fractal"]
 REASON_MIX = {s: w for s, w in REASON_MIX.items() if s not in _reason_ends().NO_REASONING}
+if "fractal" not in REASON_MIX:           # its share goes to the others but Bridge, by their ratios (27 Dec), so that Bridge's stays as it was with Fractal
+    _OTHERS = sum(w for s, w in REASON_MIX.items() if s != "bridge")
+    REASON_MIX = {s: w if s == "bridge" else w * (1 + _FRACTAL / _OTHERS) for s, w in REASON_MIX.items()}
 REASON_MIX = {s: w / sum(REASON_MIX.values()) for s, w in REASON_MIX.items()}
 REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
                 "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",

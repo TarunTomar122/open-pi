@@ -168,7 +168,9 @@ def test_the_switches(droid, yam, v3, fr):
     assert set(no) == set(out.split(",")) == {"droid", "yam_abc", "yam_molmoact", "so100_v3", "fractal"} - on
     assert set(src.split(",")) == set(planned) == {"so100_v1", "so100_v2"} | on and set(new.split(",")) == {"so100_v2"} | on & {"droid"}
     assert abs(sum(mix.values()) - 1) < 1e-9 and set(mix) == set(robot) and set(weighs) == on - {"so100_v3"} == set(mix) & {"fractal", "droid", "yam_abc"}
-    assert abs(mix["bridge"] / mix["so100_v1"] - .27 / .031) < 1e-9 and ("fractal" not in on or abs(mix["bridge"] / mix["fractal"] - .27 / .154) < 1e-9) and (len(on) < 4 or abs(mix["droid"] - .192) < 1e-9)          # the ratios stay
+    assert abs(mix["fmb"] / mix["so100_v1"] - .038 / .031) < 1e-9 and ("fractal" not in on or abs(mix["bridge"] / mix["fractal"] - .27 / .154) < 1e-9) and (len(on) < 4 or abs(mix["droid"] - .192) < 1e-9)          # the ratios stay
+    all_ = .567 + .192 * ("droid" in on) + .153 * ("yam_abc" in on) + .088 * ("so100_v3" in on)
+    assert abs(mix["bridge"] - .27 / all_) < 1e-9                              # with or without Fractal
 
 
 def test_a_switch_takes_no_other_word():
