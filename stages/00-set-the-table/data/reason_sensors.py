@@ -247,14 +247,31 @@ def first_close(j) -> int | None:
     return next((c["a"] for c in j.cs if c["a"] > 0), None) if j.known and not j.fixed else None
 
 
-def at_start(S: np.ndarray, kind: str, close: int | None, r: int, drives: bool = False) -> str | None:
+def full_until(j) -> int:
+    """The row up to which the jaws hold something that they had from the start (0: they do not, or it cannot be told: SO-100 arms mostly begin with empty jaws shut)."""
+    if isinstance(j, ArmJaws):
+        return next((r for r, x in enumerate(j.rows) if x == "open"), len(j.rows)) if "held" in j.rows[:3] else 0
+    c = j.now(0) if j.known else None
+    return len(j.o) if j.fixed else c["z"] if c and c["held"] else 0
+
+
+def shut_until(j) -> int:
+    """The row up to which the jaws are shut from the start, on nothing or perhaps on something thin."""
+    if isinstance(j, ArmJaws):
+        return next((r for r, x in enumerate(j.rows) if x == "open"), len(j.rows)) if {"held", "shut"} & set(j.rows[:3]) else 0
+    c = j.now(0) if j.known else None
+    return len(j.o) if j.fixed else c["z"] if c and c["held"] is not False else 0
+
+
+def at_start(S: np.ndarray, kind: str, close: int | None, r: int, drives: bool = False, full: int = 0) -> str | None:
     """Is an arm still at its starting pose at row r? None: it has moved. "still": it has not, and no more is known. "far": nor has it begun to reach what it takes
-    first, which is AWAY from here (drives: SIDEWAYS); "aside": that lies SIDEWAYS too, so the gripper is not above it either. S: this arm's part of the state."""
+    first, which is AWAY from here (drives: SIDEWAYS); "aside": that lies SIDEWAYS too, so the gripper is not above it either. S: this arm's part of the state.
+    Up to the row `full` (full_until) it may have a thing in its jaws already: "still"."""
     n, unit = (3, "eef") if kind == "eef" else (4, "joint")
     size = (lambda d: np.linalg.norm(d, axis=-1)) if unit == "eef" else (lambda d: np.abs(d).max(axis=-1))
     if size(S[:r + 1, :n] - S[0, :n]).max() > RESTS[unit]:
         return None
-    if close is None or close <= r or size(S[close, :n] - S[r, :n]) < (SIDEWAYS if drives else AWAY)[unit]:
+    if r < full or close is None or close <= r or size(S[close, :n] - S[r, :n]) < (SIDEWAYS if drives else AWAY)[unit]:
         return "still"
     d = S[close, :n] - S[r, :n]
     return "aside" if (np.linalg.norm(d[:2]) if unit == "eef" else abs(d[0])) >= SIDEWAYS[unit] else "far"
@@ -266,18 +283,23 @@ _ABOVE = re.compile(rf"{_ME}[^.;,]*?\b(?P<just>(?:just|directly|right|straight|n
 _NOT_THERE = re.compile(r"\b(?:toward|towards|to\s+reach|not|never|yet|nearly|almost|approach\w*|near(?:s|ing)|start\w*|high\s+above|far\s+above|image|picture|view|camera)\b|n't", re.I)
 
 
-def reached_early(text: str | None, rests: dict[str, str | None], first: bool) -> str | None:
+_NONE_THERE = re.compile(r"\b(?:nothing|none|without|no\s+(?:\w+\s+){1,3}?(?:is|are|has|have|was|between|in)|no\s+object)\b", re.I)          # "Nothing is between the open fingers."
+
+
+def reached_early(text: str | None, rests: dict[str, str | None], first: bool, shut=()) -> str | None:
     """The first sentence that says the gripper is at the object while the arm has not left its starting pose (at_start of each arm, by the side's name; one arm: ""). A sentence is
     about the arms it names, else about all of them. "Above" alone may only say that the gripper is higher up: it counts from the second keyframe on (first: this is the
-    first), and only where the object lies to the side."""
+    first), and only where the object lies to the side. shut: the sides whose jaws are still shut from the start (shut_until); a thin thing "between the fingers" may be there."""
     for x in sentences(text):
-        if _MAYBE.search(x) or _NOT_THERE.search(x):
+        if _MAYBE.search(x) or _NOT_THERE.search(x) or _NONE_THERE.search(x):
             continue
         mine = [w for side, w in rests.items() if not side or re.search(rf"\b{side}\b", x, re.I)] or list(rests.values())
         if None in mine or not {"far", "aside"} & set(mine):
             continue
-        above = _ABOVE.search(x)
-        if _THERE.search(x) or above and "aside" in mine and "far" not in mine and (above["just"] or not first):
+        there, above = _THERE.search(x), _ABOVE.search(x)
+        if there and there[0].lower().startswith("between") and any(not side or re.search(rf"\b{side}\b", x, re.I) or len(shut) == len(rests) for side in shut):
+            continue
+        if there or above and "aside" in mine and "far" not in mine and (above["just"] or not first):
             return x
     return None
 
@@ -516,10 +538,10 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
             if r["is_task"] and a <= r["frame"] <= z and step in (r["memory_out"] or ""):
                 flag(r, "memory_out", BY_HAND, step, "", 0)
 
-    def early(r, rests):
+    def early(r, rests, shut=()):
         """What a task step says too early of the gripper at the object (reached_early). A motion's goal and move are of what comes."""
         for col, text in texts(r) if r["is_task"] else ():
-            if x := reached_early(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0] if col == "motion" else text, rests, r["frame"] == 0):
+            if x := reached_early(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0] if col == "motion" else text, rests, r["frame"] == 0, shut):
                 flag(r, col, EARLY, x, "", 0)
                 break
 
@@ -544,11 +566,11 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         if two:
             arms = {side: ArmJaws(V, S[:, k:k + 7], A[:, k:k + 7]) for side, k in zip(V.SIDES, (0, 7))}
             tasks = [r["frame"] for r in rs if r["is_task"]]
-            closes = {side: first_close(arm) for side, arm in arms.items()}
+            closes, full = ({side: f(arm) for side, arm in arms.items()} for f in (first_close, full_until))
             for r in rs:
                 f = r["frame"]
                 jaws = {side: arm.at(f) for side, arm in arms.items()}
-                early(r, {side: at_start(S[:, k:k + 7], "joint", closes[side], f) for side, k in zip(V.SIDES, (0, 7))})
+                early(r, {side: at_start(S[:, k:k + 7], "joint", closes[side], f, full=full[side]) for side, k in zip(V.SIDES, (0, 7))}, [side for side in V.SIDES if f < shut_until(arms[side])])
                 count["rows"] += 1
                 count["steps"] += bool(r["is_task"])
                 count["steps checked"] += bool(r["is_task"]) and any(jaws.values())
@@ -592,7 +614,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                     if x not in new:
                         flag(r, x[0], CARRIED, x[1], j.at(f) or "closed", o[f])
                 stays += [x for x in new if x[0] != "think" and x not in stays]
-            early(r, {"": at_start(S, kind, close, f, robot in DRIVES)})
+            early(r, {"": at_start(S, kind, close, f, robot in DRIVES, full_until(j))}, [""] if f < shut_until(j) else [])
             jaws, now = j.at(f), j.now(f)
             if jaws is None and kind == "eef" and now and now["a"] and f <= now["settle"] + 1 and o[now["a"] - 1] >= j.wide:
                 jaws = "closing"                             # nothing can be lifted yet, whatever they close on

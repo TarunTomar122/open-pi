@@ -37,8 +37,9 @@ IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_
 SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc"
 NO_REASONING = "yam_molmoact"                  # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
-NEW_ONLY = "droid,fractal"                    # reason_ends.NEW_ONLY: the sources that `publish` takes from sensors9, and the ones to plan again
-LONG = ("off", "sensors9")                    # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
+NEW_ONLY = "droid,fractal"                    # reason_ends.NEW_ONLY: the sources that `publish` takes from sensors14, and the ones to plan again
+LONG = ("off", "sensors14")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
+OLD_RUNS = ("sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"
 
 app = modal.App("open-pi-v2-reason")
@@ -236,6 +237,8 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
 @app.local_entrypoint()
 def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
           name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False, allow_many: bool = False):
+    if run in OLD_RUNS:
+        raise SystemExit(f"nothing labelled: the run {run} goes by an older rule. Go on with it from the checkout it was started from, or take a new run name")
     new = run in LONG[1:]
     sources = sources or (NEW_ONLY if new else SOURCES)
     if new and (other := set(sources.split(",")) - set(NEW_ONLY.split(","))):

@@ -70,12 +70,12 @@ def test_only_new_labels(droid, monkeypatch):
     root, more, now, (a, b, c), reply, bad, _ = droid
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(x, "six") for x in V.SourceRun(more, "droid", "y", None, {a, b}).chains], f"{a},{b}")
-    label(more, monkeypatch, "droid", "sensors9", [reply(x, "nine") for x in V.SourceRun(more, "droid", "z", None, {b, c}).chains], f"{b},{c}")
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(x, "nine") for x in V.SourceRun(more, "droid", "z", None, {b, c}).chains], f"{b},{c}")
     publish(root)
     t = pq.read_table(now)
     said = {(r["chain_id"], r["think"].split()[3]) for r in t.to_pylist() if r["is_task"]}
     assert said == {(a, "six"), (b, "nine")}
-    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-13,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
+    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-14,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
     first = now.with_name("reasoning-first.parquet")
     assert c.endswith(f"-{bad}") and E.mismatched(now) == {bad: E.mismatched(first)[bad]}                  # a later reply that says "fits" does not bring it back
     again = now.read_bytes()
@@ -92,7 +92,7 @@ def test_only_new_labels(droid, monkeypatch):
 def test_only_a_label_that_stays_out(droid, monkeypatch):
     """Every new label is of an episode that the first round flagged: an empty table, and the episode still listed."""
     root, more, now, (a, b, c), reply, bad, _ = droid
-    label(more, monkeypatch, "droid", "sensors9", [reply(c, "nine")], c)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(c, "nine")], c)
     publish(root)
     assert len(pq.read_table(now)) == 0 and list(E.mismatched(now)) == [bad] and E.old_request("droid", now) is None
 
@@ -107,7 +107,7 @@ def test_flag_of_a_new_reply_stays(droid, monkeypatch):
     publish(root)
     both = {bad, int(a.rsplit("-", 1)[1])}
     assert set(E.mismatched(now)) == both and set(pq.read_table(now)["chain_id"].to_pylist()) == {b}
-    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     publish(root)
     assert set(E.mismatched(now)) == both and set(pq.read_table(now)["chain_id"].to_pylist()) == {b}
 
@@ -181,7 +181,7 @@ def test_a_failed_newer_reply(droid, monkeypatch):
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(a, "six")], a)
     monkeypatch.setattr(V, "tries_for", lambda *x: 1)
-    label(more, monkeypatch, "droid", "sensors9", ["no"], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], ["no"], a)
     rows, replies, _ = M.new_rows(more, "droid")
     assert {r["chain_id"] for r in rows} == {a} and not replies[a]["errors"] and replies[a]["ask"] == "sensors-6"
 
@@ -191,9 +191,9 @@ def test_a_run_of_an_older_rule(droid, monkeypatch):
     root, more, now, (a, b, _), reply, *_ = droid
     with monkeypatch.context() as p:
         p.setattr(Q, "RULE", "sensors-9")
-        label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+        label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     with pytest.raises(SystemExit, match="new run name"):
-        V.SourceRun(more, "droid", "sensors9", None, {a})
+        V.SourceRun(more, "droid", M.NEW_RUNS[0], None, {a})
     with pytest.raises(SystemExit, match="sensors-9"):
         publish(root)
     with old_code(monkeypatch):
@@ -204,7 +204,7 @@ def test_a_run_of_an_older_rule(droid, monkeypatch):
 
 def test_hints_of_an_old_rule_are_not_published(droid, monkeypatch):
     root, more, now, (a, *_), reply, *_ = droid
-    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     at, was = more / "derived/reason-v2/droid/chains.json", now.read_bytes()
     at.write_text(json.dumps(dict(json.loads(at.read_text()), move_rule="old")))
     monkeypatch.setattr(M, "new_rows", lambda *x: pytest.fail("read before the check"))
@@ -216,10 +216,10 @@ def test_hints_of_an_old_rule_are_not_published(droid, monkeypatch):
 def test_refused_before_anything_is_written(droid, monkeypatch):
     """The second source has old replies in a new folder: the first is not published either."""
     root, more, now, (a, *_), reply, *_ = droid
-    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     real, was = M.new_rows, now.read_bytes()
-    (more / "derived/reason-v2/fractal/label-sensors9").mkdir(parents=True)
-    (more / "derived/reason-v2/fractal/label-sensors9/replies.jsonl").write_text("")
+    (more / "derived/reason-v2/fractal/label-sensors14").mkdir(parents=True)
+    (more / "derived/reason-v2/fractal/label-sensors14/replies.jsonl").write_text("")
     monkeypatch.setattr(M.RM, "need_rule", lambda *x: None)
 
     def rows(base, s):

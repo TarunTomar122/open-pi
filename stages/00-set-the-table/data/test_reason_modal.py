@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import reason_ask as Q
 import reason_ends as E
 import reason_more as M
 
@@ -17,7 +18,7 @@ def app(tmp_path):
     """Its functions without their decorators; the commands that they start are collected in `ran`, and `states` holds the status after each label pass."""
     names, ran, states = {"finished", "label_remote", "label", "publish_remote"}, [], []
     tree = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
-    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY")]
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY", "OLD_RUNS")]
     for n in body:
         if isinstance(n, ast.FunctionDef):
             n.decorator_list = []
@@ -56,9 +57,9 @@ def test_long_runs_are_detached(app):
     scope, *_ = app
     calls = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: calls.append("spawn") or SimpleNamespace(object_id="x"), remote=lambda *a: calls.append("remote") or ("{}", b""))
-    for name in ("off", "sensors9", "d27-pilot"):
+    for name in ("off", "sensors14", "d27-pilot"):
         scope["label"](run=name)
-    scope["label"](run="sensors9", max_chains=5)
+    scope["label"](run="sensors14", max_chains=5)
     assert calls == ["spawn", "spawn", "remote", "remote"]
 
 
@@ -68,13 +69,23 @@ def test_sources_of_the_new_run(app):
     got = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: got.append(a[0]) or SimpleNamespace(object_id="x"), remote=lambda *a: got.append(a[0]) or ("{}", b""))
     assert tuple(scope["NEW_ONLY"].split(",")) == E.NEW_ONLY
-    for k in (dict(run="sensors9"), dict(run="sensors9", sources="droid"), dict(run="off"), dict(run="d27", sources="yam_abc")):
+    for k in (dict(run="sensors14"), dict(run="sensors14", sources="droid"), dict(run="off"), dict(run="d27", sources="yam_abc")):
         scope["label"](**k)
     assert got == ["droid,fractal", "droid", "droid,so100_v1", "yam_abc"]
     for k in ({}, dict(max_chains=3)):
         with pytest.raises(SystemExit, match="not for so100_v1"):
-            scope["label"](run="sensors9", sources="droid,so100_v1", **k)
+            scope["label"](run="sensors14", sources="droid,so100_v1", **k)
     assert len(got) == 4
+
+
+def test_old_runs_are_not_gone_on_with(app):
+    scope, *_ = app
+    scope["label_remote"] = None
+    assert set(scope["OLD_RUNS"]) == set(Q.ASKED_BY) and set(M.NEW_RUNS) == {scope["LONG"][1], *Q.ASKED_BY}
+    for run in scope["OLD_RUNS"]:
+        for k in ({}, dict(sources="fractal"), dict(max_chains=3)):
+            with pytest.raises(SystemExit, match="goes by an older rule"):
+                scope["label"](run=run, **k)
 
 
 def test_no_pictures_no_file(app, tmp_path, capsys):

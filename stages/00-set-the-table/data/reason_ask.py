@@ -38,9 +38,10 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-13"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
+RULE = "sensors-14"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
 BUILDS = ("sensors-12", "sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
 MENDS = ("sensors-6",)          # of these, the ones whose repairs could undo an end step: build puts it back (reason_repair.restore)
+ASKED_BY = dict(sensors6="sensors-6", sensors9="sensors-10")          # runs over whole sources, by the rule that all their requests go by
 FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
@@ -90,15 +91,17 @@ def unheld(j: R.Jaws, cmd: np.ndarray, r: int) -> str | None:
 
 
 def way_back(j: R.Jaws, S: np.ndarray) -> int | None:
-    """The row from which a SO-100 arm's jaws are shut on nothing on its way back: their last closing comes after they let go of something, they get less than half as
-    wide as that was, they stay shut to the end, and the arm ends where it started. Whether shut jaws hold a thin thing, their readings alone do not say."""
+    """The row from which a SO-100 arm is back at its starting pose for good, its jaws shut again: their last closing comes after they let go of something, they get less than half as
+    wide as that was, and they stay shut to the end. Whether they shut on nothing or on a thin thing, their readings do not say, so the way there does not count:
+    the arm may be carrying a pen home."""
     if not j.known or j.fixed or len(j.cs) < 2 or j.cs[-1]["z"] < len(S) or j.cs[-1]["held"]:
         return None
     took = [c for c in j.cs[:-1] if c["held"]]
     a = j.cs[-1]["a"]
     if not took or R.far(S[-1], S[0], j.kind) > R.AT[j.kind] or np.median(j.c[-3:]) >= took[-1]["width"] / 2:
         return None
-    return a
+    away = [r for r in range(a, len(S)) if R.far(S[r], S[0], j.kind) > R.AT[j.kind]]
+    return away[-1] + 1 if away else a
 
 
 def _before(ids, r: int) -> str:
@@ -183,6 +186,12 @@ def arm_line(arm: R.ArmJaws, ids) -> str:
     return "stays closed" if arm.rows.count("shut") + arm.rows.count("held") > len(arm.rows) / 2 else "never closes"
 
 
+def need_name(run: str) -> None:
+    """Refuse to label under the name of a run that goes by another rule, also for a source that it has not begun: publish would take both as one."""
+    if ASKED_BY.get(run, RULE) != RULE:
+        raise SystemExit(f"the run {run} goes by the rule {ASKED_BY[run]}, not {RULE}: go on with it from the checkout it was started from, or take a new run name")
+
+
 def _pictures(path: Path, episode, keep, off: str, size: str) -> dict[tuple[int, int], tuple[int, int]]:
     t = pq.read_table(path, columns=["episode", "row", off, size])
     t = t.filter(pc.is_in(t["episode"], pa.array(sorted(episode), t["episode"].type)))
@@ -215,6 +224,7 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                     sets[m.get("stats_key") or source][k] += n
             closes = {side: R.first_close(arm) for side, arm in arms.items()} if two else {"arm": R.first_close(j)}
             parts = {side: S[:, k:k + 7] for side, k in zip(V.SIDES, (0, 7))} if two else {"arm": S}
+            full = {side: R.full_until(arm) for side, arm in arms.items()} if two else {"arm": R.full_until(j)}
             back = way_back(j, S) if ask.get("push") and not two else None
             line = None
             if ask.get("timeline"):
@@ -228,7 +238,7 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                 if ask.get("push") and not two:
                     x["unheld"] = unheld(j, cmd, f)
                 if ask.get("start"):
-                    x["at_start"] = ",".join(side for side, X in parts.items() if R.at_start(X, "joint" if two else j.kind, closes[side], f) in ("far", "aside")) or None
+                    x["at_start"] = ",".join(side for side, X in parts.items() if R.at_start(X, "joint" if two else j.kind, closes[side], f, full=full[side]) in ("far", "aside")) or None
                 x["back"] = back is not None and f >= back
                 if ask.get("lift_note") and not two and (c := j.now(f)) and (c["held"] or robot in R.ONLY_OPEN_OR_SHUT) and (up := R.risen(S, c, f)) is not None:
                     x["not_lifted"] = bool(up < R.RISE and (f - c["a"]) / rate <= JUST_S and not V.holds_nothing(r["gripper"]))

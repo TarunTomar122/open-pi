@@ -104,7 +104,7 @@ def loader_episodes(source: str, split: str, root: Path) -> tuple[list[dict], se
 
 
 # Of the sources that take new requests alone (reason_ends.NEW_ONLY), the newest first: an episode goes by the first that has it. One still to be made is in reason_modal.LONG too
-NEW_RUNS = ("sensors9", "sensors6")
+NEW_RUNS = ("sensors14", "sensors9", "sensors6")
 
 
 def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:

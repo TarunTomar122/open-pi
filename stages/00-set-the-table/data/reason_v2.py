@@ -1152,35 +1152,87 @@ def filler_errors(reply: dict, expect: dict) -> list[str]:
     return err
 
 
-_PUTS = re.compile(r"^\W*(?:place|put|drop|insert|set|stack|store|load|pack|throw|deposit|hang)\b(.*?)(?:\b(?:in|into|inside|on|onto|to|under|next|beside|over|at|back|with|using)\b|$)", re.I)
-_IN_HAND = re.compile(r"\b(?:held|gripped|grasped|carried)\b|\b(?:in|between)\s+(?:the\s+)?(?:(?:left|right|closed|shut|open)\s+)*(?:gripper|fingers|jaws)\b", re.I)
+_AT = r"\b(?:in|into|inside|on|onto|to|under|next|beside|over|at|back|with|using|near|between|behind|against|around|beneath|above|below|from|off|toward|towards|down|together)\b"
+_PUTS = re.compile(r"^\W*(?:(?:pick\s+up|pick|take|grab|grasp|lift)\b(?P<took>.*?)(?:\band\s+then|\band|\bthen|,)\s+)?"
+                   rf"(?P<verb>place|put|drop|insert|set|stack|store|load|pack|throw|deposit|hang|move|transfer|bring|return|relocate)\b(?:\s+(?:back|down)\b)?(?P<part>.*?)(?P<place>{_AT}.*)?$", re.I)
+_GOES = re.compile(r"move|transfer|bring|return|relocate", re.I)              # only with a place are these done once the object is let go: "move the cup off the plate", "move it over the bin"
+_INTO = re.compile(r"\b(?:in|into|inside|on|onto|to|under|next|beside|near|between|behind|against|beneath|below|at|back)\b", re.I)
+_GRIPS = r"(?:the\s+)?(?:(?:left|right|closed|shut|open|partly|robot)\s+)*(?:gripper|fingers|jaws|arm|hand|tongs|air|mid-?\s?air)\b"
+# "held upright in the holder" is not in the gripper
+_IN_HAND = re.compile(rf"\bheld\b(?!\s+(?:(?!by|in|inside|on|against|between)\w+\s+){{0,2}}(?:by|in|inside|on|against|between)\s+(?!{_GRIPS}))|\b(?:gripped|grasped|carried)\b|\b(?:in|between)\s+{_GRIPS}", re.I)
+_ANOTHER = re.compile(r"\b(?:second|third|fourth|next|other|another|last|remaining|rest)\b", re.I)
+
+
+def _found(text: str, listed: list[str]) -> list[tuple[int, int, str]]:
+    """The places of the object names (the longest first) in a text of norm_name's form, in order."""
+    out = []
+    for n in listed:                                                  # "small white bottle" before "white bottle"
+        for m in re.finditer(rf"\b{re.escape(n)}\b", text):
+            if all(m.end() <= a or m.start() >= b for a, b, _ in out):
+                out.append((m.start(), m.end(), n))
+    return sorted(out)
+
+
+def _moved(step: str, listed: list[str]) -> tuple[list[str], str] | None:
+    """(the objects that a plan step puts somewhere, the words for the place); None for another kind of step. A second object counts only where "and" or a comma joins it to the
+    first: in "put the lid of the jar on the table" the jar stays. "The clear and green bottles" are the clear bottle and the green bottle."""
+    m = _PUTS.match(step.strip(" ."))
+    if not m or _GOES.match(m["verb"]) and not _INTO.match(m["place"] or ""):
+        return None
+    raw = m["part"] if re.search(r"\w", re.sub(r"\b(?:it|them|both|all|each)\b", "", m["part"], flags=re.I)) else m["took"] or ""
+    raw = re.split(r"\bof\b", raw)[0] if not re.search(r"\b(?:piece|slice|pair|roll|stack|bunch|loaf|bar|set)s?\s+of\b", raw, re.I) else raw
+    raw = re.split(_AT, raw)[0]                                       # "pick up the cup from the plate and put it in the bin"
+    part = _plain_names(raw)
+    got = _found(part, listed)
+    mine = got[:1]
+    for x in got[1:]:
+        gap = part[mine[-1][1]:x[0]]
+        if not re.fullmatch(r"\s*(?:, |and |the |a |an )*", gap):
+            break
+        mine.append(x)
+    if len(mine) < 2 and (w := re.fullmatch(r"(?:the |both |a )*(.+?) and (?:the )?(.+) (\w+?)(?:es|s)", part)):
+        both = [n for n in listed if n in {f"{w[1]} {w[3]}{e}" for e in ("", "e", "es")} | {f"{w[2]} {w[3]}{e}" for e in ("", "e", "es")}]
+        if len(both) == 2:
+            return both, m["place"] or ""
+    return list(dict.fromkeys(n for *_, n in mine)), m["place"] or ""
+
+
+def _plain_names(text: str) -> str:
+    """norm_name, with the commas kept."""
+    return " , ".join(rf.norm_name(x) for x in text.split(",")).replace(" , ", ", ").strip(" ,")
 
 
 def tick_errors(reply: dict) -> list[str]:
     """Plan steps that put something somewhere and are ticked too early (PLAN_RULE): at the task step that ticks one, the memory still has one of its objects in the gripper, or, where the step
-    names two, one of them is as it was at the start."""
-    err, seen, start, was = [], {}, {}, []
-    listed = sorted({rf.norm_name(str(n)) for n in reply.get("objects") or []}, key=len, reverse=True)
-    for st in reply.get("task_steps") or []:
-        mem = st.get("memory") or {}
+    names two, one of them is as it was at the start. Only the memory of that very step counts: an object that it leaves out may be anywhere. An object that a later step of the plan
+    moves again, or another piece of the same name, may be in the gripper already."""
+    err, start, changed, was = [], {}, set(), []
+    listed = sorted({rf.norm_name(str(n)) for n in reply.get("objects") or []} - {""}, key=len, reverse=True)
+    plan = [str(t) for t in reply.get("plan") or []]
+    moves = [_moved(t, listed) for t in plan]
+    for k, st in enumerate(reply.get("task_steps") or []):
+        mem, now = st.get("memory") or {}, {}
         for o in mem.get("objects") or []:
             if isinstance(o, dict) and isinstance(o.get("state"), str):
-                n, x = rf.norm_name(str(o.get("name"))), rf.norm_step(o["state"])
-                seen[n] = x
-                start.setdefault(n, x)
+                now[rf.norm_name(str(o.get("name")))] = rf.norm_step(o["state"])
+        if k == 0:
+            start = dict(now)
+        changed |= {n for n, x in now.items() if n in start and x != start[n]}
         done = mem.get("done") if isinstance(mem.get("done"), list) else []
-        for t, now, before in zip(reply.get("plan") or [], done, was or [False] * len(done)):
-            if now is not True or before is True or not (m := _PUTS.match(str(t))):
+        for i, (t, it_is, before) in enumerate(zip(plan, done, was or [False] * len(done))):
+            if it_is is not True or before is True or not moves[i]:
                 continue
-            part, mine = rf.norm_name(m[1]), []
-            for n in listed:                                          # "small white bottle" before "white bottle"
-                if n and re.search(rf"\b{re.escape(n)}\b", part):
-                    mine.append(n)
-                    part = re.sub(rf"\b{re.escape(n)}\b", " ", part)
+            mine, place = moves[i]
+            later = {n for t2, m2 in zip(plan[i + 1:], moves[i + 1:]) for n in (m2[0] if m2 else [n for *_, n in _found(_plain_names(t2), listed)])}
+            more = any(_ANOTHER.search(t2) for t2 in plan[i + 1:])
             for n in mine:
-                x = seen.get(n, "")
-                if _IN_HAND.search(x) and not re.search(r"\b(?:not|no longer|released)\b", x) or len(mine) > 1 and (not x or x == start[n]):
-                    err.append(f"{st.get('id')} memory done: {str(t)!r} is true here, but {n!r} is not in its place yet ({x or 'not mentioned so far'}). A step is true only once every object it names is let go in its place"
+                x = now.get(n)
+                if x is None:
+                    continue
+                held = _IN_HAND.search(x) and not re.search(r"\b(?:not|no longer|released)\b", x) and n not in later and not more
+                there = not rf.content_words(place) or re.search(r"\beach other\b|\btogether\b", place, re.I) or rf.content_words(place) & rf.content_words(x)
+                if held or len(mine) > 1 and n in start and n not in changed and not there:
+                    err.append(f"{st.get('id')} memory done: {t!r} is true here, but {n!r} is not in its place yet ({x}). A step is true only once every object it names is let go in its place"
                                + ("; better give each object its own plan step" if len(mine) > 1 else ""))
                     break
         was = done
@@ -1546,6 +1598,8 @@ class SourceRun:
     def __init__(self, root: Path, source: str, run: str, max_chains: int | None, ids: set | None = None,
                  retry_failed: bool = False, ask: str = "sensors", no_cloth: bool = False):
         rm.need_rule(sys.modules[__name__], root, source)
+        import reason_ask
+        reason_ask.need_name(run)
         self.source, self.dir = source, out_root(root) / source / f"label-{run}"
         self.dir.mkdir(parents=True, exist_ok=True)
         kf = pq.read_table(out_root(root) / source / "keyframes.parquet").to_pylist()
@@ -1565,7 +1619,6 @@ class SourceRun:
             self.chains = [c for c in self.chains if not lk.unread(self.by_chain[c][0]["instruction"])]
         self.temperature = (self.ask or {}).get("temperature", 0.7)
         if self.ask is not None:
-            import reason_ask
             reason_ask.add(sys.modules[__name__], source, root, self.dir, {c: self.by_chain[c] for c in self.chains}, self.ask)
             self.asked = reason_ask.RULE
             if share := reason_ask.wrist_share(source, {c: self.by_chain[c] for c in self.chains}, self.ask):

@@ -63,6 +63,48 @@ def test_ticks():
     assert any("not in its place" in x for x in V.v2_errors(y, dict(ticks=True))) and not any("not in its place" in x for x in V.v2_errors(y, {}))
 
 
+TABLE, HELD_UP = "on the table", "held above the table"
+
+
+@pytest.mark.parametrize("plan, start, then", (
+    ("place the pepsi can near the brown chip bag", {"pepsi can": TABLE, "brown chip bag": TABLE}, {"pepsi can": "near the brown chip bag", "brown chip bag": TABLE}),
+    ("place the cup between the plate and the bowl", {"cup": TABLE, "plate": TABLE, "bowl": TABLE}, {"cup": "between the plate and the bowl", "plate": TABLE, "bowl": TABLE}),
+    ("put the spoon from the cup into the bowl", {"spoon": "in the cup", "cup": TABLE}, {"spoon": "in the bowl", "cup": TABLE}),
+    ("place the lid of the jar on the table", {"lid": "on the jar", "jar": TABLE}, {"lid": TABLE, "jar": TABLE}),
+    (["put the first piece of bread on the plate", "put the second piece of bread on the plate"], {"bread": "in the basket"}, {"bread": "one on the plate, one held in the tongs"}),
+    (["put the first piece of bread on the plate", "put the second piece on the plate"], {"bread": "in the basket"}, {"bread": "one on the plate, one held in the tongs"}),
+    (["put the cup on the plate", "move the cup to the shelf"], {"cup": TABLE}, {"cup": "held above the plate"}),
+    ("put the cup and spoon on the table", {"cup": TABLE, "spoon": TABLE}, {"cup": TABLE, "spoon": TABLE}),
+    ("put the cup and spoon in the bin", {"cup": TABLE}, {"cup": "in the bin", "spoon": "under the lid"}),                                  # the spoon is first named at the tick
+    ("put the pen in the holder", {"pen": TABLE}, {"pen": "held upright in the holder"}),
+    ("move the cup off the plate", {"cup": "on the plate"}, {"cup": "held above the plate"}),
+    ("put the clear and green bottles in the bag", {"clear bottle": TABLE, "green bottle": TABLE}, {"clear bottle": "in the bag", "green bottle": "in the bag"})))
+def test_right_ticks_stay(plan, start, then):
+    plan = [plan] if isinstance(plan, str) else plan
+    assert V.tick_errors(chain(plan, ([False] * len(plan), start), ([True] + [False] * (len(plan) - 1), then))) == []
+
+
+def test_tick_goes_by_its_own_memory():
+    """A memory lists up to six things. A cup last named while it was held, then left out, is not held for ever; and a state that changed and came back did change."""
+    assert V.tick_errors(chain(["put the cup in the bin"], ([False], {"cup": TABLE}), ([False], {"cup": "held by the gripper"}), ([True], {"spoon": TABLE}))) == []
+    turned = ["put the cup and spoon in the bin"], ([False], {"cup": TABLE, "spoon": TABLE}), ([False], {"cup": HELD_UP, "spoon": TABLE}), ([False], {"spoon": HELD_UP}), ([True], {"cup": TABLE, "spoon": "in the bin"})
+    assert V.tick_errors(chain(*turned)) == []
+
+
+@pytest.mark.parametrize("plan, start, then", (
+    ("move the cup and spoon to the bin", {"cup": TABLE, "spoon": TABLE}, {"cup": "in the bin", "spoon": TABLE}),
+    ("put the clear and green bottles in the bag", {"clear bottle": TABLE, "green bottle": TABLE}, {"clear bottle": "in the bag", "green bottle": TABLE}),
+    ("put the clear and green bottles in the bag", {"clear bottle": TABLE, "green bottle": TABLE}, {"clear bottle": "held in the right gripper", "green bottle": TABLE}),
+    ("pick up the cup and spoon and place them in the bin", {"cup": TABLE, "spoon": TABLE}, {"cup": "in the bin", "spoon": TABLE}),
+    ("put the cup, the fork and the spoon in the bin", {"cup": TABLE, "fork": TABLE, "spoon": TABLE}, {"cup": "in the bin", "fork": "in the bin", "spoon": TABLE}),
+    ("place the cup and spoon near the plate", {"cup": TABLE, "spoon": TABLE}, {"cup": "near the plate", "spoon": TABLE}),
+    ("place the cup near the plate", {"cup": TABLE, "plate": TABLE}, {"cup": "held near the plate", "plate": TABLE}),
+    ("put the cup in the bin", {"cup": TABLE}, {"cup": "held in the left gripper over the bin"}),
+    ("put the bread on the plate with the tongs", {"bread": TABLE}, {"bread": "held in the air by the tongs"})))
+def test_early_ticks_go_back(plan, start, then):
+    assert len(V.tick_errors(chain([plan], ([False], start), ([True], then)))) == 1
+
+
 def reach(eef=False):
     """An arm that rests for 20 rows, goes to a thing 60 degrees (or 0.6 m) aside by row 30 and shuts there at row 32."""
     S = np.zeros((40, 7))
@@ -75,6 +117,7 @@ def test_at_start(eef):
     S, kind = reach(eef), "eef" if eef else "joint"
     assert [R.at_start(S, kind, 32, r) for r in (0, 8, 19, 28, 35)] == ["aside"] * 3 + [None] * 2
     assert R.at_start(S, kind, None, 8) == "still" == R.at_start(S * .1, kind, 32, 8) and R.at_start(S, kind, 10, 8) == "still"      # it never shuts; what it takes is here
+    assert [R.at_start(S, kind, 32, r, full=10) for r in (0, 8, 19)] == ["still", "still", "aside"]                                    # until row 10 it has a thing in its jaws
     down = np.zeros_like(S)
     down[:, 2] = S[:, 0]
     assert R.at_start(down, kind, 32, 8) == "far"                                                                                    # straight below or ahead
@@ -94,6 +137,23 @@ def test_reached_early():
     assert not R.reached_early("The gripper is above the cup.", {"": "far"}, False) and R.reached_early("Reached the cup.", {"": "far"}, False)
     assert not says("Reached the cup.", left="aside", right=None) and says("Reached the cup.", left="aside", right="still")           # molmoact 2058: the other arm did
     assert says("The {left gripper} is above the cup.", left="aside", right=None) and not says("The {right gripper} is above the cup.", left="aside", right=None)
+
+
+def test_true_sentences_at_the_start():
+    says = lambda x, shut=(), **arms: R.reached_early(x, arms or {"": "aside"}, False, shut) is not None
+    for x in ("Nothing is between the open fingers.", "No object has been reached.", "No block is between the fingers.", "The gripper is open, without anything between the fingers."):
+        assert not says(x), x
+    assert says("The open gripper is above the basket, no contact.")                                         # droid 25925: "no" says nothing of where it is
+    pen = "pen: held between the fingers"
+    assert says(pen) and not says(pen, [""]) and says("Reached the pen.", [""])                            # jaws shut from the start may have it
+    assert not says("The pen is between the left fingers.", ["left"], left="aside", right="aside") and says("The pen is between the right fingers.", ["left"], left="aside", right="aside")
+
+
+def test_full_and_shut_jaws_at_the_start():
+    pan, told = [0] * 24, [0.0] * 10 + [1.0] * 14
+    for o, last, full, shut in ((.4, .4, 10, 10), (.03, .4, 0, 0), (.03, 1.0, 0, 10), (1.0, .4, 0, 0)):            # .03 before a grasp: surely empty
+        j, _ = jaws([o] * 10 + [1.0] * 10 + [last] * 4, (told if o < 1 else [1.0] * 24)[:20] + [float(last == 1)] * 4, pan)
+        assert (R.full_until(j), R.shut_until(j)) == (full, shut), o
 
 
 def test_early_reach_drops_one_step():
@@ -132,7 +192,7 @@ def test_request_says_it(tmp_path):
     assert {f for f, r in got.items() if r["at_start"] == "arm"} == {f for f in got if f <= 8}
     text = words(V.build_messages(c, run.by_chain[c], run.frames, run.system, run.wrist))
     assert text.count("- arm: still at its starting pose") == len([f for f in got if f <= 8]) and f"Plan: at most {V.plan_most(run.by_chain[c])} steps" in text
-    assert {f for f, r in got.items() if r["back"]} == {f for f in got if f >= 24} != set()
+    assert {f for f, r in got.items() if r["back"]} == {f for f in got if f >= 26} != set()                       # shut again at 24, home at 26
     plain = V.SourceRun(tmp_path, "so100_x", "p", None, ask="plain")
     assert "starting pose" not in words(V.build_messages(c, plain.by_chain[c], plain.frames, plain.system, plain.wrist))
 
@@ -176,7 +236,11 @@ def test_freed_on_the_way_back():
     f = lambda *x: rr.freed([dict(step_id=k, gripper=g, is_task=True, jaws=j, back=b) for k, (g, j, b) in enumerate(x)], V.arm_grippers)
     hold, part, shut = (HELD, "held", False), (V.PARTLY, None, False), ("closed", "empty", False)
     assert f(("open", "open", False), hold, part, shut, shut) == [3, 4] and f(("open", "open", False), hold, shut, shut) == [2, 3]
-    assert f(("open", "open", False), hold, ("open", "open", False), ("closed", "shut", True), ("closed", "shut", True)) == [2, 3, 4]
+    assert f(("open", "open", False), hold, ("open", "open", False), ("closed", "shut", True), ("closed", "shut", True)) == [3, 4]
+    assert f(("open", "open", False), hold, ("open", "open", False), ("open", "open", False), ("closed", "shut", False), ("closed", "shut", True)) == [5]          # it may carry a pen home: not before it is there
+    tool = dict(is_task=True, back=False)                                                                                              # shut on a thin tool from the start
+    krs = [dict(tool, step_id=0, gripper=HELD, jaws=None, unheld="start"), dict(tool, step_id=1, gripper=HELD, jaws=None, unheld="start"), dict(tool, step_id=2, gripper="open", jaws="open")]
+    assert rr.freed(krs, V.arm_grippers) == [0, 1, 2]
     assert f(("open", "open", False), hold, ("open", "open", False), ("closed", "shut", False), ("closed", "shut", False)) == []       # it may have something thin
     assert f(("open", "open", False), hold, hold) == []
 
@@ -192,6 +256,8 @@ def test_way_back():
     told = [1.0] * 6 + [0.0] * 6 + [1.0] * 4 + [.08] * 8
     home, there = [0] * 3 + [60] * 13 + [0] * 8, [0] * 3 + [60] * 21
     assert Q.way_back(*jaws(o, told, home)) == 16
+    slow = [0] * 3 + [60] * 16 + [0] * 5
+    assert Q.way_back(*jaws(o, told, slow)) == 19                                    # shut at 16, on a pen perhaps, and home at 19
     assert Q.way_back(*jaws(o, told, there)) is None                                # it did not go back
     assert Q.way_back(*jaws(o, told[:16] + [0.0] * 8, home)) is None                # stopped wider than told: on something thin
     assert Q.way_back(*jaws(o[:12], told[:12], home[:12])) is None                  # no release
@@ -225,8 +291,8 @@ def test_molmoact_gives_no_reasoning(tmp_path):
 
 
 def test_replies_of_the_rule_before(tmp_path, monkeypatch):
-    """sensors9 was asked by sensors-10: it is built as it is, with no end step put back a second time; and never gone on with."""
-    assert Q.RULE == "sensors-13" and Q.BUILDS == ("sensors-12", "sensors-10", "sensors-6") and Q.MENDS == ("sensors-6",)
+    """Nothing is labelled under the name of a run of another rule, also where it has no file yet. sensors9 was asked by sensors-10: it is built as it is, with no end step put back a second time; and never gone on with."""
+    assert Q.RULE == "sensors-14" and Q.BUILDS == ("sensors-12", "sensors-10", "sensors-6") and Q.MENDS == ("sensors-6",)
     make_store(tmp_path)
     V.cmd_chains(args(tmp_path))
     mended = []
@@ -242,3 +308,7 @@ def test_replies_of_the_rule_before(tmp_path, monkeypatch):
         with pytest.raises(SystemExit, match="new run name"):
             V.SourceRun(tmp_path, "droid", rule, None)
     assert mended == ["sensors-6"]
+    for run in ("sensors9", "sensors6"):
+        with pytest.raises(SystemExit, match=f"the run {run} goes by the rule"):
+            V.SourceRun(tmp_path, "droid", run, None)
+        assert not (V.out_root(tmp_path) / "droid" / f"label-{run}").exists()
