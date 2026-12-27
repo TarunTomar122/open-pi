@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T04:15:00Z",
+  "updated": "2026-12-27T05:20:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
@@ -881,7 +881,7 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "status_note": "Bridge done and public. Our second audit shows the improved request halves the wrong steps on DROID and Fractal (10 to 13%), so we relabel both with it. Cloth folding on YAM stays too hard to label well (half the steps wrong even with a cloth-state field), so YAM reasoning leaves it out; SO-100 needs one more fix",
+            "status_note": "Bridge done and public. Fractal passes our audit and keeps labelling. DROID and YAM reasoning stay out of v2 for now (too many wrong steps); SO-100 is close and gets an independent read",
             "name": "Reasoning dataset"
           },
           {
@@ -1199,7 +1199,7 @@
       {
         "name": "Multi-robot reasoning chains",
         "status": "now",
-        "note": "Bridge and the first 11,661 multi-robot chains are public. We read samples against the video every 6 hours, and only sources under 20% wrong steps go in. On 27 December Fractal passed (11%), while DROID (31%), two SO-100 sets and both YAM sets did not. MolmoAct's YAM reasoning is now left out. The common errors are an object called released while the gripper still holds it, full boxes called empty, and a plan ticked ahead of the video, so we are adding checks for these and testing again before DROID, SO-100 and YAM can go in",
+        "note": "Bridge and the first 11,661 multi-robot chains are public. We read samples against the video every 6 hours, and only sources under 20% wrong steps go in. Fractal passed (11%) and keeps labelling. DROID stayed at 25% even with new checks and YAM at 37%, so their reasoning stays out of v2 for now; their actions and video stay in. One fresh DROID test on the final checks decides it for good. SO-100 sets now score 8 to 17% in our own read and get an independent read next",
         "progress": 0.35
       },
       {
