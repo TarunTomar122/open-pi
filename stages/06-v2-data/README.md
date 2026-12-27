@@ -12,6 +12,7 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `droid` | Franka (`franka`) | `lerobot/droid_1.0.1`, one camera | CC BY 4.0 | 167.5 GB | about 145 GB |
 | `so100_v1`, `_v2`, `_v3` | SO-100 / SO-101 (`so100`, `so101`) | `HuggingFaceVLA/community_dataset_v1`, `_v2`, `_v3`, the sets of `so100_manifest.csv` marked `keep` | apache-2.0 per set | 58.5, 60.6, 226.5 GB | about 11, 13, 35 GB |
 | `yam_abc` | two YAM arms (`yam`) | `lerobot/abc_130k_v3_train`, top camera, up to 5 h of each task: 899 h, 530 h of them with subtask labels | Apache-2.0 | about 1,470 GB and the wrist videos (on Modal) | 269 GB, wrist 320 GB |
+| `yam_abc_mistake` | two YAM arms (`yam`) | the "mistake" segments of `yam_abc` beside as many clean rows of the same task; no store of its own, value only, in no mix yet | as `yam_abc` | nothing | nothing |
 | `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist 20.3 GB |
 | `fineart` | two ALOHA arms (`aloha`) | `lerobot/FineART`, camera from above, at most 4 h of each task | CC BY 4.0 | about 470 GB (on Modal) | 180.0 GB, wrist 189.6 GB |
 | `agibot` | two AgiBot G1 arms (`agibot`) | `OpenWAM/AgiBotWorld-Beta`, head camera, about 350 h over 192 tasks | CC BY-NC-SA 4.0: non-commercial, private, never redistributed | about 3.9 TB, read as a stream (on Modal) | 127.9 GB, wrist 147.2 GB |
@@ -78,10 +79,11 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `human_video.py`, `human_segments.py`, `human_modal.py` | human video (below): which clips are packed, their instructions and the packing workers (the second: clips cut out of long recordings, EPIC-KITCHENS-100 and HoloAssist); the third runs them on Modal CPU containers |
 | `paraphrase/` | `google_paraphrases.json`: other wordings of Fractal's and BC-Z's instructions, shown in 30% of their training draws |
 | `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
+| `yam_mistakes.py` | which rows of `yam_abc` the value-only view `yam_abc_mistake` draws |
 | `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
 | `hours.py` | the hours of every source by group of the mix, packed and as the loader serves them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
-| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `test_bimanual.py`, `test_episode_faults.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; the eighth: FineART and AgiBot; all but the first on synthetic data), and the check against the model side's own code |
+| `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `test_bimanual.py`, `test_episode_faults.py`, `test_yam_mistakes.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; the eighth: FineART and AgiBot; the tenth: `yam_abc_mistake`; all but the first on synthetic data), and the check against the model side's own code |
 
 ## On the box
 
@@ -119,6 +121,16 @@ wrist/shard-XXXX.tar        the wrist camera's JPEG bytes, the same size as the 
 `yam_abc` and `yam_molmoact` have 14 numbers of state and action: the left arm in slots 0-6, the right in 7-13, each six joints and its gripper (slots 6 and 13). Joints are stored in degrees and grippers in 0 ... 100, so the joint thresholds of the filters and of `OPI_V2_IDLE` fit them as they fit SO-100. The loader always serves the arm targets relative to the state of the chunk's first row (`convert.RELATIVE`, with the `relative` part of `stats.json`) and the grippers absolute; every rule that looks at motion or at the gripper looks at both arms. In `yam_abc`, `skip_rows` of `episodes.parquet` marks the annotators' "mistake" segments: no drawn chunk touches one, but the rows stay as past frames and in the episode's length.
 
 `yam_abc` takes up to 5 hours of every task: episodes with subtask labels first, then episodes without, which `episodes.parquet` marks with `has_subtasks` = false. **Nobody marked the mistakes in the unlabelled episodes, so those mistakes stay in the training data.** In the labelled ones they are about 7% of the time. `OPI_V2_UNLABELLED=0` leaves the unlabelled episodes out and a number between 0 and 1 draws that share of their rows; it is off by default (1), so every episode is used.
+
+`yam_abc_mistake` gives those mistakes to the value expert, and to nothing else (`v2_frames.MistakeView`, `yam_mistakes.py`). It reads the packed `yam_abc` store: nothing to fetch or pack, and `yam_abc`'s own draws stay as they are.
+
+- **Episodes.** Only those with `has_subtasks` = true, and none with a "trim" label (29, where people reach in; 19 of them hold a mistake too).
+- **Tasks.** Only those with at least 5 episodes with a mistake and 5 without: 124 of 176. `OPI_V2_MISTAKE_MIN_EPS` sets another number for a small store.
+- **Balance.** Over all rows, the task alone tells a mistake with an AUROC of 0.73. So each mistake is matched with a clean stretch of the same task and length, 97% of the time from the same episode, and every task is half mistakes, in its rows and in its draws. A mistake that finds no match is left out.
+- **Value.** A mistake counts as a failure and a clean row as a win, in a balance domain of their own (`yam_abc_mistake_paired`). A TD partner lies in the same segment, so no pair goes from a mistake to a clean row.
+- **Size.** 25.6 hours of mistakes in the training split, before the near-still rows leave, and as many clean ones.
+
+It is in no mix yet. To try it, name it in `OPI_V2_MIX`; to put it in for good, give it a share in the value pool of `v2_frames.MIX_GROUPS`. `OPI_V2_FAILURES=off` takes it out with the others.
 
 The spike rule of `filter_v2.py` differs on two arms: a jump of the command counts only when the measured arm does not follow it. With the one-arm rule, 30% of the first `yam_abc` episodes and 16% of `yam_molmoact`'s would leave for one fast motion, and the arm really made 95% and 99% of those motions. Now 0.8% of the full `yam_abc` leaves for it (264 of 33,133 episodes). The rule is off on every store that trains the value expert alone (`sources.value_only`: `soar` and the paired sets), one arm or two, since real failures hold collisions and jerks.
 
@@ -234,6 +246,7 @@ Fixes that change what the stores serve without packing them again (`load_option
 | `OPI_V2_STATE_DROPOUT=p` | in training draws the state is zeroed and its mask cleared with probability p (or `so100_v1=0.2,...` per source) |
 | `OPI_V2_IDLE=1` | every robot source, wins and failures alike: samples whose chunk is near still and whose gripper does not change are not drawn |
 | `OPI_V2_UNLABELLED=<0 to 1>` | the share of the rows drawn from episodes marked `has_subtasks` = false (`yam_abc`); 0 leaves them out, default 1 |
+| `OPI_V2_MISTAKE_MIN_EPS=n` | `yam_abc_mistake` takes only tasks with at least n labelled episodes with a mistake and n without (default 5; 1 with `train.py --smoke`) |
 | `OPI_V2_AGIBOT_STATIC_WEIGHT=x` | how often a row of an AgiBot episode in which one arm is not used is drawn, against a row of an episode that uses both arms (default 1: alike; 0.05 to 1). **Unset for the launch**, see below. Under 0.5 the loader prints a warning |
 | `OPI_V2_TASK_TEMP=t`, `OPI_V2_TASK_MAX_RATIO=r` | a task's share of its source's draws goes with its rows to the power t (default 1: every row alike; 0: every task alike), no row drawn more than r times (default 3) as often as the source's average. A task is the top-level instruction. One number is for `yam_abc`, `fineart`, `fractal` and `bc_z`; `fractal=0.7,bc_z=0.5` names the sources; a source whose failures are a store of their own (`droid`) is refused |
 | `OPI_V2_ROW_PASSES=n` | with either of these: neither raises an episode's rows above n expected plain draws each over the launch run (default 10; 0: no limit) |

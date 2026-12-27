@@ -413,6 +413,9 @@ class AdvantageBuffer:
 # ArmnetBench's wins and failures are two sources (demonstrations and value only) of one booth: they share one.
 PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paired", "robocolosseum_yam_paired",
                   "armnetbench_paired")
+# Paired domains of sources that are not in the launch mix (sources.Source.view_of): balanced and measured in the same way, and left out of the mean
+# over PAIRED_DOMAINS, so that number stays comparable.
+VIEW_DOMAINS = ("yam_abc_mistake_paired",)
 
 
 REAL_ALONE = 0.24                # OutcomeBalance: the share of the value weight for "real" when it has no failures
@@ -437,7 +440,7 @@ class OutcomeBalance:
     expected value weight instead: 25% of the weight on the launch mix's draws, what real wins held with droid_fail."""
 
     def __init__(self, real=0.0, sim=0.0, decay=0.99, real_alone=REAL_ALONE):
-        self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS})
+        self.target = dict(real=float(real), sim=float(sim), **{d: 0.5 if real > 0 else 0.0 for d in PAIRED_DOMAINS + VIEW_DOMAINS})
         self.decay, self.real_alone = decay, float(real_alone)
         self.counts = {d: [0.0, 0.0] for d in self.target}      # [failures, all]
 
@@ -2843,7 +2846,7 @@ def anti_cheat_diagnostics(v, frame, ep_len, success, fps, domain, key, episode,
     t = frame / np.maximum(fps, 1e-9)
     frac = frame / np.maximum(ep_len - 1, 1)
     mid = (frac >= 0.4) & (frac <= 0.6)
-    for d in ("real", "sim") + PAIRED_DOMAINS:
+    for d in ("real", "sim") + PAIRED_DOMAINS + VIEW_DOMAINS:
         m = domain == d
         if not m.any():
             continue
@@ -2893,7 +2896,7 @@ def value_lines(numbers: dict) -> list[str]:
     x, f = {k.removeprefix("value_"): v for k, v in numbers.items() if k.startswith("value_")}, lambda v: f"{v:.3f}"
     span = lambda k: f"{f(x[k])} ({f(x[k + '_lo'])} to {f(x[k + '_hi'])})" if k + "_lo" in x else f"{f(x[k])} (too few episodes for a range)"
     out = []
-    for d in ("real", "sim") + PAIRED_DOMAINS:
+    for d in ("real", "sim") + PAIRED_DOMAINS + VIEW_DOMAINS:
         if f"{d}_n" not in x:
             continue
         if f"{d}_auroc" not in x:

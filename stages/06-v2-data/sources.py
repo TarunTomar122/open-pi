@@ -10,7 +10,7 @@ from __future__ import annotations
 import csv
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -88,7 +88,7 @@ def tag_of(source: str, robot: str = "", split: bool = False) -> str:
 @dataclass(frozen=True)
 class Source:
     name: str               # folder name under raw/v2/ and datasets/v2/
-    kind: str               # bridge | lerobot_v2 | lerobot_v3 | community | soar_rlds | tier1_v2 | tier1_v3 | roboarena
+    kind: str               # bridge | lerobot_v2 | lerobot_v3 | community | soar_rlds | tier1_v2 | tier1_v3 | roboarena | view (view_of)
     repo: str
     revision: str
     licence: str            # as we read it (docs/pilots, licence pilot and the v2 data note)
@@ -129,6 +129,9 @@ class Source:
     # Metres per unit of the commanded positions of a delta_eef source (action slots 0-2). Taco Play commands steps of
     # -1 ... 1 of 2 cm (and 0.05 rad); only what compares the actions with a distance needs it (still_chunks).
     action_metres: float = 1.0
+    # A source without a store of its own (kind "view"): it draws other rows of this source's packed store. build_mix makes it when the
+    # mix gives it a share.
+    view_of: str = ""
 
     @property
     def key_family(self) -> str:
@@ -393,6 +396,13 @@ SOURCES["yam_molmoact"] = Source(
     attribution=MOLMOACT2_YAM_ATTRIBUTION)
 TAGS["yam_abc"] = TAGS["yam_molmoact"] = "yam"
 SPLIT_TAGS["yam_abc"], SPLIT_TAGS["yam_molmoact"] = "yam_abc", "yam_molmoact"
+# The "mistake" segments that yam_abc never draws, each beside as many clean rows of the same task (yam_mistakes.py): value expert only, a
+# balance domain of its own at 50/50, ranked within itself. A view: it reads yam_abc's packed store and has nothing to fetch or pack. It is in no
+# mix yet: name it in $OPI_V2_MIX, or give it a share in v2_frames.MIX_GROUPS.
+SOURCES["yam_abc_mistake"] = replace(
+    SOURCES["yam_abc"], name="yam_abc_mistake", kind="view", role="value", raw_from="yam_abc", stats_from="yam_abc",
+    domain="yam_abc_mistake_paired", view_of="yam_abc")
+TAGS["yam_abc_mistake"], SPLIT_TAGS["yam_abc_mistake"] = TAGS["yam_abc"], SPLIT_TAGS["yam_abc"]
 
 
 # Two more two-arm robots (bimanual_modal.py packs both, bimanual.py holds the rules), the YAM layout: the left arm in
@@ -425,7 +435,7 @@ def value_only(name: str, info: dict) -> bool:
     """Whether a store's samples train the value expert and nothing else (info: its meta/info.json). Narrower than
     role "value": with train.py --fail-policy low_q (not run v2's default) droid_fail's and armnetbench_fail's
     failures also train the policy, at a low quality level."""
-    return bool(info.get("value_only", False)) or SOURCES[name].kind == "paired"
+    return bool(info.get("value_only", False)) or SOURCES[name].kind in ("paired", "view")
 
 
 def source_step(src: Source, fps: float | None = None) -> int:

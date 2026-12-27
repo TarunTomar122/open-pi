@@ -1138,7 +1138,7 @@ def test_paired_domains_balance():
     names are the ones the data sources write."""
     sys.path.insert(0, str(HERE.parent / "06-v2-data"))
     from sources import SOURCES
-    assert {s.domain for s in SOURCES.values()} == {"real", "sim", *W.PAIRED_DOMAINS}
+    assert {s.domain for s in SOURCES.values()} == {"real", "sim", *W.PAIRED_DOMAINS, *W.VIEW_DOMAINS}
     wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)       # of the draws
     p = dict(demo=78, droid_fail=4, soar=3.5, roboarena_paired=1.5, robocolosseum_franka=1, robocolosseum_yam=1, armnetbench=0.5, armnetbench_fail=1)
     n = sum(p.values())
@@ -3207,7 +3207,7 @@ def test_paired_outcomes():
     import v2_frames as F
     from sources import SOURCES
     tmp = Path(tempfile.mkdtemp(prefix="opi-outcomes-"))
-    paired = [n for n, s_ in SOURCES.items() if s_.domain.endswith("_paired") and not s_.disabled]
+    paired = [n for n, s_ in SOURCES.items() if s_.domain.endswith("_paired") and not s_.disabled and not s_.view_of]        # a view has no store
     assert {SOURCES[n].domain for n in paired} == set(W.PAIRED_DOMAINS), paired
     # a store's 12 episodes of a split: wins and failures of "both", pairs of one text; then "won" and "lost", one pair of two texts
     texts = ["Both a."] * 4 + ["both B"] * 4 + ["Won.", "lost"] * 2

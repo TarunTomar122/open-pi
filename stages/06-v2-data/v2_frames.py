@@ -101,6 +101,7 @@ without a repack.
 from __future__ import annotations
 
 import contextlib
+import copy
 import csv
 import functools
 import hashlib
@@ -112,6 +113,7 @@ import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pyarrow as pa
@@ -164,6 +166,8 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # WidowX 9.62 -> 6.46 (its 1.27M rows would have come round 15 times), Bimanual 19.23 -> 22.39.
 # taco_play is out since 26 December: the main picture runs about a row late and not by the same amount everywhere, half of its clips
 # repeat rows of another clip, and "switch on" and "switch off" name the same motion. Its 0.33% went to the rest of Franka.
+# yam_abc_mistake (yam_abc's "mistake" segments against clean rows of the same task: MistakeView) is not in the mix yet. To put it in: a
+# share here, in the value pool. Until then it is made only when $OPI_V2_MIX or $OPI_V2_SOURCES names it.
 # armnetbench and armnetbench_fail are one balance domain: scale them together (test_v2.test_armnetbench_balance).
 HUMAN, VALUE_POOL = "Human video", "Value pool"
 MIX_GROUPS = {
@@ -1932,7 +1936,6 @@ class V2Frames:
 
 def bridge_still(f, scale: float = 1.0) -> np.ndarray:
     """V2Frames.still_chunks for v1's BridgeFrames: bool per row."""
-    from types import SimpleNamespace
     return V2Frames.still_chunks(SimpleNamespace(
         ep=f.ep, row_start=f.row_start, row_len=f.row_len, state=f.state[:, [0, 1, 2, 3, 4, 5, 7]], action=f.action,
         info={"action": "delta_eef"}, norm_of={}, horizon=f.chunk_len, chunk_len=f.chunk_len, dim_mask=np.ones(7, bool)), scale)
@@ -1992,7 +1995,8 @@ class TurnDraws:
 
     def __init__(self, mix, boost: float, deg: float, seed: int):
         self.mix, self.seed = mix, int(seed)
-        self.turning = [np.flatnonzero(large_turns(s.f, frame_rows_of(s, np.arange(len(s))), deg)) for s in mix.sets]
+        self.turning = [np.zeros(0, np.int64) if getattr(s, "even", False) else        # MistakeView: its tasks would lose their balance
+                        np.flatnonzero(large_turns(s.f, frame_rows_of(s, np.arange(len(s))), deg)) for s in mix.sets]
         w = [mix.row_weights.get(n) for n in mix.names]              # draw weights: the turning samples keep theirs
         self.cum = [None if v is None else np.cumsum(v[t], dtype=np.float64) for v, t in zip(w, self.turning)]
         x = np.array([len(t) / max(len(s), 1) if v is None else v[t].sum(dtype=np.float64) / v.sum(dtype=np.float64)
@@ -2285,6 +2289,107 @@ class V2Source:
         return s
 
 
+class MistakeView(V2Source):
+    """The source yam_abc_mistake: the "mistake" segments of yam_abc as failures, matched task by task with as many clean rows as wins
+    (yam_mistakes.py). It is made from yam_abc's V2Source and shares its tables, pictures and settings; that source, its samples
+    and its draws stay as they are. Value expert only: no action, FAST, video or reasoning loss (sources.value_only).
+
+    One episode holds both outcomes, and everything about value goes by episode. So the view numbers its episodes anew: 2 e are the clean rows of
+    yam_abc's episode e and 2 e + 1 its mistakes, with one `pair` number. That keeps a mistake and a clean row from ever being a TD pair (v2.collate
+    links samples of one episode). frame, ep_len and t_ref are those of the whole episode, so a mistake's return is the true time to go
+    less the penalty of a failure, as for every other failure (v2.keyed_return); within a segment the target comes from the TD
+    partner. A sample whose chain ends there has none (partner -1) and trains on its return itself."""
+    even = True                                       # its outcomes are even within each task: --turn-boost leaves it alone (TurnDraws)
+
+    def __init__(self, base: V2Source, name: str = "yam_abc_mistake", least: int = 5):
+        import yam_mistakes as M
+        b, src, step = base.f, SOURCES[name], VALUE_N
+        if b.source != src.view_of:
+            raise ValueError(f"{name} is a view of {src.view_of}, not of {b.source}")
+        if any(td_frames(v) != step for v in b.fps.values()):
+            raise ValueError(f"{b.source}: rows that are not {step} to a TD step")
+        marked = M.marks(pq.read_table(b.dir / "meta" / "episodes.parquet"))
+        tasks = M.both_kinds(marked, least)
+        here = {e: marked[e] for e in b.ep_start if e in marked and marked[e]["task"] in tasks}
+        bad, good, bad_ep, good_ep, segment = [], [], [], [], 0
+        usable = np.ones(len(b), bool) if base.rows is None else np.zeros(len(b), bool)
+        if base.rows is not None:
+            usable[base.rows] = True                  # what yam_abc draws: no chunk that touches a mistake, no near-still one
+        still = self._still(b, [e for e, m in here.items() if m["mistakes"]])
+        for e, m in here.items():
+            s = b.ep_start[e]
+            row = b.stored_row[s: s + b.ep_len[e]]
+            # a mistake row's own chunk may run on into the retry; it may not touch rows that episode_fixes.py marks
+            off = still.get(e, np.zeros(len(row), bool)).copy()
+            wrong = np.zeros(len(row), bool)
+            for x, y in m["avoid"]:
+                off |= (row > x - b.horizon) & (row < y)
+            for x, y in m["mistakes"]:
+                inside = (row >= x) & (row < y)
+                wrong |= inside
+                segment += 1
+                c = M.chains(s + np.flatnonzero(inside & ~off), np.full(int((inside & ~off).sum()), segment), step)
+                bad.append(c)
+                bad_ep += [e] * len(c)
+            ok = s + np.flatnonzero(usable[s: s + len(row)] & ~wrong)
+            c = M.chains(ok, np.zeros(len(ok)), step)
+            good.append(c)
+            good_ep += [e] * len(c)
+        join = lambda x: np.concatenate(x) if x else np.zeros((0, 2), np.int64)
+        task = {e: m["task"] for e, m in here.items()}
+        got, info = M.match(join(bad), bad_ep, join(good), good_ep, task, step)
+        if not len(got):
+            raise EmptySplit(f"{b.dir}: no task with labelled mistakes and clean episodes to set against them (at least {least} of each)")
+        rows, wrong, self_on = M.samples(got, step)
+        self.__dict__.update(base.__dict__)
+        self.f, self.rows, self.goes_on, self.pos_of = self._frames(b, src, rows, wrong), rows, self_on, None
+        self.matched = dict(info, tasks=len({task[e] for e in np.unique(b.ep[rows]).tolist()}), least=least,
+                         episodes=len(np.unique(b.ep[rows[wrong]])))
+        i = self.matched
+        print(f"{name}: {i['rows']:,} mistake rows of {i['episodes']:,} episodes and as many clean ones, in {i['tasks']} tasks with at least {least} "
+              f"labelled episodes of each kind; {100 * i['same_episode'] / i['rows']:.1f}% matched within the episode, the others within the task; "
+              f"{i['lost']:,} mistake rows left out for want of a clean stretch as long", flush=True)
+
+    @staticmethod
+    def _still(b, episodes) -> dict:
+        """{episode: bool per row, near still}, by the rule every source's wins and failures follow (OPI_V2_IDLE)."""
+        if b.opts.idle <= 0 or not episodes:
+            return {}
+        n = np.array([b.ep_len[e] for e in episodes], np.int64)
+        first = np.r_[0, np.cumsum(n)[:-1]]
+        at = np.repeat(np.array([b.ep_start[e] for e in episodes], np.int64) - first, n) + np.arange(int(n.sum()))
+        still = V2Frames.still_chunks(SimpleNamespace(
+            source=b.source, ep=b.ep[at], row_start=np.repeat(first, n), row_len=b.row_len[at], state=b.state[at], action=b.action[at], info=b.info,
+            norm_of=b.norm_of, horizon=b.horizon, chunk_len=b.chunk_len, dim_mask=b.dim_mask), b.opts.idle)
+        return dict(zip(episodes, np.split(still, first[1:])))
+
+    @staticmethod
+    def _frames(b, src, rows, wrong) -> V2Frames:
+        """yam_abc's frames with the view's episode numbers and roles. The big tables are the same arrays."""
+        f = copy.copy(b)
+        ep = b.ep.astype(np.int32) * 2
+        ep[rows[wrong]] += 1
+        f.ep, f.sample_rows = ep, rows
+        used = np.unique(ep[rows]).tolist()
+        for name in ("instructions", "stats_key", "tag", "fps", "past_rows", "future_rows", "task", "t_ref", "norm_of", "ep_start", "ep_len"):
+            was = getattr(b, name)
+            setattr(f, name, {e: was[e // 2] for e in used if e // 2 in was})
+        f.success, f.pair = {e: e % 2 == 0 for e in used}, {e: e // 2 for e in used}
+        f.unrated, f.match_group, f.prev, f._several = set(), {}, {}, None
+        f.source, f.family, f.role, f.domain, f.value_only, f.no_video = src.name, src.key_family, src.role, src.domain, True, True
+        f.quality_problems = list(b.quality_problems)
+        if b.stitched_dead is not None:
+            f.stitched_eps, f.stitched_dead = np.repeat(b.stitched_eps * 2, 2) + np.tile([0, 1], len(b.stitched_eps)), np.repeat(b.stitched_dead, 2, 0)
+        return f
+
+    def partner(self, k: int) -> int:
+        """The sample one TD step on in the same chain, or -1."""
+        return int(np.searchsorted(self.rows, int(self.rows[k]) + VALUE_N)) if self.goes_on[k] else -1
+
+    def leave_out(self, episodes):
+        raise NotImplementedError("the outcomes of this view are matched: it cannot lose episodes afterwards")
+
+
 def _share(weights: dict[str, float], names) -> dict[str, float]:
     w = {n: float(weights.get(n, 0.0)) for n in names}
     tot = sum(w.values())
@@ -2508,7 +2613,7 @@ class V2Mix:
 
     def turn_report(self, deg: float = 45.0, boost: float = 1.0) -> str:
         """The start-up line: each source's share of large wrist turns, and what --turn-boost makes of it."""
-        got = {n: s for n, s in self.turn_shares(deg).items() if group_of(n) != HUMAN}
+        got = {n: s for n, s in self.turn_shares(deg).items() if group_of(n) != HUMAN and not getattr(self.sources[n], "even", False)}
         w = {n: self.share[n] for n in got}
         after = lambda s: boost * s / (1 + (boost - 1) * s)
         mean = lambda f: 100 * sum(w[n] * f(s) for n, s in got.items()) / max(sum(w.values()), 1e-9)
@@ -3349,10 +3454,14 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                       "texts it trains on): run reason_motion_bridge.py on it", flush=True)
         elif use_reason:
             print(f"v2 reasoning ({split}): WARNING no labels for bridge (--reasoning-parquet)", flush=True)
+    table = parse_mix(os.environ.get("OPI_V2_MIX")) or without_failures(weights or DEFAULT_MIX)
+    # sources without a store (sources.Source.view_of): only those the mix or $OPI_V2_SOURCES asks for, whose store is then read as well
+    views = [n for n, s in SOURCES.items() if s.view_of and (n in only if only is not None else table.get(n, 0) > 0)]
+    seen_by = {SOURCES[n].view_of for n in views}
     rdir = reason_dir(args)
     known = args is not None or "OPI_V2_REASON_DIR" in os.environ      # else rdir is not this root's
     for name, src in SOURCES.items():
-        if src.kind == "bridge" or (only is not None and name not in only):
+        if src.kind == "bridge" or src.view_of or (only is not None and name not in only and name not in seen_by):
             continue
         if src.disabled:
             if (root / name).exists():
@@ -3388,7 +3497,17 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                     label_files[f"{name} {drops.name}"] = _reason_ends().file_hash(drops)
             elif use_reason and name in REASON_MIX:
                 print(f"v2 reasoning ({split}): WARNING no labels for {name} at {lab}", flush=True)
-    table = parse_mix(os.environ.get("OPI_V2_MIX")) or without_failures(weights or DEFAULT_MIX)
+    for name in views:
+        base = sources.get(SOURCES[name].view_of)
+        if base is not None:
+            from yam_mistakes import min_episodes
+            try:
+                sources[name] = MistakeView(base, name, min_episodes(bool(getattr(args, "smoke", False))))
+            except EmptySplit as e:
+                print(f"v2 robot mix ({split}): WARNING {name} is left out: {e}", flush=True)
+    for name in seen_by if only is not None else ():
+        if name not in only:                          # read for its view alone
+            sources.pop(name, None)
     # before the reasoning views, which number their base's samples
     settle_outcomes(sources, split, {n.removesuffix(REASON_SUFFIX) for n, v in table.items() if v > 0})
     for name, rows in ((n, r) for n, r in labels.items() if n in sources):
@@ -3408,7 +3527,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         if v > 0 and n not in sources and (only is None or s in only) and (bridge or s != "bridge"):
             absent[n] = ("no loader for it in this checkout" if s not in SOURCES else
                          f"disabled: {SOURCES[s].disabled}" if SOURCES[s].disabled else
-                         "no store" if not (root / s / "meta" / "stats.json").exists() else
+                         "no store" if not (root / (SOURCES[s].view_of or s) / "meta" / "stats.json").exists() else
                          "no labels" if s != n else
                          "human video needs --video-all 1 and --pad-mask 1" if group_of(s) == HUMAN and not video_on else
                          f"no {split} samples")
