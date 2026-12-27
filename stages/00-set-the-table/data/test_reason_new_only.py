@@ -22,6 +22,7 @@ from test_reason_v2 import make_store
 def droid(tmp_path, monkeypatch):
     """The old tables: first-round labels of episode 0 (whose instruction does not fit) and 9, and old-request replies in label-off."""
     monkeypatch.setattr(E, "NO_REASONING", {})                                # DROID as before 27 December, for a source that takes new requests alone
+    monkeypatch.setitem(E.ASKS, "droid", ("sensors-16", "sensors-15", "sensors-10", "sensors-6"))
     monkeypatch.setitem(M.TARGET_ROWS, "droid", dict(rows=600_000, min_s=4.0, max_s=40.0, by="random"))
     make_store(tmp_path)
     more = M.more_root(tmp_path)
@@ -213,11 +214,11 @@ def test_restored_in_part_is_left_out():
 
 def test_which_runs_count_for_which_source(tmp_path, monkeypatch):
     """The same list for publish (by run) and for the loader and the export (by the table's mark)."""
-    want = dict(fractal=(), so100_v1=("sensors15",), so100_v2=("sensors16",), so100_x=("sensors16",), droid=M.NEW_RUNS)
+    want = dict(fractal=(), so100_v1=("sensors15",), so100_v2=("sensors16",), so100_x=("sensors16",), droid=(), so100_v3=(), yam_abc=(), yam_molmoact=())
     monkeypatch.setattr(E, "NO_REASONING", {})
     assert set(E.ASKS) == set(E.NEW_ONLY) and {s: M.runs_of(s) for s in want} == want
     p = tmp_path / "reasoning.parquet"
-    for s in ("fractal", "so100_v1", "so100_v2"):
+    for s in ("fractal", "so100_v1", "so100_v2", "droid", "so100_v3", "yam_abc", "yam_molmoact"):
         for asked in ("sensors-16", "sensors-15", "sensors-10", "sensors-6", "sensors-15,sensors-16", "sensors-16,sensors-6", "sensors-17", ""):
             pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: asked.encode()}), p)
             ok = bool(asked) and set(asked.split(",")) <= {Q.ASKED_BY.get(r, Q.RULE) for r in want[s]}
@@ -480,3 +481,59 @@ def test_export_of_named_sources_alone(droid, monkeypatch, capsys):
     assert there() == ["hydra"] and json.loads(clean.with_name(M.SKIPPED).read_text()) == ["droid", "fmb", "fractal"]
     M.cmd_export(SimpleNamespace(root=root, sources=""))
     assert there() == ["fmb", "fractal", "hydra"] and not len(pq.read_table(clean / "derived/reason-v2/fractal/label-off/reasoning.parquet"))
+
+
+def test_a_hub_publish_of_one_source_leaves_the_others(droid, monkeypatch):
+    """The whole of reason_modal.publish_remote against a made-up hub: every file outside the named source's folder keeps its bytes, also of a source that gives no reasoning, of one with a refused
+    drop list, and of one that is not on the volume at all."""
+    import ast
+    import os
+    import sys
+    from pathlib import Path
+
+    import huggingface_hub
+
+    import hf_backup as H
+    monkeypatch.setattr("reason_look.FOUND", {})
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(b, "nine")], b)
+    for s in ("fractal", "yam_abc", "hydra", "fmb"):
+        p = root / "derived/reason-v2" / s / "label-off/reasoning.parquet"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(now.read_bytes())
+    monkeypatch.setitem(E.NO_REASONING, "fractal", "left out")
+    (root / "derived/reason-v2/fmb/label-off" / E.DROPPED).write_text("{}")                                        # by older code: an export of all stops there
+    S = {x.name: x for x in H.SETS}
+    at = "derived/reason-v2/{}/label-off/reasoning.parquet"
+    hub = {S["reasoning-v2"].repo: {**{at.format(s): f"old {s}".encode() for s in ("droid", "fractal", "yam_abc", "hydra", "fmb", "so100_v3", "gone")}, "derived/reason-v2/fractal/label-off/mismatched.json": b"{}",
+                                    "derived/reason-v2/gone/raw.jsonl": b"x", "derived/reason-v2/droid/label-off/raw.jsonl": b"x", "README.md": b"card"},
+           S["reasoning-public"].repo: {"data/0.parquet": b"bridge"}, S["reasoning-v2-runs"].repo: {}}
+    hub[S["reasoning-v2-runs"].repo].update({"derived/reason-v2/gone/raw.jsonl": b"x", **{f: b"raw" for f in hub[S["reasoning-v2"].repo]}})
+    was = {r: dict(f) for r, f in hub.items()}
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **k: SimpleNamespace(list_repo_files=lambda r, **k: list(hub[r]), delete_files=lambda r, old, **k: [hub[r].pop(f) for f in old]))
+    monkeypatch.setattr(H, "token", lambda: None)
+    sent = []
+
+    def sync(cmd, env, **k):
+        s = S[cmd[cmd.index("--sets") + 1]]
+        files = H.local_files(s, Path(env["OPI_DATA"]))
+        sent.append((s.name, "--rehash" in cmd, sorted(files)))
+        hub[s.repo].update({f: (Path(env["OPI_DATA"]) / s.base / f).read_bytes() for f in files})
+        return SimpleNamespace(stdout="in sync", stderr="", returncode=0)
+
+    def run(script, command, *args):
+        o = dict(zip(args[::2], args[1::2]))
+        {"publish": M.cmd_publish, "export": M.cmd_export}[command](SimpleNamespace(root=root, sources=o["--sources"]))
+    tree = ast.parse((Path(M.__file__).parent / "reason_modal.py").read_text())
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("publish_remote", "retire")]
+    for n in body:
+        n.decorator_list = []
+    scope = dict(json=json, os=os, sys=sys, Path=Path, ROOT=str(root), REPO="/r", BRIDGE_RAW="", run=run, view=lambda: None, vol=SimpleNamespace(commit=lambda: None), subprocess=SimpleNamespace(run=sync))
+    exec(ast.unparse(ast.Module(body, [])), scope)
+    monkeypatch.setenv("OPI_PRIVATE_PATTERNS_TEXT", "x")
+    scope["publish_remote"]("droid", True)
+    public, before = hub[S["reasoning-v2"].repo], was[S["reasoning-v2"].repo]
+    others = lambda files: {f: x for f, x in files.items() if "/droid/" not in f}
+    assert others(public) == others(before) and len(others(before)) == 9 and hub[S["reasoning-public"].repo] == {"data/0.parquet": b"bridge"}
+    assert public[at.format("droid")] != b"old droid" and "derived/reason-v2/droid/label-off/raw.jsonl" not in public                    # its own table is new, its own raw file gone
+    assert [(n, h) for n, h, _ in sent] == [("reasoning-v2-runs", False), ("reasoning-v2", True)] and all("/droid/" in f for f in sent[1][2])

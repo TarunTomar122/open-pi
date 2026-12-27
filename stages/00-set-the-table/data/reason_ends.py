@@ -876,7 +876,7 @@ def mismatched(path) -> dict[int, str]:
     return out | {int(c.rsplit("-", 1)[1]): text for c, text in FOUND.items() if c.rsplit("-", 1)[0] == source}
 
 
-NEW_ONLY = ("droid", "fractal", "so100_v1", "so100_v2")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
+NEW_ONLY = ("droid", "fractal", "so100_v1", "so100_v2", "so100_v3", "yam_abc", "yam_molmoact")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
 ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
 
 
@@ -916,14 +916,15 @@ for _s in SWITCHES:
         del NO_REASONING[_s]
 
 
-# Of the NEW_ONLY sources, the rules whose labels count: publish takes the runs that asked by them (reason_more.runs_of), and the loader and the export refuse a table with any other. Fractal: none
-# until a pilot and its relabel pass (its older runs had 25 to 26% wrong steps, the pilot d27-fr26 on drawers and doors 34%). A source that is not named here takes the newest rule alone
-ASKS = {"droid": ("sensors-16", "sensors-15", "sensors-10", "sensors-6"), "fractal": (), "so100_v1": ("sensors-15",), "so100_v2": ("sensors-16",)}
+# Of the NEW_ONLY sources, the rules whose labels count: publish takes the runs that asked by them (reason_more.runs_of), and the loader and the export refuse a table with any other. The sources
+# that failed have none, also with their switch on, until a pilot and its relabel pass and the rule is written here. A source that is not named here takes the newest rule alone
+ASKS = {"droid": (), "fractal": (), "so100_v1": ("sensors-15",), "so100_v2": ("sensors-16",), "so100_v3": (), "yam_abc": (), "yam_molmoact": ()}
 
 
 def asks_of(source: str) -> tuple[str, ...]:
     """The rules whose labels count for a source of NEW_ONLY."""
-    return (PICK_ASKED,) if pick_only(source) else ASKS.get(source, (PICK_ASKED,))
+    asks = ASKS.get(source, (PICK_ASKED,))
+    return tuple(x for x in asks if x == PICK_ASKED) if pick_only(source) else asks
 
 
 def old_request(source: str, path) -> str | None:

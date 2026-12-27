@@ -43,7 +43,7 @@ ON = {s: "pick" if x == "pick" else "1" for s, x in ON.items() if x in ("1", "on
 SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal"] * ("fractal" in ON) + ["so100_v1", "so100_v2"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
 NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact"])            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
-NEW_ONLY = "droid," * ("droid" in ON) + "so100_v2"                          # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)
+NEW_ONLY = "so100_v2"                          # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)
 LONG = ("off", "sensors16")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 OLD_RUNS = ("sensors15", "sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"
@@ -280,8 +280,8 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2", allow_many: bool =
         raise RuntimeError("no private patterns in the opi-private secret: nothing may be pushed")
     Path("/tmp/patterns.txt").write_text(patterns + "\n")
 
-    def sync(name: str, root: str):
-        p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", name],
+    def sync(name: str, root: str, *more):
+        p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", name, *more],
                            capture_output=True, text=True, env={**os.environ, "OPI_DATA": root, "OPI_LEAK_PATTERNS": "/tmp/patterns.txt"})
         print(p.stdout[-4000:], p.stderr[-2000:], flush=True)
         last = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""
@@ -294,13 +294,13 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2", allow_many: bool =
         run("reason_more.py", "export", "--root", ROOT, "--sources", sources)
         vol.commit()
         clean = f"{ROOT}/derived/reason-v2-clean"
-        sync("reasoning-v2", clean)
+        sync("reasoning-v2", clean, "--rehash")            # a container has no record of the last upload: a changed file of the same size would stay old
         skipped = tuple(json.loads(Path(f"{clean}-skipped.json").read_text()))
-        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=skipped) + (f"; left as they are in the public set: {', '.join(skipped)}" if skipped else ""))
+        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", only=tuple(sources.split(","))) + (f"; left as they are in the public set: {', '.join(skipped)}" if skipped else ""))
     if "bridge" in sets.split(","):
         raw, clean = bridge_raw(), "/opi/bridge"
         run("reason_public.py", "--clean-from", raw, "--out", f"{clean}/derived/reason_public", OPI_DATA=clean)
-        sync("reasoning-public", clean)
+        sync("reasoning-public", clean, "--rehash")
         out.append(retire(f"{clean}/derived/reason_public", "reasoning-public", "reasoning", "data/", BRIDGE_RAW))
     return "\n".join(out)
 
@@ -334,10 +334,11 @@ def bridge_raw() -> str:
     return f"{to}/{BRIDGE_RAW.rstrip('/')}"
 
 
-def retire(clean: str, public: str, private: str, under: str, kept_at: str = "", skipped: tuple = ()) -> str:
+def retire(clean: str, public: str, private: str, under: str, kept_at: str = "", only: tuple = ()) -> str:
     """Delete the files of the public set (in the folder `under`) that are neither in the cleaned export nor of a kind the set
     publishes, once the private set has every one of them (in the folder kept_at). The first round's chains and keyframes are not
-    on the volume, so not in the export: they stay (on 26 December they were deleted with the raw files, and put back). So does all of a source in `skipped`, which the export left out."""
+    on the volume, so not in the export: they stay (on 26 December they were deleted with the raw files, and put back). only: the sources that this
+    publish names; nothing outside their folders is ever deleted, whether the export has it or not."""
     from huggingface_hub import HfApi
     import hf_backup as H
     api, sets = HfApi(token=H.token()), {s.name: s for s in H.SETS}
@@ -345,7 +346,7 @@ def retire(clean: str, public: str, private: str, under: str, kept_at: str = "",
     have = {p.relative_to(clean).as_posix() for p in Path(clean).rglob("*") if p.is_file()}
     kept = set(api.list_repo_files(private, repo_type="dataset"))
     old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith(under) and f not in have
-           and not H.published_kind(part, f) and not any(f"/{s}/" in f for s in skipped)]
+           and not H.published_kind(part, f) and (not only or any(f"/{s}/" in f for s in only))]
     lost = [f for f in old if kept_at + f not in kept]
     if lost:
         raise RuntimeError(f"not in the private set, so nothing was deleted: {lost[:5]}")

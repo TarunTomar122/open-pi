@@ -148,7 +148,7 @@ def test_a_skipped_source_keeps_its_public_files(tmp_path, monkeypatch):
     p = tmp_path / files[1]
     p.parent.mkdir(parents=True)
     p.write_bytes(b"")
-    scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=("so100_v1",))
+    scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/", only=("hydra", "gone"))
     assert gone == [files[2]]
     gone.clear()
     scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/")
@@ -166,4 +166,4 @@ def test_publish_names_what_it_skipped(app, tmp_path, monkeypatch):
     scope.update(ROOT=str(tmp_path), REPO="/r", sys=sys, subprocess=SimpleNamespace(run=lambda *a, **k: SimpleNamespace(stdout="in sync", stderr="", returncode=0)), retire=lambda *a, **k: got.append((a, k)) or "done")
     said = scope["publish_remote"]("so100_v1", True, "v2")
     assert [x[1] for x in ran] == ["publish", "export"] and all(x[x.index("--sources") + 1] == "so100_v1" for x in ran)
-    assert got[0][1] == dict(skipped=("so100_v2",)) and said == "done; left as they are in the public set: so100_v2"
+    assert got[0][1] == dict(only=("so100_v1",)) and said == "done; left as they are in the public set: so100_v2"

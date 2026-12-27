@@ -135,7 +135,10 @@ def cmd_finds(a):
         p = Path(a.root) / "derived" / "reason-v2" / s / "label-off" / "reasoning.parquet"
         if not p.exists() or not old_request(s, p):
             raise SystemExit(f"nothing listed: {s} has " + ("no table, and the loader reads the list only beside one" if not p.exists() else "a table that gives reasoning: `publish` lists its episodes"))
-        todo.append((s, p, {int(e): x for e, x in V.told_of(more_root(a.root), s, finds(more_root(a.root), s)).items()}))
+        chains = finds(more_root(a.root), s)
+        todo.append((s, p, {int(e): x for e, x in V.told_of(more_root(a.root), s, chains).items()}))
+        if lost := len(chains) - len(todo[-1][2]):
+            print(f"{s}: WARNING {lost:,} more have no keyframes any more, so their instruction is not known: not listed", flush=True)
     for s, p, found in todo:
         now, at = mismatched(p), p.with_name(MISMATCHED)
         print(f"{s}: {len(found):,} episodes whose instruction is another task's in all runs, {len(new := set(found) - set(now)):,} of them not left out yet" + ("" if a.write else " (nothing written)"), flush=True)
@@ -262,7 +265,11 @@ def cmd_publish(a):
         t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
         gone.update({str(r["episode_index"]): r["instruction"] or "" for r in t.select(["episode_index", "instruction", "instruction_matches_video"]).to_pylist() if r["instruction_matches_video"] is False})
         if new_only:                                     # also what the two looks of any of its runs found (so100_v1), which has no rows. Once found, an episode stays out: one "fits" of a later reply does not bring it back
-            gone.update(V.told_of(base, s, V.lk.mismatched(attempts, s) | others[s]))
+            mine = V.told_of(base, s, V.lk.mismatched(attempts, s))
+            more = {e: x for e, x in V.told_of(base, s, others[s]).items() if e not in gone and e not in mine}
+            gone.update({**mine, **more})
+            if more:
+                print(f"{s}: {len(more):,} of the episodes with another task's instruction were found by its other runs alone", flush=True)
             t = t.filter(pa.array([str(e) not in gone for e in t["episode_index"].to_pylist()], pa.bool_()))
         if pick_only(s):                                 # after the flags above: an instruction that does not fit keeps its episode out, whatever the task
             count = collections.Counter()

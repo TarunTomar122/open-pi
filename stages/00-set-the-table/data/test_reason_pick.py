@@ -23,6 +23,7 @@ NAME = E.SWITCHES["droid"]
 @pytest.fixture
 def pick(monkeypatch):
     monkeypatch.setenv(NAME, "pick")
+    monkeypatch.setitem(E.ASKS, "droid", ("sensors-16", "sensors-15", "sensors-10", "sensors-6"))                 # as if its labels had passed
 
 
 @pytest.mark.parametrize("text", (
@@ -153,7 +154,7 @@ def test_modal_image(x, on, value):
     env = next(ast.unparse(k.value) for n in ast.walk(src) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "env" for k in [SimpleNamespace(value=n.args[0])])
     run = lambda e: (lambda ns: (exec(ast.unparse(ast.Module(body, [])), ns), ns)[1])(dict(os=SimpleNamespace(environ=e)))
     ns = run({NAME: x} if x else {})
-    assert eval(env, ns).get(NAME) == value and ("droid" in ns["SOURCES"].split(",")) == ("droid" in ns["NEW_ONLY"].split(",")) == on != ("droid" in ns["NO_REASONING"].split(","))
+    assert eval(env, ns).get(NAME) == value and ("droid" in ns["SOURCES"].split(",")) == on != ("droid" in ns["NO_REASONING"].split(","))
     for k, v in ((NAME, "yes"), (E.SWITCHES["yam_abc"], "pick")):
         with pytest.raises(SystemExit, match="use 1 or 0"):
             run({k: v})
