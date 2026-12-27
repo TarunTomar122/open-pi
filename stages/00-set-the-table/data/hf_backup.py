@@ -328,8 +328,11 @@ SETS: list[Set] = [
             "*/label-off/dropped_steps.json"],
             exclude=["code/*", "pilot*/*", "gripcheck/*", "*.log", "*.pid"])], "apache-2.0",
         "open-π1: reasoning labels on the v2 robot sets",
-        "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID and "
-        "Fractal episodes of run v2, written by Qwen 3.5 397B without coordinate hints: per source the chosen "
+        "**Which labels we use** (27 December 2026): independent readers checked samples of these labels against the videos, and our bar is under 20% wrong steps. "
+        "`droid`, `fractal`, `yam_abc`, `yam_molmoact` and `so100_v3` did not pass, most often because the text was ahead of the video or named another object. We no longer train on their "
+        "reasoning; their tables here are the ones of 26 December, kept as they were. `so100_v1` and `so100_v2` are being labelled again.\n\n"
+        "π1-style reasoning labels (memory with a plan, task-level and motion-level reasoning) for DROID, "
+        "Fractal and other episodes of run v2, written by Qwen 3.5 397B without coordinate hints: per source the chosen "
         "chains, the keyframes with their gripper and motion hints, and `reasoning.parquet` (one row per keyframe). "
         "**The end of a task:** the subtask \"done\", a fully ticked plan and any text that says the task is over appear only at the final step "
         "of successful episodes. The labeller often wrote them earlier, while the arm was still moving away, and a policy "

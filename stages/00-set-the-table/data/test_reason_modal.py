@@ -2,12 +2,14 @@
 import ast
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import reason_ask as Q
 import reason_ends as E
 import reason_more as M
 
@@ -15,9 +17,9 @@ import reason_more as M
 @pytest.fixture
 def app(tmp_path):
     """Its functions without their decorators; the commands that they start are collected in `ran`, and `states` holds the status after each label pass."""
-    names, ran, states = {"finished", "label_remote", "label", "publish_remote"}, [], []
+    names, ran, states = {"finished", "label_remote", "label", "publish_remote", "publish"}, [], []
     tree = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
-    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY")]
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY", "OLD_RUNS", "SWITCHES", "ON")]
     for n in body:
         if isinstance(n, ast.FunctionDef):
             n.decorator_list = []
@@ -56,25 +58,47 @@ def test_long_runs_are_detached(app):
     scope, *_ = app
     calls = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: calls.append("spawn") or SimpleNamespace(object_id="x"), remote=lambda *a: calls.append("remote") or ("{}", b""))
-    for name in ("off", "sensors9", "d27-pilot"):
-        scope["label"](run=name)
-    scope["label"](run="sensors9", max_chains=5)
+    for name in ("off", "sensors16", "d27-pilot"):
+        scope["label"](run=name, sources="so100_v2")
+    scope["label"](run="sensors16", sources="so100_v2", max_chains=5)
     assert calls == ["spawn", "spawn", "remote", "remote"]
 
 
 def test_sources_of_the_new_run(app):
-    """`publish` takes it for DROID and Fractal alone, so nothing else is labelled under its name."""
+    """`publish` takes it for so100_v2 alone, so nothing else is labelled under its name; and no call goes to a source that was not named."""
     scope, *_ = app
     got = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: got.append(a[0]) or SimpleNamespace(object_id="x"), remote=lambda *a: got.append(a[0]) or ("{}", b""))
-    assert tuple(scope["NEW_ONLY"].split(",")) == E.NEW_ONLY
-    for k in (dict(run="sensors9"), dict(run="sensors9", sources="droid"), dict(run="off"), dict(run="d27", sources="yam_abc")):
+    assert scope["NEW_ONLY"].split(",") == [s for s in E.NEW_ONLY if s not in E.NO_REASONING and M.NEW_RUNS[0] in M.runs_of(s)] == ["so100_v2"]
+    with pytest.raises(SystemExit, match="name the --sources"):
+        scope["label"](run="sensors16")
+    with pytest.raises(SystemExit, match="name the --sources"):
+        scope["label"](run="off")
+    calls = []
+    scope["publish_remote"] = SimpleNamespace(remote=lambda *a: calls.append(a))
+    for k in (dict(cleaner="x"), dict(hub=False), dict(hub=False, sets="bridge")):
+        with pytest.raises(SystemExit, match="nothing published: name the --sources"):
+            scope["publish"](**k)
+    scope["publish"](sources="so100_v1", hub=False)
+    assert calls == [("so100_v1", False, "v2", False)]
+    for k in (dict(run="sensors16", sources="so100_v2"), dict(run="d27", sources="yam_abc")):
         scope["label"](**k)
-    assert got == ["droid,fractal", "droid", "droid,so100_v1", "yam_abc"]
+    assert got == ["so100_v2", "yam_abc"]
     for k in ({}, dict(max_chains=3)):
-        with pytest.raises(SystemExit, match="not for so100_v1"):
-            scope["label"](run="sensors9", sources="droid,so100_v1", **k)
-    assert len(got) == 4
+        for other in ("hydra", "droid", "fractal", "so100_v1"):
+            with pytest.raises(SystemExit, match=f"not for {other}"):
+                scope["label"](run="sensors16", sources=f"so100_v2,{other}", **k)
+    assert len(got) == 2
+
+
+def test_old_runs_are_not_gone_on_with(app):
+    scope, *_ = app
+    scope["label_remote"] = None
+    assert set(scope["OLD_RUNS"]) == set(Q.ASKED_BY) and set(M.NEW_RUNS) == {scope["LONG"][1], *Q.ASKED_BY}
+    for run in scope["OLD_RUNS"]:
+        for k in ({}, dict(sources="fractal"), dict(max_chains=3)):
+            with pytest.raises(SystemExit, match="goes by an older rule"):
+                scope["label"](run=run, **k)
 
 
 def test_no_pictures_no_file(app, tmp_path, capsys):
@@ -82,10 +106,10 @@ def test_no_pictures_no_file(app, tmp_path, capsys):
     at, jpg = tmp_path / "p.jpg", b""
     at.write_bytes(b"old")
     scope["label_remote"] = SimpleNamespace(remote=lambda *a: ("{}", jpg))
-    scope["label"](run="p", sheet=str(at))
+    scope["label"](run="p", sources="so100_v2", sheet=str(at))
     assert at.read_bytes() == b"old" and "is left as it is" in capsys.readouterr().out
     jpg = b"new"
-    scope["label"](run="p", sheet=str(at))
+    scope["label"](run="p", sources="so100_v2", sheet=str(at))
     assert at.read_bytes() == b"new"
 
 
@@ -107,5 +131,39 @@ def test_allow_many_everywhere(app):
     assert ["--allow-many" in x for x in ran] == [False, True]
     got = []
     scope["label_remote"] = SimpleNamespace(remote=lambda *a: got.append(a) or ("{}", b""))
-    scope["label"](run="p", no_cloth=True, allow_many=True)
+    scope["label"](run="p", sources="so100_v2", no_cloth=True, allow_many=True)
     assert got[0][-3:] == ("sensors", True, True)
+
+
+def test_a_skipped_source_keeps_its_public_files(tmp_path, monkeypatch):
+    """The export leaves out a source whose new labels are not published yet; its cleaned table in the public set is not a raw one to delete."""
+    import huggingface_hub
+    import hf_backup as H
+    src = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
+    scope = dict(Path=Path)
+    exec(ast.unparse(ast.Module([n for n in src.body if isinstance(n, ast.FunctionDef) and n.name == "retire"], [])), scope)
+    files, gone = [f"derived/reason-v2/{s}/label-off/reasoning.parquet" for s in ("so100_v1", "hydra", "gone")], []
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **k: SimpleNamespace(list_repo_files=lambda *a, **k: files, delete_files=lambda repo, old, **k: gone.extend(old)))
+    monkeypatch.setattr(H, "token", lambda: None)
+    p = tmp_path / files[1]
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"")
+    scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/", only=("hydra", "gone"))
+    assert gone == [files[2]]
+    gone.clear()
+    scope["retire"](str(tmp_path), "reasoning-v2", "reasoning-v2-runs", "derived/")
+    assert gone == [files[0], files[2]]
+
+
+def test_publish_names_what_it_skipped(app, tmp_path, monkeypatch):
+    """The sources go on to the export, and those that it skipped to `retire`, which would delete their public tables, and into the last line."""
+    scope, ran, _ = app
+    got = []
+    clean = tmp_path / "derived/reason-v2-clean"
+    clean.parent.mkdir(parents=True)
+    Path(f"{clean}-skipped.json").write_text('["so100_v2"]')
+    monkeypatch.setenv("OPI_PRIVATE_PATTERNS_TEXT", "x")
+    scope.update(ROOT=str(tmp_path), REPO="/r", sys=sys, subprocess=SimpleNamespace(run=lambda *a, **k: SimpleNamespace(stdout="in sync", stderr="", returncode=0)), retire=lambda *a, **k: got.append((a, k)) or "done")
+    said = scope["publish_remote"]("so100_v1", True, "v2")
+    assert [x[1] for x in ran] == ["publish", "export"] and all(x[x.index("--sources") + 1] == "so100_v1" for x in ran)
+    assert got[0][1] == dict(only=("so100_v1",)) and said == "done; left as they are in the public set: so100_v2"

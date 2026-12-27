@@ -21,6 +21,9 @@ from test_reason_v2 import make_store
 @pytest.fixture
 def droid(tmp_path, monkeypatch):
     """The old tables: first-round labels of episode 0 (whose instruction does not fit) and 9, and old-request replies in label-off."""
+    monkeypatch.setattr(E, "NO_REASONING", {})                                # DROID as before 27 December, for a source that takes new requests alone
+    monkeypatch.setitem(E.ASKS, "droid", ("sensors-16", "sensors-15", "sensors-10", "sensors-6"))
+    monkeypatch.setitem(M.TARGET_ROWS, "droid", dict(rows=600_000, min_s=4.0, max_s=40.0, by="random"))
     make_store(tmp_path)
     more = M.more_root(tmp_path)
     more.mkdir(parents=True)
@@ -58,24 +61,46 @@ def old_code(monkeypatch):
 def test_no_new_label_yet(droid, capsys):
     root, _, now, *_ = droid
     was = now.read_bytes()
-    publish(root)
-    assert now.read_bytes() == was and "no labels of a new request yet" in capsys.readouterr().out
-    assert E.old_request("droid", now) and E.old_request("fractal", now) and E.old_request("so100_v1", now) is None
-    with pytest.raises(SystemExit, match="droid: labels of an older request"):
+    with pytest.raises(SystemExit, match="nothing published: no labels that count yet for droid .it takes sensors16 or"):
+        publish(root)
+    assert now.read_bytes() == was
+    assert E.old_request("droid", now) and E.old_request("fractal", now) and E.old_request("so100_v1", now) and E.old_request("so100_v2", now) and E.old_request("hydra", now) is None
+    with pytest.raises(SystemExit, match="nothing exported: droid: labels of an older request"):
         M.cmd_export(SimpleNamespace(root=root))
 
 
-def test_only_new_labels(droid, monkeypatch):
+def test_export_goes_on_without_a_source_that_waits(droid, capsys, monkeypatch):
+    """Fractal's new labels can go out while so100_v1's are still being made: that source is named, and not in the copy."""
+    root, _, now, *_ = droid
+    other = root / "derived/reason-v2/hydra/label-off/reasoning.parquet"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(now.read_bytes())
+    M.cmd_export(SimpleNamespace(root=root))
+    clean = root / "derived/reason-v2-clean"
+    assert "droid: WARNING not in this copy: labels of an older request" in capsys.readouterr().out
+    for named in ("droid", "hydra,droid", "hydra,nothing"):                  # one that was asked for by name is no warning
+        with pytest.raises(SystemExit, match=f"nothing exported: {named.split(',')[-1]}: "):
+            M.cmd_export(SimpleNamespace(root=root, sources=named))
+    M.cmd_export(SimpleNamespace(root=root, sources="hydra"))
+    assert [p.name for p in (clean / "derived/reason-v2").iterdir()] == ["hydra"] and json.loads(clean.with_name(M.SKIPPED).read_text()) == ["droid"]
+    assert not list(clean.rglob("*skipped*"))
+    monkeypatch.setattr(E, "NEW_ONLY", ())
+    M.cmd_export(SimpleNamespace(root=root))
+    assert json.loads(clean.with_name(M.SKIPPED).read_text()) == []
+
+
+def test_only_new_labels(droid, monkeypatch, capsys):
     """Two new runs: an episode goes by the newer, none by label-off or by the first table, and the first table's bad instruction still counts."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(x, "six") for x in V.SourceRun(more, "droid", "y", None, {a, b}).chains], f"{a},{b}")
-    label(more, monkeypatch, "droid", "sensors9", [reply(x, "nine") for x in V.SourceRun(more, "droid", "z", None, {b, c}).chains], f"{b},{c}")
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(x, "nine") for x in V.SourceRun(more, "droid", "z", None, {b, c}).chains], f"{b},{c}")
     publish(root)
     t = pq.read_table(now)
     said = {(r["chain_id"], r["think"].split()[3]) for r in t.to_pylist() if r["is_task"]}
     assert said == {(a, "six"), (b, "nine")}
-    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-10,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
+    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-16,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
     first = now.with_name("reasoning-first.parquet")
     assert c.endswith(f"-{bad}") and E.mismatched(now) == {bad: E.mismatched(first)[bad]}                  # a later reply that says "fits" does not bring it back
     again = now.read_bytes()
@@ -86,19 +111,31 @@ def test_only_new_labels(droid, monkeypatch):
     assert now.read_bytes() == again and list(E.mismatched(now)) == [bad]
     M.cmd_export(SimpleNamespace(root=root))
     out = root / "derived/reason-v2-clean/derived/reason-v2/droid/label-off/reasoning.parquet"
+    listed = now.with_name(E.DROPPED)
+    assert f"droid: WARNING no {E.DROPPED}" in capsys.readouterr().out and not out.with_name(E.DROPPED).exists()
+    listed.write_text(json.dumps(dict(rules=E.DROP_RULES, labels=E.file_hash(now))))                       # nothing in it: said, and handed on for the copy's own table
+    M.cmd_export(SimpleNamespace(root=root))
+    assert f"droid: WARNING an empty {E.DROPPED}" in capsys.readouterr().out and E.dropped(out) == {} and out.with_name(E.DROPPED).exists()
+    listed.write_text("{}")                                                                                 # Fractal's of 26 December
+    with pytest.raises(ValueError, match="older code"):
+        M.cmd_export(SimpleNamespace(root=root))
+    listed.unlink()
+    M.cmd_export(SimpleNamespace(root=root))
     assert E.old_request("droid", out) is None and set(pq.read_schema(out).metadata or {}) - {b"ARROW:schema"} == {E.ASKED}
 
 
 def test_only_a_label_that_stays_out(droid, monkeypatch):
     """Every new label is of an episode that the first round flagged: an empty table, and the episode still listed."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
-    label(more, monkeypatch, "droid", "sensors9", [reply(c, "nine")], c)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(c, "nine")], c)
     publish(root)
     assert len(pq.read_table(now)) == 0 and list(E.mismatched(now)) == [bad] and E.old_request("droid", now) is None
 
 
 def test_flag_of_a_new_reply_stays(droid, monkeypatch):
     """The same goes for one that a new reply flags, also after a newer run says otherwise."""
+    monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
     y = reply(a, "six")
     y["episodes"][0]["instruction_matches_video"] = False
@@ -107,7 +144,7 @@ def test_flag_of_a_new_reply_stays(droid, monkeypatch):
     publish(root)
     both = {bad, int(a.rsplit("-", 1)[1])}
     assert set(E.mismatched(now)) == both and set(pq.read_table(now)["chain_id"].to_pylist()) == {b}
-    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     publish(root)
     assert set(E.mismatched(now)) == both and set(pq.read_table(now)["chain_id"].to_pylist()) == {b}
 
@@ -175,15 +212,58 @@ def test_restored_in_part_is_left_out():
         assert rep["reply"]["task_steps"][0]["think"] == ("r1" if left else "r0")
 
 
+def test_which_runs_count_for_which_source(tmp_path, monkeypatch):
+    """The same list for publish (by run) and for the loader and the export (by the table's mark)."""
+    want = dict(fractal=(), so100_v1=("sensors15",), so100_v2=("sensors16",), so100_x=("sensors16",), droid=(), so100_v3=(), yam_abc=(), yam_molmoact=())
+    monkeypatch.setattr(E, "NO_REASONING", {})
+    assert set(E.ASKS) == set(E.NEW_ONLY) and {s: M.runs_of(s) for s in want} == want
+    p = tmp_path / "reasoning.parquet"
+    for s in ("fractal", "so100_v1", "so100_v2", "droid", "so100_v3", "yam_abc", "yam_molmoact"):
+        for asked in ("sensors-16", "sensors-15", "sensors-10", "sensors-6", "sensors-15,sensors-16", "sensors-16,sensors-6", "sensors-17", ""):
+            pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: asked.encode()}), p)
+            ok = bool(asked) and set(asked.split(",")) <= {Q.ASKED_BY.get(r, Q.RULE) for r in want[s]}
+            assert (E.old_request(s, p) is None) == ok, (s, asked)
+    assert "older request (sensors-16, sensors-6), and none count" in (pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: b"sensors-16,sensors-6"}), p), E.old_request("fractal", p))[1]
+
+
+def test_a_refused_run_gives_no_label_but_its_finds(droid, monkeypatch, capsys):
+    """Fractal's case: an episode that only the older run has gives nothing, and one whose instruction that run found to be another task's leaves the mix."""
+    monkeypatch.setattr("reason_look.FOUND", {})
+    monkeypatch.setitem(E.ASKS, "droid", ("sensors-16",))
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    with old_code(monkeypatch):
+        label(more, monkeypatch, "droid", "sensors6", [reply(x, "six") for x in V.SourceRun(more, "droid", "y", None, {a, b}).chains], f"{a},{b}")
+    with pytest.raises(SystemExit, match="no labels that count yet for droid .it takes sensors16."):
+        publish(root)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(b, "nine")], b)
+    old = more / "derived/reason-v2/droid/label-sensors6/attempts.jsonl"
+    with old.open("a") as f:
+        f.write(json.dumps(dict(chain_id=a, type="look", step="verdict", reply=dict(verdict="other"))) + "\n")
+    publish(root)
+    t = pq.read_table(now)
+    assert set(t["chain_id"].to_pylist()) == {b} and t.schema.metadata[E.ASKED] == b"sensors-16" and E.old_request("droid", now) is None
+    assert set(E.mismatched(now)) == {bad, int(a.rsplit("-", 1)[1])} and "droid: 1 episodes from the run sensors16" in capsys.readouterr().out
+
+
 def test_a_failed_newer_reply(droid, monkeypatch):
     """The valid labels of the older run count, also in the replies that the numbers and the drop list go by."""
     root, more, now, (a, *_), reply, *_ = droid
     with old_code(monkeypatch):
         label(more, monkeypatch, "droid", "sensors6", [reply(a, "six")], a)
     monkeypatch.setattr(V, "tries_for", lambda *x: 1)
-    label(more, monkeypatch, "droid", "sensors9", ["no"], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], ["no"], a)
     rows, replies, _ = M.new_rows(more, "droid")
     assert {r["chain_id"] for r in rows} == {a} and not replies[a]["errors"] and replies[a]["ask"] == "sensors-6"
+
+
+def test_a_name_with_another_rules_replies(droid, monkeypatch):
+    """Replies by an older rule in the folder of the newest run (labelled before the rule went on, say): publish does not take them as its own."""
+    root, more, now, (a, *_), reply, *_ = droid
+    with monkeypatch.context() as p:
+        p.setattr(Q, "RULE", "sensors-12")
+        label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "twelve")], a)
+    with pytest.raises(SystemExit, match=f"1 replies of the run {M.NEW_RUNS[0]} are to requests by the rule sensors-12, not {Q.RULE}"):
+        M.new_rows(more, "droid")
 
 
 def test_a_run_of_an_older_rule(droid, monkeypatch):
@@ -191,9 +271,9 @@ def test_a_run_of_an_older_rule(droid, monkeypatch):
     root, more, now, (a, b, _), reply, *_ = droid
     with monkeypatch.context() as p:
         p.setattr(Q, "RULE", "sensors-9")
-        label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+        label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     with pytest.raises(SystemExit, match="new run name"):
-        V.SourceRun(more, "droid", "sensors9", None, {a})
+        V.SourceRun(more, "droid", M.NEW_RUNS[0], None, {a})
     with pytest.raises(SystemExit, match="sensors-9"):
         publish(root)
     with old_code(monkeypatch):
@@ -204,7 +284,7 @@ def test_a_run_of_an_older_rule(droid, monkeypatch):
 
 def test_hints_of_an_old_rule_are_not_published(droid, monkeypatch):
     root, more, now, (a, *_), reply, *_ = droid
-    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     at, was = more / "derived/reason-v2/droid/chains.json", now.read_bytes()
     at.write_text(json.dumps(dict(json.loads(at.read_text()), move_rule="old")))
     monkeypatch.setattr(M, "new_rows", lambda *x: pytest.fail("read before the check"))
@@ -216,11 +296,12 @@ def test_hints_of_an_old_rule_are_not_published(droid, monkeypatch):
 def test_refused_before_anything_is_written(droid, monkeypatch):
     """The second source has old replies in a new folder: the first is not published either."""
     root, more, now, (a, *_), reply, *_ = droid
-    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     real, was = M.new_rows, now.read_bytes()
-    (more / "derived/reason-v2/fractal/label-sensors9").mkdir(parents=True)
-    (more / "derived/reason-v2/fractal/label-sensors9/replies.jsonl").write_text("")
+    (more / "derived/reason-v2/fractal/label-sensors16").mkdir(parents=True)
+    (more / "derived/reason-v2/fractal/label-sensors16/replies.jsonl").write_text("")
     monkeypatch.setattr(M.RM, "need_rule", lambda *x: None)
+    monkeypatch.setitem(E.ASKS, "fractal", ("sensors-16",))
 
     def rows(base, s):
         if s == "fractal":
@@ -295,8 +376,9 @@ def test_plan_of_other_sources_leaves_labelled_ones_out(droid, monkeypatch):
     have = sorted(set(pq.read_table(now)["episode_index"].to_pylist()))
     monkeypatch.setattr(M, "loader_episodes", lambda s, split, r: ([dict(episode=e, rows=10, seconds=10.0, instructions=["x"], group="g") for e in (*have, 77)] if split == "train" else [], set()))
     monkeypatch.setattr(M, "first_labels", lambda s, r: now)
-    M.cmd_plan(SimpleNamespace(root=root, sources="yam_abc", seed=0))
-    assert [x["episode"] for x in json.loads((more / "plans/yam_abc.json").read_text())["episodes"]] == [77]
+    monkeypatch.setattr(E, "NEW_ONLY", ("droid", "fractal"))
+    M.cmd_plan(SimpleNamespace(root=root, sources="so100_v2", seed=0))
+    assert [x["episode"] for x in json.loads((more / "plans/so100_v2.json").read_text())["episodes"]] == [77]
 
 
 def test_flag_of_a_new_chess_row(tmp_path, monkeypatch):
@@ -335,8 +417,123 @@ def test_first_round_chess_leaves(tmp_path, monkeypatch, capsys):
     now = V.out_root(tmp_path) / "so100_x/label-off/reasoning.parquet"
     now.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pylist([dict(r, episode_index=e, instruction=i, instruction_matches_video=e != 4) for e, i in ((1, "move white pawn to d4"), (4, "move black rook to a1"), (2, "put the block in the bowl"), (3, "put the block in the bowl")) for r in rows]), now)
-    monkeypatch.setattr(V.lk, "FOUND", ("so100_x-2", "so100_x-77"))
+    monkeypatch.setattr(V.lk, "FOUND", {"so100_x-2": "put the block 2 in the bowl", "so100_x-77": "wave"})
     M.cmd_publish(SimpleNamespace(root=tmp_path, sources="so100_x"))
     said = capsys.readouterr().out
     assert set(pq.read_table(now)["episode_index"].to_pylist()) == {0, 3} and "so100_x-77" in said and "so100_x-2 carries" not in said
-    assert E.mismatched(now) == {2: "put the block 2 in the bowl", 4: "move black rook to a1"}      # its rows are gone, and its actions and video stay out
+    assert E.mismatched(now) == {2: "put the block 2 in the bowl", 4: "move black rook to a1", 77: "wave"}      # its rows are gone, and its actions and video stay out
+
+
+def test_finds_of_runs_that_do_not_count(droid, monkeypatch, capsys):
+    """Fractal gives no reasoning, and its runs have flags in their replies and no looks: what they found still leaves the mix, also where the table there has rows that say it fits."""
+    monkeypatch.setattr("reason_look.FOUND", {})
+    monkeypatch.setitem(E.ASKS, "droid", ())
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    d = more / "derived/reason-v2/droid"
+    e = lambda x: int(x.rsplit("-", 1)[1])
+    line = lambda x, fits, errors=(): json.dumps(dict(chain_id=x, type="reply", errors=list(errors), reply=dict(episodes=[dict(episode=1, instruction_matches_video=fits, task_done_at_end=True)]))) + "\n"
+    for run, text in (("sensors6", line(a, False) + line(b, False, ["a digit"])), ("d27-x", line(b, True)), ("sensors9", line(a, True))):
+        (d / f"label-{run}").mkdir()
+        (d / f"label-{run}" / "attempts.jsonl").write_text(text)
+    assert M.finds(more, "droid") == {a} and M.finds(more, "droid", ("sensors6",)) == set()                    # a reply with errors says nothing; once found it stays
+    pq.write_table(pa.concat_tables([pq.read_table(now), pq.read_table(now).slice(0, 1).set_column(pq.read_schema(now).get_field_index("episode_index"), "episode_index", pa.array([e(a)], pq.read_schema(now).field("episode_index").type)).set_column(
+        pq.read_schema(now).get_field_index("instruction_matches_video"), "instruction_matches_video", pa.array([True]))]), now)
+    was = E.mismatched(now)
+    go = lambda **k: M.cmd_finds(SimpleNamespace(**{**dict(root=root, sources="droid", write=False), **k}))
+    go()
+    assert "droid: 1 episodes" in (said := capsys.readouterr().out) and "1 of them not left out yet (nothing written)" in said and E.mismatched(now) == was and e(a) not in was
+    now.with_name(E.MISMATCHED).write_text(json.dumps({"77": "older"}))
+    go(write=True)
+    assert set(E.mismatched(now)) == {*was, 77, e(a)} and "77" in json.loads(now.with_name(E.MISMATCHED).read_text())
+    go(write=True)
+    assert "0 of them not left out yet" in capsys.readouterr().out
+    monkeypatch.setattr(E, "NEW_ONLY", ())                                    # a table that counts goes by its own rows, as before
+    assert e(a) not in E.mismatched(now)
+    with pytest.raises(SystemExit, match="a table that gives reasoning"):
+        go()
+    with pytest.raises(SystemExit, match="no table"):
+        go(sources="hydra")
+
+
+def test_old_finds_do_not_ring_the_alarm(droid, monkeypatch):
+    monkeypatch.setattr("reason_look.FOUND", {})
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(b, "nine")], b)
+    old = more / "derived/reason-v2/droid/label-old"
+    old.mkdir()
+    look = lambda x, v: json.dumps(dict(chain_id=x, type="look", step="verdict", reply=dict(verdict=v))) + "\n"
+    (old / "attempts.jsonl").write_text(look(a, "other") + "".join(look(f"droid-{9000 + i}", "other" if i < 9 else "same") for i in range(100)))
+    publish(root)
+    assert int(a.rsplit("-", 1)[1]) in E.mismatched(now)
+
+
+def test_export_of_named_sources_alone(droid, monkeypatch, capsys):
+    """so100_v1 goes out, and Fractal, which gives no reasoning, keeps its public table: it is not in the copy, and `retire` is told of it. Without a name it would be an empty table."""
+    root, _, now, *_ = droid
+    for s in ("hydra", "fractal", "fmb"):
+        p = root / "derived/reason-v2" / s / "label-off/reasoning.parquet"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(now.read_bytes())
+    monkeypatch.setitem(E.NO_REASONING, "fractal", "left out")
+    clean = root / "derived/reason-v2-clean"
+    there = lambda: sorted(p.name for p in (clean / "derived/reason-v2").iterdir())
+    M.cmd_export(SimpleNamespace(root=root, sources="hydra"))
+    assert there() == ["hydra"] and json.loads(clean.with_name(M.SKIPPED).read_text()) == ["droid", "fmb", "fractal"]
+    M.cmd_export(SimpleNamespace(root=root, sources=""))
+    assert there() == ["fmb", "fractal", "hydra"] and not len(pq.read_table(clean / "derived/reason-v2/fractal/label-off/reasoning.parquet"))
+
+
+def test_a_hub_publish_of_one_source_leaves_the_others(droid, monkeypatch):
+    """The whole of reason_modal.publish_remote against a made-up hub: every file outside the named source's folder keeps its bytes, also of a source that gives no reasoning, of one with a refused
+    drop list, and of one that is not on the volume at all."""
+    import ast
+    import os
+    import sys
+    from pathlib import Path
+
+    import huggingface_hub
+
+    import hf_backup as H
+    monkeypatch.setattr("reason_look.FOUND", {})
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(b, "nine")], b)
+    for s in ("fractal", "yam_abc", "hydra", "fmb"):
+        p = root / "derived/reason-v2" / s / "label-off/reasoning.parquet"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(now.read_bytes())
+    monkeypatch.setitem(E.NO_REASONING, "fractal", "left out")
+    (root / "derived/reason-v2/fmb/label-off" / E.DROPPED).write_text("{}")                                        # by older code: an export of all stops there
+    S = {x.name: x for x in H.SETS}
+    at = "derived/reason-v2/{}/label-off/reasoning.parquet"
+    hub = {S["reasoning-v2"].repo: {**{at.format(s): f"old {s}".encode() for s in ("droid", "fractal", "yam_abc", "hydra", "fmb", "so100_v3", "gone")}, "derived/reason-v2/fractal/label-off/mismatched.json": b"{}",
+                                    "derived/reason-v2/gone/raw.jsonl": b"x", "derived/reason-v2/droid/label-off/raw.jsonl": b"x", "README.md": b"card"},
+           S["reasoning-public"].repo: {"data/0.parquet": b"bridge"}, S["reasoning-v2-runs"].repo: {}}
+    hub[S["reasoning-v2-runs"].repo].update({"derived/reason-v2/gone/raw.jsonl": b"x", **{f: b"raw" for f in hub[S["reasoning-v2"].repo]}})
+    was = {r: dict(f) for r, f in hub.items()}
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **k: SimpleNamespace(list_repo_files=lambda r, **k: list(hub[r]), delete_files=lambda r, old, **k: [hub[r].pop(f) for f in old]))
+    monkeypatch.setattr(H, "token", lambda: None)
+    sent = []
+
+    def sync(cmd, env, **k):
+        s = S[cmd[cmd.index("--sets") + 1]]
+        files = H.local_files(s, Path(env["OPI_DATA"]))
+        sent.append((s.name, "--rehash" in cmd, sorted(files)))
+        hub[s.repo].update({f: (Path(env["OPI_DATA"]) / s.base / f).read_bytes() for f in files})
+        return SimpleNamespace(stdout="in sync", stderr="", returncode=0)
+
+    def run(script, command, *args):
+        o = dict(zip(args[::2], args[1::2]))
+        {"publish": M.cmd_publish, "export": M.cmd_export}[command](SimpleNamespace(root=root, sources=o["--sources"]))
+    tree = ast.parse((Path(M.__file__).parent / "reason_modal.py").read_text())
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("publish_remote", "retire")]
+    for n in body:
+        n.decorator_list = []
+    scope = dict(json=json, os=os, sys=sys, Path=Path, ROOT=str(root), REPO="/r", BRIDGE_RAW="", run=run, view=lambda: None, vol=SimpleNamespace(commit=lambda: None), subprocess=SimpleNamespace(run=sync))
+    exec(ast.unparse(ast.Module(body, [])), scope)
+    monkeypatch.setenv("OPI_PRIVATE_PATTERNS_TEXT", "x")
+    scope["publish_remote"]("droid", True)
+    public, before = hub[S["reasoning-v2"].repo], was[S["reasoning-v2"].repo]
+    others = lambda files: {f: x for f, x in files.items() if "/droid/" not in f}
+    assert others(public) == others(before) and len(others(before)) == 9 and hub[S["reasoning-public"].repo] == {"data/0.parquet": b"bridge"}
+    assert public[at.format("droid")] != b"old droid" and "derived/reason-v2/droid/label-off/raw.jsonl" not in public                    # its own table is new, its own raw file gone
+    assert [(n, h) for n, h, _ in sent] == [("reasoning-v2-runs", False), ("reasoning-v2", True)] and all("/droid/" in f for f in sent[1][2])

@@ -39,15 +39,18 @@ def freed(krs: list[dict], arms) -> list[str]:
     """The task steps from the last release on: from the first keyframe at which every pair of jaws that took something is open again for good. None without such a
     release: a push, jaws that never shut, and an object that is still held at the end. A bare "closed" after "open" counts as a grasp, since Fractal's hints
     and thin objects say no more; only jaws that are surely empty (so100_v3 21539 shuts them on the way home) do not. Jaws that are partly open after it may be
-    around something again: nothing is freed up to there. krs: in order; arms: a hint -> {side: hint}."""
+    around something again: nothing is freed up to there. Where the release fell between two keyframes, the first keyframe at which they surely hold nothing counts (so100_v1 4207).
+    Jaws that shut again, perhaps on something thin, free the steps only from where the arm is back (`back`): before that it may be taking and carrying that. krs: in order; arms: a hint -> {side: hint}."""
     from reason_v2 import OPENING, PARTLY
     hints = [arms(r["gripper"]) or {"": r["gripper"]} for r in krs]
-    empty, start = [True if r.get("jaws") == "empty" or r.get("unheld") else False if r.get("jaws") in ("held", "shut") else None for r in krs], []
+    sure, start = [True if r.get("jaws") == "empty" or r.get("unheld") else False if r.get("jaws") in ("held", "shut") else None for r in krs], []
+    empty = [True if r.get("back") else x for r, x in zip(krs, sure)]
     for side in hints[0]:
         mine = [h[side] for h in hints]
-        if took := grasps(mine, empty):
+        if took := grasps(mine, sure):
             again = max((k + 1 for k, h in enumerate(mine) if h == PARTLY), default=0)
-            go = next((k for k in range(max(took[-1][1], again), len(mine)) if mine[k].startswith("open") or mine[k] == OPENING), None)
+            shut = max((k for k in range(*took[-1]) if empty[k] is not True), default=took[-1][0] - 1) + 1               # the release may fall between two keyframes with shut jaws
+            go = next((k for k in range(max(shut, again), len(mine)) if mine[k].startswith("open") or mine[k] == OPENING or empty[k] is True), None)
             if go is None:
                 return []
             start.append(go)

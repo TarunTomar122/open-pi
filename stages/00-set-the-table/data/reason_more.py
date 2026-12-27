@@ -34,8 +34,11 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "06-v2-data")]
+import reason_articulated as art  # noqa: E402
+import reason_ask as Q  # noqa: E402
 import reason_motion as RM  # noqa: E402
 import reason_v2 as V  # noqa: E402
+from reason_ends import pick_only, pick_rows, switched_on  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
 
 RUN = dict(steps=750_000, batch=256)
@@ -45,13 +48,12 @@ VAL_SHARE = 0.02
 # min_s, max_s: the episode's length. YAM episodes run to minutes; on those of 45 to 90 s the labeller's text ran
 # ahead of the frames in the pilots (a task called done half way), so only the shorter ones are taken; yam_abc asks for more rows than it needs because about a third of its chains fail the checks.
 TARGET_ROWS = {
-    "droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random"),
-    "fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction"),
+    **({"droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random")} if switched_on("droid") else {}),
+    **({"fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction")} if switched_on("fractal") else {}),
     "so100_v1": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
-    "so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set"),
-    "yam_abc": dict(rows=700_000, min_s=5.0, max_s=40.0, by="instruction"),
-    "yam_molmoact": dict(rows=120_000, min_s=5.0, max_s=45.0, by="instruction"),
+    **({"so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set")} if switched_on("so100_v3") else {}),
+    **({"yam_abc": dict(rows=700_000, min_s=5.0, max_s=40.0, by="instruction")} if switched_on("yam_abc") else {}),
 }
 
 
@@ -105,22 +107,63 @@ def loader_episodes(source: str, split: str, root: Path) -> tuple[list[dict], se
 
 
 # Of the sources that take new requests alone (reason_ends.NEW_ONLY), the newest first: an episode goes by the first that has it. One still to be made is in reason_modal.LONG too
-NEW_RUNS = ("sensors9", "sensors6")
+NEW_RUNS = ("sensors16", "sensors15", "sensors9", "sensors6")
+
+
+def runs_of(source: str) -> tuple[str, ...]:
+    """The runs that a source of new requests takes its labels from: those that asked by one of its rules (reason_ends.ASKS)."""
+    from reason_ends import asks_of
+    return tuple(x for x in NEW_RUNS if Q.ASKED_BY.get(x, Q.RULE) in asks_of(source))
+
+
+def finds(base: Path, source: str, but: tuple = ()) -> set[str]:
+    """The chains whose instruction is another task's, as any run of the source found, refused ones and pilots too: by its looks, or by the flag of its valid reply (Fractal has no looks). Without the runs in `but`."""
+    out, skip = set(), {f"label-{x}" for x in but}
+    for p in sorted((base / "derived" / "reason-v2" / source).glob("label-*/attempts.jsonl")):
+        if p.parent.name not in skip:
+            a = V.read_jsonl(p)
+            out |= V.lk.mismatched(a) | {c for c, x in V.best_replies(a).items() if not x["errors"] and x["reply"] and any(e.get("instruction_matches_video") is False for e in x["reply"]["episodes"])}
+    return out
+
+
+def cmd_finds(a):
+    """For the sources whose labels do not count (reason_ends.old_request), which `publish` does not take: what their runs found goes into the MISMATCHED file beside their table, so that the loader leaves these
+    episodes out whole. Without --write it only counts. Nothing is ever taken off that list."""
+    from reason_ends import MISMATCHED, mismatched, old_request
+    todo = []
+    for s in a.sources.split(","):
+        p = Path(a.root) / "derived" / "reason-v2" / s / "label-off" / "reasoning.parquet"
+        if not p.exists() or not old_request(s, p):
+            raise SystemExit(f"nothing listed: {s} has " + ("no table, and the loader reads the list only beside one" if not p.exists() else "a table that gives reasoning: `publish` lists its episodes"))
+        chains = finds(more_root(a.root), s)
+        todo.append((s, p, {int(e): x for e, x in V.told_of(more_root(a.root), s, chains).items()}))
+        if lost := len(chains) - len(todo[-1][2]):
+            print(f"{s}: WARNING {lost:,} more have no keyframes any more, so their instruction is not known: not listed", flush=True)
+    for s, p, found in todo:
+        now, at = mismatched(p), p.with_name(MISMATCHED)
+        print(f"{s}: {len(found):,} episodes whose instruction is another task's in all runs, {len(new := set(found) - set(now)):,} of them not left out yet" + ("" if a.write else " (nothing written)"), flush=True)
+        if a.write and new:
+            old = json.loads(at.read_text()) if at.exists() else {}
+            atomic_write_json(at, {**old, **{str(e): found[e] for e in sorted(found)}})
+            assert set(found) <= set(mismatched(p)), s
 
 
 def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
-    """build_rows, the replies and the attempts of all NEW_RUNS of a source together."""
+    """build_rows, the replies and the attempts of all runs_of a source together."""
     rows, replies, attempts = [], {}, []
-    for name in NEW_RUNS:
+    for name in runs_of(source):
         run = base / "derived" / "reason-v2" / source / f"label-{name}"
         if not (run / "replies.jsonl").exists():
             continue
         got, said = V.build_rows(base, source, name)
         have = {r["episode_index"] for r in rows}
-        rows += [r for r in got if r["episode_index"] not in have]
+        new = [r for r in got if r["episode_index"] not in have]
+        print(f"{source}: {len({r['episode_index'] for r in new}):,} episodes from the run {name}", flush=True)
+        rows += new
         good = {r["chain_id"] for r in got}
-        if bad := {c for c, x in said.items() if c in good and not x.get("ask")}:
-            raise SystemExit(f"{source}: {len(bad)} replies of the run {name} are to the old request")
+        by = Q.ASKED_BY.get(name, Q.RULE)
+        if bad := {c: x.get("ask") for c, x in said.items() if c in good and x.get("ask") != by}:
+            raise SystemExit(f"{source}: {len(bad)} replies of the run {name} are to " + (f"requests by the rule {', '.join(sorted(set(bad.values())))}, not {by}" if all(bad.values()) else "the old request"))
         replies.update({c: x for c, x in said.items() if c not in replies or replies[c]["errors"] and not x["errors"]})
         attempts += V.read_jsonl(run / "attempts.jsonl")
     return rows, replies, attempts
@@ -146,7 +189,9 @@ def flagged(source: str, root: Path) -> dict[int, str]:
 
 
 def cmd_plan(a):
-    from reason_ends import NEW_ONLY
+    from reason_ends import NEW_ONLY, NO_REASONING
+    if bad := [f"{s}: {NO_REASONING[s]}" for s in a.sources.split(",") if s in NO_REASONING]:
+        raise SystemExit("nothing planned. " + "; ".join(bad))
     for s in a.sources.split(","):
         want, out = TARGET_ROWS[s], more_root(a.root) / "plans" / f"{s}.json"
         p = first_labels(s, a.root)
@@ -158,7 +203,7 @@ def cmd_plan(a):
         for split, share in (("train", 1.0), ("val", VAL_SHARE)):
             have, lo = loader_episodes(s, split, a.root)
             free = (lambda e: e in old and e not in planned) if was else (lambda e: s in NEW_ONLY or e not in old)
-            ok = [e for e in have if free(e["episode"]) and e["episode"] not in bad and want["min_s"] <= e["seconds"] <= want["max_s"]]
+            ok = [e for e in have if free(e["episode"]) and not (pick_only(s) and art.task(e["instructions"])) and e["episode"] not in bad and want["min_s"] <= e["seconds"] <= want["max_s"]]
             got = pick(ok, sum(e["rows"] for e in ok) if was else int(want["rows"] * share), want["by"], a.seed)
             info[split] = dict(loader_episodes=len(have), loader_rows=sum(e["rows"] for e in have), available=len(ok),
                                available_rows=sum(e["rows"] for e in ok), picked=len(got), picked_rows=sum(e["rows"] for e in got),
@@ -182,27 +227,30 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 
 def cmd_publish(a):
-    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, old_request
-    base, built = more_root(a.root), {}
+    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, NO_REASONING
+    if bad := [f"{s}: {NO_REASONING[s]}" for s in a.sources.split(",") if s in NO_REASONING]:
+        raise SystemExit("nothing published. " + "; ".join(bad))
+    base, built, others = more_root(a.root), {}, {}
     for s in a.sources.split(","):                      # every refusal comes before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
-        if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in NEW_RUNS):
+        if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in runs_of(s)):
             RM.need_rule(V, base, s)
-            built[s] = new_rows(base, s)
+            built[s], others[s] = new_rows(base, s), finds(base, s, runs_of(s))
+            tried = built[s][2]                      # the alarm below is for these labels: old finds are listed, but do not ring it
         elif s not in NEW_ONLY and (run / "replies.jsonl").exists():
             RM.need_rule(V, base, s)
             tried = V.read_jsonl(run / "attempts.jsonl")
-            if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
-                raise SystemExit(f"{s}: {why}")
             built[s] = (*V.build_rows(base, s, "off"), tried)
+        else:
+            continue
+        if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
+            raise SystemExit(f"{s}: {why}")
+    if none := [s for s in a.sources.split(",") if not built.get(s, ((),))[0]]:
+        raise SystemExit("nothing published: no labels that count yet for " + ", ".join(f"{s} (it takes {' or '.join(runs_of(s)) or 'none of its runs'})" if s in NEW_ONLY else s for s in none))
     for s in a.sources.split(","):
         dst, new_only = Path(a.root) / "derived" / "reason-v2" / s / "label-off", s in NEW_ONLY
         run = base / "derived" / "reason-v2" / s / "label-off"
-        rows, replies, attempts = built.pop(s, ([], {}, []))
-        if not rows:
-            if new_only and (dst / "reasoning.parquet").exists() and old_request(s, dst / "reasoning.parquet"):
-                print(f"{s}: no labels of a new request yet. The table there is of an old one, and the loader takes none of it", flush=True)
-            continue
+        rows, replies, attempts = built.pop(s)
         q = V.quality(rows, replies, attempts)
         if not new_only:
             atomic_write_json(run / "quality.json", q)
@@ -216,8 +264,18 @@ def cmd_publish(a):
         gone = {str(e): x for e, x in flagged(s, a.root).items()}
         t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
         gone.update({str(r["episode_index"]): r["instruction"] or "" for r in t.select(["episode_index", "instruction", "instruction_matches_video"]).to_pylist() if r["instruction_matches_video"] is False})
-        if new_only:                                     # once found, an episode stays out: one "fits" of a later reply does not bring it back
+        if new_only:                                     # also what the two looks of any of its runs found (so100_v1), which has no rows. Once found, an episode stays out: one "fits" of a later reply does not bring it back
+            mine = V.told_of(base, s, V.lk.mismatched(attempts, s))
+            more = {e: x for e, x in V.told_of(base, s, others[s]).items() if e not in gone and e not in mine}
+            gone.update({**mine, **more})
+            if more:
+                print(f"{s}: {len(more):,} of the episodes with another task's instruction were found by its other runs alone", flush=True)
             t = t.filter(pa.array([str(e) not in gone for e in t["episode_index"].to_pylist()], pa.bool_()))
+        if pick_only(s):                                 # after the flags above: an instruction that does not fit keeps its episode out, whatever the task
+            count = collections.Counter()
+            left = {r["episode_index"] for r in pick_rows(t.select(["source", "episode_index", "instruction", "plan", "objects"]).to_pylist(), count)}
+            t = t.filter(pa.array([e in left for e in t["episode_index"].to_pylist()], pa.bool_()))
+            print(f"{s}: {count['episodes of articulated tasks']:,} episodes that open, close, press or turn something left out", flush=True)
         if s.startswith("so100"):                        # the first round's rows too: chess, which the labeller cannot read, and what a person found
             keep_ = [not V.lk.unread(i) and f"{s}-{e}" not in V.lk.FOUND for e, i in zip(t["episode_index"].to_pylist(), t["instruction"].to_pylist())]
             if not all(keep_):
@@ -248,14 +306,16 @@ def cmd_publish(a):
               f"{len(t):,} keyframes of {len(set(t['episode_index'].to_pylist())):,} chains -> {now}", flush=True)
 
 
+SKIPPED = "reason-v2-clean-skipped.json"      # the sources that the last export left out, since their new labels are not published yet
 RAW_COLUMNS = ("raw_reply", "think_raw", "motion_raw", "memory_json")      # the model's own words, with the early ends
 
 
 def clean_rows(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
     """Whole rows as run v2's loader cleans them (reason_ends.load_clean(grip=True) does the same to the columns it reads from a file)."""
-    from reason_ends import clean_ends, clear_points, listed_grip, matching, own_episodes
+    from reason_ends import clean_ends, clear_clear, clear_empty, clear_points, listed_grip, matching, own_episodes
     count = collections.Counter() if count is None else count
-    return clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(rows[0]) if rows else None)
+    rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(rows[0]) if rows else None)
+    return clear_clear(clear_empty(rows, count), count) if rows and "source" in rows[0] else rows
 
 
 def cmd_export(a):
@@ -264,21 +324,36 @@ def cmd_export(a):
     each table names the episodes clean_rows took out because their instruction does not match the video (episode number and
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
-    kind of contradiction, without the sentence."""
-    from reason_ends import ASKED, DROPPED, MISMATCHED, drop_steps, dropped, mismatched, old_request, refused
+    kind of contradiction, without the sentence. --sources: these alone; the others are named in SKIPPED, and the public set keeps
+    what it has of them (also of the sources without reasoning, which would else be replaced by an empty table)."""
+    from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, clear_clear, drop_steps, dropped, file_hash, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
-    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if (why := old_request(p.parents[1].name, p))]:
-        raise SystemExit("nothing exported: " + "; ".join(bad) + ". Publish the new ones first")
-    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if (why := refused(p))]:
+    tables = sorted(src.glob("*/label-off/reasoning.parquet"))
+    old = {p.parents[1].name: why for p in tables if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))}
+    named = [s for s in (getattr(a, "sources", "") or "").split(",") if s]
+    if lost := [s for s in named if (s in old or not (src / s / "label-off" / "reasoning.parquet").exists())]:
+        raise SystemExit("nothing exported: " + "; ".join(f"{s}: {old.get(s, 'no table')}" for s in lost) + ". Publish the new labels first")
+    if old and all(p.parents[1].name in old or p.parents[1].name in NO_REASONING for p in tables):
+        raise SystemExit("nothing exported: " + "; ".join(f"{s}: {why}" for s, why in old.items()) + ". Publish the new ones first")
+    for s, why in old.items():
+        print(f"{s}: WARNING not in this copy: {why}. What the public set has of it stays as it is until its new labels are published", flush=True)
+    kept = {p.parents[1].name for p in tables if named and p.parents[1].name not in named} | set(old)
+    tables = [p for p in tables if p.parents[1].name not in kept]
+    if bad := [f"{p.parents[1].name}: {why}" for p in tables if p.parents[1].name not in NO_REASONING and (why := refused(p))]:
         raise SystemExit("nothing exported, the sensors contradict too many labels: " + "; ".join(bad))
     shutil.rmtree(out, ignore_errors=True)
-    for p in sorted(src.glob("*/label-off/reasoning.parquet")):
+    out.mkdir(parents=True)
+    atomic_write_json(out.with_name(SKIPPED), sorted(kept))          # beside the copy, not in it: reason_modal.retire deletes nothing of these
+    for p in tables:
         s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name
         (dst / "label-off").mkdir(parents=True)
         t, count = pq.read_table(p), collections.Counter()
-        drops, rows = dropped(p), clean_rows(t.to_pylist(), count)
+        out_ = s in NO_REASONING                        # an empty table: beside it the loader still finds the episodes to leave out
+        drops, rows = ({}, []) if out_ else (dropped(p), clean_rows(pick_rows(t.to_pylist(), count), count))
         key = lambda r: (r["episode_index"], r["frame"])
         had, rows = {key(r) for r in rows}, drop_steps(rows, drops, count)
+        rows = clear_clear(rows, count) if rows and "source" in rows[0] else rows          # the last hold may have left with its steps, and a second cleaning would read the rest anew
+        all_found(count, p)
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
         t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
         if mark := (pq.read_schema(p).metadata or {}).get(ASKED):
@@ -286,10 +361,13 @@ def cmd_export(a):
         write_parquet(t, dst / "label-off" / "reasoning.parquet")
         gone = mismatched(p)
         atomic_write_json(dst / "label-off" / MISMATCHED, {str(e): gone[e] for e in sorted(gone)})
-        if drops:
+        if not out_ and rows and not drops:
+            print(f"{s}: WARNING {'an empty' if p.with_name(DROPPED).exists() else 'no'} {DROPPED}: not one of {len(rows):,} keyframes goes against the sensors, or they were not checked. "
+                  "Look at reason_sensors.py --drops before this copy is published", flush=True)
+        if not out_ and p.with_name(DROPPED).exists():       # also one with nothing in it: its steps were checked
             gone = had - {key(r) for r in rows}                             # a step that kept its reasoning is not named
             names = {str(e): {str(f): {"kind": x["kind"]} for f, x in sorted(fs.items()) if (e, f) in gone or "says" not in x} for e, fs in sorted(drops.items())}
-            atomic_write_json(dst / "label-off" / DROPPED, {e: fs for e, fs in names.items() if fs})
+            atomic_write_json(dst / "label-off" / DROPPED, {"rules": DROP_RULES, "labels": file_hash(dst / "label-off" / "reasoning.parquet")} | {e: fs for e, fs in names.items() if fs})
         for f in ("chains.parquet", "chains.json", "keyframes.parquet"):
             for at in (more_root(a.root) / "derived" / "reason-v2" / s / f, src / s / f):     # the second round's as <name>-more
                 if at.exists():
@@ -301,14 +379,17 @@ def cmd_export(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("plan", "publish", "export"))
+    ap.add_argument("command", choices=("plan", "publish", "finds", "export"))
     ap.add_argument("--root", type=Path, default=None)
-    ap.add_argument("--sources", default=",".join(TARGET_ROWS))
+    ap.add_argument("--sources", default="", help="plan, publish, finds: always by name; export: these alone, and stop where one has no labels that count")
+    ap.add_argument("--write", action="store_true", help="finds: write the lists")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--allow-many", action="store_true", help="publish: also where a source has many episodes with another task's instruction")
     a = ap.parse_args()
+    if a.command != "export" and not a.sources:
+        ap.error(f"{a.command} needs --sources")
     a.root = Path(a.root or data_root())
-    dict(plan=cmd_plan, publish=cmd_publish, export=cmd_export)[a.command](a)
+    dict(plan=cmd_plan, publish=cmd_publish, finds=cmd_finds, export=cmd_export)[a.command](a)
 
 
 if __name__ == "__main__":

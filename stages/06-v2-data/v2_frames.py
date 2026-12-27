@@ -190,6 +190,14 @@ GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}
 # the value pool at 4% of all draws, human video at 4.5%, so the robots' demonstrations go from 75 to 91.5%, each
 # source by the same factor (no lean to any arm), with more reasoning (cooldown_weights, COOLDOWN_MIX).
 COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
+def _reason_ends():
+    p = str(HERE.parent / "00-set-the-table" / "data")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import reason_ends
+    return reason_ends
+
+
 # Reasoning draws by robot, as first decided (the user, 23 December 2026; REASON_MIX below has today's numbers): of the robot samples that carry
 # reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
 # Stanford Hydra, FMB and MolmoAct Household and Tabletop, split by their chain counts, 570, 1,000, 310
@@ -207,16 +215,26 @@ COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
 # 25 Dec, with the second round of labels (stages/00-set-the-table/data/reason_more.py): the community SO-100 sets and
 # YAM joined. WidowX, Franka and Google keep their ratio to each other (35 : 35 : 20), and SO-100/101 and YAM get as much
 # as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
-# draws. That part is 27 to 33% at REASON_SHARE; $OPI_V2_REASON_SHARE=0.19 with $OPI_V2_REASON_SHARE_COOLDOWN=0.24 makes it
-# 23 to 26% (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+# draws. Since DROID, YAM, so100_v3 and Fractal left (below) that part is 34% for WidowX, 3% for SO-100/101 and Franka and none for Google and YAM: 3.2% of all draws, 3.9% in the cool-down
+# (train.py's start-up table on the full stores). Most views are at the limit of passes, so $OPI_V2_REASON_PASSES moves it and $OPI_V2_REASON_SHARE hardly does (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+# 27 Dec: DROID, Fractal, yam_abc, yam_molmoact and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other, but Fractal's share goes to those other than Bridge; the rest of the
+# Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3, $OPI_V2_FRACTAL_REASONING=1 Fractal (once labels of its count, reason_ends.ASKS),
+# $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone.
 REASON_MIX = {"bridge": 0.27,
               "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
               "fractal": 0.154,
               "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
-              "yam_abc": 0.142, "yam_molmoact": 0.011}                                                                   # 15.3
+              "yam_abc": 0.153}
+_FRACTAL = REASON_MIX["fractal"]
+REASON_MIX = {s: w for s, w in REASON_MIX.items() if s not in _reason_ends().NO_REASONING}
+if "fractal" not in REASON_MIX:           # its share goes to the others but Bridge, by their ratios (27 Dec), so that Bridge's stays as it was with Fractal
+    _OTHERS = sum(w for s, w in REASON_MIX.items() if s != "bridge")
+    REASON_MIX = {s: w if s == "bridge" else w * (1 + _FRACTAL / _OTHERS) for s, w in REASON_MIX.items()}
+REASON_MIX = {s: w / sum(REASON_MIX.values()) for s, w in REASON_MIX.items()}
 REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
                 "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",
-                "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam", "yam_molmoact": "yam"}
+                "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam"}
+REASON_ROBOT = {s: r for s, r in REASON_ROBOT.items() if s in REASON_MIX}
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
@@ -3193,14 +3211,6 @@ def reason_at(rows, j):
 
 REASON_COLUMNS = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
                   "latest_subtask"]
-
-
-def _reason_ends():
-    p = str(HERE.parent / "00-set-the-table" / "data")
-    if p not in sys.path:
-        sys.path.insert(0, p)
-    import reason_ends
-    return reason_ends
 
 
 def load_reasoning(path) -> list[dict]:

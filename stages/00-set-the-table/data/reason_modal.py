@@ -1,14 +1,15 @@
 """The second round of reasoning labels (reason_more.py) on Modal, CPU containers only:
 
-  modal run stages/00-set-the-table/data/reason_modal.py::plan [--sources yam_abc]     # pick the episodes, make the keyframes (droid and fractal; others by name)
-  modal run stages/00-set-the-table/data/reason_modal.py::label --run pilot --max-chains 6 --sheet pilot.jpg
-  modal run --detach stages/00-set-the-table/data/reason_modal.py::label               # the full run; returns at once, ends by itself
+  modal run stages/00-set-the-table/data/reason_modal.py::plan --sources so100_v2      # pick the episodes, make the keyframes
+  modal run stages/00-set-the-table/data/reason_modal.py::label --sources so100_v2 --run pilot --max-chains 6 --sheet pilot.jpg
+  modal run --detach stages/00-set-the-table/data/reason_modal.py::label --sources so100_v2 --run sensors16      # the full run; returns at once, ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
   modal run stages/00-set-the-table/data/reason_modal.py::motion [--write]             # reason_motion.py: count; then put the hints and texts right
   modal run stages/00-set-the-table/data/reason_modal.py::motion_bridge [--write]      # the same for Bridge's own labels (reason_motion_bridge.py);
                                                                                        # refused while another open-pi app is at work
   modal run stages/00-set-the-table/data/reason_modal.py::sensors [--write]            # reason_sensors.py: count; then write dropped_steps.json
-  modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
+  modal run stages/00-set-the-table/data/reason_modal.py::finds --sources fractal,droid [--write]     # wrong instructions that any run found, for sources without reasoning
+  modal run stages/00-set-the-table/data/reason_modal.py::publish --sources so100_v1 --cleaner <commit>      # to the loader's folder and the Hub
 
 label, publish --allow-many: go on where more than 5% of a source's episodes carry another task's instruction, once somebody has looked at them.
 label --ask plain sends the request as it was until 26 December, without the sensors' additions (reason_ask.py).
@@ -34,17 +35,24 @@ REPO, DATA, ROOT = "/opt/open-pi", "/data", "/opi/data"
 BASE, GATES = f"{DATA}/open-pi-data", f"{DATA}/open-pi-data/v2-gates"        # as v2_gates.py
 IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_v3": "datasets/v2/so100_v3",
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
-SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc,yam_molmoact"
+SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING", "so100_v3": "OPI_V2_SO100_V3_REASONING", "fractal": "OPI_V2_FRACTAL_REASONING"}      # reason_ends.SWITCHES: set in the shell, they go into the image, so the containers read the same
+ON = {s: os.environ.get(k, "").strip().lower() for s, k in SWITCHES.items()}
+if bad := [SWITCHES[s] for s, x in ON.items() if x not in ("", "0", "1", "off", "on") and (s, x) != ("droid", "pick")]:
+    raise SystemExit(f"{', '.join(bad)}: use 1 or 0 (for DROID also pick)")
+ON = {s: "pick" if x == "pick" else "1" for s, x in ON.items() if x in ("1", "on", "pick")}
+SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal"] * ("fractal" in ON) + ["so100_v1", "so100_v2"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
+NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact"])            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
-NEW_ONLY = "droid,fractal"                    # reason_ends.NEW_ONLY: the sources that `publish` takes from sensors9, and the ones to plan again
-LONG = ("off", "sensors9")                    # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
+NEW_ONLY = "so100_v2"                          # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)
+LONG = ("off", "sensors16")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
+OLD_RUNS = ("sensors15", "sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"
 
 app = modal.App("open-pi-v2-reason")
 vol = modal.Volume.from_name("opi-data", create_if_missing=False, version=2)
 image = (modal.Image.debian_slim(python_version="3.12").apt_install("fonts-dejavu-core", "ffmpeg")
          .pip_install("numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "requests==2.34.2", "huggingface_hub==2.8.0", "orjson==3.13.0")
-         .env({"PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1"})
+         .env({"PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1", **{SWITCHES[s]: x for s, x in ON.items()}})
          .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages",
                         ignore=lambda p: "__pycache__" in p.as_posix() or p.suffix in (".pyc", ".jpg", ".png", ".gif", ".mp4"))
          .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", ignore=lambda p: p.suffix != ".txt"))
@@ -57,7 +65,7 @@ def view() -> str:
     """A data root of links into the volume; the new chains' own root sees the same stores."""
     root = Path(ROOT)
     (root / "datasets" / "v2").mkdir(parents=True, exist_ok=True)
-    for s in f"{SOURCES},{FIRST_ONLY}".split(","):
+    for s in f"{SOURCES},{FIRST_ONLY},{NO_REASONING}".split(","):
         at = root / "datasets" / "v2" / s
         if not at.is_symlink():
             at.symlink_to(f"{BASE}/{IN_VOLUME[s]}" if s in IN_VOLUME else f"{GATES}/datasets/v2/{s}")
@@ -92,8 +100,8 @@ def plan_one(source: str) -> dict:
 
 
 @app.local_entrypoint()
-def plan(sources: str = NEW_ONLY):
-    """The other sources only by name: their episodes are picked anew, and runs asked with the keyframes that are there cannot go on."""
+def plan(sources: str):
+    """Always by name: the episodes are picked anew, and runs asked with the keyframes that are there cannot go on."""
     for r in plan_one.map(sources.split(","), return_exceptions=True):
         print(json.dumps(r) if isinstance(r, dict) else f"FAILED {type(r).__name__}: {str(r)[:300]}", flush=True)
 
@@ -235,8 +243,11 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
 @app.local_entrypoint()
 def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
           name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False, allow_many: bool = False):
+    if run in OLD_RUNS:
+        raise SystemExit(f"nothing labelled: the run {run} goes by an older rule. Go on with it from the checkout it was started from, or take a new run name")
     new = run in LONG[1:]
-    sources = sources or (NEW_ONLY if new else SOURCES)
+    if not sources:
+        raise SystemExit("nothing labelled: name the --sources")
     if new and (other := set(sources.split(",")) - set(NEW_ONLY.split(","))):
         raise SystemExit(f"nothing labelled: `publish` takes the run {run} for {NEW_ONLY} alone, not for {', '.join(sorted(other))}")
     args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth, allow_many)
@@ -254,7 +265,7 @@ def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=49152, timeout=4 * 3600, max_containers=1,
               secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
-def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many: bool = False) -> str:
+def publish_remote(sources: str, hub: bool, sets: str = "v2", allow_many: bool = False) -> str:
     """The joined raw tables to the loader's folder (the loaders clean them as they read). hub: then, in this order, the raw
     files to the private set, the cleaned export to the public set, and the raw files the public set still has are deleted.
     sets: v2 (all that), bridge (the public Bridge set, in the same order; it needs nothing of the runs)."""
@@ -269,8 +280,8 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many:
         raise RuntimeError("no private patterns in the opi-private secret: nothing may be pushed")
     Path("/tmp/patterns.txt").write_text(patterns + "\n")
 
-    def sync(name: str, root: str):
-        p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", name],
+    def sync(name: str, root: str, *more):
+        p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", name, *more],
                            capture_output=True, text=True, env={**os.environ, "OPI_DATA": root, "OPI_LEAK_PATTERNS": "/tmp/patterns.txt"})
         print(p.stdout[-4000:], p.stderr[-2000:], flush=True)
         last = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else ""
@@ -280,15 +291,16 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many:
     out = []
     if "v2" in sets.split(","):
         sync("reasoning-v2-runs", ROOT)
-        run("reason_more.py", "export", "--root", ROOT)
+        run("reason_more.py", "export", "--root", ROOT, "--sources", sources)
         vol.commit()
         clean = f"{ROOT}/derived/reason-v2-clean"
-        sync("reasoning-v2", clean)
-        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/"))
+        sync("reasoning-v2", clean, "--rehash")            # a container has no record of the last upload: a changed file of the same size would stay old
+        skipped = tuple(json.loads(Path(f"{clean}-skipped.json").read_text()))
+        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", only=tuple(sources.split(","))) + (f"; left as they are in the public set: {', '.join(skipped)}" if skipped else ""))
     if "bridge" in sets.split(","):
         raw, clean = bridge_raw(), "/opi/bridge"
         run("reason_public.py", "--clean-from", raw, "--out", f"{clean}/derived/reason_public", OPI_DATA=clean)
-        sync("reasoning-public", clean)
+        sync("reasoning-public", clean, "--rehash")
         out.append(retire(f"{clean}/derived/reason_public", "reasoning-public", "reasoning", "data/", BRIDGE_RAW))
     return "\n".join(out)
 
@@ -322,10 +334,11 @@ def bridge_raw() -> str:
     return f"{to}/{BRIDGE_RAW.rstrip('/')}"
 
 
-def retire(clean: str, public: str, private: str, under: str, kept_at: str = "") -> str:
+def retire(clean: str, public: str, private: str, under: str, kept_at: str = "", only: tuple = ()) -> str:
     """Delete the files of the public set (in the folder `under`) that are neither in the cleaned export nor of a kind the set
     publishes, once the private set has every one of them (in the folder kept_at). The first round's chains and keyframes are not
-    on the volume, so not in the export: they stay (on 26 December they were deleted with the raw files, and put back)."""
+    on the volume, so not in the export: they stay (on 26 December they were deleted with the raw files, and put back). only: the sources that this
+    publish names; nothing outside their folders is ever deleted, whether the export has it or not."""
     from huggingface_hub import HfApi
     import hf_backup as H
     api, sets = HfApi(token=H.token()), {s.name: s for s in H.SETS}
@@ -333,7 +346,7 @@ def retire(clean: str, public: str, private: str, under: str, kept_at: str = "")
     have = {p.relative_to(clean).as_posix() for p in Path(clean).rglob("*") if p.is_file()}
     kept = set(api.list_repo_files(private, repo_type="dataset"))
     old = [f for f in api.list_repo_files(public, repo_type="dataset") if f.startswith(under) and f not in have
-           and not H.published_kind(part, f)]
+           and not H.published_kind(part, f) and (not only or any(f"/{s}/" in f for s in only))]
     lost = [f for f in old if kept_at + f not in kept]
     if lost:
         raise RuntimeError(f"not in the private set, so nothing was deleted: {lost[:5]}")
@@ -343,8 +356,10 @@ def retire(clean: str, public: str, private: str, under: str, kept_at: str = "")
 
 
 @app.local_entrypoint()
-def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True, sets: str = "v2,bridge", allow_many: bool = False):
-    """--sets bridge: only the public Bridge set. --cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
+def publish(cleaner: str = "", sources: str = "", hub: bool = True, sets: str = "v2", allow_many: bool = False):
+    """Only the named sources go to the Hub; what is public of the others stays as it is. --sets bridge: only the public Bridge set. --cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
+    if not sources and ("v2" in sets.split(",") or not hub):
+        raise SystemExit("nothing published: name the --sources")
     if hub:
         path = "stages/00-set-the-table/data/reason_ends.py"
         if not cleaner:
@@ -353,6 +368,23 @@ def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True, sets: s
         if agreed != (LOCAL_REPO / path).read_bytes():
             raise SystemExit(f"{path} here is not the one of {cleaner}: merge it first")
     print(publish_remote.remote(sources, hub, sets, allow_many))
+
+
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=24576, timeout=3600, max_containers=1)
+def finds_remote(sources: str, write: bool) -> str:
+    view()
+    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/reason_more.py", "finds", "--root", ROOT, "--sources", sources, *(["--write"] if write else [])], capture_output=True, text=True, cwd=REPO)
+    if p.returncode:
+        raise RuntimeError(p.stderr.strip()[-1500:])
+    if write:
+        vol.commit()
+    return p.stdout.strip()
+
+
+@app.local_entrypoint()
+def finds(sources: str, write: bool = False):
+    """The sources that give no reasoning: the episodes that any of their runs found to carry another task's instruction, counted; --write also lists them for the loader."""
+    print(finds_remote.remote(sources, write))
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=0.5, memory=1024, timeout=300)

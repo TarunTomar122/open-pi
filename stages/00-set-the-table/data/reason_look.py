@@ -20,7 +20,14 @@ import re
 
 TRIES = 3                  # for an answer that is no answer
 MOST = 6                   # so many of a kind get a name each
-FOUND = ("so100_v3-947",)  # the instruction is another task's, by the frames (the audit of 26 December)
+# Episodes that a person found to be no showing of their instruction, by the frames, with that instruction (the audits of 26 and 27 December): their reasoning, actions, video and value samples stay out
+# of the mix, whatever is published (reason_ends.mismatched). so100_v3 7512: the cube is put in; droid 7371: its other instruction is "remove the glass lid", and the lid comes off;
+# fractal: 30995's bottle falls beside the counter; 46961 ends with the bag in the gripper above the table; 75948 and 84412 let go on the table again; 81825 ends on its way with the jaws shut.
+# None of the four has anything in the bottom drawer at the end.
+FOUND = {"so100_v3-947": "move white pawn to d4", "so100_v3-7512": "move the robotic arm towards the blue cube, grasp it securely, and lift it out of the box",
+         "droid-7371": "put the lid on the pot", "droid-29396": "pick the cup on the right, place it inside the one in the middle then place them both in the cup on the left", "droid-71947": "hang the shirt",
+         "fractal-30995": "place blue plastic bottle into bottom drawer", "fractal-46961": "place blue chip bag into bottom drawer", "fractal-75948": "place water bottle into bottom drawer",
+         "fractal-81825": "place rxbar blueberry into bottom drawer", "fractal-84412": "place pepsi can into bottom drawer"}
 _CHESS = re.compile(r"\b(?:chess\w*|pawns?|rooks?|knights?|bishops?|queens?|kings?)\b", re.I)
 LAST_WRIST = 3             # the last keyframes, which show where the object ends, also from the gripper's camera
 

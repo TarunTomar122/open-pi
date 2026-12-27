@@ -19,7 +19,7 @@ def test_tasks():
     for x in ("fold and stack the skirts", "Place the T-shirt on the hanger", "remove the trousers from the hanger", "fold the clothes", "zip up the jacket", "clip the socks to the hanger",
               "fold the kitchen towel", "put the pillow into the pillowcase", "hang it on the clothesline", "place the bra in the laundry bag and zip it closed", "fold the polo", "fold the tablecloth"):
         assert C.task(x), x
-    for x in ("pack the container", "place and organize the paper towels onto the shelf", "fold the cardboard box", "wrap the cables", "place the top block", "change the plates", "stack the hats",
+    for x in ("pack the container", "place and organize the paper towels onto the shelf", "fold the cardboard box", "place the top block", "change the plates", "stack the hats",
               "hang the mug on the rack", "fold the glasses", "", None):
         assert not C.task(x), x
 def store(root, cloth=1):
@@ -78,10 +78,10 @@ def test_no_cloth_drop_list(tmp_path, monkeypatch, capsys):
 
     def check(V_, s, root, path, count, steps):                 # all of both cloth episodes is wrong, and one step of another
         steps.update({e: {8 * k: "T" for k in range(6)} for e in range(5)})
-        return [dict(source=s, episode=e, frame=f, column="think", kind="shut, said open", jaws="shut", sentence="S.", task=True) for e, f in [(e, 8 * k) for e in (0, 1) for k in range(6)] + [(2, 8)]]
+        return [dict(source=s, episode=e, frame=f, column="think", kind="shut, said open", jaws="shut", sentence="T", task=True) for e, f in [(e, 8 * k) for e in (0, 1) for k in range(6)] + [(2, 8)]]
     monkeypatch.setattr(R, "check", check)
     go = lambda *more: (monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), "--sources", "yam_x", *more]), R.main())
-    listed = lambda: json.loads((d / E.DROPPED).read_text())
+    listed = lambda: {k: v for k, v in json.loads((d / E.DROPPED).read_text()).items() if k not in ("rules", "labels")}
     with pytest.raises(SystemExit, match="2 of 5 episodes"):
         go("--drops")
     go("--no-cloth")                                            # only a look: nothing is kept

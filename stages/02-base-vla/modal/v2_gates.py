@@ -43,6 +43,9 @@ BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the p
 # The arm's movements are scaled around 0, so "do not move" is 0 on every source (V2.md, section 2), SO-100 too: its targets are
 # relative, over one scale in degrees (load_options.SO100_SCALE).
 LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1")
+# Reasoning on DROID and yam_abc (reason_ends.SWITCHES): set in the shell they are passed on, by way of the image, without a change here
+REASONS = {k: os.environ[k] for k in ("OPI_V2_DROID_REASONING", "OPI_V2_YAM_REASONING", "OPI_V2_SO100_V3_REASONING", "OPI_V2_FRACTAL_REASONING") if os.environ.get(k)}
+LOADER.update(REASONS)
 # A container never sees the shell's variables and view() clears its own: a job runs with LOADER and nothing else. A loader option set
 # in the shell alone (OPI_V2_MIX, the draw weights, ...) would be lost without a word, so every command that starts such a job calls
 # refuse_lost first, and so does view(). Not on import: v2_train.py's halt and status must work whatever the shell holds.
@@ -105,7 +108,7 @@ def make_image(index: str = TORCH_INDEX):
     script = f"sed 's/{TORCH_INDEX.rsplit('/', 1)[1]}/{cuda}/g' {TRAIN} > /tmp/train.py && " if index != TORCH_INDEX else ""
     check = f"import torch, numpy, transformers, diffusers; assert torch.__version__.endswith(\"+{cuda}\"), torch.__version__" if script else (
         "import torch, numpy, transformers, diffusers")
-    return (
+    img = (
         modal.Image.debian_slim(python_version="3.12")
         .apt_install("git", "curl", "ca-certificates", "build-essential", "rsync", "libgl1", "libglib2.0-0")
         .pip_install("uv==0.12.13")
@@ -116,9 +119,11 @@ def make_image(index: str = TORCH_INDEX):
                       f"> /tmp/req.txt && uv pip install -q --python {VENV} -r /tmp/req.txt "
                       f"--extra-index-url {index} --index-strategy unsafe-best-match",
                       f"{VENV} -c '{check}'")
-        .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages", ignore=_code_ignore)
-        .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", ignore=_code_ignore)
     )
+    if REASONS:
+        img = img.env(REASONS)
+    return (img.add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages", ignore=_code_ignore)
+            .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", ignore=_code_ignore))
 
 
 image = make_image()

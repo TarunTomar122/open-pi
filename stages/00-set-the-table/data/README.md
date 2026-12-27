@@ -152,11 +152,11 @@ $PY code/reason_v2.py build --sources hydra,fmb,molmoact_household,molmoact_tabl
 
 The run of 24 December labelled 2,900 of the 2,915 chains (559 Hydra, 1,000 FMB, 309 and 117 MolmoAct, 915 ArmnetBench) after two retry passes; the [pilot report](../../../docs/pilots/2026-12-23-reasoning-v2-pilot.md) has the numbers.
 
-In training, Hydra, FMB and the two MolmoAct sets share 7.7% of the reasoning draws, about in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
+In training, Hydra, FMB and the two MolmoAct sets share 9.5% of the reasoning draws, about in proportion to their chain counts (`REASON_MIX` in `stages/06-v2-data/v2_frames.py`).
 
 If a pack uses another folder name, add it to `reason_v2.SELECT` and to `REASON_MIX` and `REASON_ROBOT` in `stages/06-v2-data/v2_frames.py`, which reads `derived/reason-v2/<source>/label-off/reasoning.parquet` for training. `reason_more.py export` writes `mismatched.json` beside each cleaned table: the episodes whose video does not show their instruction (episode and instruction only). The cleaned table has no rows of them, and the loader needs the list to leave them out.
 
-`modal run stages/00-set-the-table/data/reason_modal.py::sensors` counts the steps whose text the gripper's readings contradict (`reason_sensors.py`); with `--write` it also writes `dropped_steps.json` beside each label file. The v2 loader and `reason_more.py export` leave out the reasoning of those steps, and of the later ones whose memory still has the wrong sentence. A source that would lose more than 30% of its episodes whole gets `{"refused": ...}` there instead: the loader then uses none of its reasoning and the export stops, until someone has looked and run it with `--allow-many`. Run it again after new labels.
+`modal run stages/00-set-the-table/data/reason_modal.py::sensors` counts the steps whose text the gripper's readings contradict (`reason_sensors.py`); with `--write` it also writes `dropped_steps.json` beside each label file. The v2 loader and `reason_more.py export` leave out the reasoning of those steps, and of the later ones whose memory still has the wrong sentence. A source that would lose more than 30% of its episodes whole gets `{"refused": ...}` there instead: the loader then uses none of its reasoning and the export stops, until someone has looked and run it with `--allow-many`. Run it again after new labels, and after a change of its rules: the loader and the export stop at a list by older ones, or one that no longer fits the labels. Then rebuild the mix cache.
 
 ## Choices that differ from docs/data.md
 
