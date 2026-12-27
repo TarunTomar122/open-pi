@@ -265,7 +265,7 @@ def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=49152, timeout=4 * 3600, max_containers=1,
               secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
-def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many: bool = False) -> str:
+def publish_remote(sources: str, hub: bool, sets: str = "v2", allow_many: bool = False) -> str:
     """The joined raw tables to the loader's folder (the loaders clean them as they read). hub: then, in this order, the raw
     files to the private set, the cleaned export to the public set, and the raw files the public set still has are deleted.
     sets: v2 (all that), bridge (the public Bridge set, in the same order; it needs nothing of the runs)."""
@@ -296,7 +296,7 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many:
         clean = f"{ROOT}/derived/reason-v2-clean"
         sync("reasoning-v2", clean)
         skipped = tuple(json.loads(Path(f"{clean}-skipped.json").read_text()))
-        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=skipped) + (f"; NOT in this copy, as before in the public set: {', '.join(skipped)}" if skipped else ""))
+        out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", skipped=skipped) + (f"; left as they are in the public set: {', '.join(skipped)}" if skipped else ""))
     if "bridge" in sets.split(","):
         raw, clean = bridge_raw(), "/opi/bridge"
         run("reason_public.py", "--clean-from", raw, "--out", f"{clean}/derived/reason_public", OPI_DATA=clean)
@@ -355,8 +355,8 @@ def retire(clean: str, public: str, private: str, under: str, kept_at: str = "",
 
 
 @app.local_entrypoint()
-def publish(cleaner: str = "", sources: str = "", hub: bool = True, sets: str = "v2,bridge", allow_many: bool = False):
-    """--sets bridge: only the public Bridge set. --cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
+def publish(cleaner: str = "", sources: str = "", hub: bool = True, sets: str = "v2", allow_many: bool = False):
+    """Only the named sources go to the Hub; what is public of the others stays as it is. --sets bridge: only the public Bridge set. --cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
     if not sources and ("v2" in sets.split(",") or not hub):
         raise SystemExit("nothing published: name the --sources")
     if hub:

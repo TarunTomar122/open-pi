@@ -317,23 +317,26 @@ def cmd_export(a):
     each table names the episodes clean_rows took out because their instruction does not match the video (episode number and
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
-    kind of contradiction, without the sentence."""
+    kind of contradiction, without the sentence. --sources: these alone; the others are named in SKIPPED, and the public set keeps
+    what it has of them (also of the sources without reasoning, which would else be replaced by an empty table)."""
     from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, clear_clear, drop_steps, dropped, file_hash, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     tables = sorted(src.glob("*/label-off/reasoning.parquet"))
     old = {p.parents[1].name: why for p in tables if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))}
-    if lost := [s for s in (getattr(a, "sources", "") or "").split(",") if s and (s in old or not (src / s / "label-off" / "reasoning.parquet").exists())]:
+    named = [s for s in (getattr(a, "sources", "") or "").split(",") if s]
+    if lost := [s for s in named if (s in old or not (src / s / "label-off" / "reasoning.parquet").exists())]:
         raise SystemExit("nothing exported: " + "; ".join(f"{s}: {old.get(s, 'no table')}" for s in lost) + ". Publish the new labels first")
     if old and all(p.parents[1].name in old or p.parents[1].name in NO_REASONING for p in tables):
         raise SystemExit("nothing exported: " + "; ".join(f"{s}: {why}" for s, why in old.items()) + ". Publish the new ones first")
     for s, why in old.items():
         print(f"{s}: WARNING not in this copy: {why}. What the public set has of it stays as it is until its new labels are published", flush=True)
-    tables = [p for p in tables if p.parents[1].name not in old]
+    kept = {p.parents[1].name for p in tables if named and p.parents[1].name not in named} | set(old)
+    tables = [p for p in tables if p.parents[1].name not in kept]
     if bad := [f"{p.parents[1].name}: {why}" for p in tables if p.parents[1].name not in NO_REASONING and (why := refused(p))]:
         raise SystemExit("nothing exported, the sensors contradict too many labels: " + "; ".join(bad))
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    atomic_write_json(out.with_name(SKIPPED), sorted(old))          # beside the copy, not in it: reason_modal.retire deletes nothing of these
+    atomic_write_json(out.with_name(SKIPPED), sorted(kept))          # beside the copy, not in it: reason_modal.retire deletes nothing of these
     for p in tables:
         s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name
         (dst / "label-off").mkdir(parents=True)
@@ -371,7 +374,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("command", choices=("plan", "publish", "finds", "export"))
     ap.add_argument("--root", type=Path, default=None)
-    ap.add_argument("--sources", default="", help="plan, publish, finds: always by name; export: stop unless these are in the copy")
+    ap.add_argument("--sources", default="", help="plan, publish, finds: always by name; export: these alone, and stop where one has no labels that count")
     ap.add_argument("--write", action="store_true", help="finds: write the lists")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--allow-many", action="store_true", help="publish: also where a source has many episodes with another task's instruction")

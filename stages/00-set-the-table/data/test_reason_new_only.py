@@ -464,3 +464,19 @@ def test_old_finds_do_not_ring_the_alarm(droid, monkeypatch):
     (old / "attempts.jsonl").write_text(look(a, "other") + "".join(look(f"droid-{9000 + i}", "other" if i < 9 else "same") for i in range(100)))
     publish(root)
     assert int(a.rsplit("-", 1)[1]) in E.mismatched(now)
+
+
+def test_export_of_named_sources_alone(droid, monkeypatch, capsys):
+    """so100_v1 goes out, and Fractal, which gives no reasoning, keeps its public table: it is not in the copy, and `retire` is told of it. Without a name it would be an empty table."""
+    root, _, now, *_ = droid
+    for s in ("hydra", "fractal", "fmb"):
+        p = root / "derived/reason-v2" / s / "label-off/reasoning.parquet"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(now.read_bytes())
+    monkeypatch.setitem(E.NO_REASONING, "fractal", "left out")
+    clean = root / "derived/reason-v2-clean"
+    there = lambda: sorted(p.name for p in (clean / "derived/reason-v2").iterdir())
+    M.cmd_export(SimpleNamespace(root=root, sources="hydra"))
+    assert there() == ["hydra"] and json.loads(clean.with_name(M.SKIPPED).read_text()) == ["droid", "fmb", "fractal"]
+    M.cmd_export(SimpleNamespace(root=root, sources=""))
+    assert there() == ["fmb", "fractal", "hydra"] and not len(pq.read_table(clean / "derived/reason-v2/fractal/label-off/reasoning.parquet"))

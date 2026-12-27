@@ -80,7 +80,7 @@ def test_sources_of_the_new_run(app):
         with pytest.raises(SystemExit, match="nothing published: name the --sources"):
             scope["publish"](**k)
     scope["publish"](sources="so100_v1", hub=False)
-    assert calls == [("so100_v1", False, "v2,bridge", False)]
+    assert calls == [("so100_v1", False, "v2", False)]
     for k in (dict(run="sensors16", sources="so100_v2"), dict(run="d27", sources="yam_abc")):
         scope["label"](**k)
     assert got == ["so100_v2", "yam_abc"]
@@ -166,4 +166,4 @@ def test_publish_names_what_it_skipped(app, tmp_path, monkeypatch):
     scope.update(ROOT=str(tmp_path), REPO="/r", sys=sys, subprocess=SimpleNamespace(run=lambda *a, **k: SimpleNamespace(stdout="in sync", stderr="", returncode=0)), retire=lambda *a, **k: got.append((a, k)) or "done")
     said = scope["publish_remote"]("so100_v1", True, "v2")
     assert [x[1] for x in ran] == ["publish", "export"] and all(x[x.index("--sources") + 1] == "so100_v1" for x in ran)
-    assert got[0][1] == dict(skipped=("so100_v2",)) and said == "done; NOT in this copy, as before in the public set: so100_v2"
+    assert got[0][1] == dict(skipped=("so100_v2",)) and said == "done; left as they are in the public set: so100_v2"
