@@ -201,7 +201,8 @@ With `train.py --reasoning`, a robot store can have the policy write its annotat
 **The tag is shared, the scale is not.** Every store has its own `stats.json`, so under one tag the same normalised number would be two different angles. A second R1 Lite source (BodenAI's) needs `stats_from="galaxea"` in `sources.py`, or a split tag of its own in `SPLIT_TAGS`. `test_galaxea.py` stops until it has one of the two.
 
 - **Grippers are 0 to 100 in the source** (100 = open). `convert.yam` would multiply them by 100 again. `finish` stops when the store's grippers are not in 0 ... 100.
-- **Actions** are the leader arms' commands, 4 frames ahead of the joints in the median, usually 2 to 6. In 312 episodes they do not match the joints or run at the wrong time. Those are left out: the whole Bedside_Console set (109), 139 of the 201 in `Pour_Water_20250806_011`, 64 elsewhere. 18 more go for smaller faults. 7,013 of 7,343 episodes stay.
+- **Actions** are the leader arms' commands, 4 frames ahead of the joints in the median, usually 2 to 6. In 312 episodes they do not match the joints or run at the wrong time. Those are left out: the whole Bedside_Console set (109), 139 of the 201 in `Pour_Water_20250806_011`, 64 elsewhere. 18 more go for smaller faults, and one for the steps of another task. 7,012 of 7,343 episodes stay.
+- **Misfiled episodes.** Episode 94 of `Connect_Router_Cables_20250625_002` fills a fridge. `misfiled` finds such an episode from the step texts alone, before any video is downloaded: under a quarter of its words (without everyday ones such as "pick" or "table") are in the set's task or in at least two, and 2%, of the set's other episodes. Every other episode with enough words to judge knows at least half of them. It cannot judge an episode with fewer than three such words or no step texts (426 of 7,234), nor see a whole set, or a large part of one, that is filed wrongly.
 - **Rows never trained on.** An episode is packed whole. Rows that the source marks "unqualified" (6.05%), in which the base drives or the torso moves (0.5%), or whose label says nothing happens are its `skip_rows`. The loader draws no chunk that touches one, so no chunk joins the two sides of a gap. They stay as past frames.
 - **Texts.** The source's task is a folder name, so each set has a sentence (`TASKS`, 52 different ones). The annotators' steps are in `subtask_rows` and `subtasks`. Where a step says nothing about the arms, it is the task's text.
 - **Table files.** For the first episode of a set's second table file, `meta/episodes` names the first file. The plan reads the file off the tables.
@@ -209,14 +210,14 @@ With `train.py --reasoning`, a robot store can have the policy write its annotat
 
 ```
 modal run stages/06-v2-data/galaxea_modal.py::pilot --out <folder>        # two sets into a store of their own; sheets and stats.json
-modal run stages/06-v2-data/galaxea_modal.py::plan                        # stops unless 7,013 episodes and 2,327,108 rows, or when a video file is odd
+modal run stages/06-v2-data/galaxea_modal.py::plan                        # stops unless 7,012 episodes and 2,324,348 rows, or when a video file is odd
 modal run --detach stages/06-v2-data/galaxea_modal.py::shards             # 75 sets, 95 shards; a done shard is skipped; --sets a,b for some
 modal run stages/06-v2-data/galaxea_modal.py::finish
 ```
 
-`plan` prints 221 left out of 7,234 episodes, not 330 of 7,343: Bedside_Console has nothing to pack, so its 109 are never planned.
+`plan` prints 222 left out of 7,234 episodes, not 331 of 7,343: Bedside_Console has nothing to pack, so its 109 are never planned.
 
-**Nothing is lost quietly.** An episode or a wrist view that does not decode makes its set a failed one, and its shard is not done: run `shards` again and that shard is downloaded and packed again. `finish` stops, before it writes anything, while a shard, an episode or a wrist view is missing, or when the plan does not hold all 7,013 episodes. Its message lists what is missing. After a person has looked, `--accept-missing <set>/<episode>,...` on `shards` and `finish` goes on without the named ones, and `info.json` keeps the list (`accepted_missing`). A shard of which nothing decodes, or none of one camera's pictures, cannot be accepted this way.
+**Nothing is lost quietly.** An episode or a wrist view that does not decode makes its set a failed one, and its shard is not done: run `shards` again and that shard is downloaded and packed again. `finish` stops, before it writes anything, while a shard, an episode or a wrist view is missing, or when the plan does not hold all 7,012 episodes. Its message lists what is missing. After a person has looked, `--accept-missing <set>/<episode>,...` on `shards` and `finish` goes on without the named ones, and `info.json` keeps the list (`accepted_missing`). A shard of which nothing decodes, or none of one camera's pictures, cannot be accepted this way.
 
 **The sheets show people's faces.** `--out` (and `--root` of `galaxea.py`) stops at a folder inside any git repository, `outputs/` included.
 

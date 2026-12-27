@@ -12,7 +12,8 @@ Run from the repo root:
   registry    id 12, tag, 14 numbers, relative arm targets, two wrists; private everywhere; in no mix
   gripper     packed and scaled grippers stay in 0 ... 1, state and action, any converter mix-up is caught
   drops       every rule of plan_set on an episode made to break it, and none on a good one
-  lists       the two CSV files: 7,013 kept, 330 left out, 312 of them for their commands; check_plan refuses any other plan
+  misfiled    an episode with another task's steps is left out; paraphrases, few words and tiny sets are not
+  lists       the two CSV files: 7,012 kept, 331 left out, 312 of them for their commands; check_plan refuses any other plan
   real        plan_set on the source's own tables gives the two files (only with OPI_GALAXEA_TABLES)
   texts       a task sentence for each set, step labels, the hand that does not move
   gaps        no drawn chunk, TD partner's or mixed draw's included, reaches into skip_rows
@@ -226,14 +227,43 @@ def test_drops():
     assert plan_of(swing(298))["n_rows"] == 100 and plan_of(swing(298), labels(298, quality={297: "bad"}))["skip_rows"] == [99, 100]
 
 
+def test_misfiled():
+    task = "connect the router cables"
+    say = [["pick up the network cable with the left hand", "insert the ethernet plug into the router with the right hand"],
+           ["pick up the network cable with your left hand", "insert the plug of the cable into the router using your right hand"],
+           ["coordinate both hands to adjust the network cable", "insert the ethernet plug into the router"],
+           ["grab the charger with the right hand", "plug the charger into the socket", task]]
+    fridge = ["open the plastic bag with both hands", "put the iced tea in the refrigerator with your right hand", "close the refrigerator door"]
+    good = {i: say[i % 4] for i in range(40)}
+    assert G.words("Pick up the Cables with your left hand") == {"cable"}
+    assert G.misfiled(task, good) == set()
+    assert G.misfiled(task, {**good, 40: fridge}) == {40} and G.misfiled(task, {**good, 40: fridge, 41: fridge}) == {40, 41}
+    assert G.misfiled(task, {**good, 40: ["carefully seat the ethernet connector inside the router port"]}) == set(), "a paraphrase"
+    assert G.misfiled(task, {**good, 40: fridge + say[0]}) == set(), "the set's own steps are there too"
+    assert G.misfiled(task, {**good, 40: [task], 41: [], 42: ["shake the right arm"]}) == set(), "nothing to judge by"
+    assert G.misfiled("open the food or drink on the table", {i: [f"open the {w} box lid", f"pour the {w} into the plate"] for i, w in
+                                                              enumerate(["noodle", "milk", "sugar", "soup", "juice"] * 4)}) == set(), "a set of many things"
+    for few in ({0: fridge}, {0: say[0], 1: fridge}, {i: good[i] for i in range(8)} | {8: fridge}):
+        assert G.misfiled(task, few) == set(), "too few episodes to tell which one is wrong"
+    # through plan_set: its own reason, and a reason that was there before stays
+    n, zh = 90, lambda s: "x@" + s
+    tasks = {0: "Pour Water 20250614", 1: zh("pour the kettle water into the cup"), 2: "qualified", 3: zh("put the iced tea bottle in the refrigerator drawer")}
+    lab = lambda k: dict(task_index=np.full(n, k), quality_index=np.full(n, 2), coarse_task_index=np.zeros(n, np.int64))
+    eps = [(swing(n, i), lab(3 if i in (4, 7) else 1)) for i in range(12)]
+    eps[7][0]["action.left_arm"][:, 1] += 0.7
+    got = {e["src_episode"]: e["left_out"] for e in G.plan_set("x", table(eps), tasks) if e["left_out"]}
+    assert got == {4: "steps of another task", 7: "commands do not match the joints"}, got
+
+
 def test_lists():
     import collections
     s, out = G.sets(), G.left_out()
     why = collections.Counter(w for x in out.values() for w in x.values())
-    assert len(s) == 76 and sum(x["episodes"] for x in s.values()) == 7343 and sum(x["kept"] for x in s.values()) == G.EPISODES == 7013
-    assert sum(why.values()) == G.LEFT_OUT == 330 and all(x["episodes"] - x["kept"] == len(out.get(n, {})) for n, x in s.items())
+    assert len(s) == 76 and sum(x["episodes"] for x in s.values()) == 7343 and sum(x["kept"] for x in s.values()) == G.EPISODES == 7012
+    assert sum(why.values()) == G.LEFT_OUT == 331 and all(x["episodes"] - x["kept"] == len(out.get(n, {})) for n, x in s.items())
     command = {"commands out of time", "commands do not match the joints"}
-    assert sum(v for w, v in why.items() if w in command) == 312 and sum(v for w, v in why.items() if w not in command) == 18, why
+    assert sum(v for w, v in why.items() if w in command) == 312 and sum(v for w, v in why.items() if w not in command) == 19, why
+    assert [(n, e) for n, x in out.items() for e, w in x.items() if w == "steps of another task"] == [(G.PILOT[0], 94)]
     bad = lambda n: sum(w in command for w in out[n].values())
     assert bad("Pour_Water_20250806_011") == 139 and s["Pour_Water_20250806_011"]["episodes"] == 201
     console = next(n for n in s if n.startswith("Bedside_Console"))
@@ -266,7 +296,7 @@ def test_lists():
     try:                                              # every set right, the total of rows is not
         G.check_plan({n: plan(n)[n] for n in s}, whole=True)
     except SystemExit as e:
-        assert "2327108" in str(e)
+        assert "2324348" in str(e)
     else:
         raise AssertionError("wrong rows passed")
 
@@ -636,7 +666,7 @@ def test_losses():
     assert G.packed(store, 0) and G.todo(store) == {tea: [0]} and meta() == ["plan.json"]
     said = stops(G.finish, root, False)
     assert "3 of 4 planned episodes are packed" in said and f"--accept-missing {gone}" in said and meta() == ["plan.json"], said
-    assert "not 7013" in stops(G.finish, root, True, gone) and meta() == ["plan.json"], "the real store holds the whole plan"
+    assert "not 7012" in stops(G.finish, root, True, gone) and meta() == ["plan.json"], "the real store holds the whole plan"
     for wrong in ("Make_Tea_20250701_002/7", f"{gone},Nothing/1"):
         assert "not in the plan" in stops(G.finish, root, False, wrong) and "not in the plan" in stops(G.todo, store, None, wrong)
     assert G.todo(store, accept=gone) == {}

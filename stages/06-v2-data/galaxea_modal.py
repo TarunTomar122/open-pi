@@ -3,13 +3,13 @@
 Run from the repo root with MODAL_ENVIRONMENT set. First the pilot, two sets into a store of its own:
   modal run stages/06-v2-data/galaxea_modal.py::pilot --out <folder>             # plan, pack, finish; sheets and stats.json here
 Look at the sheets and the numbers. Then every set:
-  modal run stages/06-v2-data/galaxea_modal.py::plan                             # 7,013 episodes and 2,327,108 rows, or it stops
+  modal run stages/06-v2-data/galaxea_modal.py::plan                             # 7,012 episodes and 2,324,348 rows, or it stops
   modal run --detach stages/06-v2-data/galaxea_modal.py::shards                  # --sets a,b for some; a done shard is skipped
   modal run stages/06-v2-data/galaxea_modal.py::finish                           # episodes, info, statistics, wrist
   modal run stages/06-v2-data/galaxea_modal.py::sheets --out <folder> --sets a,b # more sheets
 --pilot on any of them means the pilot's store, --sets some sets (a name, or the beginning of one). A plan of some sets is always
 a pilot, so the real store never holds a part that looks like the whole. Start a detached run with nohup and a log file.
-The plan prints 221 left out of 7,234 episodes. The audit's 330 of 7,343 count Bedside_Console too: its 109 are all left out, so it is
+The plan prints 222 left out of 7,234 episodes. The lists' 331 of 7,343 count Bedside_Console too: its 109 are all left out, so it is
 never planned.
 
 plan stops when a video file does not fit its episodes in meta/episodes, and names the file; --allow-odd-videos plans all the same.

@@ -7,7 +7,8 @@ rows are never trained on, the texts, and the packing of a set. galaxea_modal.py
 bimanual.py's (14 numbers, the left arm first, a sidecar per wrist camera), the converter convert.r1lite.
 
   episodes    plan_set. Left out whole: the command does not match the measured joints or runs ahead of them (312 episodes,
-              the whole Bedside_Console set among them), and 18 for smaller faults. galaxea_left_out.csv and galaxea_sets.csv
+              the whole Bedside_Console set among them), 18 for smaller faults, and one whose steps are of another task
+              (misfiled: its words against those of the rest of its set). galaxea_left_out.csv and galaxea_sets.csv
               hold the list and the counts of the pinned revision; check_plan refuses a plan that differs from them.
   rows        an episode is packed whole. Rows that the source calls "unqualified", in which the base drives or the torso
               moves (the 14 numbers hold neither), or whose label says nothing happens, are its skip_rows: they stay as past frames
@@ -44,7 +45,7 @@ from private_out import outside_repo  # noqa: E402
 NAME = "galaxea"
 FPS, STEP, HORIZON = 15, 3, 8
 PILOT = ("Connect_Router_Cables_20250625_002", "Storage_Tools_20250802_012")     # most unqualified rows, most torso motion
-EPISODES, ROWS, LEFT_OUT = 7013, 2_327_108, 330          # the whole plan
+EPISODES, ROWS, LEFT_OUT = 7012, 2_324_348, 331          # the whole plan
 NEVER = ("observation.images.head_right_rgb",)           # the second head camera: never fetched
 SYNC_FRAMES = 3                                          # review(): pictures and joints further apart are listed, not dropped
 DIRTY = {("Pack_Medicines_Into_Medicine_Box_20250707_005", 50), ("Cooking_Food_In_An_Air_Fryer_20250801_012", 18)}   # upstream's removed_episodes.json
@@ -52,6 +53,15 @@ LAG_OK = (-1, 10)            # native frames by which the command may lead the j
 MAX_COMMAND_GAP = 0.10       # radians, rms over both arms at the best lag
 MAX_JOINT_JUMP = 0.35        # radians in one native frame: an encoder glitch
 WHEEL, TORSO_DEG = 0.03, 0.75      # m/s (median of the three wheels); degrees of a torso joint over 7 frames (0.47 s)
+# misfiled(): an episode filed in the wrong set upstream. On the pinned revision the one real case knows none of its 28 words and every other
+# episode of 3 words or more knows at least half of them; of episodes planted into the sets of other tasks, under 0.25 finds 86%.
+KNOWN_SHARE = 0.25           # left out when fewer of its words than this are known in its set
+KNOWN_IN = 0.02              # known: in the set's task, or in this share of the set's other episodes, and in two at least
+MIN_WORDS, MIN_LABELLED = 3, 10    # an episode of fewer words, or a set of fewer episodes with step texts, is not judged
+COMMON = frozenset("""a an the and or then to of in into on onto from with at by for up down out off over it its your you his her their is are be while
+    use using left right hand arm both one two other pick place put take open close grab grasp hold move push pull return position pass lift lower
+    release adjust table desktop desk view within initial first second third fourth top bottom side back front middle together cooperate
+    coordinate simultaneously""".split())       # words that any task's steps have: they say nothing about which task it is
 MIN_STEP_ROWS = 5            # a step label under a second is given the text of a longer one beside it
 
 # The task instruction of each set (the source's own is the folder name, often with a date or a typo in it).
@@ -130,6 +140,24 @@ def wrong_hand(text: str, left: float, right: float) -> bool:
         return False
     named, other = (left, right) if l else (right, left)
     return other > 0.5 and named < other / 3
+
+
+def words(text: str) -> set[str]:
+    """The words that tell one task from another; a plural is its singular."""
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[a-z]+", text.lower())} - COMMON
+
+
+def misfiled(task: str, steps: dict[int, list[str]]) -> set[int]:
+    """The episodes of a set whose step texts are about something else than the set's task and its other episodes. steps: {episode: its
+    texts}; a text that is the task itself says nothing. Several episodes of one wrong task know each other's words: two are still
+    found, and in a set of over 100 episodes up to 2% of it."""
+    own = {e: set().union(*(words(s) for s in x if s != task)) for e, x in steps.items()}
+    own = {e: w for e, w in own.items() if w}
+    if len(own) < MIN_LABELLED:
+        return set()
+    n, need = collections.Counter(w for x in own.values() for w in x), max(2, KNOWN_IN * (len(own) - 1))
+    known = lambda x: sum(w in words(task) or n[w] - 1 >= need for w in x) / len(x)
+    return {e for e, x in own.items() if len(x) >= MIN_WORDS and known(x) < KNOWN_SHARE}
 
 
 def runs(x: np.ndarray) -> list[tuple[int, int]]:
@@ -215,6 +243,10 @@ def plan_set(name: str, d: dict, tasks: dict[int, str]) -> list[dict]:
         out.append(dict(source_set=name, src_episode=e, length=n, n_rows=N, left_out=why, lag=lag, task=task,
                         skip_rows=[int(x) for r in runs(skip) for x in r], subtask_rows=[s[0] for s in seg],
                         subtasks=[s[1] for s in seg], wrong_hand=wrong, parts={k: int(v.sum()) for k, v in parts.items()}))
+    other = misfiled(out[0]["task"], {e["src_episode"]: e["subtasks"] for e in out})
+    for e in out:
+        if e["src_episode"] in other and not e["left_out"]:
+            e["left_out"] = "steps of another task"
     return out
 
 
