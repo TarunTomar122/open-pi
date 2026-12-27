@@ -562,7 +562,7 @@ def fractal_on():
 def test_reason_families():
     """The second round of labels (25 Dec; its rows as planned, less the chains expected to fail): no row above 12 passes,
     and with REASON_SHARE at 0.12 and 0.15 the Google and SO-100/101 families had reasoning on 23 to 26% of
-    their draws. Since 27 Dec Franka has it on 5% (DROID gives none), SO-100/101 on 19% (so100_v3 gives none), Google and YAM on none, and 0.12 and 0.15 change next to nothing: the views are at their limits."""
+    their draws. Since 27 Dec Franka has it on 5% (DROID gives none), SO-100/101 on 19% (so100_v3 gives none), Google and YAM on none, and 0.12 and 0.15 change next to nothing: the views are at their limits. Plain draws are not counted here; with them the shares are lower (V2.md, section 5f)."""
     import v2_frames as F
     rows = dict(bridge=806_211, hydra=157_873, fmb=99_939, molmoact_household=15_313, molmoact_tabletop=4_942, fractal=739_614,
                 so100_v1=158_100, so100_v2=158_100, so100_v3=272_800, armnetbench=59_334)
