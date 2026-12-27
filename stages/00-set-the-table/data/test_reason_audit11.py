@@ -26,7 +26,10 @@ from test_reason_audit9 import SO, after
     ("place blue marker in the center of the table into mug with cap down", ["place blue marker in the mug"], False), ("grasp a fruit and put it in the cup", ["grasp the fruit", "put the fruit in the cup"], False), ("move tic tac toe as player 2", ["x"], False),
     ("move the coffee cap into the top drawer of the teabox", ["x"], False), ("pick up roll of tape and put it in the bin", ["pick up the roll of tape"], False), ("grasp the flipped cup and stack it on top", ["grasp the flipped cup"], False),
     ("grasp the screwdriver, and drop it in the box", ["grasp the screwdriver"], False), ("pick up the cylinder and insert it with rotation offset when grasping", ["insert the cylinder"], False), ("pull the drawer open smoothly", ["pull the drawer open"], False),
-    ("pick up the black tool from box a", ["put the black tool in box b"], False), ("place the makeup brush in the container", ["grasp the makeup brush"], False), (None, None, False)))
+    ("pick up the black tool from box a", ["put the black tool in box b"], False), ("place the makeup brush in the container", ["grasp the makeup brush"], False),
+    ("push the button", ["push the button"], False), ("push the red button then move the slider to the top", ["push the red button"], False), ("flip the switch", ["x"], False), ("flip down switch on rice cooker to turn it on", ["x"], False),
+    ("push the drawer closed", ["push the drawer closed"], False), ("pick up the cube", ["align the gripper with the cube", "grasp the cube"], False), ("put the wipes in the box", ["x"], False), ("rotate the wrist and grasp the cup", ["x"], False),
+    ("push the cube with the closed gripper", ["x"], True), ("wipe the table", ["x"], True), ("turn the cup upside down", ["x"], True), ("move the robotic arm to push the red cubes to the right", ["x"], True), (None, None, False)))
 def test_tasks_left_out(instruction, plan, out, tmp_path):
     assert E.so100_left(instruction, plan) == out
     row = lambda e, s, i, p: dict(source=s, chain_id=str(e), chain_len=1, position=0, episode_index=e, frame=0, is_task=True, instruction=i, plan=p or [], objects=["x"], gripper="open", think="T.", subtask="s", memory_in="", memory_out="", motion="",

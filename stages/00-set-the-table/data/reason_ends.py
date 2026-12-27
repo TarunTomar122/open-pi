@@ -1106,10 +1106,11 @@ def one_long_step(instruction: str | None, plan) -> bool:
 
 # SO-100 tasks that give no reasoning (audit #6 of 27 December: 44% wrong steps of them in so100_v1 and 71% in so100_v2, against 23% and 14% of the others): to push, sweep or pull a thing over the table,
 # to rotate, turn, flip or align one, to work with a tool, and all cloth (reason_cloth: also folding, socks and rags). What the jaws read says next to nothing there. Not "roll of tape", "the flipped cup",
-# "with rotation offset", nor a screwdriver or a brush that is only put somewhere
-_SO100_LEFT = re.compile(r"\b(?:push(?:es|ing)?|sweep(?:s|ing)?|slid(?:e|es|ing)|nudg(?:e|es|ing)|drag(?:s|ging)?|pull(?:s|ing)?(?![^.,;|]*\b(?:drawer|door|open|handle)\b)|rotat(?:e|es|ing)|flip(?:s|ping)?|align(?:s|ing)?|"
-                         r"turn(?:s|ing)?(?!\s+(?:\w+\s+){0,3}(?:on|off)\b)|solder(?:s|ing)?|unscrew|wip(?:e|es|ing)|scrub|stir(?:s|ring)?|scoop(?:s|ing)?|hammering|sawing|(?:by|with|using)\s+(?:the\s+|a\s+)?tool|"
-                         r"insert\s+(?:the\s+|a\s+)?screwdriver)\b(?!\s+(?:buttons?|switch|pin)\b)", re.I)
+# "with rotation offset", nor a screwdriver or a brush that is only put somewhere. A button, a switch and a drawer stay whatever the verb
+# ("push the red button" as "press the button"), and so does what the arm does with itself ("align the gripper with the cube")
+_SO100_LEFT = re.compile(r"\b(?:push(?:es|ing)?(?![^.,;|]*\b(?:drawer|door)\b)|sweep(?:s|ing)?|slid(?:e|es|ing)|nudg(?:e|es|ing)|drag(?:s|ging)?|pull(?:s|ing)?(?![^.,;|]*\b(?:drawer|door|open|handle)\b)|rotat(?:e|es|ing)|flip(?:s|ping)?|align(?:s|ing)?|"
+                         r"turn(?:s|ing)?(?!\s+(?:\w+\s+){0,3}(?:on|off)\b)|solder(?:s|ing)?|unscrew|wip(?:e|ing)|scrub|stir(?:s|ring)?|scoop(?:s|ing)?|hammering|sawing|(?:by|with|using)\s+(?:the\s+|a\s+)?tool|"
+                         r"insert\s+(?:the\s+|a\s+)?screwdriver)\b(?!\s+(?:\w+\s+){0,3}?(?:buttons?|switch(?:es)?|pin|gripper|arm|hand|wrist|jaws|fingers)\b)", re.I)
 
 
 def so100_left(instruction: str | None, plan) -> bool:
