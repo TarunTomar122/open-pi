@@ -16,6 +16,7 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `yam_molmoact` | two YAM arms (`yam`) | `allenai/MolmoAct2-BimanualYAM-Dataset`, top camera, about 52 h, evenly spaced | Apache-2.0 | about 90 GB and the wrist videos (on Modal) | 22.8 GB, wrist 20.3 GB |
 | `fineart` | two ALOHA arms (`aloha`) | `lerobot/FineART`, camera from above, at most 4 h of each task | CC BY 4.0 | about 470 GB (on Modal) | 180.0 GB, wrist 189.6 GB |
 | `agibot` | two AgiBot G1 arms (`agibot`) | `OpenWAM/AgiBotWorld-Beta`, head camera, about 350 h over 192 tasks | CC BY-NC-SA 4.0: non-commercial, private, never redistributed | about 3.9 TB, read as a stream (on Modal) | 127.9 GB, wrist 147.2 GB |
+| `galaxea` (not packed yet, no share in the mix) | two Galaxea R1 Lite arms (`r1lite`) | `griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0`, the 76 arms-only sets, head camera, 129 h | CC BY-NC-SA 4.0: non-commercial, private, never redistributed; faces are in view | 535 GB (on Modal) | about 135 GB with the wrists [est] |
 | `droid_fail` (at 0 in the mix, D2) | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 | `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
@@ -81,6 +82,8 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `yam.py`, `yam_modal.py` | the two-arm YAM sources: which episodes, the merged tasks, the mistake segments, the letterbox crop; and the Modal CPU jobs that pack and upload them |
 | `yam_mistakes.py` | which rows of `yam_abc` the value-only view `yam_abc_mistake` draws |
 | `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
+| `galaxea.py`, `galaxea_modal.py` | the Galaxea source: which episodes and rows, the texts, the packing of a set, a review of each shard; and the Modal CPU jobs ("Galaxea R1 Lite") |
+| `galaxea_sets.csv`, `galaxea_left_out.csv` | the audit of the pinned revision: per set its task, episodes and how many are kept; each left-out episode and why. The plan stops when it differs |
 | `hours.py` | the hours of every source by group of the mix, packed and as the loader serves them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
 | `test_v2_data.py`, `test_v2_fixes.py`, `test_tier1.py`, `test_human_video.py`, `test_yam.py`, `test_paired.py`, `test_so100v3.py`, `test_bimanual.py`, `test_episode_faults.py`, `test_yam_mistakes.py`, `check_contract.py` | the tests (the second: the load-time fixes, the third: the Tier-1 rules and relabels, the fourth: human video; the fifth: two arms, and one-arm robots unchanged; the sixth: the paired stores; the seventh: `so100_v3`'s wrist list and text check; the eighth: FineART and AgiBot; the tenth: `yam_abc_mistake`; all but the first on synthetic data), and the check against the model side's own code |
@@ -173,6 +176,34 @@ Both stores have the layout of the YAM ones: 14 numbers, the left arm first, gri
 - Left out: 19 tasks with dexterous hands, which have no gripper (67 h: 475, 536, 549, 554, 577, 578, 595, 608, 620, 622, 660, 679, 705, 710, 727, 730, 731, 749, 753); clips in which the base drives (110 h); clips with a jump of the pose (20 h); clips under two seconds (6 h).
 
 Share of train rows that `OPI_V2_IDLE=1` leaves out as near-still: `fineart` 3.8%, `agibot` 4.7%. The FAST tokenizer must be refitted with both in the mix. `agibot` stays on the Modal volume (`open-pi-data/derived/bimanual/agibot/stage`): it is larger than the private quota on the Hub.
+
+## Galaxea R1 Lite
+
+`galaxea` is the arms-only part of Galaxea's Open-World dataset: homes and offices, 15 fps, a head camera and two wrist cameras. The robot (`r1lite_bimanual`, id 12, tag `r1lite`) and its converter `convert.r1lite` belong to the R1 Lite, not to this source: the next R1 Lite set uses them as they are. The layout is the two-arm one above.
+
+- **Grippers are 0 to 100 in the source** (100 = open). `convert.yam` would multiply them by 100 again. `finish` stops when the store's grippers are not in 0 ... 100.
+- **Actions** are the leader arms' commands, 4 frames ahead of the joints in the median, usually 2 to 6. In 312 episodes they do not match the joints or run at the wrong time. Those are left out: the whole Bedside_Console set (109), 139 of the 201 in `Pour_Water_20250806_011`, 64 elsewhere. 18 more go for smaller faults. 7,013 of 7,343 episodes stay.
+- **Rows never trained on.** An episode is packed whole. Rows that the source marks "unqualified" (6.05%), in which the base drives or the torso moves (0.5%), or whose label says nothing happens are its `skip_rows`. The loader draws no chunk that touches one, so no chunk joins the two sides of a gap. They stay as past frames.
+- **Texts.** The source's task is a folder name, so each set has a sentence (`TASKS`, 52 different ones). The annotators' steps are in `subtask_rows` and `subtasks`. Where a step says nothing about the arms, it is the task's text.
+- **Table files.** For the first episode of a set's second table file, `meta/episodes` names the first file. The plan reads the file off the tables.
+
+```
+modal run stages/06-v2-data/galaxea_modal.py::pilot --out <folder>        # two sets into a store of their own; sheets and stats.json
+modal run stages/06-v2-data/galaxea_modal.py::plan                        # stops unless 7,013 episodes and 2,327,108 rows
+modal run --detach stages/06-v2-data/galaxea_modal.py::shards             # 75 sets, 95 shards; a done shard is skipped; --sets a,b for some
+modal run stages/06-v2-data/galaxea_modal.py::finish
+```
+
+**At most four downloads at once.** One function reads the Hub. It has at most `HF_WORKERS` (4) containers, and each reads one file at a time. Two runs do not share that limit, so never start two, and none beside another packer that reads the Hub.
+
+**Look at the pilot before the rest.** In the sheets a red frame marks a skipped row. `reports/review-shard-XXXX.json` has the near-blank frames of each camera, the state's range, and the episodes whose pictures and joints are more than three frames apart. It only reports: nothing is dropped by it.
+
+**After `finish`,** the store is on the private volume (`open-pi-data/derived/bimanual/galaxea/stage`) and nothing trains on it. To use it:
+
+1. Add `"galaxea": "derived/bimanual/galaxea/stage/datasets/v2/galaxea"` to `IN_VOLUME` in `v2_gates.py`. Not before: `v2_text_embed.py` stops when a store of that list is missing.
+2. Run `filter_v2.py`, `text_embed.py` and `frame_importance.py` on it.
+3. Refit FAST, with every new store there.
+4. Give it a share in `MIX_GROUPS` (or `OPI_V2_MIX`), and build the mix cache again.
 
 ## Training with it
 
@@ -423,7 +454,7 @@ modal run stages/06-v2-data/human1m_modal.py::overlays --source <store> --out <p
 
 ## Two wrist cameras
 
-The two-arm stores (`sources.TWO_WRISTS`: `yam_abc`, `yam_molmoact`, `fineart`, `agibot`, `robocolosseum_yam`, and the Human-1M studio) have one sidecar per camera, in the format of the section above (`wrist_pair.py`):
+The two-arm stores (`sources.TWO_WRISTS`: `yam_abc`, `yam_molmoact`, `fineart`, `agibot`, `galaxea`, `robocolosseum_yam`, and the Human-1M studio) have one sidecar per camera, in the format of the section above (`wrist_pair.py`):
 
 ```
 wrist_left/shard-XXXX.{parquet,tar}     the left arm's camera, 256 x 256, quality 90, 4:4:4
@@ -500,6 +531,7 @@ uv run stages/06-v2-data/test_v2_fixes.py                                     # 
 uv run stages/06-v2-data/test_human_video.py                                  # synthetic clips only
 uv run stages/06-v2-data/test_human1m.py                                      # made-up hands and clips only
 uv run stages/06-v2-data/test_bimanual.py                                     # FineART and AgiBot, made-up data
+uv run stages/06-v2-data/test_galaxea.py                                      # Galaxea and the R1 Lite, made-up data
 uv run stages/06-v2-data/test_episode_fixes.py                                # episode_fixes.py, made-up stores
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer

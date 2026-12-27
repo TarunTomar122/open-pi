@@ -7,7 +7,7 @@ Only numpy here. Every robot ends up with 7 numbers of state and 7 of action per
   3, 4, 5   roll, pitch, yaw                                                 wrist flex, wrist roll, (unused, masked)
   6         gripper, 1 = open, 0 = closed                                    gripper (min-max scaled per set, 1 = open)
 
-A two-arm robot (YAM) has 14: the left arm in 0-6 and the right in 7-13, each six joints and its gripper.
+A two-arm robot (YAM, R1 Lite) has 14: the left arm in 0-6 and the right in 7-13, each six joints and its gripper.
 Joints are in degrees and grippers in 0 ... 100 (100 = open), about SO-100's units, so the joint
 thresholds of filter_v2.py and of OPI_V2_IDLE fit both.
 
@@ -47,22 +47,23 @@ DIM_MASK = {
     "yam_bimanual": [True] * 14,
     "aloha_bimanual": [True] * 14,
     "agibot_g1": [True] * 14,
+    "r1lite_bimanual": [True] * 14,
 }
 # Slots that hold an angle in the state (centred on their circular mean before scaling).
 STATE_ANGLES = {"widowx_bridge": [3, 4, 5], "google_fractal": [3, 4, 5], "google_bcz": [3, 4, 5],
                 "franka_taco": [3, 4, 5], "franka_droid": [3, 4, 5], "so100": [],
                 "franka_molmoact": [3, 4, 5], "franka_fmb": [3, 4, 5], "franka_hydra": [3, 4, 5],
-                "yam_bimanual": [], "aloha_bimanual": [], "agibot_g1": []}
+                "yam_bimanual": [], "aloha_bimanual": [], "agibot_g1": [], "r1lite_bimanual": []}
 # How the gripper slot is scaled: "none" when the source already gives 1 = open, 0 = closed in its
 # action; "minmax" maps the 1st-99th percentile range to 0 ... 1.
 GRIPPER_ACTION = {"widowx_bridge": "none", "google_fractal": "none", "google_bcz": "none", "franka_taco": "none",
                   "franka_droid": "none", "so100": "minmax",
                   "franka_molmoact": "none", "franka_fmb": "none", "franka_hydra": "none",
-                  "yam_bimanual": "minmax", "aloha_bimanual": "minmax", "agibot_g1": "minmax"}
+                  "yam_bimanual": "minmax", "aloha_bimanual": "minmax", "agibot_g1": "minmax", "r1lite_bimanual": "minmax"}
 GRIPPER_STATE = {"widowx_bridge": "none", "google_fractal": "minmax", "google_bcz": "minmax",
                  "franka_taco": "none", "franka_droid": "minmax", "so100": "minmax",
                  "franka_molmoact": "minmax", "franka_fmb": "minmax", "franka_hydra": "minmax",
-                 "yam_bimanual": "minmax", "aloha_bimanual": "minmax", "agibot_g1": "minmax"}
+                 "yam_bimanual": "minmax", "aloha_bimanual": "minmax", "agibot_g1": "minmax", "r1lite_bimanual": "minmax"}
 # Human video (role video_only): no state and no action at all.
 DIM_MASK["human_hand"], STATE_ANGLES["human_hand"] = [False] * 7, []
 GRIPPER_ACTION["human_hand"] = GRIPPER_STATE["human_hand"] = "none"
@@ -73,7 +74,7 @@ GRIPPER_ACTION["human_hands"] = GRIPPER_STATE["human_hands"] = "none"
 # Embodiments stored with absolute joint targets whose arm targets the loader always serves as the target
 # minus the chunk's first state (grippers stay absolute), scaled with the "relative" entries of
 # stats.json: on YAM the current state alone explains about 79% of the variance of the absolute targets.
-RELATIVE = frozenset({"yam_bimanual", "aloha_bimanual", "agibot_g1", "human_hands"})
+RELATIVE = frozenset({"yam_bimanual", "aloha_bimanual", "agibot_g1", "r1lite_bimanual", "human_hands"})
 # Of those, the ones stored as end-effector poses (centimetres, and roll, pitch, yaw in degrees): the first slot
 # of each roll, pitch, yaw triple. Their relative rotation is R_state^T R_target, not a difference of angles.
 ROTATIONS = {"agibot_g1": (3, 10), "human_hands": (3, 10)}
@@ -360,6 +361,18 @@ def yam(state14: np.ndarray, action14: np.ndarray, step: int):
     the last one in the window; the loader makes the arm targets relative (RELATIVE)."""
     unit = np.where(np.arange(14) % 7 == 6, 100.0, 180.0 / np.pi)
     S, A = np.asarray(state14, np.float64) * unit, np.asarray(action14, np.float64) * unit
+    return _out(S[grid(len(S), step)], window_last(A, step), 14, 14)
+
+
+def r1lite(left_arm, left_grip, right_arm, right_grip, a_left_arm, a_left_grip, a_right_arm, a_right_grip, step: int):
+    """Galaxea R1 Lite, the measured state and then the command, each: left arm [n, 6] in radians, left gripper [n] or [n, 1],
+    right arm, right gripper. Joints to degrees. The grippers already are 0 ... 100 (100 = open) and are only clipped, so yam()
+    cannot be used: it multiplies them by 100. Action = the leader arms' command, the last one in the window; the loader makes
+    the arm targets relative (RELATIVE)."""
+    def side(arm, grip):
+        return np.c_[np.degrees(np.asarray(arm, np.float64)), np.clip(np.asarray(grip, np.float64).reshape(-1, 1), 0, 100)]
+    S = np.c_[side(left_arm, left_grip), side(right_arm, right_grip)]
+    A = np.c_[side(a_left_arm, a_left_grip), side(a_right_arm, a_right_grip)]
     return _out(S[grid(len(S), step)], window_last(A, step), 14, 14)
 
 

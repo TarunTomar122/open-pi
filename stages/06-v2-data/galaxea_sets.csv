@@ -1,0 +1,77 @@
+set,task,episodes,kept
+Adjust_The_Air_Conditioner_Temperature_20250711_006,adjust the air conditioner temperature,100,100
+Arrange_The_Tray_20250725_010,arrange the tray,58,58
+Arrange_Toiletries_20250731_012,put the toiletries into the drawer,57,52
+Bedside_Console_With_Switch_Panel20250624_002,press the switches on the bedside panel,109,0
+Clean_Cutting_Board_20250627_002,clean the cutting board,89,87
+Clean_The_Cutting_Board_20250711_006,clean the cutting board,56,56
+Clean_The_Cutting_Board_20250804_012,clean the cutting board,51,51
+Clean_The_Mirror_20250731_012,clean the mirror,60,60
+Clean_The_Sink_20250710_006,clean the sink,79,79
+Clean_The_Sink_20250721_008,clean the sink,58,58
+Clean_The_Sink_20250730_012,clean the sink,46,46
+Collect_Juice_20250621_001,collect the juice,150,148
+Connect_Router_Cables_20250625_002,connect the router cables,121,121
+Cooking_Food_In_An_Air_Fryer_20250801_012,cook food in the air fryer,57,56
+Fold_Clothes20250617_001,fold the clothes,95,91
+Handle_The_Wooden_Barrel_Lid20250619_001,open and close the wooden barrel lid,113,113
+Lift_The_Steamer_Lid20250618_001,lift the steamer lid,100,100
+Make_Milk_Powder_20250728_010,make milk from milk powder,38,38
+Make_Milk_Powder_20250731_012,make milk from milk powder,62,61
+Make_Tea_20250624_002,make the tea,84,82
+Open_And_Close_Microwave_Oven_20250623_002,open and close the microwave oven,91,89
+Open_And_Close_Nightstand_Drawer_20250624_002,open and close the nightstand drawer,111,111
+Open_Close_Lid_Stirring_20250618_001,"open the lid, stir the pot and close the lid",105,104
+Organize_Dried_Fruit_And_Meat_Shelves_20250702_003,organize the dried fruit and meat shelves,426,423
+Organize_The_Seasoning_Shelf_20250620_001,organize the seasoning shelf,143,143
+Organize_The_Toiletries_20250719_008,put the toiletries into the storage box,60,60
+Pack_Medicines_Into_Medicine_Box_20250707_005,pack the medicines into the medicine box,73,71
+Pen_Case_For_Storing_Stationery_20250717_006,put the stationery into the pencil case,61,61
+Pen_Case_For_Storing_Stationery_20250719_008,put the stationery into the pencil case,61,61
+Pen_Case_For_Storing_Stationery_20250802_012,put the stationery into the pencil case,56,56
+Pick_And_Place_Items_On_The_Bread_Shelf_20250701_003,pick and place items on the bread shelf,695,678
+Place_The_Dress_Shirt_On_The_Hanger20250619_001,put the dress shirt on the hanger,99,99
+Plug_And_Unplug_Switch_Lights_20250726_010,plug in and unplug the lamp and switch the light,67,66
+Plug_And_Unplug_Switch_Lights_20250802_012,plug in and unplug the lamp and switch the light,58,58
+Plug_Into_A_Fixed_Socket_20250710_006,plug in and unplug the mosquito repellent lamp,106,105
+PourWater_20250614,pour the water,106,106
+Pour_Water_20250801_012,pour the water,56,52
+Pour_Water_20250806_011,pour the water,201,61
+Pull_Out_The_Cap_20250725_010,take the cap off the pen and put it back,61,61
+Put_A_Bag_In_The_Trash_Can20250617_001,put a new bag in the trash can,130,126
+Put_The_Flowers_In_The_Vase20250618_001,put the flowers in the vase,148,148
+Put_The_Glasses_In_The_Glasses_Case_20250722_008,put the glasses in the glasses case,67,67
+Put_The_Glasses_In_The_Glasses_Case_20250731_012,put the glasses in the glasses case,38,37
+Put_The_Pen_Into_The_Pen_Holder_20250722_008,put the pen into the pen holder,72,72
+Put_The_Pen_Into_The_Pen_Holder_20250724_010,put the pen into the pen holder,63,49
+Put_The_Phone_Back_In_place_20250716_006,put the phone back in place,56,56
+Put_the_shoes_into_the_shoe_box_20250621_001,put the shoes into the shoe box,111,110
+ReplaceFacialTissue_20250613_001,replace the facial tissue,113,109
+Replace_The_Toilet_Paper_Roll_20250712_006,replace the toilet paper roll,96,96
+Replace_The_Toiletries_20250616_001,replace the toiletries in the bag,99,99
+Replace_Toilet_Paper_20250623_002,replace the toilet paper roll,107,106
+Retrieving_And_Placing_Items_Inside_The_TV_Cabinet_20250805_012,take items out of the tv cabinet drawer and put them back,52,52
+Serve_Soup_In_The_Rice_Pot_20250717_006,serve soup from the rice pot,75,75
+Steam_Rice_20250711_006,steam the rice,83,83
+Steam_Rice_20250721_008,steam the rice,64,64
+Steam_Rice_20250729_010,steam the rice,51,50
+Steam_Rice_20250730_012,steam the rice,48,48
+Storage_Tools_20250722_008,put the tools into the tool bag,67,67
+Storage_Tools_20250725_010,put the tools into the tool bag,63,63
+Storage_Tools_20250802_012,put the tools into the tool bag,56,55
+Switch_The_Fan_On_And_Off_20250725_010,switch the fan on and off,89,89
+Switch_The_Fan_On_And_Off_20250804_012,switch the fan on and off,56,55
+Switch_The_Rotating_Nightstand_And_Place_Items_20250804_012,"open the rotating nightstand, move the items and close it",63,63
+Switch_The_Sign_20250616_001,turn over the door sign,101,100
+Tidy_Up_Bathroom_Toiletries_20250623_002,tidy up the bathroom toiletries,116,116
+Turn_0n_The_Food_Pot20250618_001,open and close the food pot lids,95,95
+Turn_On_And_Off_Central_Air_Conditioning_System_20250623_002,turn the central air conditioning on and off,115,115
+Turn_On_And_Off_Central_Air_Conditioning_System_20250624_002_special,turn the central air conditioning on and off,130,130
+Turn_On_And_Off_The_Air_Conditioner_20250802_012,turn the air conditioner on and off,52,52
+Turn_On_And_Turn_Off_The_Air_Conditioner_20250724_010,turn the air conditioner on and off,59,59
+Turn_On_Off_The_Light_20250619_001,turn the light on and off,61,61
+Twist_The_Bottle_Cap20250619_001,twist off the bottle cap,110,110
+Twist_The_Bottle_Cap_20250725_010,twist off the bottle cap,79,78
+Uncap_The_Pen_20250804_012,take the cap off the pen and put it back,56,56
+Use_Of_Objects_20250704_003,open the food or drink on the table,156,155
+Wipe_The_Desktop_20250804_011,wipe the table,127,125

@@ -608,8 +608,8 @@ def test_sources():
     from v2_frames import wrist_views
     two = {n for keys in (Y.WRIST_KEYS, B.WRIST_KEYS, P.WRIST_KEYS, M.WRISTS) for n, c in keys.items() if len(c) == 2}
     assert two == set(TWO_WRISTS) and two <= set(SOURCES), two ^ set(TWO_WRISTS)
-    assert all(SOURCES[n].embodiment in ("yam_bimanual", "aloha_bimanual", "agibot_g1", "human_hands") for n in two)
-    assert {n for n, s in SOURCES.items() if s.embodiment in ("yam_bimanual", "aloha_bimanual", "agibot_g1") and not s.view_of} <= two
+    assert all(SOURCES[n].embodiment in ("yam_bimanual", "aloha_bimanual", "agibot_g1", "r1lite_bimanual", "human_hands") for n in two)
+    assert {n for n, s in SOURCES.items() if s.embodiment in ("yam_bimanual", "aloha_bimanual", "agibot_g1", "r1lite_bimanual") and not s.view_of} <= two
     sys.path.append(str(HERE.parent / "02-base-vla"))
     text = (HERE.parent / "02-base-vla" / "v2.py").read_text()
     for n in SOURCES:                                      # the model knows every key a loader gives, in the same order

@@ -425,10 +425,22 @@ TAGS["fineart"] = SPLIT_TAGS["fineart"] = "aloha"
 TAGS["agibot"] = SPLIT_TAGS["agibot"] = "agibot"
 
 
+# Galaxea R1 Lite: two six-joint arms on a mobile base (convert.r1lite; joints in degrees, grippers 0 ... 100). The id, the
+# tag and the converter belong to the robot, not to this source: another R1 Lite set is to use the same three.
+EMBODIMENTS["r1lite_bimanual"] = 12
+GALAXEA_ATTRIBUTION = ("Galaxea Open-World Dataset (Galaxea), CC BY-NC-SA 4.0, read from the LeRobot copy "
+                       "griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0. Non-commercial, share alike: private, never redistributed.")
+SOURCES["galaxea"] = Source(                   # galaxea.py holds the rules, galaxea_modal.py packs it
+    "galaxea", "bimanual", "griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0", "af387ac32cf238ab0595a30e7fcd4fbccacb2b57",
+    "CC BY-NC-SA 4.0", "r1lite_bimanual", "observation.images.head_rgb", 15, 3, 8, "joint_abs", 0.0, redistribute=False,
+    attribution=GALAXEA_ATTRIBUTION)
+TAGS["galaxea"] = SPLIT_TAGS["galaxea"] = "r1lite"
+
+
 # The stores with two wrist cameras (two arms, or a person's two hands): the loader reads wrist_left/ and wrist_right/
 # (wrist_pair.py) and gives wrist_left_image and wrist_right_image. Their old wrist/ folder holds both views stitched into
 # one picture; it is only read, cut in two, for a shard without a pair. Every other store has one wrist camera at most.
-TWO_WRISTS = ("yam_abc", "yam_molmoact", "fineart", "agibot", "robocolosseum_yam", "human1m_studio")
+TWO_WRISTS = ("yam_abc", "yam_molmoact", "fineart", "agibot", "robocolosseum_yam", "human1m_studio", "galaxea")
 
 
 def value_only(name: str, info: dict) -> bool:

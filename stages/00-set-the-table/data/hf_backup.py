@@ -516,7 +516,9 @@ NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v
                  # Human-1M: may be passed on with credit, but its stores are larger than the private quota; human1m_modal.py makes them again
                  "raw/v2/human1m/*", "datasets/v2/human1m_real/*", "datasets/v2/human1m_studio/*",
                  # agibot: non-commercial, share alike, and larger than the private quota; bimanual_modal.py makes it again
-                 "datasets/v2/agibot/*"]
+                 "datasets/v2/agibot/*",
+                 # galaxea: non-commercial, share alike, and people's faces are in view; galaxea_modal.py makes it again
+                 "datasets/v2/galaxea/*"]
 
 
 # ---------------------------------------------------------------- helpers

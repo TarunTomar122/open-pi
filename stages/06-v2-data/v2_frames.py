@@ -1943,7 +1943,7 @@ def bridge_still(f, scale: float = 1.0) -> np.ndarray:
 
 # The joints that roll the wrist, by embodiment, for sources with joint states (degrees; an SO-100 set may be in
 # -100 ... 100 of the joint's range instead).
-WRIST_ROLL = {"so100": (4,), "yam_bimanual": (5, 12), "aloha_bimanual": (5, 12)}
+WRIST_ROLL = {"so100": (4,), "yam_bimanual": (5, 12), "aloha_bimanual": (5, 12), "r1lite_bimanual": (5, 12)}
 
 
 def large_turns(f, rows, deg: float = 45.0, block: int = 1 << 18) -> np.ndarray:
