@@ -427,7 +427,8 @@ void take(int s) {
 """
 # train.py, in which something takes the signals during step 2, as the first compiled kernel does
 TAKEN = r"""
-import builtins, ctypes, signal, sys
+import builtins, ctypes, os, signal, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[2])
 lib, say, taken = ctypes.CDLL(sys.argv[1]), builtins.print, []
 def tell(*x, **kw):
@@ -436,6 +437,7 @@ def tell(*x, **kw):
         taken.append(1)
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
             lib.take(int(s))
+        Path(sys.argv[1]).with_name("taken-" + os.environ.get("RANK", "0")).write_text(str(os.getpid()))
         say("== taken", flush=True)
 import train as T
 builtins.print = tell
@@ -443,17 +445,24 @@ T.main(sys.argv[3:])
 """
 
 
+def foreign(tmp: Path) -> bool:
+    """foreign.so and go.py in tmp; False without a C compiler."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        return False
+    (tmp / "foreign.c").write_text(FOREIGN)
+    (tmp / "go.py").write_text(TAKEN)
+    subprocess.run([cc, "-shared", "-fPIC", "-o", str(tmp / "foreign.so"), str(tmp / "foreign.c")], check=True)
+    return True
+
+
 def test_foreign_handler():
     """A library takes the stop signals over while the run trains (Triton does, at the first kernel that torch.compile makes); then two signals come
     at once, as GNU timeout sends them. The run saves, since it sets its own handlers again at the end of every step."""
-    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if cc is None:
-        return dict(skipped="no C compiler")
     tmp, got = Path(tempfile.mkdtemp(prefix="opi-sig-")), {}
     try:
-        (tmp / "foreign.c").write_text(FOREIGN)
-        (tmp / "go.py").write_text(TAKEN)
-        subprocess.run([cc, "-shared", "-fPIC", "-o", str(tmp / "foreign.so"), str(tmp / "foreign.c")], check=True)
+        if not foreign(tmp):
+            return dict(skipped="no C compiler")
         # the stand-in does what it should: with it, one signal gets through and two are the end
         alone = """
 import ctypes, os, signal, sys, time
@@ -497,6 +506,102 @@ while not n:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return got
+
+
+# Hooks for go.py: a save and a validation that take 5 s longer, and say when they begin
+SLOW = dict(step="", save="""
+import multigpu as MG, time
+real = MG.save
+def save(*a, **k):
+    print("== saving", flush=True)
+    time.sleep(5)
+    real(*a, **k)
+MG.save = save
+""", val="""
+import contextlib, multigpu as MG, time
+real = MG.Shards.rank0
+@contextlib.contextmanager
+def rank0(self, *a, **k):
+    with real(self, *a, **k) as mine:
+        if mine:
+            print("== validating", flush=True)
+            time.sleep(5)
+        yield mine
+MG.Shards.rank0 = rank0
+""")
+
+
+def test_foreign_handler_two_processes():
+    """The same on two processes under torch's launcher, where the library takes the signals over on both. Two SIGTERMs, to the launcher or to both
+    processes, during a step, a slow save and a slow validation: the run stops with a whole checkpoint, and ckpt/step.json has its step."""
+    tmp, got = Path(tempfile.mkdtemp(prefix="opi-sig-")), {}
+    try:
+        if not foreign(tmp):
+            return dict(skipped="no C compiler")
+        for mode, to, at in (("step", "launcher", "step      5 |"), ("step", "processes", "step      5 |"), ("save", "processes", "== saving"),
+                             ("val", "processes", "== validating")):
+            rid, name = f"resume-two-{mode}-{to}", f"{mode}, to the {to}"
+            T2._fresh(rid)
+            for f in tmp.glob("taken-*"):
+                f.unlink()
+            (tmp / "go.py").write_text(TAKEN.replace("import train as T\n", "import train as T\n" + SLOW[mode]))
+            cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(tmp / "go.py"),
+                   str(tmp / "foreign.so"), str(HERE), "--smoke", *BASE, "--lm", LM, "--gpus", "2", "--steps", "500", "--log-every", "1",
+                   "--ckpt-every-min", "100000", "--val-every", "5" if mode == "val" else "0", *(["--ckpt-at", "5"] if mode == "save" else []), "--run-id", rid]
+            p = subprocess.Popen(cmd, cwd=V.REPO, env=dict(T2.ENV, TORCH_ELASTIC_SHUTDOWN_TIMEOUT="120"), stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            seen, pids = [], []
+            try:
+                for line in p.stdout:
+                    seen.append(line)
+                    if line.startswith(at) and (mode != "val" or any(x.startswith("step      5 |") for x in seen)):      # not the validation of step 0
+                        break
+                pids = [int(f.read_text()) for f in sorted(tmp.glob("taken-*"))]
+                assert len(pids) == 2 and p.poll() is None, (name, pids, "".join(seen)[-2000:])
+                for _ in range(2):
+                    for x in [p.pid] if to == "launcher" else pids:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(x, signal.SIGTERM)
+                    time.sleep(0.01)
+                seen.append(p.communicate(timeout=600)[0])
+            finally:
+                if p.poll() is None:               # the launcher's processes have sessions of their own
+                    for x in (p.pid, *pids):
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(x, signal.SIGKILL)
+            out, step = "".join(seen), OUT / rid / "ckpt" / "step.json"
+            assert "(signal 15); run the same command to resume" in out and step.exists(), (name, p.returncode, out[-3000:])
+            assert to == "launcher" or p.returncode == 0, (name, p.returncode, out[-3000:])
+            got[name] = json.loads(step.read_text())["step"]
+            assert 5 <= got[name] < 500 and f"stopping at step {got[name]} (signal 15)" in out, (name, got, out[-3000:])
+            assert torch.load(OUT / rid / "ckpt" / "sharded" / "meta.pt", map_location="cpu", weights_only=False)["step"] == got[name], (name, got)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return got
+
+
+def test_step_file_after_a_rollback():
+    """An older checkpoint put back by hand: ckpt/step.json still has the newer one's step, and the resume puts it right before it trains, so also when it
+    never gets to a save. A resume that is refused leaves the file."""
+    rid, ckpt = "resume-rollback", OUT / "resume-rollback" / "ckpt"
+    go = lambda *x: subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", *BASE, "--lm", LM, "--val-every", "0", "--run-id", rid, *map(str, x)],
+                                   cwd=V.REPO, env=T2.ENV, capture_output=True, text=True)
+    at = lambda: json.loads((ckpt / "step.json").read_text())["step"]
+    T2._fresh(rid)
+    p = go("--steps", 8, "--stop-at", 2)
+    assert p.returncode == 0 and at() == 2, p.stderr[-3000:]
+    shutil.copy(ckpt / "latest.pt", ckpt / "older.pt")
+    p = go("--steps", 8, "--stop-at", 5)
+    assert p.returncode == 0 and at() == 5, p.stderr[-3000:]
+    (ckpt / "older.pt").replace(ckpt / "latest.pt")
+    assert go("--steps", 9).returncode == T.REFUSED and at() == 5
+    with tempfile.TemporaryDirectory(prefix="opi-back-") as d:               # it dies on its first step
+        (Path(d) / "go.py").write_text("import sys\nsys.path.insert(0, sys.argv[1])\nimport train as T\n"
+                                       "def die(*a, **k):\n    raise RuntimeError('died')\n"
+                                       "T.torch.optim.AdamW.step = die\nT.main(sys.argv[2:])\n")
+        p = subprocess.run([sys.executable, str(Path(d) / "go.py"), str(HERE), "--smoke", *BASE, "--lm", LM, "--val-every", "0", "--run-id", rid, "--steps", "8"],
+                           cwd=V.REPO, env=T2.ENV, capture_output=True, text=True)
+    assert p.returncode and "resumed from step 2" in p.stdout and "died" in p.stderr and at() == 2, (p.returncode, at(), p.stderr[-3000:])
 
 
 # ---------- M1, H1 of the review: what a launcher goes by ----------
@@ -783,8 +888,9 @@ def test_wrist_sample_number():
 
 
 TESTS = [test_steps_change, test_loader_options, test_loader_options_run, test_text_records, test_text_records_run, test_tokenizer_files,
-         test_interrupt, test_foreign_handler, test_refused_exit, test_two_arm_server, test_room_for_every_text, test_act_masks, test_stage_reads_run_steps,
-         test_eval_ema_after_a_bad_step, test_eval_ema_run, test_too_long_codes, test_wrist_sample_number]
+         test_interrupt, test_foreign_handler, test_foreign_handler_two_processes, test_step_file_after_a_rollback, test_refused_exit,
+         test_two_arm_server, test_room_for_every_text, test_act_masks, test_stage_reads_run_steps, test_eval_ema_after_a_bad_step,
+         test_eval_ema_run, test_too_long_codes, test_wrist_sample_number]
 
 
 if __name__ == "__main__":

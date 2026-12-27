@@ -14,7 +14,8 @@ How it works:
 - *keeper* (a small CPU function) starts one attempt after another until <out>/final.pt is on the volume, and hands over to a new keeper
   before its own 24 hours are over. It goes by final.pt and never by an exit code: a stop at --max-hours exits with 0 too. So that an error that
   comes back does not burn GPU hours for ever, three attempts in a row that bring the checkpoint to no higher step end it, and so do 60 in all (a
-  run needs about 24). It ends at once when train.py refuses the command. A new launch counts from nothing again.
+  run needs about 26; a shorter --max-hours allows more, and --max-attempts sets the number). It ends at once when train.py refuses the command. A
+  new launch counts from nothing again. While Modal cannot be reached, it asks again.
 - *An attempt* takes the run's lock (keep_running.Lock; one writer for <out>, and a dead one's lock falls after three minutes), copies the
   stores to the local disk, and starts train.py with --max-hours 23, less what the copying took: it saves, commits and ends before Modal
   would kill it.
@@ -31,6 +32,7 @@ its container by hand after a save, and look whether the next attempt goes on fr
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sys
 import time
@@ -50,6 +52,7 @@ APP = "open-pi-v2-train"
 HOME = f"{Pf.RUNS}/v2-train"                     # a run's folder is HOME/<run id>
 RUN_ID, STEPS, GPUS, MAX_HOURS = "v2-qwen3-4b-1", 750_000, 8, 23.0
 ARGS = ("init", "steps", "gpu", "gpus", "max_hours", "data", "extra")      # of launch, and in this order of keeper after the run's name
+MORE = ("--allow-more-steps", "--allow-resume-changes")      # what train.py wants for a resume with a larger --steps
 OURS = ("--steps", "--gpus", "--init", "--run-id", "--out", "--page-out", "--max-hours")      # train.py flags that the launcher sets and goes by
 DAY = 24 * 3600                                  # Modal's limit for one call
 DISK = 3 * 1024 * 1024                           # MiB of local disk, the most Modal gives: the stores are about 2 TB [est]
@@ -86,6 +89,17 @@ def bad_extra(extra: str) -> list[str]:
 def other_args(was: dict | None, now: dict) -> list[str]:
     """How launch's arguments differ from those the run was launched with."""
     return [f"--{k.replace('_', '-')} was {was.get(k)!r}, now {now[k]!r}" for k in ARGS if was.get(k) != now[k]] if was else []
+
+
+def attempts_needed(steps: int, max_hours: float) -> int:
+    """About how many attempts a run without trouble takes: 750,000 steps are 24 days with validations and saves (V2.md, section 6b), and an
+    attempt trains for --max-hours less about 45 minutes for the copy and the start [est], and for a quarter of an hour at the least (attempt)."""
+    return math.ceil(steps * (24 * 24 / 750_000) / max(0.25, max_hours - 0.75))
+
+
+def most_attempts(steps: int, max_hours: float) -> int:
+    """The attempts a launch allows by itself: twice what the run needs, and never fewer than 60."""
+    return max(K.MOST, 2 * attempts_needed(steps, max_hours))
 
 
 def keep_cache(local: Path, at: Path):
@@ -186,11 +200,6 @@ def train_b200(*a) -> dict:
 
 
 # ---------- attempt after attempt ----------
-# Errors of the question, not of the call it asks about: what an attempt raises comes back as a dict (guarded), and one that Modal lost is a
-# RemoteError or an InternalFailure. By name: Modal has a ConnectionError of its own, and lets grpclib's through (read in modal 1.7.0).
-AWAY = {"ConnectionError", "ServiceError", "InternalError", "ResourceExhaustedError", "StreamTerminatedError", "RetryTimeoutError"}
-
-
 def wait(call: str, seconds: float = 60.0) -> dict | None:
     """What this call gave back; None while it runs (or waits for its GPUs), or while Modal cannot be asked; dict(error=...) when it failed or
     Modal ended it."""
@@ -202,7 +211,7 @@ def wait(call: str, seconds: float = 60.0) -> dict | None:
     except TimeoutError:
         return None
     except Exception as x:                         # noqa: BLE001
-        if AWAY & {c.__name__ for c in type(x).__mro__}:
+        if K.away(x):                              # of the question, not of the call: what an attempt raises comes back as a dict (guarded)
             K.say(f"could not ask about {call}, so it counts as running: {type(x).__name__}: {x}")
             time.sleep(seconds)
             return None
@@ -210,11 +219,12 @@ def wait(call: str, seconds: float = 60.0) -> dict | None:
 
 
 @app.function(image=image, volumes=vols, cpu=0.25, memory=1024, timeout=DAY, retries=3, single_use_containers=True)
-def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: float, data: str, extra: str) -> dict:
-    t0, out, args = time.time(), Path(HOME) / run_id, (run_id, init, steps, gpu, gpus, max_hours, data, extra)
+def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: float, data: str, extra: str, most: int = 0) -> dict:
+    t0, out, args = time.time(), Path(HOME) / run_id, (run_id, init, steps, gpu, gpus, max_hours, data, extra, most)
     key = lambda what: f"{run_id} {what}"
+    ask = lambda f, *x: K.patient(f, *x, until=t0 + 23.8 * 3600)      # Modal starts a keeper again only three times
     lock = K.Lock(table, f"{run_id} keeper", modal.current_function_call_id())
-    if not lock.acquire():
+    if not ask(lock.acquire):
         K.say("refused: " + lock.why)
         return dict(done=False, why=lock.why)
 
@@ -224,20 +234,19 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
             return f(out, *x)
         return g
     try:
-        runs_vol.reload()
-        bad = [] if K.finished(out, steps) else problems(out, init, Path(Pf.LAUNCH_CACHE))
+        bad = [] if ask(fresh(K.finished, steps)) else ask(problems, out, init, Path(Pf.LAUNCH_CACHE))
         if bad:
             return dict(done=False, why="; ".join(bad))
-        table.put(key("args"), dict(zip(ARGS, args[1:])))      # launch wrote them; once a day here, so that Modal does not drop them
+        ask(table.put, key("args"), dict(zip(ARGS, args[1:])))      # launch wrote them; once a day here, so that Modal does not drop them
         f = (train_b200 if gpu.startswith("B200") else train_remote).with_options(gpu=f"{gpu}:{gpus}")
         r = K.respawn(lambda: f.spawn(run_id, init, steps, gpus, max_hours, data, extra).object_id, wait, fresh(K.finished, steps), fresh(K.saved),
-                      call=table.get(key("call")), note=lambda c: table.put(key("call"), c), halt=lambda: table.get(key("halt"), False),
-                      holder=K.Lock(table, run_id, None).holder, tally=table.get(key("tally")), keep=lambda t: table.put(key("tally"), t),
-                      until=t0 + 23.5 * 3600)
+                      call=ask(table.get, key("call")), note=lambda c: table.put(key("call"), c), halt=lambda: table.get(key("halt"), False),
+                      holder=K.Lock(table, run_id, None).holder, tally=ask(table.get, key("tally")), keep=lambda t: table.put(key("tally"), t),
+                      most=most or most_attempts(steps, max_hours), until=t0 + 23.5 * 3600)
     finally:
-        lock.release()
+        ask(lock.release)
     if r["hand_over"]:
-        keeper.spawn(*args)
+        ask(keeper.spawn, *args)                   # twice does no harm: the second one finds the lock taken
     K.say(json.dumps(r))
     return r
 
@@ -245,30 +254,39 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
 # ---------- by hand ----------
 @app.local_entrypoint()
 def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = "H100", gpus: int = GPUS, max_hours: float = MAX_HOURS,
-           data: str = "local", extra: str = "", change: bool = False):
+           data: str = "local", extra: str = "", change: bool = False, max_attempts: int = 0):
     """Starts the deployed app's keeper, which starts or resumes the run. Refused: a second launch while a keeper lives, and arguments other than
-    the run's first ones (--change takes them)."""
+    the run's first ones (--change takes them). max_attempts: the most attempts of this launch; 0 = by --steps and --max-hours (most_attempts)."""
     if data not in ("local", "volume"):
         raise SystemExit("--data: local or volume")
     if not 0 < max_hours <= 23.5:
         raise SystemExit("--max-hours: up to 23.5, since Modal ends the call at 24 and the last validation, the save and the commit come after it")
     if not init:
         raise SystemExit("--init: the 4B stage 2a's final.pt, as a path in the opi-runs volume, or none (random weights, a test)")
+    if max_attempts < 0:
+        raise SystemExit("--max-attempts: the most attempts of this launch, or 0 to go by --steps and --max-hours")
     if bad_extra(extra):
         raise SystemExit("; ".join(bad_extra(extra)))
     e = K.Lock(table, f"{run_id} keeper", None).last()[1]
     if K.Lock(table, run_id, None).alive(e):
         raise SystemExit(f"{run_id} has a keeper already ({e['call']}). To change something: halt, wait for the save, launch again")
     now = dict(zip(ARGS, (init, steps, gpu, gpus, max_hours, data, extra)))
-    other = other_args(table.get(f"{run_id} args"), now)
+    was = table.get(f"{run_id} args")
+    other = other_args(was, now)
     if other and not change:
         raise SystemExit(f"{run_id} was launched with other arguments: {'; '.join(other)}. Give the same ones, or --change if the new ones are meant "
                          "(right when nothing was trained yet)")
+    if was and steps > was["steps"] and not set(MORE) & set(extra.split()):
+        raise SystemExit(f"--steps goes from {was['steps']:,} to {steps:,}. Without {MORE[0]} train.py refuses to resume with that, and only after the copy "
+                         f'of the data. Add it: --extra="{f"{extra} {MORE[0]}".strip()}"')
+    most, need = max_attempts or most_attempts(steps, max_hours), attempts_needed(steps, max_hours)
     table.put(f"{run_id} args", now)
     table.put(f"{run_id} tally", None)             # the attempts are counted from this launch
     table.put(f"{run_id} halt", False)
-    call = modal.Function.from_name(APP, "keeper").spawn(run_id, init, steps, gpu, gpus, max_hours, data, extra)
+    call = modal.Function.from_name(APP, "keeper").spawn(run_id, init, steps, gpu, gpus, max_hours, data, extra, most)
     print(f"{run_id}: keeper {call.object_id} started; the logs: modal app logs {APP}")
+    print(f"at most {most} attempts; {steps:,} steps from the start need about {need} of {max_hours:g} hours each [est]"
+          + (". WARNING that is more than the most, so a new launch may be needed on the way" if need > most else ""))
 
 
 @app.local_entrypoint()

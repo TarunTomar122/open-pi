@@ -2823,6 +2823,8 @@ def train(a, dist):
         print(f"warning: no {baseline_json.name}; make it with gate.py --as-baseline on a projector-only checkpoint, "
               "or the final gate cannot compare", flush=True)
     dist.stepping = True
+    if resume:
+        saved_at(step)      # an older checkpoint may have been put back by hand: the file still had the newer one's step
     try:
         if step == 0 and not a.overfit and a.val_every:
             validate(0)

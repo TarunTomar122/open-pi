@@ -395,7 +395,7 @@ def go(out, plan, **kw):
 
 
 def test_saved():
-    """The checkpoint's step, from the file beside it: -1 without a checkpoint, 0 for one from before that file."""
+    """The checkpoint's step, from the file beside it: -1 without a checkpoint, 0 for one from before that file, or with a file that is not whole."""
     with folder() as tmp:
         assert K.saved(tmp) == -1
         (tmp / "ckpt").mkdir()
@@ -403,6 +403,9 @@ def test_saved():
         assert K.saved(tmp) == 0
         write_step(tmp, 41)
         assert K.saved(tmp) == 41
+        for text in ("", '{"st', "[]", "{}", '{"step": null}'):
+            (tmp / "ckpt" / "step.json").write_text(text)
+            assert K.saved(tmp) == 0, text
 
 
 def test_respawn():
@@ -443,6 +446,85 @@ def test_respawn():
         (tmp / "c" / "results.json").write_text('{"step": 5000}')
         assert not K.finished(tmp / "c", 750_000) and K.finished(tmp / "c", 5000)
         assert go(tmp / "c", ["save", "final"])[0]["attempts"] == 2
+
+
+def test_respawn_rollback():
+    """An older checkpoint put back by hand, with step.json still at the newer one's step (the keeper reads that before the first attempt): the count goes
+    on from the lower step, so attempts that get further are never taken for ones that do not; those that do not are still three at the most."""
+    with folder() as tmp:
+        for name, plan, want in (("a", [100, 200, 300, 400, 500, "final"], (True, 6)), ("b", [100, 100, 100, 100, 100], (False, 4)),
+                                 ("c", [900, 100, 100, 200, "final"], (True, 5))):
+            write_step(tmp / name, 900)
+            todo = list(plan)
+
+            def wait(call):
+                x = todo.pop(0)
+                write_step(tmp / name, 600 if x == "final" else x)
+                if x == "final":
+                    (tmp / name / "final.pt").write_text("")
+                return dict(exit=0, why="")
+            clock = Clock()
+            with quiet():
+                got = K.respawn(lambda: "fc", wait, lambda: K.finished(tmp / name, 1), lambda: K.saved(tmp / name), clock=clock, sleep=clock.sleep)
+            assert (got["done"], got["attempts"]) == want, (name, got)
+
+
+class ServiceError(Exception):
+    """By its name one of Modal's network errors."""
+
+
+def test_respawn_network():
+    """Modal out of reach: every question and every note is asked again, no attempt is lost or started twice, and none counts as a failure. A start whose
+    answer got lost is found by its lock. Other errors go through, and so does an outage that lasts to the end of the keeper's time."""
+    with folder() as tmp:
+        def shaky(f, n=2, error=ServiceError):               # every call fails n times, then it is answered
+            left = [n]
+
+            def g(*a):
+                if left[0]:
+                    left[0] -= 1
+                    raise error("unavailable")
+                left[0] = n
+                return f(*a)
+            return g
+        for i, error in enumerate((ServiceError, ConnectionResetError, OSError)):
+            r, clock, notes, kept = Runs(tmp / str(i), ["save", "save", "final"]), Clock(), [], []
+            with quiet():
+                got = K.respawn(r.start, r.wait, shaky(lambda: K.finished(r.out, 1), error=error), shaky(lambda: K.saved(r.out), error=error),
+                                note=shaky(notes.append, error=error), holder=shaky(lambda: None, error=error), keep=shaky(kept.append, error=error),
+                                halt=shaky(lambda: False, error=error), clock=clock, sleep=clock.sleep)
+            assert got["done"] and got["attempts"] == 3 and got["stuck"] == 0 and len(r.started) == 3, (error, got)
+            assert notes == [x for c in r.started for x in (c, None)] and [k["attempts"] for k in kept] == [1, 1, 2, 2, 3, 3], (notes, kept)
+        # the start: Modal has it, the answer does not come; the loop finds the call by its lock, and waits for it
+        for name, came in (("came", True), ("lost", False)):
+            r, clock, waited = Runs(tmp / name, ["final"]), Clock(), []
+            tries = [0]
+
+            def start():
+                tries[0] += 1
+                if tries[0] == 1:
+                    if came:
+                        r.start()
+                    raise ServiceError("unavailable")
+                return r.start()
+            with quiet():
+                got = K.respawn(start, lambda c: waited.append(c) or r.wait(c), lambda: K.finished(r.out, 1), lambda: K.saved(r.out),
+                                holder=lambda: "fc-0" if r.started else None, clock=clock, sleep=clock.sleep)
+            assert got["done"] and r.started == ["fc-0"] and set(waited) == {"fc-0"} and got["attempts"] == (1 if came else 2), (name, got, waited)
+        # Modal never takes a start: the most attempts end it
+        with quiet():
+            got = K.respawn(shaky(lambda: "fc", 10**9), None, lambda: False, lambda: 0, most=5, clock=(clock := Clock()), sleep=clock.sleep)
+        assert got["attempts"] == 5 and "5 attempts, the most there may be" in got["why"], got
+        # what is not the network's, and an outage without an end
+        clock = Clock()
+        for f, error in ((shaky(lambda: 0, 9, ValueError), ValueError), (shaky(lambda: 0, 10**9), ServiceError)):
+            try:
+                with quiet():
+                    K.respawn(None, None, lambda: False, f, until=clock.t + 600, clock=clock, sleep=clock.sleep)
+                raise AssertionError(f"no {error.__name__}")
+            except error:
+                pass
+        assert 1800 <= clock.t - 1_000_000 <= 1860, clock.t                   # none for the first one, 20 minutes past `until` for the other
 
 
 def test_respawn_takes_over():
@@ -802,7 +884,7 @@ def test_keeper():
     with launcher() as (L, m), folder() as tmp:
         L.HOME, L.Pf.RUNS, L.Pf.LAUNCH_CACHE = str(tmp / "runs" / "v2-train"), str(tmp / "runs"), str(tmp / "cache")
         out, F = tmp / "runs" / "v2-train" / "r", L.app.functions
-        args = ("r", "a/final.pt", 5, "H100", 8, 23.0, "local", "")
+        args = ("r", "a/final.pt", 5, "H100", 8, 23.0, "local", "", 60)
         keeper = F["keeper"]
         with quiet():
             r = keeper(*args)
@@ -874,6 +956,24 @@ def test_keeper():
             assert r["hand_over"] and keeper.spawned == [args] and L.table.get("r call") == "fc-1", (r, keeper.spawned)
             plan[:] = ["final"]
             assert keeper(*args)["done"] and len(spawned) == 1                             # waited for, not started again
+            # Modal out of reach for a while, whatever the keeper asks: it goes on as if nothing was
+            (out / "final.pt").unlink()
+            spawned.clear()
+            plan[:] = ["save", "final"]
+            L.table.put("r tally", None)
+            fails, real_get, real_put, real_reload = [0], L.table.get, L.table.put, L.runs_vol.reload
+
+            def flaky(f):                                                                 # calls 2 to 4 are the lock's, which are made in one go
+                def g(*a, **k):
+                    fails[0] += 1
+                    if fails[0] % 2 and fails[0] != 3:
+                        raise ConnectionResetError("no route")
+                    return f(*a, **k)
+                return g
+            with mock.patch.object(L.table, "get", flaky(real_get)), mock.patch.object(L.table, "put", flaky(real_put)), \
+                    mock.patch.object(L.runs_vol, "reload", flaky(real_reload)):
+                r = keeper(*args)
+            assert r["done"] and r["attempts"] == 2 and len(spawned) == 2 and fails[0] > 20, (r, fails)
             # two keepers
             held = L.K.Lock(L.table, "r keeper", "fc-other", beat=30)
             assert held.acquire()
@@ -885,7 +985,7 @@ def test_keeper():
             except SystemExit as e:
                 assert "has a keeper already (fc-other)" in str(e), e
             held.release()
-            for bad in (dict(), dict(init="a", max_hours=24.0), dict(init="a", max_hours=0.0), dict(init="a", data="x"),
+            for bad in (dict(), dict(init="a", max_attempts=-1), dict(init="a", max_hours=24.0), dict(init="a", max_hours=0.0), dict(init="a", data="x"),
                         *(dict(init="a", extra=x) for x in ("--log-every 5 --stop-at 9", "--stop-at=9", "--stop 9", "--steps 9", "--max-hours 1"))):
                 try:
                     L.launch(run_id="r", **bad)
@@ -909,8 +1009,24 @@ def test_keeper():
                 except SystemExit as e:
                     assert said_ in str(e) and "--change" in str(e), e
             assert keeper.spawned == [args] and L.table.get("r args")["steps"] == 5
-            L.launch(init="a/final.pt", run_id="r", steps=6, change=True)
+            # more steps: train.py wants a flag of its own for it, and would say so only after the copy of the data
+            before = dict(L.table.d)
+            for x in ("", "--seed 1", "--allow-more"):
+                try:
+                    L.launch(init="a/final.pt", run_id="r", steps=6, change=True, extra=x)
+                    raise AssertionError("launch took more steps")
+                except SystemExit as e:
+                    assert "from 5 to 6" in str(e) and f'--extra="{f"{x} --allow-more-steps".strip()}"' in str(e), e
+            assert keeper.spawned == [args] and L.table.d == before                        # nothing written, nothing started
+            for i, x in enumerate(L.MORE):
+                L.launch(init="a/final.pt", run_id="r", steps=6 + i, change=True, extra=f"--seed 1 {x}")
+                assert keeper.spawned[-1][2] == 6 + i and L.table.get("r args")["steps"] == 6 + i
+            L.launch(init="a/final.pt", run_id="r", steps=6, change=True)                  # fewer: train.py's to judge
             assert keeper.spawned[-1][2] == 6 and L.table.get("r args")["steps"] == 6
+            # the most attempts: by the steps and the hours, or as given; no argument of the run's, so it needs no --change
+            for given, want in ((0, 60), (90, 90), (7, 7)):
+                L.launch(init="a/final.pt", run_id="r", steps=6, max_attempts=given)
+                assert keeper.spawned[-1][-1] == want, keeper.spawned[-1]
             L.launch(init="b", run_id="other", extra="--ckpt-every-min 3")                 # another run has its own
         said = io.StringIO()
         L.runs_vol.iterdir = lambda path, recursive: iter([types.SimpleNamespace(path=path + "/x", size=94e9, mtime=0)])
@@ -929,6 +1045,32 @@ def test_keeper():
             m.FunctionCall = say(x)
             with quiet():
                 assert L.wait("fc-1", 0.01) == want, x
+
+
+def test_most_attempts():
+    """The most attempts by themselves: 60, and for shorter attempts twice what the run needs, so that a run without trouble always gets to its end. The
+    keeper goes by launch's number, and by this one without it."""
+    with launcher() as (L, m), folder() as tmp:
+        assert L.attempts_needed(750_000, 23.0) == 26 and L.most_attempts(750_000, 23.0) == 60 and L.most_attempts(100, 0.5) == 60
+        for hours in (23.5, 23.0, 12.0, 9.6, 9.0, 4.0, 1.0, 0.5):
+            real = 750_000 * 2.76 / 3600 / max(0.25, hours - 0.75)            # 24 days for 750,000 steps
+            assert L.most_attempts(750_000, hours) > 1.5 * real, (hours, real)
+        assert L.most_attempts(1_500_000, 23.0) == 104
+        L.HOME, seen = str(tmp), []
+        (tmp / "r").mkdir()
+        L.Pf.LAUNCH_CACHE = str(tmp)
+        (tmp / "train-1.mix").write_text("")
+        with quiet(), mock.patch.object(L.K, "respawn", lambda *a, most, **k: seen.append(most) or dict(hand_over=False)):
+            for x in ((), (7,)):
+                L.app.functions["keeper"]("r", "none", 750_000, "H100", 8, 4.0, "local", "", *x)
+        assert seen == [L.most_attempts(750_000, 4.0), 7] and seen[0] > 60, seen
+        said = io.StringIO()
+        m.Function = types.SimpleNamespace(from_name=lambda app, name: L.app.functions[name])
+        with contextlib.redirect_stdout(said):
+            L.launch(init="none", run_id="new", max_attempts=20)
+            assert "at most 20 attempts" in said.getvalue() and "WARNING" in said.getvalue(), said.getvalue()
+            L.launch(init="none", run_id="new")
+        assert "at most 60 attempts" in said.getvalue() and said.getvalue().count("WARNING") == 1, said.getvalue()
 
 
 def test_whole_run():
@@ -1019,8 +1161,8 @@ def test_failure_after_the_last_step():
 
 
 TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_signals_forwarded, test_run, test_saved,
-         test_respawn, test_respawn_takes_over, test_dead_holder, test_copy_local, test_launcher_settings, test_launch_command, test_attempt, test_keeper,
-         test_failure_after_the_last_step, test_whole_run]
+         test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_launcher_settings,
+         test_launch_command, test_attempt, test_keeper, test_most_attempts, test_failure_after_the_last_step, test_whole_run]
 
 
 def main():

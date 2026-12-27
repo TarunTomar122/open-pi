@@ -22,7 +22,7 @@ SAVE = 1500         # what torchrun leaves its processes after the signal (TORCH
 GRACE = SAVE + 300.0          # from the signal to the kill: that, then torchrun's own clean-up
 QUIET = 45 * 60.0   # a training without a line for this long hangs: the longest silence is a fixed validation of about 10 minutes
 TRIES = 3           # attempts in a row without a new step in the checkpoint that end the run: an error that comes back
-MOST = 60           # attempts in all, whatever they gave: 750,000 steps take about 24
+MOST = 60           # attempts in all, whatever they gave: 750,000 steps take about 26 of 23 hours (v2_train.most_attempts allows more of shorter ones)
 STEP = re.compile(r"^step +(\d+) \|")         # train.py's log line
 REFUSED = re.compile(r"^(?:REFUSED|\S+\.py: error): (.*)")       # a check of train.py's before its first step (train.refusals), or argparse
 MARK = "OPI_RUN_MARK"
@@ -30,6 +30,32 @@ MARK = "OPI_RUN_MARK"
 
 def say(*x):
     print(time.strftime("%H:%M:%S"), "keep:", *x, flush=True)
+
+
+# Errors of the way to Modal, not of what was asked. By name: Modal has a ConnectionError of its own, and lets grpclib's errors through (read in
+# modal 1.7.0). An attempt that Modal lost is none of them, but a RemoteError or an InternalFailure.
+AWAY = {"ConnectionError", "ServiceError", "InternalError", "ResourceExhaustedError", "StreamTerminatedError", "RetryTimeoutError"}
+
+
+def away(x: BaseException) -> bool:
+    return bool(AWAY & {c.__name__ for c in type(x).__mro__})
+
+
+def nap(seconds: float):
+    time.sleep(seconds)
+
+
+def patient(f, *a, until=float("inf"), clock=time.time, sleep=nap, pause=30.0):
+    """f(*a), asked again while Modal or its volume cannot be reached, up to the clock's time `until`. Only for what may be done twice. Any other
+    error goes through."""
+    while True:
+        try:
+            return f(*a)
+        except Exception as x:                     # noqa: BLE001
+            if not (away(x) or isinstance(x, OSError)) or clock() > until:
+                raise
+            say(f"Modal cannot be reached, asking again in {pause:.0f} s: {type(x).__name__}: {x}")
+            sleep(pause)
 
 
 def wanted(halt) -> bool:
@@ -237,7 +263,15 @@ def finished(out: Path, steps: int) -> bool:
     if not (out / "final.pt").exists():
         return False
     r = out / "results.json"
-    return not r.exists() or json.loads(r.read_text())["step"] >= steps
+    return not r.exists() or step_in(r) >= steps
+
+
+def step_in(f: Path) -> int:
+    """The step in a small file of train.py's; 0 when it cannot be understood, half written for example."""
+    try:
+        return int(json.loads(f.read_text())["step"])
+    except (ValueError, KeyError, TypeError):
+        return 0
 
 
 def saved(out: Path) -> int:
@@ -245,12 +279,12 @@ def saved(out: Path) -> int:
     or size: every run saves its last step once more when it ends, also one that had no step left to train."""
     f = out / "ckpt" / "step.json"
     if f.exists():
-        return json.loads(f.read_text())["step"]
+        return step_in(f)
     return 0 if any((out / "ckpt" / x).exists() for x in ("sharded/meta.pt", "latest.pt")) else -1
 
 
 def respawn(start, wait, is_finished, last_step, call=None, note=lambda call: None, halt=lambda: False, holder=lambda: None, tally=None,
-            keep=lambda tally: None, tries=TRIES, most=MOST, until=float("inf"), clock=time.time, sleep=time.sleep, pause=60.0) -> dict:
+            keep=lambda tally: None, tries=TRIES, most=MOST, until=float("inf"), clock=time.time, sleep=nap, pause=60.0) -> dict:
     """Attempts, one after another, until is_finished(). How an attempt ended does not matter, since it exits with 0 at its time limit too,
     but for one that a check of train.py's stopped before its first step (refused): that ends it at once.
     start() -> a call's id; wait(id) -> what the attempt gave back, dict(error=...) if it failed, None while it runs. call: one already under
@@ -259,12 +293,15 @@ def respawn(start, wait, is_finished, last_step, call=None, note=lambda call: No
     looks alive for STALE seconds more, and waiting here costs next to nothing. A call that this keeper does not know is waited for instead. An
     attempt that found the lock taken all the same (busy) says who has it; it counts as a start, not as a failure.
     tally: dict(attempts, stuck, step) of the keepers before this one, and keep(tally) is told of every change. `tries` attempts in a row
-    that did not bring the checkpoint to a higher step end it, and so do `most` attempts in all.
-    until: the clock's time at which this keeper has to hand over. Returns dict(done, why, hand_over) and the tally."""
+    that did not bring the checkpoint to a higher step end it, and so do `most` attempts in all. A lower step means that somebody put an older
+    checkpoint back: it is counted from there, and that attempt neither way.
+    until: the clock's time at which this keeper has to hand over. While Modal cannot be reached, it asks again, for 20 minutes more at the most.
+    Returns dict(done, why, hand_over) and the tally."""
+    ask = lambda f, *a: patient(f, *a, until=until + 1200, clock=clock, sleep=sleep)
     # step: the checkpoint's at the end of the last attempt, not now, so that one under way gets the credit for what it has saved already
-    t, ended, last = dict(tally or dict(attempts=0, stuck=0, step=last_step())), set(), "before this keeper's time"
+    t, ended, last = dict(tally or dict(attempts=0, stuck=0, step=ask(last_step))), set(), "before this keeper's time"
     end = lambda why, done=False, hand_over=False: dict(done=done, why=why, hand_over=hand_over, **t)
-    while not is_finished():
+    while not ask(is_finished):
         if call is None:
             if wanted(halt):
                 return end("stopped on request")
@@ -274,19 +311,27 @@ def respawn(start, wait, is_finished, last_step, call=None, note=lambda call: No
                 return end(f"{t['attempts']} attempts, the most there may be; the checkpoint is at step {t['step']}; the last one: {last}")
             if clock() > until:
                 return end("the keeper's own time is over", hand_over=True)
-            has = holder()
+            has = ask(holder)
             if has is None:
                 t["attempts"] += 1
-                keep(dict(t))                      # before the start: one that is not counted could go on for ever
-                call = start()
-                say(f"attempt {t['attempts']} started: {call}")
+                ask(keep, dict(t))                 # before the start: one that is not counted could go on for ever
+                try:
+                    call = start()
+                except Exception as x:             # noqa: BLE001
+                    if not (away(x) or isinstance(x, OSError)):
+                        raise
+                    # not simply asked again: it may have started all the same, and then the loop finds it by its lock
+                    say(f"attempt {t['attempts']} was not started, or Modal's answer got lost: {type(x).__name__}: {x}")
+                    sleep(pause)
+                    continue
+                say(f"attempt {t['attempts']} of at most {most} started: {call}")
             elif has and has not in ended:
                 call = has
                 say(f"{call} has the lock: waiting for it")
             else:
                 sleep(BEAT)                        # the last one, which died, or one without an id
                 continue
-            note(call)
+            ask(note, call)
         while (r := wait(call)) is None:
             if clock() > until:
                 return end("the keeper's own time is over", hand_over=True)
@@ -295,18 +340,18 @@ def respawn(start, wait, is_finished, last_step, call=None, note=lambda call: No
         ended.add(call)
         if "busy" in r:
             call = r.get("holder") if r.get("holder") not in ended else None
-            note(call)
+            ask(note, call)
             if call is None:
                 sleep(BEAT)
             continue
         call = None
-        note(None)
+        ask(note, None)
         if r.get("refused"):
             return end(f"train.py refuses this command, and would again: {r['refused']}")
-        step = last_step()
-        t.update(dict(stuck=0, step=step) if step > t["step"] else dict(stuck=t["stuck"] + 1))
-        keep(dict(t))
-        if 0 < t["stuck"] < tries and not is_finished():
+        step = ask(last_step)
+        t.update(step=step, stuck=0 if step > t["step"] else t["stuck"] + (step == t["step"]))
+        ask(keep, dict(t))
+        if 0 < t["stuck"] < tries and not ask(is_finished):
             sleep(pause)
     return end("final.pt is there", done=True)
 
