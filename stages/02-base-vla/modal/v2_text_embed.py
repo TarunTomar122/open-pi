@@ -91,4 +91,5 @@ def build(sources: str = ""):
 
 @app.local_entrypoint()
 def check():
+    Gt.refuse_lost(os.environ)
     print(check_remote.remote())

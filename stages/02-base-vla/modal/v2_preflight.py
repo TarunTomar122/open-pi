@@ -595,16 +595,19 @@ def serve_remote() -> str:
 
 @app.local_entrypoint()
 def cache():
+    Gt.refuse_lost(os.environ)
     print(cache_remote.remote())
 
 
 @app.local_entrypoint()
 def pack(steps: int = 300):
+    Gt.refuse_lost(os.environ)
     print(pack_remote.remote(steps))
 
 
 @app.local_entrypoint()
 def prepare(steps: int = 3800, parts: int = 24):
+    Gt.refuse_lost(os.environ)
     n = list_remote.remote(steps, parts)
     for line in copy_remote.map(range(n), order_outputs=False):
         print(line, flush=True)
@@ -613,6 +616,7 @@ def prepare(steps: int = 3800, parts: int = 24):
 
 @app.local_entrypoint()
 def long(tag: str, steps: int = 3800, workers: int = 4):
+    Gt.refuse_lost(os.environ)
     r = long_remote.remote(steps, workers, tag)
     print(json.dumps(r, indent=1), flush=True)
     if r["ok"]:
@@ -621,6 +625,7 @@ def long(tag: str, steps: int = 3800, workers: int = 4):
 
 @app.local_entrypoint()
 def verify(tag: str, steps: int = 300, workers: int = 4, parts: int = 8, prepare: bool = True, gpus: bool = True):
+    Gt.refuse_lost(os.environ)
     if prepare:
         n = list_remote.remote(steps, parts, VERIFY, VAL)
         for line in copy_remote.map(range(n), kwargs=dict(folder=VERIFY), order_outputs=False):
@@ -632,6 +637,7 @@ def verify(tag: str, steps: int = 300, workers: int = 4, parts: int = 8, prepare
 
 @app.local_entrypoint()
 def verify_tiny():
+    Gt.refuse_lost(os.environ)
     print(json.dumps(verify_tiny_remote.remote(), indent=1), flush=True)
 
 
@@ -642,29 +648,35 @@ def verify_clean():
 
 @app.local_entrypoint()
 def recheck():
+    Gt.refuse_lost(os.environ)
     print(recheck_remote.remote())
 
 
 @app.local_entrypoint()
 def tiny(ema_device: str = "cpu", long_cache: bool = False):
+    Gt.refuse_lost(os.environ)
     print(tiny_remote.remote(ema_device, f"{LONG}/mix-cache" if long_cache else CACHE))
 
 
 @app.local_entrypoint()
 def one(steps: int = 6, workers: int = 8, ema_device: str = "cpu", bench: bool = True):
+    Gt.refuse_lost(os.environ)
     print(one_remote.remote(steps, workers, ema_device, bench))
 
 
 @app.local_entrypoint()
 def eight(steps: int = 300, stop_at: int = 250, workers: int = 4, budget_min: float = 50.0):
+    Gt.refuse_lost(os.environ)
     print(eight_remote.remote(steps, stop_at, workers, budget_min))
 
 
 @app.local_entrypoint()
 def latency():
+    Gt.refuse_lost(os.environ)
     print(serve_remote.remote())
 
 
 @app.local_entrypoint()
 def loader(workers: str = "24,48,96", batches: int = 60, local: bool = False, tokens: bool = False):
+    Gt.refuse_lost(os.environ)
     print(loader_remote.remote(workers, batches, local, tokens))

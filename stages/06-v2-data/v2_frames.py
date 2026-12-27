@@ -231,9 +231,10 @@ PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 # The sources one number in OPI_V2_TASK_TEMP balances by task: many hours, few instructions (yam_abc 196 in 871 h, fineart 142,
 # fractal 577, bc_z 104).
 TASK_SOURCES = ("yam_abc", "fineart", "fractal", "bc_z")
-# When an arm counts as used in an episode (V2Frames.arm_parts): centimetres and degrees that its hand covers, the change of its jaw and
-# the place under which the jaw is on something (points of 0 = closed ... 100 = open), and the seconds that a change of the jaw has to last.
-ARM_CM, ARM_DEG, ARM_GRIP, ARM_OPEN, ARM_SHUT, ARM_HELD = 4.0, 20.0, 25.0, 80.0, 10.0, 0.6
+# When an arm counts as used in an episode (V2Frames.arm_parts): centimetres and degrees that its hand covers, the change of its jaw in
+# points (0 = closed ... 100 = open) and the seconds that it has to last. A jaw ARM_LESS points under this robot's own open reading is not
+# open, and under ARM_SHUT it is closed all the way.
+ARM_CM, ARM_DEG, ARM_GRIP, ARM_HELD, ARM_LESS, ARM_SHUT = 4.0, 20.0, 25.0, 0.6, 20.0, 10.0
 T_REF_MIN_EPISODES = 5
 # A person drove these episodes of a paired domain (policy_type), so they give no value data; the stores that must say so.
 BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench",)
@@ -1613,14 +1614,17 @@ class V2Frames:
         return still & (grip < IDLE_GRIP)
 
     def arm_parts(self) -> np.ndarray:
-        """float [episodes, 2, 4], in the order of ep_start, for a two-arm robot with hand poses (convert.ROTATIONS; the jaw 0 = closed ...
+        """float [episodes, 2, 5], in the order of ep_start, for a two-arm robot with hand poses (convert.ROTATIONS; the jaw 0 = closed ...
         100 = open): what the left and the right arm do in the episode. Each of the first three is 1 or more when it makes the arm a used one:
           0  reach: the box around the hand's places, corner to corner, against ARM_CM, or its largest turn away from the
-             first pose against ARM_DEG. However slow; a single bad reading does not count
+             first pose (the middle one of the first three) against ARM_DEG. However slow; a single bad reading does not count
           1  jaw: the longest time without a break that the jaw is over ARM_GRIP away from where it mostly is, against ARM_HELD
-          2  hold: twice the share of the episode with the jaw under ARM_OPEN, so at least half of it on something (or closed on nothing:
-             the numbers cannot tell). The grasp is often in the episode before, since AgiBot's are single steps of a longer one
-          3  twice the share with the jaw under ARM_SHUT: closed all the way, a thin thing or none. To count, not to decide.
+          2  hold: twice the share of the episode with the jaw not open (number 4), if the jaw closed in the episode (it is mostly
+             ARM_GRIP / 2 or more under its start) or the hand goes at least half as far as reach asks; else 0. The grasp is often in the
+             episode before, since AgiBot's are single steps of a longer one. A jaw that is not open on an arm that does nothing at
+             all counts for nothing: parked or holding still, the numbers cannot tell
+        The last two are for the log: 3, where the jaw mostly is, and 4, the reading under which it is not open: ARM_LESS under the open one
+        of this robot's arm, the middle of its episodes' largest readings (of those above 50; 100 without any).
         Measured poses only, from the tables in memory."""
         first = np.fromiter(self.ep_start.values(), np.int64)
         n = np.asarray(self.row_len)[first].astype(np.int64)
@@ -1633,21 +1637,32 @@ class V2Frames:
         def calm(x):                                  # the middle one of three rows: a single bad reading does not count
             a, b, c = (x[r].astype(np.float64) for r in rows)
             return np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))
-        out = np.zeros((len(first), 2, 4))
+
+        def angle(A, B):
+            return np.degrees(np.arccos(np.clip((np.einsum("nij,nij->n", A, B) - 1) / 2, -1, 1)))
+        out = np.zeros((len(first), 2, 5))
+        start = [np.minimum(first + d, first + n - 1) for d in (0, 1, 2)]
         for a, r in enumerate(ROTATIONS[self.info["embodiment"]]):
             box = [np.maximum.reduceat(x, first) - np.minimum.reduceat(x, first) for x in map(calm, self.state[:, r - 3: r].T)]
+            pose = lambda x: rpy_to_matrix(np.radians(self.state[x, r: r + 3].astype(np.float64)))
+            A, B, C = map(pose, start)
+            ab, ac, bc = angle(A, B), angle(A, C), angle(B, C)
+            zero = np.stack(start)[np.argmin([ab + ac, ab + bc, ac + bc], 0), np.arange(len(first))]       # one bad pose at the start is not it
             turn = np.empty(len(at))
             for b in range(0, len(at), 1 << 18):
                 c = slice(b, b + (1 << 18))
-                R, R0 = (rpy_to_matrix(np.radians(self.state[x, r: r + 3].astype(np.float64))) for x in (here[c], first[at[c]]))
-                turn[c] = np.degrees(np.arccos(np.clip((np.einsum("nij,nij->n", R, R0) - 1) / 2, -1, 1)))
+                turn[c] = angle(pose(here[c]), pose(zero[at[c]]))
             out[:, a, 0] = np.maximum(np.linalg.norm(box, axis=0) / ARM_CM, np.maximum.reduceat(calm(turn), first) / ARM_DEG)
             g = self.state[:, r + 3].astype(np.float64)
             mostly = g[np.lexsort((g, at))][first + n // 2]
             stop = np.maximum.accumulate(np.where(np.abs(g - mostly[at]) > ARM_GRIP, -1, here))
             out[:, a, 1] = np.maximum.reduceat(here - np.maximum(stop, first[at] - 1), first) / k
-            for c, limit in ((2, ARM_OPEN), (3, ARM_SHUT)):
-                out[:, a, c] = 2 * np.add.reduceat(g < limit, first, dtype=np.int64) / n
+            steady = calm(g)
+            top = np.maximum.reduceat(steady, first)
+            line = (np.median(top[top > 50]) if (top > 50).any() else 100.0) - ARM_LESS
+            held = (steady[first] - mostly >= ARM_GRIP / 2) | (out[:, a, 0] >= 0.5)
+            out[:, a, 2] = np.where(held, 2 * np.add.reduceat(g < line, first, dtype=np.int64) / n, 0.0)
+            out[:, a, 3], out[:, a, 4] = mostly, line
         return out
 
     def arm_use(self) -> np.ndarray:
@@ -2320,7 +2335,9 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
     if static < 1:
         order = {e: k for k, e in enumerate(f.ep_start)}
         parts = f.arm_parts()[[order[e] for e in eps.tolist()]]
-        use = parts[:, :, :3].max(2).min(1)
+        use = parts[:, :, :3].max(2)
+        arm = use.argmin(1)                           # the arm that does less decides
+        use = use.min(1)
         still = use < 1 - 1e-9
         raw *= np.where(still, static, 1.0)
     cap[np.isin(eps, np.asarray(sorted(labelled), eps.dtype))] = 1.0
@@ -2341,17 +2358,44 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
         # the rule must not follow the length: the same share in every third, unless the tasks differ
         thirds = [x for x in np.array_split(np.argsort(n, kind="stable"), 3) if len(x)]
         line += "; by length, " + ", ".join(f"{n[x].min()} to {n[x].max()} rows {100 * both[x].mean():.1f}%" for x in thirds)
-        near = np.argsort(np.abs(np.log(np.maximum(use, 1e-9))), kind="stable")
-        # both only because an arm's jaw is on something: right if it holds a thing, wrong if the arm is parked with an empty jaw
+        # what only pictures can settle. held: both arms, one of them for a jaw that is not open alone. parked: one arm, and the other's jaw is
+        # not open while it does nothing: right if it is parked, wrong if it holds a thing without moving
+        every, jaw = np.arange(len(eps)), parts[:, :, 3]
         idle = parts[:, :, :2].max(2) < 1 - 1e-9
-        shut = both & (idle & (parts[:, :, 3] >= 1)).any(1)
-        part = both & idle.any(1) & ~shut
-        line += (f"; both only by a jaw that holds still: {100 * (shut | part).mean():.1f}% of the episodes ({100 * shut.mean():.1f}% closed all the "
-                 f"way, {100 * part.mean():.1f}% part of the way)")
-        even = lambda x: x[np.linspace(0, len(x) - 1, min(10, len(x))).astype(int)]
-        line += "; to look at" + "".join(f", {what}: {' '.join(map(str, eps[x].tolist()))}" for what, x in (
-            ("one arm, nearest the line", near[still[near]][:10]), ("both, nearest the line", near[both[near]][:10]), ("one arm, any", even(np.flatnonzero(still))),
-            ("jaw closed all the way", even(np.flatnonzero(shut))), ("jaw part of the way", even(np.flatnonzero(part)))) if len(x))
+        held = both & idle.any(1)
+        parked = still & idle[every, arm] & (jaw[every, arm] < parts[every, arm, 4])
+        grip = np.where(idle[every, arm], arm, 1 - arm)               # of the held ones, the arm to look at: the one with the held jaw
+        kinds = {"both only by a jaw that is not open": (held, grip), "one arm, the still one's jaw not open": (parked, arm)}
+        for what, (x, side) in kinds.items():
+            line += f"; {what}: {100 * x.mean():.1f}% of the episodes ({100 * (x & (jaw[every, side] < ARM_SHUT)).mean():.1f}% closed all the way)"
+        line += (f"; a jaw is open from {parts[0, 0, 4]:.0f} up (left) and {parts[0, 1, 4]:.0f} up (right); the jaws of the arms that neither go anywhere nor "
+                 "move their jaw, counted in tens from 0 (closed) to 100: " + ", ".join(
+                     f"{side} {' '.join(map(str, np.bincount(np.clip(jaw[idle[:, a], a] // 10, 0, 9).astype(int), minlength=10)))}" for a, side in enumerate(("left", "right"))))
+        some = np.random.default_rng(0).permutation(len(eps))         # equal ones in no order, the same in every start
+        near = some[np.argsort(np.abs(np.log(np.maximum(use[some], 1e-9))), kind="stable")]
+
+        rule = parts[every, arm, :3].argmax(1)
+
+        def pick(x, scores=False):                    # ten: one per task first (with scores also one per rule and score), then the next ones
+            seen, new, again = set(), [], []
+            for e in x.tolist():
+                keys = {f.task[int(eps[e])]} | ({(int(rule[e]), round(float(use[e]), 2))} if scores else set())
+                if keys & seen:
+                    again.append(e)
+                    continue
+                new.append(e)
+                seen |= keys
+                if len(new) == 10:
+                    break
+            return (new + again)[:10]
+
+        def show(e, a):
+            p = parts[e, a]
+            return f"{eps[e]} ({'LR'[a]} {('reach', 'jaw', 'hold')[p[:3].argmax()]} {np.floor(100 * p[:3].max() + 1e-6) / 100:.2f}, {p[3]:.0f})"
+        lists = {"one arm, nearest the line": (pick(near[still[near]], True), arm), "both, nearest the line": (pick(near[both[near]], True), arm),
+                 "one arm, any": (pick(some[still[some]]), arm), **{what: (pick(some[x[some]]), side) for what, (x, side) in kinds.items()}}
+        line += "; to look at, with the arm that decides, its best rule and score (used from 1) and its jaw" + "".join(
+            f"; {what}: " + ", ".join(show(e, side[e]) for e in x) for what, (x, side) in lists.items() if x)
     return w[at].astype(np.float32), line
 
 

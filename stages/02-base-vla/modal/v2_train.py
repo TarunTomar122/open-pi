@@ -32,6 +32,7 @@ its container by hand after a save, and look whether the next attempt goes on fr
 from __future__ import annotations
 
 import json
+import os
 import math
 import shutil
 import sys
@@ -256,7 +257,9 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
 def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = "H100", gpus: int = GPUS, max_hours: float = MAX_HOURS,
            data: str = "local", extra: str = "", change: bool = False, max_attempts: int = 0):
     """Starts the deployed app's keeper, which starts or resumes the run. Refused: a second launch while a keeper lives, and arguments other than
-    the run's first ones (--change takes them). max_attempts: the most attempts of this launch; 0 = by --steps and --max-hours (most_attempts)."""
+    the run's first ones (--change takes them). max_attempts: the most attempts of this launch; 0 = by --steps and --max-hours (most_attempts).
+    Refused too: a loader option set in this shell alone, which the run would not get."""
+    Gt.refuse_lost(os.environ)
     if data not in ("local", "volume"):
         raise SystemExit("--data: local or volume")
     if not 0 < max_hours <= 23.5:
@@ -291,13 +294,15 @@ def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = 
 
 @app.local_entrypoint()
 def halt(run_id: str = RUN_ID):
-    """The attempt under way saves and ends, and no other one starts. launch goes on from there."""
+    """The attempt under way saves and ends, and no other one starts. launch goes on from there. Never refused for what the shell holds."""
     table.put(f"{run_id} halt", True)
     print(f"{run_id}: asked to stop. It takes the rest of a step, or of a validation, then the save: see status")
 
 
 @app.local_entrypoint()
 def status(run_id: str = RUN_ID):
+    if Gt.lost(os.environ):
+        print(f"WARNING {Gt.lost(os.environ)}: set in this shell alone. The run does not have it, and launch stops until it is unset or in LOADER")
     for name in (f"{run_id} keeper", run_id):
         lock = K.Lock(table, name, None)
         n, e = lock.last()

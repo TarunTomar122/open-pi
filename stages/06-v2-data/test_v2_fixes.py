@@ -1289,8 +1289,9 @@ def test_fractal_fast_valid():
     src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
     call = next(x.value for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "LOADER")
     env = {k.arg: k.value.value for k in call.keywords}
-    env = {k: v for k, v in env.items() if k not in LoadOptions().draw_options()}         # the launch may choose draw weights there
-    assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1"), env
+    must = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1")
+    assert must.items() <= env.items(), env            # the launch may choose more there (a mix, draw weights): what refuse_lost says to do
+    env = must
     view = next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view")
     calls = [ast.unparse(x) for x in view.body]
     assert next(i for i, x in enumerate(calls) if "startswith('OPI_V2_')" in x) < calls.index("e.update(LOADER)")
@@ -2637,8 +2638,9 @@ def test_agibot_static_arm():
 
 
 def test_arm_use():
-    """When an arm counts as used: its hand goes somewhere, however slowly, its jaw really opens or closes, or it holds something; not for a
-    twitch, a sway, a small move and back, a bad reading or a sensor that wavers, and the episode's length does not matter.
+    """When an arm counts as used: its hand goes somewhere, however slowly, its jaw really opens or closes, or it holds something and moves a
+    little or closed on it here; not for a twitch, a sway, a small move and back, a bad reading, a sensor that wavers or a jaw that is just
+    closed on a still arm, and the episode's length does not matter.
     The left arm always works here; what the right one does, for either arm."""
     import v2_frames as F
 
@@ -2681,13 +2683,20 @@ def test_arm_use():
     pole = rest(300)                                   # pitch 90 degrees: roll and yaw run together, the hand itself is at rest
     pole[:, 4], pole[:, 3], pole[:, 5] = 90, 3.0 * np.arange(300), 3.0 * np.arange(300)
     no += [("at rest, pitch 90", pole), ("rests, jaw open", rest(75))]
+    no += [(f"parked, jaw at {g}, {n} rows", rest(n, g)) for g in (0, 5, 40, 60, 79) for n in N] + [("parked closed, two readings open", rest(75, 5.0) + np.c_[np.zeros((75, 6)), 95.0 * np.isin(np.arange(75), (40, 41))])]
+    no += [("parked closed, wavers by 3 mm", path(noise(500, 0.3), jaw=5.0)), ("parked closed, sways 0.6 cm each way", path(0.6 * np.sin(2 * np.pi * t(75) / 3), jaw=5.0))]
+    no += [("parked closed, the first jaw reading is off", rest(75, 5.0) + np.c_[np.zeros((75, 6)), 95.0 * (np.arange(75) == 0)])]
+    no += [("moves 2.5 cm, jaw open", path(np.clip(t(75), 0, 2.5))), ("moves 2.5 cm, jaw at 85", path(np.clip(t(75), 0, 2.5), jaw=85.0))]
+    no += [(f"{'first second third'.split()[i]} angle {d} degrees off", path(1.0 * d * (np.arange(75) == i), slot)) for i in range(3) for d in (25, 60) for slot in (3, 4, 5)]
     yes = [(f"lifts at {v} cm/s for 20 s", path(v * t(100))) for v in (0.3, 0.95, 1.05)] + [(f"turns at {v} degrees/s for 20 s", path(v * t(100), 3)) for v in (1.5, 3.9)]
     yes += [("10 cm in 0.6 s, and it stays", path(np.clip(np.arange(75) - 30, 0, 3) * 10 / 3)), ("5 cm each way in 4 s", path(5 * np.sin(2 * np.pi * t(75) / 4)))]
     yes += [("4 s of 60, late", work(300, 4, 270)), ("8 s of 100, late", work(500, 8, 450)), ("3 s of 8", work(40, 3, 10)), ("3 s of 15", work(75, 3, 50))]
     yes += [(f"works all along, {n} rows", work(n, n / 5, 0)) for n in (10, 20, 75, 500)]
     yes += [("the jaw closes for 1 s", jaw(75, (30, 5, -40))), ("the jaw closes for 0.6 s", jaw(300, (30, 3, -40))), ("the jaw closes at the end", jaw(75, (70, 5, -95)))]
-    yes += [(f"holds something, jaw at {g}, {n} rows", rest(n, g)) for g in (0, 3, 40, 70) for n in N] + [("closes in 0.4 s, then holds", jaw(75, (2, 73, -95)))]
-    yes += [("holds, one reading open", rest(75, 40.0) + np.c_[np.zeros((75, 6)), 60.0 * (np.arange(75) == 40)])]
+    slow = lambda n, by: by * np.arange(n) / (n - 1) * 1.3                                  # the first and last rows count less
+    yes += [(f"holds and shifts 2.5 cm, jaw at {g}, {n} rows", path(slow(n, 2.5), jaw=g)) for g in (0.0, 3.0, 40.0, 70.0) for n in N]
+    yes += [("holds and turns 12 degrees, jaw at 3", path(slow(75, 12), 4, jaw=3.0)), ("closes in 0.4 s, then holds", jaw(75, (2, 73, -95)))]
+    yes += [("closes on a thick thing and holds", jaw(75, (20, 55, -23)))]
     cases, eps = [(name, right, on) for part, on in ((no, False), (yes, True)) for name, right in part], []
     for k, (_, right, _) in enumerate(cases):
         left = work(len(right), len(right) / 5, 0)
@@ -2704,28 +2713,79 @@ def test_arm_use():
     # what the log counts apart: used for the held jaw alone, closed all the way or on something thick
     for e, (name, _, _) in enumerate(cases):
         p = parts[e][e % 2]
-        assert (p[2] >= 1 and p[:2].max() < 1) == ("holds" in name), (name, p)
-        assert (p[3] >= 1) == ("jaw at 0" in name or "jaw at 3" in name or "then holds" in name), (name, p)
+        assert (p[2] >= 1 and p[:2].max() < 1) == ("hold" in name), (name, p)
+        assert (p[3] < F.ARM_SHUT) == ("jaw at 0" in name or "jaw at 3" in name or "jaw at 5" in name or "then holds" in name or "parked closed" in name), (name, p)
+        assert p[4] == 80, p
+    # a robot whose open jaws read 79 (left) and 110 (right): the line goes with them
+    by = np.array([0.79, 1.1])
+    for e in eps:
+        e["state"][:, [6, 13]] *= by
+    root = Path(tempfile.mkdtemp(prefix="opi-arms-"))
+    make_store(root, "agibot", eps)
+    with clean_env(OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="off"):
+        f = F.V2Frames("agibot", "train", root=root)
+    parts, got = f.arm_parts(), f.static_arm()
+    assert np.allclose(parts[:, :, 4], 100 * by - F.ARM_LESS), parts[0]
+    for e, (name, _, on) in enumerate(cases):
+        if "jaw open" in name or "jaw at 3" in name or "jaw at 0" in name:
+            assert got[e] != on, (name, parts[e])
 
 
 def test_arm_use_log():
-    """The start-up line names the episodes to look at on video: nearest the line, any one-arm ones, and those that count as two-arm for
-    a jaw that holds still, closed all the way or part of the way; it gives their shares."""
+    """The start-up line names the episodes to look at on video, with the arm that decides, its rule, score and jaw: nearest the line (many
+    with one score do not fill it, equal ones in no order, the same each time), any one-arm ones, and those a jaw that is not open decides or
+    could. It counts the still arms' jaws in tens."""
     import v2_frames as F
     eps = [two_arm_episode(24, m) for m in [(True, True)] * 3 + [(True, False)] * 6]
-    for jaw in (0.0, 45.0, 45.0):
-        e = two_arm_episode(24, (True, False))
+    eps[0]["state"][:, 0:7] = [30, 10, 40, 20, 5, -10, 100]                                 # its left arm goes 4.4 cm: less than the right one's held jaw
+    eps[0]["state"][:, 0] += np.arange(24) / 5
+    eps[0]["state"][:, 7:13], eps[0]["state"][:, 13] = eps[0]["state"][:1, 7:13], 45
+    eps[0]["state"][:, 7] += np.arange(24) / 8
+    for jaw, by in ((0.0, 3.0), (45.0, 3.0), (45.0, 0.0), (5.0, 0.0), (79.0, 0.0)):         # the last three do nothing but have the jaw there
+        e = two_arm_episode(24, (True, False), text=f"job {jaw} {by}")
         e["state"][:, 13] = jaw
+        e["state"][:, 7] += by * np.arange(24) / 23
         eps.append(e)
     root = Path(tempfile.mkdtemp(prefix="opi-arms-"))
     make_store(root, "yam_abc", [two_arm_episode(24, source="yam_abc")])
     make_store(root, "agibot", eps)
     m, said = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")
-    assert "episodes that use both arms are 50.0% of the episodes" in said, said
-    assert "both only by a jaw that holds still: 25.0% of the episodes (8.3% closed all the way, 16.7% part of the way)" in said, said
-    assert "one arm, any: 3 4 5 6 7 8, jaw closed all the way: 9, jaw part of the way: 10 11\n" in said, said
+    assert "episodes that use both arms are 35.7% of the episodes" in said, said
+    assert "both only by a jaw that is not open: 21.4% of the episodes (7.1% closed all the way)" in said, said
+    assert "one arm, the still one's jaw not open: 21.4% of the episodes (7.1% closed all the way)" in said, said
+    assert "a jaw is open from 70 up (left) and 80 up (right)" in said, said      # the left one opens to 90
+    assert "counted in tens from 0 (closed) to 100: left 0 0 0 0 0 0 0 0 0 0, right 2 0 0 0 3 0 0 1 0 6;" in said, said
+
+    def named(text, kind):
+        return {int(e): (a, r, float(x), int(g)) for e, a, r, x, g in re.findall(r"(\d+) \((\w) (\w+) ([\d.]+), (\d+)\)", text.split(f"; {kind}: ")[-1].split(";")[0])}
+    assert set(named(said, "one arm, any")) == {*range(3, 9), 11, 12, 13}, said
+    assert named(said, "both only by a jaw that is not open") == {0: ("R", "hold", 2.0, 45), 9: ("R", "hold", 2.0, 0), 10: ("R", "hold", 2.0, 45)}, said
+    assert named(said, "both, nearest the line")[0][:2] == ("L", "reach"), said
+    assert named(said, "one arm, the still one's jaw not open") == {11: ("R", "reach", 0.0, 45), 12: ("R", "reach", 0.0, 5), 13: ("R", "reach", 0.0, 79)}, said
     w = m.row_weights["agibot"][::24]
-    assert np.allclose(w / w[0], [1] * 3 + [0.25] * 6 + [1] * 3)
+    assert np.allclose(w / w[0], [1] * 3 + [0.25] * 6 + [1] * 2 + [0.25] * 3)
+    # 60 episodes with a jaw change of exactly 0.6 s (score 1), then 40 that go 3 to 6 cm, all of one task
+    eps = [two_arm_episode(24, (True, False)) for _ in range(100)]
+    for k, e in enumerate(eps):
+        if k < 60:
+            e["state"][10: 13, 13] = 40
+        else:
+            e["state"][:, 7] += (3 + 3 * (k - 60) / 39) * np.arange(24) / 21
+    root = Path(tempfile.mkdtemp(prefix="opi-arms-"))
+    make_store(root, "yam_abc", [two_arm_episode(24, source="yam_abc")])
+    make_store(root, "agibot", eps)
+    said = [weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")[1] for _ in range(2)]
+    assert said[0] == said[1]
+    both = named(said[0], "both, nearest the line")
+    assert len(both) == 10 and all(x >= 1 and a == "R" for a, _, x, _ in both.values()), both
+    assert [e for e in both if e < 60] != list(range(sum(e < 60 for e in both))), both
+    one = named(said[0], "one arm, nearest the line")
+    assert len(one) == 10 and all(r == "reach" and 0.75 < x < 1 for _, r, x, _ in one.values()), one
+    for k, e in enumerate(eps):                        # with several tasks, one score of one rule comes once
+        e["text"] = f"move thing {k}"
+    make_store(root, "agibot", eps)
+    both = named(weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")[1], "both, nearest the line")
+    assert len(both) == 10 and sorted(r for _, r, _, _ in both.values()) == ["jaw"] + ["reach"] * 9, both
 
 
 def test_task_balance():
@@ -2916,20 +2976,20 @@ def test_draw_weights_cache():
     assert [got.partner(i) for i in range(0, got.span, 5)] == [m.partner(i) for i in range(0, m.span, 5)]
 
 def test_draw_weights_modal():
-    """modal/v2_gates.py: any loader option set in the shell, or in the container by something else, that LOADER does not pass on stops
-    the command; view() asks before it clears the OPI_V2_ variables. Every variable the loader and train.py read is covered."""
+    """modal/v2_gates.py: any loader option set in the shell, or in the container by something else, that LOADER does not pass on is refused
+    by refuse_lost; view() asks before it clears the OPI_V2_ variables, and the import does not (halt and status must work; which commands ask:
+    02-base-vla/test_v2_train_modal.py). Every variable the loader and train.py read is covered."""
     import ast
     src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
     ns = {}
-    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "NOT_LOADER") or isinstance(x, ast.FunctionDef) and x.name == "refuse_lost"]
+    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "NOT_LOADER") or isinstance(x, ast.FunctionDef) and x.name in ("lost", "refuse_lost")]
     exec(compile(ast.Module(keep, []), "v2_gates", "exec"), ns)
     read = set()
     for p in (HERE / "load_options.py", HERE / "v2_frames.py", HERE.parent / "02-base-vla" / "train.py"):
         read |= set(re.findall(r"OPI_V2_[A-Z0-9_]*[A-Z0-9]", p.read_text()))
-    assert len(keep) == 3 and read >= {*LoadOptions().draw_options(), "OPI_V2_MIX", "OPI_V2_STATE_DROPOUT", "OPI_V2_SO100_SCALE", "OPI_V2_SO100_CALIB"}
+    assert len(keep) == 4 and read >= {*LoadOptions().draw_options(), "OPI_V2_MIX", "OPI_V2_STATE_DROPOUT", "OPI_V2_SO100_SCALE", "OPI_V2_SO100_CALIB"}
     assert read & set(ns["NOT_LOADER"]) == {"OPI_V2_MIX_CACHE"}, read & set(ns["NOT_LOADER"])
-    calls = [ast.unparse(x) for x in src.body]
-    assert "refuse_lost(os.environ)" in calls
+    assert "refuse_lost(os.environ)" not in [ast.unparse(x) for x in src.body]
     view = [ast.unparse(x) for x in next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view").body]
     assert view.index("refuse_lost(os.environ)") < next(i for i, x in enumerate(view) if "startswith('OPI_V2_')" in x)
     ns["refuse_lost"](dict(ns["LOADER"], PATH="x", OPI_V2_MIX_CACHE="y", OPI_V2_TASK_TEMP=""))

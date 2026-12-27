@@ -1073,6 +1073,39 @@ def test_most_attempts():
         assert "at most 60 attempts" in said.getvalue() and said.getvalue().count("WARNING") == 1, said.getvalue()
 
 
+def test_shell_options():
+    """A loader option set in the shell alone never stops halt and status: the file imports with it, halt writes its request and status only warns.
+    launch stops before it writes or starts anything, and so does every other command whose job reads the loader's options."""
+    odd = dict(OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_NOT_KNOWN="1")
+    with mock.patch.dict(os.environ, odd), launcher() as (L, m):                             # set before the import, as modal run has it
+        commands, said = L.app.entrypoints, io.StringIO()
+        with contextlib.redirect_stdout(said):
+            commands["halt"](run_id="r")
+            commands["status"](run_id="r")
+        assert L.table.get("r halt") is True and "r: asked to stop" in said.getvalue() and "asked to stop: yes" in said.getvalue(), said.getvalue()
+        assert said.getvalue().count("WARNING OPI_V2_AGIBOT_STATIC_WEIGHT=0.25, OPI_V2_NOT_KNOWN=1: set in this shell alone") == 1, said.getvalue()
+        m.Function = types.SimpleNamespace(from_name=lambda app, name: L.app.functions[name])
+        before = copy.deepcopy(L.table.d)
+
+        def refused(f, *a, **kw):
+            try:
+                f(*a, **kw)
+            except SystemExit as e:
+                return "OPI_V2_NOT_KNOWN=1: a Modal job would not get this" in str(e)
+            except AttributeError:                                                           # the stand-in's functions have no remote(): it got that far
+                return False
+            return False
+        assert refused(commands["launch"], init="none", run_id="r") and L.table.d == before and not L.app.functions["keeper"].spawned
+        free = {n for app in (L.Gt.app, L.Pf.app) for n, f in app.entrypoints.items()
+                if not refused(f, **{k: "x" for k in ("tag", "name") if k in f.__code__.co_varnames[:f.__code__.co_argcount]})}
+        assert free == {"pull", "verify_clean"}, free                                        # neither reads the loader's options
+        with quiet(), mock.patch.dict(os.environ, L.Gt.LOADER):
+            for k in odd:
+                del os.environ[k]
+            commands["launch"](init="none", run_id="r")
+        assert len(L.app.functions["keeper"].spawned) == 1 and L.table.get("r halt") is False
+
+
 def test_whole_run():
     """The pieces together, with train.py --smoke for the training, on one process and on two under torch's launcher: an attempt that ends at
     its time limit (exit 0, no final.pt), one that is interrupted like a preempted container, and one that finishes, under one keeper and with
@@ -1162,7 +1195,7 @@ def test_failure_after_the_last_step():
 
 TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_signals_forwarded, test_run, test_saved,
          test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_launcher_settings,
-         test_launch_command, test_attempt, test_keeper, test_most_attempts, test_failure_after_the_last_step, test_whole_run]
+         test_launch_command, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_whole_run]
 
 
 def main():

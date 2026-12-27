@@ -44,20 +44,24 @@ BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the p
 # relative, over one scale in degrees (load_options.SO100_SCALE).
 LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1")
 # A container never sees the shell's variables and view() clears its own: a job runs with LOADER and nothing else. A loader option set
-# in the shell alone (OPI_V2_MIX, the draw weights, ...) would be lost without a word, so every command that reads this file
-# then stops (v2_train.py's too). NOT_LOADER: each job sets its own cache folder, and the rest is for tools on this machine.
+# in the shell alone (OPI_V2_MIX, the draw weights, ...) would be lost without a word, so every command that starts such a job calls
+# refuse_lost first, and so does view(). Not on import: v2_train.py's halt and status must work whatever the shell holds.
+# NOT_LOADER: each job sets its own cache folder, and the rest is for tools on this machine.
 NOT_LOADER = ("OPI_V2_MIX_CACHE", "OPI_V2_REF", "OPI_V2_STORE", "OPI_V2_FAST", "OPI_V2_SAMPLE")
 
 
+def lost(env) -> str:
+    """The OPI_V2_ variables of env, but those in NOT_LOADER, that LOADER does not pass on as they are, or ""."""
+    return ", ".join(f"{k}={v}" for k, v in sorted(env.items()) if k.startswith("OPI_V2_") and k not in NOT_LOADER and v and v != LOADER.get(k))
+
+
 def refuse_lost(env) -> None:
-    """SystemExit when env sets an OPI_V2_ variable, but those in NOT_LOADER, to something that LOADER does not pass on."""
-    lost = [f"{k}={v}" for k, v in sorted(env.items()) if k.startswith("OPI_V2_") and k not in NOT_LOADER and v and v != LOADER.get(k)]
-    if lost:
-        raise SystemExit(f"{', '.join(lost)}: a Modal job would not get this. Write it into LOADER in stages/02-base-vla/modal/v2_gates.py (then make the "
+    """SystemExit when a job would not get an OPI_V2_ variable of env."""
+    if lost(env):
+        raise SystemExit(f"{lost(env)}: a Modal job would not get this. Write it into LOADER in stages/02-base-vla/modal/v2_gates.py (then make the "
                          "mix cache again, and deploy again what is deployed), or unset it")
 
 
-refuse_lost(os.environ)
 VENV = "/opt/venv/train/bin/python"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
 
@@ -221,6 +225,7 @@ def bcz_remote() -> str:
 
 @app.local_entrypoint()
 def bcz():
+    refuse_lost(os.environ)
     print(bcz_remote.remote())
 
 
@@ -250,6 +255,7 @@ def filter_one(names: list[str]) -> str:
 
 @app.local_entrypoint()
 def filters(only: str = ""):
+    refuse_lost(os.environ)
     human = {"egodex", "epic_kitchens", "holoassist", "human1m_real", "human1m_studio"}
     jobs = [COMMUNITY] + [[s] for s in STORES if s not in human and s not in COMMUNITY]
     if only:
@@ -271,6 +277,7 @@ def latents_remote(sources: str, force: bool) -> str:
 
 @app.local_entrypoint()
 def latents(sources: str = "", force: bool = False):
+    refuse_lost(os.environ)
     print(latents_remote.remote(sources, force))
 
 
@@ -291,6 +298,7 @@ def fast_remote(by_source: int, name: str) -> str:
 
 @app.local_entrypoint()
 def fast(by_source: int = 5000, name: str = FAST):
+    refuse_lost(os.environ)
     print(fast_remote.remote(by_source, name))
 
 
@@ -312,6 +320,7 @@ def codes_remote(name: str) -> str:
 
 @app.local_entrypoint()
 def codes(name: str):
+    refuse_lost(os.environ)
     print(codes_remote.remote(name))
 
 
@@ -327,6 +336,7 @@ def hours_remote(sources: str) -> str:
 
 @app.local_entrypoint()
 def hours(sources: str = ""):
+    refuse_lost(os.environ)
     print(hours_remote.remote(sources))
 
 
@@ -351,4 +361,5 @@ def smoke_remote(steps: int) -> str:
 
 @app.local_entrypoint()
 def smoke(steps: int = 24):
+    refuse_lost(os.environ)
     print(smoke_remote.remote(steps))
