@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T03:50:00Z",
+  "updated": "2026-12-27T04:15:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
@@ -1199,7 +1199,7 @@
       {
         "name": "Multi-robot reasoning chains",
         "status": "now",
-        "note": "Bridge and the first 11,661 multi-robot chains are public. We read samples against the video every 6 hours, and only sources under 20% wrong steps go in. On 27 December Fractal passed (11%), while DROID (31%), two SO-100 sets and both YAM sets did not. MolmoAct's YAM reasoning is now left out. The common errors are a gripper called open while it is shut, full boxes called empty, and a plan ticked ahead of the video, so we are adding checks for these and testing again before DROID, SO-100 and YAM can go in",
+        "note": "Bridge and the first 11,661 multi-robot chains are public. We read samples against the video every 6 hours, and only sources under 20% wrong steps go in. On 27 December Fractal passed (11%), while DROID (31%), two SO-100 sets and both YAM sets did not. MolmoAct's YAM reasoning is now left out. The common errors are an object called released while the gripper still holds it, full boxes called empty, and a plan ticked ahead of the video, so we are adding checks for these and testing again before DROID, SO-100 and YAM can go in",
         "progress": 0.35
       },
       {
