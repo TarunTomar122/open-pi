@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T05:20:00Z",
+  "updated": "2026-12-27T06:45:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
@@ -1222,7 +1222,7 @@
         "name": "Loss weight check",
         "status": "now",
         "progress": 0.6,
-        "note": "eight short paired runs of the 1.7B on Bridge: we now weigh image-text twice as much and train most reasoning samples with the full text (about 2% lower reasoning loss). A side check found the bigger issue: with image-text on only every 8th step the model's box skill falls from 69% to about 44% by step 2,000 and climbs back only to about 55%, while v1, with image-text on every step, climbed to 86%. One check can swing 12 points in 1,000 steps, so we now judge on the mean of three checks. Four short runs on the free A100 test heavier and more frequent image-text from about 04:00 UTC today, and the best two run on to step 4,000"
+        "note": "eight short paired runs of the 1.7B on Bridge: we now weigh image-text twice as much and train most reasoning samples with the full text (about 2% lower reasoning loss). A side check found the bigger issue: with image-text on only every 8th step the model's box skill falls from 69% to about 44% by step 2,000 and climbs back only to about 55%, while v1, with image-text on every step, climbed to 86%. One check can swing 12 points in 1,000 steps, so we now judge on the mean of three checks. Four short runs on the free A100 test heavier and more frequent image-text, and the best two run on to step 4,000. The first is done: twice the weight on every 8th step did not help (mean box score 51, the same as before), so how often image-text comes up looks like what matters. The rest finish this afternoon"
       },
       {
         "name": "Speed options",
