@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T23:27:00Z",
+  "updated": "2026-12-27T23:31:00Z",
   "current": 6,
   "next": "Stage 5 goes on with more practice rounds: we found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The main run waits for the full report of its dress rehearsal, which is running on 8 GPUs.",
   "current_run": null,
@@ -912,7 +912,7 @@
             "to": 6,
             "cls": "side",
             "title": "Reasoning labels",
-            "sub": "Bridge and one SO-100 set go into v2",
+            "sub": "Bridge, four smaller sources and one new SO-100 set",
             "detail": {
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
@@ -921,7 +921,7 @@
               "specs": [
                 [
                   "in v2",
-                  "Bridge and one SO-100 set (about 11% wrong)"
+                  "Bridge, FMB, Hydra, MolmoAct, ArmnetBench (SO-101) and one new SO-100 set (about 11% wrong)"
                 ],
                 [
                   "left out",
