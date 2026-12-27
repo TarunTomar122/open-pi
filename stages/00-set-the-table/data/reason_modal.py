@@ -305,6 +305,57 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2", allow_many: bool =
     return "\n".join(out)
 
 
+@app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=24576, timeout=3600, max_containers=1,
+              secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
+def empty_remote(source: str, write: bool) -> str:
+    """One source's public reasoning table, replaced by an empty one, and its list of episodes with another task's instruction, brought up to date. These two files (and the set's README) are sent, and nothing
+    is deleted; the old table stays in the Hub's history. Without write it says what would change."""
+    from huggingface_hub import HfApi
+    import pyarrow.parquet as pq
+    view()
+    import hf_backup as H
+    from reason_ends import NO_REASONING
+    if source not in NO_REASONING:
+        raise RuntimeError(f"{source} gives reasoning: its table is not emptied")
+    s, clean = {x.name: x for x in H.SETS}["reasoning-v2"], f"{ROOT}/derived/reason-v2-clean"
+    api, at = HfApi(token=H.token()), f"derived/reason-v2/{source}/label-off/"
+    there = lambda: {x.path: x.blob_id for x in api.list_repo_tree(s.repo, repo_type="dataset", recursive=True) if hasattr(x, "blob_id")}
+    before = there()
+    if at + "reasoning.parquet" not in before:
+        raise RuntimeError(f"{s.repo} has no table of {source}")
+    run("reason_more.py", "export", "--root", ROOT, "--sources", source)
+    keep = {at + "reasoning.parquet", at + "mismatched.json"}
+    for p in [p for p in Path(clean).rglob("*") if p.is_file()]:
+        if p.relative_to(clean).as_posix() not in keep:
+            p.unlink()                                   # the chains and keyframes that are public stay as they are
+    files = sorted(H.local_files(s, Path(clean)))
+    if set(files) != keep or pq.read_metadata(f"{clean}/{at}reasoning.parquet").num_rows:
+        raise RuntimeError(f"nothing sent: the copy is not one empty table and its list: {files}")
+    if not write:
+        return f"{s.repo}: would send {', '.join(files)} and the README; nothing sent"
+    patterns = os.environ.get("OPI_PRIVATE_PATTERNS_TEXT", "").strip()
+    if not patterns:
+        raise RuntimeError("no private patterns in the opi-private secret: nothing may be pushed")
+    Path("/tmp/patterns.txt").write_text(patterns + "\n")
+    p = subprocess.run([sys.executable, f"{REPO}/stages/00-set-the-table/data/hf_backup.py", "sync", "--sets", s.name, "--rehash"], capture_output=True, text=True,
+                       env={**os.environ, "OPI_DATA": clean, "OPI_LEAK_PATTERNS": "/tmp/patterns.txt"})
+    after = there()
+    changed = sorted(f for f in {*before, *after} if before.get(f) != after.get(f))
+    said = f"{s.repo}: changed {', '.join(changed) or 'nothing'}; {len(set(before) & set(after)) - sum(f in before and f in after for f in changed)} files as before"
+    if p.returncode or not p.stdout.strip().endswith(("OK", "in sync")) or set(changed) - keep - {"README.md"} or at + "reasoning.parquet" not in changed:
+        raise RuntimeError(f"LOOK AT THE HUB. {said}. {p.stdout[-600:]} {p.stderr[-600:]}")
+    return said
+
+
+@app.local_entrypoint()
+def empty(source: str, cleaner: str = "", write: bool = False):
+    """Replace the public reasoning table of one source without reasoning by an empty one: an action of its own, never part of a publish. --cleaner: the merged commit, as for publish."""
+    path = "stages/00-set-the-table/data/reason_ends.py"
+    if write and (not cleaner or subprocess.run(["git", "show", f"{cleaner}:{path}"], cwd=LOCAL_REPO, capture_output=True, check=True).stdout != (LOCAL_REPO / path).read_bytes()):
+        raise SystemExit("nothing sent: give --cleaner <commit> with the reason_ends.py that is here, once it is merged")
+    print(empty_remote.remote(source, write))
+
+
 BRIDGE_RAW = "raw-public/"                # in the private set "reasoning": the public Bridge set as it was before the cleaning
 
 

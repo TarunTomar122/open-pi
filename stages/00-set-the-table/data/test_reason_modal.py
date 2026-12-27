@@ -167,3 +167,44 @@ def test_publish_names_what_it_skipped(app, tmp_path, monkeypatch):
     said = scope["publish_remote"]("so100_v1", True, "v2")
     assert [x[1] for x in ran] == ["publish", "export"] and all(x[x.index("--sources") + 1] == "so100_v1" for x in ran)
     assert got[0][1] == dict(only=("so100_v1",)) and said == "done; left as they are in the public set: so100_v2"
+
+
+def test_empty_touches_one_source(tmp_path, monkeypatch):
+    """Fractal's public table is replaced by an empty one: two files change, nothing is deleted, and all others keep their bytes; a source that gives reasoning is refused, and without --write nothing goes out."""
+    import hashlib
+
+    import huggingface_hub
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import hf_backup as H
+    monkeypatch.setattr("reason_look.FOUND", {})
+    monkeypatch.setattr(H, "token", lambda: None)
+    for s in ("fractal", "droid", "hydra"):
+        d = tmp_path / "derived/reason-v2" / s / "label-off"
+        d.mkdir(parents=True)
+        pq.write_table(pa.Table.from_pylist([dict(episode_index=e, frame=0, instruction=f"task {e}", instruction_matches_video=e != 1) for e in range(3)]), d / "reasoning.parquet")
+        (d.parent / "chains.json").write_text("new")
+    S = {x.name: x for x in H.SETS}["reasoning-v2"]
+    hub = {f"derived/reason-v2/{s}/{f}": f"old {s}".encode() for s in ("fractal", "droid", "yam_abc", "so100_v3", "so100_v1") for f in ("label-off/reasoning.parquet", "label-off/mismatched.json", "chains.json", "keyframes.parquet")}
+    before = dict(hub)
+    tree = lambda *a, **k: [SimpleNamespace(path=f, blob_id=hashlib.sha1(x).hexdigest()) for f, x in hub.items()]
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **k: SimpleNamespace(list_repo_tree=tree))
+
+    def sync(cmd, env, **k):
+        hub.update({f: (Path(env["OPI_DATA"]) / S.base / f).read_bytes() for f in H.local_files(S, Path(env["OPI_DATA"]))})
+        return SimpleNamespace(stdout="reasoning-v2 OK", stderr="", returncode=0)
+    body = [n for n in ast.parse((Path(__file__).parent / "reason_modal.py").read_text()).body if isinstance(n, ast.FunctionDef) and n.name == "empty_remote"]
+    body[0].decorator_list = []
+    scope = dict(os=os, sys=sys, Path=Path, ROOT=str(tmp_path), REPO="/r", view=lambda: None, subprocess=SimpleNamespace(run=sync),
+                 run=lambda script, command, *a: M.cmd_export(SimpleNamespace(root=tmp_path, sources=a[a.index("--sources") + 1])))
+    exec(ast.unparse(ast.Module(body, [])), scope)
+    monkeypatch.setenv("OPI_PRIVATE_PATTERNS_TEXT", "x")
+    assert "nothing sent" in scope["empty_remote"]("fractal", False) and hub == before
+    with pytest.raises(RuntimeError, match="gives reasoning"):
+        scope["empty_remote"]("so100_v1", True)
+    said = scope["empty_remote"]("fractal", True)
+    at = "derived/reason-v2/fractal/label-off/"
+    assert {f for f in hub if hub[f] != before.get(f)} == {at + "reasoning.parquet", at + "mismatched.json"} and set(hub) == set(before) and "18 files as before" in said
+    (tmp_path / "t.parquet").write_bytes(hub[at + "reasoning.parquet"])
+    assert len(pq.read_table(tmp_path / "t.parquet")) == 0 and json.loads(hub[at + "mismatched.json"]) == {"1": "task 1"}
