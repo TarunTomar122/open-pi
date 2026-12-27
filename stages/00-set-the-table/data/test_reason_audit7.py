@@ -45,7 +45,7 @@ def test_above_at_rest(tmp_path, monkeypatch):
     got, drops = rested(tmp_path, monkeypatch, S, A, steps)
     assert got == [0, 8, 56] and [f for f, x in drops.items() if x["kind"] == R.RESTED] == ["0", "8", "56"] and "16" not in drops     # those steps alone, not the episode
     assert rested(tmp_path, monkeypatch, S, A, steps, source="droid", robot="franka_droid")[0] == []
-    assert rested(tmp_path, monkeypatch, *so_arm(at_home=True), steps)[0] == []                         # it takes the thing at that very pose: no rest pose
+    assert rested(tmp_path, monkeypatch, *so_arm(at_home=True), steps)[0] == [56]                       # it takes the thing at that very pose: no rest pose, until it is back there and the thing is elsewhere
     reached = {0: dict(memory_out=mem("Reached the toy.")), 8: dict(motion="The gripper is still. Goal: go above the cube. Move up."), 56: dict(memory_out=mem("Back.", "cube: the gripper is above the cube"))}
     assert rested(tmp_path, monkeypatch, S, A, reached)[0] == [0, 56]
 

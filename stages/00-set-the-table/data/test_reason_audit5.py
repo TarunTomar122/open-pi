@@ -166,7 +166,7 @@ def test_the_switches(droid, yam, v3):
     no, planned, src, out, new, mix, robot, weighs = json.loads(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout.splitlines()[-1])
     on = {s for s, x in (("droid", droid), ("yam_abc", yam), ("so100_v3", v3)) if x in ("1", "pick")}
     assert set(no) == set(out.split(",")) == {"droid", "yam_abc", "yam_molmoact", "so100_v3"} - on
-    assert set(src.split(",")) == set(planned) == {"fractal", "so100_v1", "so100_v2"} | on and set(new.split(",")) == {"fractal"} | on & {"droid"}
+    assert set(src.split(",")) == set(planned) == {"fractal", "so100_v1", "so100_v2"} | on and set(new.split(",")) == {"fractal", "so100_v1"} | on & {"droid"}
     assert abs(sum(mix.values()) - 1) < 1e-9 and set(mix) == set(robot) and set(weighs) == {"fractal"} | on - {"so100_v3"} == set(mix) & {"fractal", "droid", "yam_abc"}
     assert abs(mix["bridge"] / mix["fractal"] - .27 / .154) < 1e-9 and (len(on) < 3 or abs(mix["droid"] - .192) < 1e-9)          # the ratios stay
 

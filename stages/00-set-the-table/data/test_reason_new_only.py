@@ -62,7 +62,7 @@ def test_no_new_label_yet(droid, capsys):
     was = now.read_bytes()
     publish(root)
     assert now.read_bytes() == was and "no labels of a new request yet" in capsys.readouterr().out
-    assert E.old_request("droid", now) and E.old_request("fractal", now) and E.old_request("so100_v1", now) is None
+    assert E.old_request("droid", now) and E.old_request("fractal", now) and E.old_request("so100_v1", now) and E.old_request("so100_v2", now) is None
     with pytest.raises(SystemExit, match="droid: labels of an older request"):
         M.cmd_export(SimpleNamespace(root=root))
 

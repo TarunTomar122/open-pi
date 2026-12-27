@@ -199,6 +199,8 @@ def act(motion: str | None, step: str, names=(), think: str | None = None, gripp
     if not moves(motion):
         return "hold position"
     state, goal, move = _GOAL.fullmatch(motion).groups()
+    if gone and isinstance(gripper, str) and gripper.startswith(("closing", "opening")):      # so100: they move with nothing between them, after they let go
+        return f"move clear of the {thing(step, names)}"
     if shut(gripper) and not _OPENED.search(move or ("" if goal else state)):
         has = in_grip(gripper, step, names, think, state)
         return f"keep hold of the {has}" if has else f"move clear of the {thing(step, names)}"
@@ -308,6 +310,13 @@ def clean_motion(text: str | None, late: bool, step: str = "", now: str = "hold 
     return still(re.sub(r"\s+", " ", state + (goal or "") + move).strip()) or f"Goal: {now}."
 
 
+_NOTHING = re.compile(r"\b(hold(?:s|ing)?\s+)nothing\b", re.I)          # said of the gripper, it does not say that the task is over
+
+
+def _masked(text: str | None) -> str | None:
+    return _NOTHING.sub(r"\1n0thing", text) if text else text
+
+
 def _overlap(a: str, b: str) -> bool:
     words = lambda t: {w for w in re.findall(r"[a-z]+", t.lower()) if len(w) > 2 and w not in ("the", "and", "into", "onto", "from", "with")}
     return bool(words(a) & words(b))
@@ -336,11 +345,16 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
         own = min(int(rows[tasks[0]].get("position") or 0), len(steps) - 1) if many else len(steps) - 1
         step = steps[own].lower().rstrip(".") if steps else (rows[tasks[0]].get("instruction") or "the task").lower().rstrip(".")
         chain, late, changed, names = rows[idx[0]].get("chain_id"), False, False, []
+        so100, let = str(rows[idx[0]].get("source") or "").startswith("so100"), False        # let: the jaws have been open, or shut on nothing
         prev = after.get(chain)             # (the memory the episode before ended with, the same after cleaning)
         for i in idx:
             r = rows[i]
             new = dict(r)
             clear = has_let_go(r) and not in_grip(r["gripper"], step, names, r.get("think"))
+            if so100:                       # an arm that rests or leaves after its work: the text it is cleaned from says "done", and "holds nothing" stays
+                r = {**r, **{k: _masked(r[k]) for k in ("think", "motion", "memory_out") if r.get(k)}}
+                let = let or has_let_go(r) or late and shut(r.get("gripper")) and not in_grip(r["gripper"], step, names, r.get("think"))
+                clear = clear or let and str(r.get("gripper") or "").startswith(("closing", "opening"))
             if r["is_task"] and prev and r.get("memory_in") == prev[0]:
                 new["memory_in"] = prev[1]
             if int(r["frame"]) < last:
@@ -350,6 +364,8 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
                     sub = (r.get("subtask") or "").strip().lower()
                     if sub == DONE or claims(sub, False) or (late and many and not _overlap(sub, step)):
                         sub = step
+                        if so100 and late and isinstance(r.get("gripper"), str):       # the step's work is over: not "place the duck" once more (so100_v2 3574)
+                            sub = act(r.get("motion"), step, _names(r.get("memory_out")), r.get("think"), r["gripper"], clear).replace("hold position", "hold still")
                     new["subtask"] = still(sub) if sub != step else sub
                     latest = new["subtask"]
                     names = _names(r.get("memory_out"))
@@ -362,6 +378,8 @@ def clean_ends(rows: list[dict], count: collections.Counter | None = None) -> li
                 if r.get("latest_subtask"):
                     new["latest_subtask"] = latest
                 new["motion"] = clean_motion(r.get("motion"), late, step, act(r.get("motion"), step, names, r.get("think") if shut(r.get("gripper")) else None, r.get("gripper"), clear))
+            if so100:
+                r, new = rows[i], {k: x.replace("n0thing", "nothing") if isinstance(x, str) else x for k, x in new.items()}
             if r["is_task"]:
                 prev = (r.get("memory_out"), new.get("memory_out"))
             diff = [k for k in ("memory_in", "think", "subtask", "memory_out", "motion", "latest_subtask") if new.get(k) != r.get(k)]
@@ -809,7 +827,7 @@ def mismatched(path) -> dict[int, str]:
     return out | {int(c.rsplit("-", 1)[1]): text for c, text in FOUND.items() if c.rsplit("-", 1)[0] == source}
 
 
-NEW_ONLY = ("droid", "fractal")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
+NEW_ONLY = ("droid", "fractal", "so100_v1")      # sources that train on labels made with the sensors' readings alone (the audit of 26 December: 17 to 19% wrong steps in the older ones)
 ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
 
 
@@ -864,7 +882,7 @@ def old_request(source: str, path) -> str | None:
 DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, "labels": the table's file_hash, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
 # One more whenever the steps that reason_sensors.py lists can change, or the texts that load_clean makes (a step goes only while its text has the listed sentence): a list by
 # other rules is refused, and has to be written anew. test_reason_audit6.test_drop_rules_are_counted fails when the code of either changes.
-DROP_RULES = "drops-3"
+DROP_RULES = "drops-4"
 
 
 def refused(path) -> str | None:
@@ -1010,9 +1028,25 @@ def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> 
     return out
 
 
+_LONG_ACT = re.compile(r"\b(?:draw(?!er)|draws|drawing|write|writes|writing|sketch\w*|paint(?:s|ing)?|colou?r\s+in|scribbl\w*|trac(?:e|es|ing)|doodl\w*|pour(?:s|ing)?)\b(?!\s+(?:board|pad|paper|tablet|tool|pen)\b)", re.I)
+
+
+def one_long_step(instruction: str | None, plan) -> bool:
+    """A drawing or a pouring told as one step of the plan: nothing in the memory says how far it is, and the texts ran ahead of the video (so100_v3 3508, 26 of 32 steps wrong; so100_v2
+    5697, with a grasp before the pouring and a place after it)."""
+    acts = sum(_LONG_ACT.search(x) is not None for x in plan or ())
+    return acts == 1 or len(plan or ()) == 1 and _LONG_ACT.search(instruction or "") is not None
+
+
 def pick_rows(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
-    """The rows without the episodes of articulated tasks, for a source that is `pick_only`; other rows as they are. An episode goes by its instruction, plan or objects."""
+    """The rows without the episodes of articulated tasks, for a source that is `pick_only`, and for SO-100 without those of one_long_step; other rows as they are. An episode goes by
+    its instruction, plan or objects."""
     import reason_articulated as art
+    if rows and str(rows[0].get("source") or "").startswith("so100"):
+        gone = {r["episode_index"] for r in rows if one_long_step(r["instruction"], r["plan"])}
+        if count is not None:
+            count["episodes of one long step"] += len(gone)
+        return [r for r in rows if r["episode_index"] not in gone] if gone else rows
     if not rows or not pick_only(rows[0].get("source")):                         # a table is of one source
         return rows
     gone = {r["episode_index"] for r in rows if art.task(r["instruction"], r["plan"], r["objects"])}
@@ -1038,11 +1072,13 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
         return []
     have, count = pq.read_schema(path).names, collections.Counter() if count is None else count
     keep = [*columns, *(c for c in optional if c in have)]
-    needs = (*NEEDS, "source", "episode_index", "frame", *(("source", "plan", "objects") if drops and "source" in have and any(map(pick_only, PICKS)) else ()))
+    needs = (*NEEDS, "source", "episode_index", "frame", *(("source", "plan", "objects") if drops and "source" in have else ()))
     rows = pq.read_table(path, columns=[*keep, *(c for c in needs if c in have and c not in keep)]).to_pylist()
     rows = pick_rows(rows, count) if drops else rows
     if n := count["episodes of articulated tasks"]:
         print(f"reasoning labels: {path}: {n:,} episodes that open, close, press or turn something give no reasoning; their actions and video stay", flush=True)
+    if n := count["episodes of one long step"]:
+        print(f"reasoning labels: {path}: {n:,} episodes that draw or pour in one step of their plan give no reasoning; their actions and video stay", flush=True)
     rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(have) if grip else None)
     rows = clear_empty(rows, count) if "source" in have else rows                # not Bridge's own labels
     rows = clear_clear(rows, count) if {"source", "gripper", "episode_index", "frame"} <= set(have) else rows
