@@ -302,7 +302,9 @@ _ABOVE = re.compile(rf"{_ME}[^.;,]*?\b(?P<just>(?:just|directly|right|straight|n
 _NOT_THERE = re.compile(r"\b(?:toward|towards|to\s+reach|not|never|yet|nearly|almost|approach\w*|near(?:s|ing)|start\w*|high\s+above|far\s+above|image|picture|view|camera)\b|n't", re.I)
 
 
-_NONE_THERE = re.compile(r"\b(?:nothing|none|without|no\s+(?:\w+\s+){1,3}?(?:is|are|has|have|was|between|in)|no\s+object)\b", re.I)          # "Nothing is between the open fingers."
+# "Nothing is between the open fingers."; "No object has been reached.", but not "The gripper has reached the cup and nothing blocks it"
+_NONE_THERE = re.compile(r"\b(?:nothing|none|without|no\s+(?:\w+\s+){1,3}?(?:is|are|has|have|was|between|in)|no\s+object)\b", re.I)
+_NONE_REACHED = re.compile(r"\b(?:nothing|none|no\s+(?:\w+\s+){1,3}?)\b[^.;,]*\breached\b|\breached\s+(?:nothing|none|no)\b|\bwithout\b[^.;,]*\breached\b", re.I)
 
 
 def reached_early(text: str | None, rests: dict[str, str | None], first: bool, shut=()) -> str | None:
@@ -310,12 +312,14 @@ def reached_early(text: str | None, rests: dict[str, str | None], first: bool, s
     about the arms it names, else about all of them. "Above" alone may only say that the gripper is higher up: it counts from the second keyframe on (first: this is the
     first), and only where the object lies to the side. shut: the sides whose jaws are still shut from the start (shut_until); a thin thing "between the fingers" may be there."""
     for x in sentences(text):
-        if _MAYBE.search(x) or _NOT_THERE.search(x) or _NONE_THERE.search(x):
+        if _MAYBE.search(x) or _NOT_THERE.search(x) or _NONE_REACHED.search(x):
             continue
         mine = [w for side, w in rests.items() if not side or re.search(rf"\b{side}\b", x, re.I)] or list(rests.values())
         if None in mine or not {"far", "aside"} & set(mine):
             continue
         there, above = _THERE.search(x), _ABOVE.search(x)
+        if there and there[0].lower().startswith("between") and _NONE_THERE.search(x) or above and re.search(r"\b(?:nothing|none|no\s+\w+)\b", x[:above.end()], re.I) and not there:
+            continue
         if there and there[0].lower().startswith("between") and any(not side or re.search(rf"\b{side}\b", x, re.I) or len(shut) == len(rests) for side in shut):
             continue
         if there or above and "aside" in mine and "far" not in mine and (above["just"] or not first):
@@ -404,13 +408,41 @@ READ_WRONG = {"droid": {42323: (0, 1 << 30, "move the pink and peach shirt to th
                         7000: (88, 88, "Staying near the upside-down cup"), 40389: (0, 1 << 30, "turn the knob on the right")}}
 
 
+# "The first piece is placed on the plate.", "The cup was released earlier.": of another piece, or of an earlier step. "The held towel is placed for the second fold" is about now
+_RECAP = re.compile(r"\b(?:(?:first|second|third|fourth|fifth|other|another|last|next(?!\s+to\b)|previous|former|remaining|rest|ones?)\b(?!\s+(?:fold|time|corner|edge|side|half)\b)|already\b|earlier\b|previously\b|before\b)", re.I)
+_CARRIES = re.compile(r"^\W*(?:put|place|drop|return|set|insert|stack|throw|hang|move|transfer|bring|relocate|deposit|store|load|pack)\b", re.I)
+_CLAUSE_ENDS = re.compile(r"[,;:]|\b(?:and|but|then)\s+(?:then\s+)?(?:\w+ed|\w+ing|took|went|got|now|the)\b", re.I)
+_ONTO = r"\b(?:in|into|inside|on|onto|to|under|next|beside|near|at|by|from|with|down|back|above|over|between|behind|against|as|for|after|so|of)\b"
+_PLAIN = {"the", "a", "an", "it", "them", "this", "that", "object", "objects", "item", "items", "thing", "held", "gripped", "carried", "has", "have", "is", "are", "was", "were", "been", "just", "now", "then",
+          "correctly", "successfully", "fully", "slightly", "gently", "briefly", "still", "and", "but",
+          "folded", "edge", "corner", "side", "end", "handle", "knob", "lever"}                    # a part of the thing: "Released the handle."
+
+
+def _put_away(step: str, names) -> list[str]:
+    """The objects (of names) that a plan step puts somewhere; not the place."""
+    return [n for n in names if re.search(rf"\b{re.escape(n)}\b", re.split(r"\b(?:in|into|on|onto|to|under|near|next)\b", step)[0], re.I)]
+
+
+def of_held(x: str, held) -> bool:
+    """Is a release that names no listed object (let_go_of: "") one of the thing in the jaws? Yes with "it", with a word of the held object's name ("the shirt" for "white shirt"), or where
+    it names nothing at all ("Released.", "The closed gripper has released the object."); no for "Placed the toy", a thing that the memory does not list."""
+    said = _LET.search(x)
+    end = _CLAUSE_ENDS.search(x, said.end())
+    named = f"{x[:said.start()]} {re.split(_ONTO, x[said.end():end.start() if end else len(x)], maxsplit=1, flags=re.I)[0]}"       # not the place
+    named = set(re.findall(r"[a-z]+", re.sub(rf"\b{_ME}(?!\w)", " ", named, flags=re.I).lower()))
+    return bool(named & {"it", "them", *(w for n in held for w in (n.lower().split()[-1], n.lower().split()[-1] + "s"))}) or not named - _PLAIN
+
+
 def let_go_of(x: str, names) -> str | None:
-    """The object (of names) that a sentence says was let go: the first one after "released ...", or the one before "... is placed"; "" where it names none; None where
+    """The object (of names) that a sentence says was let go: the first one after "released ..." in that clause, or the one before "... is placed"; "" where it names none; None where
     it says no such thing."""
     if not (m := _LET.search(x)) or _LET_NOT.search(x):
         return None
     at = sorted((k.start(), -len(n), n) for n in set(names) for k in re.finditer(rf"\b{re.escape(n)}\b", x, re.I))
-    before, after = [n for i, _, n in reversed(at) if i < m.start()], [n for i, _, n in at if i > m.start()]
+    end = _CLAUSE_ENDS.search(x, m.end())                            # "Placed the toy, took the cup"
+    before, after = [n for i, _, n in reversed(at) if i < m.start()], [n for i, _, n in at if m.start() < i < (end.start() if end else len(x))]
+    if re.search(r"\b(?:is|are|was|were|been|be)\s+(?:\w+ly\s+)?$", x[:m.start()], re.I) and not before:
+        return ""                                                   # "It is placed on the tray", "The lid is placed on the cup": not the tray, not the cup
     passive = re.search(r"\b(?:is|are|was|were|been|be|now|and|still)\s+(?:\w+ly\s+)?$", x[:m.start()], re.I) and before
     if passive:                                                     # "the red cup" and not the "cup" in it, the nearest to the verb
         i = max(i for i, _, n in at if i < m.start())
@@ -424,9 +456,10 @@ def shut_since(j, before: int, f: int, soon: float) -> bool:
     return bool(now and f > now["a"] and (now["z"] - f > soon or now["z"] == len(j.o)) and now["held"] is not False and j.o[f] < WIDEST and not any(before - 2 < c["z"] <= f for c in j.cs))
 
 
-def released_early(r: dict, slim: bool, unsure: bool, there: bool, held_claims) -> list[tuple[str, str]]:
+def released_early(r: dict, slim: bool, unsure: bool, there: bool, held_claims, wrong_ticks=()) -> list[tuple[str, str]]:
     """[(column, sentence)] of a task step whose jaws let go of nothing since the step before (shut_since), where it says that the thing in them was let go: in its think, the
-    memory's event, an object's line that is new, or a plan step ticked now. An object let go earlier, while another is held, is not meant. slim: the jaws are as good as shut, so it may have slipped: "dropped" says nothing. unsure: nothing shows that they hold something (a hand that pushes, or
+    memory's event, an object's line that is new, or a plan step ticked now. An object let go earlier, while another is held, is not meant, nor another piece of the same name: no think and no event with a
+    word of _RECAP, none of an object that the memory before has as put away (a ticked step, not one of wrong_ticks: ticks that were flagged themselves) or in several pieces ("one on the plate, one held"). slim: the jaws are as good as shut, so it may have slipped: "dropped" says nothing. unsure: nothing shows that they hold something (a hand that pushes, or
     has slid off a door or a strap: DROID 7539, 46818), so the step's own motion must say it. there: the gripper is near where it
     opens next (AT_REST), so the object may stand in its place already: "placed" and the tick can be true, "released" not. The same where the step goes on to let go of it."""
     was, now = r.get("memory_in"), r.get("memory_out")
@@ -435,17 +468,20 @@ def released_early(r: dict, slim: bool, unsure: bool, there: bool, held_claims) 
     if not said and (unsure or not held):
         return out
     there = there or bool(_LETS.search(r.get("subtask") or ""))
+    old, ticked = _states(was), {m[1] for m in re.finditer(r"^\[x\] (.*)$", was or "", re.M)}
+    away = {n for t in ticked if _CARRIES.search(t) and f"[x] {t}" not in wrong_ticks for n in _put_away(t, held)} | {n for n in held if _RECAP.search(old.get(n, ""))}
 
-    def wrong(x):
+    def wrong(x, line=False):
         n = let_go_of(x, names)
-        return n is not None and (n == "" or n in held) and not (slim and re.search(r"\bdropped\b", x, re.I)) and not (there and not re.search(r"\b(?:released|dropped|let\s+go)\b", x, re.I))
+        own = re.sub("|".join(rf"\b{re.escape(h)}\b" for h in held) or r"(?!)", " ", x, flags=re.I)          # "second bottle" is a name in the memory
+        if n is None or _RECAP.search(own) or not line and (n in away or n == "" and away):
+            return False
+        return (n in held or n == "" and of_held(x, held)) and not (slim and re.search(r"\bdropped\b", x, re.I)) and not (there and not re.search(r"\b(?:released|dropped|let\s+go)\b", x, re.I))
     body, _, _ = (now or "").removeprefix("<memory>").partition("<plan>")
     out += [("think", x) for x in sentences(r.get("think")) if wrong(x)][:1] + [("memory_out", x) for x in sentences(body.strip()) if wrong(x)][:1]
-    old = _states(was)
-    out += [("memory state", f"{n}: {x}") for n, x in _states(now).items() if n in held and x != old.get(n) and wrong(f"{n} is {x}")]
-    ticked = {m[1] for m in re.finditer(r"^\[x\] (.*)$", was or "", re.M)}
+    out += [("memory state", f"{n}: {x}") for n, x in _states(now).items() if n in held and x != old.get(n) and wrong(f"{n} is {x}", True)]
     for m in re.finditer(r"^\[x\] (.*)$", now or "", re.M) if not there else ():
-        if m[1] not in ticked and _PUT.search(m[1]) and any(re.search(rf"\b{re.escape(n)}\b", re.split(r"\b(?:in|into|on|onto|to|under|near|next)\b", m[1])[0], re.I) for n in held):
+        if m[1] not in ticked and _PUT.search(m[1]) and _put_away(m[1], held):
             out.append(("memory_out", m[0]))
     return out
 
@@ -687,7 +723,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 still = before is not None and shut_since(j, before, f, SOON_S * rate)
                 opens, slim = j.now(f)["z"] if still else 0, bool(o[f] < EMPTY)
                 near = j.at(f) != "held" if opens == len(S) else far(S[opens], S[f], kind) < AT_REST[kind]     # they never open: only sure where they hold
-                new = released_early(r, slim, slim and robot not in ONLY_OPEN_OR_SHUT, near, V.held_claims) if still else []
+                new = released_early(r, slim, slim and robot not in ONLY_OPEN_OR_SHUT, near, V.held_claims, [t for _, t in stays]) if still else []
                 stays = [x for x in stays if still and x[1] in (r["memory_out"] or "")]         # wrong for as long as the jaws stay shut
                 for x in new:
                     flag(r, x[0], RELEASED, x[1], j.at(f) or "closed", o[f])
@@ -841,7 +877,7 @@ def main():
             V.atomic_write_json(at, {"refused": why})                       # without a list the loader would take every step
             refused.append(f"{s}: {why}; no list written, an older one set aside, and the loader takes no reasoning of this source")
         else:
-            V.atomic_write_json(at, listed)
+            V.atomic_write_json(at, {"rules": ends.DROP_RULES, **listed})
     if args.out:
         args.out.write_text(json.dumps(found))
     if refused:

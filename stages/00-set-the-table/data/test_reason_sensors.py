@@ -259,7 +259,7 @@ def test_a_refused_list(tmp_path, monkeypatch, capsys):
         R.main()
     at = lambda s, n="dropped_steps.json": tmp_path / f"derived/reason-v2/{s}/label-off" / n
     assert len(capsys.readouterr().out.strip().splitlines()) == 2 and len(json.loads((tmp_path / "flags.json").read_text())) == 4
-    assert list(json.loads(at("bad").read_text())) == ["refused"] and list(json.loads(at("good").read_text())) == ["0"]
+    assert list(json.loads(at("bad").read_text())) == ["refused"] and list(json.loads(at("good").read_text())) == ["rules", "0"]
     with pytest.raises(SystemExit):                                     # refused again: the older list is still the one set aside
         R.main()
     assert json.loads(at("bad", "before-dropped_steps.json").read_text()) == {"9": {}}
@@ -276,4 +276,4 @@ def test_a_refused_list(tmp_path, monkeypatch, capsys):
     assert (tmp_path / "derived/reason-v2-clean").exists()              # the last export stays
     monkeypatch.setattr(sys, "argv", [*sys.argv, "--allow-many"])
     R.main()
-    assert len(json.loads(at("bad").read_text())) == 3 and not E.refused(at("bad", "reasoning.parquet"))
+    assert len(E.dropped(at("bad", "reasoning.parquet"))) == 3 and not E.refused(at("bad", "reasoning.parquet"))

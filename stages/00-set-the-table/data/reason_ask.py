@@ -31,6 +31,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -191,8 +192,10 @@ def arm_line(arm: R.ArmJaws, ids) -> str:
 
 def need_name(run: str) -> None:
     """Refuse to label under the name of a run that goes by another rule, also for a source that it has not begun: publish would take both as one."""
-    if ASKED_BY.get(run, RULE) != RULE:
-        raise SystemExit(f"the run {run} goes by the rule {ASKED_BY[run]}, not {RULE}: go on with it from the checkout it was started from, or take a new run name")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run or ""):                # "sensors9/" is the folder of sensors9
+        raise SystemExit(f"{run!r} is no run name: letters, digits, - and _ alone")
+    if (by := ASKED_BY.get(run.lower(), RULE)) != RULE:               # one folder with "Sensors9" on a Mac
+        raise SystemExit(f"the run {run} goes by the rule {by}, not {RULE}: go on with it from the checkout it was started from, or take a new run name")
 
 
 def _pictures(path: Path, episode, keep, off: str, size: str) -> dict[tuple[int, int], tuple[int, int]]:

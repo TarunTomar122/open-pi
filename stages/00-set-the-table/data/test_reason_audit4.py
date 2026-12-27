@@ -28,7 +28,7 @@ def test_state(a, b):
 @pytest.mark.parametrize("a, b", (
     ("The {bowl} is empty and within reach. Go on.", "The {bowl} is within reach. Go on."), ("The {black pot} is still empty. Carry the lid over it.", "Carry the lid over it."),
     ("The {cup} is still upright and empty. Drop it in.", "The {cup} is still upright. Drop it in."), ("Put it in the empty {white basket}.", "Put it in the {white basket}."),
-    ("The cup sits next to an empty orange box.", "The cup sits next to a orange box."), ("The plate is to its right, empty.", "The plate is to its right."),
+    ("The cup sits next to an empty orange box.", "The cup sits next to an orange box."), ("The plate is to its right, empty.", "The plate is to its right."),
     ("The bowl is now empty to the left; reach for it.", "The bowl is now to the left; reach for it."),
     ("The open {gripper} is above the {box}, open and empty.", None), ("The fingers are empty and ready.", None), ("The {gripper} near the {cup} is empty.", None), ("The empty gripper is above the {cup}.", None),
     ("Empty the {cup} into the sink.", None), ("Tilt to empty the {bowl}.", None), ("The shelf is emptied.", None), ("Hold the empty {spoon}.", None)))

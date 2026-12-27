@@ -1970,7 +1970,7 @@ def test_dropped_steps():
     a = types.SimpleNamespace(data_root=str(root))
     old = ReasonView(src, load_reasoning(lab))
     name, v1 = MC.fingerprint("train", a, store), _reason_ends().load_clean(lab, REASON_COLUMNS)
-    lab.with_name(_reason_ends().DROPPED).write_text(json.dumps({"1": {"16": dict(kind="lifted too early", says="think 1/16"), "48": dict(kind="x", says="think 1/48")}}))
+    lab.with_name(_reason_ends().DROPPED).write_text(json.dumps({"rules": _reason_ends().DROP_RULES, "1": {"16": dict(kind="lifted too early", says="think 1/16"), "48": dict(kind="x", says="think 1/48")}}))
     new = ReasonView(src, load_reasoning(lab))
     where = lambda v: {(int(v.f.ep[r]), int(v.stored[r])): i for i, r in enumerate(v.frame_rows)}
     was, now = where(old), where(new)

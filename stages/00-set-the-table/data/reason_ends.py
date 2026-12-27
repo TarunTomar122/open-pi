@@ -554,6 +554,31 @@ _HOLLOW = (r"(?:box|bowl|plate|dish|basket|bin|container|tray|cup|mug|glass|jar|
            r"bag|bucket|case|crate|caddy|rack|holder|stand|chair|sofa|couch|bed|bench|stove|burner|surface|carton|pouch|lunchbox|toolbox|organizer|colander|strainer|can|trash)")
 _AT = r"(?=(?:on|in|at|to|near|nearby|above|below|under|beside|behind|inside|ahead|over|by|next|front|left|right|between|upright|open|held|within)\b)"
 _WHILE = r"(?:(?:now|still|also|currently|completely|mostly|already)\s+)*"
+_IS = r"(?:is|are|stands?|sits?|remains?|stays?|lies|lie)"
+# What may follow "The bowl is" once "empty and" is gone: a place, or an adjective ("aligned with it", "ready for the cup", "visible")
+_LIKE_IT = rf"(?:{_AT}|(?=(?:(?:not|fully|well|directly|correctly|just|far|close|now|still|also)\s+)*(?:\w+(?:ed|ing|ible|able)|on|in|at|to|near|above|around|about|within|ready|clear|clean|dry|free|flat|stable|steady|away|apart|far|close|shut|wide|round|white|black|red|green|blue|yellow|orange|brown|grey|gray|pink|purple|silver)\b))"
+# or a verb of the same subject: "is empty and sits on the table" -> "sits on the table"
+_ITS_VERB = r"(?=(?:now\s+|still\s+|also\s+)?(?:is|are|has|have|had|was|were|can|could|will|must|should|may|does|do|sits?|stands?|lies|lie|rests?|remains?|stays?|waits?|needs?|holds?|contains?|looks?|appears?|moves?|leans?|hangs?|faces?|fits?|shows?|takes?|comes?|goes|go|serves?)\b)"
+_SHUT_OUT = re.compile(r"\b(?:not|no\s+longer|never|isn't|aren't)\s+(?:\w+\s+)?empty\b", re.I)       # "no longer empty": taken out, it would say the opposite
+
+
+def _is_empty_and(p: str) -> str:
+    """A part of a sentence without its "is empty and" (or "but"): the sentence that is left is a whole one, or the part is as it was."""
+    m = re.search(rf"\s+(?P<is>{_IS})\s+(?P<while>{_WHILE})empty,?\s+(?:and|but)\s+", p, re.I)
+    if not m:
+        return p
+    head, rest = p[:m.start()], p[m.end():]
+    if re.match(_ITS_VERB, rest, re.I):                               # before the adjectives: "needs", "sits"
+        return f"{head} {rest}"
+    if re.match(_LIKE_IT, rest, re.I):
+        return f"{head} {m['is']} {rest}"
+    if x := re.match(r"it\s+(?=\w)", rest, re.I):                     # "is empty and it sits on the table"
+        return f"{head} {rest[x.end():]}"
+    who = re.fullmatch(r"\W*((?:the|an?|its)\s+(?:[\w{}-]+\s*){1,5})", head, re.I)
+    if who and re.match(r"(?:the|an?)\s+\{?\w", rest, re.I) and re.search(rf"\b{_IS}\b|\b\w+s\b", rest, re.I):      # "and the gripper is above it": that is the sentence, and "it" the bowl
+        name = re.sub(r"^an?\b", "the", who[1].strip()[:1].lower() + who[1].strip()[1:])
+        return re.sub(r"\bit\b", lambda _: name, rest, count=1, flags=re.I)
+    return p
 
 
 def _no_empty_state(state: str) -> str:
@@ -561,7 +586,7 @@ def _no_empty_state(state: str) -> str:
     just left ("empty where the can was", "now empty of grapes") or how far a pouring is ("nearly empty") stays."""
     out = []
     for x in state.split(", "):
-        if not _EMPT.search(x) or _GRIP.search(x) or re.search(r"\bempty\s+(?:of|where)\b|\bempty\s+\w+\s+where\b|\b(?:partly|partially|nearly|almost|half)\s+empty\b", x, re.I):
+        if not _EMPT.search(x) or _GRIP.search(x) or _SHUT_OUT.search(x) or re.search(r"\bempty\s+(?:of|where)\b|\bempty\s+\w+\s+where\b|\b(?:partly|partially|nearly|almost|half)\s+empty\b", x, re.I):
             out.append(x)
             continue
         y = re.sub(rf"\s*\b(?:and|but)\s+{_WHILE}empty$|^{_WHILE}empty\s+(?:and|but)\s+", "", x, flags=re.I)
@@ -570,6 +595,12 @@ def _no_empty_state(state: str) -> str:
         if not _EMPT.search(y) and y.strip():
             out.append(y.strip())
     return ", ".join(out)
+
+
+def _article(a: str, word: str) -> str:
+    """ "a" or "an" (as `a` is written) before a word."""
+    an = bool(re.match(r"(?!uni(?!n)|us|eu|one\b|once\b)[aeiou]|hour|honest", word, re.I))
+    return (a[0] + "n") if an else a[0]
 
 
 def _no_empty_text(text: str | None) -> str | None:
@@ -582,12 +613,13 @@ def _no_empty_text(text: str | None) -> str | None:
         parts = re.split(r"(;\s+)", s)
         for k, p in enumerate(parts):
             m = _EMPT.search(p)
-            if not m or _GRIP.search(p[:m.start()]) or re.match(rf"empty\s+(?:\w+\s+)?{_GRIP.pattern}", p[m.start():], re.I) or not re.search(rf"\b{_HOLLOW}(?:e?s)?\b", p, re.I):
+            if not m or _GRIP.search(p[:m.start()]) or _SHUT_OUT.search(p) or re.match(rf"empty\s+(?:\w+\s+)?{_GRIP.pattern}", p[m.start():], re.I) or not re.search(rf"\b{_HOLLOW}(?:e?s)?\b", p, re.I):
                 continue
-            y = re.sub(rf"\b(the|an?|its|their)\s+empty\s+(?=(?:[\w{{}}-]+\s+){{0,2}}\{{?(?:[\w-]+\s+)*{_HOLLOW}(?:e?s)?\b)", lambda m: ("a" if m[1].lower() == "an" else m[1]) + " ", p, flags=re.I)
-            y = re.sub(rf"\b(is|are|stands?|sits?|remains?|stays?|lies|lie)\s+{_WHILE}empty\s+(?:and|but)\s+", r"\1 ", y, flags=re.I)
-            y = re.sub(rf",?\s+(?:and|but)\s+{_WHILE}empty\b(?=\s*(?:[.,;]|$))", "", y, flags=re.I)
-            y = re.sub(rf"\b(is|are|stands?|sits?|remains?|stays?|lies|lie)\s+({_WHILE})empty\s+{_AT}", r"\1 \2", y, flags=re.I)
+            y = re.sub(rf"\b(the|an?|its|their)\s+empty\s+(?=(?:[\w{{}}-]+\s+){{0,2}}\{{?(?:[\w-]+\s+)*{_HOLLOW}(?:e?s)?\b)", lambda m: m[1] + " ", p, flags=re.I)
+            y = re.sub(r"\b(a|an) (?=\{?(\w+))", lambda a: _article(a[1], a[2]) + " ", y, flags=re.I) if y != p else y
+            y = _is_empty_and(y)
+            y = re.sub(rf"(\b{_IS}\b[^.;]*?),?\s+(?:and|but)\s+{_WHILE}empty\b(?=\s*(?:[.,;]|$))", r"\1", y, flags=re.I)          # not "tilt the cup and empty"
+            y = re.sub(rf"\b({_IS})\s+({_WHILE})empty\s+{_AT}", r"\1 \2", y, flags=re.I)
             y = re.sub(rf",\s+{_WHILE}empty\b(?=\s*(?:[.,;]|$))", "", y, flags=re.I)
             if re.fullmatch(rf"\W*(?:the\s+|a\s+)?[\w{{}} -]*?\b{_HOLLOW}(?:e?s)?\}}?\s+(?:is|are|stands?|sits?|remains?|stays?|looks?)\s+{_WHILE}empty\W*", y, re.I):
                 y = ""
@@ -612,7 +644,7 @@ def clear_empty(rows: list[dict], count: collections.Counter | None = None) -> l
         lines = []
         for x in states.split("\n"):
             name, colon, state = x.partition(": ")
-            if colon and _EMPT.search(state):
+            if colon and _EMPT.search(state) and not re.fullmatch(rf"\W*(?:(?:the|left|right|robot|open|closed)\s+)*{_GRIP.pattern}\W*", name, re.I):                 # "left gripper: empty" is what it holds
                 last = "</memory>" if state.endswith("</memory>") else ""
                 state = _no_empty_state(state.removesuffix("</memory>"))
                 if not state:
@@ -752,7 +784,10 @@ def old_request(source: str, path) -> str | None:
     return "labels of an older request, or not written by reason_more.py publish"
 
 
-DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
+DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
+# One more whenever the steps that reason_sensors.py lists can change, or the texts that load_clean makes (a step goes only while its text has the listed sentence): a list by
+# other rules is refused, and has to be written anew. test_reason_audit6.test_drop_rules_are_counted fails when the code of either changes.
+DROP_RULES = "drops-2"
 
 
 def refused(path) -> str | None:
@@ -763,12 +798,24 @@ def refused(path) -> str | None:
 
 
 def dropped(path) -> dict[int, dict[int, dict]]:
-    """The steps of the DROPPED file beside a label file (reason_sensors.py writes it), {} without one."""
+    """The steps of the DROPPED file beside a label file (reason_sensors.py writes it), {} without one. ValueError for a list by other rules than this code's."""
     from pathlib import Path
     if why := refused(path):
         raise ValueError(f"{path}: no list of steps to drop: {why}")
     beside = Path(path).with_name(DROPPED)
-    return {int(e): {int(f): x for f, x in fs.items()} for e, fs in json.loads(beside.read_text()).items()} if beside.exists() else {}
+    listed = json.loads(beside.read_text()) if beside.exists() else {"rules": DROP_RULES}
+    if (by := listed.pop("rules", None)) != DROP_RULES:
+        raise ValueError(f"{beside} was written by {by or 'older code'}, and this code goes by {DROP_RULES}: {ANEW}")
+    return {int(e): {int(f): x for f, x in fs.items()} for e, fs in listed.items()}
+
+
+ANEW = "write it anew (reason_sensors.py --drops), then rebuild the mix cache"
+
+
+def all_found(count: collections.Counter, path) -> None:
+    """ValueError where drop_steps kept steps of a list, since their texts are others now: they would train although the sensors contradict them."""
+    if n := count["listed steps with other labels now, kept"]:
+        raise ValueError(f"{path}: {n:,} steps of {DROPPED} have other texts now: {ANEW}")
 
 
 def drop_steps(rows: list[dict], drops: dict[int, dict[int, dict]], count: collections.Counter | None = None) -> list[dict]:
@@ -917,8 +964,7 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
         rows = drop_steps(rows, listed, count)
         print(f"reasoning labels: {path}: {count['steps without reasoning']:,} steps whose text the sensors contradict give no reasoning "
               f"({count['motion texts that go with them']:,} motion texts go with them); their actions and video stay", flush=True)
-        if n := count["listed steps with other labels now, kept"]:
-            print(f"reasoning labels: {path}: WARNING {n:,} steps of {DROPPED} have other labels now and are kept: write it anew (reason_sensors.py --drops)", flush=True)
+        all_found(count, path)
     return [{k: r[k] for k in (*keep, *(("until",) if "until" in r else ()))} for r in rows]
 
 

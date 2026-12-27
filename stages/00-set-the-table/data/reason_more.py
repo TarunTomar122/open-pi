@@ -34,6 +34,7 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "06-v2-data")]
+import reason_ask as Q  # noqa: E402
 import reason_motion as RM  # noqa: E402
 import reason_v2 as V  # noqa: E402
 from reason_ends import switched_on  # noqa: E402
@@ -119,8 +120,9 @@ def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
         have = {r["episode_index"] for r in rows}
         rows += [r for r in got if r["episode_index"] not in have]
         good = {r["chain_id"] for r in got}
-        if bad := {c for c, x in said.items() if c in good and not x.get("ask")}:
-            raise SystemExit(f"{source}: {len(bad)} replies of the run {name} are to the old request")
+        by = Q.ASKED_BY.get(name, Q.RULE)
+        if bad := {c: x.get("ask") for c, x in said.items() if c in good and x.get("ask") != by}:
+            raise SystemExit(f"{source}: {len(bad)} replies of the run {name} are to " + (f"requests by the rule {', '.join(sorted(set(bad.values())))}, not {by}" if all(bad.values()) else "the old request"))
         replies.update({c: x for c, x in said.items() if c not in replies or replies[c]["errors"] and not x["errors"]})
         attempts += V.read_jsonl(run / "attempts.jsonl")
     return rows, replies, attempts
@@ -270,7 +272,7 @@ def cmd_export(a):
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
     kind of contradiction, without the sentence."""
-    from reason_ends import ASKED, DROPPED, MISMATCHED, NO_REASONING, drop_steps, dropped, mismatched, old_request, refused
+    from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, drop_steps, dropped, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))]:
         raise SystemExit("nothing exported: " + "; ".join(bad) + ". Publish the new ones first")
@@ -285,6 +287,7 @@ def cmd_export(a):
         drops, rows = ({}, []) if out_ else (dropped(p), clean_rows(t.to_pylist(), count))
         key = lambda r: (r["episode_index"], r["frame"])
         had, rows = {key(r) for r in rows}, drop_steps(rows, drops, count)
+        all_found(count, p)
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
         t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
         if mark := (pq.read_schema(p).metadata or {}).get(ASKED):
@@ -295,7 +298,7 @@ def cmd_export(a):
         if drops:
             gone = had - {key(r) for r in rows}                             # a step that kept its reasoning is not named
             names = {str(e): {str(f): {"kind": x["kind"]} for f, x in sorted(fs.items()) if (e, f) in gone or "says" not in x} for e, fs in sorted(drops.items())}
-            atomic_write_json(dst / "label-off" / DROPPED, {e: fs for e, fs in names.items() if fs})
+            atomic_write_json(dst / "label-off" / DROPPED, {"rules": DROP_RULES} | {e: fs for e, fs in names.items() if fs})
         for f in ("chains.parquet", "chains.json", "keyframes.parquet"):
             for at in (more_root(a.root) / "derived" / "reason-v2" / s / f, src / s / f):     # the second round's as <name>-more
                 if at.exists():

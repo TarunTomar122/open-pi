@@ -188,6 +188,16 @@ def test_a_failed_newer_reply(droid, monkeypatch):
     assert {r["chain_id"] for r in rows} == {a} and not replies[a]["errors"] and replies[a]["ask"] == "sensors-6"
 
 
+def test_a_name_with_another_rules_replies(droid, monkeypatch):
+    """Replies by an older rule in the folder of the newest run (labelled before the rule went on, say): publish does not take them as its own."""
+    root, more, now, (a, *_), reply, *_ = droid
+    with monkeypatch.context() as p:
+        p.setattr(Q, "RULE", "sensors-12")
+        label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "twelve")], a)
+    with pytest.raises(SystemExit, match=f"1 replies of the run {M.NEW_RUNS[0]} are to requests by the rule sensors-12, not {Q.RULE}"):
+        M.new_rows(more, "droid")
+
+
 def test_a_run_of_an_older_rule(droid, monkeypatch):
     """It is built, never gone on with, also where no request was answered yet; one of sensors-9, whose repairs put back wrong steps, not even built."""
     root, more, now, (a, b, _), reply, *_ = droid

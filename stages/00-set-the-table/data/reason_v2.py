@@ -1158,9 +1158,11 @@ _PUTS = re.compile(r"^\W*(?:(?:pick\s+up|pick|take|grab|grasp|lift)\b(?P<took>.*
                    rf"(?P<verb>place|put|drop|insert|set|stack|store|load|pack|throw|deposit|hang|move|transfer|bring|return|relocate)\b(?:\s+(?:back|down)\b)?(?P<part>.*?)(?P<place>{_AT}.*)?$", re.I)
 _GOES = re.compile(r"move|transfer|bring|return|relocate", re.I)              # only with a place are these done once the object is let go: "move the cup off the plate", "move it over the bin"
 _INTO = re.compile(r"\b(?:in|into|inside|on|onto|to|under|next|beside|near|between|behind|against|beneath|below|at|back)\b", re.I)
-_GRIPS = r"(?:the\s+)?(?:(?:left|right|closed|shut|open|partly|robot)\s+)*(?:gripper|fingers|jaws|arm|hand|tongs|air|mid-?\s?air)\b"
+_GRIPS = r"(?:the\s+)?(?:(?:left|right|closed|shut|partly|robot)\s+)*(?:gripper|fingers|jaws|arm|hand|tongs|air|mid-?\s?air)\b"
 # "held upright in the holder" is not in the gripper
 _IN_HAND = re.compile(rf"\bheld\b(?!\s+(?:(?!by|in|inside|on|against|between)\w+\s+){{0,2}}(?:by|in|inside|on|against|between)\s+(?!{_GRIPS}))|\b(?:gripped|grasped|carried)\b|\b(?:in|between)\s+{_GRIPS}", re.I)
+# "on the tray, between the open fingers": just let go
+_OPEN_GRIPS = re.compile(r"\b(?:held\s+|still\s+)*(?:in|inside|between|by)\s+(?:the\s+)?(?:(?:left|right|robot|partly|fully|wide|now)\s+)*(?:(?:gripper|robot|arm|hand)(?:\s*'?s)?\s+)?(?:(?:partly|fully|wide|now|two)\s+)*open(?:ed)?\s+(?:(?:left|right|robot)\s+)?(?:gripper|fingers|jaws|hand)\b", re.I)
 _ANOTHER = re.compile(r"\b(?:second|third|fourth|next|other|another|last|remaining|rest)\b", re.I)
 
 
@@ -1230,7 +1232,7 @@ def tick_errors(reply: dict) -> list[str]:
                 x = now.get(n)
                 if x is None:
                     continue
-                held = _IN_HAND.search(x) and not re.search(r"\b(?:not|no longer|released)\b", x) and n not in later and not more
+                held = _IN_HAND.search(_OPEN_GRIPS.sub(" ", x)) and not re.search(r"\b(?:not|no longer|released)\b", x) and n not in later and not more
                 there = not rf.content_words(place) or re.search(r"\beach other\b|\btogether\b", place, re.I) or rf.content_words(place) & rf.content_words(x)
                 if held or len(mine) > 1 and n in start and n not in changed and not there:
                     err.append(f"{st.get('id')} memory done: {t!r} is true here, but {n!r} is not in its place yet ({x}). A step is true only once every object it names is let go in its place"
