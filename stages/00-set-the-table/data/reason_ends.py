@@ -946,7 +946,7 @@ def old_request(source: str, path) -> str | None:
 DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, "labels": the table's file_hash, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
 # One more whenever the steps that reason_sensors.py lists can change, or the texts that load_clean makes (a step goes only while its text has the listed sentence): a list by
 # other rules is refused, and has to be written anew. test_reason_audit6.test_drop_rules_are_counted fails when the code of either changes.
-DROP_RULES = "drops-6"
+DROP_RULES = "drops-7"
 
 
 def refused(path) -> str | None:

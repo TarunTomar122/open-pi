@@ -114,4 +114,23 @@ def test_something_let_go_between_two_steps(tmp_path, monkeypatch):
 
 
 def test_the_rules_take_single_steps():
-    assert {R.REPEATS, R.STILL_JAWS, R.CLEAR_STILL, R.IN_HELD} <= set(R.ALONE) & set(R.SERIOUS) and E.DROP_RULES == "drops-6"
+    assert {R.REPEATS, R.STILL_JAWS, R.CLEAR_STILL, R.IN_HELD, R.SHUT_IN} <= set(R.ALONE) & set(R.SERIOUS) and E.DROP_RULES == "drops-7"
+
+
+# ---------- 5. A drawer called shut that a thing goes into ----------
+
+def test_a_shut_drawer_that_takes_a_cap(tmp_path, monkeypatch):
+    """v1-6546: "top drawer: closed" on all steps, and the cap goes in (let go at row 40). The task never opens it, so it was open all the time."""
+    cap = lambda at, drawer: dict(memory_out=mem("X.", f"coffee cap: {at}", f"top drawer: {drawer}", "teabox: on the table"))
+    task = dict(instruction="move the coffee cap into the top drawer of the teabox", plan=["move the coffee cap into the top drawer of the teabox"])
+    go = lambda drawer="closed", end="in the top drawer", **k: [f for f, _ in after(tmp_path, monkeypatch, {f: {**cap("on the table" if f < 24 else "held above the drawer" if f < 40 else end, drawer), **task, **k} for f in (0, 8, 32, 48, 56)}, R.SHUT_IN)]
+    assert go() == [0, 8, 32, 48, 56] and go(drawer="still closed") == [0, 8, 32, 48, 56]
+    assert go(drawer="open") == []
+    assert go(end="on the table near the drawer") == []                                                       # v1-6528: nothing went in
+    assert go(plan=["put the cap in the drawer", "close the drawer"]) == [0, 8, 32]                           # v1-6520: it may be shut at the end
+    assert go(plan=["open the drawer", "put the cap in the drawer"]) == [] == go(instruction="pull the drawer open and put the cap in")          # shut before that
+    S, A = so_arm()
+    S[20:, 6], A[19:, 6] = .4, 0.0
+    steps = {f: {**cap("in the top drawer", "closed"), **task} for f in (0, 48)}
+    assert after(tmp_path, monkeypatch, steps, R.SHUT_IN, S, A) == []                                          # the jaws never let go of it
+    assert after(tmp_path, monkeypatch, steps, R.SHUT_IN, source="droid", robot="franka_droid") == []

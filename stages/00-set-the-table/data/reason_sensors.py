@@ -26,6 +26,7 @@ has gone since they shut, and lists the texts (as the loaders clean them) that s
   a plan step again, after the last release  (SO-100) that is what comes next once more, whatever the step is ("solder the board"; plan_again)
   jaws that never move  (SO-100) every step of such an episode: the readings tell nothing there
   to move clear, and the arm stays still  (SO-100) the subtask orders a move, and the hints of the step are all "stop"
+  drawer shut, and a thing goes in  (SO-100) the memory has a drawer or door shut that the jaws put something into, and nothing in the task opens it (called_shut)
   in its place, jaws still at its width  (SO-100) a thing is "in the cup" while the jaws are as wide as when they held it (holds_on, put_in)
   waits, but the arm moves  the subtask is to wait or stay, and the gripper goes more than 5 cm during the step (end-effector robots)
   read by a person     steps that a person found wrong in the frames (READ_WRONG)
@@ -428,6 +429,23 @@ _BY_HAND = re.compile(r"\b(?:held|holds|grasped|gripped|gripper|fingers|jaws|car
 def put_in(memory: str | None) -> dict[str, str]:
     """{object: its line} of the objects that a memory has in something ("fruit: in the cup")."""
     return {n: x for n, x in _states(memory).items() if _IN_PLACE.match(x.strip()) and not _BY_HAND.search(x) or re.match(r"\W*(?:now\s+)?(?:rests?|sits?|lies|placed|dropped|released|is)\s+(?:in|inside|into|within)\b", x, re.I) and not _BY_HAND.search(x)}
+
+
+_DRAWER = re.compile(r"\b(?:drawers?|doors?|cabinets?|cupboards?)\b", re.I)
+_SHUT_NOW = re.compile(r"\W*(?:(?:still|fully|now|remains?|stays?|is)\s+)*(?:closed|shut)\b", re.I)
+
+
+def called_shut(rs: list[dict], let: int | None) -> dict[int, str]:
+    """{frame: the line} of the task steps of a SO-100 episode whose memory has a drawer or door shut that a thing goes into, where the jaws let go of that thing at row `let`. If neither the task nor the
+    plan opens it, it stood open from the start (so100_v1 6546: "top drawer: closed" on all of its steps). After `let` nothing is said where the task closes it. A task that opens it itself is not judged."""
+    if let is None or not rs:
+        return {}
+    task = " ".join([rs[0]["instruction"] or "", *(rs[0].get("plan") or [])])
+    if re.search(r"\b(?:open|pull|slide)(?:s|ing)?\b", task, re.I):
+        return {}
+    into = {m[0].lower() for r in rs if r["frame"] >= let for n, x in _states(r["memory_out"]).items() if not _DRAWER.search(n) and re.match(r"\W*(?:(?:now|rests?|sits?|lies|placed|is)\s+)*(?:in|inside|into)\b", x, re.I) and (m := _DRAWER.search(x))}
+    ends = re.search(r"\b(?:close|shut|push)(?:s|ing)?\b", task, re.I)
+    return {r["frame"]: f"{n}: {x}" for r in rs if r["frame"] < let or not ends for n, x in _states(r["memory_out"]).items() if (m := _DRAWER.search(n)) and m[0].lower() in into and _SHUT_NOW.match(x)}
 
 
 def holds_on(j, f: int) -> dict | None:
@@ -1074,6 +1092,8 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         back = way_back(j, S) if kind == "joint" else None
         over, let = done_holding(j, S, back), last_release(j, S)
         tasks = [r["frame"] for r in mine]
+        for f, x in called_shut(mine, let).items() if kind == "joint" else ():
+            flag(mine[tasks.index(f)], "memory state", SHUT_IN, x, "", o[f])
         for waiting, k in itertools.groupby(range(len(mine)), key=lambda k: kind == "eef" and bool(_WAITS.search(mine[k]["subtask"] or ""))):
             k = list(k)
             for a in waits(S, [(tasks[i], tasks[i + 1] if i + 1 < len(tasks) else len(S) - 1) for i in k]) if waiting else ():
@@ -1140,7 +1160,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
                     flag(r, col, what, x, jaws, o[f])
     # A wrong sentence of the memory is read by every step that still has it, also where the jaws no longer speak against it
-    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY, RESTED, PLACED, THERE, DOOR, RELEASED, CARRIED, BY_HAND, CLOSES, UNDONE, STILL_THERE, AGAIN, OPENS, IN_HELD) and serious(x)]:
+    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY, RESTED, PLACED, THERE, DOOR, RELEASED, CARRIED, BY_HAND, CLOSES, UNDONE, STILL_THERE, AGAIN, OPENS, IN_HELD, SHUT_IN) and serious(x)]:
         for r in sorted((r for r in by[x["episode"]] if r["is_task"] and r["frame"] > x["frame"]), key=lambda r: r["frame"]):
             if x["sentence"] not in (r["memory_out"] or ""):
                 break
@@ -1171,12 +1191,13 @@ AGAIN = "to take, place or let go, after the last release"
 REPEATS = "a plan step again, after the last release"
 STILL_JAWS = "jaws that never move"             # the readings say nothing in the whole episode
 CLEAR_STILL = "to move clear, and the arm stays still"
+SHUT_IN = "drawer shut, and a thing goes in"
 IN_HELD = "in its place, jaws still at its width"
 CLOSES = "held, jaws still closing"             # a moment later it is true, so it says nothing of the other steps
 OPENS = "released, jaws still opening"           # nor this
 UNDONE = "progress, arm at its start"
-ALONE = (CLOSES, ODD, CARRIED, FLIPS, EARLY, RESTED, WAITS, BY_HAND, PLACED, THERE, DOOR, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD)              # kinds that do not count toward dropping an episode whole
-SERIOUS = (CLOSES, UNDONE, CARRIED, EARLY, RESTED, AFTER, PLACED, THERE, DOOR, RELEASED, WAITS, BY_HAND, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
+ALONE = (CLOSES, ODD, CARRIED, FLIPS, EARLY, RESTED, WAITS, BY_HAND, PLACED, THERE, DOOR, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD, SHUT_IN)              # kinds that do not count toward dropping an episode whole
+SERIOUS = (CLOSES, UNDONE, CARRIED, EARLY, RESTED, AFTER, PLACED, THERE, DOOR, RELEASED, WAITS, BY_HAND, STILL_THERE, AGAIN, OPENS, REPEATS, STILL_JAWS, CLEAR_STILL, IN_HELD, SHUT_IN, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
 def serious(x: dict) -> bool:
