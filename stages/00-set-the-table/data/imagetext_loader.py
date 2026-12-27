@@ -20,7 +20,7 @@ matching d7_glob (default records/d7/*.parquet under derived/imagetext) is added
 rows. A record id that is already there is skipped, so a shard may repeat the first 250,000.
 
 A bucket with "pool" also draws on sets of the packed grounding pool, which lie beside derived/imagetext in the
-same record format (derived/grounding/records/<set>-*.parquet). pool_sets(mix) names the sets a mix needs and
+same record format (derived/grounding/records/<set>-*.parquet, or POOL_HOME's folder for the set). pool_sets(mix) names the sets a mix needs and
 ImageTextRecords(pool=...) loads them; a set that is not there is an error, never a smaller bucket.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ from fd_lru import lru_open
 
 # ---------- The image-text mixes (decisions.md, section 8) ----------
 # A bucket picks records by group (imagetext.py: A Bridge grounding, B Visual Genome, C spatial,
-# D VQA, E captions) and, if given, by source. Within one mix no record may sit in two buckets.
+# D VQA, E captions, F and G robot scenes) and, if given, by source. Within one mix no record may sit in two buckets.
 BUCKETS = {
     "bridge_grounding": dict(groups=("A",)),                          # D7: objects, boxes, gripper points, traces
     "visual_genome": dict(groups=("B",)),                             # R15: boxes and points on photos
@@ -51,6 +51,9 @@ BUCKETS = {
     "vqa": dict(groups=("D",)),                                       # R13 VQAv2, R17 A-OKVQA and Visual7W
     "captions": dict(groups=("E",)),                                  # R14 Localized Narratives
     "robot_grounding": dict(groups=("F",)),                           # varied robot and simulated scenes (RoboPoint, RefSpatial, LIBERO)
+    # EO-Data1.5M's boxes and points on pictures of real robots other than Bridge's (eo_grounding.py). In no mix yet: a mix that names
+    # it, as in eo_grounding=0.10, draws on it and needs nothing else changed here. Private only
+    "eo_grounding": dict(groups=("G",), sources=("eo",), pool=("eo",)),
 }
 # Shares of the draws. "2a" and "2b" are the defaults; the "-old" rows are the schedule of
 # 20 December 2026 (2a-old: every training record equally often, all groups).
@@ -69,7 +72,8 @@ MIXES = {
 STAGE_2B_MIX = dict(A=0.40, B=0.20, C=0.10, D=0.15, E=0.15)   # the old 2b shares by group, for group_weights()
 D7_GLOB = "records/d7/*.parquet"
 POOL_RECORDS = "derived/grounding/records"      # under the data root; the image tars are in derived/grounding/images
-POOL_GROUPS = dict(refspatial2d="C")            # the pool's sets that a bucket uses, and their group
+POOL_GROUPS = dict(refspatial2d="C", eo="G")    # the pool's sets that a bucket uses, and their group
+POOL_HOME = dict(eo="derived/grounding/eo")     # a set in a folder of its own, with its own records/ and images/: "eo" may never be published
 COLUMNS = ["id", "source", "group", "task", "split", "turns", "image_tar", "image_offset", "image_size"]
 
 
@@ -87,17 +91,23 @@ def pool_sets(mix) -> tuple[str, ...]:
     return () if mix == "records" else tuple(sorted({s for b in mix for s in BUCKETS[b].get("pool", ())}))
 
 
+def pool_records(root, name: str):
+    """The folder with the record files of one of the pool's sets."""
+    return root / POOL_HOME[name] / "records" if name in POOL_HOME else root / POOL_RECORDS
+
+
 def pool_files(root, sets) -> dict:
     """{record file: its set} for these sets of the grounding pool; FileNotFoundError if one is not there."""
     out, missing = {}, []
     for s in sets:
-        files = sorted((root / POOL_RECORDS).glob(f"{s}-*.parquet"))
+        files = sorted(pool_records(root, s).glob(f"{s}-*.parquet"))
         missing += [] if files else [s]
         out.update({f: s for f in files})
     if missing:
-        raise FileNotFoundError(f"the image-text mix needs {', '.join(missing)} of the grounding pool, and {root / POOL_RECORDS} "
+        raise FileNotFoundError(f"the image-text mix needs {', '.join(missing)} of the grounding pool, and "
+                                f"{' and '.join(dict.fromkeys(str(pool_records(root, s)) for s in missing))} "
                                 "has no such record files. Copy derived/grounding (images and records) there "
-                                "(stages/02-base-vla/modal/v2_imagetext_pool.py), or pick a mix without it (--mix 2b)")
+                                "(stages/02-base-vla/modal/v2_imagetext_pool.py; eo: v2_eo_grounding.py), or pick a mix without it (--mix 2b)")
     return out
 
 
