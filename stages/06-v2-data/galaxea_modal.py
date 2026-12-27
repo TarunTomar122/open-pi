@@ -58,6 +58,8 @@ if modal.is_local():
 
 
 def _code():
+    """On every call: a warm container keeps the volume as it was at its last job, so read what other containers committed."""
+    vol.reload()
     if CODE not in sys.path:
         sys.path.insert(0, CODE)
 
