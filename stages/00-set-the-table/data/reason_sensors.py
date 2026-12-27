@@ -232,6 +232,8 @@ class Jaws:
         STILL_OPEN: they are as good as open; HALF_WAY. at() says nothing there, since the rows beside r differ. Only while at least FAR_TO_GO is still to come
         and they move now: jaws that stand still around something thick, and close further when it is let go, hold it (droid 49821, 49969)."""
         o, c = self.o, next((c for c in self.cs if c["z"] > r), None)
+        if self.slow and self.known and c is not None and c["a"] <= r and o[r] - o[r:c["z"]].min() >= FAR_TO_GO and self.at(r) not in ("held", "empty", "shut"):
+            return STILL_OPEN if o[r] >= self.wide else HALF_WAY              # however slowly they creep (fractal 67522@32); jaws that stand still around something thick until they open have nothing to go
         if self.kind != "eef" or not (self.widths or self.slow) or not self.known or c is None or c["a"] > r + (0 if self.slow else 2) or self.at(r) in ("held", "empty", "shut"):
             return None
         fell, z = (o[r - 1] - o[r] if r else 0.0), min(c["z"], r + 1 + int(np.ceil(rate)))
@@ -533,11 +535,16 @@ def at_object(text: str | None) -> str | None:
 _BEING = re.compile(r"\b(?:being|begin\w*|start\w*|clos\w+\s+(?:on|around|onto|over)|to\s+(?:be\s+)?(?:held|grasp\w*|grip\w*))\b", re.I)
 
 
-def held_early(text: str | None, closes: str, held_claims) -> str | None:
+_SHUT_ON = re.compile(rf"{_G}\s+(?:(?:is|are|has|have|now|still|fully)\s+)*(?:closed\b|shut\s+(?:on|around|onto|over)\b)", re.I)            # not "wait while the jaws shut"; also "closed around the can", which _BEING takes for closing
+
+
+def held_early(text: str | None, closes: str, held_claims, half: bool = False) -> str | None:
     """The first sentence that says something is held, or (STILL_OPEN) that the jaws are closed, while they are still on their way shut (Jaws.closes). A motion is about what comes: only
-    its part before the goal is read."""
+    its part before the goal is read. half: jaws that are HALF_WAY are not closed either (Fractal, at HALF_OPEN or more)."""
     for x in sentences(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0]):
         if not _MAYBE.search(x) and not _BEING.search(x) and (held_claims(x) and not _STAYS.search(x) or closes == STILL_OPEN and _CLOSED.search(x) and not _OPEN.search(x)):
+            return x
+        if half and (_CLOSED.search(x) or _SHUT_ON.search(x)) and not _MAYBE.search(x) and not _OPEN.search(x) and not re.search(r"\b(?:partly|partially|part-way|half|halfway|nearly|almost|not|closing)\b", x, re.I):
             return x
     return None
 
@@ -1024,7 +1031,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 by_hand_pose(r, j, S, f, rs[-1])
             if (way := j.closes(f, rate)) and not (j.slow and o[f] < HALF_OPEN):
                 for col, text in texts(r):
-                    if col != "subtask" and (x := held_early(text, way, V.held_claims)):
+                    if col != "subtask" and (x := held_early(text, way, V.held_claims, j.slow)):
                         flag(r, col, CLOSES, x, way, o[f])
             if jaws is None and kind == "eef" and now and now["a"] and f <= now["settle"] + 1 and o[now["a"] - 1] >= j.wide:
                 jaws = "closing"                             # nothing can be lifted yet, whatever they close on

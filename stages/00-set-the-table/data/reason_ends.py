@@ -685,7 +685,7 @@ def clear_empty(rows: list[dict], count: collections.Counter | None = None) -> l
 
 
 # "The open gripper is clear of the can.", "the gripper is open and clear": what a step says of the gripper itself, not the order "move the gripper clear of the can"
-_NEXT = r"(?=\s*(?:[.,;:]|$)|\s+(?:and|while|as|but)\s+(?:(?:the|it|its|this)\s+)?(?:[\w-]+\s+){0,4}(?:is|are|was|has|stands?|lies|rests?|stays?|remains?|sits?)\b)"
+_NEXT = r"(?=\s*(?:[.,;:]|$)|\s+(?:and|while|as|but)\s+(?:(?:the|it|its|this)\s+)?(?:[\w-]+\s+){0,4}(?:is|are|was|has|stands?|lies|rests?|stays?|remains?|sits?)\b|\s+(?:and|while|as|but)\s+it\s+\w+s\b)"
 _CLEAR = re.compile(rf"\b(?P<who>(?P<open>open(?:ing)?\s+)?(?:gripper|fingers|jaws))\s+(?P<is>is|are|stays?|remains?)\s+(?:(?:now|still|already|fully|completely|well|high)\s+)*(?:(?:open|high|up|above|empty)\s*(?:,|\s+and)\s+)?"
                     rf"(?:(?:now|fully|completely|well)\s+)*clear(?:\s+and\s+(?:(?P<too>still|stationary|steady|open|idle|at\s+rest|motionless|resting)|holds?\s+nothing)\b|\s+above(?=\s*(?:[.,;:]|$))|"
                     rf"(?:\s+(?:of|from|above|over)\s+(?P<of>[^.,;:]*?))?{_NEXT})(?P<which>,\s+(?:which|now)\b)?", re.I)
@@ -696,47 +696,86 @@ _MOVED_CLEAR = re.compile(r"\b(?P<m>m)oved\s+(?:(?:the\s+)?(?:open\s+)?gripper\s
 _BARE_CLEAR = re.compile(r"(?<![\w] )\b(?P<who>gripper)\s+clear(?=\s*(?:[.;,]|$))", re.I)                    # "Released the can; gripper clear."
 
 
-def not_clear(text: str | None, event: bool = False) -> str | None:
+_PRONOUN = re.compile(r"(?:it|both|them|all|everything|anything)\b", re.I)
+_NOT_ITS = re.compile(r"\b(?:of|around|near|beside|above|below|under|between|from|behind)\s+(?:the\s+|its\s+)?(?:robot(?:'s)?\s+)?$", re.I)       # "the path of the gripper is clear"
+_IT = re.compile(r"\bit\b(?!\s+(?:(?:now|then|also)\s+)*(?:mov|retreat|retract|withdr|lift|ris|leav|goes|holds?\b|has\b|can\b|will\b|opens?\b))", re.I)      # these are the gripper's own
+
+
+def _name_it(rest: str, thing: str) -> str:
+    """What follows a sentence that no longer names `thing`: its "it" and its bare "inside" get the name, else they would point at the gripper ("the chip bag rests inside it", fractal
+    65868@40). Also "in it" of the sentence after. What comes after "Goal:" is of what the arm does next."""
+    state, goal, move = re.match(r"(.*?)(\bGoal:|$)(.*)", rest, re.S | re.I).groups()
+    k = next((m.end() for m in re.finditer(r"[.!?](?=\s|$)", state)), len(state))
+    here, after = state[:k], state[k:]
+    inside = lambda x: re.sub(r"\binside(?=\s*(?:[.,;]|$))", f"inside {thing}", x, flags=re.I)
+    here = inside(_IT.sub(lambda m: thing, here))
+    k = next((m.end() for m in re.finditer(r"[.!?](?=\s|$)", after)), len(after))
+    after = inside(re.sub(r"\b(in|inside|into|on|onto|beside|near)\s+it\b", rf"\1 {thing}", after[:k], flags=re.I)) + after[k:]
+    return here + after + goal + move
+
+
+def not_clear(text: str | None, event: bool = False, held=()) -> str | None:
     """A text of a step after the last release without "the gripper is clear": the fingers may still be around the object there. That the open gripper holds nothing is true of it anyway.
-    event: the text is a memory's event, "Moved the gripper clear of the can."."""
+    The rest of the text says what it said: what "it" stood for gets its name. event: the text is a memory's event, "Moved the gripper clear of the can."; held: the names of what the
+    gripper held, since only those were let go of (it may be clear of the bowl)."""
     def said(m):
-        if m["of"] and _FURNITURE.match(m["of"]):
-            return m[0]
+        """The words for "the gripper is clear ...", None where they stay."""
+        of = m["of"]
+        if of and _FURNITURE.match(of) or _NOT_ITS.search(m.string[:m.start()]) or m["which"] and "which" in m["which"].lower() and not of:
+            return None
         s = "" if m["is"].lower() in ("are", "stay", "remain") else "s"
-        if m["which"]:
-            return f"{m['who']} no longer hold{s} {m['of'] or 'anything'}{m['which']}"
-        return f"{m['who']} " + ("" if m["open"] else f"{m['is']} open and ") + f"hold{s} nothing" + (f" and is {m['too']}" if m["too"] and s and m["too"].lower() != "open" else "")
+        x = f"{m['who']} " + ("" if m["open"] else f"{m['is']} open and ") + f"hold{s} nothing"
+        if m["which"]:                                                  # "clear of the can, which lies ..." -> "holds nothing, and the can lies ..."
+            return x + (f", and {of}" if "which" in m["which"].lower() else f", with {of} now" if of else m["which"])
+        return x + (f" and is {m['too']}" if m["too"] and s and m["too"].lower() != "open" else "")
 
     def moved(m):
-        if m["of"] and _FURNITURE.match(m["of"]):
+        of = m["of"]
+        if of and _FURNITURE.match(of):
             return m[0]
-        x = f"let go of {m['of']}" if m["of"] and not re.match(r"(?:it|both|them|all)\b", m["of"], re.I) else "opened the gripper"
+        name = re.sub(r"^(?:the|an?)\s+", "", of.lower()) if of and not _PRONOUN.match(of) else None
+        mine = name and any(name == n or name.endswith(" " + n) or n.endswith(" " + name) for n in held)
+        x = f"let go of {of}" if mine else "opened the gripper"
         return x.capitalize() if m["m"] == "M" else x
     if not text or not re.search(r"\bclear\b", text, re.I):
         return text
-    out = _STAY_CLEAR.sub("Goal: keep the gripper open", _CLEAR.sub(said, text))
+    out, rest = "", text
+    while m := _CLEAR.search(rest):
+        x = said(m)
+        out += rest[:m.start()] + (m[0] if x is None else x)
+        rest = rest[m.end():]
+        if x is not None and m["of"] and not _PRONOUN.match(m["of"]):
+            rest = _name_it(rest, m["of"][:1].lower() + m["of"][1:])
+    out = _STAY_CLEAR.sub("Goal: keep the gripper open", out + rest)
     if event:
         out = _AND_CLEAR.sub(lambda m: m[0] if m["of"] and _FURNITURE.match(m["of"]) else "", out)
         out = _BARE_CLEAR.sub(lambda m: f"{m['who']} open", _MOVED_CLEAR.sub(moved, out))
     return out
 
 
+_WAS_HELD = re.compile(r"\b(?:held|gripped|grasped|carried|lifted|in\s+(?:the\s+)?(?:\w+\s+)?(?:gripper|fingers|jaws))\b", re.I)
+
+
 def clear_clear(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
     """Fractal's rows (the ones given are not changed) after not_clear, from the row where the jaws are open for good. A memory read by a later step changes with the one that wrote it.
     Doing it twice changes nothing."""
-    count, out, last = collections.Counter() if count is None else count, list(rows), {}
+    count, out, last, held = collections.Counter() if count is None else count, list(rows), {}, collections.defaultdict(set)
     for r in rows:
-        if r["source"] == "fractal" and not (r["gripper"] or "").startswith("open"):
-            last[r["chain_id"], r["episode_index"]] = max(r["frame"], last.get((r["chain_id"], r["episode_index"]), -1))
+        if r["source"] == "fractal":
+            k = r["chain_id"], r["episode_index"]
+            if not (r["gripper"] or "").startswith("open"):
+                last[k] = max(r["frame"], last.get(k, -1))
+            for m in (r.get("memory_in"), r.get("memory_out")):
+                held[k] |= {n.lower() for n, x in (y.split(": ", 1) for y in (m or "").partition("</plan>")[2].split("\n") if ": " in y) if _WAS_HELD.search(x) and not re.search(r"\b(?:not|never|no\s+longer)\b", x, re.I)}
     for i, r in enumerate(rows):
-        if r["source"] != "fractal" or r["frame"] <= last.get((r["chain_id"], r["episode_index"]), -1):
+        if r["source"] != "fractal" or r["frame"] <= last.get(k := (r["chain_id"], r["episode_index"]), -1):
             continue
-        new = {k: not_clear(r[k]) for k in ("think", "motion") if r.get(k)}
-        for k in ("memory_in", "memory_out"):
-            if r.get(k):                                              # the plan's steps are orders, and stay
-                event, plan, rest = r[k].partition("<plan>")
-                new[k] = not_clear(event, True) + plan + rest
-        if any(x != r[k] for k, x in new.items()):
+        new = {c: not_clear(r[c]) for c in ("think", "motion") if r.get(c)}
+        for c in ("memory_in", "memory_out"):
+            if r.get(c):                                              # the plan's steps are orders, and stay
+                event, plan, rest = r[c].partition("<plan>")
+                new[c] = not_clear(event, True, held[k]) + plan + rest
+        if any(x != r[c] for c, x in new.items()):
             out[i] = dict(r, **new)
             count["rows with a clear taken out"] += 1
     return out
@@ -811,7 +850,8 @@ MISMATCHED = "mismatched.json"       # beside a cleaned reasoning.parquet: {epis
 def mismatched(path) -> dict[int, str]:
     """{episode: its instruction} of the episodes `matching` leaves out, for the loaders: their plain action, video and value
     samples go too (v2_frames.build_mix). A cleaned table (reason_more.py export) has no rows of them, so they are also read
-    from the MISMATCHED file beside it; an episode that has rows in the table goes by its rows. Those of reason_look.FOUND always leave."""
+    from the MISMATCHED file beside it; an episode that has rows in the table goes by its rows. Those of reason_look.FOUND always leave; the loader
+    asks only for a source that has a label table on the disk."""
     import json
     from pathlib import Path
     import pyarrow.parquet as pq
@@ -836,7 +876,7 @@ SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING"
 
 
 # The value "pick" of these: the source gives reasoning on its pick-and-place tasks alone, from labels that were all asked by PICK_ASKED
-PICKS, PICK_ASKED = ("droid",), "sensors-15"
+PICKS, PICK_ASKED = ("droid",), "sensors-16"
 
 
 def _switch(source: str, env=None) -> str:
@@ -882,7 +922,7 @@ def old_request(source: str, path) -> str | None:
 DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, "labels": the table's file_hash, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
 # One more whenever the steps that reason_sensors.py lists can change, or the texts that load_clean makes (a step goes only while its text has the listed sentence): a list by
 # other rules is refused, and has to be written anew. test_reason_audit6.test_drop_rules_are_counted fails when the code of either changes.
-DROP_RULES = "drops-4"
+DROP_RULES = "drops-5"
 
 
 def refused(path) -> str | None:
@@ -1100,6 +1140,7 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
         print(f"reasoning labels: {path}: WARNING no {DROPPED} beside it, so no step was checked against the sensors: reason_sensors.py --drops", flush=True)
     if drops and (listed := dropped(path)):
         rows = drop_steps(rows, listed, count)
+        rows = clear_clear(rows, count) if {"source", "gripper", "episode_index", "frame"} <= set(have) else rows              # the last hold may have left with them: as a second cleaning of the exported copy
         print(f"reasoning labels: {path}: {count['steps without reasoning']:,} steps whose text the sensors contradict give no reasoning "
               f"({count['motion texts that go with them']:,} motion texts go with them); their actions and video stay", flush=True)
         all_found(count, path)

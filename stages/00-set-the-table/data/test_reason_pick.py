@@ -76,8 +76,8 @@ def test_the_loader(tmp_path, monkeypatch, capsys):
 def test_no_older_labels(tmp_path, monkeypatch, pick):
     """Fractal goes on taking the older runs' labels."""
     monkeypatch.setattr(E, "NO_REASONING", {})
-    assert E.PICK_ASKED == Q.RULE and M.runs_of("droid") == ("sensors15",) and M.runs_of("fractal") == M.NEW_RUNS
-    for ask, ok in ((None, False), ("sensors-6", False), ("sensors-10,sensors-15", False), ("sensors-15", True)):
+    assert E.PICK_ASKED == Q.RULE and M.runs_of("droid") == ("sensors16",) and M.runs_of("fractal") == M.NEW_RUNS
+    for ask, ok in ((None, False), ("sensors-6", False), ("sensors-10,sensors-16", False), ("sensors-16", True)):
         p = table(tmp_path, FOUR, ask)
         assert (E.old_request("droid", p) is None) == ok and (E.old_request("fractal", p) is None) == bool(ask)
     monkeypatch.setenv(NAME, "1")
@@ -106,7 +106,7 @@ def test_publish_and_export(droid, monkeypatch, pick):  # noqa: F811
     publish(root)
     assert E.old_request("droid", now)                                           # no label that counts yet: the old table stays, unread
     build = V.build_rows
-    label(more, monkeypatch, "droid", "sensors15", [reply(b, "nine")], b)
+    label(more, monkeypatch, "droid", "sensors16", [reply(b, "nine")], b)
     publish(root)
     assert set(pq.read_table(now)["chain_id"].to_pylist()) == {b} and E.old_request("droid", now) is None and list(E.mismatched(now)) == [bad]
     M.cmd_export(SimpleNamespace(root=root))
@@ -121,7 +121,7 @@ def test_export_of_a_table_with_all_tasks(droid, monkeypatch):  # noqa: F811
     """Published with =1, exported with =pick."""
     root, more, now, (a, b, c), reply, *_ = droid
     monkeypatch.setenv(NAME, "1")
-    label(more, monkeypatch, "droid", "sensors15", [reply(x, "nine") for x in V.SourceRun(more, "droid", "z", None, {a, b}).chains], f"{a},{b}")
+    label(more, monkeypatch, "droid", "sensors16", [reply(x, "nine") for x in V.SourceRun(more, "droid", "z", None, {a, b}).chains], f"{a},{b}")
     publish(root)
     t = pq.read_table(now)
     pq.write_table(pa.Table.from_pylist([dict(r, plan=["open the drawer"]) if r["chain_id"] == a else r for r in t.to_pylist()], schema=t.schema), now)

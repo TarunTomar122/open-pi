@@ -44,10 +44,10 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-15"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
-BUILDS = ("sensors-14", "sensors-12", "sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
+RULE = "sensors-16"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
+BUILDS = ("sensors-15", "sensors-14", "sensors-12", "sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
 MENDS = ("sensors-6",)          # of these, the ones whose repairs could undo an end step: build puts it back (reason_repair.restore)
-ASKED_BY = dict(sensors6="sensors-6", sensors9="sensors-10")          # runs over whole sources, by the rule that all their requests go by
+ASKED_BY = dict(sensors6="sensors-6", sensors9="sensors-10", sensors15="sensors-15")          # runs over whole sources, by the rule that all their requests go by. sensors-16 changed Fractal's requests alone, so so100_v1's labels of sensors15 are as good as new ones
 FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this

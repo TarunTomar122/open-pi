@@ -4,6 +4,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+import reason_ask as Q
 import reason_ends as E
 import reason_more as M
 import reason_sensors as R
@@ -134,4 +135,4 @@ def test_one_long_step(instruction, plan, out, tmp_path):
 
 
 def test_so100_v1_is_published_from_the_new_run():
-    assert "so100_v1" in E.NEW_ONLY and "so100_v2" not in E.NEW_ONLY and M.runs_of("so100_v1")[0] == "sensors15"
+    assert "so100_v1" in E.NEW_ONLY and "so100_v2" not in E.NEW_ONLY and "sensors15" in M.runs_of("so100_v1") and Q.ASKED_BY["sensors15"] == "sensors-15" in Q.BUILDS          # asked by 1d5f0c6; its requests are as today's

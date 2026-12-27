@@ -1,6 +1,8 @@
 """The Fractal audit of 27 December: jaws that take over a second to shut, things in the drawer while held high above it, doors called shut, "the gripper is clear" and a base that drives."""
 import collections
 import io
+import json
+from types import SimpleNamespace
 
 import numpy as np
 import pyarrow as pa
@@ -42,6 +44,28 @@ def test_closed_said_too_early(tmp_path, monkeypatch):
     assert [r for r in range(N) if j.closes(r, 3.0)] and not any(j.closes(r, 3.0) for r in (*range(0, 12), *range(17, N)))
 
 
+def test_jaws_that_creep_shut(tmp_path, monkeypatch):
+    """The readings of 67522: closed since row 26, .71 open at 32 and .65 at 36, shut at 39. A thick thing that is held stands still until it is let go."""
+    S, A = np.zeros((N, 7)), np.zeros((N, 7))
+    S[:, 6] = np.r_[np.ones(27), .93, .87, .81, .75, .73, .71, .68, .66, .66, .65, .46, .22, .01, np.zeros(N - 40)]
+    A[:, 6] = np.where(np.arange(N) >= 25, 0.0, 1.0)
+    steps = {f: dict(think="The closed gripper holds the coke can; arm has not lifted yet.") for f in (32, 36, 44)}
+    flags, drops = look(tmp_path, monkeypatch, S, A, steps, **FRACTAL)
+    assert [f for f, *_ in kinds(flags, R.CLOSES)] == [32, 36] and "44" not in drops
+    shut = dict(think="The gripper is closed and empty.")
+    assert [f for f, *_ in kinds(look(tmp_path, monkeypatch, S, A, {32: shut}, **FRACTAL)[0], R.CLOSES)] == [32]
+    j = R.Jaws(V, S, S[:, 6], R.in_force(A), 1.0, "google_fractal")
+    assert j.closes(32, 3.0) == j.closes(36, 3.0) == R.HALF_WAY and not j.closes(44, 3.0)                      # so the request says "closing" too
+    for text, bad in (("The gripper is closed and empty.", True), ("The gripper has closed on the can.", True), ("The gripper is closed around the can.", True), ("Gripper closed on coke can.", True), ("The gripper is closing on the can.", False),
+                      ("Wait while the jaws shut.", False), ("The partly closed gripper is around the can.", False), ("The open gripper is beside the can.", False), ("Lift it once the gripper is closed.", False)):
+        assert bool(R.held_early(text, R.HALF_WAY, V.held_claims, True)) == bad, text
+    assert R.held_early("The gripper is closed and empty.", R.HALF_WAY, V.held_claims) is None                 # DROID: as before
+    S[:, 6] = np.where((np.arange(N) >= 28) & (np.arange(N) < 50), .6, 1.0)                                    # around something thick, then open
+    A[48:, 6] = 1.0
+    j = R.Jaws(V, S, S[:, 6], R.in_force(A), 1.0, "google_fractal")
+    assert not any(j.closes(r, 3.0) for r in range(28, 50))
+
+
 # ---------- In its place, by the hand ----------
 
 @pytest.mark.parametrize("text, state, bad", (
@@ -59,6 +83,20 @@ def test_in_the_drawer_from_high_above(tmp_path, monkeypatch):
     flags, drops = look(tmp_path, monkeypatch, S, A, {20: there, 28: there, 38: there}, **FRACTAL)
     assert kinds(flags, R.PLACED) == [(20, "memory state", R.PLACED), (28, "memory state", R.PLACED)] and "38" not in drops              # down at its place; and not CARRIED on
     assert not kinds(look(tmp_path, monkeypatch, S, A, {28: there}, rate=3.0)[0], R.PLACED)                                             # droid
+
+
+def test_the_limits_of_place_and_door(tmp_path, monkeypatch):
+    """8 cm above where it lets go says nothing, 12 cm does; a view 15 off the last one is still that view, 25 off is not."""
+    there = dict(memory_out=mem("Went on.", "can: held inside the drawer"))
+    for up, bad in ((.08, False), (.12, True)):
+        S, A = lowered()
+        S[:, 2] = np.interp(np.arange(N), [16, 19, 30, 38], [.5, .5 + up, .5 + up, .5])
+        assert bool(kinds(look(tmp_path, monkeypatch, S, A, {28: there}, **FRACTAL)[0], R.PLACED)) == bad
+    monkeypatch.setattr(V.Frames, "jpeg", lambda self, *x: b"")
+    say = dict(instruction="close the left fridge door", think="The left fridge door is closed.")
+    for off, bad in ((15.0, False), (25.0, True)):
+        monkeypatch.setattr(R, "view_change", lambda a, b: off)
+        assert bool(kinds(look(tmp_path, monkeypatch, np.zeros((N, 7)), np.zeros((N, 7)), {8: say, 40: say}, **FRACTAL)[0], R.DOOR)) == bad
 
 
 def test_just_taken_is_not_placed_early(tmp_path, monkeypatch):
@@ -129,17 +167,21 @@ def test_view_change():
 
 @pytest.mark.parametrize("text, want", (
     ("The can stands next to the apple and the open gripper is clear.", "The can stands next to the apple and the open gripper holds nothing."), ("The gripper is clear of the can. Goal: stay clear.", "The gripper is open and holds nothing. Goal: keep the gripper open."),
-    ("The gripper is open and clear of both, so the task is done.", "The gripper is open and holds nothing, so the task is done."), ("The open gripper is clear of the can, which lies in the drawer.", "The open gripper no longer holds the can, which lies in the drawer."),
-    ("The open gripper is clear of the bowl and the can rests in it.", "The open gripper holds nothing and the can rests in it."), ("The open gripper is clear and still.", "The open gripper holds nothing and is still."),
-    ("The open gripper is clear of the bottom drawer.", None), ("Move the gripper clear of the can.", None), ("Goal: clear the area.", None), ("The clear bottle lies on the counter.", None)))
+    ("The gripper is open and clear of both, so the task is done.", "The gripper is open and holds nothing, so the task is done."), ("The open gripper is clear of the can, which lies in the drawer.", "The open gripper holds nothing, and the can lies in the drawer."),
+    ("The open gripper is clear of the bowl and the can rests in it.", "The open gripper holds nothing and the can rests in the bowl."), ("The open gripper is clear and still.", "The open gripper holds nothing and is still."),
+    ("The open gripper is clear of the bottom drawer.", None), ("Move the gripper clear of the can.", None), ("Goal: clear the area.", None), ("The clear bottle lies on the counter.", None),
+    ("The open gripper is clear of the paper bowl, and the green jalapeno chip bag rests inside it. The task is done.", "The open gripper holds nothing, and the green jalapeno chip bag rests inside the paper bowl. The task is done."),          # 65868@40
+    ("The open gripper is clear of the paper bowl; the green jalapeno chip bag rests inside. Goal: wait. Hold still.", "The open gripper holds nothing; the green jalapeno chip bag rests inside the paper bowl. Goal: wait. Hold still."),
+    ("The open gripper is clear of the bowl, which holds the can.", "The open gripper holds nothing, and the bowl holds the can."), ("The gripper is clear of the bowl. The can stands in it.", "The gripper is open and holds nothing. The can stands in the bowl."),
+    ("The open gripper is clear of the can and it moves away.", "The open gripper holds nothing and it moves away."), ("The path of the gripper is clear.", None), ("The space around the gripper is clear.", None)))
 def test_not_clear(text, want):
     assert E.not_clear(text) == (want or text) and E.not_clear(want or text) == (want or text)
 
 
 def test_not_clear_events():
-    for text, want in (("Moved the gripper clear of the can.", "Let go of the can."), ("Moved gripper clear; task complete.", "Opened the gripper; task complete."), ("Released the can and moved clear.", "Released the can."),
+    for text, want in (("Moved the gripper clear of the can.", "Let go of the can."), ("Moved the gripper clear of the bowl.", "Opened the gripper."), ("Moved clear of the apple.", "Opened the gripper."), ("Moved gripper clear; task complete.", "Opened the gripper; task complete."), ("Released the can and moved clear.", "Released the can."),
                        ("Released the can; gripper clear.", "Released the can; gripper open."), ("Moving the gripper clear of the can.", None)):
-        assert E.not_clear(text, True) == (want or text)
+        assert E.not_clear(text, True, {"green can"}) == (want or text)
 
 
 def test_clear_only_after_the_last_release():
@@ -155,6 +197,21 @@ def test_load_clean_rewords(tmp_path):
     row = dict(source="fractal", chain_id="a", chain_len=1, position=0, episode_index=1, frame=0, is_task=True, gripper="open", think="The open gripper is clear.", subtask="s", memory_in="", memory_out="", motion="", task_done_at_end=True, instruction_matches_video=True, points="[]", rate=3.0, instruction="pick the can")
     pq.write_table(pa.Table.from_pylist([row]), p)
     assert [x["think"] for x in E.load_clean(p, ["episode_index", "frame", "is_task", "think"])] == ["The open gripper holds nothing."]
+
+
+def test_the_last_hold_may_leave_with_its_steps(tmp_path):
+    """A cleaned copy has no row of it: cleaned again it stays as it is, and the loader gives the same."""
+    import reason_more as M
+    row = lambda f, g, think: dict(source="fractal", chain_id="a", chain_len=1, position=0, episode_index=1, frame=f, is_task=True, gripper=g, think=think, subtask="s", memory_in="", memory_out="<memory>\nX.\n<plan>\n[ ] s\n</plan>\ncan: held\n</memory>", motion="",
+                                   task_done_at_end=True, instruction_matches_video=True, points="[]", rate=3.0, instruction="pick the can", plan=["s"], objects=["can"])
+    rows = [row(0, "open", "The open gripper is clear."), row(4, "closed", "It holds the can."), row(8, "open", "The can is there.")]
+    p = tmp_path / "derived/reason-v2/fractal/label-off/reasoning.parquet"
+    p.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist(rows).replace_schema_metadata({E.ASKED: b"sensors-16"}), p)
+    (p.parent / E.DROPPED).write_text(json.dumps({"rules": E.DROP_RULES, "labels": E.file_hash(p), "1": {"4": {"kind": "x", "says": "It holds the can."}}}))
+    M.cmd_export(SimpleNamespace(root=tmp_path))
+    out = pq.read_table(tmp_path / "derived/reason-v2-clean/derived/reason-v2/fractal/label-off/reasoning.parquet").to_pylist()
+    assert M.clean_rows(out) == out and out[0]["think"] == "The open gripper holds nothing." == E.load_clean(p, ["episode_index", "frame", "is_task", "think"], drops=True)[0]["think"]
 
 
 # ---------- The request ----------
@@ -230,6 +287,24 @@ def test_the_drawer_episodes_that_failed(tmp_path):
     p.parent.mkdir(parents=True)
     pq.write_table(pa.Table.from_pylist([dict(episode_index=46961, instruction="place blue chip bag into bottom drawer", instruction_matches_video=True)]), p)
     assert set(E.mismatched(p)) == {30995, 46961, 75948, 81825, 84412} and all(x.endswith("into bottom drawer") for x in E.mismatched(p).values())
+
+
+def test_a_run_of_the_rule_before_is_refused(tmp_path, monkeypatch):
+    """Its asks.parquet has no "base": it stops with the rule's name, not with a KeyError. Building it goes on."""
+    pq.write_table(pa.table({"episode_index": [1], "frame": [0]}).replace_schema_metadata({b"open-pi ask": b"sensors-15", b"open-pi made from": b"x"}), tmp_path / Q.FILE)
+    with pytest.raises(SystemExit, match="made by the rule sensors-15, not sensors-16: take a new run name"):
+        Q.read(V, "fractal", tmp_path, tmp_path)
+    monkeypatch.setattr(Q, "fingerprint", lambda *a: "x")
+    assert len(Q.asked(V, "fractal", tmp_path, tmp_path)) == 1
+
+
+def test_a_list_by_the_rules_before_is_refused(tmp_path):
+    p = tmp_path / "reasoning.parquet"
+    pq.write_table(pa.table({"episode_index": [1]}), p)
+    for rules in ("drops-3", "drops-4"):
+        (tmp_path / E.DROPPED).write_text(json.dumps({"rules": rules, "labels": E.file_hash(p)}))
+        with pytest.raises(ValueError, match=f"written by {rules}"):
+            E.dropped(p)
 
 
 def test_the_export_cleans_as_the_loader():

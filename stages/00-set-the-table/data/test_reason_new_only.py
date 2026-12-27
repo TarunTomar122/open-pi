@@ -78,7 +78,7 @@ def test_only_new_labels(droid, monkeypatch, capsys):
     t = pq.read_table(now)
     said = {(r["chain_id"], r["think"].split()[3]) for r in t.to_pylist() if r["is_task"]}
     assert said == {(a, "six"), (b, "nine")}
-    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-15,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
+    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-16,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
     first = now.with_name("reasoning-first.parquet")
     assert c.endswith(f"-{bad}") and E.mismatched(now) == {bad: E.mismatched(first)[bad]}                  # a later reply that says "fits" does not bring it back
     again = now.read_bytes()
@@ -243,8 +243,8 @@ def test_refused_before_anything_is_written(droid, monkeypatch):
     root, more, now, (a, *_), reply, *_ = droid
     label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     real, was = M.new_rows, now.read_bytes()
-    (more / "derived/reason-v2/fractal/label-sensors15").mkdir(parents=True)
-    (more / "derived/reason-v2/fractal/label-sensors15/replies.jsonl").write_text("")
+    (more / "derived/reason-v2/fractal/label-sensors16").mkdir(parents=True)
+    (more / "derived/reason-v2/fractal/label-sensors16/replies.jsonl").write_text("")
     monkeypatch.setattr(M.RM, "need_rule", lambda *x: None)
 
     def rows(base, s):

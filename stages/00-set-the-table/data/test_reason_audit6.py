@@ -280,7 +280,7 @@ READS = ("held_claims", "arm_claims", "odd_words", "scaled", "aperture_text", "_
 def test_drop_rules_are_counted():
     """The code that makes the lists and the texts has changed since DROP_RULES was last looked at. Can another step be listed, or a text come out differently? Then one more in DROP_RULES;
     in any case the new hashes here."""
-    assert (E.DROP_RULES, shape(R.__file__, ("main",)), shape(E.__file__, ("main", "DROP_RULES", "SWITCHES", "NO_REASONING")), shape(C.__file__), shape(V.__file__, only=READS)) == ("drops-4", "55500c8e6e75", "1fa5eea0e40b", "474a67ada9e6", "c028ec26219a")
+    assert (E.DROP_RULES, shape(R.__file__, ("main",)), shape(E.__file__, ("main", "DROP_RULES", "SWITCHES", "NO_REASONING")), shape(C.__file__), shape(V.__file__, only=READS)) == ("drops-5", "f575f66d3f14", "e1bbae33080e", "474a67ada9e6", "c028ec26219a")
 
 
 # ---------- Names of runs ----------
@@ -288,7 +288,7 @@ def test_run_names():
     for x in ("sensors9/", "./sensors9", "sensors9/.", "a/../sensors9", "", "sensors9 ", "sensors9\n"):
         with pytest.raises(SystemExit, match="no run name"):
             Q.need_name(x)
-    for x in ("sensors9", "Sensors6"):
+    for x in ("sensors15", "sensors9", "Sensors6"):
         with pytest.raises(SystemExit, match="goes by the rule"):
             Q.need_name(x)
     for x in ("off", "d27-dr20", RM.LONG[1]):

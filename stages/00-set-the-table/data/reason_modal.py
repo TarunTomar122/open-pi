@@ -43,8 +43,8 @@ SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal", "so100_v1", "so100_
 NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact"])            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
 NEW_ONLY = "droid,fractal,so100_v1" if "droid" in ON else "fractal,so100_v1"                          # reason_ends.NEW_ONLY without NO_REASONING: the sources that `publish` takes from sensors15, and the ones to plan again
-LONG = ("off", "sensors15")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
-OLD_RUNS = ("sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
+LONG = ("off", "sensors16")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
+OLD_RUNS = ("sensors15", "sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"
 
 app = modal.App("open-pi-v2-reason")

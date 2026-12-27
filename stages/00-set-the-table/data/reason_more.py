@@ -107,7 +107,7 @@ def loader_episodes(source: str, split: str, root: Path) -> tuple[list[dict], se
 
 
 # Of the sources that take new requests alone (reason_ends.NEW_ONLY), the newest first: an episode goes by the first that has it. One still to be made is in reason_modal.LONG too
-NEW_RUNS = ("sensors15", "sensors9", "sensors6")
+NEW_RUNS = ("sensors16", "sensors15", "sensors9", "sensors6")
 
 
 def runs_of(source: str) -> tuple[str, ...]:
@@ -283,7 +283,7 @@ def cmd_export(a):
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
     kind of contradiction, without the sentence."""
-    from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, drop_steps, dropped, file_hash, mismatched, old_request, refused
+    from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, clear_clear, drop_steps, dropped, file_hash, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))]:
         raise SystemExit("nothing exported: " + "; ".join(bad) + ". Publish the new ones first")
@@ -298,6 +298,7 @@ def cmd_export(a):
         drops, rows = ({}, []) if out_ else (dropped(p), clean_rows(pick_rows(t.to_pylist(), count), count))
         key = lambda r: (r["episode_index"], r["frame"])
         had, rows = {key(r) for r in rows}, drop_steps(rows, drops, count)
+        rows = clear_clear(rows, count) if rows and "source" in rows[0] else rows          # the last hold may have left with its steps, and a second cleaning would read the rest anew
         all_found(count, p)
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())
         t = t.select([c for c in t.column_names if c not in RAW_COLUMNS])
