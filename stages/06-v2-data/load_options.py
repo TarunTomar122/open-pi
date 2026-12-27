@@ -58,17 +58,19 @@ LoadOptions() itself, without from_env, has everything off.
                                 false (yam_abc: nobody marked their mistakes); 0 leaves them out, the
                                 default 1 uses them all
   OPI_V2_AGIBOT_STATIC_WEIGHT=x (default 1, off; 0.05 ... 1) how often a row of an AgiBot episode in which one arm barely
-                                moves (V2Frames.static_arm; 77% of them by the data report) is drawn, against a row of an
-                                episode that uses both. 0.25: the ones with both arms go from 23% to about 54% of its draws
+                                moves (V2Frames.arm_use; 77% of them by the data report, whose rule was another) is drawn, against
+                                a row of an episode that uses both. 0.25: from 23% of its draws the ones with both arms would go to 54%
   OPI_V2_TASK_TEMP=t            (default 1, off; 0 ... 1) a task's share of its source's draws goes with its rows to the
                                 power t instead of 1 (0.7: common tasks less, rare ones more). A task is the episode's
                                 top-level instruction. One number is for v2_frames.TASK_SOURCES; "fractal=0.7,bc_z=0.5"
                                 names the sources. No episode leaves
   OPI_V2_TASK_MAX_RATIO=r       (default 3) with OPI_V2_TASK_TEMP: no row is drawn more than r times as often as its
                                 source's average row
-  OPI_V2_ROW_PASSES=n           (default 10; 0: no limit) with either of the two: neither takes a row above n passes over
-                                the launch run (v2_frames.REASON_RUN); the training split only, the shares of the
-                                sources stay as they are
+  OPI_V2_ROW_PASSES=n           (default 10; 0: no limit) with either of the two: neither takes an episode's rows above n
+                                expected plain draws each over the launch run (v2_frames.REASON_RUN, both phases). An average,
+                                not a count per row: chance and TD partners put single rows above it. train.py prints the passes for
+                                its own --steps, warns above the limit and refuses a --turn-boost that goes past it.
+                                All four: the training split only, and the shares of the sources stay as they are
 """
 from __future__ import annotations
 
@@ -215,6 +217,12 @@ class LoadOptions:
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
                    unlabelled=unlabelled, agibot_static_weight=static, task_temp=temp, task_max_ratio=ratio, row_passes=passes)
+
+    def draw_options(self) -> dict[str, str]:
+        """The options behind the draw weights as variables, for the checkpoint (V2Mix.contents)."""
+        temp = ",".join(f"{v:g}" if k == "*" else f"{k}={v:g}" for k, v in self.task_temp.items())
+        return dict(OPI_V2_AGIBOT_STATIC_WEIGHT=f"{self.agibot_static_weight:g}", OPI_V2_TASK_TEMP=temp or "1",
+                    OPI_V2_TASK_MAX_RATIO=f"{self.task_max_ratio:g}", OPI_V2_ROW_PASSES=f"{self.row_passes:g}")
 
     def resolved(self, store_root) -> "LoadOptions":
         """The same options with "auto" paths replaced by the default places under the data root of

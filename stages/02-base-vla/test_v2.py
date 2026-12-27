@@ -8107,7 +8107,7 @@ def test_draw_weights_run():
     ids = ("v2wt-on", "v2wt-off")
     _fresh(*ids)
     args = ["--steps", "4", "--val-every", "2", "--data-root", root]
-    on = dict(OPI_V2_MIX="yam_abc=0.5,droid=0.4,fractal=0.1", OPI_V2_TASK_TEMP="yam_abc=0.5,droid=0.5", OPI_V2_ROW_PASSES="0")
+    on = dict(OPI_V2_MIX="yam_abc=0.5,droid=0.4,fractal=0.1", OPI_V2_TASK_TEMP="yam_abc=0.5", OPI_V2_ROW_PASSES="0")
     off = {k: v for k, v in on.items() if k == "OPI_V2_MIX"}
     # one of yam_abc's four training episodes alone in its task, or the tasks are even and nothing is weighted
     import pyarrow as pa
@@ -8127,9 +8127,13 @@ def test_draw_weights_run():
         line = next(x for x in said.splitlines() if x.startswith("v2 draw weights (train): yam_abc"))
         assert "tasks to the power 0.5: the largest 75.0% -> 63.4%" in line and "v2 draw weights (val)" not in said, line
         assert "draw weights" not in _v2_loader_run(args + ["--stop-at", "2"], ids[1], **off)
-        for rid, env in ((ids[0], off), (ids[0], dict(on, OPI_V2_TASK_TEMP="yam_abc=0.7,droid=0.5")), (ids[1], on)):
+        assert "v2 draw weights over 4 steps of" in said and "WARNING above the limit" not in said
+        has = "OPI_V2_AGIBOT_STATIC_WEIGHT=1 OPI_V2_TASK_TEMP=yam_abc=0.5 OPI_V2_TASK_MAX_RATIO=3 OPI_V2_ROW_PASSES=0"      # the checkpoint's own words
+        for rid, env, was, now in ((ids[0], off, has, "none"), (ids[0], dict(on, OPI_V2_TASK_TEMP="yam_abc=0.7"), has, has.replace("yam_abc=0.5", "yam_abc=0.7")), (ids[1], on, "none", has)):
             err = _smoke_fail(args, rid, **env)
-            assert "another robot mix (the same row counts, other rows or shares)" in err, err[-2000:]
+            assert f"another robot mix (draw weights {was}, now {now})" in err, err[-2000:]
+        err = _smoke_fail(args + ["--frame-importance", "--fi-draw", "uniform", "--fi-warmup", "0"], "v2wt-fi", **on)
+        assert "--fi-draw uniform would undo the draw weights of yam_abc" in err, err[-2000:]
         _v2_loader_run(args, ids[0], **on)
         assert (OUT / ids[0] / "final.pt").exists()
     finally:

@@ -101,7 +101,6 @@ without a repack.
 from __future__ import annotations
 
 import contextlib
-import copy
 import csv
 import functools
 import hashlib
@@ -230,9 +229,12 @@ DRIFT_SOURCE, DRIFT_GROUP = 1.5, 1.25
 # tell them apart by that. SOAR holds both outcomes and is left whole; so are the practice runs.
 PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 # The sources one number in OPI_V2_TASK_TEMP balances by task: many hours, few instructions (yam_abc 196 in 871 h, fineart 142,
-# fractal 577, bc_z 104). ARM_MOVES: an arm "barely moves" in an episode when it moves in fewer than this share of its rows.
+# fractal 577, bc_z 104).
 TASK_SOURCES = ("yam_abc", "fineart", "fractal", "bc_z")
-ARM_MOVES = 0.1
+# When an arm counts as used in an episode (V2Frames.arm_use): seconds, centimetres and degrees of the hand, a share of the episode,
+# points of the gripper's 0 ... 100. One quick change of place is seen for up to ARM_WINDOW seconds, so ARM_SECONDS is above that.
+ARM_WINDOW, ARM_CM, ARM_DEG, ARM_SECONDS, ARM_SHARE = 1.0, 1.0, 4.0, 2.0, 0.03
+ARM_GRIP, ARM_GRIP_SECONDS = 25.0, 0.6
 T_REF_MIN_EPISODES = 5
 # A person drove these episodes of a paired domain (policy_type), so they give no value data; the stores that must say so.
 BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench",)
@@ -1611,16 +1613,34 @@ class V2Frames:
             still = (move < IDLE_POS * scale) & (rot < IDLE_ROT * scale) & (cmd < IDLE_POS * scale)
         return still & (grip < IDLE_GRIP)
 
+    def arm_use(self) -> np.ndarray:
+        """float [episodes, 2], in the order of ep_start, for a two-arm robot with hand poses (convert.ROTATIONS): how much the left and
+        the right arm do in the episode, 1 or more = the arm is used. An arm is used when its hand is somewhere else ARM_WINDOW seconds
+        later (by ARM_CM or ARM_DEG) for ARM_SECONDS of the episode in all (half of a shorter one), and for ARM_SHARE of it; or when its gripper is
+        more than ARM_GRIP (of 0 ... 100) away from where it mostly is for ARM_GRIP_SECONDS. So a twitch does not count in a short episode, and work
+        near the end of a long one does. Measured poses only, from the tables in memory."""
+        first = np.fromiter(self.ep_start.values(), np.int64)
+        n, rate = np.asarray(self.row_len)[first].astype(np.int64), np.array([self.fps[e] for e in self.ep_start])
+        at = np.repeat(np.arange(len(first)), n)      # the rows of an episode follow each other, in this order
+        here = np.arange(len(at))
+        later = np.minimum(here + np.maximum(1, np.round(ARM_WINDOW * rate)).astype(np.int64)[at], (first + n - 1)[at])
+        sec = lambda hit: np.bincount(at, hit, len(first)) / rate
+        out = np.zeros((len(first), 2))
+        for a, r in enumerate(ROTATIONS[self.info["embodiment"]]):
+            moved = np.zeros(len(here), bool)
+            for b in range(0, len(here), 1 << 18):
+                s0, s1 = (self.state[x[b: b + (1 << 18)], r - 3: r + 3].astype(np.float64) for x in (here, later))
+                turn = np.einsum("nij,nij->n", rpy_to_matrix(np.radians(s0[:, 3:])), rpy_to_matrix(np.radians(s1[:, 3:])))
+                moved[b: b + (1 << 18)] = (np.linalg.norm(s1[:, :3] - s0[:, :3], axis=1) > ARM_CM) | ((turn - 1) / 2 < np.cos(np.radians(ARM_DEG)))
+            g = self.state[:, r + 3].astype(np.float64)
+            mostly = g[np.lexsort((g, at))][first + n // 2]
+            away = np.abs(g - mostly[at]) > ARM_GRIP
+            out[:, a] = np.maximum(sec(moved) / np.maximum(np.minimum(ARM_SECONDS, n / rate / 2), ARM_SHARE * n / rate), sec(away) / ARM_GRIP_SECONDS)
+        return out
+
     def static_arm(self) -> dict[int, bool]:
-        """{episode: one of the two arms barely moves in it (or neither moves)}, for OPI_V2_AGIBOT_STATIC_WEIGHT: the arm and its
-        gripper move, by the rule of still_chunks, in fewer than ARM_MOVES of the rows. From the tables in memory."""
-        starts = np.fromiter(self.ep_start.values(), np.int64)
-        share = []
-        for a in (0, 1):                              # the same rule with the other arm held at 0
-            one, mine = copy.copy(self), np.arange(self.state.shape[1]) // 7 == a
-            one.state, one.action = np.where(mine, self.state, 0), np.where(mine, self.action, 0)
-            share.append(np.add.reduceat(~one.still_chunks(), starts, dtype=np.int64) / self.row_len[starts])
-        return dict(zip(self.ep_start, (np.minimum(*share) < ARM_MOVES).tolist()))
+        """{episode: one of the two arms (or both) is not used in it, by arm_use()}, for OPI_V2_AGIBOT_STATIC_WEIGHT."""
+        return dict(zip(self.ep_start, (self.arm_use().min(1) < 1 - 1e-9).tolist()))
 
     def still_hands(self, scale: float = 1.0) -> np.ndarray:
         """still_chunks for tracked hands: bool per row, no hand of the chunk that starts there leaves IDLE_HAND_CM
@@ -2263,9 +2283,9 @@ def spread(share) -> float:
 def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray | None, str]:
     """(one weight per sample of src, their mean 1, or None when every sample counts alike; the log line, "" with both options
     off): OPI_V2_AGIBOT_STATIC_WEIGHT and OPI_V2_TASK_TEMP (load_options.py). All rows of an episode have one weight, so its
-    TD pairs stay whole. passes: how often the source's average sample is drawn over the launch run. labelled: the episodes of
-    its reasoning view; none of them is drawn more often than the average, since the view repeats them already
-    (REASON_PASSES then holds as it did)."""
+    TD pairs stay whole. passes: how often the source's average sample is drawn over the launch run, its reasoning view's draws not
+    counted. labelled: the episodes of that view; none of them is drawn more often than the average, since the view repeats
+    them already (REASON_PASSES then holds as it did)."""
     f, o = src.f, src.f.opts
     temp = o.task_temp.get(name, o.task_temp.get("*", 1.0) if name in TASK_SOURCES else 1.0)
     static = o.agibot_static_weight if name == "agibot" else 1.0
@@ -2281,14 +2301,16 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
         raw *= np.bincount(tasks, n)[tasks] ** (temp - 1)
         cap = np.minimum(cap, o.task_max_ratio)
     if static < 1:
-        arm = f.static_arm()
-        still = np.array([arm[e] for e in eps.tolist()])
+        use = dict(zip(f.ep_start, f.arm_use().min(1).tolist()))
+        use = np.array([use[e] for e in eps.tolist()])
+        still = use < 1 - 1e-9
         raw *= np.where(still, static, 1.0)
     cap[np.isin(eps, np.asarray(sorted(labelled), eps.dtype))] = 1.0
     w = levelled(raw, cap, n)
     if np.ptp(w) < 1e-9:
         return None, f"{name}: every row alike" + (f", its average row is already at {passes:.1f} passes" if o.row_passes and passes >= o.row_passes else "")
-    line = f"{name}: a row counts {w.min():.2f} to {w.max():.2f} times the average, {passes * w.min():.1f} to {passes * w.max():.1f} passes"
+    line = (f"{name}: a row counts {w.min():.2f} to {w.max():.2f} times the average, {passes * w.min():.1f} to {passes * w.max():.1f} plain passes"
+            + (" (its reasoning view comes on top, for labelled rows, which count 1 at most)" if len(labelled) else ""))
     if tasks is not None:
         was, now = (np.bincount(tasks, x) / n.sum() for x in (n, n * w))
         top = lambda p: 100 * np.sort(p)[::-1][:10].sum()
@@ -2298,6 +2320,12 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
         both = ~still
         line += (f"; episodes that use both arms are {100 * both.mean():.1f}% of the episodes, {100 * n[both].sum() / n.sum():.1f}% -> "
                  f"{100 * (n * w)[both].sum() / n.sum():.1f}% of its draws")
+        # the rule must not follow the length: the same share in every third, unless the tasks differ
+        thirds = [x for x in np.array_split(np.argsort(n, kind="stable"), 3) if len(x)]
+        line += "; by length, " + ", ".join(f"{n[x].min()} to {n[x].max()} rows {100 * both[x].mean():.1f}%" for x in thirds)
+        near = np.argsort(np.abs(np.log(np.maximum(use, 1e-9))), kind="stable")
+        line += "".join(f"; nearest the line, {what}: episodes {' '.join(map(str, eps[near[pick[near]][:10]].tolist()))}"
+                        for what, pick in (("one arm", still), ("both", both)) if pick.any())
     return w[at].astype(np.float32), line
 
 
@@ -2309,6 +2337,9 @@ def weight_problem(opts) -> str:
         if n != "*" and (SOURCES[n].role != "bc" or SOURCES[n].domain.endswith("_paired")):
             return (f"OPI_V2_TASK_TEMP names {n}: only demonstrations are balanced by task (one outcome of a pair drawn more often than "
                     "the other would tell the value expert the outcome)")
+        if fails := [m for m, x in SOURCES.items() if x.role == "value" and x.family == n]:
+            return (f"OPI_V2_TASK_TEMP names {n}, whose failures are sources of their own ({', '.join(fails)}): with its successes alone "
+                    "drawn by task, the instruction would tell the value expert the outcome")
     return ""
 
 
@@ -2323,7 +2354,8 @@ class V2Mix:
     index past the pool names a row directly (len(self) + raw[k] + row, up to span): the TD partner and
     FrameSkip's kept row of a subsampled source are given that way, and are always the true ones.
     row_weights: {source: one weight per sample, their mean 1} (draw_weights): that source's slots go to its rows in
-    proportion, row j holding the slots first[k][j] ... first[k][j + 1] - 1; the pool grows until its lightest row has one."""
+    proportion, row j holding the slots first[k][j] ... first[k][j + 1] - 1; the pool grows until its lightest row has one.
+    build_mix keeps the options they come from in draw_options, so that a checkpoint names them."""
 
     def __init__(self, sources: dict, weights: dict[str, float], max_pool: int = MAX_POOL, row_weights: dict | None = None):
         self.names = [n for n in sources if weights.get(n, 0) > 0]
@@ -2342,6 +2374,8 @@ class V2Mix:
         self.n = np.maximum(1, np.round(p * N)).astype(np.int64)
         self.offsets = np.r_[0, np.cumsum(self.n)]
         self.share = dict(zip(self.names, (self.n / self.n.sum()).tolist()))
+        self.draw_options: dict[str, str] = {}         # build_mix: the loader options behind row_weights
+        self.row_passes = 0.0                          # and their limit on a row's passes; 0 = none
         self.first: dict[int, np.ndarray] = {}         # int64: locate() searches it, and another type is converted whole
         for n, w in self.row_weights.items():
             k = self.names.index(n)
@@ -2432,7 +2466,8 @@ class V2Mix:
         if scales:                                    # relative SO-100 targets: the same rows under another scale teach another action
             h.update(json.dumps(scales, sort_keys=True).encode())
         return dict(hash=h.hexdigest()[:16], rows=dict(zip(self.names, self.L.tolist())),
-                    share={n: round(v, 6) for n, v in self.share.items()})
+                    share={n: round(v, 6) for n, v in self.share.items()},
+                    **(dict(draw_options=dict(self.draw_options)) if self.draw_options else {}))      # to read, not in the hash
 
     def drift(self) -> tuple[list[str], list[str]]:
         """(table, problems): each source's real share of the draws (its slots in the pool, its reasoning view
@@ -2469,6 +2504,30 @@ class V2Mix:
         problems += [f"{n} has no reasoning labels, and {100 * REASON_MIX[n]:.1f}% of the reasoning draws are to come from it"
                      for n in self.no_labels]
         return lines, problems
+
+    def pass_report(self, steps: int, batch: int, cooldown: float, boost: float = 1.0, deg: float = 45.0) -> list[str]:
+        """Log lines for train.py, for the sources with draw weights: how often an average row and the most drawn one come round in a
+        run of this length, --turn-boost included. Above OPI_V2_ROW_PASSES a warning (the weights are made for REASON_RUN);
+        SystemExit when --turn-boost has a part in it, since it multiplies rows after the limit was applied."""
+        if not self.row_weights:
+            return []
+        cool = self.cooldown().share if cooldown > 0 else self.share
+        lines, over = [], []
+        for n, w in self.row_weights.items():
+            s, top = self.sources[n], float(w.max())
+            x = view_passes(self.share[n], cool.get(n, 0.0), len(s), steps, batch, cooldown)
+            if boost > 1:
+                big = w[large_turns(s.f, frame_rows_of(s, np.arange(len(s))), deg)]
+                if len(big):
+                    top = max(top, boost * float(big.max())) / (1 + (boost - 1) * big.sum(dtype=np.float64) / w.sum(dtype=np.float64))
+            high = self.row_passes > 0 and x * top > 1.05 * self.row_passes
+            lines.append(f"v2 draw weights over {steps:,} steps of {batch}: {n}: an average row {x:.1f} plain passes, the most drawn {x * top:.1f}"
+                         + (f" (limit {self.row_passes:g})" if self.row_passes else " (no limit)") + ("  <- WARNING above the limit" if high else ""))
+            over += [n] if high else []
+        if over and boost > 1:
+            raise SystemExit("\n".join(lines) + f"\nv2: --turn-boost {boost:g} takes rows of {', '.join(over)} above OPI_V2_ROW_PASSES={self.row_passes:g}. "
+                             "Lower --turn-boost or the draw weights, or set OPI_V2_ROW_PASSES higher (0: no limit) on purpose.")
+        return lines
 
     def reason_table(self, steps: int, batch: int, cooldown: float) -> list[str]:
         """Log lines for train.py: how often each labelled row is drawn in a run of this length (both phases), by its view
@@ -2641,7 +2700,11 @@ class V2Mix:
         """FrameSkip over the pool (v2.Pruned): (int [len(self)], pool slot -> the slot to draw instead,
         {source: info}). Each source keeps its slots, so the mix's shares are unchanged; a slot of a
         source with an importance_map moves to the first slot of the row that map gives (a subsampled
-        source: to that row itself, an index past the pool)."""
+        source: to that row itself, an index past the pool). mode "uniform" is refused with draw weights: it pairs a
+        source's rows with its kept rows by rank, across episodes, so an episode would lose its weight."""
+        if mode != "snap" and self.row_weights:
+            raise ValueError(f"--fi-draw {mode} would undo the draw weights of {', '.join(self.row_weights)} (OPI_V2_AGIBOT_STATIC_WEIGHT, "
+                             "OPI_V2_TASK_TEMP): use --fi-draw snap, or leave those options out")
         out = np.arange(len(self), dtype=np.int64 if self.span >= 2 ** 31 else np.int32)
         info = {}
         for k, (name, src) in enumerate(zip(self.names, self.sets)):
@@ -3296,19 +3359,25 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         print(f"v2 robot mix ({split}): WARNING {line}", flush=True)
     if why := weight_problem(opts):
         raise ValueError(why)
-    draws, on = {}, split == "train" and (opts.task_temp or opts.agibot_static_weight < 1)
+
+    def ready(draws=None):
+        m = V2Mix(sources, w, row_weights=draws)
+        m.table, m.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
+        m.reason_keep, m.label_files = keep, label_files
+        return m
+    mix, draws, on = ready(), {}, split == "train" and (opts.task_temp or opts.agibot_static_weight < 1)
+    cool = mix.cooldown().share if on else {}
     for n in sources if on else ():                   # validation: every row alike, so runs with and without compare
         v = n + REASON_SUFFIX
         if n.endswith(REASON_SUFFIX) or not isinstance(sources[n], V2Source) or w.get(n, 0) <= 0:
             continue
-        cool, tot = cooldown_weights(w), sum(w.values())
         seen = np.unique(sources[n].f.ep[sources[v].frame_rows]).tolist() if w.get(v, 0) > 0 else ()
-        draws[n], line = draw_weights(n, sources[n], view_passes((w[n] + w.get(v, 0)) / tot, cool[n] + cool.get(v, 0), len(sources[n]), **REASON_RUN), seen)
+        draws[n], line = draw_weights(n, sources[n], view_passes(mix.share[n], cool.get(n, 0.0), len(sources[n]), **REASON_RUN), seen)
         if line:
             print(f"v2 draw weights ({split}): {line}", flush=True)
-    mix = V2Mix(sources, w, row_weights=draws)
-    mix.table, mix.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
-    mix.reason_keep, mix.label_files = keep, label_files
+    if on:
+        mix = ready(draws)
+        mix.draw_options, mix.row_passes = opts.draw_options(), opts.row_passes
     if use_reason:                                    # a source that is not here at all is reported as missing instead
         mix.no_labels = [n for n in REASON_MIX if n in sources and n + REASON_SUFFIX not in sources]
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]

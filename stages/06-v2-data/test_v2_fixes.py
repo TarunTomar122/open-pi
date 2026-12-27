@@ -1288,6 +1288,8 @@ def test_fractal_fast_valid():
     src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
     call = next(x.value for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "LOADER")
     env = {k.arg: k.value.value for k in call.keywords}
+    draws = next(ast.literal_eval(x.value) for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "DRAWS")
+    env = {k: v for k, v in env.items() if k not in draws}         # the launch may choose draw weights there
     assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1"), env
     view = next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view")
     calls = [ast.unparse(x) for x in view.body]
@@ -2587,7 +2589,7 @@ def test_draw_weights_off():
         assert "no weight on any of" in str(e)
     else:
         raise AssertionError("no error")
-    for bad, why in (("soar=0.5", "only demonstrations"), ("armnetbench=0.5", "only demonstrations"), ("bridge=0.5", "no packed source"), ("yam_abd=0.5", "no packed source")):
+    for bad, why in (("soar=0.5", "only demonstrations"), ("armnetbench=0.5", "only demonstrations"), ("yam_abc=0.5,droid=0.5", "names droid, whose failures are sources of their own (droid_fail"), ("bridge=0.5", "no packed source"), ("yam_abd=0.5", "no packed source")):
         try:
             weight_mix(root, OPI_V2_TASK_TEMP=bad)
         except ValueError as e:
@@ -2628,9 +2630,72 @@ def test_agibot_static_arm():
                     n += 1
         assert n > 500
     v, _ = weight_mix(root, "val", OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")
-    assert not v.row_weights and v.contents() == weight_mix(root, "val")[0].contents()
+    assert not v.row_weights and v.contents() == weight_mix(root, "val")[0].contents() and v.pass_report(750_000, 256, 0.12) == []
     small, said = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25")       # a few hundred rows: far above 10 passes as it is
-    assert not small.row_weights and small.contents() == a.contents() and "agibot: every row alike" in said
+    assert not small.row_weights and small.contents()["hash"] == a.contents()["hash"] and "agibot: every row alike" in said
+    assert "draw_options" not in a.contents()
+
+
+def test_arm_use_by_length():
+    """Whether an arm counts as used does not follow the episode's length: a twitch does not make a short episode a two-arm one,
+    a few seconds of work near the end of a long one do, and the same motion for the same share of the time gives the same
+    answer at every length. The left arm always works here; what the right one does, for either arm."""
+    import v2_frames as F
+
+    def hold(n):
+        return np.tile([30.0, 10, 40, 20, 5, -10, 50], (n, 1))
+
+    def twitch(n, cm=0.6, rows=1, deg=0.0):            # away and back again
+        s = hold(n)
+        s[n // 2: n // 2 + rows, 0] += cm
+        s[n // 2: n // 2 + rows, 4] += deg
+        return s
+
+    def work(n, seconds, start, cm=2.0, grip=True):    # cm a row (0.2 s), there and back, then the gripper closes
+        s, k = hold(n), int(5 * seconds)
+        s[start: start + k, 0] += cm * np.minimum(np.arange(k), np.arange(k)[::-1])
+        if grip:
+            s[start + k:, 6] = 5
+        return s
+
+    def grip(n, rows, by):
+        s = hold(n)
+        s[n // 2: n // 2 + rows, 6] += by
+        return s
+
+    def shake(n, cm):                                  # a sensor that wavers, all the time
+        s = hold(n)
+        s[:, :3] += np.random.default_rng(n).uniform(-cm, cm, (n, 3))
+        return s
+
+    def pole(n):                                       # pitch near 90 degrees: roll and yaw run together, the hand itself is at rest
+        s = hold(n)
+        s[:, 4], s[:, 3], s[:, 5] = 90, 3.0 * np.arange(n), 3.0 * np.arange(n)
+        return s
+    cases = [(f"twitch, {n} rows", twitch(n), False) for n in (10, 20, 40, 75, 100, 300, 500)]
+    cases += [(f"3 cm and 10 degrees for half a second, {n} rows", twitch(n, 3, 3, 10), False) for n in (15, 40, 75, 500)]
+    cases += [("4 s of 60, late", work(300, 4, 270), True), ("8 s of 100, late", work(500, 8, 450), True), ("4 s of 60, no gripper", work(300, 4, 270, grip=False), True),
+              ("8 s of 100, no gripper", work(500, 8, 450, grip=False), True), ("3 s of 8", work(40, 3, 10), True), ("3 s of 15", work(75, 3, 50, grip=False), True)]
+    cases += [("the gripper closes for 1 s", grip(75, 5, -40), True), ("a gripper reading jumps", grip(75, 1, -40), False), ("the gripper gives a little", grip(75, 30, -8), False)]
+    cases += [(f"wavers by 3 mm, {n} rows", shake(n, 0.3), False) for n in (40, 500)] + [(f"at rest, pitch 90, {n} rows", pole(n), False) for n in (40, 300)]
+    cases += [(f"turns on the spot, {n} rows", twitch(n, 0, n // 3, 30) + np.outer(np.arange(n), [0, 0, 0, 2, 0, 0, 0]), True) for n in (40, 300)]
+    cases += [(f"works all along, {n} rows", work(n, n / 5, 0, grip=False), True) for n in (4, 6, 10, 20)]
+    for share, want in ((0.01, False), (0.12, True), (0.5, True)):       # the same share of the time at every length from 20 s on
+        cases += [(f"{share:.0%} of {n} rows", work(n, share * n / 5, n // 4, grip=False), want) for n in (100, 200, 400, 1600)]
+    eps, want = [], []
+    for k, (_, right, on) in enumerate(cases):
+        left = work(len(right), len(right) / 5, 0, grip=False)
+        s = np.c_[left, right] if k % 2 else np.c_[right, left]
+        eps.append(episode(len(s), s, np.r_[s[1:], s[-1:]], robot=SOURCES["agibot"].embodiment, fps=float(SOURCES["agibot"].fps), step=SOURCES["agibot"].step))
+        want.append(on)
+    root = Path(tempfile.mkdtemp(prefix="opi-arms-"))
+    make_store(root, "agibot", eps)
+    with clean_env(OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="off"):
+        f = F.V2Frames("agibot", "train", root=root)
+    got, use = f.static_arm(), f.arm_use()
+    wrong = [(cases[e][0], use[e].round(2).tolist()) for e in f.ep_start if got[e] == want[e]]
+    assert len(got) == len(cases) and not wrong, wrong
+    assert all(use[e][k] >= 1 for e in f.ep_start for k in [1 - e % 2] if len(cases[e][1]) > 12), use       # the arm that works
 
 
 def test_task_balance():
@@ -2664,6 +2729,14 @@ def test_task_balance():
     passes = F.view_passes(0.6, 0.6, len(s), **F.REASON_RUN)
     near, _ = weight_mix(root, OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES=str(1.5 * passes))
     assert abs(near.row_weights["yam_abc"].max() - 1.5) < 1e-3
+    # train.py's lines: the passes of its own run, and a warning when that is longer than the one the limit was made for
+    assert near.row_passes == 1.5 * passes and even.row_passes == 0
+    numbers = lambda x: np.array([float(x.split(s)[1].split()[0]) for s in ("an average row ", "the most drawn ")])
+    line, = near.pass_report(**F.REASON_RUN)
+    assert np.allclose(numbers(line), [passes, 1.5 * passes], rtol=2e-3) and "WARNING" not in line, line
+    line, = near.pass_report(1_500_000, 256, 0.12)
+    assert np.allclose(numbers(line), [2 * passes, 3 * passes], rtol=2e-3) and "WARNING above the limit" in line, line
+    assert "WARNING" not in even.pass_report(1_500_000, 256, 0.12)[0] and m.pass_report(4, 8, 0.0)
     # a wrong instruction's text is as likely as a true draw's (wrong_text.py): here for a row of the rarest task
     k = even.names.index("yam_abc")
     i, true = int(even.offsets[k]) + int(even.first[k][-2]), share(even)[:3]
@@ -2676,10 +2749,17 @@ def test_task_balance():
     row = dict(episode_index=38, frame=0, is_task=True, memory_in=None, effort="low", think="x", subtask="x", memory_out="m", motion="stay",
                latest_subtask="x", instruction=tasks[3])
     pq.write_table(pa.Table.from_pylist([row]), lab / "reasoning.parquet")
-    r, _ = weight_mix(root, args=types.SimpleNamespace(reasoning=1), OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES="0", OPI_V2_REASON_PASSES="0",
+    r, said_r = weight_mix(root, args=types.SimpleNamespace(reasoning=1), OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES="0", OPI_V2_REASON_PASSES="0",
                       OPI_V2_REASON_DIR=str(root / "labels"))
     w = r.row_weights["yam_abc"]
     assert "yam_abc+reason" in r.names and "yam_abc+reason" not in r.row_weights and w[-1] <= 1 and w[-30] > 2.9, w[-30:]
+    # the passes it prints are those of the plain rows: the view's draws are not among them (reason_table has them)
+    s, cool = r.sources["yam_abc"], r.cooldown()
+    plain = F.view_passes(r.share["yam_abc"], cool.share["yam_abc"], len(s), **F.REASON_RUN)
+    both = F.view_passes(r.share["yam_abc"] + r.share["yam_abc+reason"], cool.share["yam_abc"] + cool.share["yam_abc+reason"], len(s), **F.REASON_RUN)
+    most = float(said_r.split(" plain passes (its reasoning view comes on top")[0].split()[-1])
+    assert abs(most / (plain * w.max()) - 1) < 2e-3 and both > 1.1 * plain, (said_r, plain, both)
+    assert np.allclose(numbers(r.pass_report(**F.REASON_RUN)[0]), [plain, plain * w.max()], rtol=2e-3)
     one = r.names.index("yam_abc+reason")
     assert r.locate(int(r.offsets[one])) == (one, 0) and r.sets[one].partner(0) == 4
 
@@ -2716,6 +2796,24 @@ def test_draw_weights_math():
         for i in range(len(mix)):
             k, r = mix.locate(i)
             assert mix.locate(int(snap[i])) == (k, min(r // 5 * 5 + 5, len(mix.sets[k]) - 1))
+    # --fi-draw uniform goes by rank over the whole source (the real map): refused with weights, as before without
+    import frame_importance as FI
+    plain, _ = weight_mix(root)
+    for mix in (m, small, m.cooldown(), plain):
+        for s in mix.sets:                             # AgiBot's episodes keep unequal shares of their rows
+            s.importance_map = lambda ratio, mode, s=s: (getattr(FI, dict(uniform="uniform_map", snap="snap_forward")[mode])(
+                *([] if mode == "uniform" else [s.f.ep]), s.f.frame % (2 + s.f.ep % 5) == 0), dict(pruned=True))
+        try:
+            mix.frame_importance(0.2, "uniform")
+        except ValueError as e:
+            assert mix is not plain and "--fi-draw uniform would undo the draw weights of" in str(e) and "agibot" in str(e)
+        else:
+            assert mix is plain
+    k, both = m.names.index("agibot"), lambda x: np.array([AGIBOT_ARMS[x.f.ep[r]] == (True, True) for r in range(len(x))])
+    snap, _ = m.frame_importance(0.2, "snap")
+    a, b = int(m.offsets[k]), int(m.offsets[k + 1])
+    was, now = (np.mean([both(m.sets[k])[m.locate(int(i))[1]] for i in at]) for at in (range(a, b), snap[a:b]))
+    assert abs(was - now) < 1e-9 and was > 0.4, (was, now)
     # --turn-boost picks among the turning rows by their weight
     k = m.names.index("agibot")
     turn = F.TurnDraws(m, 3.0, 45.0, 0)
@@ -2732,6 +2830,28 @@ def test_draw_weights_math():
     got = np.array([m.locate(turn(i, d))[1] for d in range(20_000) if turn(i, d) != i])
     seen = np.bincount(got, minlength=len(w)) / len(got)
     assert (seen[np.arange(len(w)) % 6 != 0] == 0).all() and np.abs(seen[::6] - w[::6] / w[::6].sum()).max() < 0.01
+    # and multiplies them after OPI_V2_ROW_PASSES was applied: train.py's line counts it, and stops above the limit
+    m.row_passes, was, F.large_turns = 0.0, F.large_turns, lambda f, rows, deg=45.0, block=0: np.asarray(rows) % 6 == 0
+    try:
+        said = {n: x for n, x in zip(m.row_weights, m.pass_report(1000, 256, 0.12, 3.0))}
+        x = F.view_passes(m.share["agibot"], m.cooldown().share["agibot"], len(w), 1000, 256, 0.12)
+        hit = np.bincount([m.locate(turn(int(m.offsets[k]) + j, d))[1] for d in range(400) for j in range(0, int(m.n[k]), 3)], minlength=len(w))
+        top = 3 * w[::6].max() / (1 + 2 * s)
+        assert f"an average row {x:.1f} plain passes, the most drawn {x * top:.1f} (no limit)" in said["agibot"], (said, x, top)
+        peak = hit[::6][w[::6] > 0.99 * w[::6].max()].mean() / hit.mean()          # the draws themselves
+        assert abs(peak / top - 1) < 0.05, (peak, top)
+        m.row_passes = 1.2 * x * float(w.max())        # fine without the boost, too low with it
+        only = F.V2Mix(m.sources, m.table, row_weights={"agibot": w})
+        only.row_passes = m.row_passes
+        assert "WARNING" not in only.pass_report(1000, 256, 0.12)[0]
+        try:
+            only.pass_report(1000, 256, 0.12, 3.0)
+        except SystemExit as e:
+            assert "--turn-boost 3 takes rows of agibot above OPI_V2_ROW_PASSES" in str(e)
+        else:
+            raise AssertionError("not refused")
+    finally:
+        F.large_turns = was
 
 
 def test_draw_weights_cache():
@@ -2747,6 +2867,7 @@ def test_draw_weights_cache():
                          task2=dict(OPI_V2_TASK_TEMP="0.5"), ratio=dict(OPI_V2_TASK_TEMP="0.7", OPI_V2_TASK_MAX_RATIO="1.2")).items():
         m, _ = weight_mix(root, OPI_V2_ROW_PASSES="0", **env)
         hashes[key] = m.contents()["hash"]
+        assert m.contents().get("draw_options") == (None if key == "off" else dict(OPI_V2_AGIBOT_STATIC_WEIGHT="1", OPI_V2_TASK_TEMP="1", OPI_V2_TASK_MAX_RATIO="3", OPI_V2_ROW_PASSES="0") | env)
         with clean_env(**env):
             names[key] = MC.fingerprint("train", a, root)
     assert len(set(hashes.values())) == len(set(names.values())) == 6, (hashes, names)
@@ -2755,9 +2876,33 @@ def test_draw_weights_cache():
     p = root / "one.mix"
     MC.save(p, m, {})
     got, _ = MC.load(p, {})
-    assert got.contents() == m.contents() and [got.locate(i) for i in range(0, got.span, 5)] == [m.locate(i) for i in range(0, m.span, 5)]
+    assert got.contents() == m.contents() and got.row_passes == m.row_passes and [got.locate(i) for i in range(0, got.span, 5)] == [m.locate(i) for i in range(0, m.span, 5)]
     assert [got.partner(i) for i in range(0, got.span, 5)] == [m.partner(i) for i in range(0, m.span, 5)]
 
+def test_draw_weights_modal():
+    """modal/v2_gates.py: a draw option set in the shell, or in the container by something else, that LOADER does not pass on stops the
+    command; view() asks before it clears the OPI_V2_ variables. The names are those load_options reads."""
+    import ast
+    src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
+    ns = {}
+    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "DRAWS") or isinstance(x, ast.FunctionDef) and x.name == "refuse_lost"]
+    exec(compile(ast.Module(keep, []), "v2_gates", "exec"), ns)
+    assert set(ns["DRAWS"]) == set(LoadOptions().draw_options()) and len(keep) == 3
+    calls = [ast.unparse(x) for x in src.body]
+    assert "refuse_lost(os.environ)" in calls
+    view = [ast.unparse(x) for x in next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view").body]
+    assert view.index("refuse_lost(os.environ)") < next(i for i, x in enumerate(view) if "startswith('OPI_V2_')" in x)
+    ns["refuse_lost"](dict(ns["LOADER"], PATH="x", OPI_V2_MIX_CACHE="y", OPI_V2_TASK_TEMP=""))
+    for k in ns["DRAWS"]:
+        for loader in ({}, {k: "0.5"}):
+            ns["LOADER"] = loader
+            try:
+                ns["refuse_lost"]({k: "0.7"})
+            except SystemExit as e:
+                assert f"{k}=0.7: a Modal job would not get this" in str(e)
+            else:
+                raise AssertionError((k, loader))
+        ns["refuse_lost"]({k: "0.5"})                  # LOADER has the same
 
 
 def main():

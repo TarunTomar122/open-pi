@@ -43,6 +43,21 @@ BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the p
 # The arm's movements are scaled around 0, so "do not move" is 0 on every source (V2.md, section 2), SO-100 too: its targets are
 # relative, over one scale in degrees (load_options.SO100_SCALE).
 LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1")
+# The loader options that weight a run's draws (stages/06-v2-data/README.md, "Draw weights"). A container never sees the shell's
+# variables and view() clears its own: a job runs with LOADER and nothing else. Set in the shell alone, one of these would
+# be lost without a word, so every command that reads this file then stops (v2_train.py's too).
+DRAWS = ("OPI_V2_AGIBOT_STATIC_WEIGHT", "OPI_V2_TASK_TEMP", "OPI_V2_TASK_MAX_RATIO", "OPI_V2_ROW_PASSES")
+
+
+def refuse_lost(env) -> None:
+    """SystemExit when env sets one of DRAWS to something that LOADER does not pass on."""
+    lost = [f"{k}={env[k]}" for k in DRAWS if env.get(k) and env[k] != LOADER.get(k)]
+    if lost:
+        raise SystemExit(f"{', '.join(lost)}: a Modal job would not get this. Write it into LOADER in stages/02-base-vla/modal/v2_gates.py (then make the "
+                         "mix cache again, and deploy again what is deployed), or unset it")
+
+
+refuse_lost(os.environ)
 VENV = "/opt/venv/train/bin/python"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
 
@@ -131,6 +146,7 @@ def view() -> dict:
     for base in (GATES, BASE):                    # ours first
         for d in (Path(base) / "derived").iterdir():
             link(d, root / "derived" / d.name)
+    refuse_lost(os.environ)                       # a secret or an image may set one here too
     e = {k: v for k, v in os.environ.items() if not k.startswith("OPI_V2_")}
     e.update(LOADER)                              # after the strip: what the launch sets, for every job of this app
     e.update(OPI_DATA=ROOT, HF_HOME=f"{DATA}/hf-home", HF_XET_CACHE="/opi/xet-cache", OPI_SET_CURRENT="0",

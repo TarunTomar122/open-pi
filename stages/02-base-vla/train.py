@@ -1750,6 +1750,9 @@ def settle_mix(a, src, was_args=None):
     elif was["hash"] != a.mix_used["hash"]:
         rows, now = was["rows"], a.mix_used["rows"]
         diff = [f"{n} {rows.get(n, 0):,} rows, now {now.get(n, 0):,}" for n in dict.fromkeys([*rows, *now]) if rows.get(n) != now.get(n)]
+        say = lambda m: " ".join(f"{k}={v}" for k, v in (m.get("draw_options") or {}).items()) or "none"
+        if say(was) != say(a.mix_used):
+            diff.append(f"draw weights {say(was)}, now {say(a.mix_used)}")
         refuse_change(a, "another robot mix (" + ("; ".join(diff) or "the same row counts, other rows or shares") + ")")
     # what a row becomes when it is drawn (state dropout, the video targets' times, paraphrases): the rows above do not show it
     now, was = getattr(src, "load_record", None) or {}, was_args.get("load_record")
@@ -2253,6 +2256,8 @@ def train(a, dist):
                 from v2_frames import check_stitched
                 print(check_stitched({"train": src, "val": vsrc}, a.allow_stitched_wrists), flush=True)
             print("\n".join(src.reason_table(a.steps, a.batch, a.cooldown_frac)), flush=True)
+            for line in src.pass_report(a.steps, a.batch, a.cooldown_frac, a.turn_boost, a.turn_deg):
+                print(line, flush=True)
         settle_labels(a, src, was_args)
         settle_so100(a, src, was_args)
         settle_mix(a, src, was_args)
