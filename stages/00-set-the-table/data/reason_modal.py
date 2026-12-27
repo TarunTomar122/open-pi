@@ -290,11 +290,11 @@ def publish_remote(sources: str, hub: bool, sets: str = "v2", allow_many: bool =
 
     out = []
     if "v2" in sets.split(","):
-        sync("reasoning-v2-runs", ROOT)
+        sync("reasoning-v2-runs", ROOT, "--rehash")            # a container has no record of the last upload: a changed file of the same size would stay old, and `retire` trusts this set
         run("reason_more.py", "export", "--root", ROOT, "--sources", sources)
         vol.commit()
         clean = f"{ROOT}/derived/reason-v2-clean"
-        sync("reasoning-v2", clean, "--rehash")            # a container has no record of the last upload: a changed file of the same size would stay old
+        sync("reasoning-v2", clean, "--rehash")
         skipped = tuple(json.loads(Path(f"{clean}-skipped.json").read_text()))
         out.append(retire(clean, "reasoning-v2", "reasoning-v2-runs", "derived/", only=tuple(sources.split(","))) + (f"; left as they are in the public set: {', '.join(skipped)}" if skipped else ""))
     if "bridge" in sets.split(","):

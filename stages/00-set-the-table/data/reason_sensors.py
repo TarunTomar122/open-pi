@@ -446,9 +446,13 @@ def called_shut(rs: list[dict], let: int | None) -> dict[int, str]:
     task = " ".join([rs[0]["instruction"] or "", *(rs[0].get("plan") or [])])
     if re.search(r"\b(?:open|pull|slide)(?:s|ing)?\b", task, re.I):
         return {}
-    into = {m[0].lower() for r in rs if r["frame"] >= let for n, x in _states(r["memory_out"]).items() if not _DRAWER.search(n) and re.match(r"\W*(?:(?:now|rests?|sits?|lies|placed|is)\s+)*(?:in|inside|into)\b", x, re.I) and (m := _DRAWER.search(x))}
+    lines = [(n, x) for r in rs if r["frame"] >= let for n, x in _states(r["memory_out"]).items() if not _DRAWER.search(n)]
+    names = {n for r in rs for n in _states(r["memory_out"]) if _DRAWER.search(n)}
+    # "in the top drawer" is of "top drawer", or of the only one there is; not "in the box next to the drawer"
+    called = lambda n: re.escape(n.split(" of ")[0]) + (rf"|(?:\w+\s+)?{_DRAWER.search(n)[0]}" if len(names) == 1 else "")
+    into = {n for n in names if any(re.match(rf"\W*(?:(?:now|rest(?:s|ing)?|sit(?:s|ting)?|lies|lying|placed|is|still)\s+)*(?:in|inside|into)\s+(?:the\s+|a\s+)?(?:{called(n)})\b", x, re.I) for _, x in lines)}
     ends = re.search(r"\b(?:close|shut|push)(?:s|ing)?\b", task, re.I)
-    return {r["frame"]: f"{n}: {x}" for r in rs if r["frame"] < let or not ends for n, x in _states(r["memory_out"]).items() if (m := _DRAWER.search(n)) and m[0].lower() in into and _SHUT_NOW.match(x)}
+    return {r["frame"]: f"{n}: {x}" for r in rs if r["frame"] < let or not ends for n, x in _states(r["memory_out"]).items() if n in into and _SHUT_NOW.match(x)}
 
 
 _HELD_NOW = re.compile(r"\b(?:held|holds?|gripped|grasped|carried|carrying|gripper|fingers|jaws)\b", re.I)

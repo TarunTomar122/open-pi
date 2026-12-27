@@ -536,4 +536,4 @@ def test_a_hub_publish_of_one_source_leaves_the_others(droid, monkeypatch):
     others = lambda files: {f: x for f, x in files.items() if "/droid/" not in f}
     assert others(public) == others(before) and len(others(before)) == 9 and hub[S["reasoning-public"].repo] == {"data/0.parquet": b"bridge"}
     assert public[at.format("droid")] != b"old droid" and "derived/reason-v2/droid/label-off/raw.jsonl" not in public                    # its own table is new, its own raw file gone
-    assert [(n, h) for n, h, _ in sent] == [("reasoning-v2-runs", False), ("reasoning-v2", True)] and all("/droid/" in f for f in sent[1][2])
+    assert [(n, h) for n, h, _ in sent] == [("reasoning-v2-runs", True), ("reasoning-v2", True)] and all("/droid/" in f for f in sent[1][2])

@@ -131,6 +131,10 @@ def test_a_shut_drawer_that_takes_a_cap(tmp_path, monkeypatch):
     go = lambda drawer="closed", end="in the top drawer", **k: [f for f, _ in after(tmp_path, monkeypatch, {f: {**cap("on the table" if f < 24 else "held above the drawer" if f < 40 else end, drawer), **task, **k} for f in (0, 8, 32, 48, 56)}, R.SHUT_IN)]
     assert go() == [0, 8, 32, 48, 56] and go(drawer="still closed") == [0, 8, 32, 48, 56]
     assert go(drawer="open") == []
+    assert go(end="resting in the drawer") == go(end="inside the top drawer of the teabox") == [0, 8, 32, 48, 56]
+    assert go(end="in the box next to the top drawer") == go(end="in the cup on the drawer") == []
+    two = {f: dict(memory_out=mem("X.", "coffee cap: " + ("held above the drawer" if f < 40 else "in the top drawer"), "top drawer: open", "bottom drawer: closed"), **task) for f in (32, 48)}
+    assert after(tmp_path, monkeypatch, two, R.SHUT_IN) == []                                                  # the other drawer
     assert go(end="on the table near the drawer") == []                                                       # v1-6528: nothing went in
     assert go(plan=["put the cap in the drawer", "close the drawer"]) == [0, 8, 32]                           # v1-6520: it may be shut at the end
     assert go(plan=["open the drawer", "put the cap in the drawer"]) == [] == go(instruction="pull the drawer open and put the cap in")          # shut before that
