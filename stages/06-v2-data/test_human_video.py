@@ -138,7 +138,7 @@ def test_exempt():
             got = F.chunks("train", n=50, root=root, data_root=str(root))
         assert got and "human_hand" not in got, list(got)
         for argv in ([str(HERE / "filter_v2.py"), "--data", tmp, "--out", str(root / "o")],
-                     [str(HERE / "frame_importance.py"), "--root", tmp, "--sources", "all"]):
+                     [str(HERE / "frame_importance.py"), "--root", tmp, "--data-root", tmp, "--sources", "all"]):
             p = subprocess.run([sys.executable, *argv], capture_output=True, text=True)
             assert "epic_kitchens" not in p.stdout and "human1m" not in p.stdout, p.stdout
             assert p.returncode == 0, p.stderr[-1500:]
