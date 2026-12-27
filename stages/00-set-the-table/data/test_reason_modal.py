@@ -57,9 +57,9 @@ def test_long_runs_are_detached(app):
     scope, *_ = app
     calls = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: calls.append("spawn") or SimpleNamespace(object_id="x"), remote=lambda *a: calls.append("remote") or ("{}", b""))
-    for name in ("off", "sensors14", "d27-pilot"):
+    for name in ("off", "sensors15", "d27-pilot"):
         scope["label"](run=name)
-    scope["label"](run="sensors14", max_chains=5)
+    scope["label"](run="sensors15", max_chains=5)
     assert calls == ["spawn", "spawn", "remote", "remote"]
 
 
@@ -69,13 +69,13 @@ def test_sources_of_the_new_run(app):
     got = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: got.append(a[0]) or SimpleNamespace(object_id="x"), remote=lambda *a: got.append(a[0]) or ("{}", b""))
     assert scope["NEW_ONLY"].split(",") == [s for s in E.NEW_ONLY if s not in E.NO_REASONING] == ["fractal"]
-    for k in (dict(run="sensors14"), dict(run="sensors14", sources="fractal"), dict(run="off"), dict(run="d27", sources="yam_abc")):
+    for k in (dict(run="sensors15"), dict(run="sensors15", sources="fractal"), dict(run="off"), dict(run="d27", sources="yam_abc")):
         scope["label"](**k)
     assert got == ["fractal", "fractal", "droid,so100_v1", "yam_abc"]
     for k in ({}, dict(max_chains=3)):
         for other in ("so100_v1", "droid"):
             with pytest.raises(SystemExit, match=f"not for {other}"):
-                scope["label"](run="sensors14", sources=f"fractal,{other}", **k)
+                scope["label"](run="sensors15", sources=f"fractal,{other}", **k)
     assert len(got) == 4
 
 

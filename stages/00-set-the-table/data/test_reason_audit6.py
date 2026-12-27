@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import reason_ask as Q
+import reason_cloth as C
 import reason_ends as E
 import reason_modal as RM
 import reason_more as M
@@ -244,10 +245,11 @@ def labels(tmp_path):
 def test_a_list_by_older_rules(labels):
     p, cols, root = labels
     write = lambda **x: p.with_name(E.DROPPED).write_text(json.dumps(x))
-    ok = {"7": {"8": dict(kind="x", says="T1.")}}
+    ok = {"labels": E.file_hash(p), "7": {"8": dict(kind="x", says="T1.")}}
     write(rules=E.DROP_RULES, **ok)
     assert [r["frame"] for r in E.load_clean(p, cols, drops=True)] == [0, 16, 24]
-    for bad, why in ((ok, "older code"), (dict(ok, rules="drops-1"), "drops-1"), ({"7": {"8": dict(kind="x", says="Another text.")}, "rules": E.DROP_RULES}, "1 steps .* other texts now")):
+    for bad, why in ((ok, "older code"), (dict(ok, rules="drops-1"), "drops-1"), ({**ok, "7": {"8": dict(kind="x", says="Another text.")}, "rules": E.DROP_RULES}, "1 steps .* other texts now"),
+                     (dict(ok, rules=E.DROP_RULES, labels="0" * 16), "other labels"), ({"7": ok["7"], "rules": E.DROP_RULES}, "other labels")):
         write(**bad)
         with pytest.raises(ValueError, match=f"{why}.*--drops.*mix cache"):
             E.load_clean(p, cols, drops=True)
@@ -256,10 +258,13 @@ def test_a_list_by_older_rules(labels):
         assert len(E.load_clean(p, cols)) == 4                                                      # run v1 reads no list
 
 
-def shape(path, leave=()) -> str:
-    """A hash of a module's code, without its comments, docstrings and layout."""
+def shape(path, leave=(), only=None) -> str:
+    """A hash of a module's code (or of the functions and constants `only`), without its comments, docstrings and layout."""
     out, tree = [], ast.parse(Path(path).read_text())
     tree.body = [n for n in tree.body if not (isinstance(n, ast.FunctionDef) and n.name in leave or isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in leave)]
+    if only:
+        tree.body = [n for n in tree.body if getattr(n, "name", None) in only or isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in only]
+        assert len(tree.body) == len(only), only
     for n in ast.walk(tree):
         if isinstance(getattr(n, "body", None), list) and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant):
             n.body = n.body[1:]
@@ -268,10 +273,14 @@ def shape(path, leave=()) -> str:
     return hashlib.sha256("\n".join(out).encode()).hexdigest()[:12]
 
 
+# what reason_sensors.check() uses of reason_v2
+READS = ("held_claims", "arm_claims", "odd_words", "scaled", "aperture_text", "_HOLDS", "_NOT_HELD", "_SHUT", "_ODD")
+
+
 def test_drop_rules_are_counted():
     """The code that makes the lists and the texts has changed since DROP_RULES was last looked at. Can another step be listed, or a text come out differently? Then one more in DROP_RULES;
     in any case the new hashes here."""
-    assert (E.DROP_RULES, shape(R.__file__, ("main",)), shape(E.__file__, ("main", "DROP_RULES", "SWITCHES", "NO_REASONING"))) == ("drops-2", "6a32a3544a6f", "3100318d0d34")
+    assert (E.DROP_RULES, shape(R.__file__, ("main",)), shape(E.__file__, ("main", "DROP_RULES", "SWITCHES", "NO_REASONING")), shape(C.__file__), shape(V.__file__, only=READS)) == ("drops-3", "a7e320d4e5ab", "368e01daa5c1", "474a67ada9e6", "c028ec26219a")
 
 
 # ---------- Names of runs ----------

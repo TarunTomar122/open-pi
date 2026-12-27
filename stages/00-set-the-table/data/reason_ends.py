@@ -556,7 +556,7 @@ _AT = r"(?=(?:on|in|at|to|near|nearby|above|below|under|beside|behind|inside|ahe
 _WHILE = r"(?:(?:now|still|also|currently|completely|mostly|already)\s+)*"
 _IS = r"(?:is|are|stands?|sits?|remains?|stays?|lies|lie)"
 # What may follow "The bowl is" once "empty and" is gone: a place, or an adjective ("aligned with it", "ready for the cup", "visible")
-_LIKE_IT = rf"(?:{_AT}|(?=(?:(?:not|fully|well|directly|correctly|just|far|close|now|still|also)\s+)*(?:\w+(?:ed|ing|ible|able)|on|in|at|to|near|above|around|about|within|ready|clear|clean|dry|free|flat|stable|steady|away|apart|far|close|shut|wide|round|white|black|red|green|blue|yellow|orange|brown|grey|gray|pink|purple|silver)\b))"
+_LIKE_IT = rf"(?:{_AT}|(?=(?:(?:not|fully|well|directly|correctly|just|far|close|now|still|also)\s+)*(?:\w+(?:ed|ible|able)\b|(?!(?:no|any|some|every)thing\b)\w+ing(?=\s+(?:on|in|at|to|near|above|around|under|beside|next|there|here|with|from)\b|\s*(?:[.;,]|$))|on|in|at|to|near|above|around|about|within|ready|clear|clean|dry|free|flat|stable|steady|away|apart|far|close|shut|wide|round|white|black|red|green|blue|yellow|orange|brown|grey|gray|pink|purple|silver)\b))"
 # or a verb of the same subject: "is empty and sits on the table" -> "sits on the table"
 _ITS_VERB = r"(?=(?:now\s+|still\s+|also\s+)?(?:is|are|has|have|had|was|were|can|could|will|must|should|may|does|do|sits?|stands?|lies|lie|rests?|remains?|stays?|waits?|needs?|holds?|contains?|looks?|appears?|moves?|leans?|hangs?|faces?|fits?|shows?|takes?|comes?|goes|go|serves?)\b)"
 _SHUT_OUT = re.compile(r"\b(?:not|no\s+longer|never|isn't|aren't)\s+(?:\w+\s+)?empty\b", re.I)       # "no longer empty": taken out, it would say the opposite
@@ -753,21 +753,35 @@ NEW_ONLY = ("droid", "fractal")      # sources that train on labels made with th
 ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
 
 
-# 1: this source gives reasoning again, everywhere at once (plan, publish, export, the loader and its shares); unset or 0: none
-SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING"}
+# 1: this source gives reasoning again, everywhere at once (plan, publish, export, the loader and its shares); unset or 0: none; droid also takes "pick"
+SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING", "so100_v3": "OPI_V2_SO100_V3_REASONING"}
+
+
+# The value "pick" of these: the source gives reasoning on its pick-and-place tasks alone, from labels that were all asked by PICK_ASKED
+PICKS, PICK_ASKED = ("droid",), "sensors-15"
+
+
+def _switch(source: str, env=None) -> str:
+    name, words = SWITCHES[source], ("0", "1", "off", "on") + ("pick",) * (source in PICKS)
+    x = ((os.environ if env is None else env).get(name) or "0").strip().lower()
+    if x not in words:
+        raise ValueError(f"{name}={x!r}: use 1{', pick' * (source in PICKS)} or 0")
+    return x
 
 
 def switched_on(source: str, env=None) -> bool:
-    name = SWITCHES[source]
-    x = ((os.environ if env is None else env).get(name) or "0").strip().lower()
-    if x not in ("0", "1", "off", "on"):
-        raise ValueError(f"{name}={x!r}: use 1 or 0")
-    return x in ("1", "on")
+    return _switch(source, env) not in ("0", "off")
+
+
+def pick_only(source: str, env=None) -> bool:
+    """Do only this source's pick-and-place tasks give reasoning? The others keep their actions and video (reason_articulated.py)."""
+    return source in PICKS and _switch(source, env) == "pick"
 
 
 # Sources whose reasoning is left out by decision; their actions and video stay
 NO_REASONING = {"droid": "reasoning that is left out: 25% of its steps were wrong in the independent read of 27 December (60 of 237), most of them ahead of the video or about another object",
                 "yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate",
+                "so100_v3": "reasoning that is left out: 27% of its steps were wrong in the independent read of 27 December",
                 "yam_abc": "reasoning that is left out: 37% of its steps were wrong in the pilot of 27 December (59 of 159), most of them about another object, or with a memory that never catches up"}
 for _s in SWITCHES:
     if switched_on(_s):
@@ -779,15 +793,18 @@ def old_request(source: str, path) -> str | None:
     import pyarrow.parquet as pq
     if source in NO_REASONING:
         return NO_REASONING[source]
-    if source not in NEW_ONLY or (pq.read_schema(path).metadata or {}).get(ASKED):
+    asked = (pq.read_schema(path).metadata or {}).get(ASKED)
+    if pick_only(source) and asked != PICK_ASKED.encode():
+        return f"labels that were not all asked by {PICK_ASKED}, and with {SWITCHES[source]}=pick only those count"
+    if source not in NEW_ONLY or asked:
         return None
     return "labels of an older request, or not written by reason_more.py publish"
 
 
-DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
+DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, "labels": the table's file_hash, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
 # One more whenever the steps that reason_sensors.py lists can change, or the texts that load_clean makes (a step goes only while its text has the listed sentence): a list by
 # other rules is refused, and has to be written anew. test_reason_audit6.test_drop_rules_are_counted fails when the code of either changes.
-DROP_RULES = "drops-2"
+DROP_RULES = "drops-3"
 
 
 def refused(path) -> str | None:
@@ -803,9 +820,13 @@ def dropped(path) -> dict[int, dict[int, dict]]:
     if why := refused(path):
         raise ValueError(f"{path}: no list of steps to drop: {why}")
     beside = Path(path).with_name(DROPPED)
-    listed = json.loads(beside.read_text()) if beside.exists() else {"rules": DROP_RULES}
+    if not beside.exists():
+        return {}
+    listed = json.loads(beside.read_text())
     if (by := listed.pop("rules", None)) != DROP_RULES:
         raise ValueError(f"{beside} was written by {by or 'older code'}, and this code goes by {DROP_RULES}: {ANEW}")
+    if listed.pop("labels", None) != file_hash(path):
+        raise ValueError(f"{beside} was written for other labels than {Path(path).name} has now: {ANEW}")
     return {int(e): {int(f): x for f, x in fs.items()} for e, fs in listed.items()}
 
 
@@ -929,6 +950,17 @@ def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> 
     return out
 
 
+def pick_rows(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
+    """The rows without the episodes of articulated tasks, for a source that is `pick_only`; other rows as they are. An episode goes by its instruction, plan or objects."""
+    import reason_articulated as art
+    if not rows or not pick_only(rows[0].get("source")):                         # a table is of one source
+        return rows
+    gone = {r["episode_index"] for r in rows if art.task(r["instruction"], r["plan"], r["objects"])}
+    if count is not None:
+        count["episodes of articulated tasks"] += len(gone)
+    return [r for r in rows if r["episode_index"] not in gone]
+
+
 def file_hash(path) -> str:
     """The first 16 hex digits of a label file's SHA-256: a run's checkpoints keep it, and a resume compares (train.settle_labels)."""
     import hashlib
@@ -946,7 +978,11 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
         return []
     have, count = pq.read_schema(path).names, collections.Counter() if count is None else count
     keep = [*columns, *(c for c in optional if c in have)]
-    rows = pq.read_table(path, columns=[*keep, *(c for c in NEEDS if c in have and c not in keep)]).to_pylist()
+    needs = (*NEEDS, *(("source", "plan", "objects") if drops and "source" in have and any(map(pick_only, PICKS)) else ()))
+    rows = pq.read_table(path, columns=[*keep, *(c for c in needs if c in have and c not in keep)]).to_pylist()
+    rows = pick_rows(rows, count) if drops else rows
+    if n := count["episodes of articulated tasks"]:
+        print(f"reasoning labels: {path}: {n:,} episodes that open, close, press or turn something give no reasoning; their actions and video stay", flush=True)
     rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(have) if grip else None)
     rows = clear_empty(rows, count) if "source" in have else rows                # not Bridge's own labels
     if count["episodes dropped"] or count["episodes cut from a chain"]:
@@ -960,6 +996,9 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
     if count["rows with a point taken out"]:
         print(f"reasoning labels: {path}: points that their own text contradicts, or of a gripper track that follows something else, taken out of "
               f"{count['rows with a point taken out']:,} rows", flush=True)
+    from pathlib import Path
+    if drops and "source" in have and not Path(path).with_name(DROPPED).exists():
+        print(f"reasoning labels: {path}: WARNING no {DROPPED} beside it, so no step was checked against the sensors: reason_sensors.py --drops", flush=True)
     if drops and (listed := dropped(path)):
         rows = drop_steps(rows, listed, count)
         print(f"reasoning labels: {path}: {count['steps without reasoning']:,} steps whose text the sensors contradict give no reasoning "

@@ -748,7 +748,7 @@ def test_so100_default():
         told = F.build_mix("train", ap.Namespace(data_root=str(data), reasoning=1), root=root, bridge=False, weights=share)
         cut = F.V2Frames("so100_v3", "train", root=root, mismatched={e: v3.instructions[e][0] for e in gone})
     left = next(s.f for n, s in zip(told.names, told.sets) if n == "so100_v3")
-    assert "so100_v3+reason" in told.names and left.mismatched_drops == cut.mismatched_drops == 3
+    assert "so100_v3" not in F.REASON_MIX and "so100_v3+reason" not in told.names and left.mismatched_drops == cut.mismatched_drops == 3
     assert wrong not in {left.stats_key[e] for e in left.ep_start} == {cut.stats_key[e] for e in cut.ep_start}
     assert cut.rel_scale == left.rel_scale == v3.rel_scale and set(v3.rel_scale) == {*packed["keys"], *packed["fallback"]}
     assert told.so100_scales() == mix.so100_scales() and FR.problems(fit, told.fast_settings()) == [], FR.problems(fit, told.fast_settings())
@@ -1970,7 +1970,7 @@ def test_dropped_steps():
     a = types.SimpleNamespace(data_root=str(root))
     old = ReasonView(src, load_reasoning(lab))
     name, v1 = MC.fingerprint("train", a, store), _reason_ends().load_clean(lab, REASON_COLUMNS)
-    lab.with_name(_reason_ends().DROPPED).write_text(json.dumps({"rules": _reason_ends().DROP_RULES, "1": {"16": dict(kind="lifted too early", says="think 1/16"), "48": dict(kind="x", says="think 1/48")}}))
+    lab.with_name(_reason_ends().DROPPED).write_text(json.dumps({"rules": _reason_ends().DROP_RULES, "labels": _reason_ends().file_hash(lab), "1": {"16": dict(kind="lifted too early", says="think 1/16"), "48": dict(kind="x", says="think 1/48")}}))
     new = ReasonView(src, load_reasoning(lab))
     where = lambda v: {(int(v.f.ep[r]), int(v.stored[r])): i for i, r in enumerate(v.frame_rows)}
     was, now = where(old), where(new)
@@ -2909,7 +2909,7 @@ def test_draw_weights_modal():
     from types import SimpleNamespace
     # reasoning on DROID and yam_abc is switched on from the shell: into LOADER, and with the image into the containers, which read this file too
     keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "REASONS") or isinstance(x, ast.Expr) and ast.unparse(x) == "LOADER.update(REASONS)"]
-    for env in ({}, dict(OPI_V2_DROID_REASONING="1"), dict(OPI_V2_YAM_REASONING="1", OPI_V2_DROID_REASONING="0")):
+    for env in ({}, dict(OPI_V2_DROID_REASONING="1"), dict(OPI_V2_DROID_REASONING="pick"), dict(OPI_V2_SO100_V3_REASONING="1"), dict(OPI_V2_YAM_REASONING="1", OPI_V2_DROID_REASONING="0")):
         ns = dict(os=SimpleNamespace(environ=dict(env, OPI_V2_TASK_TEMP="")))
         exec(compile(ast.Module(keep, []), "v2_gates", "exec"), ns)
         assert len(keep) == 3 and {k: v for k, v in ns["LOADER"].items() if "REASONING" in k} == env

@@ -20,7 +20,8 @@ import re
 
 TRIES = 3                  # for an answer that is no answer
 MOST = 6                   # so many of a kind get a name each
-FOUND = ("so100_v3-947",)  # the instruction is another task's, by the frames (the audit of 26 December)
+FOUND = ("so100_v3-947", "so100_v3-7512", "droid-7371")  # the instruction is another task's, by the frames (the audits of 26 and 27 December: 7512 says "lift it out of the box" and the cube is
+# put in; 7371 has two instructions, "put the lid on the pot" and "remove the glass lid", and the lid comes off)
 _CHESS = re.compile(r"\b(?:chess\w*|pawns?|rooks?|knights?|bishops?|queens?|kings?)\b", re.I)
 LAST_WRIST = 3             # the last keyframes, which show where the object ends, also from the gripper's camera
 

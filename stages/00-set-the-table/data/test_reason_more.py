@@ -590,7 +590,7 @@ def test_export_drops_steps(tmp_path):
     pq.write_table(pa.Table.from_pylist([*moving(), *(dict(r, episode_index=9) for r in moving())]), p)
     v1 = E.load_clean(p, cols)
     assert E.load_clean(p, cols, drops=True) == v1
-    listed = {"7": {str(8 * k): dict(kind="empty, jaws hold", says=f"The arm is at {k}.") for k in (1, 2, 4)}, "rules": E.DROP_RULES}
+    listed = {"7": {str(8 * k): dict(kind="empty, jaws hold", says=f"The arm is at {k}.") for k in (1, 2, 4)}, "rules": E.DROP_RULES, "labels": E.file_hash(p)}
     (d / E.DROPPED).write_text(json.dumps(listed))
     want = E.load_clean(p, cols, drops=True)
     assert E.load_clean(p, cols) == v1 and all("until" not in r for r in v1)
@@ -601,7 +601,7 @@ def test_export_drops_steps(tmp_path):
         M.cmd_export(type("A", (), dict(root=root)))
         root = root / "derived/reason-v2-clean"
         out = root / "derived/reason-v2/s/label-off"
-        assert json.loads((out / E.DROPPED).read_text()) == {"rules": E.DROP_RULES, "7": {str(8 * k): {"kind": "empty, jaws hold"} for k in (1, 2, 4)}}
+        assert json.loads((out / E.DROPPED).read_text()) == {"rules": E.DROP_RULES, "labels": E.file_hash(out / "reasoning.parquet"), "7": {str(8 * k): {"kind": "empty, jaws hold"} for k in (1, 2, 4)}}
         assert E.load_clean(out / "reasoning.parquet", cols, drops=True) == want
         assert "until" not in pq.read_schema(out / "reasoning.parquet").names
     part = {s.name: s for s in H.SETS}["reasoning-v2"].parts[0]

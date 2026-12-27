@@ -89,6 +89,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reason_articulated as art  # noqa: E402
 import reason_cloth as cloth  # noqa: E402
 import reason_look as lk  # noqa: E402
 import reason_ends as ends  # noqa: E402
@@ -821,7 +822,8 @@ START_RULE = ("Do not say reached, above, around or between the fingers while th
               "anything: say that it rests at its start or is about to move, and in the memory leave each object where it lies.")
 PLAN_RULE = ("The plan has one object or one container per step, up to the number of steps that the request gives for this episode. Only where an episode has more objects than that may a step name two "
              "of them, and it becomes true only when both are in their place, never when the first one is picked up or placed. The same goes for every step that puts something somewhere: it is "
-             "true once the object is let go there, not while it is held. Where the steps are many, sum up like ones in \"chain_task\" to keep to its words.")
+             "true once the object is let go there, not while it is held. A step that only picks something up (\"pick up the cup\") becomes true at the first task step where the object is held or lifted "
+             "off its place: never while the gripper still goes there or closes, and no later than that, unless it is the plan's last step (rule 9). Where the steps are many, sum up like ones in \"chain_task\" to keep to its words.")
 EMPTY_RULE = ("Never call an object or a surface \"empty\": a box, bowl, plate, bin, drawer, shelf, counter or table often has other things in or on it that are hard to see. Say where it is and whether it is "
               "open or upright, and what you do see in it. \"empty\" is only for the gripper, or for what the robot itself has just emptied or poured out.")
 MISHAP_RULE = ("When an object falls over, slips, is knocked away or is dropped, or when a grasp misses and is tried again, say so at the first keyframe that shows it, in \"think\" and in the memory's event, and "
@@ -1031,6 +1033,10 @@ def expect_for(krs, ask: dict | None = None) -> dict:
         more["jaws"] = {r["step_id"]: r["jaws"] for r in krs if r.get("jaws")}
         more["unheld"] = {r["step_id"]: r["unheld"] for r in krs if r.get("unheld")}
         more["home"] = [r["step_id"] for r in krs if r["is_task"] and r.get("home")]
+        import reason_sensors as sensors
+        more["drives"] = krs[0].get("embodiment") in sensors.DRIVES
+        more["grasps"] = {r["step_id"]: (r["frame"], r["took"], r["lifted"]) for r in krs if r["is_task"] and r.get("took") is not None}
+        more["rows"] = {r["step_id"]: r["frame"] for r in krs}
         more["freed"] = rr.freed(krs, arm_grippers)
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
@@ -1163,6 +1169,7 @@ _GRIPS = r"(?:the\s+)?(?:(?:left|right|closed|shut|partly|robot)\s+)*(?:gripper|
 _IN_HAND = re.compile(rf"\bheld\b(?!\s+(?:(?!by|in|inside|on|against|between)\w+\s+){{0,2}}(?:by|in|inside|on|against|between)\s+(?!{_GRIPS}))|\b(?:gripped|grasped|carried)\b|\b(?:in|between)\s+{_GRIPS}", re.I)
 # "on the tray, between the open fingers": just let go
 _OPEN_GRIPS = re.compile(r"\b(?:held\s+|still\s+)*(?:in|inside|between|by)\s+(?:the\s+)?(?:(?:left|right|robot|partly|fully|wide|now)\s+)*(?:(?:gripper|robot|arm|hand)(?:\s*'?s)?\s+)?(?:(?:partly|fully|wide|now|two)\s+)*open(?:ed)?\s+(?:(?:left|right|robot)\s+)?(?:gripper|fingers|jaws|hand)\b", re.I)
+_AROUND = re.compile(r"\bheld\s+(?:in|inside|between|by)\b.*\bpartly\s+open\s+(?:\w+\s+)?(?:gripper|fingers|jaws|hand)\b", re.I)                       # around a thick thing
 _ANOTHER = re.compile(r"\b(?:second|third|fourth|next|other|another|last|remaining|rest)\b", re.I)
 
 
@@ -1232,7 +1239,7 @@ def tick_errors(reply: dict) -> list[str]:
                 x = now.get(n)
                 if x is None:
                     continue
-                held = _IN_HAND.search(_OPEN_GRIPS.sub(" ", x)) and not re.search(r"\b(?:not|no longer|released)\b", x) and n not in later and not more
+                held = (_AROUND.search(x) or _IN_HAND.search(_OPEN_GRIPS.sub(" ", x))) and not re.search(r"\b(?:not|no longer|released)\b", x) and n not in later and not more
                 there = not rf.content_words(place) or re.search(r"\beach other\b|\btogether\b", place, re.I) or rf.content_words(place) & rf.content_words(x)
                 if held or len(mine) > 1 and n in start and n not in changed and not there:
                     err.append(f"{st.get('id')} memory done: {t!r} is true here, but {n!r} is not in its place yet ({x}). A step is true only once every object it names is let go in its place"
@@ -1358,13 +1365,13 @@ def unheld_spots(reply: dict, expect: dict) -> list[tuple[str, str, str, str]]:
         return []
     import reason_sensors as sensors
     lifts = lambda y: sensors._RAISED.search(sensors._ITSELF.sub(" ", _OFF.sub(" ", y) if _PUSHES.search(y) else y)) and not sensors._NOT_YET.search(y)
-    says = lambda x: isinstance(x, str) and any((held_claims(y) and not sensors._STAYS.search(y)) or lifts(y)
+    says = lambda x, state=False: isinstance(x, str) and any((held_claims(y) and not sensors.not_the_hand(y, state)) or lifts(y)
                                                 for y in sensors.sentences(x) if not sensors._MAYBE.search(y))
     texts = lambda s: [("think", s.get("think")), ("subtask", s.get("subtask")), ("memory event", (s.get("memory") or {}).get("event"))] + [
         ("memory objects", f"{o.get('name')}: {o.get('state')}") for o in (s.get("memory") or {}).get("objects") or [] if isinstance(o, dict)]
     tool, err = any(says(x) for _, x in texts(steps[0])), []
     for i, col, x in [(s.get("id"), *t) for s in steps for t in texts(s)] + [(s.get("id"), "motion", s.get("motion")) for s in reply.get("motion_steps") or []]:
-        if i in why and says(x) and not (tool and why[i] == "start") and not (why[i] == "nothing" and col == "memory event"):
+        if i in why and says(x, col == "memory objects") and not (tool and why[i] == "start") and not (why[i] in ("nothing", "over") and col == "memory event"):
             err.append((i, col, x, f"{i} {col}: {str(x)[:120]!r}, {JAWS} shut with nothing in it here: the jaws {UNHELD[why[i]]}. If the object moves here, the closed gripper pushes, presses or turns it"))
     return err
 
@@ -1379,9 +1386,38 @@ def home_errors(reply: dict, expect: dict) -> list[str]:
             continue
         done = mem.get("done") if isinstance(mem.get("done"), list) else []
         states = {str(o.get("name")): str(o.get("state") or "") for o in mem.get("objects") or [] if isinstance(o, dict)}
-        if x := sensors.progress_early(plan, [d is True for d in done], mem.get("event") if isinstance(mem.get("event"), str) else None, states):
+        if x := sensors.progress_early(plan, [d is True for d in done], mem.get("event") if isinstance(mem.get("event"), str) else None, states, bool(expect.get("drives"))):
             err.append(f"{s['id']} memory: {x[:120]!r}, but the robot has not moved yet in this frame, so it has done nothing. Look at this frame again: keep every plan step false, tell only what is "
                        "there, and leave out of the plan what is already so before the robot moves")
+    return err
+
+
+_ONLY_PICKS = re.compile(r"^\W*(?:pick(?:\s+up)?|grasp|grab|take(?:\s+hold\s+of)?|lift(?:\s+up)?)\s+(?!.*(?:\b(?:and|then|to|into|onto|out|off|apart|over|with)\b|,))", re.I)
+
+
+def pickup_spots(reply: dict, expect: dict) -> list[tuple[str, str, str, str]]:
+    """Plan steps that only pick something up and are ticked on the way there (the jaws shut on nothing since the last step was ticked), or are still open two keyframes or more after the jaws
+    closed on something and lifted it: (step, "memory done", plan step, what is wrong). The plan's last step may be true only at the last task step, so it is never late. They fail no chain."""
+    grasps, rows, err = expect.get("grasps") or {}, expect.get("rows") or {}, []
+    plan, was, ticked, steps = [str(t) for t in reply.get("plan") or []], [], -1, reply.get("task_steps") or []
+    for s in steps:
+        i, mem = s.get("id"), s.get("memory")
+        done = mem.get("done") if isinstance(mem, dict) and isinstance(mem.get("done"), list) else []
+        if i in grasps and len(done) == len(plan):
+            f, took, up = grasps[i]
+            new = [k for k, d in enumerate(done) if d is True and not (k < len(was) and was[k] is True)]
+            for k in new:
+                t = plan[k]
+                if _ONLY_PICKS.search(t) and (took < 0 or took < ticked) and not (s is steps[-1] and k == len(plan) - 1):       # rule 9 asks for that one
+                    err.append((i, "memory done", t, f"{i} memory done: {t!r} is true here, {JAWS} open or empty ever since {"the start" if ticked < 0 else "the last tick"}, so nothing is picked up yet. Keep it false until the "
+                                                     "object is held or lifted off its place"))
+                    break
+            k = next((k for k, d in enumerate(done) if d is not True), None)
+            if up >= 0 and k is not None and k < len(plan) - 1 and _ONLY_PICKS.search(plan[k]) and len(since := [x for x, r in rows.items() if up <= r <= f]) > 2:
+                err.append((i, "memory done", plan[k], f"{i} memory done: {plan[k]!r} is still false here, {JAWS} shut on something that is lifted since {since[0]}. A pick-up is true from the first task "
+                                                       "step where the object is held or lifted"))
+            ticked = f if new else ticked
+        was = done
     return err
 
 
@@ -1400,7 +1436,7 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
                 s[key] = to
                 fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
     more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else []) + filler_errors(reply, expect)
-    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + home_errors(reply, expect) + more + unheld_errors(reply, expect) + lk.alike_errors(reply, expect.get("alike") or []) + jaw_errors(reply, expect)
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + home_errors(reply, expect) + more + unheld_errors(reply, expect) + [x[-1] for x in pickup_spots(reply, expect)] + lk.alike_errors(reply, expect.get("alike") or []) + jaw_errors(reply, expect)
 
 
 def stored_check(a: dict, expect: dict) -> tuple[list[str], list[str]]:
@@ -1421,7 +1457,7 @@ def grip_line(gripper: str) -> str:
     return gripper + OPEN_NOTE if gripper == "open" else gripper
 
 
-UNHELD = dict(start="have been shut since the episode began, so they have picked nothing up", nothing="are shut with nothing between them")
+UNHELD = dict(start="have been shut since the episode began, so they have picked nothing up", nothing="are shut with nothing between them", over="have let go for the last time and shut on nothing, so nothing is held from here on")
 NOT_LIFTED = "it has not moved up yet since the jaws closed"
 
 
@@ -1635,6 +1671,8 @@ class SourceRun:
             self.chains = [c for c in self.chains if c in ids]
         if held_out(self.dir, kf[0]["embodiment"], no_cloth):
             self.chains = [c for c in self.chains if not cloth.task(self.by_chain[c][0]["instruction"])]
+        if ends.pick_only(source):                 # not asked about: any of the episode's instructions will do
+            self.chains = [c for c in self.chains if not art.task(self.by_chain[c][0]["instruction"], list(self.by_chain[c][0].get("instructions") or []))]
         if max_chains:
             self.chains = self.chains[:max_chains]
         self.embodiment = kf[0]["embodiment"]

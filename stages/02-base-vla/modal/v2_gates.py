@@ -44,7 +44,7 @@ BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the p
 # relative, over one scale in degrees (load_options.SO100_SCALE).
 LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1")
 # Reasoning on DROID and yam_abc (reason_ends.SWITCHES): set in the shell they are passed on, by way of the image, without a change here
-REASONS = {k: os.environ[k] for k in ("OPI_V2_DROID_REASONING", "OPI_V2_YAM_REASONING") if os.environ.get(k)}
+REASONS = {k: os.environ[k] for k in ("OPI_V2_DROID_REASONING", "OPI_V2_YAM_REASONING", "OPI_V2_SO100_V3_REASONING") if os.environ.get(k)}
 LOADER.update(REASONS)
 # The loader options that weight a run's draws (stages/06-v2-data/README.md, "Draw weights"). A container never sees the shell's
 # variables and view() clears its own: a job runs with LOADER and nothing else. Set in the shell alone, one of these would

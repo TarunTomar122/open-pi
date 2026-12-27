@@ -320,7 +320,7 @@ def test_sources_without_reasoning(tmp_path, s):
         M.cmd_plan(SimpleNamespace(root=tmp_path, sources=f"so100_v1,{s}", seed=0))
     d = tmp_path / "derived/reason-v2" / s / "label-off"
     d.mkdir(parents=True)
-    write_parquet(pa.Table.from_pylist([dict(episode_index=e, frame=0, instruction=f"task {e}", instruction_matches_video=e != 1) for e in range(3)]).replace_schema_metadata({E.ASKED: b"sensors-14"}), d / "reasoning.parquet")
+    write_parquet(pa.Table.from_pylist([dict(episode_index=e, frame=0, instruction=f"task {e}", instruction_matches_video=e != 1) for e in range(3)]).replace_schema_metadata({E.ASKED: b"sensors-15"}), d / "reasoning.parquet")
     assert "left out" in E.old_request(s, d / "reasoning.parquet")
     M.cmd_export(SimpleNamespace(root=tmp_path))
     out = tmp_path / "derived/reason-v2-clean/derived/reason-v2" / s / "label-off/reasoning.parquet"
@@ -329,7 +329,7 @@ def test_sources_without_reasoning(tmp_path, s):
 
 def test_replies_of_the_rule_before(tmp_path, monkeypatch):
     """Nothing is labelled under the name of a run of another rule, also where it has no file yet. sensors9 was asked by sensors-10: it is built as it is, with no end step put back a second time; and never gone on with."""
-    assert Q.RULE == "sensors-14" and Q.BUILDS == ("sensors-12", "sensors-10", "sensors-6") and Q.MENDS == ("sensors-6",)
+    assert Q.RULE == "sensors-15" and Q.BUILDS == ("sensors-14", "sensors-12", "sensors-10", "sensors-6") and Q.MENDS == ("sensors-6",)
     make_store(tmp_path)
     V.cmd_chains(args(tmp_path))
     mended = []

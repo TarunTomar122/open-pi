@@ -77,7 +77,7 @@ def test_only_new_labels(droid, monkeypatch):
     t = pq.read_table(now)
     said = {(r["chain_id"], r["think"].split()[3]) for r in t.to_pylist() if r["is_task"]}
     assert said == {(a, "six"), (b, "nine")}
-    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-14,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
+    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-15,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
     first = now.with_name("reasoning-first.parquet")
     assert c.endswith(f"-{bad}") and E.mismatched(now) == {bad: E.mismatched(first)[bad]}                  # a later reply that says "fits" does not bring it back
     again = now.read_bytes()
@@ -230,8 +230,8 @@ def test_refused_before_anything_is_written(droid, monkeypatch):
     root, more, now, (a, *_), reply, *_ = droid
     label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(a, "nine")], a)
     real, was = M.new_rows, now.read_bytes()
-    (more / "derived/reason-v2/fractal/label-sensors14").mkdir(parents=True)
-    (more / "derived/reason-v2/fractal/label-sensors14/replies.jsonl").write_text("")
+    (more / "derived/reason-v2/fractal/label-sensors15").mkdir(parents=True)
+    (more / "derived/reason-v2/fractal/label-sensors15/replies.jsonl").write_text("")
     monkeypatch.setattr(M.RM, "need_rule", lambda *x: None)
 
     def rows(base, s):
@@ -307,8 +307,8 @@ def test_plan_of_other_sources_leaves_labelled_ones_out(droid, monkeypatch):
     have = sorted(set(pq.read_table(now)["episode_index"].to_pylist()))
     monkeypatch.setattr(M, "loader_episodes", lambda s, split, r: ([dict(episode=e, rows=10, seconds=10.0, instructions=["x"], group="g") for e in (*have, 77)] if split == "train" else [], set()))
     monkeypatch.setattr(M, "first_labels", lambda s, r: now)
-    M.cmd_plan(SimpleNamespace(root=root, sources="so100_v3", seed=0))
-    assert [x["episode"] for x in json.loads((more / "plans/so100_v3.json").read_text())["episodes"]] == [77]
+    M.cmd_plan(SimpleNamespace(root=root, sources="so100_v2", seed=0))
+    assert [x["episode"] for x in json.loads((more / "plans/so100_v2.json").read_text())["episodes"]] == [77]
 
 
 def test_flag_of_a_new_chess_row(tmp_path, monkeypatch):

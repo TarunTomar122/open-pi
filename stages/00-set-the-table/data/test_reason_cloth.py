@@ -81,7 +81,7 @@ def test_no_cloth_drop_list(tmp_path, monkeypatch, capsys):
         return [dict(source=s, episode=e, frame=f, column="think", kind="shut, said open", jaws="shut", sentence="T", task=True) for e, f in [(e, 8 * k) for e in (0, 1) for k in range(6)] + [(2, 8)]]
     monkeypatch.setattr(R, "check", check)
     go = lambda *more: (monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), "--sources", "yam_x", *more]), R.main())
-    listed = lambda: {k: v for k, v in json.loads((d / E.DROPPED).read_text()).items() if k != "rules"}
+    listed = lambda: {k: v for k, v in json.loads((d / E.DROPPED).read_text()).items() if k not in ("rules", "labels")}
     with pytest.raises(SystemExit, match="2 of 5 episodes"):
         go("--drops")
     go("--no-cloth")                                            # only a look: nothing is kept

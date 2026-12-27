@@ -14,13 +14,15 @@ gets). All of it comes from the packed store: the numbers of data/, and the plac
   wrist        the wrist camera's picture at the task keyframes, where the episode has one. Two arms: from wrist_left/ and wrist_right/ (right: the
                right arm's), or from the old wrist/ with both views in one picture where a shard has no pair
   unheld       SO-100: why shut jaws hold nothing here: they have been shut since the start (never(); so100_v1 8541 pushes a card and was told as a hold),
-               or they shut on nothing. The request says it, and check() refuses a reply that says something is held or lifted there
+               or they shut on nothing, perhaps for the last time (over). The request says it, and check() refuses a reply that says something is held or lifted there
   home         no arm has moved, turned or used its jaws yet (reason_sensors.not_begun). It is not in the request: check() refuses a memory that has something done there
   mid          the main picture halfway to the next keyframe
   at_start     SO-100 and YAM: the arms that are still at their starting pose, with what they take first well away from it (reason_sensors.at_start). The request
                says it: SO-100 and YAM labels said "reached" or "above" at 1.6 s of an arm that had not moved (the pilots of 27 December)
   back         SO-100: jaws that shut after the last release on the way back to the starting pose, and stay shut there (way_back). Not in the request: "wait" is a
                valid subtask from there on (reason_repair.freed; 4 of 7 failed chains)
+  took, lifted one arm: the last row at which its jaws were shut on something (or may have been), and the row since which that is off its place. Not in the request: a pick-up
+               step that is ticked too early or too late goes back once (reason_v2.pickup_spots)
 
 The file also holds a fingerprint of the keyframes and the store it was made from: a restart, or a build, on others is refused.
 `add` puts these into the keyframe rows of a run and keeps them in the run's folder (asks.parquet), so that a restart asks the same and
@@ -42,18 +44,18 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-14"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
-BUILDS = ("sensors-12", "sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
+RULE = "sensors-15"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
+BUILDS = ("sensors-14", "sensors-12", "sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
 MENDS = ("sensors-6",)          # of these, the ones whose repairs could undo an end step: build puts it back (reason_repair.restore)
 ASKED_BY = dict(sensors6="sensors-6", sensors9="sensors-10")          # runs over whole sources, by the rule that all their requests go by
 FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
-FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, home=False, back=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
+FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, home=False, back=False, took=None, lifted=None, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 NOT_SURE = "not sure"
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
-SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("home", pa.bool_()), ("back", pa.bool_()),
+SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("home", pa.bool_()), ("back", pa.bool_()), ("took", pa.int64()), ("lifted", pa.int64()),
                     ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
 
@@ -81,17 +83,17 @@ def jaw_hint(V, j: R.Jaws, cmd: np.ndarray, r: int) -> str:
     return V.PARTLY if told_open else "closed"
 
 
-START, NOTHING = "start", "nothing"
+START, NOTHING, OVER = "start", "nothing", "over"
 
 
-def unheld(j: R.Jaws, cmd: np.ndarray, r: int) -> str | None:
+def unheld(j: R.Jaws, cmd: np.ndarray, r: int, over: int | None = None) -> str | None:
     """Why the shut jaws of a SO-100 row hold nothing: START, they have not moved since the episode began, so they have picked nothing up (a tool may sit in
-    them from the start); NOTHING, they shut on nothing; None: they may hold something, or are open."""
+    them from the start); NOTHING, they shut on nothing; OVER, they do so for the last time, from row `over` on (reason_sensors.done_holding); None: they may hold something, or are open."""
     if not j.known or j.fixed:
         return None
     if cmd[0] < 0.5 and j.o[0] < R.EMPTY and np.ptp(j.o[:r + 1]) < R.GAP:
         return START
-    return NOTHING if j.at(r) == "empty" else None
+    return NOTHING if j.at(r) == "empty" else OVER if over is not None and r >= over and j.at(r) != "open" else None
 
 
 def way_back(j: R.Jaws, S: np.ndarray) -> int | None:
@@ -232,6 +234,7 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
             parts = {side: S[:, k:k + 7] for side, k in zip(V.SIDES, (0, 7))} if two else {"arm": S}
             full = {side: R.full_until(arm) for side, arm in arms.items()} if two else {"arm": R.full_until(j)}
             back = way_back(j, S) if ask.get("push") and not two else None
+            over = R.done_holding(j, S, back) if ask.get("push") and not two else None
             line = None
             if ask.get("timeline"):
                 line = " ".join(f"{side} gripper {arm_line(arm, ids)}." for side, arm in arms.items()) if two else (
@@ -245,10 +248,12 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                     x["jaws"], x["gripper"] = way, V.CLOSING if way == R.STILL_OPEN else V.SHUTTING
                 x["home"] = R.not_begun(list(parts.values()), f, "joint" if two else j.kind, 1.0 if two else wide)
                 if ask.get("push") and not two:
-                    x["unheld"] = unheld(j, cmd, f)
+                    x["unheld"] = unheld(j, cmd, f, over)
                 if ask.get("start"):
                     x["at_start"] = ",".join(side for side, X in parts.items() if R.at_start(X, "joint" if two else j.kind, closes[side], f, full=full[side]) in ("far", "aside")) or None
                 x["back"] = back is not None and f >= back
+                if not two and j.known and not j.fixed:
+                    x["took"], x["lifted"] = R.last_hold(j, f), R.lifted_since(j, S, f)
                 if ask.get("lift_note") and not two and (c := j.now(f)) and (c["held"] or robot in R.ONLY_OPEN_OR_SHUT) and (up := R.risen(S, c, f)) is not None:
                     x["not_lifted"] = bool(up < R.RISE and (f - c["a"]) / rate <= JUST_S and not V.holds_nothing(x["gripper"]))
                 if (e, f) in seen.get("wrist", {}):

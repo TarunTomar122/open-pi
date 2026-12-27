@@ -34,10 +34,11 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "06-v2-data")]
+import reason_articulated as art  # noqa: E402
 import reason_ask as Q  # noqa: E402
 import reason_motion as RM  # noqa: E402
 import reason_v2 as V  # noqa: E402
-from reason_ends import switched_on  # noqa: E402
+from reason_ends import pick_only, pick_rows, switched_on  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
 
 RUN = dict(steps=750_000, batch=256)
@@ -51,7 +52,7 @@ TARGET_ROWS = {
     "fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction"),
     "so100_v1": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
-    "so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set"),
+    **({"so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set")} if switched_on("so100_v3") else {}),
     **({"yam_abc": dict(rows=700_000, min_s=5.0, max_s=40.0, by="instruction")} if switched_on("yam_abc") else {}),
 }
 
@@ -106,13 +107,18 @@ def loader_episodes(source: str, split: str, root: Path) -> tuple[list[dict], se
 
 
 # Of the sources that take new requests alone (reason_ends.NEW_ONLY), the newest first: an episode goes by the first that has it. One still to be made is in reason_modal.LONG too
-NEW_RUNS = ("sensors14", "sensors9", "sensors6")
+NEW_RUNS = ("sensors15", "sensors9", "sensors6")
+
+
+def runs_of(source: str) -> tuple[str, ...]:
+    """The runs that a source of new requests takes its labels from: the newest alone where only pick-and-place tasks count (reason_ends.pick_only)."""
+    return NEW_RUNS[:1] if pick_only(source) else NEW_RUNS
 
 
 def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
-    """build_rows, the replies and the attempts of all NEW_RUNS of a source together."""
+    """build_rows, the replies and the attempts of all runs_of a source together."""
     rows, replies, attempts = [], {}, []
-    for name in NEW_RUNS:
+    for name in runs_of(source):
         run = base / "derived" / "reason-v2" / source / f"label-{name}"
         if not (run / "replies.jsonl").exists():
             continue
@@ -162,7 +168,7 @@ def cmd_plan(a):
         for split, share in (("train", 1.0), ("val", VAL_SHARE)):
             have, lo = loader_episodes(s, split, a.root)
             free = (lambda e: e in old and e not in planned) if was else (lambda e: s in NEW_ONLY or e not in old)
-            ok = [e for e in have if free(e["episode"]) and e["episode"] not in bad and want["min_s"] <= e["seconds"] <= want["max_s"]]
+            ok = [e for e in have if free(e["episode"]) and not (pick_only(s) and art.task(e["instructions"])) and e["episode"] not in bad and want["min_s"] <= e["seconds"] <= want["max_s"]]
             got = pick(ok, sum(e["rows"] for e in ok) if was else int(want["rows"] * share), want["by"], a.seed)
             info[split] = dict(loader_episodes=len(have), loader_rows=sum(e["rows"] for e in have), available=len(ok),
                                available_rows=sum(e["rows"] for e in ok), picked=len(got), picked_rows=sum(e["rows"] for e in got),
@@ -192,7 +198,7 @@ def cmd_publish(a):
     base, built = more_root(a.root), {}
     for s in a.sources.split(","):                      # every refusal comes before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
-        if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in NEW_RUNS):
+        if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in runs_of(s)):
             RM.need_rule(V, base, s)
             built[s] = new_rows(base, s)
         elif s not in NEW_ONLY and (run / "replies.jsonl").exists():
@@ -224,6 +230,11 @@ def cmd_publish(a):
         gone.update({str(r["episode_index"]): r["instruction"] or "" for r in t.select(["episode_index", "instruction", "instruction_matches_video"]).to_pylist() if r["instruction_matches_video"] is False})
         if new_only:                                     # once found, an episode stays out: one "fits" of a later reply does not bring it back
             t = t.filter(pa.array([str(e) not in gone for e in t["episode_index"].to_pylist()], pa.bool_()))
+        if pick_only(s):                                 # after the flags above: an instruction that does not fit keeps its episode out, whatever the task
+            count = collections.Counter()
+            left = {r["episode_index"] for r in pick_rows(t.select(["source", "episode_index", "instruction", "plan", "objects"]).to_pylist(), count)}
+            t = t.filter(pa.array([e in left for e in t["episode_index"].to_pylist()], pa.bool_()))
+            print(f"{s}: {count['episodes of articulated tasks']:,} episodes that open, close, press or turn something left out", flush=True)
         if s.startswith("so100"):                        # the first round's rows too: chess, which the labeller cannot read, and what a person found
             keep_ = [not V.lk.unread(i) and f"{s}-{e}" not in V.lk.FOUND for e, i in zip(t["episode_index"].to_pylist(), t["instruction"].to_pylist())]
             if not all(keep_):
@@ -272,7 +283,7 @@ def cmd_export(a):
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
     kind of contradiction, without the sentence."""
-    from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, drop_steps, dropped, mismatched, old_request, refused
+    from reason_ends import ASKED, DROP_RULES, DROPPED, MISMATCHED, NO_REASONING, all_found, drop_steps, dropped, file_hash, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
     if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))]:
         raise SystemExit("nothing exported: " + "; ".join(bad) + ". Publish the new ones first")
@@ -284,7 +295,7 @@ def cmd_export(a):
         (dst / "label-off").mkdir(parents=True)
         t, count = pq.read_table(p), collections.Counter()
         out_ = s in NO_REASONING                        # an empty table: beside it the loader still finds the episodes to leave out
-        drops, rows = ({}, []) if out_ else (dropped(p), clean_rows(t.to_pylist(), count))
+        drops, rows = ({}, []) if out_ else (dropped(p), clean_rows(pick_rows(t.to_pylist(), count), count))
         key = lambda r: (r["episode_index"], r["frame"])
         had, rows = {key(r) for r in rows}, drop_steps(rows, drops, count)
         all_found(count, p)
@@ -298,7 +309,7 @@ def cmd_export(a):
         if drops:
             gone = had - {key(r) for r in rows}                             # a step that kept its reasoning is not named
             names = {str(e): {str(f): {"kind": x["kind"]} for f, x in sorted(fs.items()) if (e, f) in gone or "says" not in x} for e, fs in sorted(drops.items())}
-            atomic_write_json(dst / "label-off" / DROPPED, {"rules": DROP_RULES} | {e: fs for e, fs in names.items() if fs})
+            atomic_write_json(dst / "label-off" / DROPPED, {"rules": DROP_RULES, "labels": file_hash(dst / "label-off" / "reasoning.parquet")} | {e: fs for e, fs in names.items() if fs})
         for f in ("chains.parquet", "chains.json", "keyframes.parquet"):
             for at in (more_root(a.root) / "derived" / "reason-v2" / s / f, src / s / f):     # the second round's as <name>-more
                 if at.exists():

@@ -254,12 +254,13 @@ def test_a_refused_list(tmp_path, monkeypatch, capsys):
     for s in ("bad", "good"):
         (tmp_path / f"derived/reason-v2/{s}/label-off").mkdir(parents=True)
         (tmp_path / f"derived/reason-v2/{s}/label-off/dropped_steps.json").write_text('{"9": {}}')
+        pq.write_table(pa.table(dict(episode_index=[0])), tmp_path / f"derived/reason-v2/{s}/label-off/reasoning.parquet")
     monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), "--sources", "bad,good", "--out", str(tmp_path / "flags.json"), "--drops"])
     with pytest.raises(SystemExit, match="bad: 3 of 4 episodes"):
         R.main()
     at = lambda s, n="dropped_steps.json": tmp_path / f"derived/reason-v2/{s}/label-off" / n
     assert len(capsys.readouterr().out.strip().splitlines()) == 2 and len(json.loads((tmp_path / "flags.json").read_text())) == 4
-    assert list(json.loads(at("bad").read_text())) == ["refused"] and list(json.loads(at("good").read_text())) == ["rules", "0"]
+    assert list(json.loads(at("bad").read_text())) == ["refused"] and list(json.loads(at("good").read_text())) == ["rules", "labels", "0"]
     with pytest.raises(SystemExit):                                     # refused again: the older list is still the one set aside
         R.main()
     assert json.loads(at("bad", "before-dropped_steps.json").read_text()) == {"9": {}}
