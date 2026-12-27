@@ -42,8 +42,10 @@ One V2Source sample, for grid row r of an episode with n rows (a grid row is one
                                             prev_action: the left arm in 0-6, the right in 7-13
   codes             None                    FAST codes come later from a tokenizer refit on the mix
   prev_action       float32 [7]             row r - 1's action, normalised (row 0: its own)
-  reason            None                    on a plain source; set only by a ReasonView of the source's
-                                            labelled rows (reason_v2.py), drawn by REASON_MIX
+  reason            None                    on a plain source; set by a ReasonView of the source's
+                                            labelled rows (reason_v2.py), drawn by REASON_MIX, and, in a store
+                                            whose info.json says "step_texts": true, by the step that a person
+                                            wrote for row r: dict(role="task", subtask, subtask_only True) (robot_step)
   value             dict                    episode, frame (= r), ep_len (= n), success (True for
                                             demonstrations, False for droid_fail and soar_fail), bc
                                             (False for value-only sources), key ("<tag>/<family>":
@@ -863,6 +865,9 @@ class V2Frames:
         self.family = self.info.get("family", SOURCES[source].key_family)
         # soar and the paired sources: no policy or video target at all
         self.value_only = value_only(source, self.info)
+        # Whether the store says that its subtasks are steps people wrote for the policy to learn (info.json: "step_texts": true).
+        # Only that word counts, never the columns alone: yam_abc and fineart have them too, and stay without steps.
+        self.robot_steps = self.info.get("step_texts") is True and self.role == "bc" and not self.value_only
         self.domain = self.info.get("domain", SOURCES[source].domain)   # v2.OutcomeBalance: real, sim, <x>_paired
         if self.domain != SOURCES[source].domain:      # a store packed before its source had a domain of its own
             print(f"{source} ({split}): WARNING its info.json says domain {self.domain}; {SOURCES[source].domain} is used "
@@ -1050,6 +1055,8 @@ class V2Frames:
             some = lambda c: {e: v or [] for e, v in col(c).items()} if c in et.column_names else {}
             self.step_rows, self.step_texts = some("subtask_rows"), some("subtasks")
             self._drop_off_steps(split)
+        elif self.robot_steps:
+            self._load_steps(et, split)
         self.fps = {e: float(fps[e]) / int(step[e]) for e in eps}
         self.past_seconds = np.array(sorted(past_seconds, reverse=True), np.float32)        # 5, 4, 3, 2, 1
         self.past_rows = {e: np.round(self.past_seconds * v).astype(np.int64) for e, v in self.fps.items()}
@@ -1235,6 +1242,22 @@ class V2Frames:
             print(f"{self.source} ({split}): WARNING {len(self.wrists_swapped)} of the {len(EF.FINEART_SWAPPED_WRISTS)} episodes with "
                   "swapped wrist views are in this store", flush=True)
         return et
+
+    def _load_steps(self, et, split):
+        """The steps of a robot store that declares them (step_texts): subtask_rows and subtasks of episodes.parquet, a text from
+        its packed row to the next one's. A step that only repeats the task says nothing and is taken for none."""
+        if not {"subtask_rows", "subtasks"} <= set(et.column_names):
+            raise ValueError(f"{self.dir}: info.json says step_texts, but episodes.parquet has no subtask_rows and subtasks")
+        self.step_rows, self.step_texts = {}, {}
+        for e, rows, texts in zip(*(et[c].to_pylist() for c in ("episode", "subtask_rows", "subtasks"))):
+            rows, texts = rows or [], texts or []
+            if len(rows) != len(texts) or any(b <= a for a, b in zip([-1, *rows], rows)):
+                raise ValueError(f"{self.dir}: episode {e} has {len(texts)} step texts for the rows {rows[:6]}")
+            own = {_task(t) for t in self.instructions[e]}
+            self.step_rows[e], self.step_texts[e] = rows, ["" if _task(t or "") in own else t or "" for t in texts]
+        have = sum(any(t.strip() for t in ts) for ts in self.step_texts.values())
+        print(f"{self.source} ({split}): {have:,} of {len(self.step_texts):,} episodes have steps that people wrote; a draw writes the one of "
+              "its row as its subtask", flush=True)
 
     def _drop_off_steps(self, split):
         """Human-1M's step texts that are about another thing than the episode's task (episode_fixes.steps_off_task) go: the
@@ -1713,7 +1736,7 @@ class V2Frames:
     def step_at(self, i: int) -> str:
         """The step text in force at row i ("" without one)."""
         ep = int(self.ep[i])
-        rows = self.step_rows.get(ep) if self.human_pose else None
+        rows = self.step_rows.get(ep) if self.human_pose or self.robot_steps else None
         k = int(np.searchsorted(rows, self.stored_row[i], side="right")) - 1 if rows else -1
         return (self.step_texts[ep][k] or "") if k >= 0 else ""
 
@@ -1727,6 +1750,12 @@ class V2Frames:
         if draw is not None and np.random.default_rng((int(draw), STEP_STREAM)).random() < STEP_AS_TASK:
             return step, None
         return task, dict(role="task", subtask=step, subtask_only=True)
+
+    def robot_step(self, i: int) -> dict | None:
+        """The reason of a robot's sample in a store that declares its steps: the "<subtask>" alone, as for tracked hands. The step is
+        never the instruction here: a robot's sample also has a value entry, whose return and TD partner are the whole task's."""
+        step = self.step_at(i).strip()
+        return dict(role="task", subtask=step, subtask_only=True) if step else None
 
     def importance_keep(self, ratio: float):
         """FrameSkip (frame_importance.py): (bool per row, kept at ratio r within each episode as loaded, its
@@ -1887,6 +1916,7 @@ class V2Frames:
             text, reason = self.human_text(i, draw)
         else:
             text = self.shown(ep, draw)
+            reason = self.robot_step(i)
         return dict(
             image=self.image(i),
             past_images=np.stack([self.image(int(j)) for j in rows]),
@@ -2220,7 +2250,7 @@ class V2Source:
     def outline(self, k: int, draw=None) -> dict:
         """What sample k holds, from the tables in memory and without reading a picture (v2.DrawCosts): which past frames
         are valid, how many wrist views it has, whether its video targets are encoded and how many frames that takes, the
-        text it writes (reason, of tracked hands; ReasonView sets the others') and what decides who it trains (value)."""
+        text it writes (reason, of tracked hands and declared steps; ReasonView sets the others') and what decides who it trains (value)."""
         f, i = self.f, self.row(k)
         ep = int(f.ep[i])
         frames = 1 + len(f.future_rows[ep]) if self.latents is not None and self.video == "frames" else 0
@@ -2229,7 +2259,7 @@ class V2Source:
         value = dict(success=bool(f.success[ep]), bc=f.role == "bc", value_only=bool(f.value_only), domain=f.domain) if rated else None
         return dict(past_valid=f.past(i)[1], n_wrist=f.n_wrist(i) if self.wrist else 0, frames=frames,
                     video=bool(frames) and not f.no_video and (bool(np.all(inside)) or self.past_end != "drop"),
-                    reason=f.human_text(i, draw)[1] if f.human_pose else None, value=value)
+                    reason=f.human_text(i, draw)[1] if f.human_pose else f.robot_step(i), value=value)
 
     def get(self, k: int, draw=None) -> dict:
         f, i = self.f, self.row(k)
@@ -2638,6 +2668,8 @@ class V2Mix:
             # which episodes give no value data (one_sided, a person's wins): a change there is another mix
             u = getattr(f, "unrated", None) if getattr(f, "unrated", None) is not None else getattr(s, "unrated", None)
             h.update(b"u-" if u is None else ("u" + ",".join(map(str, sorted(int(e) for e in u)))).encode())
+            if getattr(f, "robot_steps", False):      # nothing for a store that declares no steps
+                h.update(b"steps" + json.dumps([[int(e), f.step_rows[e], f.step_texts[e]] for e in sorted(f.step_rows)]).encode())
         h.update(np.asarray(self.n, np.int64).tobytes())
         for name, w in self.row_weights.items():      # nothing without draw weights: the hash is then the one from before them
             h.update(f"w {name} ".encode() + np.ascontiguousarray(w).data)

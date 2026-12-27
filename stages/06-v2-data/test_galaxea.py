@@ -17,7 +17,7 @@ Run from the repo root:
   texts       a task sentence for each set, step labels, the hand that does not move
   gaps        no drawn chunk, TD partner's or mixed draw's included, reaches into skip_rows
   decoy       the packer in a process of its own with a decoy OPI_DATA: nothing in it is opened, listed or written
-  store       that store: numbers, pictures, wrists, split, gaps and steps, one set a shard; a second run changes nothing
+  store       that store: numbers, pictures, wrists, split, gaps and served steps, one set a shard; a second run changes nothing
   sync        the picture-against-joints measure finds a shift it was given
   modal       the Modal job with a stand-in for modal: one function reads the Hub, at most 4 at once, one file at a time; no GPU,
               no upload, the second head camera never fetched; the pilot runs through into a store of its own
@@ -541,6 +541,12 @@ def test_store():
     f = T.frames_of(root, "galaxea", idle=0)
     full = np.concatenate([np.arange(len(f.ep)) if f.sample_rows is None else f.sample_rows])
     assert not any(int(f.ep[k]) == 2 and 11 <= int(f.stored_row[k]) < 26 for k in full) and any(int(f.ep[k]) == 2 for k in full)
+    # its steps are declared: a draw has the step of its row, and none where the source said nothing about the arms
+    from v2_frames import V2Source
+    s = V2Source(f, wrist=False)
+    pour = {int(f.stored_row[s.row(i)]): s.get(i, 1) for i in range(len(s)) if int(f.ep[s.row(i)]) == 2}
+    assert f.robot_steps and all(x["instruction"] == "pour the water" and x["reason"] == dict(
+        role="task", subtask="grab the cup with both hands" if r < 15 else "push the door with the left hand", subtask_only=True) for r, x in pour.items()), pour.keys()
     # a second run finds everything done and writes no shard again; a new plan over packed shards is refused
     keep = {n: v for n, v in tree(d).items() if n.endswith((".tar", "shard-0000.parquet", "shard-0001.parquet"))}
     run = lambda job: subprocess.run([sys.executable, str(HERE / "galaxea.py"), job, "--raw", str(raw_sets()), "--root", str(root), "--made-up"],

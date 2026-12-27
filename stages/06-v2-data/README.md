@@ -177,6 +177,18 @@ Both stores have the layout of the YAM ones: 14 numbers, the left arm first, gri
 
 Share of train rows that `OPI_V2_IDLE=1` leaves out as near-still: `fineart` 3.8%, `agibot` 4.7%. The FAST tokenizer must be refitted with both in the mix. `agibot` stays on the Modal volume (`open-pi-data/derived/bimanual/agibot/stage`): it is larger than the private quota on the Hub.
 
+## Steps that people wrote
+
+With `train.py --reasoning`, a robot store can have the policy write its annotators' steps as `<subtask>...</subtask>`, as the tracked hands do. The store must ask for it: `"step_texts": true` in `meta/info.json`, and in `episodes.parquet` per episode `subtask_rows` (the packed row each step starts at, rising) and `subtasks` (its text). Without that word nothing changes, columns or not: `yam_abc` and `fineart` have the columns and stay as they are.
+
+- A draw writes the step in force at its row, and nothing else: no `<think>`, memory or motion, because nobody wrote any (`subtask_only`). `--reason-split` says how often, and a step of more than 48 tokens is left out, never cut.
+- The instruction stays the task. Hands show the step as the instruction in half of their draws, but they have no value entry. A robot's return and TD partner are the whole task's.
+- A step that only repeats the task counts as none, and so does an empty one. A packer uses either for "no label".
+- A draw of the source's reasoning view has its label, not the step.
+- The mix's hash holds the steps, so a run does not resume on a store whose steps changed.
+
+`galaxea` declares its steps.
+
 ## Galaxea R1 Lite
 
 `galaxea` is the arms-only part of Galaxea's Open-World dataset: homes and offices, 15 fps, a head camera and two wrist cameras. The robot (`r1lite_bimanual`, id 12, tag `r1lite`) and its converter `convert.r1lite` belong to the R1 Lite, not to this source: the next R1 Lite set uses them as they are. The layout is the two-arm one above.
@@ -531,6 +543,7 @@ uv run stages/06-v2-data/test_v2_fixes.py                                     # 
 uv run stages/06-v2-data/test_human_video.py                                  # synthetic clips only
 uv run stages/06-v2-data/test_human1m.py                                      # made-up hands and clips only
 uv run stages/06-v2-data/test_bimanual.py                                     # FineART and AgiBot, made-up data
+uv run stages/06-v2-data/test_step_texts.py                                   # steps that people wrote, made-up stores
 uv run stages/06-v2-data/test_galaxea.py                                      # Galaxea and the R1 Lite, made-up data
 uv run stages/06-v2-data/test_episode_fixes.py                                # episode_fixes.py, made-up stores
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py

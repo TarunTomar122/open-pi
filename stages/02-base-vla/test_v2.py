@@ -5249,6 +5249,50 @@ def test_human_hands():
     return out
 
 
+def test_robot_steps():
+    """A robot store that declares its annotators' steps (info.json, step_texts), through the loader and v2_example: the task as the
+    instruction, the row's "<subtask>" as the only written text, the value entry as before; without the word, the same store writes nothing."""
+    import tempfile
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_step_texts as TS
+    import test_yam as TY
+    import v2_frames as F
+    s, p = dict(S_ALL, act_dim=32), prompter()
+    root = TS.robot()
+    off = F.V2Source(TY.frames_of(root, "droid", idle=0), video="zeros")
+    TS.declare(root, "droid")
+    on = F.V2Source(TY.frames_of(root, "droid", idle=0), video="zeros")
+    big = lambda x: dict(x, image=np.full((256, 256, 3), 90, np.uint8), past_images=np.full((W.N_PAST, 256, 256, 3), 90, np.uint8))
+    dec = lambda e: p.tok.decode([t for t in e["ids"] if t != p.pad_id])
+    said = lambda e: p.tok.decode([t for t in e["reason_tgt"] if t >= 0])
+    n, wrote = 0, set()
+    for i in range(0, 60, 4):                          # episode 0: a step in rows 0-9 and from 40 on, none between
+        step = TS.STEPS[0] if i < 10 else TS.STEPS[3] if i >= 40 else None
+        for mode in ("full", "subtask", "none"):
+            a, b = (W.v2_example(p, big(x.get(i, i)), s, None, mode=mode) for x in (on, off))
+            want = f"<subtask>{step}</subtask>\n" if step and mode != "none" else ""
+            assert said(a) == want and said(b) == "", (i, mode, said(a), said(b))
+            assert dec(a).replace(want, "") == dec(b) and "Task: Pour the water" in dec(a), dec(a)
+            assert not any(x in dec(a) for x in ("<think>", "<effort>", "<memory>", "<motion>", "think", "memory"))
+            assert a["v_has"] and all(a[k] == b[k] for k in ("vlen", "v_return", "v_task", "v_frame", "v_success", "embodiment")), "the value expert's side is the same"
+            assert a["ids"][:a["vlen"]] == b["ids"][:b["vlen"]] and np.array_equal(a["actions"], b["actions"])
+            n, wrote = n + 1, wrote | {want}
+    assert len(wrote) == 3
+    # a draw with a wrong instruction trains V alone and writes nothing; a step over the cap is left out, never cut
+    x = big(on.get(0, 0))
+    e = W.v2_example(p, dict(x, value=dict(x["value"], wrong_instruction=True, success=False)), s, None, mode="full")
+    assert said(e) == "" and "<subtask>" not in dec(e)
+    TS.with_steps(root, "droid", [[0], [0], [0], [0]], [["pick " + "up " * 60], ["pick " + "up " * 30], [""], [None]])
+    f = F.V2Source(TY.frames_of(root, "droid", idle=0), video="zeros")
+    at = [int(np.flatnonzero(f.f.ep == e)[0]) for e in (0, 1, 2)]
+    got = [said(W.v2_example(p, big(f.get(f.pos_of[i] if f.rows is not None else i, 1)), s, None, mode="full")) for i in at]
+    assert got[0] == got[2] == "" and got[1].endswith("</subtask>\n") and got[1].count("up") == 30, got
+    # what the reasoning mode draws in training: a written step in most draws, the plain sample in the others
+    rate = np.mean([said(W.v2_example(p, big(on.get(0, k)), s, np.random.default_rng(k))) != "" for k in range(60)])
+    assert abs(rate - sum(W.REASON_SPLIT[:2])) < 0.2, rate
+    return dict(samples=n, written=round(float(rate), 2))
+
+
 # ---------- the actions read the clean current-frame latent (V2.md, section 5g) ----------
 S_LAT = W.settings_from_args(dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32,
                                   pad_mask=1, action_latent=1))
@@ -8427,7 +8471,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_tau_strata, test_flow_draws, test_flow_draws_variance,
          test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration, test_serve_so100_record, test_serve_new_arm, test_so100_run,
-         test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands,
+         test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands, test_robot_steps,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
          test_clean_action_mask, test_clean_action_loss, test_packed_video, test_fast_experts, test_two_backward, test_sparse_last_lm, test_varlen_lm, test_c1_flags, test_row_counts_compile_once, test_wan_prefetch, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
