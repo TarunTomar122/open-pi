@@ -306,6 +306,9 @@ def cmd_export(a):
         write_parquet(t, dst / "label-off" / "reasoning.parquet")
         gone = mismatched(p)
         atomic_write_json(dst / "label-off" / MISMATCHED, {str(e): gone[e] for e in sorted(gone)})
+        if not out_ and rows and not drops:
+            print(f"{s}: WARNING {'an empty' if p.with_name(DROPPED).exists() else 'no'} {DROPPED}: not one of {len(rows):,} keyframes goes against the sensors, or they were not checked. "
+                  "Look at reason_sensors.py --drops before this copy is published", flush=True)
         if not out_ and p.with_name(DROPPED).exists():       # also one with nothing in it: its steps were checked
             gone = had - {key(r) for r in rows}                             # a step that kept its reasoning is not named
             names = {str(e): {str(f): {"kind": x["kind"]} for f, x in sorted(fs.items()) if (e, f) in gone or "says" not in x} for e, fs in sorted(drops.items())}

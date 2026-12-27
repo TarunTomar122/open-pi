@@ -67,7 +67,7 @@ def test_no_new_label_yet(droid, capsys):
         M.cmd_export(SimpleNamespace(root=root))
 
 
-def test_only_new_labels(droid, monkeypatch):
+def test_only_new_labels(droid, monkeypatch, capsys):
     """Two new runs: an episode goes by the newer, none by label-off or by the first table, and the first table's bad instruction still counts."""
     monkeypatch.setattr("reason_look.FOUND", {})
     root, more, now, (a, b, c), reply, bad, _ = droid
@@ -89,6 +89,16 @@ def test_only_new_labels(droid, monkeypatch):
     assert now.read_bytes() == again and list(E.mismatched(now)) == [bad]
     M.cmd_export(SimpleNamespace(root=root))
     out = root / "derived/reason-v2-clean/derived/reason-v2/droid/label-off/reasoning.parquet"
+    listed = now.with_name(E.DROPPED)
+    assert f"droid: WARNING no {E.DROPPED}" in capsys.readouterr().out and not out.with_name(E.DROPPED).exists()
+    listed.write_text(json.dumps(dict(rules=E.DROP_RULES, labels=E.file_hash(now))))                       # nothing in it: said, and handed on for the copy's own table
+    M.cmd_export(SimpleNamespace(root=root))
+    assert f"droid: WARNING an empty {E.DROPPED}" in capsys.readouterr().out and E.dropped(out) == {} and out.with_name(E.DROPPED).exists()
+    listed.write_text("{}")                                                                                 # Fractal's of 26 December
+    with pytest.raises(ValueError, match="older code"):
+        M.cmd_export(SimpleNamespace(root=root))
+    listed.unlink()
+    M.cmd_export(SimpleNamespace(root=root))
     assert E.old_request("droid", out) is None and set(pq.read_schema(out).metadata or {}) - {b"ARROW:schema"} == {E.ASKED}
 
 
