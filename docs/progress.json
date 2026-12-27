@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T23:22:00Z",
+  "updated": "2026-12-27T23:25:00Z",
   "current": 6,
   "next": "Stage 5 goes on with more practice rounds: we found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The main run waits for the full report of its dress rehearsal, which is running on 8 GPUs.",
   "current_run": null,
@@ -845,6 +845,14 @@
                   "success token from step 3000"
                 ],
                 [
+                  "image-text",
+                  "loss weight 0.3, every 4th step"
+                ],
+                [
+                  "action loss",
+                  "4 noise draws per action sample"
+                ],
+                [
                   "cost",
                   "~1.9× 2b, micro-batch 32"
                 ]
@@ -854,7 +862,7 @@
             },
             "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs. Its box score at step 1,000 is 77.3, above the 73.6 we require, and it passed a stop-and-resume test. The main run waits for its full report. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before)"
+            "status_note": "a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs. Its box score at step 1,000 is 77.3, above the 73.6 we require, and it passed a stop-and-resume test. The main run waits for its full report. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before). The loss weights and speed settings are now chosen: image-text every 4th step with weight 0.3, and 4 noise draws per action sample"
           },
           {
             "k": "ev",
@@ -1295,15 +1303,15 @@
       },
       {
         "name": "Loss weight check",
-        "status": "now",
-        "progress": 0.6,
-        "note": "eight short paired runs of the 1.7B on Bridge: we now weigh image-text twice as much and train most reasoning samples with the full text (about 2% lower reasoning loss). A side check found the bigger issue: with image-text on only every 8th step the model's box skill falls from 69% to about 44% by step 2,000 and climbs back only to about 55%, while v1, with image-text on every step, climbed to 86%. One check can swing 12 points in 1,000 steps, so we now judge on the mean of three checks. Four short runs on the free A100 test heavier and more frequent image-text, and the best two run on to step 4,000. The first is done: twice the weight on every 8th step did not help (mean box score 51, the same as before), so how often image-text comes up looks like what matters. The rest finish this afternoon"
+        "status": "done",
+        "progress": 1.0,
+        "note": "the model keeps its box skill best when it trains on image-text every 4th step with loss weight 0.3. The box score was 63.7 at step 4,000, against 39.8 for the other schedule we compared, at no cost to the robot losses. This is now the v2 default. In the 4B dress rehearsal the box score was 77.3 at step 1,000, above the 73.6 we require"
       },
       {
         "name": "Speed options",
-        "status": "now",
-        "progress": 0.7,
-        "note": "all lossless options merged and tested, off by default until the 8-GPU check: prefetching, sorted batches, faster expert attention and several noise draws per action sample. On one GPU the 4B steps about 10% faster with variable-length attention and less recomputation, with the same numbers; more if the memory allows. A test on one B200 measured 1.73 times an H100 per step. A free A/B now tests the noise draws"
+        "status": "done",
+        "progress": 1.0,
+        "note": "settings that do not change the results make training about 1.3 times faster. We dropped FP8, a lower-precision number format. We also tested 4 noise draws per action sample on two seeds: the action loss was 6.3% and 8.0% lower, each step was about 2% slower, and box and value losses moved no more than noise. The main run uses 4 draws"
       }
     ]
   }
