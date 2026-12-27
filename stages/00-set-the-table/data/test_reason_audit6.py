@@ -280,7 +280,7 @@ READS = ("held_claims", "arm_claims", "odd_words", "scaled", "aperture_text", "_
 def test_drop_rules_are_counted():
     """The code that makes the lists and the texts has changed since DROP_RULES was last looked at. Can another step be listed, or a text come out differently? Then one more in DROP_RULES;
     in any case the new hashes here."""
-    assert (E.DROP_RULES, shape(R.__file__, ("main",)), shape(E.__file__, ("main", "DROP_RULES", "SWITCHES", "NO_REASONING")), shape(C.__file__), shape(V.__file__, only=READS)) == ("drops-8", "ee6029e1d14c", "5a35fe2f011e", "474a67ada9e6", "c028ec26219a")
+    assert (E.DROP_RULES, shape(R.__file__, ("main",)), shape(E.__file__, ("main", "DROP_RULES", "SWITCHES", "NO_REASONING")), shape(C.__file__), shape(V.__file__, only=READS)) == ("drops-8", "ee6029e1d14c", "857c0a922bc5", "474a67ada9e6", "c028ec26219a")
 
 
 # ---------- Names of runs ----------

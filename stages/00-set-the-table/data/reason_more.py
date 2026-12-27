@@ -51,7 +51,6 @@ TARGET_ROWS = {
     **({"droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random")} if switched_on("droid") else {}),
     **({"fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction")} if switched_on("fractal") else {}),
     "so100_v1": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
-    "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     **({"so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set")} if switched_on("so100_v3") else {}),
     **({"yam_abc": dict(rows=700_000, min_s=5.0, max_s=40.0, by="instruction")} if switched_on("yam_abc") else {}),
 }

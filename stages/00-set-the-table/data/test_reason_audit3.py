@@ -307,7 +307,7 @@ def test_cables():
         assert not C.task(x), x
 
 
-@pytest.mark.parametrize("s", ("yam_molmoact", "yam_abc", "droid", "fractal"))
+@pytest.mark.parametrize("s", ("yam_molmoact", "yam_abc", "droid", "fractal", "so100_v2"))
 def test_sources_without_reasoning(tmp_path, s, monkeypatch):
     """Whatever is on the disk, a marked table of new requests too: no publish, no plan, an empty export, and nothing for the loader."""
     monkeypatch.setattr("reason_look.FOUND", {})

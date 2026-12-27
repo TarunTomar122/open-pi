@@ -214,7 +214,7 @@ def test_restored_in_part_is_left_out():
 
 def test_which_runs_count_for_which_source(tmp_path, monkeypatch):
     """The same list for publish (by run) and for the loader and the export (by the table's mark)."""
-    want = dict(fractal=(), so100_v1=("sensors15",), so100_v2=("sensors16",), so100_x=("sensors16",), droid=(), so100_v3=(), yam_abc=(), yam_molmoact=())
+    want = dict(fractal=(), so100_v1=("sensors15",), so100_v2=(), so100_x=("sensors16",), droid=(), so100_v3=(), yam_abc=(), yam_molmoact=())
     monkeypatch.setattr(E, "NO_REASONING", {})
     assert set(E.ASKS) == set(E.NEW_ONLY) and {s: M.runs_of(s) for s in want} == want
     p = tmp_path / "reasoning.parquet"
@@ -377,6 +377,7 @@ def test_plan_of_other_sources_leaves_labelled_ones_out(droid, monkeypatch):
     monkeypatch.setattr(M, "loader_episodes", lambda s, split, r: ([dict(episode=e, rows=10, seconds=10.0, instructions=["x"], group="g") for e in (*have, 77)] if split == "train" else [], set()))
     monkeypatch.setattr(M, "first_labels", lambda s, r: now)
     monkeypatch.setattr(E, "NEW_ONLY", ("droid", "fractal"))
+    monkeypatch.setitem(M.TARGET_ROWS, "so100_v2", dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"))
     M.cmd_plan(SimpleNamespace(root=root, sources="so100_v2", seed=0))
     assert [x["episode"] for x in json.loads((more / "plans/so100_v2.json").read_text())["episodes"]] == [77]
 

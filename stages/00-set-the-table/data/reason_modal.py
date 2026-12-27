@@ -1,8 +1,8 @@
 """The second round of reasoning labels (reason_more.py) on Modal, CPU containers only:
 
-  modal run stages/00-set-the-table/data/reason_modal.py::plan --sources so100_v2      # pick the episodes, make the keyframes
-  modal run stages/00-set-the-table/data/reason_modal.py::label --sources so100_v2 --run pilot --max-chains 6 --sheet pilot.jpg
-  modal run --detach stages/00-set-the-table/data/reason_modal.py::label --sources so100_v2 --run sensors16      # the full run; returns at once, ends by itself
+  modal run stages/00-set-the-table/data/reason_modal.py::plan --sources so100_v1      # pick the episodes, make the keyframes
+  modal run stages/00-set-the-table/data/reason_modal.py::label --sources so100_v1 --run pilot --max-chains 6 --sheet pilot.jpg
+  modal run --detach stages/00-set-the-table/data/reason_modal.py::label --sources <source in NEW_ONLY> --run sensors16      # the full run; returns at once, ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
   modal run stages/00-set-the-table/data/reason_modal.py::motion [--write]             # reason_motion.py: count; then put the hints and texts right
   modal run stages/00-set-the-table/data/reason_modal.py::motion_bridge [--write]      # the same for Bridge's own labels (reason_motion_bridge.py);
@@ -40,10 +40,10 @@ ON = {s: os.environ.get(k, "").strip().lower() for s, k in SWITCHES.items()}
 if bad := [SWITCHES[s] for s, x in ON.items() if x not in ("", "0", "1", "off", "on") and (s, x) != ("droid", "pick")]:
     raise SystemExit(f"{', '.join(bad)}: use 1 or 0 (for DROID also pick)")
 ON = {s: "pick" if x == "pick" else "1" for s, x in ON.items() if x in ("1", "on", "pick")}
-SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal"] * ("fractal" in ON) + ["so100_v1", "so100_v2"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
-NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact"])            # reason_ends.NO_REASONING: only by name, for a pilot
+SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal"] * ("fractal" in ON) + ["so100_v1"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
+NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact", "so100_v2"])            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
-NEW_ONLY = "so100_v2"                          # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)
+NEW_ONLY = ""                                  # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)
 LONG = ("off", "sensors16")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 OLD_RUNS = ("sensors15", "sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"
@@ -249,7 +249,7 @@ def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int
     if not sources:
         raise SystemExit("nothing labelled: name the --sources")
     if new and (other := set(sources.split(",")) - set(NEW_ONLY.split(","))):
-        raise SystemExit(f"nothing labelled: `publish` takes the run {run} for {NEW_ONLY} alone, not for {', '.join(sorted(other))}")
+        raise SystemExit(f"nothing labelled: `publish` takes the run {run} for {NEW_ONLY or 'no source'} alone, not for {', '.join(sorted(other))}")
     args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth, allow_many)
     if run in LONG and not (max_chains or chains or sheet):
         # spawned: Modal cancels a .remote call when the process that made it goes away, even in a detached app
@@ -343,9 +343,9 @@ def empty_remote(sources: str, write: bool) -> str:
     after = there()
     changed = sorted(f for f in {*before, *after} if before.get(f) != after.get(f))
     said = f"{s.repo}: changed {', '.join(changed) or 'nothing'}; {len(set(before) & set(after)) - sum(f in before and f in after for f in changed)} files as before"
-    if p.returncode or not p.stdout.strip().endswith(("OK", "in sync")) or set(changed) - keep - {"README.md"} or tables - set(changed):
+    if p.returncode or not p.stdout.strip().endswith(("OK", "in sync")) or set(changed) - keep - {"README.md"}:
         raise RuntimeError(f"LOOK AT THE HUB. {said}. {p.stdout[-600:]} {p.stderr[-600:]}")
-    return said
+    return said + (f". Already as they should be: {', '.join(sorted(tables - set(changed)))}" if tables - set(changed) else "")
 
 
 @app.local_entrypoint()

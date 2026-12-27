@@ -57,6 +57,7 @@ def test_passes_over_a_run(app):
 def test_long_runs_are_detached(app):
     scope, *_ = app
     calls = []
+    scope["NEW_ONLY"] = "so100_v2"                       # as if its labels of the newest run counted
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: calls.append("spawn") or SimpleNamespace(object_id="x"), remote=lambda *a: calls.append("remote") or ("{}", b""))
     for name in ("off", "sensors16", "d27-pilot"):
         scope["label"](run=name, sources="so100_v2")
@@ -65,11 +66,14 @@ def test_long_runs_are_detached(app):
 
 
 def test_sources_of_the_new_run(app):
-    """`publish` takes it for so100_v2 alone, so nothing else is labelled under its name; and no call goes to a source that was not named."""
+    """`publish` takes it for no source now (so100_v2 is out too), so nothing is labelled under its name; where it takes one, only that one; and no call goes to a source that was not named."""
     scope, *_ = app
     got = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: got.append(a[0]) or SimpleNamespace(object_id="x"), remote=lambda *a: got.append(a[0]) or ("{}", b""))
-    assert scope["NEW_ONLY"].split(",") == [s for s in E.NEW_ONLY if s not in E.NO_REASONING and M.NEW_RUNS[0] in M.runs_of(s)] == ["so100_v2"]
+    assert [s for s in scope["NEW_ONLY"].split(",") if s] == [s for s in E.NEW_ONLY if s not in E.NO_REASONING and M.NEW_RUNS[0] in M.runs_of(s)] == []
+    with pytest.raises(SystemExit, match="for no source alone, not for so100_v2"):
+        scope["label"](run="sensors16", sources="so100_v2")
+    scope["NEW_ONLY"] = "so100_v2"
     with pytest.raises(SystemExit, match="name the --sources"):
         scope["label"](run="sensors16")
     with pytest.raises(SystemExit, match="name the --sources"):
@@ -209,6 +213,8 @@ def test_empty_touches_the_named_sources(tmp_path, monkeypatch):
     assert {f for f in hub if hub[f] != before.get(f)} == two and set(hub) == set(before) and "16 files as before" in said
     (tmp_path / "t.parquet").write_bytes(hub[at + "reasoning.parquet"])
     assert len(pq.read_table(tmp_path / "t.parquet")) == 0 and json.loads(hub[at + "mismatched.json"]) == {"1": "task 1"}
+    again = scope["empty_remote"]("fractal,droid", True)                      # after a lost connection, say
+    assert "changed nothing" in again and "Already as they should be" in again and len(hub) == len(before)
     card = H.card(S)                                                          # what it says of the tables is what this leaves there
-    assert "We no longer train on their reasoning. The `droid` and `fractal` tables are now empty (the 26 December versions remain in this repo's history); `yam_abc`, `yam_molmoact` and `so100_v3` are left as they were on 26 December." in card
+    assert "We no longer train on their reasoning. The `droid` and `fractal` tables are now empty (the 26 December versions remain in this repo's history); `yam_abc`, `yam_molmoact`, `so100_v2` and `so100_v3` are left as they were on 26 December." in card
     assert all(hub[f] == before[f] for f in before if any(f"/{s}/" in f for s in ("yam_abc", "so100_v3")))

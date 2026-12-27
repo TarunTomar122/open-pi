@@ -908,6 +908,7 @@ def pick_only(source: str, env=None) -> bool:
 # Sources whose reasoning is left out by decision; their actions and video stay
 NO_REASONING = {"droid": "reasoning that is left out: 25% of its steps were wrong in the independent read of 27 December (60 of 237), most of them ahead of the video or about another object",
                 "yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate",
+                "so100_v2": "reasoning that is left out: 25% of its steps were wrong in two independent reads of 27 December, after every drop rule, two fifths of them in one long chain of many objects each time",
                 "so100_v3": "reasoning that is left out: 27% of its steps were wrong in the independent read of 27 December",
                 "yam_abc": "reasoning that is left out: 37% of its steps were wrong in the pilot of 27 December (59 of 159), most of them about another object, or with a memory that never catches up",
                 "fractal": "reasoning that is left out: 34% of its steps were wrong in the pilot of 27 December on drawers and fridge doors, and none of its labels are by requests that passed (ASKS)"}
@@ -918,7 +919,7 @@ for _s in SWITCHES:
 
 # Of the NEW_ONLY sources, the rules whose labels count: publish takes the runs that asked by them (reason_more.runs_of), and the loader and the export refuse a table with any other. The sources
 # that failed have none, also with their switch on, until a pilot and its relabel pass and the rule is written here. A source that is not named here takes the newest rule alone
-ASKS = {"droid": (), "fractal": (), "so100_v1": ("sensors-15",), "so100_v2": ("sensors-16",), "so100_v3": (), "yam_abc": (), "yam_molmoact": ()}
+ASKS = {"droid": (), "fractal": (), "so100_v1": ("sensors-15",), "so100_v2": (), "so100_v3": (), "yam_abc": (), "yam_molmoact": ()}
 
 
 def asks_of(source: str) -> tuple[str, ...]:
