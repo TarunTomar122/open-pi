@@ -98,4 +98,4 @@ def test_no_cloth_drop_list(tmp_path, monkeypatch, capsys):
 def test_modal_passes_no_cloth():
     from pathlib import Path
     s = (Path(__file__).parent / "reason_modal.py").read_text()
-    assert s.count('["--no-cloth"] if no_cloth else []') == 2 and "ask, no_cloth)" in s and "(s, write, allow_many, no_cloth)" in s
+    assert s.count('["--no-cloth"] if no_cloth else []') == 2 and "(s, write, allow_many, no_cloth)" in s

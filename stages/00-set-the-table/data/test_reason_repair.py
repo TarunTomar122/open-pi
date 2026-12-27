@@ -18,8 +18,8 @@ C = "so100_x-0"
 HELD = "closed" + V.PART_WAY
 
 
-def freed(*hints, empty=()):
-    return rr.freed([dict(step_id=k, gripper=g, is_task=True, jaws="empty" if k in empty else None) for k, g in enumerate(hints)], V.arm_grippers)
+def freed(*hints, empty=(), shut=()):
+    return rr.freed([dict(step_id=k, gripper=g, is_task=True, jaws="empty" if k in empty else "shut" if k in shut else None) for k, g in enumerate(hints)], V.arm_grippers)
 
 
 def test_freed():
@@ -30,17 +30,21 @@ def test_freed():
     assert freed("open", HELD, "open", "open", "closed", "closed") == []                                      # a thin second object: "closed" says no more
     assert freed("open", "closed", "open", "open", "closed", "open", "open") == [5, 6]                        # Fractal 70649: a short shut early on
     assert freed("open", HELD, "open", V.SHUTTING, "closed", empty=(4,)) == [2, 3, 4] and freed("open", HELD, V.PARTLY, V.PARTLY) == []
+    assert freed("open", HELD, "open", "closed", "closed", "closed", empty=(3,), shut=(4, 5)) == []           # shut on nothing, then on something thin, with no open keyframe between
+    assert freed("open", HELD, "open", "closed", "closed", "closed", empty=(4,), shut=(3,)) == [2, 3, 4, 5]
+    assert freed("open", HELD, "open", V.PARTLY, V.PARTLY, "open") == [5]                                    # perhaps around something
     two = lambda a, b: f"left: {a} | right: {b}"
     assert freed(two(HELD, "open"), two("open", HELD), two("open", HELD), two("open", "open")) == [3] and freed(two(HELD, "open"), two("open", HELD)) == []
 
 
 def test_end_words():
     for x in ("move clear of the bin", "move grippers clear", "wait above the bin", "wait", "return to the start", "return home", "retreat", "retreat from the box", "hold still", "move the gripper away from the cup",
-              "back away", "move clear", "move the left gripper clear of the plate", "lift the gripper clear of the stack", "lift clear of the cup", "move the arm back", "move back to the start position", "stay clear"):
+              "back away", "move clear", "move the left gripper clear of the plate", "lift the gripper clear of the stack", "lift clear of the cup", "move the arm back", "move back to the start position", "stay clear", "move back to its initial position", "go back to the home position", "move away and wait"):
         assert rf.END.match(x), x
     for x in ("grasp the red cube", "move the cup", "put the cup in the bin", "lift the red cube", "move to the bin", "verify the task", "lift the clear plastic cup", "move to the clear bowl", "move the cup back to the shelf",
               "move the block away from the edge", "lift the clear ring", "move the clear cup from the back of the table to the front left", "move one white object from the back bowl to the front bowl",
-              "move the back left condiment bottle to the tray", "move clear cup to the shelf", "return the cup to the shelf", "return to the cup", "stop the timer", "rest the spoon on the plate", "pull back the curtain", "withdraw the key"):
+              "move the back left condiment bottle to the tray", "move clear cup to the shelf", "return the cup to the shelf", "return to the cup", "stop the timer", "rest the spoon on the plate", "pull back the curtain", "withdraw the key",
+              "move back to the red cube", "move the gripper back to the cube", "go back to the drawer", "move away and pick up the cup", "wait for the cup and grasp it", "move clear, then grasp the lid", "retreat back to the cup"):
         assert not rf.END.match(x), x
 
 
@@ -185,6 +189,21 @@ def test_held_in_empty_jaws_is_left_out(chain, monkeypatch):
     assert run.done == {C} and "shut with nothing in it here" in sent[-1][-1]["content"]
     V.cmd_build(args(root, sources="so100_x", run="n"))
     assert json.loads((V.out_root(root) / "so100_x/label-n" / rr.FLIPPED).read_text()) == {"0": {str(rf.parse_id(i)[1]): "The {gripper} holds the {block}."}}
+
+
+def test_a_repaired_step_with_a_fault_of_its_own(chain, monkeypatch):
+    """The first reply's end step also named an object that was not in its list, which the repair added: only its subtask comes back, and the step is left out."""
+    root, e, y = chain
+    real, i = V.expect_for, e["task_ids"][-2]
+    monkeypatch.setattr(V, "expect_for", lambda *a, **k: dict(real(*a, **k), freed=e["task_ids"][-3:]))
+    bad, worse = copy.deepcopy(y), copy.deepcopy(y)
+    bad["task_steps"][-2].update(subtask="move clear of the bin", think="The {tray} is clear.")
+    worse["objects"] = [*y["objects"], "tray"]
+    for s in worse["task_steps"][:-1]:
+        s["subtask"] = y["plan"][0]
+    label(root, monkeypatch, "so100_x", "m", [SEEN, FITS("same"), bad, worse], C)
+    got = json.loads((V.out_root(root) / "so100_x/label-m/replies.jsonl").read_text())
+    assert got["reply"]["task_steps"][-2]["subtask"] == "move clear of the bin" and got["left_out"] == [i] and not got["errors"]
 
 
 def test_a_repair_keeps_the_end_step(chain, monkeypatch):

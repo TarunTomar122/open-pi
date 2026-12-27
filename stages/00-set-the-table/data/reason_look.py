@@ -42,6 +42,7 @@ Only kinds with two or more separate objects; an empty list if there are none. A
 
 SHARE, FEW = 0.05, 100     # more of a source's episodes than this with another task's instruction, once so many were looked at: a person looks first
 _COLOURS = frozenset("red orange yellow green blue purple pink brown beige black white gray grey silver gold teal cyan dark light small large big little".split())
+_BLOCKS = frozenset("block cube square brick rectangle box".split())       # one thing in the labeller's words (so100_v2 3901: "blue square", then "blue block")
 _PERSON = re.compile(r"\b(?:person|hand|human|someone)", re.I)
 
 
@@ -72,7 +73,7 @@ def several(instruction: str) -> bool:
     work on one."""
     from reason_format import content_words
     parts = [x.split() for x in re.split(r"[,;.]|\b(?:and|then|after that|next|finally|repeat)\b", (instruction or "").lower()) if x.strip()]
-    if re.search(r"\brepeat\b|\b(?:all|each|every|both)\b", instruction or "", re.I):
+    if re.search(r"\brepeat\b|\b(?:all|each|every|both|two|three|four|five|six)\b", instruction or "", re.I):
         return True
     first = content_words(" ".join(parts[0])) if parts else set()
     own = lambda p: next((k for k, w in enumerate(p[1:], 1) if w not in ("up", "down", "over")), None)
@@ -85,7 +86,8 @@ def agree(one: tuple, two: tuple) -> bool:
     (sa, a, wa), (sb, b, wb) = one, two
     ma, mb = sa["moved"][-1], sb["moved"][-1]
     kind = lambda x: content_words(x) - _COLOURS or content_words(x)
-    if wa != wb or not content_words(ma["object"]) & content_words(mb["object"]):
+    thing = lambda x: kind(x) | ({"block"} if kind(x) & _BLOCKS else set())
+    if wa != wb or not thing(ma["object"]) & thing(mb["object"]):
         return False
     if not (kind(ma["end"]) & kind(mb["end"]) or _PERSON.search(ma["end"]) and _PERSON.search(mb["end"])):
         return False

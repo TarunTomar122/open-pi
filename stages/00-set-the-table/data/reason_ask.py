@@ -34,7 +34,7 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-9"             # one more whenever what is added can change
+RULE = "sensors-10"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
 BUILDS = ("sensors-6",)         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
 FILE = "asks.parquet"
 JUST_S = 2.5
@@ -224,12 +224,13 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
     return out
 
 
-def fingerprint(V, source: str, root) -> str:
-    """Of what the FIELDS are made from: the keyframes, and the packed store (its meta files, and the name, size and end of every table and tar;
+def fingerprint(V, source: str, root, keyframes: str | None = None) -> str:
+    """Of what the FIELDS are made from: the keyframes (or the sha1 of an earlier file of them), and the packed store (its meta files, and the name, size and end of every table and tar;
     a Parquet file ends in its statistics)."""
     h, src = hashlib.sha1(), V.store(source, root)
     for p in (V.out_root(root) / source / "keyframes.parquet", *(src / "meta" / n for n in ("info.json", "stats.json", "episodes.parquet"))):
-        h.update(f"{p.name} {hashlib.sha1(p.read_bytes()).hexdigest() if p.exists() else None}\n".encode())
+        sha = keyframes if keyframes and p.name == "keyframes.parquet" else hashlib.sha1(p.read_bytes()).hexdigest() if p.exists() else None
+        h.update(f"{p.name} {sha}\n".encode())
     for d in ("data", "frames", "wrist", "wrist_left", "wrist_right"):
         for p in sorted((src / d).glob("shard-*")):
             if p.suffix in (".parquet", ".tar"):
@@ -248,7 +249,9 @@ def read(V, source: str, root, run_dir: Path, older: tuple = ()) -> list[dict]:
     m = pq.read_schema(p).metadata or {}
     if (got := m.get(b"open-pi ask", b"").decode()) not in (RULE, *older):
         raise SystemExit(f"{p} was made by the rule {got or 'unknown'}, not {RULE}: take a new run name")
-    if m.get(b"open-pi made from", b"").decode() != fingerprint(V, source, root):
+    info = V.out_root(root) / source / "chains.json"                 # chains were added since (reason_v2.py chains): the ones before are as they were
+    grown = json.loads(info.read_text()).get("grown_from", []) if info.exists() else []
+    if m.get(b"open-pi made from", b"").decode() not in (fingerprint(V, source, root, x) for x in (None, *grown)):
         raise SystemExit(f"{p} was made from other keyframes or another packing of {source}: take a new run name")
     return pq.read_table(p).to_pylist()
 

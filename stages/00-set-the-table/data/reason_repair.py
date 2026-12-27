@@ -20,16 +20,16 @@ _JAWS = re.compile(r"\b(?:open(?:ed|ing|s)?|clos(?:e|es|ed|ing)|shut(?:s|ting)?|
 _LETS_GO = re.compile(r"\s*(?:release|let go|drop|open)\b", re.I)
 
 
-def grasps(hints: list[str], empty: list[bool]) -> list[tuple[int, int]]:
+def grasps(hints: list[str], empty: list[bool | None]) -> list[tuple[int, int]]:
     """(first keyframe, the one after the last) of the stretches in which one pair of jaws is shut on something, as far as its hints tell: shut after it was
-    open, or stopped part-way. Not where the sensors say that they shut on nothing, nor where they are shut from the start."""
+    open, or stopped part-way. Not where the last sure reading of the stretch says that they hold nothing (empty; None: not sure), nor where they are shut from the start."""
     from reason_v2 import PART_WAY
     out, k = [], 0
     while k < len(hints):
         z = k
         while z < len(hints) and hints[z].startswith(("closed", "closing")):
             z += 1
-        if z > k and (any(PART_WAY in h for h in hints[k:z]) or k > 0 and not any(empty[k:z])):
+        if z > k and (any(PART_WAY in h for h in hints[k:z]) or k > 0 and next((x for x in reversed(empty[k:z]) if x is not None), None) is not True):
             out.append((k, z))
         k = max(z, k + 1)
     return out
@@ -38,14 +38,16 @@ def grasps(hints: list[str], empty: list[bool]) -> list[tuple[int, int]]:
 def freed(krs: list[dict], arms) -> list[str]:
     """The task steps from the last release on: from the first keyframe at which every pair of jaws that took something is open again for good. None without such a
     release: a push, jaws that never shut, and an object that is still held at the end. A bare "closed" after "open" counts as a grasp, since Fractal's hints
-    and thin objects say no more; only jaws that are surely empty (so100_v3 21539 shuts them on the way home) do not. krs: in order; arms: a hint -> {side: hint}."""
-    from reason_v2 import OPENING
+    and thin objects say no more; only jaws that are surely empty (so100_v3 21539 shuts them on the way home) do not. Jaws that are partly open after it may be
+    around something again: nothing is freed up to there. krs: in order; arms: a hint -> {side: hint}."""
+    from reason_v2 import OPENING, PARTLY
     hints = [arms(r["gripper"]) or {"": r["gripper"]} for r in krs]
-    empty, start = [r.get("jaws") == "empty" or bool(r.get("unheld")) for r in krs], []
+    empty, start = [True if r.get("jaws") == "empty" or r.get("unheld") else False if r.get("jaws") in ("held", "shut") else None for r in krs], []
     for side in hints[0]:
         mine = [h[side] for h in hints]
         if took := grasps(mine, empty):
-            go = next((k for k in range(took[-1][1], len(mine)) if mine[k].startswith("open") or mine[k] == OPENING), None)
+            again = max((k + 1 for k, h in enumerate(mine) if h == PARTLY), default=0)
+            go = next((k for k in range(max(took[-1][1], again), len(mine)) if mine[k].startswith("open") or mine[k] == OPENING), None)
             if go is None:
                 return []
             start.append(go)
@@ -92,13 +94,14 @@ def keep_ends(reply: dict, before: dict | None, ids, wrong=(), errors=lambda y: 
 
 def restore(rep: dict, tried: list[dict], ids, errors) -> list[str]:
     """keep_ends for a saved reply (a line of replies.jsonl; changed in place) of a run whose code did not have it: along its chain's attempts, in order."""
-    before, wrong, odd = None, set(), {}
+    before, wrong, odd, first = None, set(), {}, 0
     for a in tried:
         if a["type"] != "reply":
             continue
         y = copy.deepcopy(a.get("reply"))
-        if a["try"] == 0:                                    # a fresh start: nothing was repaired
-            before, wrong, odd = None, set(), {}
+        size = (a.get("usage") or {}).get("prompt_tokens") or 0
+        if a["try"] == 0 or 0 < size <= first:               # a fresh start, also of a chain that a stop cut off (its number goes on): nothing was repaired. A repair turn asks more than the first request
+            before, wrong, odd, first = None, set(), {}, size
         if not y:
             continue
         fixes, left = keep_ends(y, before, ids, wrong, errors)

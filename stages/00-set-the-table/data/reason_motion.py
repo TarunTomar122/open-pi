@@ -409,7 +409,7 @@ def rehint(V, source: str, root, dry: bool = False) -> collections.Counter:
         before(d / "keyframes.parquet", "before-motion-keyframes.parquet")
         write_parquet(t.set_column(t.column_names.index("moves"), t.schema.field("moves"), pa.array([r["moves"] for r in fixed], t.schema.field("moves").type)),
                       d / "keyframes.parquet")
-        atomic_write_json(d / "chains.json", dict(info, move_rule=RULE))
+        atomic_write_json(d / "chains.json", dict({k: x for k, x in info.items() if k != "grown_from"}, move_rule=RULE))      # no earlier file has these hints
     return count
 
 

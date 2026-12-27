@@ -7,7 +7,8 @@ same balance with fewer rows (at 60% of the way it is about 12 passes).
 
   plan     pick the episodes through the training loader (v2_frames.V2Frames), so that only episodes, rows and
            texts the run really uses are labelled: the quality lists, the SO-100 checks and the "mistake" segments
-           apply. Episodes that have labels are left out. Writes derived/reason-v2-more/plans/<source>.json for
+           apply. Episodes that have labels are left out, but for droid and fractal: there a plan that exists keeps its episodes
+           and gets those of the first round after them. Writes derived/reason-v2-more/plans/<source>.json for
            reason_v2.py chains --plan. About VAL_SHARE of the rows come from the validation split.
   publish  build reasoning.parquet of the new chains and join it to the first labels (kept as
            label-off/reasoning-first.parquet; droid and fractal: the labels of new requests alone, from NEW_RUNS) in derived/reason-v2/<source>/label-off/, where the loader looks.
@@ -103,7 +104,8 @@ def loader_episodes(source: str, split: str, root: Path) -> tuple[list[dict], se
     return out, {x["stats_key"] for x in out if gripper_low_open(x["stats_key"])}
 
 
-NEW_RUNS = ("sensors9", "sensors6")           # of the sources that take new requests alone (reason_ends.NEW_ONLY), the newest first: an episode goes by the first that has it
+# Of the sources that take new requests alone (reason_ends.NEW_ONLY), the newest first: an episode goes by the first that has it. One still to be made is in reason_modal.LONG too
+NEW_RUNS = ("sensors9", "sensors6")
 
 
 def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
@@ -137,25 +139,30 @@ def first_labels(source: str, root: Path) -> Path | None:
 
 
 def cmd_plan(a):
+    from reason_ends import NEW_ONLY
     for s in a.sources.split(","):
-        want = TARGET_ROWS[s]
+        want, out = TARGET_ROWS[s], more_root(a.root) / "plans" / f"{s}.json"
         p = first_labels(s, a.root)
         old = set(pq.read_table(p, columns=["episode_index"])["episode_index"].to_pylist()) if p else set()
+        # These need new labels for the first round's episodes too. The chains of the plan that is there stay, since runs have labels of them (reason_v2.py chains keeps their keyframes)
+        was = json.loads(out.read_text()) if s in NEW_ONLY and out.exists() else None
+        planned = {e["episode"] for e in was["episodes"]} if was else set()
         eps, low, info = [], set(), {}
         for split, share in (("train", 1.0), ("val", VAL_SHARE)):
             have, lo = loader_episodes(s, split, a.root)
-            ok = [e for e in have if e["episode"] not in old and want["min_s"] <= e["seconds"] <= want["max_s"]]
-            got = pick(ok, int(want["rows"] * share), want["by"], a.seed)
+            free = (lambda e: e in old and e not in planned) if was else (lambda e: s in NEW_ONLY or e not in old)
+            ok = [e for e in have if free(e["episode"]) and want["min_s"] <= e["seconds"] <= want["max_s"]]
+            got = pick(ok, sum(e["rows"] for e in ok) if was else int(want["rows"] * share), want["by"], a.seed)
             info[split] = dict(loader_episodes=len(have), loader_rows=sum(e["rows"] for e in have), available=len(ok),
                                available_rows=sum(e["rows"] for e in ok), picked=len(got), picked_rows=sum(e["rows"] for e in got),
                                groups=len({e["group"] for e in got}))
             low |= lo
             eps += [((k + 0.5) / max(1, len(got)), e) for k, e in enumerate(got)]
         eps = [e for _, e in sorted(eps, key=lambda x: x[0])]       # validation episodes spread over the order
-        out = more_root(a.root) / "plans" / f"{s}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(out, dict(source=s, select=want, seed=a.seed, gripper_low_open=sorted(low), info=info,
-                                    episodes=[dict(episode=e["episode"], instructions=e["instructions"]) for e in eps]))
+        new = [dict(episode=e["episode"], instructions=e["instructions"]) for e in eps]
+        atomic_write_json(out, dict(source=s, select=want, seed=a.seed, gripper_low_open=sorted(low | set(was["gripper_low_open"] if was else ())), info=info,
+                                    **(dict(adds=True, episodes=was["episodes"] + new) if was else dict(episodes=new))))
         print(json.dumps(dict(source=s, labelled_before=len(old), **info)), flush=True)
 
 
@@ -169,25 +176,22 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 def cmd_publish(a):
     from reason_ends import ASKED, MISMATCHED, NEW_ONLY, mismatched, old_request
-    base = more_root(a.root)
-    for s in a.sources.split(","):                      # before anything is written
+    base, built = more_root(a.root), {}
+    for s in a.sources.split(","):                      # every refusal comes before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
         if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in NEW_RUNS):
             RM.need_rule(V, base, s)
+            built[s] = new_rows(base, s)
         elif s not in NEW_ONLY and (run / "replies.jsonl").exists():
             RM.need_rule(V, base, s)
             tried = V.read_jsonl(run / "attempts.jsonl")
             if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
                 raise SystemExit(f"{s}: {why}")
+            built[s] = (*V.build_rows(base, s, "off"), tried)
     for s in a.sources.split(","):
         dst, new_only = Path(a.root) / "derived" / "reason-v2" / s / "label-off", s in NEW_ONLY
         run = base / "derived" / "reason-v2" / s / "label-off"
-        if new_only:
-            rows, replies, attempts = new_rows(base, s)
-        elif (run / "replies.jsonl").exists():
-            (rows, replies), attempts = V.build_rows(base, s, "off"), V.read_jsonl(run / "attempts.jsonl")
-        else:
-            continue
+        rows, replies, attempts = built.pop(s, ([], {}, []))
         if not rows:
             if new_only and (dst / "reasoning.parquet").exists() and old_request(s, dst / "reasoning.parquet"):
                 print(f"{s}: no labels of a new request yet. The table there is of an old one, and the loader takes none of it", flush=True)
@@ -201,13 +205,13 @@ def cmd_publish(a):
             tmp = keep.with_suffix(".tmp")
             tmp.write_bytes(now.read_bytes())
             os.replace(tmp, keep)
-        # an instruction that does not fit its video is no label: such episodes of the old table stay out of the mix
-        gone = {str(e): x for p in dict.fromkeys((keep, now)) if new_only and p.exists() for e, x in mismatched(p).items()}
+        # an instruction that does not fit its video is no label: such episodes stay out of the mix, also where their rows leave the table below
+        gone = {str(e): x for p in dict.fromkeys((keep, now)) if p.exists() for e, x in mismatched(p).items()}
         t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
         if s.startswith("so100"):                        # the first round's rows too: chess, which the labeller cannot read, and what a person found
             keep_ = [not V.lk.unread(i) and f"{s}-{e}" not in V.lk.FOUND for e, i in zip(t["episode_index"].to_pylist(), t["instruction"].to_pylist())]
             if not all(keep_):
-                print(f"{s}: {len(keep_) - sum(keep_):,} keyframes of chess tasks left out", flush=True)
+                print(f"{s}: {len(keep_) - sum(keep_):,} keyframes of chess tasks, or of an instruction that a person found to be another task's, left out", flush=True)
                 t = t.filter(pa.array(keep_))
             have = set(pq.read_table(base / "derived" / "reason-v2" / s / "keyframes.parquet", columns=["chain_id"])["chain_id"].to_pylist())
             if lost := [c for c in V.lk.FOUND if c.rsplit("-", 1)[0] == s and c not in have]:

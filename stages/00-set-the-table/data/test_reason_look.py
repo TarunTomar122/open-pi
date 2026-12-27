@@ -37,7 +37,7 @@ def label(root, monkeypatch, source, name, replies, ids):
         def chat(self, body):
             sent.append(body["messages"])
             x = left.pop(0)
-            return 200, dict(choices=[dict(message=dict(content=x if isinstance(x, str) else json.dumps(x)), finish_reason="stop")], usage=dict(prompt_tokens=1, completion_tokens=1)), 0.1
+            return 200, dict(choices=[dict(message=dict(content=x if isinstance(x, str) else json.dumps(x)), finish_reason="stop")], usage=dict(prompt_tokens=len(json.dumps(body["messages"])), completion_tokens=1)), 0.1
     monkeypatch.setattr(V, "Endpoint", Fake)
     V.cmd_label(args(root, sources=source, run=name, ids=ids, retry_failed=False, hours=1.0, status_name=name, give_up_hours=1.0, ask="sensors", backend="elm", workers=1, min_workers=1))
     assert not left
@@ -226,9 +226,9 @@ def test_reason():
 
 
 def test_several():
-    for x in ("put the block in the cup, then put the marker on the paper", "grab a piece of tape and a battery then put them in the box", "grasp red duck, place in box. repeat for green and yellow ducks", "put all blocks in the box"):
+    for x in ("put the block in the cup, then put the marker on the paper", "grab a piece of tape and a battery then put them in the box", "grasp red duck, place in box. repeat for green and yellow ducks", "put all blocks in the box", "put two cubes in the box"):
         assert L.several(x), x
-    for x in ("grasp the red marker, move it to the box, and place it inside", "places blue block on paper", "grasp lemon, lift, place in bowl", "move arm to blue cube, grasp it, lift, and place in box", "pick up the block and drop the block in the box"):
+    for x in ("grasp the red marker, move it to the box, and place it inside", "places blue block on paper", "grasp lemon, lift, place in bowl", "move arm to blue cube, grasp it, lift, and place in box", "pick up the block and drop the block in the box", "put the block in the box"):
         assert not L.several(x), x
 
 
@@ -240,6 +240,20 @@ def test_agree():
     assert not L.agree(a, look("blue block", "in the red cup", better_place="tray")) and L.agree(look("marker", "a person holds it", "person"), look("marker", "in a hand", "person"))
 
 
+def test_two_looks_at_different_things_of_one_colour():
+    look = lambda obj: (dict(moved=[dict(object=obj, how="", end="in the red cup")]), dict(better_place="paper", better_object="none"), "place")
+    assert not L.agree(look("red cube"), look("red ball")) and L.agree(look("red cube"), look("small red block")) and L.agree(look("red thing"), look("thing"))
+
+
+def test_a_verdict_carries_no_tokens(tmp_path, monkeypatch):
+    """It is no request of its own: the tokens of the last one would count twice."""
+    so100(tmp_path)
+    label(tmp_path, monkeypatch, "so100_x", "a", OTHER, "so100_x-0")
+    got = [json.loads(x) for x in (V.out_root(tmp_path) / "so100_x/label-a/attempts.jsonl").read_text().splitlines()]
+    assert [("usage" in a) for a in got] == [a["step"] != "verdict" for a in got] and got[-1]["step"] == "verdict"
+    assert json.loads((V.out_root(tmp_path) / "status-a.json").read_text())["tokens_out"] == len(got) - 1
+
+
 def test_too_many(tmp_path, monkeypatch):
     """More than one episode in twenty: the run stops, and neither build nor publish writes the list unasked."""
     assert L.too_many(range(6), range(100)) and not L.too_many(range(5), range(100)) and not L.too_many(range(9), range(20))
@@ -249,6 +263,7 @@ def test_too_many(tmp_path, monkeypatch):
     label(tmp_path, monkeypatch, "so100_x", "a", OTHER, "so100_x-0")
     d = V.out_root(tmp_path) / "so100_x/label-a"
     assert "another task's instruction" in json.loads((V.out_root(tmp_path) / "status-a.json").read_text())["stopped"]
+    label(tmp_path, monkeypatch, "so100_x", "a", [], "so100_x-0,so100_x-1")                                    # a restart asks nothing before somebody has looked
     with pytest.raises(SystemExit, match="allow-many"):
         V.cmd_build(args(tmp_path, sources="so100_x", run="a"))
     assert not (d / E.MISMATCHED).exists()

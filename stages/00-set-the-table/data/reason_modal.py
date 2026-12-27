@@ -10,6 +10,7 @@
   modal run stages/00-set-the-table/data/reason_modal.py::sensors [--write]            # reason_sensors.py: count; then write dropped_steps.json
   modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
 
+label, publish --allow-many: go on where more than 5% of a source's episodes carry another task's instruction, once somebody has looked at them.
 label --ask plain sends the request as it was until 26 December, without the sensors' additions (reason_ask.py).
 label --ivy-project <id> --workers 160 uses the second labeller (ivy_backend.py). Otherwise it talks to the first labeller's endpoint with the key and address in the open-pi folder of the user's config, sent as a secret of this run
 and never printed. It stops feeding after 22 hours and starts again where it was (a Modal call lasts at most 24). A run
@@ -35,6 +36,7 @@ IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
 SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc,yam_molmoact"
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
+LONG = ("off", "sensors9")                    # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 CFG = Path.home() / ".config" / "open-pi"
 
 app = modal.App("open-pi-v2-reason")
@@ -198,10 +200,11 @@ def finished(st: dict) -> bool:
 @app.function(image=image, volumes={DATA: vol}, cpu=3.0, memory=32768, timeout=24 * 3600, max_containers=1, secrets=endpoint,
               retries=modal.Retries(max_retries=5, initial_delay=60.0, backoff_coefficient=1.0))
 def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min_workers: int, chains: int, name: str,
-                 hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False) -> tuple[str, bytes]:
+                 hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False, allow_many: bool = False) -> tuple[str, bytes]:
     top = view()
     os.environ["OPI_HIDE_NOTES"] = str(int(hide_notes))
-    more = ["--ask", ask] + (["--no-cloth"] if no_cloth else []) + (["--max-chains", str(max_chains)] if max_chains else [])
+    many = ["--allow-many"] if allow_many else []
+    more = ["--ask", ask] + (["--no-cloth"] if no_cloth else []) + many + (["--max-chains", str(max_chains)] if max_chains else [])
     if ivy_project:                          # the second labeller (ivy_backend.py); its relay must be running
         more += ["--backend", "ivy", "--ivy-project", ivy_project, "--ivy-floor", str(ivy_floor)]
     t0, again = time.time(), False
@@ -211,27 +214,27 @@ def label_remote(sources: str, run_name: str, max_chains: int, workers: int, min
             *(["--retry-failed"] if again else []))
         vol.commit()
         st = json.load(open(f"{top}/derived/reason-v2/status-{name}.json"))
-        if st["stopped"] or again or run_name != "off":
+        if st["stopped"] or again or run_name not in LONG:
             break
         again = st["chains_left"] < 20
     if st["stopped"] == "time limit":
         raise RuntimeError("time limit: the retry goes on from here")
     sheet = b""
-    if chains:
-        run("reason_v2.py", "build", "--root", top, "--sources", sources, "--run", run_name)
+    if chains and "--allow-many" not in (st["stopped"] or ""):       # `build` would refuse too: a person looks first
+        run("reason_v2.py", "build", "--root", top, "--sources", sources, "--run", run_name, *many)
         run("reason_v2.py", "sheet", "--root", top, "--sources", sources, "--run", run_name, "--chains", str(chains), "--out", f"sheet-{run_name}")
         sheet = Path(f"{top}/derived/reason-v2/sheet-{run_name}/contact_sheet.jpg").read_bytes()
         vol.commit()
-    elif run_name == "off":
+    elif run_name in LONG:
         print(f"{'finished' if finished(st) else 'STOPPED: ' + st['stopped']}, {st['chains_left']:,} chains left; nothing is published (see `publish`)", flush=True)
     return json.dumps(st), sheet
 
 
 @app.local_entrypoint()
 def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers: int = 64, min_workers: int = 32, chains: int = 0, sheet: str = "",
-          name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False):
-    args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth)
-    if run == "off" and not (max_chains or chains or sheet):
+          name: str = "", hide_notes: bool = False, ivy_project: str = "", ivy_floor: float = 6.5, ask: str = "sensors", no_cloth: bool = False, allow_many: bool = False):
+    args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth, allow_many)
+    if run in LONG and not (max_chains or chains or sheet):
         # spawned: Modal cancels a .remote call when the process that made it goes away, even in a detached app
         print("started", label_remote.spawn(*args).object_id, "(see `status`)")
         return
@@ -243,13 +246,13 @@ def label(sources: str = SOURCES, run: str = "off", max_chains: int = 0, workers
 
 @app.function(image=image, volumes={DATA: vol}, cpu=2.0, memory=49152, timeout=4 * 3600, max_containers=1,
               secrets=[modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")])
-def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge") -> str:
+def publish_remote(sources: str, hub: bool, sets: str = "v2,bridge", allow_many: bool = False) -> str:
     """The joined raw tables to the loader's folder (the loaders clean them as they read). hub: then, in this order, the raw
     files to the private set, the cleaned export to the public set, and the raw files the public set still has are deleted.
     sets: v2 (all that), bridge (the public Bridge set, in the same order; it needs nothing of the runs)."""
     view()
     if "v2" in sets.split(",") or not hub:
-        run("reason_more.py", "publish", "--root", ROOT, "--sources", sources)
+        run("reason_more.py", "publish", "--root", ROOT, "--sources", sources, *(["--allow-many"] if allow_many else []))
         vol.commit()
     if not hub:
         return "published to the volume"
@@ -332,7 +335,7 @@ def retire(clean: str, public: str, private: str, under: str, kept_at: str = "")
 
 
 @app.local_entrypoint()
-def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True, sets: str = "v2,bridge"):
+def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True, sets: str = "v2,bridge", allow_many: bool = False):
     """--sets bridge: only the public Bridge set. --cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
     if hub:
         path = "stages/00-set-the-table/data/reason_ends.py"
@@ -341,7 +344,7 @@ def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True, sets: s
         agreed = subprocess.run(["git", "show", f"{cleaner}:{path}"], cwd=LOCAL_REPO, capture_output=True, check=True).stdout
         if agreed != (LOCAL_REPO / path).read_bytes():
             raise SystemExit(f"{path} here is not the one of {cleaner}: merge it first")
-    print(publish_remote.remote(sources, hub, sets))
+    print(publish_remote.remote(sources, hub, sets, allow_many))
 
 
 @app.function(image=image, volumes={DATA: vol}, cpu=0.5, memory=1024, timeout=300)

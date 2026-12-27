@@ -1,0 +1,83 @@
+"""What reason_modal.py passes on and how often it goes over a run, without importing the app (it needs Modal and the labeller's key)."""
+import ast
+import json
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import reason_more as M
+
+
+@pytest.fixture
+def app(tmp_path):
+    """Its functions without their decorators; the commands that they start are collected in `ran`, and `states` holds the status after each label pass."""
+    names, ran, states = {"finished", "label_remote", "label", "publish_remote"}, [], []
+    tree = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "LONG"]
+    for n in body:
+        if isinstance(n, ast.FunctionDef):
+            n.decorator_list = []
+
+    def run(script, *args, **env):
+        ran.append([script, *args])
+        if args[0] == "label":
+            d = tmp_path / "derived/reason-v2"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"status-{args[args.index('--status-name') + 1]}.json").write_text(json.dumps(dict(dict(stopped=None, chains_left=0), **(states.pop(0) if states else {}))))
+        if args[0] == "sheet":
+            at = tmp_path / "derived/reason-v2" / args[args.index("--out") + 1]
+            at.mkdir(exist_ok=True)
+            (at / "contact_sheet.jpg").write_bytes(b"jpg")
+    scope = dict(json=json, os=os, time=time, Path=Path, run=run, view=lambda: str(tmp_path), vol=SimpleNamespace(commit=lambda: None), SOURCES="droid", ROOT="/r")
+    exec(ast.unparse(ast.Module(body, [])), scope)
+    return scope, ran, states
+
+
+def test_passes_over_a_run(app):
+    scope, ran, states = app
+    assert scope["LONG"] == ("off", M.NEW_RUNS[0])
+    go = lambda name, **k: scope["label_remote"]("droid", name, 0, 8, 4, 0, name, **k)
+    for name in scope["LONG"]:                                               # what had no reply goes again, and at the end the failed ones once
+        ran.clear()
+        states[:] = [dict(chains_left=500), dict(chains_left=3), {}]
+        go(name)
+        assert ["--retry-failed" in x for x in ran] == [False, False, True], name
+    ran.clear()
+    states[:] = [dict(chains_left=500)]
+    go("d27-pilot")
+    assert len(ran) == 1
+
+
+def test_long_runs_are_detached(app):
+    scope, *_ = app
+    calls = []
+    scope["label_remote"] = SimpleNamespace(spawn=lambda *a: calls.append("spawn") or SimpleNamespace(object_id="x"), remote=lambda *a: calls.append("remote") or ("{}", b""))
+    for name in ("off", "sensors9", "d27-pilot"):
+        scope["label"](run=name)
+    scope["label"](run="sensors9", max_chains=5)
+    assert calls == ["spawn", "spawn", "remote", "remote"]
+
+
+def test_allow_many_everywhere(app):
+    scope, ran, states = app
+    go = lambda **k: scope["label_remote"]("so100_v2", "p", 0, 8, 4, 3, "p", **k)
+    go()
+    assert [x[1] for x in ran] == ["label", "build", "sheet"] and not any("--allow-many" in x for x in ran)
+    ran.clear()
+    go(allow_many=True)
+    assert [x[1] for x in ran if "--allow-many" in x] == ["label", "build"]
+    ran.clear()
+    states[:] = [dict(stopped="so100_v2: 9 of 100 episodes ...: look at their frames, then add --allow-many")]
+    st, sheet = go()                                                        # no build, which would refuse, and so no fresh start of the whole call
+    assert [x[1] for x in ran] == ["label"] and "allow-many" in json.loads(st)["stopped"] and sheet == b""
+    ran.clear()
+    scope["publish_remote"]("so100_v2", False)
+    scope["publish_remote"]("so100_v2", False, allow_many=True)
+    assert ["--allow-many" in x for x in ran] == [False, True]
+    got = []
+    scope["label_remote"] = SimpleNamespace(remote=lambda *a: got.append(a) or ("{}", b""))
+    scope["label"](run="p", no_cloth=True, allow_many=True)
+    assert got[0][-3:] == ("sensors", True, True)

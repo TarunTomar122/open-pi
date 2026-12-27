@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import collections
 import base64
+import hashlib
 import io
 import json
 import os
@@ -596,9 +597,21 @@ def cmd_chains(args):
         eps = [dict(by[x["episode"]], instruction=x["instructions"][0], instructions=x["instructions"]) for x in plan["episodes"]]
         sel, low_open = plan["select"], {k for k in plan.get("gripper_low_open", []) if rm.gripper_low_open(k)}   # one from before 26 Dec names psg777's
     order = {e["episode"]: k for k, e in enumerate(eps)}
+    d, old, have = out_root(args.root) / args.source, None, set()
+    if plan and plan.get("adds") and (d / "keyframes.parquet").exists():        # runs were asked with these keyframes: they stay as they are, before the new ones
+        rm.need_rule(sys.modules[__name__], args.root, args.source)
+        old = pq.read_table(d / "keyframes.parquet")
+        was = {r["episode_index"]: (r["order"], r["instruction"]) for r in old.select(["episode_index", "order", "instruction"]).to_pylist()}
+        if was != {e["episode"]: (k, e["instruction"]) for k, e in enumerate(eps[:len(was)])}:
+            raise SystemExit(f"{args.source}: the plan does not begin with the chains that are there: nothing written")
+        have = set(was)
+        if len(have) == len(eps):
+            print(f"{args.source}: no chain to add to the {len(have):,} there", flush=True)
+            return
     by_shard = collections.defaultdict(list)
     for e in eps:
-        by_shard[e["shard"]].append(e["episode"])
+        if e["episode"] not in have:
+            by_shard[e["shard"]].append(e["episode"])
     rows = []
     t0 = time.time()
     for n_done, shard in enumerate(sorted(by_shard)):
@@ -633,19 +646,22 @@ def cmd_chains(args):
         if n_done % 20 == 0:
             print(f"   shard {n_done + 1}/{len(by_shard)}, {len(rows):,} keyframes, {time.time() - t0:.0f} s", flush=True)
     rows.sort(key=lambda r: (r["order"], r["frame"]))
-    d = out_root(args.root) / args.source
-    write_parquet(pa.Table.from_pylist(rows), d / "keyframes.parquet")
+    t, grown = pa.Table.from_pylist(rows), []
+    if old is not None:
+        t = pa.concat_tables([old, t], promote_options="permissive")
+        grown = [*json.load(open(d / "chains.json")).get("grown_from", []), hashlib.sha1((d / "keyframes.parquet").read_bytes()).hexdigest()]
     chains = [dict(chain_id=f"{args.source}-{e['episode']}", order=k, episode_index=e["episode"],
                    instruction=e["instruction"], n_rows=e["n_rows"], split=e["split"]) for k, e in enumerate(eps)]
     write_parquet(pa.Table.from_pylist(chains), d / "chains.parquet")
-    n_task = sum(r["is_task"] for r in rows)
+    n_task = sum(t["is_task"].to_pylist())
     atomic_write_json(d / "chains.json", dict(
         source=args.source, embodiment=info["embodiment"], robot=eps[0]["tag"] if eps else None, select=sel,
-        seed=args.seed, move_rule=rm.RULE, chains=len(chains), keyframes=len(rows), task_steps=n_task, hints=HINTS,
+        seed=args.seed, move_rule=rm.RULE, chains=len(chains), keyframes=len(t), task_steps=n_task, hints=HINTS, **({"grown_from": list(dict.fromkeys(grown))} if grown else {}),
         distinct_instructions=len({norm_instr(e["instruction"]) for e in eps}),
         mean_seconds=round(float(np.mean([(e["n_rows"] - 1) / (e["fps"] / e["step"]) for e in eps])), 2) if eps else 0,
         cadence_rows=dict(zip(("motion", "task", "last_gap"), cadence(eps[0]["fps"] / eps[0]["step"]))) if eps else None))
-    print(f"{args.source}: {len(chains):,} chains, {len(rows):,} keyframes ({n_task:,} task steps) -> {d}", flush=True)
+    write_parquet(t, d / "keyframes.parquet")            # last: the chains that are there are known by this file
+    print(f"{args.source}: {len(chains):,} chains, {len(t):,} keyframes ({n_task:,} task steps) -> {d}" + (f"; {len(have):,} of them were there" if have else ""), flush=True)
 
 
 # ---------------------------------------------------------------- the request
@@ -1686,6 +1702,9 @@ def cmd_label(args):
             tr += 1
         return False
 
+    for r in runs.values():                 # known from an earlier start: no request more
+        if (why := lk.too_many(r.mismatched, r.looked)) and not getattr(args, "allow_many", False):
+            state["stop"] = state["stop"] or f"{r.source}: {why}"
     # Interleave the sources in proportion, so that all of them end together.
     queues = {s: r.todo() for s, r in runs.items()}
     order = [(s, c) for _, _, s, c in sorted(((k + 0.5) / len(q), sources.index(s), s, c) for s, q in queues.items()

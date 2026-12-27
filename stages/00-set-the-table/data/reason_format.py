@@ -123,10 +123,12 @@ STOP = set("a an the to of in on into onto from with and then it its at by for u
 
 
 # What the robot does once nothing is left to take: no step of the plan has these words. Allowed as a subtask after the last release (expect["freed"]).
-# Only the gripper or the arm goes clear, away or back, or nothing is named: "move the cup back to the shelf" and "lift the clear cup" are work.
+# Only the gripper or the arm goes clear, away or back, or nothing is named: "move the cup back to the shelf" and "lift the clear cup" are work. So is a way back to anything
+# but the start, and an end with more work after it ("move away and pick up the cup").
 _ARM = r"(?:\s+(?:the|both|its|your))?(?:\s+(?:left|right|open|closed|empty|robot))*\s+(?:grippers?|arms?|hands?|fingers|jaws)"
 _REST = r"(?:home|start\w*|rest\w*|neutral|initial|original|ready|safe|idle|default|park\w*)"
-END = re.compile(rf"(?:(?:now|then)\s+)?(?:(?:wait|idle|hold\s+(?:still|steady|position)|stay\s+(?:still|put))\b.*|"
+_WORK = r"(?:grasp|grab|pick|take|get|hold|lift|carry|bring|place|put|drop|push|pull|press|open|close|turn|fold|wipe|pour|reach|move\s+to)"
+END = re.compile(rf"(?!.*\bback\s+to\s+(?!(?:(?:the|its|a)\s+)*{_REST}\b))(?!.*\b(?:and|then|to)\s+(?:then\s+)?{_WORK}\b)(?:(?:now|then)\s+)?(?:(?:wait|idle|hold\s+(?:still|steady|position)|stay\s+(?:still|put))\b.*|"
                  rf"(?:stop|pause|rest|retreat|retract|withdraw|return)(?:{_ARM})?(?:\s+(?:from|away|above|upwards?|up|home|briefly)\b.*|\s+(?:back\s+)?to\s+(?:the\s+|its\s+|a\s+)?{_REST}\b.*)?|"
                  rf"(?:move|back|pull|lift|raise|get|go|stay|keep|swing|step)(?:{_ARM})?(?:\s+(?:up|further|slightly|well|and))*\s+(?:clear|away|back|home)(?:\s+(?:of|from|to|and|above|over|up)\b.*)?)\s*$", re.I)
 

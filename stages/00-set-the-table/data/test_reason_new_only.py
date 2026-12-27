@@ -75,7 +75,7 @@ def test_only_new_labels(droid, monkeypatch):
     t = pq.read_table(now)
     said = {(r["chain_id"], r["think"].split()[3]) for r in t.to_pylist() if r["is_task"]}
     assert said == {(a, "six"), (b, "nine"), (c, "nine")}
-    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-6,sensors-9" and t.schema.metadata[M.KEY] == M.JOINED
+    assert E.old_request("droid", now) is None and t.schema.metadata[E.ASKED] == b"sensors-10,sensors-6" and t.schema.metadata[M.KEY] == M.JOINED
     have = {r["episode_index"] for r in t.to_pylist()}
     assert E.mismatched(now) == ({} if bad in have else {bad: E.mismatched(now.with_name("reasoning-first.parquet"))[bad]}) and str(bad) in json.loads(now.with_name(E.MISMATCHED).read_text())
     again = now.read_bytes()
@@ -130,6 +130,139 @@ def test_restore_over_three_tries():
     assert rr.restore(line("r1"), fresh, ["e1f80"], none) == []
 
 
+def test_restore_after_a_stop():
+    """A chain that a stop cut off starts anew with the next number: its first request is no longer than the one before."""
+    y = lambda sub, raw, tr, size: dict(type="reply", raw=raw, usage=dict(prompt_tokens=size), reply=dict(plan=["grasp the cube"], task_steps=[dict(id="e1f80", subtask=sub, memory=dict(done=[False]))]), **{"try": tr})
+    put = lambda *tried: len(rr.restore(dict(raw=tried[-1]["raw"], reply=copy.deepcopy(tried[-1]["reply"])), list(tried), ["e1f80"], lambda y: []))
+    a, plan = y("wait", "r0", 0, 900), "grasp the cube"
+    assert put(a, y(plan, "r1", 1, 1500)) == 1 and put(a, y(plan, "r1", 1, 900)) == 0
+    assert put(a, y(plan, "r1", 1, 900), y(plan, "r2", 2, 1500)) == 0 and put(a, y("wait", "r1", 1, 900), y(plan, "r2", 2, 1500)) == 1
+
+
+def test_restored_in_part_is_left_out():
+    """The step had a fault that the run had moved to `fixes`: its think stays the repair's, so the step goes to the drop list."""
+    y = lambda sub, raw, tr, **k: dict(type="reply", raw=raw, reply=dict(plan=["grasp the cube"], task_steps=[dict(id="e1f80", subtask=sub, think=raw, memory=dict(done=[False]))]), **{"try": tr}, **k)
+    for faults, left in (({}, None), (dict(fixes=["e1f80 think: 'x': the jaws are open"]), ["e1f80"]), (dict(errors=["e1f80 think: 'x': a digit"]), ["e1f80"])):
+        tried = [y("wait", "r0", 0, **faults), y("grasp the cube", "r1", 1)]
+        rep = dict(raw="r1", reply=copy.deepcopy(tried[1]["reply"]))
+        assert len(rr.restore(rep, tried, ["e1f80"], lambda y: [])) == 1 and rep["left_out"] == (left or [])
+        assert rep["reply"]["task_steps"][0]["think"] == ("r1" if left else "r0")
+
+
+def test_a_failed_newer_reply(droid, monkeypatch):
+    """The valid labels of the older run count, also in the replies that the numbers and the drop list go by."""
+    root, more, now, (a, *_), reply, *_ = droid
+    with old_code(monkeypatch):
+        label(more, monkeypatch, "droid", "sensors6", [reply(a, "six")], a)
+    monkeypatch.setattr(V, "tries_for", lambda *x: 1)
+    label(more, monkeypatch, "droid", "sensors9", ["no"], a)
+    rows, replies, _ = M.new_rows(more, "droid")
+    assert {r["chain_id"] for r in rows} == {a} and not replies[a]["errors"] and replies[a]["ask"] == "sensors-6"
+
+
+def test_a_run_of_an_older_rule(droid, monkeypatch):
+    """It is built, never gone on with, also where no request was answered yet; one of sensors-9, whose repairs put back wrong steps, not even built."""
+    root, more, now, (a, b, _), reply, *_ = droid
+    with monkeypatch.context() as p:
+        p.setattr(Q, "RULE", "sensors-9")
+        label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    with pytest.raises(SystemExit, match="new run name"):
+        V.SourceRun(more, "droid", "sensors9", None, {a})
+    with pytest.raises(SystemExit, match="sensors-9"):
+        publish(root)
+    with old_code(monkeypatch):
+        V.SourceRun(more, "droid", "early", None, {a})                       # the additions alone
+    with pytest.raises(SystemExit, match="made by the rule sensors-6"):
+        V.SourceRun(more, "droid", "early", None, {a})
+
+
+def test_hints_of_an_old_rule_are_not_published(droid, monkeypatch):
+    root, more, now, (a, *_), reply, *_ = droid
+    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    at, was = more / "derived/reason-v2/droid/chains.json", now.read_bytes()
+    at.write_text(json.dumps(dict(json.loads(at.read_text()), move_rule="old")))
+    monkeypatch.setattr(M, "new_rows", lambda *x: pytest.fail("read before the check"))
+    with pytest.raises(SystemExit, match="hints of an old rule"):
+        publish(root)
+    assert now.read_bytes() == was
+
+
+def test_refused_before_anything_is_written(droid, monkeypatch):
+    """The second source has old replies in a new folder: the first is not published either."""
+    root, more, now, (a, *_), reply, *_ = droid
+    label(more, monkeypatch, "droid", "sensors9", [reply(a, "nine")], a)
+    real, was = M.new_rows, now.read_bytes()
+    (more / "derived/reason-v2/fractal/label-sensors9").mkdir(parents=True)
+    (more / "derived/reason-v2/fractal/label-sensors9/replies.jsonl").write_text("")
+    monkeypatch.setattr(M.RM, "need_rule", lambda *x: None)
+
+    def rows(base, s):
+        if s == "fractal":
+            raise SystemExit("fractal: old replies")
+        return real(base, s)
+    monkeypatch.setattr(M, "new_rows", rows)
+    with pytest.raises(SystemExit, match="old replies"):
+        M.cmd_publish(SimpleNamespace(root=root, sources="droid,fractal"))
+    assert now.read_bytes() == was
+
+
+def test_plan_takes_the_first_round_again(droid, monkeypatch, capsys):
+    """Its episodes come after those of the plan that is there, whose chains, keyframes and labels stay; a second plan adds nothing."""
+    root, more, now, (a, *_), reply, _, run = droid
+    d, ep = more / "derived/reason-v2/droid", int(a.rsplit("-", 1)[1])
+    texts = {r["episode_index"]: list(r["instructions"]) for r in pq.read_table(d / "keyframes.parquet").to_pylist()}
+    serves = {"train": [e for e in sorted(texts)], "val": []}
+    first = sorted(texts)[-2:]                                               # labelled in the first round alone
+    t = pq.read_table(now)
+    pq.write_table(t.filter(pa.array([e in first for e in t["episode_index"].to_pylist()])), now)
+    monkeypatch.setattr(M, "loader_episodes", lambda s, split, r: ([dict(episode=e, rows=10, seconds=100.0 if e == long else 10.0, instructions=texts[e], group="g") for e in serves[split]], set()))
+    long, plans = None, more / "plans/droid.json"
+    plan = lambda: (M.cmd_plan(SimpleNamespace(root=root, sources="droid", seed=0)), V.cmd_chains(args(more, plan=str(plans))))
+    go = lambda: [x["episode"] for x in json.loads(plans.read_text())["episodes"]]
+    plan()
+    assert sorted(go()) == sorted(texts)                                     # no plan yet: all of them, also those of the first round
+    old = [e for e in go() if e not in first]
+    old = [ep, *[e for e in old if e != ep]]
+    plans.write_text(json.dumps(dict(source="droid", select=M.TARGET_ROWS["droid"], gripper_low_open=["x"], info={}, episodes=[dict(episode=e, instructions=texts[e]) for e in old])))
+    V.cmd_chains(args(more, plan=str(plans)))
+    with old_code(monkeypatch):
+        label(more, monkeypatch, "droid", "sensors6", [reply(a, "six")], a)
+    was = pq.read_table(d / "keyframes.parquet").to_pylist()
+    serves["train"], texts[99] = [*serves["train"], 99], ["x"]               # an episode without any label: the target was reached without it
+    long = first[0]                                                          # too long now: not taken
+    plan()
+    assert go() == [*old, first[1]] and json.loads(plans.read_text())["gripper_low_open"] == ["x"]
+    long = None
+    plan()
+    assert go() == [*old, first[1], first[0]]
+    rows, info = pq.read_table(d / "keyframes.parquet").to_pylist(), json.loads((d / "chains.json").read_text())
+    assert rows[:len(was)] == was and list(dict.fromkeys(r["episode_index"] for r in rows)) == go() and [r["order"] for r in rows] == sorted(r["order"] for r in rows)
+    assert info["chains"] == len(go()) == len(pq.read_table(d / "chains.parquet")) and info["keyframes"] == len(rows) and len(info["grown_from"]) == 2
+    assert {r["chain_id"] for r in M.new_rows(more, "droid")[0]} == {a}      # labels made before the chains were added
+    now_ = (d / "keyframes.parquet").read_bytes()
+    plan()
+    assert (d / "keyframes.parquet").read_bytes() == now_ and "no chain to add" in capsys.readouterr().out
+    x = json.loads(plans.read_text())
+    plans.write_text(json.dumps(dict(x, episodes=x["episodes"][::-1])))
+    with pytest.raises(SystemExit, match="does not begin with"):
+        V.cmd_chains(args(more, plan=str(plans)))
+    at = d / "chains.json"                                                   # new hints: these are not the keyframes that a run was asked with
+    at.write_text(json.dumps(dict(info, move_rule="old")))
+    M.RM.rehint(V, "droid", more)
+    assert "grown_from" not in json.loads(at.read_text())
+    with pytest.raises(SystemExit, match="other keyframes"):
+        M.new_rows(more, "droid")
+
+
+def test_plan_of_other_sources_leaves_labelled_ones_out(droid, monkeypatch):
+    root, more, now, *_ = droid
+    have = sorted(set(pq.read_table(now)["episode_index"].to_pylist()))
+    monkeypatch.setattr(M, "loader_episodes", lambda s, split, r: ([dict(episode=e, rows=10, seconds=10.0, instructions=["x"], group="g") for e in (*have, 77)] if split == "train" else [], set()))
+    monkeypatch.setattr(M, "first_labels", lambda s, r: now)
+    M.cmd_plan(SimpleNamespace(root=root, sources="yam_abc", seed=0))
+    assert [x["episode"] for x in json.loads((more / "plans/yam_abc.json").read_text())["episodes"]] == [77]
+
+
 def test_first_round_chess_leaves(tmp_path, monkeypatch, capsys):
     """SO-100 keeps its first round, but not the rows of chess tasks, nor those of an episode that a person found to be another task's."""
     from test_reason_look import FITS, SEEN, so100
@@ -143,9 +276,9 @@ def test_first_round_chess_leaves(tmp_path, monkeypatch, capsys):
     rows, _ = V.build_rows(more, "so100_x", "off")
     now = V.out_root(tmp_path) / "so100_x/label-off/reasoning.parquet"
     now.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist([dict(r, episode_index=e, instruction=i) for e, i in ((1, "move white pawn to d4"), (2, "put the block in the bowl"), (3, "put the block in the bowl")) for r in rows]), now)
+    pq.write_table(pa.Table.from_pylist([dict(r, episode_index=e, instruction=i, instruction_matches_video=e != 4) for e, i in ((1, "move white pawn to d4"), (4, "move black rook to a1"), (2, "put the block in the bowl"), (3, "put the block in the bowl")) for r in rows]), now)
     monkeypatch.setattr(V.lk, "FOUND", ("so100_x-2", "so100_x-77"))
     M.cmd_publish(SimpleNamespace(root=tmp_path, sources="so100_x"))
     said = capsys.readouterr().out
     assert set(pq.read_table(now)["episode_index"].to_pylist()) == {0, 3} and "so100_x-77" in said and "so100_x-2 carries" not in said
-    assert E.mismatched(now) == {2: "put the block 2 in the bowl"}
+    assert E.mismatched(now) == {2: "put the block 2 in the bowl", 4: "move black rook to a1"}      # its rows are gone, and its actions and video stay out
