@@ -256,7 +256,10 @@ def box_turns(source: str, key: str, answer: str, w: int, h: int, why=None) -> l
 
 def asks_for_one(q: str) -> bool:
     """The question speaks of one point, once ("Which point is on the lid?")."""
-    return len(re.findall(r"\bpoint\b", q, re.I)) == 1 and not re.search(r"\bpoints\b|\b(?:each|every|another) point\b", q, re.I)
+    many = (r"\bpoints\b|\b(?:each|every|another) point\b"           # "points", "each point"
+            r"|\bpoint (?:to|on|for|at) (?:each|every|all|both)\b"       # "Point to all the objects", "a point on each block"
+            r"|\bpoint(?:\s+\S+){0,8}?\s+(?:of|on|in) (?:each|every)\b")  # "a point on the floor of every open box"
+    return len(re.findall(r"\bpoint\b", q, re.I)) == 1 and not re.search(many, q, re.I)
 
 
 def plain_question(q: str) -> str:

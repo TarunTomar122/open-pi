@@ -147,6 +147,11 @@ def test_kuka_cables_and_one_point():
     for q in ("Which points are on the cups?", "What must be found to open the drawer?", "Which point is on the doll and which point is on the elephant?",
               "Point to each point where a leg touches the floor.", "Identify a point on the near part and another point on the far one."):
         assert ask(q, (5, 5), (9, 9)), q
+    for q in ("Point to all the objects on the table.", "Indicate a point on each of the blocks.", "Place a point on each of these two items.",
+              "Place a point on the inner bottom surface of every open container."):                    # several points, though "point" is said once
+        assert ask(q, (5, 5), (9, 9)), q
+    for q in ("Point to the dog standing on all four paws.", "Pick a point on the box so that they all fit."):
+        assert not ask(q, (5, 5), (9, 9)), q
 
 
 def test_language_table_blocks():

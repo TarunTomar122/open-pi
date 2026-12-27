@@ -46,7 +46,9 @@ def install(packed: Path, base: Path) -> int:
     files = sorted((p for p in src.rglob("*") if p.is_file()), key=lambda p: (p.name == "manifest.json", p.parent.name == "records", str(p)))
     for p in files:
         if p.name == "manifest.json":
-            check(base)
+            want = json.loads(p.read_text())["records"]
+            if (have := check(base)) != want:
+                raise ValueError(f"the copy in {dst} reads back {have:,} records and the manifest says {want:,}: not whole")
         to = dst / p.relative_to(src)
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, to)
