@@ -34,12 +34,12 @@ REPO, DATA, ROOT = "/opt/open-pi", "/data", "/opi/data"
 BASE, GATES = f"{DATA}/open-pi-data", f"{DATA}/open-pi-data/v2-gates"        # as v2_gates.py
 IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_v3": "datasets/v2/so100_v3",
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
-SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING", "so100_v3": "OPI_V2_SO100_V3_REASONING"}      # reason_ends.SWITCHES: set in the shell, they go into the image, so the containers read the same
+SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING", "so100_v3": "OPI_V2_SO100_V3_REASONING", "fractal": "OPI_V2_FRACTAL_REASONING"}      # reason_ends.SWITCHES: set in the shell, they go into the image, so the containers read the same
 ON = {s: os.environ.get(k, "").strip().lower() for s, k in SWITCHES.items()}
 if bad := [SWITCHES[s] for s, x in ON.items() if x not in ("", "0", "1", "off", "on") and (s, x) != ("droid", "pick")]:
     raise SystemExit(f"{', '.join(bad)}: use 1 or 0 (for DROID also pick)")
 ON = {s: "pick" if x == "pick" else "1" for s, x in ON.items() if x in ("1", "on", "pick")}
-SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal", "so100_v1", "so100_v2"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
+SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal"] * ("fractal" in ON) + ["so100_v1", "so100_v2"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
 NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact"])            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
 NEW_ONLY = "droid," * ("droid" in ON) + "so100_v2"                          # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)

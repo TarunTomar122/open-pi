@@ -880,7 +880,7 @@ ASKED = b"open-pi request"           # a table's metadata: the rules its labels 
 
 
 # 1: this source gives reasoning again, everywhere at once (plan, publish, export, the loader and its shares); unset or 0: none; droid also takes "pick"
-SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING", "so100_v3": "OPI_V2_SO100_V3_REASONING"}
+SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING", "so100_v3": "OPI_V2_SO100_V3_REASONING", "fractal": "OPI_V2_FRACTAL_REASONING"}
 
 
 # The value "pick" of these: the source gives reasoning on its pick-and-place tasks alone, from labels that were all asked by PICK_ASKED
@@ -908,7 +908,8 @@ def pick_only(source: str, env=None) -> bool:
 NO_REASONING = {"droid": "reasoning that is left out: 25% of its steps were wrong in the independent read of 27 December (60 of 237), most of them ahead of the video or about another object",
                 "yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate",
                 "so100_v3": "reasoning that is left out: 27% of its steps were wrong in the independent read of 27 December",
-                "yam_abc": "reasoning that is left out: 37% of its steps were wrong in the pilot of 27 December (59 of 159), most of them about another object, or with a memory that never catches up"}
+                "yam_abc": "reasoning that is left out: 37% of its steps were wrong in the pilot of 27 December (59 of 159), most of them about another object, or with a memory that never catches up",
+                "fractal": "reasoning that is left out: 34% of its steps were wrong in the pilot of 27 December on drawers and fridge doors, and none of its labels are by requests that passed (ASKS)"}
 for _s in SWITCHES:
     if switched_on(_s):
         del NO_REASONING[_s]

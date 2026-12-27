@@ -49,7 +49,7 @@ VAL_SHARE = 0.02
 # ahead of the frames in the pilots (a task called done half way), so only the shorter ones are taken; yam_abc asks for more rows than it needs because about a third of its chains fail the checks.
 TARGET_ROWS = {
     **({"droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random")} if switched_on("droid") else {}),
-    "fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction"),
+    **({"fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction")} if switched_on("fractal") else {}),
     "so100_v1": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     **({"so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set")} if switched_on("so100_v3") else {}),

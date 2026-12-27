@@ -209,10 +209,10 @@ def _reason_ends():
 # 25 Dec, with the second round of labels (stages/00-set-the-table/data/reason_more.py): the community SO-100 sets and
 # YAM joined. WidowX, Franka and Google keep their ratio to each other (35 : 35 : 20), and SO-100/101 and YAM get as much
 # as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
-# draws. Since DROID, YAM and so100_v3 left (below) that part is 34% for Google at REASON_SHARE, 19% for SO-100/101, 5% for Franka and none for YAM;
-# $OPI_V2_REASON_SHARE=0.12 with $OPI_V2_REASON_SHARE_COOLDOWN=0.15 makes it 30% for Google and 15% for SO-100/101 (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
-# 27 Dec: DROID, yam_abc, yam_molmoact and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other; the rest of the
-# Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3,
+# draws. Since DROID, YAM, so100_v3 and Fractal left (below) that part is 68% for WidowX (its cap), 19% for SO-100/101, 5% for Franka and none for Google and YAM: 7.6% of all draws, 9.3% in the
+# cool-down. Most views are at their cap or at the limit of passes, so $OPI_V2_REASON_SHARE changes little (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+# 27 Dec: DROID, Fractal, yam_abc, yam_molmoact and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other; the rest of the
+# Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3, $OPI_V2_FRACTAL_REASONING=1 Fractal (once labels of its count, reason_ends.ASKS),
 # $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone.
 REASON_MIX = {"bridge": 0.27,
               "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
