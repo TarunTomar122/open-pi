@@ -2751,7 +2751,7 @@ def test_task_balance():
     pq.write_table(pa.Table.from_pylist([row]), lab / "reasoning.parquet")
     from unittest import mock
     import reason_ends
-    with mock.patch.object(reason_ends, "NO_REASONING", {}), mock.patch.dict(F.REASON_MIX, yam_abc=0.153), mock.patch.dict(F.REASON_ROBOT, yam_abc="yam"):      # as if switched on
+    with mock.patch.object(reason_ends, "NO_REASONING", {}), mock.patch.object(reason_ends, "NEW_ONLY", ()), mock.patch.dict(F.REASON_MIX, yam_abc=0.153), mock.patch.dict(F.REASON_ROBOT, yam_abc="yam"):      # as if switched on, and its labels had passed
         r, said_r = weight_mix(root, args=types.SimpleNamespace(reasoning=1), OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES="0", OPI_V2_REASON_PASSES="0",
                           OPI_V2_REASON_DIR=str(root / "labels"))
         w = r.row_weights["yam_abc"]
