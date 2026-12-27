@@ -34,14 +34,15 @@ REPO, DATA, ROOT = "/opt/open-pi", "/data", "/opi/data"
 BASE, GATES = f"{DATA}/open-pi-data", f"{DATA}/open-pi-data/v2-gates"        # as v2_gates.py
 IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_v3": "datasets/v2/so100_v3",
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
-DROID_ON = "OPI_V2_DROID_REASONING"           # reason_ends.DROID_ON: set in the shell, it goes into the image, so the containers read the same
-if os.environ.get(DROID_ON, "").strip().lower() not in ("", "0", "1", "off", "on"):
-    raise SystemExit(f"{DROID_ON}: use 1 or 0")
-DROID = "droid," if os.environ.get(DROID_ON, "").strip().lower() in ("1", "on") else ""
-SOURCES = DROID + "fractal,so100_v1,so100_v2,so100_v3,yam_abc"
-NO_REASONING = "yam_molmoact" if DROID else "droid,yam_molmoact"            # reason_ends.NO_REASONING: only by name, for a pilot
+SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING"}      # reason_ends.SWITCHES: set in the shell, they go into the image, so the containers read the same
+ON = {s: os.environ.get(k, "").strip().lower() for s, k in SWITCHES.items()}
+if bad := [SWITCHES[s] for s, x in ON.items() if x not in ("", "0", "1", "off", "on")]:
+    raise SystemExit(f"{', '.join(bad)}: use 1 or 0")
+ON = [s for s, x in ON.items() if x in ("1", "on")]
+SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal", "so100_v1", "so100_v2", "so100_v3"] + ["yam_abc"] * ("yam_abc" in ON))
+NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact"])            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
-NEW_ONLY = DROID + "fractal"                          # reason_ends.NEW_ONLY without NO_REASONING: the sources that `publish` takes from sensors14, and the ones to plan again
+NEW_ONLY = "droid,fractal" if "droid" in ON else "fractal"                          # reason_ends.NEW_ONLY without NO_REASONING: the sources that `publish` takes from sensors14, and the ones to plan again
 LONG = ("off", "sensors14")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 OLD_RUNS = ("sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"
@@ -50,7 +51,7 @@ app = modal.App("open-pi-v2-reason")
 vol = modal.Volume.from_name("opi-data", create_if_missing=False, version=2)
 image = (modal.Image.debian_slim(python_version="3.12").apt_install("fonts-dejavu-core", "ffmpeg")
          .pip_install("numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0", "requests==2.34.2", "huggingface_hub==2.8.0", "orjson==3.13.0")
-         .env({"PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1", **({DROID_ON: "1"} if DROID else {})})
+         .env({"PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_PROGRESS_BARS": "1", **{SWITCHES[s]: "1" for s in ON}})
          .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages",
                         ignore=lambda p: "__pycache__" in p.as_posix() or p.suffix in (".pyc", ".jpg", ".png", ".gif", ".mp4"))
          .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", ignore=lambda p: p.suffix != ".txt"))

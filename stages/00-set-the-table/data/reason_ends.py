@@ -721,21 +721,25 @@ NEW_ONLY = ("droid", "fractal")      # sources that train on labels made with th
 ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
 
 
-DROID_ON = "OPI_V2_DROID_REASONING"   # 1: DROID gives reasoning again, everywhere at once (plan, publish, export, the loader and its shares); unset or 0: none
+# 1: this source gives reasoning again, everywhere at once (plan, publish, export, the loader and its shares); unset or 0: none
+SWITCHES = {"droid": "OPI_V2_DROID_REASONING", "yam_abc": "OPI_V2_YAM_REASONING"}
 
 
-def droid_on(env=None) -> bool:
-    x = ((os.environ if env is None else env).get(DROID_ON) or "0").strip().lower()
+def switched_on(source: str, env=None) -> bool:
+    name = SWITCHES[source]
+    x = ((os.environ if env is None else env).get(name) or "0").strip().lower()
     if x not in ("0", "1", "off", "on"):
-        raise ValueError(f"{DROID_ON}={x!r}: use 1 or 0")
+        raise ValueError(f"{name}={x!r}: use 1 or 0")
     return x in ("1", "on")
 
 
 # Sources whose reasoning is left out by decision; their actions and video stay
 NO_REASONING = {"droid": "reasoning that is left out: 25% of its steps were wrong in the independent read of 27 December (60 of 237), most of them ahead of the video or about another object",
-                "yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate"}
-if droid_on():
-    del NO_REASONING["droid"]
+                "yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate",
+                "yam_abc": "reasoning that is left out: 37% of its steps were wrong in the pilot of 27 December (59 of 159), most of them about another object, or with a memory that never catches up"}
+for _s in SWITCHES:
+    if switched_on(_s):
+        del NO_REASONING[_s]
 
 
 def old_request(source: str, path) -> str | None:

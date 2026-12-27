@@ -2749,19 +2749,22 @@ def test_task_balance():
     row = dict(episode_index=38, frame=0, is_task=True, memory_in=None, effort="low", think="x", subtask="x", memory_out="m", motion="stay",
                latest_subtask="x", instruction=tasks[3])
     pq.write_table(pa.Table.from_pylist([row]), lab / "reasoning.parquet")
-    r, said_r = weight_mix(root, args=types.SimpleNamespace(reasoning=1), OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES="0", OPI_V2_REASON_PASSES="0",
-                      OPI_V2_REASON_DIR=str(root / "labels"))
-    w = r.row_weights["yam_abc"]
-    assert "yam_abc+reason" in r.names and "yam_abc+reason" not in r.row_weights and w[-1] <= 1 and w[-30] > 2.9, w[-30:]
-    # the passes it prints are those of the plain rows: the view's draws are not among them (reason_table has them)
-    s, cool = r.sources["yam_abc"], r.cooldown()
-    plain = F.view_passes(r.share["yam_abc"], cool.share["yam_abc"], len(s), **F.REASON_RUN)
-    both = F.view_passes(r.share["yam_abc"] + r.share["yam_abc+reason"], cool.share["yam_abc"] + cool.share["yam_abc+reason"], len(s), **F.REASON_RUN)
-    most = float(said_r.split(" plain passes (its reasoning view comes on top")[0].split()[-1])
-    assert abs(most / (plain * w.max()) - 1) < 2e-3 and both > 1.1 * plain, (said_r, plain, both)
-    assert np.allclose(numbers(r.pass_report(**F.REASON_RUN)[0]), [plain, plain * w.max()], rtol=2e-3)
-    one = r.names.index("yam_abc+reason")
-    assert r.locate(int(r.offsets[one])) == (one, 0) and r.sets[one].partner(0) == 4
+    from unittest import mock
+    import reason_ends
+    with mock.patch.object(reason_ends, "NO_REASONING", {}), mock.patch.dict(F.REASON_MIX, yam_abc=0.153), mock.patch.dict(F.REASON_ROBOT, yam_abc="yam"):      # as if switched on
+        r, said_r = weight_mix(root, args=types.SimpleNamespace(reasoning=1), OPI_V2_TASK_TEMP="0", OPI_V2_ROW_PASSES="0", OPI_V2_REASON_PASSES="0",
+                          OPI_V2_REASON_DIR=str(root / "labels"))
+        w = r.row_weights["yam_abc"]
+        assert "yam_abc+reason" in r.names and "yam_abc+reason" not in r.row_weights and w[-1] <= 1 and w[-30] > 2.9, w[-30:]
+        # the passes it prints are those of the plain rows: the view's draws are not among them (reason_table has them)
+        s, cool = r.sources["yam_abc"], r.cooldown()
+        plain = F.view_passes(r.share["yam_abc"], cool.share["yam_abc"], len(s), **F.REASON_RUN)
+        both = F.view_passes(r.share["yam_abc"] + r.share["yam_abc+reason"], cool.share["yam_abc"] + cool.share["yam_abc+reason"], len(s), **F.REASON_RUN)
+        most = float(said_r.split(" plain passes (its reasoning view comes on top")[0].split()[-1])
+        assert abs(most / (plain * w.max()) - 1) < 2e-3 and both > 1.1 * plain, (said_r, plain, both)
+        assert np.allclose(numbers(r.pass_report(**F.REASON_RUN)[0]), [plain, plain * w.max()], rtol=2e-3)
+        one = r.names.index("yam_abc+reason")
+        assert r.locate(int(r.offsets[one])) == (one, 0) and r.sets[one].partner(0) == 4
 
 
 def test_draw_weights_math():
@@ -2904,13 +2907,13 @@ def test_draw_weights_modal():
                 raise AssertionError((k, loader))
         ns["refuse_lost"]({k: "0.5"})                  # LOADER has the same
     from types import SimpleNamespace
-    # DROID's reasoning is switched on from the shell: into LOADER, and with the image into the containers, which read this file too
-    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "DROID_ON") or isinstance(x, ast.If) and "DROID_ON" in ast.unparse(x.test)]
-    for v in ("", "1", "0"):
-        ns = dict(os=SimpleNamespace(environ={"OPI_V2_DROID_REASONING": v}))
+    # reasoning on DROID and yam_abc is switched on from the shell: into LOADER, and with the image into the containers, which read this file too
+    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "REASONS") or isinstance(x, ast.Expr) and ast.unparse(x) == "LOADER.update(REASONS)"]
+    for env in ({}, dict(OPI_V2_DROID_REASONING="1"), dict(OPI_V2_YAM_REASONING="1", OPI_V2_DROID_REASONING="0")):
+        ns = dict(os=SimpleNamespace(environ=dict(env, OPI_V2_TASK_TEMP="")))
         exec(compile(ast.Module(keep, []), "v2_gates", "exec"), ns)
-        assert len(keep) == 3 and ns["LOADER"].get("OPI_V2_DROID_REASONING", "") == v
-    assert "if DROID_ON in LOADER:\n        img = img.env({DROID_ON: LOADER[DROID_ON]})" in ast.unparse(src)
+        assert len(keep) == 3 and {k: v for k, v in ns["LOADER"].items() if "REASONING" in k} == env
+    assert "if REASONS:\n        img = img.env(REASONS)" in ast.unparse(src)
 
 
 def main():

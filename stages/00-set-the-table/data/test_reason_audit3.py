@@ -307,7 +307,7 @@ def test_cables():
         assert not C.task(x), x
 
 
-@pytest.mark.parametrize("s", ("yam_molmoact", "droid"))
+@pytest.mark.parametrize("s", ("yam_molmoact", "yam_abc", "droid"))
 def test_sources_without_reasoning(tmp_path, s):
     """Whatever is on the disk, a marked table of new requests too: no publish, no plan, an empty export, and nothing for the loader."""
     import v2_frames as F
@@ -315,9 +315,9 @@ def test_sources_without_reasoning(tmp_path, s):
     assert s in E.NO_REASONING and s not in M.TARGET_ROWS and s not in reason_modal.SOURCES.split(",") and set(reason_modal.NO_REASONING.split(",")) == set(E.NO_REASONING)
     assert s not in F.REASON_MIX and s not in F.REASON_ROBOT and F.DEFAULT_MIX[s] > 0                                       # its actions and video stay
     with pytest.raises(SystemExit, match=f"nothing published. {s}"):
-        M.cmd_publish(SimpleNamespace(root=tmp_path, sources=f"yam_abc,{s}"))
+        M.cmd_publish(SimpleNamespace(root=tmp_path, sources=f"so100_v1,{s}"))
     with pytest.raises(SystemExit, match=f"nothing planned. {s}"):
-        M.cmd_plan(SimpleNamespace(root=tmp_path, sources=f"yam_abc,{s}", seed=0))
+        M.cmd_plan(SimpleNamespace(root=tmp_path, sources=f"so100_v1,{s}", seed=0))
     d = tmp_path / "derived/reason-v2" / s / "label-off"
     d.mkdir(parents=True)
     write_parquet(pa.Table.from_pylist([dict(episode_index=e, frame=0, instruction=f"task {e}", instruction_matches_video=e != 1) for e in range(3)]).replace_schema_metadata({E.ASKED: b"sensors-14"}), d / "reasoning.parquet")

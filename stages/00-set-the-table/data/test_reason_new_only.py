@@ -297,8 +297,8 @@ def test_plan_of_other_sources_leaves_labelled_ones_out(droid, monkeypatch):
     have = sorted(set(pq.read_table(now)["episode_index"].to_pylist()))
     monkeypatch.setattr(M, "loader_episodes", lambda s, split, r: ([dict(episode=e, rows=10, seconds=10.0, instructions=["x"], group="g") for e in (*have, 77)] if split == "train" else [], set()))
     monkeypatch.setattr(M, "first_labels", lambda s, r: now)
-    M.cmd_plan(SimpleNamespace(root=root, sources="yam_abc", seed=0))
-    assert [x["episode"] for x in json.loads((more / "plans/yam_abc.json").read_text())["episodes"]] == [77]
+    M.cmd_plan(SimpleNamespace(root=root, sources="so100_v3", seed=0))
+    assert [x["episode"] for x in json.loads((more / "plans/so100_v3.json").read_text())["episodes"]] == [77]
 
 
 def test_flag_of_a_new_chess_row(tmp_path, monkeypatch):

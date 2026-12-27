@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "06-v2-data")]
 import reason_motion as RM  # noqa: E402
 import reason_v2 as V  # noqa: E402
-from reason_ends import droid_on  # noqa: E402
+from reason_ends import switched_on  # noqa: E402
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
 
 RUN = dict(steps=750_000, batch=256)
@@ -46,12 +46,12 @@ VAL_SHARE = 0.02
 # min_s, max_s: the episode's length. YAM episodes run to minutes; on those of 45 to 90 s the labeller's text ran
 # ahead of the frames in the pilots (a task called done half way), so only the shorter ones are taken; yam_abc asks for more rows than it needs because about a third of its chains fail the checks.
 TARGET_ROWS = {
-    **({"droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random")} if droid_on() else {}),
+    **({"droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random")} if switched_on("droid") else {}),
     "fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction"),
     "so100_v1": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     "so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set"),
-    "yam_abc": dict(rows=700_000, min_s=5.0, max_s=40.0, by="instruction"),
+    **({"yam_abc": dict(rows=700_000, min_s=5.0, max_s=40.0, by="instruction")} if switched_on("yam_abc") else {}),
 }
 
 

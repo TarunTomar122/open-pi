@@ -155,21 +155,29 @@ def test_drop_list(store):
     assert not fl and not drops
 
 
-@pytest.mark.parametrize("value", (None, "0", "1"))
-def test_the_switch(value):
-    """OPI_V2_DROID_REASONING=1 brings DROID back in every part at once; unset or 0 it is out."""
+@pytest.mark.parametrize("droid, yam", ((None, None), ("0", "1"), ("1", "0"), ("1", "1")))
+def test_the_switches(droid, yam):
+    """OPI_V2_DROID_REASONING=1 and OPI_V2_YAM_REASONING=1 bring a source back in every part at once; unset or 0 it is out."""
     code = ("import sys, json; sys.path[:0] = [%r, %r]\nimport reason_ends as E, reason_more as M, reason_modal as RM, v2_frames as F\n"
-            "print(json.dumps([sorted(E.NO_REASONING), 'droid' in M.TARGET_ROWS, RM.SOURCES, RM.NO_REASONING, RM.NEW_ONLY, F.REASON_MIX, F.REASON_ROBOT, 'droid' in F.reason_weights(['droid', 'fractal'])]))"
+            "print(json.dumps([sorted(E.NO_REASONING), sorted(M.TARGET_ROWS), RM.SOURCES, RM.NO_REASONING, RM.NEW_ONLY, F.REASON_MIX, F.REASON_ROBOT, sorted(F.reason_weights(['droid', 'fractal', 'yam_abc']))]))"
             % (str(HERE), str(HERE.parents[1] / "06-v2-data")))
-    env = {k: v for k, v in os.environ.items() if k != E.DROID_ON} | ({E.DROID_ON: value} if value else {})
+    given = {k: v for k, v in zip(E.SWITCHES.values(), (droid, yam)) if v}
+    env = {k: v for k, v in os.environ.items() if k not in E.SWITCHES.values()} | given
     no, planned, src, out, new, mix, robot, weighs = json.loads(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout.splitlines()[-1])
-    on = value == "1"
-    assert no == (["yam_molmoact"] if on else ["droid", "yam_molmoact"]) == out.split(",") and planned == weighs == on == ("droid" in mix) == ("droid" in robot)
-    assert src == ("droid," if on else "") + "fractal,so100_v1,so100_v2,so100_v3,yam_abc" and new.split(",") == [s for s in E.NEW_ONLY if on or s != "droid"]
-    assert abs(sum(mix.values()) - 1) < 1e-9 and set(mix) == set(robot) and mix.get("droid", 0) == (.192 if on else 0)
+    on = {s for s, x in (("droid", droid), ("yam_abc", yam)) if x == "1"}
+    assert set(no) == set(out.split(",")) == {"droid", "yam_abc", "yam_molmoact"} - on
+    assert set(src.split(",")) == set(planned) == {"fractal", "so100_v1", "so100_v2", "so100_v3"} | on and set(new.split(",")) == {"fractal"} | on & {"droid"}
+    assert abs(sum(mix.values()) - 1) < 1e-9 and set(mix) == set(robot) and set(weighs) == {"fractal"} | on == set(mix) & {"fractal", "droid", "yam_abc"}
+    assert abs(mix["bridge"] / mix["fractal"] - .27 / .154) < 1e-9 and (len(on) < 2 or abs(mix["droid"] - .192) < 1e-9)          # the ratios stay
 
 
-def test_the_switch_takes_no_other_word():
-    assert [E.droid_on({E.DROID_ON: x}) for x in ("", "0", "off", "1", "ON")] == [False] * 3 + [True] * 2 and not E.droid_on({})
-    with pytest.raises(ValueError, match="use 1 or 0"):
-        E.droid_on({E.DROID_ON: "yes"})
+def test_a_switch_takes_no_other_word():
+    for s, name in E.SWITCHES.items():
+        assert [E.switched_on(s, {name: x}) for x in ("", "0", "off", "1", "ON")] == [False] * 3 + [True] * 2 and not E.switched_on(s, {})
+        with pytest.raises(ValueError, match="use 1 or 0"):
+            E.switched_on(s, {name: "yes"})
+
+
+def test_40389_goes_whole():
+    a, z, text = R.READ_WRONG["droid"][40389]
+    assert a == 0 and z > 10_000 and text == "turn the knob on the right"                         # its only plan step: every memory has it

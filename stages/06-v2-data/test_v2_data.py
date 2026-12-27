@@ -465,16 +465,16 @@ def test_reasoning_mix():
     robot = {}
     for s, v in rw.items():
         robot[F.REASON_ROBOT[s]] = robot.get(F.REASON_ROBOT[s], 0) + v
-    assert {k: round(v, 6) for k, v in robot.items()} == {"widowx": 0.334, "franka": 0.095, "google_robot": 0.191,
-                                                           "so100/so101": 0.19, "yam": 0.19}
-    # Bridge, FMB and Fractal only (DROID gives none since 27 December): Franka keeps its share (all FMB); SO-100/101's and YAM's are spread.
+    assert {k: round(v, 6) for k, v in robot.items()} == {"widowx": 0.412214, "franka": 0.117557, "google_robot": 0.235115,
+                                                           "so100/so101": 0.235115}
+    # Bridge, FMB and Fractal only (DROID and YAM give none since 27 December): Franka keeps its share (all FMB); SO-100/101's is spread.
     rw = F.reason_weights(["bridge", "droid", "fmb", "fractal", "bc_z"])
     assert set(rw) == {"bridge", "fmb", "fractal"}
-    for s, v in (("bridge", 0.334), ("fmb", 0.095), ("fractal", 0.191)):
-        assert abs(rw[s] - v / 0.62) < 1e-12
+    for s, v in (("bridge", 0.27), ("fmb", 0.077), ("fractal", 0.154)):
+        assert abs(rw[s] - v / 0.501) < 1e-12
     rw = F.reason_weights(["hydra", "fmb"])
-    assert abs(rw["hydra"] - 0.027 / 0.074) < 1e-12 and abs(rw["fmb"] - 0.047 / 0.074) < 1e-12
-    assert F.reason_weights(["bc_z", "droid"]) == {}
+    assert abs(rw["hydra"] - 0.022 / 0.06) < 1e-12 and abs(rw["fmb"] - 0.038 / 0.06) < 1e-12
+    assert F.reason_weights(["bc_z", "droid", "yam_abc", "yam_molmoact"]) == {}
 
     os.environ.pop("OPI_V2_REASON_SHARE", None)
     os.environ.pop("OPI_V2_FAILURES", None)
@@ -492,16 +492,16 @@ def test_reasoning_mix():
         asked = min(share, 0.75 * sum(table[k] for k in labelled))        # less than `share` when every view is at its cap
         assert len(views) == len(labelled) and abs(sum(views.values()) - asked) < 1e-9, (labelled, share, views)
     w = F.with_reasoning(base, ["bridge", "fmb", "fractal"], 0.05)             # no cap binds: the split as asked
-    assert abs(w["bridge+reason"] / w["fractal+reason"] - 0.334 / 0.191) < 1e-9
-    w = F.with_reasoning(base, list(F.REASON_MIX))                  # Bridge's 33.4% does not fit
+    assert abs(w["bridge+reason"] / w["fractal+reason"] - 0.27 / 0.154) < 1e-9
+    w = F.with_reasoning(base, list(F.REASON_MIX))                  # Bridge's 41.2% does not fit
     assert abs(w["bridge+reason"] - 0.75 * base["bridge"]) < 1e-12
-    assert "droid+reason" not in w and w["droid"] == base["droid"] and abs(w["yam_abc+reason"] / w["fractal+reason"] - 0.190 / 0.191) < 1e-9
+    assert "droid+reason" not in w and w["droid"] == base["droid"] and "yam_abc+reason" not in w and w["yam_abc"] == base["yam_abc"]
     w = F.with_reasoning({"fmb": 0.5, "fractal": 0.5}, ["fmb", "fractal"], 0.9)      # no room for 0.9
     assert abs(w["fmb+reason"] - 0.375) < 1e-9 and abs(w["fractal+reason"] - 0.375) < 1e-9
     assert F.with_reasoning(base, ["bc_z"]) == base
     os.environ["OPI_V2_REASON_SHARE"] = "0.1"
     try:
-        assert abs(sum(v for k, v in F.with_reasoning(base, ["fractal", "yam_abc"]).items() if k.endswith("+reason")) - 0.1) < 1e-12
+        assert abs(sum(v for k, v in F.with_reasoning(base, ["fractal", "so100_v3"]).items() if k.endswith("+reason")) - 0.1) < 1e-12
     finally:
         os.environ.pop("OPI_V2_REASON_SHARE")
 
@@ -531,7 +531,7 @@ def test_reasoning_mix():
     except ImportError:
         pass
 
-    # A V2Mix with the views: the reasoning draws split 33.4 / 9.5 / 19.1 (no SO-100/101 or YAM labels here).
+    # A V2Mix with the views: the reasoning draws split 27 / 7.7 / 15.4 (no SO-100/101 labels here).
     names = {"bridge": "widowx", "fmb": "franka", "fractal": "google_robot"}
     sources = {}
     for k, (n, tag) in enumerate(names.items()):
@@ -546,20 +546,20 @@ def test_reasoning_mix():
             got[s["embodiment"]] = got.get(s["embodiment"], 0) + 1
     tot = sum(got.values())
     assert abs(tot / len(mix) - 0.3) < 0.01, tot / len(mix)
-    for tag, want in (("widowx", 0.334 / 0.62), ("franka", 0.095 / 0.62), ("google_robot", 0.191 / 0.62)):      # no cap binds
+    for tag, want in (("widowx", 0.27 / 0.501), ("franka", 0.077 / 0.501), ("google_robot", 0.154 / 0.501)):      # no cap binds
         assert abs(got[tag] / tot - want) < 0.01, (tag, got[tag] / tot, want)
 
 
 def test_reason_families():
     """The second round of labels (25 Dec; its rows as planned, less the chains expected to fail): no row above 12 passes,
-    and with REASON_SHARE at 0.15 and 0.19 the Google, SO-100/101 and YAM families have reasoning on 22 to 26% of
-    their draws. Franka has it on 5% since DROID gives none (27 Dec)."""
+    and with REASON_SHARE at 0.12 and 0.15 the Google and SO-100/101 families have reasoning on 23 to 26% of
+    their draws. Since 27 Dec Franka has it on 5% (DROID gives none) and YAM on none."""
     import v2_frames as F
     rows = dict(bridge=806_211, hydra=157_873, fmb=99_939, molmoact_household=15_313, molmoact_tabletop=4_942, fractal=739_614,
-                so100_v1=158_100, so100_v2=158_100, so100_v3=272_800, armnetbench=59_334, yam_abc=490_000)
+                so100_v1=158_100, so100_v2=158_100, so100_v3=272_800, armnetbench=59_334)
     family = {g: list(F.MIX_GROUPS[g]) for g in ("Franka", "Google", "SO-100/101")} | {"YAM": ["yam_abc", "yam_molmoact"]}
-    env = {"OPI_V2_REASON_SHARE": "0.15", "OPI_V2_REASON_SHARE_COOLDOWN": "0.19"}
-    for setting, lo, hi in (({}, 0.26, 0.34), (env, 0.23, 0.26)):
+    env = {"OPI_V2_REASON_SHARE": "0.12", "OPI_V2_REASON_SHARE_COOLDOWN": "0.15"}
+    for setting, lo, hi in (({}, 0.32, 0.34), (env, 0.22, 0.26)):
         os.environ.update(setting)
         try:
             keep = F.reason_keep(F.DEFAULT_MIX, rows, 12.0)
@@ -572,9 +572,8 @@ def test_reason_families():
         assert all(F.view_passes(main[s + "+reason"], cool[s + "+reason"], n, **F.REASON_RUN) < 12 + 1e-9 for s, n in rows.items())
         for g, names in family.items():
             part = sum(both(main, cool, s + "+reason") for s in names) / sum(both(F.DEFAULT_MIX, F.COOLDOWN_MIX, s) for s in names)
-            # YAM: yam_molmoact gives no reasoning since 27 December, and yam_abc's rows are at the limit of 12 passes
-            # Franka: DROID gives none since 27 December either, and the others' rows are few
-            lo_, hi_ = (0.04, 0.06) if g == "Franka" else (0.23, hi) if g == "YAM" else (min(lo, 0.25), hi) if setting == {} else (0.22, hi)
+            # 27 December: YAM gives no reasoning, nor does DROID, and the other Franka sets' rows are few
+            lo_, hi_ = (0.04, 0.06) if g == "Franka" else (-1, 1e-9) if g == "YAM" else (lo, hi)
             assert lo_ < part < hi_, (setting, g, part)
 
 
@@ -739,7 +738,7 @@ def test_mix_drift():
     m = mix(every, [n for n in F.REASON_MIX if n != "fractal"])
     m.no_labels = ["fractal"]
     for phase in (m, m.cooldown()):
-        assert phase.drift()[1] == ["fractal has no reasoning labels, and 19.1% of the reasoning draws are to come from it"]
+        assert phase.drift()[1] == ["fractal has no reasoning labels, and 23.5% of the reasoning draws are to come from it"]
     # both YAM sets gone: fineart and agibot at 2.2 times, their group as it was
     m = mix([n for n in every if not n.startswith("yam")])
     bad = high(m.drift()[1])

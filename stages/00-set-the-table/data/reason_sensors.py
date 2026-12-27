@@ -398,10 +398,10 @@ def _in_hand(r: dict, names, held_claims) -> tuple[list[str], bool]:
 
 # {source: {episode: (first frame, last frame, a text of its memory)}}: steps read against the frames and found wrong (27 December). A plan step that names two objects, ticked at the first:
 # droid 42323: "pink and peach shirt" is two shirts, the peach one is called "green towel" after it; 70937: several rings; 43432: the toy moose is still in the basket. A wait
-# that is none: 69678, a moving arm in an episode told as "wait in place" to the end; 7000: it holds and tilts the cup
+# that is none: 40389, eight steps of waiting, checking and grasping again after the turn; 69678, a moving arm in an episode told as "wait in place" to the end; 7000: it holds and tilts the cup
 READ_WRONG = {"droid": {42323: (0, 1 << 30, "move the pink and peach shirt to the top of the box"), 70937: (0, 1 << 30, "pick up the yellow and orange rings"),
                         43432: (112, 136, "[x] remove the duster and toy moose from the white basket"), 69678: (0, 1 << 30, "wait in place"),
-                        7000: (88, 88, "Staying near the upside-down cup")}}
+                        7000: (88, 88, "Staying near the upside-down cup"), 40389: (0, 1 << 30, "turn the knob on the right")}}
 
 
 def let_go_of(x: str, names) -> str | None:
