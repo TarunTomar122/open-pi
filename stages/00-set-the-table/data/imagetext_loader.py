@@ -26,6 +26,7 @@ ImageTextRecords(pool=...) loads them; a set that is not there is an error, neve
 from __future__ import annotations
 
 import io
+import json
 import os
 
 import numpy as np
@@ -108,6 +109,17 @@ def pool_files(root, sets) -> dict:
                                 f"{' and '.join(dict.fromkeys(str(pool_records(root, s)) for s in missing))} "
                                 "has no such record files. Copy derived/grounding (images and records) there "
                                 "(stages/02-base-vla/modal/v2_imagetext_pool.py; eo: v2_eo_grounding.py), or pick a mix without it (--mix 2b)")
+    for s in sets:
+        if s in POOL_HOME:   # a set in a folder of its own is whole only with its manifest (written last) and all its records
+            m = root / POOL_HOME[s] / "manifest.json"
+            if not m.exists():
+                raise FileNotFoundError(f"{m} is missing, so the set {s!r} is not whole (a copy that stopped partway). "
+                                        "Copy it again (stages/02-base-vla/modal/v2_eo_grounding.py), or pick a mix without it")
+            want = json.loads(m.read_text())["records"]
+            have = sum(pq.ParquetFile(f).metadata.num_rows for f, t in out.items() if t == s)
+            if have != want:
+                raise ValueError(f"the set {s!r} has {have:,} records in {pool_records(root, s)}, and its manifest says {want:,}: "
+                                 "a partial or mixed copy. Copy it again")
     return out
 
 

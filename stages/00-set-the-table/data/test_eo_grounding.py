@@ -315,6 +315,13 @@ def test_round_trip_through_the_loader(packed, monkeypatch, tmp_path):
     with pytest.raises(FileNotFoundError, match="needs eo .*grounding/eo/records.*v2_eo_grounding.py"):
         IT.ImageTextRecords("train", root=other, pool=("eo",))
     t = pq.read_table(good)
+    # records without the manifest (a copy that stopped partway) are refused, and so are fewer records than it says
+    pq.write_table(t.slice(0, len(t) - 3), other / G.HOME / "records/eo-000.parquet")
+    with pytest.raises(FileNotFoundError, match="not whole"):
+        IT.ImageTextRecords("train", root=other, pool=("eo",))
+    (other / G.HOME / "manifest.json").write_text((root / G.HOME / "manifest.json").read_text())
+    with pytest.raises(ValueError, match="manifest says"):
+        IT.ImageTextRecords("train", root=other, pool=("eo",))
     pq.write_table(t.set_column(t.schema.get_field_index("group"), "group", pa.array(["C"] * len(t))), other / G.HOME / "records/eo-000.parquet")
     with pytest.raises(ValueError, match="expected only eo records of group G"):
         IT.ImageTextRecords("train", root=other, pool=("eo",))
