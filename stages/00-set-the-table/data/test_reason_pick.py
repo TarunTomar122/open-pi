@@ -76,10 +76,10 @@ def test_the_loader(tmp_path, monkeypatch, capsys):
 def test_no_older_labels(tmp_path, monkeypatch, pick):
     """Neither DROID's picks nor Fractal; DROID as a whole does."""
     monkeypatch.setattr(E, "NO_REASONING", {})
-    assert E.PICK_ASKED == Q.RULE and M.runs_of("droid") == ("sensors16",) and M.runs_of("fractal") == ("sensors16",)
+    assert E.PICK_ASKED == Q.RULE and M.runs_of("droid") == ("sensors16",) and M.runs_of("fractal") == ()
     for ask, ok in ((None, False), ("sensors-6", False), ("sensors-10,sensors-16", False), ("sensors-16", True)):
         p = table(tmp_path, FOUR, ask)
-        assert (E.old_request("droid", p) is None) == ok and (E.old_request("fractal", p) is None) == ok
+        assert (E.old_request("droid", p) is None) == ok and E.old_request("fractal", p)
     monkeypatch.setenv(NAME, "1")
     assert E.old_request("droid", table(tmp_path, FOUR, "sensors-6")) is None and M.runs_of("droid") == M.NEW_RUNS
 

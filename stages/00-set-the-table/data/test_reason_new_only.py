@@ -206,9 +206,10 @@ def test_restored_in_part_is_left_out():
         assert rep["reply"]["task_steps"][0]["think"] == ("r1" if left else "r0")
 
 
-def test_which_runs_count_for_which_source(tmp_path):
+def test_which_runs_count_for_which_source(tmp_path, monkeypatch):
     """The same list for publish (by run) and for the loader and the export (by the table's mark)."""
-    want = dict(fractal=("sensors16",), so100_v1=("sensors16", "sensors15"), so100_v2=("sensors16",), so100_x=("sensors16",), droid=M.NEW_RUNS)
+    want = dict(fractal=(), so100_v1=("sensors15",), so100_v2=("sensors16",), so100_x=("sensors16",), droid=M.NEW_RUNS)
+    monkeypatch.setattr(E, "NO_REASONING", {})
     assert set(E.ASKS) == set(E.NEW_ONLY) and {s: M.runs_of(s) for s in want} == want
     p = tmp_path / "reasoning.parquet"
     for s in ("fractal", "so100_v1", "so100_v2"):
@@ -216,7 +217,7 @@ def test_which_runs_count_for_which_source(tmp_path):
             pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: asked.encode()}), p)
             ok = bool(asked) and set(asked.split(",")) <= {Q.ASKED_BY.get(r, Q.RULE) for r in want[s]}
             assert (E.old_request(s, p) is None) == ok, (s, asked)
-    assert "older request (sensors-6)" in (pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: b"sensors-16,sensors-6"}), p), E.old_request("fractal", p))[1]
+    assert "older request (sensors-16, sensors-6), and none count" in (pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: b"sensors-16,sensors-6"}), p), E.old_request("fractal", p))[1]
 
 
 def test_a_refused_run_gives_no_label_but_its_finds(droid, monkeypatch, capsys):
@@ -294,6 +295,7 @@ def test_refused_before_anything_is_written(droid, monkeypatch):
     (more / "derived/reason-v2/fractal/label-sensors16").mkdir(parents=True)
     (more / "derived/reason-v2/fractal/label-sensors16/replies.jsonl").write_text("")
     monkeypatch.setattr(M.RM, "need_rule", lambda *x: None)
+    monkeypatch.setitem(E.ASKS, "fractal", ("sensors-16",))
 
     def rows(base, s):
         if s == "fractal":

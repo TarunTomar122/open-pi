@@ -1,14 +1,14 @@
 """The second round of reasoning labels (reason_more.py) on Modal, CPU containers only:
 
-  modal run stages/00-set-the-table/data/reason_modal.py::plan [--sources yam_abc]     # pick the episodes, make the keyframes (droid and fractal; others by name)
-  modal run stages/00-set-the-table/data/reason_modal.py::label --run pilot --max-chains 6 --sheet pilot.jpg
-  modal run --detach stages/00-set-the-table/data/reason_modal.py::label               # the full run; returns at once, ends by itself
+  modal run stages/00-set-the-table/data/reason_modal.py::plan --sources so100_v2      # pick the episodes, make the keyframes
+  modal run stages/00-set-the-table/data/reason_modal.py::label --sources so100_v2 --run pilot --max-chains 6 --sheet pilot.jpg
+  modal run --detach stages/00-set-the-table/data/reason_modal.py::label --sources so100_v2 --run sensors16      # the full run; returns at once, ends by itself
   modal run stages/00-set-the-table/data/reason_modal.py::status --names one-arm,yam   # the --name of each label call
   modal run stages/00-set-the-table/data/reason_modal.py::motion [--write]             # reason_motion.py: count; then put the hints and texts right
   modal run stages/00-set-the-table/data/reason_modal.py::motion_bridge [--write]      # the same for Bridge's own labels (reason_motion_bridge.py);
                                                                                        # refused while another open-pi app is at work
   modal run stages/00-set-the-table/data/reason_modal.py::sensors [--write]            # reason_sensors.py: count; then write dropped_steps.json
-  modal run stages/00-set-the-table/data/reason_modal.py::publish --cleaner <commit>   # to the loader's folder and the Hub
+  modal run stages/00-set-the-table/data/reason_modal.py::publish --sources so100_v1 --cleaner <commit>      # to the loader's folder and the Hub
 
 label, publish --allow-many: go on where more than 5% of a source's episodes carry another task's instruction, once somebody has looked at them.
 label --ask plain sends the request as it was until 26 December, without the sensors' additions (reason_ask.py).
@@ -42,7 +42,7 @@ ON = {s: "pick" if x == "pick" else "1" for s, x in ON.items() if x in ("1", "on
 SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal", "so100_v1", "so100_v2"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
 NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact"])            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
-NEW_ONLY = "droid," * ("droid" in ON) + "fractal,so100_v1,so100_v2"                          # reason_ends.NEW_ONLY without NO_REASONING: the sources that `publish` takes from sensors15, and the ones to plan again
+NEW_ONLY = "droid," * ("droid" in ON) + "so100_v2"                          # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)
 LONG = ("off", "sensors16")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 OLD_RUNS = ("sensors15", "sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"
@@ -245,9 +245,8 @@ def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int
     if run in OLD_RUNS:
         raise SystemExit(f"nothing labelled: the run {run} goes by an older rule. Go on with it from the checkout it was started from, or take a new run name")
     new = run in LONG[1:]
-    if new and not sources:          # so100_v1 has its labels from sensors15, and Fractal waits for a pilot that passes
-        raise SystemExit(f"nothing labelled: name the --sources of the run {run} (it can take {NEW_ONLY})")
-    sources = sources or SOURCES
+    if not sources:
+        raise SystemExit("nothing labelled: name the --sources")
     if new and (other := set(sources.split(",")) - set(NEW_ONLY.split(","))):
         raise SystemExit(f"nothing labelled: `publish` takes the run {run} for {NEW_ONLY} alone, not for {', '.join(sorted(other))}")
     args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth, allow_many)
@@ -354,8 +353,10 @@ def retire(clean: str, public: str, private: str, under: str, kept_at: str = "",
 
 
 @app.local_entrypoint()
-def publish(cleaner: str = "", sources: str = SOURCES, hub: bool = True, sets: str = "v2,bridge", allow_many: bool = False):
+def publish(cleaner: str = "", sources: str = "", hub: bool = True, sets: str = "v2,bridge", allow_many: bool = False):
     """--sets bridge: only the public Bridge set. --cleaner: the commit with the agreed version of reason_ends.py; the code sent must contain exactly that file."""
+    if not sources and ("v2" in sets.split(",") or not hub):
+        raise SystemExit("nothing published: name the --sources")
     if hub:
         path = "stages/00-set-the-table/data/reason_ends.py"
         if not cleaner:

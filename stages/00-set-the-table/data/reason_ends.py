@@ -914,9 +914,9 @@ for _s in SWITCHES:
         del NO_REASONING[_s]
 
 
-# Of the NEW_ONLY sources, the rules whose labels count: publish takes the runs that asked by them (reason_more.runs_of), and the loader and the export refuse a table with any other. Fractal's older
-# runs had 25 to 26% wrong steps. sensors-16 changed Fractal's requests alone, so so100_v1's labels by sensors-15 are as good. A source that is not named here takes the newest rule alone
-ASKS = {"droid": ("sensors-16", "sensors-15", "sensors-10", "sensors-6"), "fractal": ("sensors-16",), "so100_v1": ("sensors-16", "sensors-15"), "so100_v2": ("sensors-16",)}
+# Of the NEW_ONLY sources, the rules whose labels count: publish takes the runs that asked by them (reason_more.runs_of), and the loader and the export refuse a table with any other. Fractal: none
+# until a pilot and its relabel pass (its older runs had 25 to 26% wrong steps, the pilot d27-fr26 on drawers and doors 34%). A source that is not named here takes the newest rule alone
+ASKS = {"droid": ("sensors-16", "sensors-15", "sensors-10", "sensors-6"), "fractal": (), "so100_v1": ("sensors-15",), "so100_v2": ("sensors-16",)}
 
 
 def asks_of(source: str) -> tuple[str, ...]:
@@ -937,7 +937,7 @@ def old_request(source: str, path) -> str | None:
     if not asked:
         return "labels of an older request, or not written by reason_more.py publish"
     if other := sorted(set(asked.decode().split(",")) - set(asks_of(source))):
-        return f"labels of an older request ({', '.join(other)}), and only those by {' or '.join(asks_of(source))} count for this source"
+        return f"labels of an older request ({', '.join(other)}), and {'only those by ' + ' or '.join(asks_of(source)) if asks_of(source) else 'none'} count for this source"
     return None
 
 
@@ -1091,7 +1091,7 @@ def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> 
 
 
 _LONG_ACT = re.compile(r"(?:^\W*|[,;:]\s*|\b(?:and|then|to|by|start|begin|continue|finish|keep|robot|arm|gripper|\w+ly)\s+)"          # the act itself, not "put the paint brush in the cup" or "place the marker on the drawing"
-                       r"(?:draw(?!er)|draws|drawing|write|writes|writing|sketch\w*|paint(?:s|ing)?|colou?r\s+in|scribbl\w*|trac(?:e|es|ing)|doodl\w*|pour(?:s|ing)?)\b(?!\s+(?:board|pad|paper|tablet|tool|pen|brush\w*|bottles?|cans?|tubes?|jugs?|pots?|cups?|box|book|set|roller|marker|is|was)\b)", re.I)
+                       r"(?:(?:draws?|pours?)\b(?!\s+(?:is|was)\b)|(?:drawing|write|writes|writing|sketch\w*|paint(?:s|ing)?|colou?r\s+in|scribbl\w*|trac(?:e|es|ing)|doodl\w*|pouring)\b(?!\s+(?:board|pad|paper|tablet|tool|pen|brush\w*|bottles?|cans?|tubes?|jugs?|pots?|cups?|box|book|set|roller|marker|is|was)\b))", re.I)
 
 
 def one_long_step(instruction: str | None, plan) -> bool:

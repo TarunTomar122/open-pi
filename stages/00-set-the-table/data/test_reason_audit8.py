@@ -199,9 +199,10 @@ def test_load_clean_rewords(tmp_path):
     assert [x["think"] for x in E.load_clean(p, ["episode_index", "frame", "is_task", "think"])] == ["The open gripper holds nothing."]
 
 
-def test_the_last_hold_may_leave_with_its_steps(tmp_path):
+def test_the_last_hold_may_leave_with_its_steps(tmp_path, monkeypatch):
     """A cleaned copy has no row of it: cleaned again it stays as it is, and the loader gives the same."""
     import reason_more as M
+    monkeypatch.setitem(E.ASKS, "fractal", ("sensors-16",))
     row = lambda f, g, think: dict(source="fractal", chain_id="a", chain_len=1, position=0, episode_index=1, frame=f, is_task=True, gripper=g, think=think, subtask="s", memory_in="", memory_out="<memory>\nX.\n<plan>\n[ ] s\n</plan>\ncan: held\n</memory>", motion="",
                                    task_done_at_end=True, instruction_matches_video=True, points="[]", rate=3.0, instruction="pick the can", plan=["s"], objects=["can"])
     rows = [row(0, "open", "The open gripper is clear."), row(4, "closed", "It holds the can."), row(8, "open", "The can is there.")]

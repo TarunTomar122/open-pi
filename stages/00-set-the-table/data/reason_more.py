@@ -348,10 +348,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("command", choices=("plan", "publish", "export"))
     ap.add_argument("--root", type=Path, default=None)
-    ap.add_argument("--sources", default=",".join(TARGET_ROWS))
+    ap.add_argument("--sources", default="", help="plan, publish: always by name")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--allow-many", action="store_true", help="publish: also where a source has many episodes with another task's instruction")
     a = ap.parse_args()
+    if a.command != "export" and not a.sources:
+        ap.error(f"{a.command} needs --sources")
     a.root = Path(a.root or data_root())
     dict(plan=cmd_plan, publish=cmd_publish, export=cmd_export)[a.command](a)
 

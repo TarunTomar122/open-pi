@@ -16,7 +16,7 @@ import reason_more as M
 @pytest.fixture
 def app(tmp_path):
     """Its functions without their decorators; the commands that they start are collected in `ran`, and `states` holds the status after each label pass."""
-    names, ran, states = {"finished", "label_remote", "label", "publish_remote"}, [], []
+    names, ran, states = {"finished", "label_remote", "label", "publish_remote", "publish"}, [], []
     tree = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
     body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY", "OLD_RUNS", "SWITCHES", "ON")]
     for n in body:
@@ -64,21 +64,30 @@ def test_long_runs_are_detached(app):
 
 
 def test_sources_of_the_new_run(app):
-    """`publish` takes it for Fractal, so100_v1 and so100_v2 (DROID gives no reasoning), so nothing else is labelled under its name."""
+    """`publish` takes it for so100_v2 alone, so nothing else is labelled under its name; and no call goes to a source that was not named."""
     scope, *_ = app
     got = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: got.append(a[0]) or SimpleNamespace(object_id="x"), remote=lambda *a: got.append(a[0]) or ("{}", b""))
-    assert scope["NEW_ONLY"].split(",") == [s for s in E.NEW_ONLY if s not in E.NO_REASONING] == ["fractal", "so100_v1", "so100_v2"]
+    assert scope["NEW_ONLY"].split(",") == [s for s in E.NEW_ONLY if s not in E.NO_REASONING and M.NEW_RUNS[0] in M.runs_of(s)] == ["so100_v2"]
     with pytest.raises(SystemExit, match="name the --sources"):
         scope["label"](run="sensors16")
-    for k in (dict(run="sensors16", sources="fractal"), dict(run="off"), dict(run="d27", sources="yam_abc")):
+    with pytest.raises(SystemExit, match="name the --sources"):
+        scope["label"](run="off")
+    calls = []
+    scope["publish_remote"] = SimpleNamespace(remote=lambda *a: calls.append(a))
+    for k in (dict(cleaner="x"), dict(hub=False), dict(hub=False, sets="bridge")):
+        with pytest.raises(SystemExit, match="nothing published: name the --sources"):
+            scope["publish"](**k)
+    scope["publish"](sources="so100_v1", hub=False)
+    assert calls == [("so100_v1", False, "v2,bridge", False)]
+    for k in (dict(run="sensors16", sources="so100_v2"), dict(run="d27", sources="yam_abc")):
         scope["label"](**k)
-    assert got == ["fractal", "droid,so100_v1", "yam_abc"]
+    assert got == ["so100_v2", "yam_abc"]
     for k in ({}, dict(max_chains=3)):
-        for other in ("hydra", "droid"):
+        for other in ("hydra", "droid", "fractal", "so100_v1"):
             with pytest.raises(SystemExit, match=f"not for {other}"):
-                scope["label"](run="sensors16", sources=f"fractal,{other}", **k)
-    assert len(got) == 3
+                scope["label"](run="sensors16", sources=f"so100_v2,{other}", **k)
+    assert len(got) == 2
 
 
 def test_old_runs_are_not_gone_on_with(app):
@@ -96,10 +105,10 @@ def test_no_pictures_no_file(app, tmp_path, capsys):
     at, jpg = tmp_path / "p.jpg", b""
     at.write_bytes(b"old")
     scope["label_remote"] = SimpleNamespace(remote=lambda *a: ("{}", jpg))
-    scope["label"](run="p", sheet=str(at))
+    scope["label"](run="p", sources="so100_v2", sheet=str(at))
     assert at.read_bytes() == b"old" and "is left as it is" in capsys.readouterr().out
     jpg = b"new"
-    scope["label"](run="p", sheet=str(at))
+    scope["label"](run="p", sources="so100_v2", sheet=str(at))
     assert at.read_bytes() == b"new"
 
 
@@ -121,7 +130,7 @@ def test_allow_many_everywhere(app):
     assert ["--allow-many" in x for x in ran] == [False, True]
     got = []
     scope["label_remote"] = SimpleNamespace(remote=lambda *a: got.append(a) or ("{}", b""))
-    scope["label"](run="p", no_cloth=True, allow_many=True)
+    scope["label"](run="p", sources="so100_v2", no_cloth=True, allow_many=True)
     assert got[0][-3:] == ("sensors", True, True)
 
 

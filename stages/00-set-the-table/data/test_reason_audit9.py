@@ -122,7 +122,7 @@ def test_limits():
 
 @pytest.mark.parametrize("instruction, plan, out", (
     ("draw a robot head", ["draw a robot head"], True), ("pouring coffee in a cup", ["grasp the pitcher", "pour coffee into the cup", "place the pitcher back"], True), ("sketch it", ["move the pen"], True),
-    ("use the pen to draw a circle", ["use the pen to draw a circle"], True), ("grasp the jug, pour the water", ["grasp the jug, pour the water"], True), ("put the paint brush in the cup", ["put the paint brush in the cup"], False),
+    ("use the pen to draw a circle", ["use the pen to draw a circle"], True), ("grasp the jug, pour the water", ["grasp the jug, pour the water"], True), ("put the paint brush in the cup", ["put the paint brush in the cup"], False), ("x", ["grasp the cup", "pour cup into bowl"], True), ("x", ["pour bottle into glass", "place it"], True), ("x", ["draw box on the paper"], True), ("x", ["open the drawer"], False),
     ("x", ["grasp the paint bottle"], False), ("x", ["place the marker on the drawing"], False), ("x", ["grab the pouring jug"], False), ("x", ["pick up the red and paint tubes"], False), ("draw two eyes", ["draw the first dot", "draw the second dot"], False), ("open the drawer", ["open the drawer"], False), ("put the drawing board away", ["put the drawing board away"], False)))
 def test_one_long_step(instruction, plan, out, tmp_path):
     rows = [dict(r, instruction=instruction, plan=plan) for r in chain([])]
